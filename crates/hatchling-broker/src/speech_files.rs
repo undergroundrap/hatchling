@@ -521,34 +521,7 @@ pub fn fetched_by(
         why: None,
     };
     if let Some(mut out) = child.stdout.take() {
-        let mut line = Vec::new();
-        let mut piece = vec![0; PIPE_BYTES];
-        // Once it has ended, what it said is in the pipe already. Something it
-        // left behind may hold the pipe open, and isn't waited for.
-        let mut left = PIPE_BYTES;
-        while left > 0 {
-            let (readable, ended) = watch.readable_or_ended(out.as_fd());
-            if !readable {
-                break;
-            }
-            let read = out.read(&mut piece).unwrap_or(0);
-            let got = piece.get(..read).unwrap_or_default();
-            if got.is_empty() {
-                break;
-            }
-            for &byte in got {
-                if byte == b'\n' {
-                    heard.line(&line);
-                    line.clear();
-                } else if line.len() < MAX_LINE_BYTES {
-                    line.push(byte);
-                }
-            }
-            if ended {
-                left = left.saturating_sub(read);
-            }
-        }
-        heard.line(&line);
+        heard.listen(&mut out, |out| watch.readable_or_ended(out.as_fd()));
     }
     let why = heard.why;
     let ended = child
@@ -573,6 +546,41 @@ struct Heard<'s> {
 }
 
 impl Heard<'_> {
+    /// Takes every line of `out`, until it's closed or the fetcher has ended.
+    /// `ready` waits, and says whether there's something to read and whether
+    /// the fetcher has ended.
+    fn listen<R: Read>(&mut self, out: &mut R, ready: impl Fn(&R) -> (bool, bool)) {
+        let mut line = Vec::new();
+        let mut piece = vec![0; PIPE_BYTES];
+        // Once it has ended, what it said is in the pipe already. Something it
+        // left behind may hold the pipe open, or go on writing to it, and
+        // isn't waited for.
+        let mut left = PIPE_BYTES;
+        while left > 0 {
+            let (readable, ended) = ready(out);
+            if !readable {
+                break;
+            }
+            let read = out.read(&mut piece).unwrap_or(0);
+            let got = piece.get(..read).unwrap_or_default();
+            if got.is_empty() {
+                break;
+            }
+            for &byte in got {
+                if byte == b'\n' {
+                    self.line(&line);
+                    line.clear();
+                } else if line.len() < MAX_LINE_BYTES {
+                    line.push(byte);
+                }
+            }
+            if ended {
+                left = left.saturating_sub(read);
+            }
+        }
+        self.line(&line);
+    }
+
     /// Takes a line: how much it holds, passed on now and then and when it's
     /// the whole file, or why it failed. Any other is nothing.
     fn line(&mut self, line: &[u8]) {
