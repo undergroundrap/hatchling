@@ -404,15 +404,18 @@ pub struct DeniedSyscall {
 /// `scripts/gen_seccomp_catalog.py`); a unit test re-parses the live
 /// headers and fails on drift.
 ///
-/// Sorted by number. Empty on non-`x86_64` (the table is `x86_64`).
+/// Sorted by number. The names are `x86_64`'s; on ARM the same numbers are
+/// tried, each another call there and as little allowed.
 ///
 /// # Errors
 ///
 /// Propagates [`hatchling_sys::Error`] when the seccomp profile's
 /// allowlist cannot be computed.
 pub fn denied_syscalls() -> Result<Vec<DeniedSyscall>, hatchling_sys::Error> {
-    let allowed = hatchling_sys::seccomp::SeccompProfile::agent()?.allowed_numbers();
-    Ok(catalog_without(&allowed))
+    let profile = hatchling_sys::seccomp::SeccompProfile::agent()?;
+    let mut decided = profile.allowed_numbers();
+    decided.extend(profile.ruled_numbers());
+    Ok(catalog_without(&decided))
 }
 
 /// The harness CLI profile's denied-syscall catalog.
@@ -420,8 +423,7 @@ pub fn denied_syscalls() -> Result<Vec<DeniedSyscall>, hatchling_sys::Error> {
 /// Every syscall in the table that `SeccompProfile::harness_cli()`
 /// neither allows nor decides by a rule, so its filter kills each one.
 /// The ruled calls are covered apart: their refusals are not kills.
-/// Computed like [`denied_syscalls`]; sorted by number, empty on
-/// non-`x86_64`.
+/// Computed like [`denied_syscalls`]; sorted by number.
 ///
 /// # Errors
 ///

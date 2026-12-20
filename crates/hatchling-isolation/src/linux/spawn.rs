@@ -2167,6 +2167,7 @@ pub(super) mod tests {
         assert!(!staging.exists(), "drop did not remove the staging dir");
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn only_a_work_tree_program_runs_under_the_harness_profile() {
         let agent = SeccompProfile::agent().unwrap().allowed_numbers();
@@ -2178,7 +2179,6 @@ pub(super) mod tests {
             seccomp_profile(Filter::Program).unwrap().allowed_numbers(),
             agent
         );
-        #[cfg(target_arch = "x86_64")]
         assert_ne!(
             seccomp_profile(Filter::WorkTree).unwrap().allowed_numbers(),
             agent,
@@ -2553,7 +2553,7 @@ pub(super) mod tests {
     /// browser profile is what lets it run.
     #[test]
     fn a_real_browser_runs_in_a_browser_cell_and_not_in_a_cli_cell() {
-        if !crate::linux::cell_available() {
+        if !crate::linux::tool_cell_available() {
             return;
         }
         let Some(browser) = test_browser() else {
@@ -2631,7 +2631,7 @@ done < /proc/self/mountinfo
     /// cell's alone (mode `0700`). No host path backs it.
     #[test]
     fn a_cell_gets_a_private_bounded_scratch_only_when_asked() {
-        if !crate::linux::cell_available() {
+        if !crate::linux::tool_cell_available() {
             return;
         }
         let size = std::num::NonZeroU64::new(1 << 20).unwrap();
@@ -2699,6 +2699,7 @@ done < /proc/self/mountinfo
         assert!(bounded_as_a_whole(&spec).is_ok(), "only a browser cell");
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_browser_cell_runs_processes_and_gets_its_own_profile() {
         assert!(Filter::Browser.runs_processes());
@@ -2717,7 +2718,7 @@ done < /proc/self/mountinfo
 
     #[test]
     fn a_cli_cell_hands_its_relay_listener_to_its_owner_once() {
-        if !crate::linux::cell_available() {
+        if !crate::linux::tool_cell_available() {
             return;
         }
         let scratch = Scratch::new("relay");
@@ -2740,7 +2741,7 @@ done < /proc/self/mountinfo
     #[test]
     fn a_cell_and_its_owner_talk_over_the_cells_connection_alone() {
         use std::io::{BufRead as _, Write as _};
-        if !crate::linux::cell_available() {
+        if !crate::linux::tool_cell_available() {
             return;
         }
         let scratch = Scratch::new("connection");
@@ -2793,7 +2794,7 @@ done < /proc/self/mountinfo
     #[test]
     fn a_cells_vault_channel_is_its_own_beside_its_connection() {
         use std::io::{BufRead as _, Write as _};
-        if !crate::linux::cell_available() {
+        if !crate::linux::tool_cell_available() {
             return;
         }
         let scratch = Scratch::new("vault-channel");
@@ -2931,7 +2932,7 @@ done < /proc/self/mountinfo
     #[test]
     fn a_cells_reaper_keeps_none_of_its_owners_descriptors() {
         use std::io::Read as _;
-        if !crate::linux::cell_available() {
+        if !crate::linux::tool_cell_available() {
             return;
         }
         let scratch = Scratch::new("reaper-fds");
@@ -3091,7 +3092,7 @@ done < /proc/self/mountinfo
         use crate::IsolationBackend as _;
         let required = std::env::var("HATCHLING_REQUIRE_SUBID").is_ok_and(|value| value == "1");
         let new_privs = status("NoNewPrivs").is_some_and(|value| value == "0");
-        let found = (new_privs && crate::linux::cell_available())
+        let found = (new_privs && crate::linux::tool_cell_available())
             .then(|| crate::linux::Linux.subordinate_identity().ok())
             .flatten();
         assert!(
