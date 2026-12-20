@@ -269,9 +269,30 @@ fn agent_completes_handshake_under_its_seccomp_profile() {
     );
 }
 
+/// How the process `pid` stands, from `/proc`: `S` while it waits, `T` once
+/// it's stopped, `Z` when it has ended.
+fn state_of(pid: i32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(") ")?.1.chars().next()
+}
+
+/// Waits until `pid` stands as `wanted`: false if it has ended, or hasn't got
+/// there in ten seconds.
+fn comes_to(pid: i32, wanted: char) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        match state_of(pid) {
+            Some(state) if state == wanted => return true,
+            Some('Z') | None => return false,
+            Some(_) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+    false
+}
+
 /// What a paused machine does to a wait: the process is stopped and goes on,
-/// and the kernel resumes its call, under another number on `x86_64`. Stopped
-/// three times, so once at least it's well inside the wait.
+/// and the kernel resumes its call, under another number on `x86_64`. It's
+/// stopped once it's seen to wait, and goes on once it's seen stopped.
 #[test]
 fn a_wait_stopped_and_gone_on_with_survives_the_agents_filter() {
     use rustix::process::{Pid, Signal, kill_process};
@@ -288,18 +309,17 @@ fn a_wait_stopped_and_gone_on_with_survives_the_agents_filter() {
             if install(&profile).is_err() {
                 exit_child(97);
             }
-            hatchling_sys::pause(Duration::from_millis(1500));
+            hatchling_sys::pause(Duration::from_secs(3));
             exit_child(0);
         }
     };
-    let pid = Pid::from_raw(child.pid().get()).expect("the child's pid");
-    for _ in 0..3 {
-        std::thread::sleep(Duration::from_millis(250));
-        // One already killed can't be signalled: its status says how it ended.
-        let _ = kill_process(pid, Signal::Stop);
-        std::thread::sleep(Duration::from_millis(50));
-        let _ = kill_process(pid, Signal::Cont);
-    }
+    let raw = child.pid().get();
+    let pid = Pid::from_raw(raw).expect("the child's pid");
+    let waited = comes_to(raw, 'S');
+    // Signalling one already killed does nothing: its status says how it ended.
+    let _ = kill_process(pid, Signal::Stop);
+    let stopped = comes_to(raw, 'T');
+    let _ = kill_process(pid, Signal::Cont);
     let status = child
         .wait_deadline(Duration::from_secs(60))
         .expect("bounded wait for the stopped wait");
@@ -307,5 +327,9 @@ fn a_wait_stopped_and_gone_on_with_survives_the_agents_filter() {
         child_exit_code(status),
         0,
         "159 = SIGSYS: the filter refuses the call a stopped wait goes on with"
+    );
+    assert!(
+        waited && stopped,
+        "never stopped inside its wait, so it shows nothing: waiting {waited}, stopped {stopped}"
     );
 }
