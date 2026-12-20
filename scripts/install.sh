@@ -276,7 +276,10 @@ rm -rf /usr/local/share/hatchling/ui
 if [ -d "$UI" ]; then cp -R "$UI" /usr/local/share/hatchling/ui
 else tar -xzf "$UI" -C /usr/local/share/hatchling
 fi
-chmod -R a+rX /usr/local/share/hatchling
+# The app's alone: a `voice on` running now takes files out of `speech`
+# meanwhile, and a file gone in between would end this script.
+chmod a+rX /usr/local/share/hatchling
+chmod -R a+rX /usr/local/share/hatchling/ui
 
 # The skills Hatchling ships (WO-046), signed by its maintainer: each
 # replaced whole, by name, root's and nobody else's to write, as the broker

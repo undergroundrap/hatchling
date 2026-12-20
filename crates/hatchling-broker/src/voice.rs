@@ -156,11 +156,12 @@ impl Files<'_> {
         speech_files::made(&self.home)?;
         let mut said = Vec::new();
         let (mut right, mut missing) = (0, 0);
-        let mut unfinished = Vec::new();
+        let (mut unfinished, mut finished) = (Vec::new(), Vec::new());
         for file in self.all {
             let stands = speech_files::stands(self.home.dir, file)?;
             if stands == Stands::Right {
                 right += 1;
+                finished.push(file);
             } else {
                 unfinished.push(file);
             }
@@ -189,6 +190,13 @@ impl Files<'_> {
                     megabytes(self.all.iter().map(|file| file.size).sum()),
                     half.map_or_else(String::new, |half| format!("\n{half}"))
                 ),
+            ));
+        }
+        let over = speech_files::half_fetched(self.home.dir, finished);
+        if over > 0 {
+            said.push(format!(
+                "{} MB are left over from fetching them. If no command is at it now, on clears them away",
+                megabytes(over)
             ));
         }
         let whole = right == self.all.len();

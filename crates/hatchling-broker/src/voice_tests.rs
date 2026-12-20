@@ -196,6 +196,10 @@ fn the_directory_counts_too() {
     let (code, said) = files.status().unwrap();
     assert_eq!(code, 0);
     assert!(!said.contains("come so far"), "{said}");
+    assert!(said.contains("1 MB are left over from fetching"), "{said}");
+    files.on(&mut its_word, false, &mut Vec::new()).unwrap();
+    let (_, said) = files.status().unwrap();
+    assert!(!said.contains("left over"), "{said}");
 
     let anothers = Files {
         home: Home {
@@ -243,4 +247,10 @@ fn amounts_are_whole() {
     assert_eq!(percent(6, 7), 85);
     assert_eq!(percent(7, 7), 100);
     assert_eq!(percent(0, 0), 100);
+}
+
+/// Only root can make a file in `/run`, so nobody else can hold the lock first.
+#[test]
+fn the_lock_is_where_only_root_can_make_one() {
+    assert_eq!(Path::new(LOCK).parent(), Some(Path::new("/run")));
 }

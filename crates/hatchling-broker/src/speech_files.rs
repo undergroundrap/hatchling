@@ -17,8 +17,8 @@
 //!   asked for it, all it started ends too ([`shut_in`]). It does have the
 //!   network, this machine's own services included, as any program here does.
 //! - **Why a copy.** The placed file is one the fetcher never held.
-//! - **One at a time.** A call holds the directory, so two can't mix their
-//!   files.
+//! - **One at a time.** A call that changes the files holds a lock only root
+//!   can make, so two can't mix theirs and nobody else can keep one waiting.
 //! - **Read-only to Hatchling.** The service can read the files and not change
 //!   them: were it taken over, the models would still be the ones pinned here.
 //! - **It goes on.** A download that broke off is kept, and the next call
@@ -315,12 +315,13 @@ pub fn clear(home: &Home<'_>, files: &[SpeechFile]) -> Result<u64, String> {
     Ok(gone)
 }
 
-/// How many bytes of `files` wait in `dir`, half fetched.
+/// How many bytes of `files` wait in `dir`, half fetched or half copied.
 #[must_use]
 pub fn half_fetched<'f>(dir: &Path, files: impl IntoIterator<Item = &'f SpeechFile>) -> u64 {
     files
         .into_iter()
-        .filter_map(|file| std::fs::symlink_metadata(part_path(dir, file)).ok())
+        .flat_map(|file| [part_path(dir, file), new_path(dir, file)])
+        .filter_map(|path| std::fs::symlink_metadata(path).ok())
         .map(|part| part.len())
         .sum()
 }
@@ -369,7 +370,7 @@ pub fn made(home: &Home<'_>) -> Result<bool, String> {
 fn fit(home: &Home<'_>) -> Result<(), String> {
     hatchling_sys::trusted_dir_chain_from(home.top, home.dir, &[home.owner]).map_err(|error| {
         format!(
-            "{} must be kept where only user {} can change it: {error}",
+            "{} must be kept where only user {} can change it: {error}. One that others can write is put right, as root, with chmod go-w",
             home.dir.display(),
             home.owner
         )
@@ -379,7 +380,7 @@ fn fit(home: &Home<'_>) -> Result<(), String> {
             .map_err(|error| format!("cannot look at {}: {error}", dir.display()))?;
         if seen.mode() & 0o055 != 0o055 {
             return Err(format!(
-                "not everyone can read {}: sudo chmod 755 {0}",
+                "not everyone can read {}: as root, chmod 755 {0}",
                 dir.display()
             ));
         }
@@ -414,21 +415,31 @@ fn room(wanted: &[&SpeechFile], here: u64, free: u64) -> Result<(), String> {
 }
 
 /// Gives `file` its name in `dir`, as a copy of what `came`, if that's what it
-/// holds. What isn't is emptied, so the next call starts over.
-fn take(dir: &Path, file: &SpeechFile, mut came: File) -> Result<(), String> {
+/// holds. A copy that can't be finished is taken away: on a full disk it's
+/// what fills it.
+fn take(dir: &Path, file: &SpeechFile, came: File) -> Result<(), String> {
     let new = new_path(dir, file);
+    let taken = copy_over(dir, file, &new, came);
+    if taken.is_err() {
+        let _ = remove(&new);
+    }
+    taken
+}
+
+/// Does [`take`]'s work by way of `new`. What came and isn't `file` is emptied,
+/// so the next call starts over.
+fn copy_over(dir: &Path, file: &SpeechFile, new: &Path, mut came: File) -> Result<(), String> {
     let said = |error: std::io::Error| format!("cannot put {} in place: {error}", file.name);
     let mut copy = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&new)
+        .open(new)
         .map_err(said)?;
     came.rewind().map_err(said)?;
     let hash = copy_hashing(&mut came, &mut copy, file.size).map_err(said)?;
     if hash != file.sha256 {
         came.set_len(0).map_err(said)?;
-        std::fs::remove_file(&new).map_err(said)?;
         return Err(format!(
             "{}: what came isn't the file expected, so it was thrown away",
             file.name
@@ -437,7 +448,7 @@ fn take(dir: &Path, file: &SpeechFile, mut came: File) -> Result<(), String> {
     copy.set_permissions(Permissions::from_mode(0o644))
         .map_err(said)?;
     copy.sync_all().map_err(said)?;
-    std::fs::rename(&new, dir.join(file.name)).map_err(said)?;
+    std::fs::rename(new, dir.join(file.name)).map_err(said)?;
     File::open(dir).and_then(|dir| dir.sync_all()).map_err(said)
 }
 

@@ -358,6 +358,9 @@ fn what_waits_is_counted_and_what_cant_be_removed_is_said() {
     dir.write("hello.onnx", b"hello");
     assert_eq!(half_fetched(&dir.0, &[HELLO, WORLD]), 5);
     assert_eq!(half_fetched(&dir.0, &[HELLO]), 2);
+    // A copy cut off counts too: it's as big as the file.
+    dir.write(".hello.onnx.new", b"hell");
+    assert_eq!(half_fetched(&dir.0, &[HELLO]), 6);
     std::fs::create_dir(dir.0.join(".world.onnx.new")).unwrap();
     let why = place(&dir.0, &[WORLD], &mut not_fetched).unwrap_err();
     assert!(why.starts_with("cannot remove "), "{why}");
@@ -377,6 +380,23 @@ fn wrong_bytes_are_thrown_away() {
     assert_eq!(dir.read("hello.onnx"), b"before");
     assert_eq!(dir.read(".hello.onnx.part"), b"", "it starts over");
     assert_eq!(dir.holds(), names(["hello.onnx", ".hello.onnx.part"]));
+}
+
+/// A copy that can't be finished, as on a full disk, doesn't stay to fill it,
+/// and the download does.
+#[test]
+fn a_copy_that_fails_is_taken_away() {
+    let dir = Dir::new("copy");
+    dir.write(".hello.onnx.part", b"hello");
+    // One that can only be written can't be read back.
+    let part = OpenOptions::new()
+        .write(true)
+        .open(dir.0.join(".hello.onnx.part"))
+        .unwrap();
+    let why = take(&dir.0, &HELLO, part).unwrap_err();
+    assert!(why.starts_with("cannot put hello.onnx in place"), "{why}");
+    assert_eq!(dir.holds(), names([".hello.onnx.part"]));
+    assert_eq!(dir.read(".hello.onnx.part"), b"hello");
 }
 
 /// A download that broke off is there for the next call, and its reason says
