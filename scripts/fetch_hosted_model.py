@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sys
 import tarfile
 import time
@@ -86,9 +87,32 @@ def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
             sleep(PAUSE_SECONDS)
 
 
+def put(pin, destination, kept=None, fetch=download):
+    """Puts `pin` at `destination`: the copy an earlier run left in the
+    directory `kept`, checked like any download, or else from its host, and
+    then a copy is left there."""
+    copy = kept / destination.name if kept else None
+    if copy and copy.is_file() and not copy.is_symlink():
+        try:
+            fetch_once(dict(pin, url=copy.resolve().as_uri()), destination, urllib.request.urlopen)
+            print(f'{destination.name}: the copy kept, checked')
+            return
+        except FileExistsError:
+            raise
+        except (Oversize, Mismatch, OSError) as error:
+            destination.unlink(missing_ok=True)
+            print(f'{destination.name}: the copy kept is no good ({error}); fetching it', file=sys.stderr)
+    fetch(pin, destination)
+    if copy:
+        kept.mkdir(parents=True, exist_ok=True)
+        copy.unlink(missing_ok=True)
+        shutil.copyfile(destination, copy)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination', type=Path)
+    parser.add_argument('--kept', type=Path, help='where an earlier run left its copies, and this one leaves its own')
     args = parser.parse_args()
     destination = args.destination.resolve()
     repo = Path(__file__).resolve().parents[1]
@@ -97,8 +121,8 @@ def main():
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     pins = json.loads(Path(__file__).with_name('hosted-model-pins.json').read_text(encoding='utf-8'))
     archive = destination / 'llama.tar.gz'
-    download(pins['llama_cpp'], archive)
-    download(pins['model'], destination / 'model.gguf')
+    put(pins['llama_cpp'], archive, args.kept)
+    put(pins['model'], destination / 'model.gguf', args.kept)
     # Python 3.12+ data filter rejects traversal, device entries and unsafe links.
     with tarfile.open(archive) as package:
         package.extractall(destination / 'llama', filter='data')
@@ -107,7 +131,7 @@ def main():
         raise ValueError('Expected one pinned llama-server')
     (destination / 'paths.json').write_text(json.dumps({
         'server': str(servers[0]), 'model': str(destination / 'model.gguf')}, indent=2) + '\n', encoding='utf-8')
-    print('Downloaded and verified both test fixtures')
+    print('Both test fixtures are in place and verified')
 
 
 if __name__ == '__main__':

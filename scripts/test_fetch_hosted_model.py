@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import urllib.error
 
-from fetch_hosted_model import ATTEMPTS, PAUSE_SECONDS, download
+from fetch_hosted_model import ATTEMPTS, PAUSE_SECONDS, download, put
 
 
 class DownloadTests(unittest.TestCase):
@@ -131,6 +131,50 @@ class RetryTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.fetch(served)
         self.assertEqual((served.opened, self.target.read_bytes()), (0, b'already here'))
+
+
+class KeptTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.kept = Path(self.temporary.name, 'deep', 'kept')
+        self.target = Path(self.temporary.name, 'model.gguf')
+        self.fetched = 0
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def put(self, kept=None):
+        def fetch(pin, destination):
+            self.fetched += 1
+            destination.write_bytes(WHOLE)
+
+        self.target.unlink(missing_ok=True)
+        put(PIN, self.target, kept, fetch)
+        self.assertEqual(self.target.read_bytes(), WHOLE)
+
+    def test_the_host_is_asked_once_and_never_for_what_is_kept(self):
+        self.put(self.kept)
+        self.put(self.kept)
+        self.assertEqual(self.fetched, 1)
+        self.put()
+        self.assertEqual(self.fetched, 2, 'with nowhere to keep it, each run asks')
+
+    def test_a_kept_copy_that_is_not_the_pinned_one_is_never_used(self):
+        for number, wrong in enumerate([b'X' + WHOLE[1:], WHOLE[:-1], WHOLE + b'!', b''], 1):
+            with self.subTest(wrong=wrong):
+                self.kept.mkdir(parents=True, exist_ok=True)
+                Path(self.kept, 'model.gguf').write_bytes(wrong)
+                self.put(self.kept)
+                self.assertEqual(self.fetched, number)
+                self.assertEqual(Path(self.kept, 'model.gguf').read_bytes(), WHOLE)
+
+    def test_an_existing_output_is_refused_with_a_copy_kept_too(self):
+        self.put(self.kept)
+        self.target.write_bytes(b'already here')
+        with self.assertRaises(FileExistsError):
+            put(PIN, self.target, self.kept)
+        self.assertEqual(self.target.read_bytes(), b'already here')
+
 
 if __name__ == '__main__':
     unittest.main()
