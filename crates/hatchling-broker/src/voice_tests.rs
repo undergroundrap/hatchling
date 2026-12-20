@@ -115,6 +115,25 @@ fn voice_goes_on_and_off_and_says_how_it_stands() {
     );
 }
 
+/// Each word does its own, and any other only looks.
+#[test]
+fn each_word_does_what_it_says() {
+    let place = Place::new("words");
+    let files = place.files();
+    for (word, code, there) in [
+        ("status", 1, false),
+        ("on", 0, true),
+        ("status", 0, true),
+        ("another", 0, true),
+        ("off", 0, false),
+        ("another", 1, false),
+    ] {
+        let done = files.run(word, &mut its_word, false, &mut Vec::new());
+        assert_eq!(done.unwrap().0, code, "{word}");
+        assert_eq!(place.0.join("hello.onnx").exists(), there, "{word}");
+    }
+}
+
 /// How far a file has come is for someone watching: in a log it's noise.
 #[test]
 fn how_far_it_has_come_is_shown_on_a_terminal() {
