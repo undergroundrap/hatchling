@@ -179,3 +179,18 @@ fn a_cut_is_never_at_the_start_or_past_the_most() {
     }
     assert_eq!(pause_before(&[0.0; 10], 80_000), 10);
 }
+
+#[test]
+fn sound_is_written_as_its_read() {
+    assert_eq!(to_bytes(&[0.0, 0.5, -0.5, -1.0]), b"\0\0\0\x40\0\xc0\0\x80");
+    // Louder than can be, both ways, and no number at all.
+    let most = to_bytes(&[1.0, 7.0, -7.0, f32::NAN]);
+    assert_eq!(most, b"\xff\x7f\xff\x7f\0\x80\0\0");
+    // To the nearest, not towards nothing.
+    assert_eq!(
+        to_bytes(&[0.9 / 32768.0, -0.9 / 32768.0]),
+        b"\x01\0\xff\xff"
+    );
+    let sound = from_bytes(b"\x39\x30\xc7\xcf").unwrap();
+    assert_eq!(to_bytes(&sound), b"\x39\x30\xc7\xcf");
+}

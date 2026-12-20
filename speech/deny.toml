@@ -6,7 +6,9 @@ all-features = true
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 
 [advisories]
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "`paste` has no maintainer any more, and no known hole. It's a macro the speaker's arithmetic is compiled with, and isn't in the program" },
+]
 
 [bans]
 multiple-versions = "deny"
@@ -29,6 +31,31 @@ deny = [
 name = "syn"
 version = "=2.0.119"
 reason = "some build-time macros still need syn 2 and others syn 3; neither is in the program"
+
+[[bans.skip]]
+name = "bitflags"
+version = "=1.3.2"
+reason = "the speaker's measure of loudness still needs it"
+
+[[bans.skip]]
+name = "getrandom"
+version = "=0.3.4"
+reason = "the speaker's engine still needs rand 0.9, and the listener's rand 0.10"
+
+[[bans.skip]]
+name = "rand"
+version = "=0.9.5"
+reason = "the speaker's engine still needs it, and the listener's rand 0.10"
+
+[[bans.skip]]
+name = "rand_core"
+version = "=0.9.5"
+reason = "the speaker's engine still needs rand 0.9, and the listener's rand 0.10"
+
+[[bans.skip]]
+name = "rand_distr"
+version = "=0.5.1"
+reason = "the speaker's engine still needs rand 0.9, and the listener's rand 0.10"
 
 [licenses]
 # What's needed of the root's list, and Zlib: permissive, and asks only that changed source says

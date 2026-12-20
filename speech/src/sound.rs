@@ -212,6 +212,26 @@ pub fn from_bytes(bytes: &[u8]) -> Option<Vec<f32>> {
     })
 }
 
+/// `sound` as [`from_bytes`] takes it. What's louder than can be is as loud as
+/// can be.
+#[must_use]
+pub fn to_bytes(sound: &[f32]) -> Vec<u8> {
+    sound
+        .iter()
+        .flat_map(|sample| whole(sample * 32768.0).to_le_bytes())
+        .collect()
+}
+
+/// To the nearest whole number there is one for.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "std has no other way from f32 to i16; this one stops at both ends"
+)]
+const fn whole(value: f32) -> i16 {
+    value.round() as i16
+}
+
 /// Where to cut `sound`, which is longer than `most` samples: in the middle of
 /// its quietest fifth of a second in the last third before `most`, so a word
 /// isn't cut in two if there's any pause to cut at.
