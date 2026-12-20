@@ -27,8 +27,10 @@ class BrowserSound implements CallSound {
         catch (error) {
             return error instanceof DOMException && error.name === 'NotAllowedError' ? 'refused' : 'missing';
         }
-        const stop = (): void => { for (const track of stream.getTracks())
-            track.stop(); };
+        const stop = (): void => {
+            for (const track of stream.getTracks())
+                track.stop();
+        };
         if (turn !== this.#turn) {
             stop();
             return 'missing';

@@ -153,6 +153,26 @@ fn what_was_said_over_it_isnt_heard_and_what_comes_after_is() {
     assert_eq!(spoken(&call.records(END, ROOM)), [40, 0]);
 }
 
+/// Nothing of what came before the app spoke is put before what's said after it:
+/// not what was begun, nor the quiet, nor less than a whole part.
+#[test]
+fn what_came_before_it_spoke_is_dropped() {
+    for begun in [0, 30] {
+        let mut call = Call::new();
+        assert_eq!(call.records(begun, SPEECH), []);
+        assert_eq!(call.ear.in_turn(), begun > 0);
+        let less = [1_u8; 100];
+        call.now += lasts(100);
+        assert_eq!(call.ear.hear(&less, call.now), []);
+        call.ear.speaks(call.now);
+        assert!(!call.ear.in_turn());
+        assert_eq!(call.records(30, ROOM), []);
+        assert_eq!(call.records(40, SPEECH), []);
+        let whole = [sound(40, SPEECH), sound(PAUSE, ROOM)].concat();
+        assert!(call.records(END, ROOM) == [Turn::Part(whole), Turn::Over]);
+    }
+}
+
 /// The page was held up while the app spoke, and sends what it recorded of that
 /// once it's long over.
 #[test]

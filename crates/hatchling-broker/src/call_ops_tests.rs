@@ -80,6 +80,13 @@ fn calls(change: impl FnOnce(&mut Made)) -> (&'static Calls, Arc<Mutex<Vec<Strin
     (Box::leak(Box::new(Calls::new(Box::new(made)))), started)
 }
 
+impl Calls {
+    /// Calls that start, and hear and say nothing to speak of.
+    pub(crate) fn that_start() -> &'static Self {
+        calls(|_| {}).0
+    }
+}
+
 /// A chat whose events are numbered from 8.
 #[derive(Default)]
 struct Room {
@@ -133,7 +140,7 @@ const fn not(reason: CallRefusal) -> UiActionResult {
 
 /// A call on `calls`, and its id.
 fn on(calls: &'static Calls, room: &mut Room, now: Instant) -> (Calling, String) {
-    let mut calling = Calling::over(calls);
+    let mut calling = Calling::default().on(Some(calls));
     let id = match calling.act(&starts(None), room, now) {
         Some(UiActionResult::CallStarted { call_id }) => call_id,
         other => unreachable!("{other:?}"),
@@ -174,7 +181,7 @@ fn a_call_is_in_the_voice_asked_for() {
     let now = Instant::now();
     for (asked, voice) in [(None, "harper"), (Some("miles"), "miles")] {
         let (calls, started) = calls(|_| {});
-        let mut calling = Calling::over(calls);
+        let mut calling = Calling::default().on(Some(calls));
         let done = calling.act(&starts(asked), &mut Room::default(), now);
         assert!(
             matches!(&done, Some(UiActionResult::CallStarted { call_id }) if call_id.starts_with("call-")),
@@ -190,7 +197,11 @@ fn a_call_is_in_the_voice_asked_for() {
 #[test]
 fn a_call_that_cant_start_says_why() {
     let now = Instant::now();
-    let tried = |calls, voice| Calling::over(calls).act(&starts(voice), &mut Room::default(), now);
+    let tried = |calls, voice| {
+        Calling::default()
+            .on(Some(calls))
+            .act(&starts(voice), &mut Room::default(), now)
+    };
     let (none, _) = calls(|made| made.voice = false);
     assert_eq!(tried(none, None), Some(not(CallRefusal::NoVoice)));
     assert_eq!(
@@ -212,7 +223,9 @@ fn a_call_that_cant_start_says_why() {
     let mut paused = Room::default();
     paused.paused.set(true);
     assert_eq!(
-        Calling::over(well).act(&starts(None), &mut paused, now),
+        Calling::default()
+            .on(Some(well))
+            .act(&starts(None), &mut paused, now),
         Some(not(CallRefusal::Paused))
     );
     assert_eq!(*started.lock().unwrap(), [""; 0]);
@@ -229,7 +242,7 @@ fn one_call_is_on_at_a_time() {
     let (calls, _) = calls(|_| {});
     let mut room = Room::default();
     let (mut first, id) = on(calls, &mut room, now);
-    let mut second = Calling::over(calls);
+    let mut second = Calling::default().on(Some(calls));
     assert_eq!(
         second.act(&starts(None), &mut room, now),
         Some(not(CallRefusal::Busy))

@@ -144,7 +144,6 @@ impl Ear {
         self.before.clear();
         self.turn.clear();
         self.loud = 0;
-        self.quiet = 0;
         self.open = false;
     }
 

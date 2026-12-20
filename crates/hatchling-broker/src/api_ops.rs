@@ -54,7 +54,7 @@ use crate::api_auth::Caller;
 use crate::api_stream::Bus;
 use crate::browser_board::{InputRefusal, OwnerAct};
 use crate::call_line::Came;
-use crate::call_ops::{Calling, Chat};
+use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
 use crate::file_in::{Ready, Sending};
 use crate::schedule_ops::{held_grants, list_schedules};
@@ -218,6 +218,9 @@ pub struct Ops<'a> {
     skills: &'a Skills,
     hub: Option<&'a LocalHub>,
     bus: Arc<Bus>,
+    /// Where a call's cells come from: the broker's own, unless a test gives
+    /// them.
+    calls: Option<&'static Calls>,
 }
 
 impl std::fmt::Debug for Ops<'_> {
@@ -244,7 +247,15 @@ impl<'a> Ops<'a> {
             skills,
             hub,
             bus,
+            calls: None,
         }
+    }
+
+    /// These, with a test's own calls.
+    #[cfg(test)]
+    pub(crate) const fn calling_on(mut self, calls: &'static Calls) -> Self {
+        self.calls = Some(calls);
+        self
     }
 
     /// The stream replies and sent messages are pushed to.
@@ -1986,7 +1997,7 @@ impl<'a> Ops<'a> {
             return refused(ActionRefusal::Unavailable);
         }
         // Out of the connection's replies while it sends by them.
-        let mut calling = std::mem::take(&mut replies.calling);
+        let mut calling = std::mem::take(&mut replies.calling).on(self.calls);
         let mut chat = CalledIn { ops: self, replies };
         let done = calling.act(action, &mut chat, Instant::now());
         replies.calling = calling;
@@ -7041,5 +7052,133 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// A call (WO-049) is the owner's alone, in their own chat, and needs a
+    /// broker that can answer and speak.
+    #[test]
+    fn a_call_is_the_owners_alone_and_needs_a_voice() {
+        let config = owner_config(Some("/srv/hatchling/schedules"));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = || Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus());
+        let owner = caller(&ops.owner_grants().into_iter().collect::<Vec<_>>());
+        let call_id = || String::from("call-1");
+        let start = |chat: &str| UiAction::StartCall {
+            chat_id: chat.to_owned(),
+            voice: None,
+        };
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        for action in [
+            start(LOCAL_CHAT),
+            UiAction::CallSound {
+                call_id: call_id(),
+                seq: 0,
+                data: String::new(),
+            },
+            UiAction::StopSpeaking { call_id: call_id() },
+            UiAction::EndCall { call_id: call_id() },
+        ] {
+            assert_eq!(
+                ops.handle(&caller(&[local_send()]), &action, &mut Replies::default()),
+                refused(ActionRefusal::NotGranted),
+                "{action:?}"
+            );
+        }
+        let asked = |ops: &Ops<'_>, chat| {
+            let mut replies = Replies::default();
+            ops.handle(&owner, &start(chat), &mut replies)
+        };
+        assert_eq!(asked(&ops, "other"), refused(ActionRefusal::BadRequest));
+        assert_eq!(
+            asked(&ops, LOCAL_CHAT),
+            refused(ActionRefusal::Unavailable),
+            "no voice"
+        );
+        let calls = Calls::that_start();
+        let mute = Ops::new(&config, &key, &skills, None, bus()).calling_on(calls);
+        assert_eq!(
+            asked(&mute, LOCAL_CHAT),
+            refused(ActionRefusal::Unavailable),
+            "nobody to answer"
+        );
+        let (started, outcome) = asked(&ops.calling_on(calls), LOCAL_CHAT);
+        assert!(
+            matches!(started, UiActionResult::CallStarted { .. }),
+            "{started:?}"
+        );
+        assert_eq!(outcome, ApiOutcome::Served);
+    }
+
+    /// What's said in a call is the owner's message, marked as said, and being
+    /// there; what's read out is what the agent answered in their chat.
+    #[test]
+    fn a_call_is_in_the_owners_chat() {
+        let dir = scratch("call-chat");
+        let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
+        let mut replies = Replies::default();
+        let mut chat = CalledIn {
+            ops: &ops,
+            replies: &mut replies,
+        };
+        assert_eq!(chat.last(), None);
+        assert!(!chat.paused());
+        assert_eq!(crate::away::last_seen(&config.scheduler, &key), None);
+        assert!(chat.send("What is on today?"));
+        assert!(crate::away::last_seen(&config.scheduler, &key).is_some());
+        let sent: Vec<_> = bus
+            .after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let UiEventBody::ChatMessage(sent) = event.body {
+                    Some((sent.author, sent.text, sent.spoken))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [(ChatAuthor::User, String::from("What is on today?"), true)]
+        );
+
+        let mark = chat.last();
+        assert!(mark.is_some());
+        assert_eq!(chat.came(mark), (mark, Vec::new()));
+        assert_eq!(chat.came(None).1, [], "their own words aren't read to them");
+        let say = |chat_id: &str, author, text: &str| {
+            bus.push(
+                Timestamp::now().to_string(),
+                UiEventBody::ChatMessage(ChatMessage {
+                    chat_id: chat_id.to_owned(),
+                    message_id: text.to_owned(),
+                    author,
+                    run: None,
+                    out_of_steps: false,
+                    remembered: None,
+                    spoken: false,
+                    text: text.to_owned(),
+                }),
+            );
+        };
+        say(LOCAL_CHAT, ChatAuthor::Agent, "Two meetings.");
+        say("other", ChatAuthor::Agent, "Not this.");
+        say(LOCAL_CHAT, ChatAuthor::System, "A notice.");
+        say(LOCAL_CHAT, ChatAuthor::User, "Thanks.");
+        let (last, came) = chat.came(mark);
+        assert_eq!(
+            came,
+            [Came::Answer(String::from("Two meetings.")), Came::Notice]
+        );
+        assert_eq!(last, chat.last());
+        assert_eq!(chat.came(last).1, []);
+        assert!(!chat.send(&"x".repeat(MAX_INGRESS_TEXT_BYTES + 1)));
     }
 }

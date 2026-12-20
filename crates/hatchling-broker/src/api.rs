@@ -904,6 +904,113 @@ mod tests {
         });
     }
 
+    /// A call (WO-049): what's told of it comes on its connection, after the
+    /// answer, and the log has its start and its length alone.
+    #[test]
+    fn a_call_is_told_of_where_it_was_started_and_kept_by_its_length() {
+        let dir = scratch("call");
+        let config = config_in(&dir);
+        let log = config.scheduler.activity_log();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let (api, _socket) = api_with(
+            Box::new(PeerProvider::new(
+                real_uid(),
+                crate::schedule_ops::held_grants(&config),
+            )),
+            log.clone(),
+            "call",
+        );
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(api.bus()))
+            .calling_on(crate::call_ops::Calls::that_start());
+        session(&api, &ops, |client| {
+            write(client, &hello(None));
+            assert!(matches!(read(client), UiResponse::Welcome { .. }));
+            let start = UiAction::StartCall {
+                chat_id: String::from("local"),
+                voice: None,
+            };
+            write(client, &action("start", start));
+            let UiResponse::ActionResult {
+                result: UiActionResult::CallStarted { call_id },
+                ..
+            } = read(client)
+            else {
+                unreachable!("no call started")
+            };
+            for seq in 0..3 {
+                let sound = UiAction::CallSound {
+                    call_id: call_id.clone(),
+                    seq,
+                    data: String::new(),
+                };
+                write(client, &action("sound", sound));
+                let taken = UiActionResult::CallTaken {
+                    call_id: call_id.clone(),
+                };
+                // The answer comes first, and what's told of the call after.
+                let mut told = Vec::new();
+                loop {
+                    let said = read(client);
+                    if let UiResponse::ActionResult { result, .. } = said {
+                        assert_eq!(result, taken);
+                        break;
+                    }
+                    told.push(said);
+                }
+                let ours = told.iter().all(
+                    |frame| matches!(frame, UiResponse::Call { call_id: id, .. } if *id == call_id),
+                );
+                assert!(ours, "{told:?}");
+                assert!(seq > 0 || told.is_empty(), "{told:?}");
+            }
+            let end = UiAction::EndCall {
+                call_id: call_id.clone(),
+            };
+            write(client, &action("end", end));
+            let mut last = read(client);
+            while !matches!(last, UiResponse::ActionResult { .. }) {
+                last = read(client);
+            }
+            let over = UiResponse::Call {
+                call_id,
+                update: hatchling_core::ui::CallUpdate::State {
+                    now: hatchling_core::ui::CallState::Over {
+                        why: hatchling_core::ui::CallOver::Ended,
+                    },
+                },
+            };
+            assert_eq!(read(client), over);
+            // Another, which the page leaves without ending.
+            let start = UiAction::StartCall {
+                chat_id: String::from("local"),
+                voice: None,
+            };
+            write(client, &action("again", start));
+            read(client);
+        });
+        let asked: Vec<_> = recorded(&log)
+            .into_iter()
+            .map(|(_, call, _)| call)
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ApiRequest::Hello,
+                ApiRequest::StartCall,
+                ApiRequest::EndCall,
+                ApiRequest::StartCall
+            ]
+        );
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            written.matches("\"called\"").count(),
+            2,
+            "one line a call, the one left too: {written}"
+        );
+    }
+
     #[test]
     fn the_handshake_comes_first_and_a_caller_not_admitted_hears_nothing() {
         let dir = scratch("handshake");

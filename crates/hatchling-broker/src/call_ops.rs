@@ -229,13 +229,11 @@ impl std::fmt::Debug for Calling {
 }
 
 impl Calling {
-    /// One whose cells `calls` makes, a test's own.
-    #[cfg(test)]
-    pub(crate) fn over(calls: &'static Calls) -> Self {
-        Self {
-            calls: Some(calls),
-            ..Self::default()
-        }
+    /// This, its cells made by `calls`: the broker's own, for none.
+    #[must_use]
+    pub const fn on(mut self, calls: Option<&'static Calls>) -> Self {
+        self.calls = calls;
+        self
     }
 
     /// What the page is to be told now, each with its call's id.

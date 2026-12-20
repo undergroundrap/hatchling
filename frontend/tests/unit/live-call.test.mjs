@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
 import { bytesOf, samplesOf } from '../../dist/app/adapters/live/call.js';
+import { LiveClient } from '../../dist/app/adapters/live/client.js';
 import { SAMPLE_WELCOME } from '../../dist/app/adapters/live/fixtures.js';
 import { base64 } from '../../dist/app/adapters/live/inbox.js';
 class FakeTransport {
@@ -277,4 +278,15 @@ test('closing the app ends the call', async () => {
     adapter.dispose();
     assert.equal(transport.actions().at(-1).action, 'end_call');
     assert.deepEqual(mic.log, ['open', 'close']);
+});
+test('news of a call nobody here asked to hear is dropped, and the connection stays', () => {
+    const transport = new FakeTransport();
+    const heard = [];
+    const client = new LiveClient(transport, 'test-ui', event => { heard.push(event); return undefined; });
+    client.connect();
+    transport.handlers.opened();
+    transport.deliver(SAMPLE_WELCOME);
+    const before = client.connection();
+    transport.deliver({ type: 'call', call_id: 'call-1', update: { told: 'hush' } });
+    assert.deepEqual([client.connection(), heard], [before, []]);
 });
