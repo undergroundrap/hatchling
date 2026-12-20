@@ -3274,14 +3274,15 @@ mod tests {
     }
 
     /// The calls the agent may make, by name: one more or one fewer is a
-    /// decision, written here as well as in the profile.
+    /// decision, written here as well as in the profile. `socket` and
+    /// `prlimit64` run only as the rules below let them.
     #[test]
     fn the_agent_may_make_these_calls_alone() {
         let every = "read write openat close mmap mprotect munmap mremap brk \
                      rt_sigaction rt_sigprocmask rt_sigreturn sigaltstack connect \
                      getsockopt execve exit exit_group getpid gettid getrandom futex \
                      clock_gettime set_tid_address set_robust_list rseq fstatat fstat \
-                     lseek pread64 sched_getaffinity statx sendto recvfrom fcntl socket";
+                     lseek pread64 sched_getaffinity statx sendto recvfrom fcntl socket prlimit64";
         #[cfg(target_arch = "x86_64")]
         let own = "arch_prctl access poll restart_syscall";
         #[cfg(target_arch = "aarch64")]
