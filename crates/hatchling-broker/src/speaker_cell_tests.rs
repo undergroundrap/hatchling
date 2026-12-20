@@ -211,13 +211,48 @@ fn one_that_doesnt_stop_is_cut_off() {
     }
     assert!(!line.is_done());
     later(&line, SOON);
-    let began = Instant::now();
-    while write(&mut said, b"\x02aa").is_ok() {
-        assert!(began.elapsed() < SOON, "never cut off");
-    }
+    // In a thread: a write nobody reads waits for good.
+    let (cut_off, is_cut_off) = mpsc::channel();
+    std::thread::spawn(move || {
+        while write(&mut said, b"\x02aa").is_ok() {}
+        cut_off.send(())
+    });
+    assert_eq!(is_cut_off.recv_timeout(SOON), Ok(()), "never cut off");
     assert!(line.is_done() && !line.is_over());
     let why = line.next(SOON).unwrap_err();
     assert!(why.contains("hasn't come to an answer's end"), "{why}");
+}
+
+/// One that only falls silent once it's stopped has ended nothing either.
+#[test]
+fn one_that_says_nothing_to_a_stop_is_over() {
+    let (line, _given, _said) = line();
+    line.say("One.").unwrap();
+    line.stop().unwrap();
+    assert_eq!(line.next(Duration::ZERO), Ok(None));
+    later(&line, SOON);
+    let why = line.next(Duration::ZERO).unwrap_err();
+    assert!(why.contains("hasn't come to an answer's end"), "{why}");
+}
+
+/// One whose output is gone is known to say no more before anybody asks it for
+/// anything, but not before what it did say is taken.
+#[test]
+fn one_whose_output_ends_is_done() {
+    let (line, _given, mut said) = line();
+    line.say("One.").unwrap();
+    write(&mut said, b"\x02aa").unwrap();
+    drop(said);
+    let (state, _) = line
+        .shared
+        .changed
+        .wait_timeout_while(line.shared.state(), SOON, |state| state.failed.is_none())
+        .unwrap();
+    assert!(state.failed.is_some());
+    drop(state);
+    assert!(!line.is_done());
+    assert_eq!(line.next(Duration::ZERO), Ok(Some(sound(b"aa"))));
+    assert!(line.is_done() && !line.is_over());
 }
 
 /// It's found out by whatever it's asked next.
@@ -463,4 +498,16 @@ fn one_that_ends_between_answers_is_known_to_have() {
     }
     let why = cell.ready(Duration::ZERO).unwrap_err();
     assert!(why.contains("the speaker has ended"), "{why}");
+}
+
+/// And so is one whose output is still open: something it started has it.
+#[test]
+fn one_that_ends_with_its_output_open_is_known_to_have() {
+    let cell = shell("sleep 60 2> /dev/null & printf '\\0\\0\\0\\0'");
+    let began = Instant::now();
+    while !cell.over() {
+        assert!(began.elapsed() < SOON, "never over");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!cell.line.is_done());
 }

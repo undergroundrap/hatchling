@@ -5631,6 +5631,14 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 format!("not a cell {} starts", helper.subcommand())
             );
         }
+        // Nor does any of them start one that's a speech cell and nothing else.
+        for helper in [
+            HelperKind::AgentRun,
+            HelperKind::SkillCell,
+            HelperKind::BrowserCell,
+        ] {
+            assert!(!helper.starts(&cell), "{helper:?}");
+        }
         for path in [&cell.agent_bin, &cell.speech.as_ref().unwrap().models] {
             assert!(policy.paths.allow(path).is_err(), "{path:?}");
         }
