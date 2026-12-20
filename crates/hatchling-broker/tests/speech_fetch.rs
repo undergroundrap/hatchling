@@ -57,6 +57,26 @@ fn say(words: &str) {
     let _ = writeln!(std::io::stdout(), "{words}");
 }
 
+/// Runs this program again for the one test `name`, as `case`, from a shell
+/// that does `then` once it has started: what it said.
+fn asked_by_a_shell(name: &str, case: &str, then: &str) -> Result<String, Box<dyn Error>> {
+    let again = r#""$0" --exact "$1" --nocapture --test-threads=1 &"#;
+    let ended = Command::new("sh")
+        .args(["-c", &format!("{again} {then}")])
+        .arg(std::env::current_exe()?)
+        .arg(name)
+        .env(CASE, case)
+        .stdin(Stdio::null())
+        .output()?;
+    Ok(String::from_utf8(ended.stdout)?)
+}
+
+/// Takes away the signal that ends this process with its parent, as one that's
+/// been taken over could.
+fn cling() -> bool {
+    rustix::process::set_parent_process_death_signal(None).is_ok()
+}
+
 /// What's shut in, in this process: it says what it sees. `outside` is the
 /// process that shut it in.
 fn look(outside: u32) -> std::io::Result<()> {
@@ -79,11 +99,22 @@ fn look(outside: u32) -> std::io::Result<()> {
     say(&format!("own session {own}"));
     let terminal = std::fs::File::open("/dev/tty").is_ok();
     say(&format!("terminal {terminal}"));
+    for line in std::fs::read_to_string("/proc/self/limits")?.lines() {
+        say(&line.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    let other = std::env::temp_dir().join(format!("hatchling-shut-in-other-{outside}"));
+    let wrote = std::fs::write(&other, b"x").is_ok();
+    let _ = std::fs::remove_file(&other);
+    say(&format!("wrote another file {wrote}"));
+    let ran = Command::new("true").status().is_ok();
+    say(&format!("ran a program {ran}"));
     Ok(())
 }
 
 /// The case this process was run again for.
 fn run_case(case: &str) -> Result<(), Box<dyn Error>> {
+    // The test runner leaves its own line open.
+    say("");
     let user = hatchling_sys::subid::local_account(FETCH_USER)?.ok_or("there's no such user")?;
     let parent = i32::try_from(std::os::unix::process::parent_id())?;
     let me = std::process::id();
@@ -93,8 +124,31 @@ fn run_case(case: &str) -> Result<(), Box<dyn Error>> {
         "looks" => shut_in(user, parent, MOST, long, || look(me).map_or(1, |()| 7)),
         // What's left running keeps the pipe this test reads to the end.
         "leaves something running" => shut_in(user, parent, MOST, long, || {
-            let left = Command::new("sh").args(["-c", "sleep 300 &"]).status();
-            left.map_or(1, |_| 3)
+            match hatchling_sys::fork() {
+                Ok(hatchling_sys::ForkResult::Child) => {
+                    say(&format!("left {}", cling()));
+                    std::thread::sleep(long);
+                    0
+                }
+                Ok(hatchling_sys::ForkResult::Parent { child }) => {
+                    std::thread::sleep(Duration::from_millis(500));
+                    // Dropped, it would be killed here, and not by the end of
+                    // the namespace.
+                    std::mem::forget(child);
+                    3
+                }
+                Err(_) => 1,
+            }
+        }),
+        "clings" => shut_in(user, parent, MOST, long, || {
+            say(&format!("clings {}", cling()));
+            std::thread::sleep(long);
+            0
+        }),
+        "waits" => shut_in(user, parent, MOST, long, || {
+            say("waits");
+            std::thread::sleep(long);
+            0
         }),
         "writes too much" => {
             let mut to = std::fs::File::create_new(&file)?;
@@ -149,13 +203,30 @@ fn what_fetches_for_root_is_shut_in() {
         "NoNewPrivs: 1",
         "own session true",
         "terminal false",
+        &format!("Max file size {MOST} {MOST} bytes"),
+        "Max address space 1073741824 1073741824 bytes",
+        "Max processes 16 16 processes",
+        "Max open files 64 64 files",
         "ended Ok(7)",
     ] {
         assert!(said.lines().any(|said| said == line), "{line}: {said}");
     }
 
+    if hatchling_sys::landlock::landlock_abi().is_some() {
+        assert!(said.contains("wrote another file false"), "{said}");
+        assert!(said.contains("ran a program false"), "{said}");
+    }
+
     let said = case("leaves something running");
+    assert!(said.contains("left true"), "{said}");
     assert!(said.contains("ended Ok(3)"), "{said}");
+
+    // Whoever asked ends, and then what keeps the fetcher itself is killed:
+    // each time it's gone at once, and with it the pipe these read to the end.
+    let said = asked_by_a_shell(NAME, "clings", "sleep 2").unwrap();
+    assert!(said.contains("clings true"), "{said}");
+    let said = asked_by_a_shell(NAME, "waits", "sleep 2; kill -9 $!").unwrap();
+    assert!(said.contains("waits"), "{said}");
 
     let said = case("writes too much");
     let wrote = format!("wrote {MOST}\n");

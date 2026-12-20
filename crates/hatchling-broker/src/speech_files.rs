@@ -10,10 +10,12 @@
 //!   name ([`place`]). A fetcher that was taken over can give root wrong bytes,
 //!   and root refuses them.
 //! - **Shut in.** The fetcher has a user nothing else runs as, so there's no
-//!   other process it may signal or read; no terminal; and kernel limits on its
-//!   memory and on the file it writes. It's the first process of a pid
-//!   namespace: when it ends, or its time does, or whoever asked for it, all it
-//!   started ends too ([`shut_in`]).
+//!   other process it may signal or look into; no terminal; kernel limits on
+//!   its memory and on the file it writes; and no other file it may write, nor
+//!   program it may run (Landlock, where the kernel has it). It's the first
+//!   process of a pid namespace: when it ends, or its time does, or whoever
+//!   asked for it, all it started ends too ([`shut_in`]). It does have the
+//!   network, this machine's own services included, as any program here does.
 //! - **Why a copy.** The placed file is one the fetcher never held.
 //! - **One at a time.** A call holds the directory, so two can't mix their
 //!   files.
@@ -23,7 +25,7 @@
 //!   fetches the rest. A file already in place and whole isn't fetched again.
 
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{BufRead as _, BufReader, Read, Seek as _, Write};
+use std::io::{Read, Seek as _, Write};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -57,6 +59,9 @@ const FETCH_MEMORY: u64 = 1024 * 1024 * 1024;
 /// The processes and threads the fetcher's user may have. It needs one.
 const FETCH_PROCESSES: u64 = 16;
 
+/// One more than the highest descriptor the fetcher may open.
+const FETCH_FILES: u64 = 64;
+
 /// The longest the fetcher may run: the download's own time, and a little for
 /// it to say it was too slow.
 const FETCH_TIME: Duration = DOWNLOAD_TIME.saturating_add(Duration::from_secs(60));
@@ -64,8 +69,11 @@ const FETCH_TIME: Duration = DOWNLOAD_TIME.saturating_add(Duration::from_secs(60
 /// The least time between two words of how far a download has come.
 const WORD_EVERY: Duration = Duration::from_millis(500);
 
-/// The longest line read from the fetcher.
-const MAX_LINE_BYTES: u64 = 512;
+/// The most that's kept of a line from the fetcher.
+const MAX_LINE_BYTES: usize = 512;
+
+/// The most a pipe holds: what's read of one once its writer has ended.
+const PIPE_BYTES: usize = 64 * 1024;
 
 /// What a line of the fetcher's that says why it failed starts with. Its
 /// others are how many bytes it holds.
@@ -129,8 +137,9 @@ pub enum Stands {
     Missing,
 }
 
-/// How `file` stands in `dir`: all of it is read. A link, or a file others can
-/// write, isn't the one pinned whatever it holds.
+/// How `file` stands in `dir`: all of it is read. A link, a file of another
+/// owner than `dir`'s, one others can write or one they can't read isn't right,
+/// whatever it holds.
 ///
 /// # Errors
 ///
@@ -146,7 +155,9 @@ pub fn stands(dir: &Path, file: &SpeechFile) -> Result<Stands, String> {
     if seen.is_dir() {
         return Err(format!("{} is a directory: remove it", path.display()));
     }
-    if !seen.is_file() || seen.mode() & 0o022 != 0 || seen.len() != file.size {
+    let owner = std::fs::metadata(dir).map_err(said)?.uid();
+    let kept = seen.is_file() && seen.uid() == owner && seen.mode() & 0o066 == 0o044;
+    if !kept || seen.len() != file.size {
         return Ok(Stands::Wrong);
     }
     let mut found = File::open(&path).map_err(said)?;
@@ -351,36 +362,51 @@ pub fn fetched_by(
         .stderr(Stdio::null())
         .spawn()
         .map_err(failed)?;
-    let mut why = None;
-    let mut last: Option<Instant> = None;
-    if let Some(out) = child.stdout.take() {
-        let mut out = BufReader::new(out);
-        loop {
-            let mut line = Vec::new();
-            match out
-                .by_ref()
-                .take(MAX_LINE_BYTES)
-                .read_until(b'\n', &mut line)
-            {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+    let watch = match hatchling_sys::watch_child(child.id()) {
+        Ok(watch) => watch,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error.to_string());
+        }
+    };
+    let mut heard = Heard {
+        size: file.size,
+        said,
+        last: None,
+        why: None,
+    };
+    if let Some(mut out) = child.stdout.take() {
+        let mut line = Vec::new();
+        let mut piece = vec![0; PIPE_BYTES];
+        // Once it has ended, what it said is in the pipe already. Something it
+        // left behind may hold the pipe open, and isn't waited for.
+        let mut left = PIPE_BYTES;
+        while left > 0 {
+            let (readable, ended) = watch.readable_or_ended(out.as_fd());
+            if !readable {
+                break;
             }
-            let line = String::from_utf8_lossy(&line);
-            if let Some(reason) = line.strip_prefix(FAILED) {
-                why = Some(
-                    reason
-                        .chars()
-                        .filter(|c| matches!(c, ' '..='~'))
-                        .collect::<String>(),
-                );
-            } else if let Ok(held) = line.trim().parse::<u64>() {
-                if held >= file.size || last.is_none_or(|last| last.elapsed() >= WORD_EVERY) {
-                    said(held.min(file.size));
-                    last = Some(Instant::now());
+            let read = out.read(&mut piece).unwrap_or(0);
+            let got = piece.get(..read).unwrap_or_default();
+            if got.is_empty() {
+                break;
+            }
+            for &byte in got {
+                if byte == b'\n' {
+                    heard.line(&line);
+                    line.clear();
+                } else if line.len() < MAX_LINE_BYTES {
+                    line.push(byte);
                 }
             }
+            if ended {
+                left = left.saturating_sub(read);
+            }
         }
+        heard.line(&line);
     }
+    let why = heard.why;
     let ended = child
         .wait()
         .map_err(|error| format!("the download couldn't be waited for: {error}"))?;
@@ -388,6 +414,38 @@ pub fn fetched_by(
         return Ok(());
     }
     Err(why.unwrap_or_else(|| format!("the download ended without saying why ({ended})")))
+}
+
+/// What's been heard of a fetcher.
+struct Heard<'s> {
+    /// The size of the file it fetches.
+    size: u64,
+    /// What's told how much it holds.
+    said: &'s mut dyn FnMut(u64),
+    /// What that was last told, and when.
+    last: Option<(u64, Instant)>,
+    /// Why it failed, if it said.
+    why: Option<String>,
+}
+
+impl Heard<'_> {
+    /// Takes a line: how much it holds, passed on now and then and when it's
+    /// the whole file, or why it failed. Any other is nothing.
+    fn line(&mut self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line);
+        if let Some(reason) = line.strip_prefix(FAILED) {
+            self.why = Some(reason.chars().filter(|c| matches!(c, ' '..='~')).collect());
+        } else if let Ok(held) = line.trim().parse::<u64>() {
+            let held = held.min(self.size);
+            let due = self.last.is_none_or(|(was, at)| {
+                was != held && (held == self.size || at.elapsed() >= WORD_EVERY)
+            });
+            if due {
+                (self.said)(held);
+                self.last = Some((held, Instant::now()));
+            }
+        }
+    }
 }
 
 /// `hatchling-broker speech-fetch <name> <pid>`: fetches that file into this
@@ -435,9 +493,10 @@ fn fetch_for(args: &[String]) -> Result<i32, String> {
 }
 
 /// Runs `run` as `user`, its uid and gid, in a process with no rights, no
-/// terminal and no sight of any other, and gives the code it ended with.
+/// terminal and no say over any other, and gives the code it ended with.
 ///
-/// It may write no file longer than `bytes`. It ends by `time`, or when
+/// It may write only to files it's handed, none longer than `bytes`, and run no
+/// program: that's Landlock's, where the kernel has it. It ends by `time`, or when
 /// `parent`, this process's, does, and with it all it started: it's the first
 /// process of a pid namespace. This process stays outside as root, and touches
 /// nothing `run` brings.
@@ -463,6 +522,7 @@ pub fn shut_in(
         hatchling_sys::hold_to(Limit::FileSize, bytes)?;
         hatchling_sys::hold_to(Limit::AddressSpace, FETCH_MEMORY)?;
         hatchling_sys::hold_to(Limit::Processes, FETCH_PROCESSES)?;
+        hatchling_sys::hold_to(Limit::OpenFiles, FETCH_FILES)?;
         hatchling_sys::unshare_pid()?;
         Ok((parent, hatchling_sys::self_pidfd()?, hatchling_sys::fork()?))
     };
@@ -472,7 +532,8 @@ pub fn shut_in(
             // Changing user takes away the signal that ends it with its
             // parent, so that's asked for again after.
             let shut = hatchling_sys::drop_to(uid, gid)
-                .and_then(|()| hatchling_sys::set_pdeathsig(me.as_fd()));
+                .and_then(|()| hatchling_sys::set_pdeathsig(me.as_fd()))
+                .and_then(|()| only_reads());
             hatchling_sys::exit_child(match shut {
                 Ok(()) => run(),
                 Err(error) => {
@@ -481,14 +542,22 @@ pub fn shut_in(
                 }
             })
         }
-        ForkResult::Parent { child } => {
-            parent.exit_with_parent(1);
-            child
-                .wait_deadline(time)
-                .map(hatchling_sys::child_exit_code)
-                .map_err(|_| String::from("the download didn't end in time"))
-        }
+        ForkResult::Parent { child } => child
+            .wait_with_parent(&parent, time)
+            .map(hatchling_sys::child_exit_code)
+            .map_err(|_| String::from("the download didn't end in time")),
     }
+}
+
+/// Holds this process, for good, to reading files: it may open none to write,
+/// and run none. A kernel without Landlock leaves it to its user's rights.
+fn only_reads() -> Result<(), hatchling_sys::Error> {
+    use hatchling_sys::landlock::{Access, Confinement};
+    let Some(mut held) = Confinement::new()? else {
+        return Ok(());
+    };
+    held.allow(Path::new("/"), Access::Read)?;
+    held.restrict_self()
 }
 
 /// Fetches `file` into `part` with `download`, saying to `out` how many bytes it

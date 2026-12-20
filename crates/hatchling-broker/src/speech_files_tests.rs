@@ -143,10 +143,11 @@ fn a_file_that_isnt_the_one_pinned_is_replaced() {
     }
 }
 
-/// A link, or a file others can write, could change after it's looked at, so
-/// neither is the file pinned, whatever it holds.
+/// A link, or a file others can write, could change after it's looked at, and
+/// one others can't read is no use to the service: none is right, whatever it
+/// holds.
 #[test]
-fn a_link_or_a_file_others_can_write_is_replaced() {
+fn a_link_or_a_file_with_another_mode_is_replaced() {
     let dir = Dir::new("link");
     let other = Dir::new("link-to");
     other.write("mine", b"hello");
@@ -157,7 +158,7 @@ fn a_link_or_a_file_others_can_write_is_replaced() {
     assert!(placed.is_file());
     assert_eq!(stands(&dir.0, &HELLO), Ok(Stands::Right));
 
-    for mode in [0o664, 0o646] {
+    for mode in [0o664, 0o646, 0o600, 0o640, 0o604] {
         allow(&dir.0.join("hello.onnx"), mode);
         assert_eq!(stands(&dir.0, &HELLO), Ok(Stands::Wrong), "{mode:o}");
     }
@@ -342,7 +343,7 @@ fn the_fetcher_gets_a_name_and_a_file_and_nothing_else() {
     fetched_by(
         fetcher(
             "printf '%s %s %s %s' \"$0\" \"$1\" \"$2\" \"$HATCHLING_SECRET\" >&0
-             echo 2; echo 3; sleep 0.6; echo 4; echo 900",
+             echo 2; echo 3; sleep 0.6; echo 4; echo 900; echo 4; echo 900; echo 901",
         ),
         &HELLO,
         &part,
@@ -354,7 +355,7 @@ fn the_fetcher_gets_a_name_and_a_file_and_nothing_else() {
     assert_eq!(
         said,
         [2, 4, 5],
-        "now and then, and never more than the file"
+        "now and then, the whole once, and never more"
     );
 }
 
@@ -376,6 +377,23 @@ fn the_fetcher_inherits_no_open_file() {
         fetched_by(fetcher(&look), &HELLO, &part, &mut |_| {}),
         Ok(())
     );
+}
+
+/// What a fetcher leaves behind may hold its pipe: once it has ended, that's
+/// not waited for.
+#[test]
+fn a_pipe_held_open_is_not_waited_for() {
+    let dir = Dir::new("holds");
+    let part = File::create(dir.0.join("part")).unwrap();
+    let started = Instant::now();
+    let ended = fetched_by(
+        fetcher("sleep 20 & echo 'failed: it went'; exit 1"),
+        &HELLO,
+        &part,
+        &mut |_| {},
+    );
+    assert_eq!(ended, Err(String::from("it went")));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 /// What the fetcher says talks to the network, so it's shown as plain text and
