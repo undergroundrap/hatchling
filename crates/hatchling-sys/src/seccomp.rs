@@ -459,7 +459,7 @@ const IOCTL_REQUESTS: [u32; 6] = [
 /// `pwritev2`, the write that `preadv2` reads with, to a descriptor the
 /// cell holds as `pwrite64` and `writev` do.
 #[cfg(target_arch = "x86_64")]
-const CLI_CALLS: [&str; 63] = [
+const CLI_CALLS: [&str; 62] = [
     "open",
     "stat",
     "lstat",
@@ -503,7 +503,6 @@ const CLI_CALLS: [&str; 63] = [
     "sched_getparam",
     "sched_getscheduler",
     "listxattr",
-    "restart_syscall",
     "clock_nanosleep",
     "epoll_ctl",
     "inotify_add_watch",
@@ -808,6 +807,11 @@ impl SeccompProfile {
         }
         #[cfg(target_arch = "x86_64")]
         profile.allow("arch_prctl")?;
+        // How the kernel goes on with a wait in `poll` after the process was
+        // stopped or frozen, as when the machine sleeps. It can only resume
+        // the caller's own interrupted call, here one already allowed (#1365).
+        #[cfg(target_arch = "x86_64")]
+        profile.allow("restart_syscall")?;
         // aarch64 has no `access` syscall (it is `faccessat` there);
         // the table carries no entry, so this stays x86_64-only.
         #[cfg(target_arch = "x86_64")]

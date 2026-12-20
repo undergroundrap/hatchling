@@ -16,6 +16,7 @@
 
 pub(crate) mod common;
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -656,39 +657,10 @@ fn the_binary_says_by_its_status_whether_its_steps_ran_out_as_it_answered() {
     };
     let run = |name: &str, steps: &str, said: &str| {
         let server = LocalServer::start(vec![probe_reply(), fetch(), text_reply(said)]);
-        let broker = local_broker(name, server.port);
-        let uid = rustix::process::getuid().as_raw().to_string();
-        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hatchling-agent"))
-            .args(["run", "count to two"])
-            .env("HATCHLING_CELL_ID", "cell-local")
-            .env("HATCHLING_BROKER_SOCKET", &broker.socket_path)
-            .env("HATCHLING_BROKER_UID", &uid)
-            .env("HATCHLING_LOG_LEVEL", "error")
-            .env(
-                "HATCHLING_MODEL_ENDPOINT",
-                format!("http://localhost:{}/v1", server.port),
-            )
-            .env("HATCHLING_MODEL_NAME", "local-model")
-            .env("HATCHLING_MODEL_CONTEXT_WINDOW", "32768")
-            .env("HATCHLING_MODEL_MAX_STEPS", steps)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        // A run that hangs is a failure, not a slow test.
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while child.try_wait().unwrap().is_none() {
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let output = child.wait_with_output().unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
+        run_binary(
+            name,
+            server.port,
+            &[("HATCHLING_MODEL_MAX_STEPS", String::from(steps))],
         )
     };
     let spent = i32::from(hatchling_core::run_failure::ANSWERED_OUT_OF_STEPS);
@@ -710,44 +682,63 @@ fn run_binary(name: &str, port: u16, extra: &[(&str, String)]) -> (Option<i32>, 
 }
 
 /// The agent's binary, run to its end against `broker` and the local
-/// server at `port`, as [`run_binary`] runs it.
+/// server at `port`, as [`run_binary`] runs it: under the filter a cell's agent
+/// has, put on as the cell does, so a call it isn't allowed ends it here too.
+/// Its status is then 159.
 fn run_against(
     broker: &FixtureBroker,
     port: u16,
     extra: &[(&str, String)],
 ) -> (Option<i32>, String, String) {
+    use hatchling_sys::process::{ForkResult, child_exit_code, exit_child, fork, set_no_new_privs};
+    use hatchling_sys::seccomp::{SeccompProfile, install};
+    use std::os::unix::process::CommandExt as _;
+
+    let said = std::path::PathBuf::from(format!("{}.said", broker.socket_path));
+    let erred = std::path::PathBuf::from(format!("{}.erred", broker.socket_path));
     let uid = rustix::process::getuid().as_raw().to_string();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_hatchling-agent"))
-        .args(["run", "count to two"])
-        .env("HATCHLING_CELL_ID", "cell-local")
-        .env("HATCHLING_BROKER_SOCKET", &broker.socket_path)
-        .env("HATCHLING_BROKER_UID", &uid)
-        .env("HATCHLING_LOG_LEVEL", "error")
-        .env(
-            "HATCHLING_MODEL_ENDPOINT",
-            format!("http://localhost:{port}/v1"),
-        )
-        .env("HATCHLING_MODEL_NAME", "local-model")
-        .env("HATCHLING_MODEL_CONTEXT_WINDOW", "32768")
-        .envs(extra.iter().map(|(name, value)| (*name, value.as_str())))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    // A run that hangs is a failure, not a slow test.
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            break;
+    let child = match fork().unwrap() {
+        ForkResult::Parent { child } => child,
+        ForkResult::Child => {
+            let (Ok(out), Ok(err)) = (File::create(&said), File::create(&erred)) else {
+                exit_child(99);
+            };
+            let held = rustix::stdio::dup2_stdout(&out).is_ok()
+                && rustix::stdio::dup2_stderr(&err).is_ok()
+                && set_no_new_privs().is_ok()
+                && SeccompProfile::agent().is_ok_and(|profile| install(&profile).is_ok());
+            if !held {
+                exit_child(98);
+            }
+            let _error = std::process::Command::new(env!("CARGO_BIN_EXE_hatchling-agent"))
+                .args(["run", "count to two"])
+                .env("HATCHLING_CELL_ID", "cell-local")
+                .env("HATCHLING_BROKER_SOCKET", &broker.socket_path)
+                .env("HATCHLING_BROKER_UID", &uid)
+                .env("HATCHLING_LOG_LEVEL", "error")
+                .env(
+                    "HATCHLING_MODEL_ENDPOINT",
+                    format!("http://localhost:{port}/v1"),
+                )
+                .env("HATCHLING_MODEL_NAME", "local-model")
+                .env("HATCHLING_MODEL_CONTEXT_WINDOW", "32768")
+                .envs(extra.iter().map(|(name, value)| (*name, value.as_str())))
+                .exec();
+            exit_child(97);
         }
-        std::thread::sleep(Duration::from_millis(20));
+    };
+    // A run that hangs is a failure, not a slow test.
+    let status = child.wait_deadline(Duration::from_secs(60));
+    let read = |path| String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned();
+    let (answer, errors) = (read(&said), read(&erred));
+    for path in [said, erred] {
+        let _ = std::fs::remove_file(path);
     }
-    let output = child.wait_with_output().unwrap();
+    assert!(status.is_ok(), "it didn't end: {status:?}: {errors}");
     (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+        status.ok().map(child_exit_code),
+        answer.trim().to_owned(),
+        errors,
     )
 }
 

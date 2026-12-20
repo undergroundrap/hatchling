@@ -16,7 +16,7 @@ Stopping a run still ends it at once, as Stop ends the cell it runs in. The brok
 - **The chat doesn't say it's waiting**, and a run that ends because of a 429 still says to check that the model is running ([#656](https://github.com/undergroundrap/hatchling/issues/656)). Both come next.
 - OpenAI's `insufficient_quota`, when it comes as an event on the Responses API, and a Chat Completions stream's errors that name their code in words, aren't read as what they are. Neither was before.
 
-It hasn't been seen with a real provider's 429, which can't be caused on purpose. The tests use a server of their own, through the real agent binary.
+It hasn't been seen with a real provider's 429, which can't be caused on purpose. The tests use a server of their own, through the real agent binary. **They ran it without the filter its cell puts on it, which refused the call it waited with: until [#1365](https://github.com/undergroundrap/hatchling/issues/1365) a real run ended at its first wait.**
 
 ## Found before the gate
 
