@@ -122,21 +122,17 @@ fn run_case(case: &str) -> Result<(), Box<dyn Error>> {
     let file = std::env::temp_dir().join(format!("hatchling-shut-in-{me}"));
     let ended = match case {
         "looks" => shut_in(user, parent, MOST, long, || look(me).map_or(1, |()| 7)),
-        // What's left running keeps the pipe this test reads to the end.
-        "leaves something running" => shut_in(user, parent, MOST, long, || {
+        // What's left running would keep the pipe this test reads to the end.
+        "starts another" => shut_in(user, parent, MOST, long, || {
             match hatchling_sys::fork() {
                 Ok(hatchling_sys::ForkResult::Child) => {
-                    say(&format!("left {}", cling()));
                     std::thread::sleep(long);
                     0
                 }
-                Ok(hatchling_sys::ForkResult::Parent { .. }) => {
-                    std::thread::sleep(Duration::from_millis(500));
-                    // Ending here keeps the child from being dropped, which
-                    // would kill it before the end of the namespace does.
-                    hatchling_sys::exit_child(3)
-                }
-                Err(_) => 1,
+                // Ending here keeps the child from being dropped, which would
+                // kill it.
+                Ok(hatchling_sys::ForkResult::Parent { .. }) => hatchling_sys::exit_child(3),
+                Err(_) => 4,
             }
         }),
         "clings" => shut_in(user, parent, MOST, long, || {
@@ -204,7 +200,7 @@ fn what_fetches_for_root_is_shut_in() {
         "terminal false",
         &format!("Max file size {MOST} {MOST} bytes"),
         "Max address space 1073741824 1073741824 bytes",
-        "Max processes 16 16 processes",
+        "Max processes 1 1 processes",
         "Max open files 64 64 files",
         "ended Ok(7)",
     ] {
@@ -216,9 +212,8 @@ fn what_fetches_for_root_is_shut_in() {
         assert!(said.contains("ran a program false"), "{said}");
     }
 
-    let said = case("leaves something running");
-    assert!(said.contains("left true"), "{said}");
-    assert!(said.contains("ended Ok(3)"), "{said}");
+    let said = case("starts another");
+    assert!(said.contains("ended Ok(4)"), "{said}");
 
     // Whoever asked ends, and then what keeps the fetcher itself is killed:
     // each time it's gone at once, and with it the pipe these read to the end.

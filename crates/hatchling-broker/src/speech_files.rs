@@ -56,8 +56,9 @@ pub const FETCH_USER: &str = "hatchling-fetch";
 /// The memory the fetcher may map: it holds a piece of a file at a time.
 const FETCH_MEMORY: u64 = 1024 * 1024 * 1024;
 
-/// The processes and threads the fetcher's user may have. It needs one.
-const FETCH_PROCESSES: u64 = 16;
+/// The processes and threads the fetcher's user may have: itself, so it can't
+/// get round the limit on its memory with more of them.
+const FETCH_PROCESSES: u64 = 1;
 
 /// One more than the highest descriptor the fetcher may open.
 const FETCH_FILES: u64 = 64;

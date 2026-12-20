@@ -770,8 +770,10 @@ impl ChildWatch {
     /// whether each has. One that can't be asked is taken as ended.
     #[must_use]
     pub fn readable_or_ended(&self, fd: BorrowedFd<'_>) -> (bool, bool) {
-        match crate::fds::wait_readable(&[fd, self.0.as_fd()]).as_deref() {
-            Ok(&[readable, ended]) => (readable, ended),
+        // The child first: all that one wrote is there by the time it's seen to
+        // have ended, and `fd` is looked at after.
+        match crate::fds::wait_readable(&[self.0.as_fd(), fd]).as_deref() {
+            Ok(&[ended, readable]) => (readable, ended),
             Ok(_) | Err(_) => (false, true),
         }
     }
