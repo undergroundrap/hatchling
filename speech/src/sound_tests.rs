@@ -96,6 +96,16 @@ fn too_little_sound_has_no_frames() {
 }
 
 #[test]
+fn bytes_are_heard_from_minus_one_to_one() {
+    assert_eq!(
+        from_bytes(b"\0\0\0\x80\0\x40\x01\0").unwrap(),
+        [0.0, -1.0, 0.5, 1.0 / 32768.0]
+    );
+    assert_eq!(from_bytes(b"\0\0\0"), None);
+    assert_eq!(from_bytes(b"").unwrap(), Vec::<f32>::new());
+}
+
+#[test]
 fn silence_is_only_numbers() {
     let (bands, _) = Bands::default().of(&vec![0.0; RATE]);
     assert!(bands.iter().all(|value| value.is_finite()));

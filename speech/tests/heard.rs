@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use hatchling_speech::listener::Listener;
+use hatchling_speech::sound::from_bytes;
 
 /// The words of `text`, without marks or capitals.
 fn words(text: &str) -> Vec<String> {
@@ -30,11 +31,7 @@ fn the_words_in_a_recording_are_heard() {
             continue;
         }
         let bytes = std::fs::read(&path).unwrap();
-        let (samples, _) = bytes.as_chunks::<2>();
-        let sound: Vec<f32> = samples
-            .iter()
-            .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
-            .collect();
+        let sound = from_bytes(&bytes).unwrap();
         let said = std::fs::read_to_string(path.with_extension("txt")).unwrap();
         assert_eq!(
             words(&listener.words(&sound).unwrap()),

@@ -199,6 +199,19 @@ const fn narrow(value: f64) -> f32 {
     value as f32
 }
 
+/// The sound in `bytes`: 16-bit samples, the lowest byte first. None if they
+/// end in half a sample.
+#[must_use]
+pub fn from_bytes(bytes: &[u8]) -> Option<Vec<f32>> {
+    let (samples, left) = bytes.as_chunks::<2>();
+    left.is_empty().then(|| {
+        samples
+            .iter()
+            .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
+            .collect()
+    })
+}
+
 /// Where to cut `sound`, which is longer than `most` samples: in the middle of
 /// its quietest fifth of a second in the last third before `most`, so a word
 /// isn't cut in two if there's any pause to cut at.

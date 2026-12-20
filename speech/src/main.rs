@@ -1,14 +1,16 @@
-//! `hatchling-speech listen <models>`: reads a recording on its input, 16-bit
-//! samples at 16 kHz, and writes the words in it.
+//! `hatchling-speech listen <models>`: recordings come on its input and the
+//! words in each go to its output, in the pieces of [`wire`]. It says it's
+//! ready with one empty piece, and ends when its input does.
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
 use hatchling_speech::listener::Listener;
-use hatchling_speech::sound::RATE;
+use hatchling_speech::sound::{RATE, from_bytes};
+use hatchling_speech::wire;
 
-/// The longest recording taken, in bytes: a minute.
+/// The longest recording taken at once, in bytes: a minute.
 const MOST: usize = 60 * RATE * 2;
 
 fn main() -> ExitCode {
@@ -21,14 +23,7 @@ fn main() -> ExitCode {
         )),
     };
     match done {
-        Ok(words) => {
-            let written = writeln!(std::io::stdout(), "{words}");
-            if written.is_ok() {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
+        Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
             let _ = writeln!(std::io::stderr(), "hatchling-speech: {why}");
             ExitCode::FAILURE
@@ -36,29 +31,23 @@ fn main() -> ExitCode {
     }
 }
 
-/// The words in what's on the input, by the model in `models`.
-fn listen(models: &Path) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    let most = u64::try_from(MOST).unwrap_or(u64::MAX);
-    std::io::stdin()
-        .take(most + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("the recording: {error}"))?;
-    if bytes.len() > MOST {
-        return Err(String::from("the recording is longer than a minute"));
-    }
-    let (samples, left) = bytes.as_chunks::<2>();
-    if !left.is_empty() {
-        return Err(String::from("the recording ends in half a sample"));
-    }
-    let sound: Vec<f32> = samples
-        .iter()
-        .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32768.0)
-        .collect();
+/// Answers each recording that comes with its words, by the model in `models`.
+fn listen(models: &Path) -> Result<(), String> {
     // Half the processors: the rest of the machine is in use during a call.
     let threads =
         std::thread::available_parallelism().map_or(1, |all| all.get().div_ceil(2).min(8));
-    Listener::open(models, threads)
-        .and_then(|listener| listener.words(&sound))
-        .map_err(|error| format!("{error:#}"))
+    let listener = Listener::open(models, threads).map_err(|error| format!("{error:#}"))?;
+    let (mut from, mut to) = (std::io::stdin().lock(), std::io::stdout().lock());
+    let unsaid = |error: std::io::Error| format!("the words weren't taken: {error}");
+    wire::write(&mut to, b"").map_err(unsaid)?;
+    while let Some(sound) =
+        wire::read(&mut from, MOST).map_err(|error| format!("a recording: {error}"))?
+    {
+        let sound = from_bytes(&sound).ok_or("a recording ends in half a sample")?;
+        let words = listener
+            .words(&sound)
+            .map_err(|error| format!("{error:#}"))?;
+        wire::write(&mut to, words.as_bytes()).map_err(unsaid)?;
+    }
+    Ok(())
 }
