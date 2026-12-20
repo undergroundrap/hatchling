@@ -15,9 +15,10 @@ export type CallView = {
     /** Words that were heard and not sent, empty if none could be made out: untrusted text, shown as text. Null once something is sent. */
     readonly unsent: string | null;
 } | {
-    /** It ended, or never started, and not by the owner: why. */
+    /** It ended, or never started, and not by a button: why, and whether the owner's own words ended it. */
     readonly kind: 'over';
     readonly detail: string;
+    readonly asked: boolean;
 };
 export interface CallPort {
     /** Whether a call may be made in `chatId`: the main chat alone. */

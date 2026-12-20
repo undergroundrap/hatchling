@@ -351,7 +351,7 @@ test('the Call button is there when a call can be made, and only then', () => {
     const made = page({ kind: 'none' });
     callButton(made).press();
     assert.deepEqual(made.asked, ['start']);
-    assert.notEqual(callButton(page({ kind: 'over', detail: 'x' })), null);
+    assert.notEqual(callButton(page({ kind: 'over', detail: 'x', asked: false })), null);
     for (const [view, where] of [[on({}), {}], [{ kind: 'none' }, { chat: 'other' }], [{ kind: 'none' }, { connection: 'offline' }], [{ kind: 'none' }, { paused: { by: 'owner' } }]])
         assert.equal(callButton(page(view, where)), null);
     assert.equal(callButton({ ui: { chatId: 'main' } }), null);
@@ -379,11 +379,14 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.equal(named(callNote(page(on({ phase: 'microphone' }))), 'call-mute'), undefined, 'there is none to let go of yet');
     assert.equal(callNote(page({ kind: 'none' })), null);
     assert.equal(callNote({}), null);
-    const over = page({ kind: 'over', detail: 'The call is over.' });
+    const over = page({ kind: 'over', detail: 'The call is over.', asked: false });
     const last = callNote(over);
     assert.match(text(last), /is over/u);
     named(last, 'call-dismiss').press();
     assert.deepEqual(over.asked, ['dismiss']);
+    // An end the owner asked for is no failure.
+    for (const asked of [true, false])
+        assert.equal(/failed/u.test(callNote(page({ kind: 'over', detail: 'x', asked })).attributes.get('class')), !asked);
 });
 test('the keyboard goes on from a button that goes as it’s used', () => {
     const shown = (view) => {
@@ -399,7 +402,7 @@ test('the keyboard goes on from a button that goes as it’s used', () => {
     for (const [view, id] of [
         [on({ phase: 'microphone' }), 'call-note'],
         [on({ phase: 'speaking' }), 'call-note'],
-        [{ kind: 'over', detail: 'x' }, 'call-note'],
+        [{ kind: 'over', detail: 'x', asked: false }, 'call-note'],
         [{ kind: 'none' }, 'main'],
     ]) {
         shown(view);
@@ -409,7 +412,7 @@ test('the keyboard goes on from a button that goes as it’s used', () => {
         ['call-hush', on({ phase: 'speaking' }), on({}), 'call-note'],
         ['call-mute', on({}), on({ muted: true }), 'call-mute'],
         ['call-end', on({}), { kind: 'none' }, 'main'],
-        ['call-dismiss', { kind: 'over', detail: 'x' }, { kind: 'none' }, 'main'],
+        ['call-dismiss', { kind: 'over', detail: 'x', asked: false }, { kind: 'none' }, 'main'],
     ]) {
         shown(before);
         named(root, id).focus();

@@ -173,7 +173,7 @@ export class LiveCall implements CallPort {
         switch (update.told) {
             case 'state':
                 if (update.now.state === 'over')
-                    this.#letGo({ kind: 'over', detail: ENDED[update.now.why] });
+                    this.#letGo({ kind: 'over', detail: ENDED[update.now.why], asked: update.now.why === 'ended' });
                 else
                     this.#change({ phase: update.now.state });
                 return;
@@ -232,7 +232,7 @@ export class LiveCall implements CallPort {
         if (calling !== this.#calling)
             return;
         this.#hangUp(calling);
-        this.#letGo({ kind: 'over', detail });
+        this.#letGo({ kind: 'over', detail, asked: false });
     }
     #hangUp(calling: Calling): void {
         if (calling.id !== undefined)

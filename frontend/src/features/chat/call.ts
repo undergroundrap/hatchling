@@ -44,7 +44,7 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     if (port === undefined || view === undefined || view.kind === 'none')
         return null;
     if (view.kind === 'over')
-        return note(' failed', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
+        return note(view.asked ? '' : ' failed', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon(view.asked ? 'phone' : 'warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
     const doing = (view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase];
     const unsent = view.unsent === null ? null : h('span', { class: 'call-unsent' }, ...(view.unsent === '' ? [' That couldn’t be made out. Please say it again.'] : [' Not sent, please say it again: ', h('bdi', {}, view.unsent)]));
     return note('', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('phone', 14)), h('span', { role: 'status' }, doing, unsent), view.phase === 'speaking' ? leadsOn(button('Stop speaking', () => port.hush(), { variant: 'link' }), 'call-hush') : null, view.phase === 'microphone' ? null : leadsOn(button(view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), { variant: 'link' }), 'call-mute'), leadsOn(button('End call', () => port.end(), { variant: 'link' }), 'call-end'));

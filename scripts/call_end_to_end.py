@@ -130,9 +130,11 @@ class Call:
 
 
 def given(log):
-    """The owner's last message, each time the model was given it."""
+    """The owner's last message, each time the model was given it, without
+    Hatchling's note before it, which has the time."""
     with open(log, encoding="utf-8") as lines:
-        return [json.loads(line[len(GIVEN):]) for line in lines if line.startswith(GIVEN)]
+        texts = [json.loads(line[len(GIVEN):]) for line in lines if line.startswith(GIVEN)]
+    return [text.split("</hatchling_note>\n\n")[-1] for text in texts]
 
 
 def talk(call, page, expect):
@@ -164,6 +166,8 @@ def talk(call, page, expect):
 
     call.say(BYE)
     expect(page.locator("#call-start")).to_be_visible(timeout=STEP_TIMEOUT_MS)
+    expect(page.locator(".call-note")).to_have_text("The call is over.")
+    page.locator("#call-dismiss").click()
     expect(page.locator(".call-note")).to_have_count(0)
     expect(call.sent).to_have_count(2)
 

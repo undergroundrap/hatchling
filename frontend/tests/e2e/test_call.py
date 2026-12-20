@@ -15,7 +15,7 @@ CALL = """() => {
     app.adapter.call = {
         takes: () => true, current: () => view, start: () => asked.push('start'),
         mute: muted => { asked.push(muted ? 'mute' : 'unmute'); window.__call({ muted }); },
-        hush: () => asked.push('hush'), end: () => { asked.push('end'); window.__call({ kind: 'over', detail: 'The call is over.' }); },
+        hush: () => asked.push('hush'), end: () => { asked.push('end'); window.__call({ kind: 'over', detail: 'The call is over.', asked: true }); },
         dismiss: () => { asked.push('dismiss'); view = { kind: 'none' }; app.render(); },
     };
     app.render();

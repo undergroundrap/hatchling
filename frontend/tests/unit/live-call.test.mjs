@@ -391,6 +391,7 @@ test('the broker ends it, and the page says why', async () => {
         told({ told: 'state', now: { state: 'over', why } });
         assert.equal(transport.actions().length, 1, 'it knows');
         assert.match(call.current().detail, words);
+        assert.equal(call.current().asked, why === 'ended');
         assert.deepEqual(mic.log, ['open', 'close']);
     }
 });
@@ -403,7 +404,7 @@ test('a piece out of step is let go of, and any other refusal ends the call', as
     transport.respond = () => ({ result: 'call_refused', reason: 'unknown_call' });
     mic.heard(Int16Array.of(1));
     await settle();
-    assert.deepEqual(call.current(), { kind: 'over', detail: 'The call is over.' });
+    assert.deepEqual(call.current(), { kind: 'over', detail: 'The call is over.', asked: false });
 });
 test('the connection lost, or the microphone, ends the call', async () => {
     const lost = await calling();
