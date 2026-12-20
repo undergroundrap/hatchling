@@ -223,7 +223,6 @@ fn the_helper_starts_speech_cells_only() {
     assert!(refusal(None).contains(SPEECH_CELL_SUBCOMMAND));
     let dir = std::env::temp_dir().join(format!("hatchling-speech-spec-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let spec = dir.join("spec.json");
     for (config, why) in [
         (String::from("{}"), "not a cell config"),
         (
@@ -231,7 +230,7 @@ fn the_helper_starts_speech_cells_only() {
             "speech cells only",
         ),
     ] {
-        std::fs::write(&spec, config).unwrap();
+        let [_, spec] = crate::run_launcher::spec_args("", &dir, &config).unwrap();
         let said = refusal(spec.to_str());
         assert!(said.contains(why), "{said}");
     }

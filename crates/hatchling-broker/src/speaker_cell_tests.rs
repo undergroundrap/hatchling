@@ -442,7 +442,8 @@ fn a_cell_speaks_until_it_ends_and_says_why() {
 /// What's stopped isn't being said, though the cell hasn't come to its end.
 #[test]
 fn one_thats_stopped_isnt_speaking() {
-    let mut cell = shell("printf '\\0\\0\\0\\0'; exec cat > /dev/null");
+    // No exec: the shell keeps the cell's output open, which would end it.
+    let mut cell = shell("printf '\\0\\0\\0\\0'; cat > /dev/null; true");
     assert_eq!(cell.ready(SOON), Ok(true));
     cell.say("hi").unwrap();
     cell.stop().unwrap();

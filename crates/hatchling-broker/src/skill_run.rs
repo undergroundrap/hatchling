@@ -523,7 +523,6 @@ mod tests {
     fn the_helper_starts_skill_cells_only() {
         let dir = std::env::temp_dir().join(format!("hatchling-skill-spec-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let spec = dir.join("spec.json");
         let mut speech = CellConfig::skill("cell-x").unwrap();
         let agent = speech.clone();
         speech.skill_code = Some(PathBuf::from("/tmp/code"));
@@ -532,7 +531,8 @@ mod tests {
             voice: None,
         });
         for config in [agent, speech] {
-            std::fs::write(&spec, serde_json::to_string(&config).unwrap()).unwrap();
+            let spec = serde_json::to_string(&config).unwrap();
+            let [_, spec] = crate::run_launcher::spec_args("", &dir, &spec).unwrap();
             let refused = run_helper(spec.to_str()).unwrap_err().to_string();
             assert!(refused.contains("spawns skill cells only"), "{refused}");
         }
