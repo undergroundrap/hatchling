@@ -1389,9 +1389,30 @@ jobs:
       - name: Build the broker and agent
         run: cargo build --locked -p hatchling-broker -p hatchling-agent
 
+      # Their hosts are asked only when the pins change, and not by every
+      # run (#1370). Only main saves them: a pull request reads main's and
+      # can't change what main reads. Kept or fetched, the script checks
+      # each against its pinned size and SHA-256.
+      - name: Restore the model fixtures
+        id: kept-fixtures
+        if: matrix.mode == 'local'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hosted-kept
+          key: hosted-fixtures-${{ hashFiles('scripts/hosted-model-pins.json') }}
+
       - name: Fetch pinned test-only model fixtures
         if: matrix.mode == 'local'
-        run: python3 scripts/fetch_hosted_model.py "$RUNNER_TEMP/hosted-fixtures"
+        run: python3 scripts/fetch_hosted_model.py "$RUNNER_TEMP/hosted-fixtures" --kept "$RUNNER_TEMP/hosted-kept"
+
+      - name: Keep the model fixtures
+        if: >-
+          matrix.mode == 'local' && github.ref == 'refs/heads/main'
+          && steps.kept-fixtures.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hosted-kept
+          key: ${{ steps.kept-fixtures.outputs.cache-primary-key }}
 
       - name: Allow real cells
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

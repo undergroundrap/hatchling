@@ -68,6 +68,7 @@ use crate::cell::{CellConfig, CellLimits, Process, SpeechPart, agent_identity};
 use crate::harness_tree::TreeOp;
 use crate::room_disk::{InboxAnswer, InboxOp, RoomDisk};
 use crate::run_launcher::{BROKER_PID_ENV, broker_pid, forget_spec, spec_args};
+use crate::speech_cell::speech_program;
 use crate::vault_keyring::KeyringConfig;
 use crate::{Config, Error, RedactionConfig};
 
@@ -511,7 +512,7 @@ impl Policy {
         };
         Ok(Self {
             agent_program: agent_program.map(resolve),
-            speech_program: crate::speech_cell::speech_program(get)?.map(resolve),
+            speech_program: speech_program(get)?.map(resolve),
             workspace: config.artifacts.workspace,
             owner: crate::owner::owner()?,
             ..Self::of(&reference, agent, paths, room)
