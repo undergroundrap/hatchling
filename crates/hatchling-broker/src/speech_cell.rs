@@ -26,7 +26,7 @@
 //! The same program speaks, in a cell of its own ([`crate::speaker_cell`]).
 //!
 //! It takes a while to start, so it stays up between recordings. Any cell ends
-//! after an hour: whoever holds a longer call starts the next before then.
+//! after an hour, and a call before its cells do.
 
 use std::fs::File;
 use std::io::Write as _;
