@@ -187,6 +187,11 @@ fn spawn_cli(attack: Attack, spec: &CellSpec) -> Result<AttackResult, String> {
 /// The cell spec a CLI-filter probe runs `attack` under: no broker
 /// socket, no relay, the CLI cell's own `/proc` and devices.
 fn cli_spec(attack: Attack) -> Result<CellSpec, String> {
+    if !cfg!(target_arch = "x86_64") {
+        return Err(String::from(
+            "a coding tool's cell runs on x86_64 only: ask guard_tool_cell_available first",
+        ));
+    }
     let platform = hatchling_isolation::platform();
     Ok(CellSpec {
         identity: platform
@@ -217,7 +222,7 @@ fn cli_spec(attack: Attack) -> Result<CellSpec, String> {
 /// cell's reaper is killed, as the broker's death would kill it; every
 /// process holding the probe's stdout must be gone within seconds.
 fn a_cell_that_clears_its_death_signal_still_dies_with_its_supervisor() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let spec = cli_spec(Attack::ClearDeathSignal)?;

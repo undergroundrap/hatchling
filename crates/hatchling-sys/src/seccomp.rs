@@ -347,6 +347,7 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("faccessat", 48),
     // Answered "not here" (see `SeccompProfile::agent`).
     ("madvise", 233),
+    ("uname", 160),
     // Allowed to no cell: the probes name them.
     ("unshare", 97),
     ("bind", 200),
@@ -847,6 +848,11 @@ impl SeccompProfile {
         // (2.43), and goes on without them.
         #[cfg(target_arch = "aarch64")]
         profile.refuse("madvise", ENOSYS)?;
+        // On ARM the agent also calls this once as it starts (seen with
+        // glibc 2.43), and goes on without an answer. It tells the host's
+        // name, which the agent has no use for.
+        #[cfg(target_arch = "aarch64")]
+        profile.refuse("uname", ENOSYS)?;
         // Reads of any limit, and changes to any but the core size, which
         // answer EPERM: lowering it to 0 would let a pipe crash handler
         // have the cell's memory. prlimit64(pid, resource, new, old).
@@ -1812,6 +1818,7 @@ mod tests {
             fcntl => SYS_fcntl,
             faccessat => SYS_faccessat,
             madvise => SYS_madvise,
+            uname => SYS_uname,
             unshare => SYS_unshare,
             bind => SYS_bind,
     ];
@@ -3289,11 +3296,11 @@ mod tests {
             },
         ];
         #[cfg(target_arch = "aarch64")]
-        expected.push(Rule {
-            nr: number("madvise"),
+        expected.extend(["madvise", "uname"].map(|name| Rule {
+            nr: number(name),
             check: Check::Never,
             otherwise: Refusal::Errno(ENOSYS),
-        });
+        }));
         let mut rules = SeccompProfile::agent().unwrap().effective_rules();
         rules.sort_by_key(|rule| rule.nr);
         expected.sort_by_key(|rule| rule.nr);
@@ -3396,6 +3403,7 @@ mod tests {
         assert_eq!(
             SeccompProfile::agent().unwrap().ruled_numbers(),
             vec![
+                syscall_number("uname").unwrap(),
                 syscall_number("madvise").unwrap(),
                 syscall_number("prlimit64").unwrap()
             ]
@@ -3438,10 +3446,12 @@ mod tests {
             expected.sort_unstable();
             assert_eq!(
                 returns, expected,
-                "allow, kill, EPERM for the core limit, and ARM's one answer"
+                "allow, kill, EPERM for the core limit, and ARM's \"not here\""
             );
             #[cfg(target_arch = "aarch64")]
-            assert_eq!(call(&prog, "madvise", no), SECCOMP_RET_ERRNO + ENOSYS);
+            for name in ["madvise", "uname"] {
+                assert_eq!(call(&prog, name, no), SECCOMP_RET_ERRNO + ENOSYS, "{name}");
+            }
             #[cfg(target_arch = "x86_64")]
             assert_eq!(
                 run(&prog, AUDIT_ARCH, 56, no),
