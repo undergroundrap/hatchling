@@ -164,6 +164,16 @@ fn a_link_or_a_file_with_another_mode_is_replaced() {
     }
 }
 
+/// Only what isn't there is missing: what can't be looked at is said.
+#[test]
+fn what_cant_be_looked_at_isnt_missing() {
+    let dir = Dir::new("unlooked");
+    assert_eq!(stands(&dir.0, &HELLO), Ok(Stands::Missing));
+    dir.write("file", b"x");
+    let why = stands(&dir.0.join("file"), &HELLO).unwrap_err();
+    assert!(why.starts_with("cannot read "), "{why}");
+}
+
 /// A directory where the file goes is said before anything is fetched.
 #[test]
 fn a_directory_in_the_files_place_is_said() {

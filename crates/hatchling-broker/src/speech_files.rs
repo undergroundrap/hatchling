@@ -40,11 +40,12 @@ use sha2::{Digest as _, Sha256};
 /// Where the speech models are: root's, and readable by everyone.
 pub const SPEECH_DIR: &str = "/usr/local/share/hatchling/speech";
 
-/// Room left free beside the files, so placing them never fills the disk.
-const SPARE_BYTES: u64 = 512 * 1024 * 1024;
+/// Room left free beside the files, so placing them never fills the disk: half
+/// a gigabyte.
+const SPARE_BYTES: u64 = 500_000_000;
 
 /// How much is copied and hashed at a time.
-const PIECE_BYTES: usize = 64 * 1024;
+const PIECE_BYTES: usize = 65_536;
 
 /// The fetcher's subcommand: `hatchling-broker speech-fetch <name>`, started
 /// only by [`fetched_by`].
@@ -54,7 +55,8 @@ pub const SPEECH_FETCH_SUBCOMMAND: &str = "speech-fetch";
 pub const FETCH_USER: &str = "hatchling-fetch";
 
 /// The memory the fetcher may map: it holds a piece of a file at a time.
-const FETCH_MEMORY: u64 = 1024 * 1024 * 1024;
+/// A gigabyte is room for what starting takes.
+const FETCH_MEMORY: u64 = 1_000_000_000;
 
 /// The processes and threads the fetcher's user may have: itself, so it can't
 /// get round the limit on its memory with more of them.
@@ -74,7 +76,7 @@ const WORD_EVERY: Duration = Duration::from_millis(500);
 const MAX_LINE_BYTES: usize = 512;
 
 /// The most a pipe holds: what's read of one once its writer has ended.
-const PIPE_BYTES: usize = 64 * 1024;
+const PIPE_BYTES: usize = 65_536;
 
 /// What a line of the fetcher's that says why it failed starts with. Its
 /// others are how many bytes it holds.

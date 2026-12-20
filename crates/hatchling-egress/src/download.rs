@@ -39,7 +39,7 @@ pub const FRUITLESS_TRIES: u32 = 5;
 pub const DOWNLOAD_TIME: Duration = Duration::from_secs(18_000);
 
 /// How much is read, hashed and written at a time.
-const PIECE_BYTES: usize = 64 * 1024;
+const PIECE_BYTES: usize = 65_536;
 
 /// A file to fetch, known beforehand.
 #[derive(Debug, Clone, Copy)]
