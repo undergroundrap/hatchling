@@ -21,7 +21,6 @@ class FakeElement extends FakeNode {
     get id() { return this.attributes.get('id') ?? ''; }
     get dataset() { return { focusNext: this.attributes.get('data-focus-next') }; }
     get all() { return [this, ...this.childNodes.filter(child => child instanceof FakeElement).flatMap(child => child.all)]; }
-    closest(selector) { assert.equal(selector, '[inert]'); return this.inert ? this : null; }
     contains(node) { return this.all.includes(node); }
     querySelectorAll() { return []; }
     replaceChildren(...nodes) { this.childNodes = nodes; }

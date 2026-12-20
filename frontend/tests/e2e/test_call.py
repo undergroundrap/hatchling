@@ -70,6 +70,12 @@ class CallTests(unittest.TestCase):
         return self.page.evaluate('() => document.activeElement.id')
 
     def mutes(self):
+        # The words that say the microphone is open, and each button, from end to end.
+        hidden = self.page.evaluate("""() => ['.call-note [role=status]', '#call-mute', '#call-end'].filter(sought => {
+            const box = document.querySelector(sought).getBoundingClientRect();
+            return ![box.left + 2, box.right - 2].every(x => document.elementFromPoint(x, box.y + box.height / 2)?.closest('.call-note'));
+        })""")
+        self.assertEqual(hidden, [])
         # A click goes to what's on top: one that lands elsewhere times out.
         self.page.locator('#call-mute').click()
         self.page.locator('#call-mute').click()
@@ -92,6 +98,23 @@ class CallTests(unittest.TestCase):
         self.page.evaluate("() => { window.__app.navigate('goals'); window.__app.ui.pageNavOpen = true; window.__app.render(); }")
         expect(self.page.locator('.navigation-panel')).to_be_visible()
         self.mutes()
+
+    def test_a_chat_list_over_the_page_does_not_cover_the_note(self):
+        show = '([list, kept]) => { const app = window.__app; app.state.settings.keepChatPanelVisible = kept; app.ui.navOpen = list; app.render(); }'
+        for width in (1024, 1184, 1384, 1624):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            for dragged in (240, 400):
+                self.page.evaluate("width => document.documentElement.style.setProperty('--nav-width', `${width}px`)", dragged)
+                self.page.evaluate(show, [True, False])
+                self.mutes()
+                self.page.evaluate(DOCUMENT.replace('true', 'false'))
+                for kept in (False, True):
+                    self.page.evaluate(show, [True, kept])
+                    expect(self.page.locator('.navigation-panel')).to_be_visible()
+                    self.mutes()
+                self.page.evaluate(show, [False, True])
+                self.mutes()
+                self.page.evaluate('() => window.__app.dock.close()')
 
     def test_the_note_covers_nothing(self):
         for width in (1400, 390):
@@ -133,10 +156,11 @@ class CallTests(unittest.TestCase):
         self.assertEqual(self.focused(), 'call-end')
 
     def test_the_keyboard_is_never_dropped(self):
-        for covered, end in ((False, 'main'), (True, 'artifact-dock-title')):
+        kept = DOCUMENT.replace('expanded: true', 'expanded: true, preserveRail: true')
+        for covered, end in ((None, 'main'), (DOCUMENT, 'artifact-dock-title'), (kept, 'artifact-dock-title')):
             self.told(kind='on', phase='listening', muted=False, unsent=None)
             if covered:
-                self.page.evaluate(DOCUMENT)
+                self.page.evaluate(covered)
             self.page.locator('#call-end').focus()
             self.page.keyboard.press('Enter')
             self.assertEqual(self.focused(), 'call-note')

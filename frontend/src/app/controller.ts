@@ -38,7 +38,7 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, LibraryFilter, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
-import { h, replacePreservingFocus } from '../components/dom.js';
+import { h, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
@@ -241,9 +241,7 @@ export class App implements AppContext {
         }
         // So does a call, as the microphone is open on every page (WO-049).
         const onCall = callNote(this);
-        // What lies over the page doesn't cover it, or stop it being used.
-        const isCovered = this.dock.coversConversation || (showContext && innerWidth <= 1100) || (needsSidebar && sidebarOpen && innerWidth <= 800);
-        if (onCall !== null && !isCovered) {
+        if (onCall !== null) {
             main.classList.add('has-pause-notice');
             main.append(onCall);
         }
@@ -306,9 +304,13 @@ export class App implements AppContext {
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
-        replacePreservingFocus(this.callRoot, ...(onCall !== null && isCovered ? [onCall] : []));
+        // What lies over the page doesn't cover the note, or stop it being used.
+        const isCovered = onCall !== null && (this.dock.coversConversation || [...this.root.querySelectorAll('.navigation-panel, .context-panel')].some(panel => overlap(panel, onCall)));
+        if (isCovered)
+            main.classList.toggle('has-pause-notice', paused !== null);
+        replacePreservingFocus(this.callRoot, ...(isCovered ? [onCall] : []));
         // What the note lies over keeps that much room at its end, so nothing stays under it.
-        document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall?.offsetHeight ?? 0 : 0}px`);
+        document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall.offsetHeight : 0}px`);
         reopenMenu();
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
@@ -607,7 +609,7 @@ export class App implements AppContext {
         if (changed || resized)
             this.render();
     };
-    /** Esc stops an answer being read out, before anything else it would close: but for a dialog, a menu, or what's typed in a field. */
+    /** Esc stops an answer being read out, before anything else it would close, but for a dialog or a menu. */
     private onStopSpeaking = (event: KeyboardEvent): void => {
         const call = this.call?.current();
         if (event.key !== 'Escape' || event.isComposing || call?.kind !== 'on' || call.phase !== 'speaking' || document.querySelector('dialog:modal, details.menu[open]') !== null)

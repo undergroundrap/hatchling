@@ -334,8 +334,8 @@ const ONE_THEN_GONE: &str = "printf '\\0\\0\\0\\0'; head -c 6 > /dev/null; \
      printf '\\3\\0\\0\\0\\0hi'; head -c 6 > /dev/null; echo its own words >&2; exit 3";
 
 /// The count is every cell's. One that went up before this cell last answered
-/// was for another, and isn't why this one ended; and what it said is kept
-/// either way.
+/// was for another, and isn't why this one ended. What it said as it ended isn't
+/// kept: it had heard the owner.
 #[test]
 fn one_that_ends_says_why_and_is_blamed_on_memory_only_when_it_was() {
     let group = std::env::temp_dir().join(format!("hatchling-heard-{}", std::process::id()));

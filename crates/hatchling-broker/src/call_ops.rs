@@ -162,15 +162,16 @@ impl Drop for Only {
 /// [`Error::InvalidConfig`]: a bad setting, or a speech program without the
 /// resource group (`HATCHLING_CELL_CGROUP`) its cells need.
 pub fn configure_from_env(spawner: PathBuf) -> Result<bool, Error> {
-    let get = |key: &str| env_value(std::env::var(key));
-    let Some(program) = speech_program(get)? else {
+    let Some(program) = speech_program(|key| env_value(std::env::var(key)))? else {
         return Ok(false);
     };
-    let cgroup = cgroup_parent(&get)?.ok_or_else(|| Error::InvalidConfig {
-        key: "HATCHLING_CELL_CGROUP",
-        reason: String::from("a speech cell is bounded as a whole or not started: set it"),
+    let cgroup = cgroup_parent(&|key| env_value(std::env::var(key)))?.ok_or_else(|| {
+        Error::InvalidConfig {
+            key: "HATCHLING_CELL_CGROUP",
+            reason: String::from("a speech cell is bounded as a whole or not started: set it"),
+        }
     })?;
-    let ids = CellIds::parse(get)?;
+    let ids = CellIds::parse(|key| env_value(std::env::var(key)))?;
     let launcher = SpeechLauncher::new(spawner, program, models().to_path_buf(), ids, cgroup);
     Ok(CALLS.set(Calls::new(Box::new(launcher))).is_ok())
 }

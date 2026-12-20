@@ -8,7 +8,7 @@ import type { CallOver, CallRefusal } from './protocol/generated.js';
 import { MAIN_CHAT, wireChat } from './chat.js';
 import { base64 } from './inbox.js';
 const NO_VOICE = 'Hatchling’s voice isn’t on this computer yet. In a terminal, run: sudo hatchling-broker voice on. On Windows, open Turn on voice from the Start menu.';
-const NO_CALLS = 'This installation of Hatchling can’t make calls: the part that hears and speaks isn’t set up. In a terminal, hatchling-broker doctor says more.';
+const NO_CALLS = 'This installation of Hatchling can’t make calls: the part that hears and speaks isn’t set up. In a terminal, this says more: sudo hatchling-broker doctor. On Windows: wsl -d hatchling-wsl -u root -- hatchling-broker doctor.';
 const CUT_OFF = 'The call ended: the app lost its connection to Hatchling.';
 const REFUSED: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not call Hatchling.',

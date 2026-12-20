@@ -17,9 +17,15 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Att
             node.append(child instanceof Node ? child : document.createTextNode(String(child)));
     return node;
 }
+/** Whether one lies over the other, as they're laid out now. */
+export function overlap(one: Element, other: Element): boolean {
+    const [a, b] = [one.getBoundingClientRect(), other.getBoundingClientRect()];
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
-    const activeId = active instanceof HTMLElement && root.contains(active) ? active.id : '';
+    const isMoved = content.some(node => node.contains(active));
+    const activeId = active instanceof HTMLElement && (isMoved || root.contains(active)) ? active.id : '';
     // A control that goes as it's used names those to go on from: the first that's there.
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
@@ -33,8 +39,11 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
         }
     }
     if (activeId) {
-        const target = [activeId, ...next].map(id => id === '' ? null : document.getElementById(id)).find(found => found !== null && found.closest('[inert]') === null);
-        target?.focus({ preventScroll: true });
+        // One that's out of reach doesn't take it.
+        const target = [activeId, ...next].map(id => id === '' ? null : document.getElementById(id)).find((found) => {
+            found?.focus({ preventScroll: true });
+            return found !== null && document.activeElement === found;
+        });
         if (selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.type !== 'number') {
             try {
                 target.setSelectionRange(selection[0] ?? 0, selection[1] ?? 0);

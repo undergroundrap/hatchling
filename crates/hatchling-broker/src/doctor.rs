@@ -748,40 +748,50 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
     }
 }
 
-/// How calls stand here, for cells with a `cgroup` or without.
+/// How calls stand here, for cells with a `cgroup` or without. The setting is
+/// read by what the broker reads it with, so it's refused here when it is there.
 fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
     use crate::{speech_cell, speech_cell::speech_program, speech_files};
-    let program = speech_program(|key| lookup(key).filter(|path| !path.trim().is_empty()));
     voice_said(
-        program
-            .map(|program| program.is_some())
-            .map_err(|error| error.to_string()),
+        speech_program(lookup).map_err(|error| error.to_string()),
         speech_files::all_there(speech_cell::models(), &speech_files::MODELS),
         cgroup,
     )
 }
 
+/// Whether there's a file at `path` that can be run.
+fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
 /// What doctor says of calls: off, for want of the `program` that hears and
 /// speaks or of its `models`; set so that the broker won't start; or on. The
 /// models go by their sizes here: `voice status` reads them whole.
-fn voice_said(program: Result<bool, String>, models: bool, cgroup: bool) -> Finding {
-    match (program, cgroup, models) {
-        (Err(why), ..) => Finding::problem(
+fn voice_said(program: Result<Option<PathBuf>, String>, models: bool, cgroup: bool) -> Finding {
+    match program {
+        Err(why) => Finding::problem(
             format!("{why}: Hatchling won't start"),
             "Set HATCHLING_SPEECH to the program's absolute path, or take it out: the rest works without calls",
         ),
-        (Ok(false), ..) => Finding::Fine(String::from(
+        Ok(None) => Finding::Fine(String::from(
             "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
         )),
-        (Ok(true), false, _) => Finding::problem(
+        Ok(Some(_)) if !cgroup => Finding::problem(
             "HATCHLING_SPEECH is set, but cells are held by process limits alone: Hatchling won't start, as a call's cells need a cgroup",
             PROCESS_LIMITS_FIX,
         ),
-        (Ok(true), true, false) => Finding::Note {
+        Ok(Some(program)) if !is_program(&program) => Finding::Note {
+            what: format!("off: {} isn't there, or isn't a program", program.display()),
+            fix: String::from(
+                "To talk with Hatchling, install hatchling-speech there, or set HATCHLING_SPEECH to where it is",
+            ),
+        },
+        Ok(Some(_)) if !models => Finding::Note {
             what: String::from("off: the speech models aren't here, or not all of them"),
             fix: String::from("To talk with Hatchling, fetch them: sudo hatchling-broker voice on"),
         },
-        (Ok(true), true, true) => Finding::Fine(String::from(
+        Ok(Some(_)) => Finding::Fine(String::from(
             "on: what hears a call and what speaks run in cells of their own, which can reach nothing",
         )),
     }
@@ -2695,9 +2705,10 @@ mod tests {
     /// machine whose cells have no cgroup is told they can't start (WO-049).
     #[test]
     fn how_calls_stand_is_said() {
+        let there = || Ok(Some(std::env::current_exe().unwrap()));
         for cgroup in [true, false] {
             for models in [true, false] {
-                let (kind, words) = said(&voice_said(Ok(false), models, cgroup));
+                let (kind, words) = said(&voice_said(Ok(None), models, cgroup));
                 assert!(kind == "fine" && words.starts_with("off:"), "{words}");
                 let (kind, words) = said(&voice_said(Err(String::from("bad")), models, cgroup));
                 assert!(kind == "problem" && words.contains("bad: Hatchling won't start"));
@@ -2705,31 +2716,46 @@ mod tests {
         }
         // The broker doesn't start without a cgroup, whether the models are here or not.
         for models in [true, false] {
-            let (kind, words) = said(&voice_said(Ok(true), models, false));
+            let (kind, words) = said(&voice_said(there(), models, false));
             assert_eq!(kind, "problem");
             assert!(words.contains("won't start"), "{words}");
             assert!(!words.contains("voice on"), "{words}");
         }
-        let (kind, words) = said(&voice_said(Ok(true), false, true));
+        let (kind, words) = said(&voice_said(there(), false, true));
         assert_eq!(kind, "note");
         assert!(words.contains("hatchling-broker voice on"), "{words}");
-        let (kind, words) = said(&voice_said(Ok(true), true, true));
+        let (kind, words) = said(&voice_said(there(), true, true));
         assert!(kind == "fine" && words.starts_with("on:"), "{words}");
+        // A program that isn't there, and one that's a folder or can't be run.
+        let plain = std::env::temp_dir().join(format!("hatchling-plain-{}", std::process::id()));
+        std::fs::write(&plain, "x").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for program in [Path::new("/nonexistent/speech"), Path::new("/"), &plain] {
+            let (kind, words) = said(&voice_said(Ok(Some(program.to_path_buf())), true, true));
+            assert_eq!(kind, "note", "{words}");
+            assert!(words.contains("isn't a program"), "{words}");
+        }
+        std::fs::remove_file(&plain).unwrap();
     }
 
-    /// The path is judged as the broker judges it, or doctor passes what it
-    /// won't start on.
+    /// Whatever it's set to, doctor says the broker won't start exactly when it
+    /// won't.
     #[test]
     fn a_speech_program_the_broker_refuses_is_said() {
-        let with = |path: &'static str| {
-            said(&check_voice(
-                &move |key: &str| (key == "HATCHLING_SPEECH").then(|| path.to_owned()),
-                true,
-            ))
-        };
-        assert_eq!(with("bin/hatchling-speech").0, "problem");
-        assert_eq!(with(" ").0, "fine");
-        assert_ne!(with("/opt/hatchling-speech").0, "problem");
+        for path in [
+            "bin/hatchling-speech",
+            "",
+            " ",
+            "/opt/speech",
+            " /opt/speech ",
+        ] {
+            let get = |key: &str| (key == "HATCHLING_SPEECH").then(|| path.to_owned());
+            let refused = crate::speech_cell::speech_program(get).is_err();
+            let (kind, words) = said(&check_voice(&get, true));
+            assert_eq!(kind == "problem", refused, "{path:?}: {words}");
+            assert_eq!(refused, !path.trim().starts_with('/'), "{path:?}");
+        }
+        assert_eq!(said(&check_voice(&|_| None, true)).0, "fine");
     }
 
     /// Nobody accepted as the agent's uid is said (WO-037).
