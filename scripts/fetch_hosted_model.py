@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import re
@@ -50,11 +51,12 @@ def busy_pause(error, otherwise):
     """The seconds a busy host asked for in `error`, or `otherwise`.
 
     In `Retry-After`, or in `RateLimit`, which Hugging Face sends instead:
-    `"resolvers";r=0;t=108` is nothing left for 108 seconds."""
+    `"resolvers";r=0;t=108` is nothing left for 108 seconds. The longest, when
+    it counts several things."""
     headers = error.headers or {}
-    asked = (re.fullmatch(r'([0-9]{1,9})', headers.get('Retry-After') or '')
-             or re.search(r';\s*t=([0-9]{1,9})(?![0-9])', headers.get('RateLimit') or ''))
-    return max(int(asked[1]), PAUSE_SECONDS) if asked else otherwise
+    asked = (re.findall(r'^([0-9]{1,9})$', headers.get('Retry-After') or '')
+             or re.findall(r';\s*t=([0-9]{1,9})(?![0-9])', headers.get('RateLimit') or ''))
+    return max(PAUSE_SECONDS, *map(int, asked)) if asked else otherwise
 
 
 def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
@@ -75,7 +77,7 @@ def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
         except Oversize:
             destination.unlink(missing_ok=True)
             raise
-        except (Mismatch, OSError) as error:
+        except (Mismatch, OSError, http.client.HTTPException) as error:
             destination.unlink(missing_ok=True)
             if getattr(error, 'code', None) in BUSY:
                 if not left:

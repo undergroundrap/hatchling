@@ -1,5 +1,6 @@
 import email.message
 import hashlib
+import http.client
 import io
 from pathlib import Path
 import tempfile
@@ -78,6 +79,14 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), WHOLE)
         self.assertEqual(served.opened, 3)
 
+    def test_one_the_host_stopped_sending_is_fetched_again(self):
+        class Stopped(io.BytesIO):
+            def read(self, size=-1):
+                raise http.client.IncompleteRead(b'')
+
+        self.fetch(lambda url, timeout: Stopped() if not self.paused else io.BytesIO(WHOLE))
+        self.assertEqual((self.target.read_bytes(), self.paused), (WHOLE, [PAUSE_SECONDS]))
+
     def test_a_busy_host_is_waited_for_as_long_as_it_asks(self):
         def busy(code, asked=None, limit=None):
             headers = email.message.Message()
@@ -93,6 +102,7 @@ class RetryTests(unittest.TestCase):
             # As Hugging Face says it.
             ([busy(429, limit='"resolvers";r=0;t=108')], [108]),
             ([busy(429, '9', '"resolvers";r=0;t=108')], [9]),
+            ([busy(429, limit='"api";r=900;t=3, "resolvers";r=0;t=250, "pages";r=9;t=40')], [250]),
             ([busy(429, 'Wed, 21 Oct 2026 07:28:00 GMT'), busy(429, '-3'), busy(429, '9' * 5000)], [30, 60, 120]),
             ([busy(429, limit='"resolvers";r=0'), busy(429, limit='t'), busy(429, limit=';t=' + '9' * 5000)], [30, 60, 120]),
             # It isn't one of the tries a broken download has.
