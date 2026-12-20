@@ -175,14 +175,27 @@ fn it_has_half_the_processors_and_eight_at_most() {
         (16, 8000),
         (64, 8000),
     ] {
-        let limits = limits_on(processors);
+        let limits = limits_on(processors, false);
         assert_eq!(limits.cpu_millis, Some(millis), "{processors}");
     }
-    let limits = speech_limits();
-    assert_eq!(limits.memory, Some(2_684_354_560));
-    assert_eq!(limits.processes, Some(32));
-    assert_eq!(limits.open_files, Some(64));
-    assert!(limits.cpu_millis.is_some());
+    for (processors, millis) in [(1, 1000), (6, 3000), (8, 4000), (64, 4000)] {
+        let limits = limits_on(processors, true);
+        assert_eq!(limits.cpu_millis, Some(millis), "{processors}, speaking");
+    }
+    for (voice, memory) in [
+        (None, 2_684_354_560),
+        (Some(String::from("harper")), 1_073_741_824),
+    ] {
+        let part = SpeechPart {
+            models: PathBuf::from("/models"),
+            voice,
+        };
+        let limits = speech_limits(&part);
+        assert_eq!(limits.memory, Some(memory));
+        assert_eq!(limits.processes, Some(32));
+        assert_eq!(limits.open_files, Some(64));
+        assert!(limits.cpu_millis.is_some());
+    }
 }
 
 #[test]
@@ -228,15 +241,19 @@ fn the_helper_starts_speech_cells_only() {
 /// What can't be started is listed no more.
 #[test]
 fn a_speech_cell_without_its_group_is_never_started() {
-    let launcher = ListenerLauncher::new(
+    let launcher = SpeechLauncher::new(
         PathBuf::from("/nonexistent/hatchling-broker"),
         PathBuf::from("/bin/true"),
         PathBuf::from("/usr"),
         CellIds::Own,
         PathBuf::from("/nonexistent-group"),
     );
-    let refused = launcher.start("speech-no-group").unwrap_err();
-    assert!(refused.contains("HATCHLING_CELL_CGROUP"), "{refused}");
+    for refused in [
+        launcher.listen("speech-no-group").unwrap_err(),
+        launcher.speak("speech-no-group", "harper").unwrap_err(),
+    ] {
+        assert!(refused.contains("HATCHLING_CELL_CGROUP"), "{refused}");
+    }
     let listed = crate::machine::cells()
         .iter()
         .any(|cell| cell.cell_id == "speech-no-group");
@@ -253,33 +270,47 @@ fn the_words_heard_arent_in_what_a_log_would_have() {
     );
 }
 
-/// A listener whose cell is `/bin/sh -c script`, with the kernel's count of
-/// programs stopped for want of memory read under `group`.
+/// A listener whose cell is [`Held::shell`]'s.
 fn shell(script: &str, group: &Path) -> ListenerCell {
-    let (their_in, to) = hatchling_sys::pipe().unwrap();
-    let (from, their_out) = hatchling_sys::pipe().unwrap();
-    let (errors, their_err) = hatchling_sys::pipe().unwrap();
-    let started = std::process::Command::new("/bin/sh")
-        .args(["-c", script])
-        .stdin(their_in)
-        .stdout(their_out)
-        .stderr(their_err)
-        .spawn()
-        .unwrap();
-    let process =
-        hatchling_isolation::IsolationBackend::supervise(&hatchling_isolation::platform(), started)
-            .unwrap();
+    let (to, from, held) = Held::shell(script, group);
     ListenerCell {
-        talk: Talk::over(File::from(to), File::from(from)),
-        kills: MemoryKills::now(Some(group.to_path_buf())),
-        helper: Helper::of(crate::cell::Process::Local(process), File::from(errors)),
-        _group: None,
-        _running: crate::machine::Running::start(
-            "speech-shell",
-            CellKind::Listening,
-            &speech_limits(),
-        ),
-        _run_dir: RunDir::create().unwrap(),
+        talk: Talk::over(to, from),
+        held,
+    }
+}
+
+impl Held {
+    /// A cell that's `/bin/sh -c script`, with the kernel's count of programs
+    /// stopped for want of memory read under `group`: its input, its output and the
+    /// rest.
+    pub(crate) fn shell(script: &str, group: &Path) -> (File, File, Self) {
+        let (their_in, to) = hatchling_sys::pipe().unwrap();
+        let (from, their_out) = hatchling_sys::pipe().unwrap();
+        let (errors, their_err) = hatchling_sys::pipe().unwrap();
+        let started = std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(their_in)
+            .stdout(their_out)
+            .stderr(their_err)
+            .spawn()
+            .unwrap();
+        let process = hatchling_isolation::IsolationBackend::supervise(
+            &hatchling_isolation::platform(),
+            started,
+        )
+        .unwrap();
+        let held = Self {
+            kills: MemoryKills::now(Some(group.to_path_buf())),
+            helper: Helper::of(crate::cell::Process::Local(process), File::from(errors)),
+            _group: None,
+            _running: crate::machine::Running::start(
+                "speech-shell",
+                CellKind::Listening,
+                &CellLimits::default(),
+            ),
+            _run_dir: RunDir::create().unwrap(),
+        };
+        (File::from(to), File::from(from), held)
     }
 }
 

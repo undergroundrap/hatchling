@@ -102,9 +102,16 @@ pub struct SpeechFile {
 /// The listener's credit: the model's makers, and who put it in this form.
 const PARAKEET: &str = "Parakeet Ultra by Moondream, trained further from Parakeet TDT 0.6B v3 by NVIDIA, CC-BY-4.0; converted to ONNX by Masterx and drakulavich (Hugging Face)";
 
-/// The listener's files: sound to words. Every weight in them was held
-/// against Moondream's own file when they were pinned.
-pub const LISTENER: [SpeechFile; 3] = [
+/// The speaker's credit, and its voices'.
+const PHONON: &str =
+    "Phonon 31M and its voices by Gradium, built on Pocket TTS and Mimi by Kyutai, Apache-2.0";
+
+/// The speech models' files.
+///
+/// The first three are the listener's, sound to words: every weight in them was held against Moondream's own file when they
+/// were pinned. The rest are the speaker's, words to sound, and the voices it
+/// has.
+pub const MODELS: [SpeechFile; 16] = [
     SpeechFile {
         name: "listener-encoder.onnx",
         url: "https://huggingface.co/drakulavich/parakeet-tdt-0.6b-ultra-onnx/resolve/2358d15a9854003c81547067b9f619c64c2696cd/encoder-model.int8.onnx",
@@ -126,7 +133,107 @@ pub const LISTENER: [SpeechFile; 3] = [
         sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
         credit: PARAKEET,
     },
+    SpeechFile {
+        name: "speaker.gguf",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49/model.q8.gguf",
+        size: 64_512_352,
+        sha256: "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "speaker-config.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49/config.json",
+        size: 4_634,
+        sha256: "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "speaker-words.json",
+        url: "https://huggingface.co/gradium/phonon-31m-en/resolve/0a1604157a6c659480e779361a61f809451d0d49/tokenizer.json",
+        size: 277_967,
+        sha256: "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-everly.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/vjFyp2BcCyTlUmYb.safetensors",
+        size: 256_136,
+        sha256: "958ea94da14f46dd48c7f64adac11ed2ad2aa45f7ccd165dfebab5272664402e",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-harper.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/4SZHfMpw-p46Ywgs.safetensors",
+        size: 256_136,
+        sha256: "6b3da6e2d796a20c51af892c482bd6509fb88267a221aff83c870843dee2a123",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-hadley.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/bXwrkHhURL1VFJdG.safetensors",
+        size: 256_136,
+        sha256: "a879938aa9a2df0a8220bdadef88137929f71e887bd91e7db205bd5fa11661d2",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-delia.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/nGzMHMPAWGaJFHOo.safetensors",
+        size: 256_136,
+        sha256: "a0c3dcb91b2247eca56536be9ae8e8becc1c807b1136c5fe101552d6a155b24a",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-easton.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/LMDIYE0Oa377Qh6Z.safetensors",
+        size: 256_136,
+        sha256: "45c582673cb20edb04ddcca2b5a8865ddfb0a82599efadb269021e87d20fbdd4",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-preston.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/qIxlZ7Ei8KvWlyQH.safetensors",
+        size: 256_136,
+        sha256: "6e04b84d3ae8751b22bca0a4f63936f9cb648f4f2182b2d0788071ea1c0b68a1",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-miles.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/d9XCyhjo4JhkHF1d.safetensors",
+        size: 256_136,
+        sha256: "eab20e4f159b48cfbc01b1885804e24f681f80e7a64f909182763a4e3361bee8",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-maeve.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/6PWnV0Nq4wu7RVBT.safetensors",
+        size: 256_136,
+        sha256: "56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-hugh.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/YyKcxPG7iIgS3jsK.safetensors",
+        size: 256_136,
+        sha256: "3169d74b47a54d1eb15e4c243f56393abe9fe90c7e1c308ecf96ee67618b152a",
+        credit: PHONON,
+    },
+    SpeechFile {
+        name: "voice-edwin.safetensors",
+        url: "https://huggingface.co/gradium/phonon-voices/resolve/48cc4f312168a83651a71485b58640f09ad4bc36/voices/zUCxzrOrugTSis03.safetensors",
+        size: 256_136,
+        sha256: "ff1d0735b8b45710462b1d1f846da040f970c6eb62c7c2f36dbfb8e5bde74f1e",
+        credit: PHONON,
+    },
 ];
+
+/// The voices the speaker has, by name: each is one of [`MODELS`].
+pub fn voices() -> impl Iterator<Item = &'static str> {
+    MODELS.iter().filter_map(|file| {
+        file.name
+            .strip_prefix("voice-")?
+            .strip_suffix(".safetensors")
+    })
+}
 
 /// How one of the files stands in a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -609,7 +716,7 @@ fn fetch_for(args: &[String]) -> Result<i32, String> {
     let [name, parent] = args else {
         return Err(String::from("it takes a file's name and who asked"));
     };
-    let file = LISTENER
+    let file = MODELS
         .iter()
         .find(|file| file.name == name)
         .ok_or_else(|| String::from("it names no file of a speech model"))?;

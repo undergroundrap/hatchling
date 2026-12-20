@@ -54,6 +54,16 @@ impl Drop for Place {
     }
 }
 
+/// What the help and the install guide say it takes is what's pinned.
+#[test]
+fn the_size_thats_told_is_the_files() {
+    let size = megabytes(MODELS.iter().map(|file| file.size).sum());
+    let told = format!("speech models, {size} MB");
+    assert!(crate::cli::help("broker").contains(&told), "{told}");
+    let guide = include_str!("../../../docs/install.md");
+    assert!(guide.contains(&told), "{told}");
+}
+
 /// Fetches by writing each file's own word, in two steps.
 fn its_word(file: &SpeechFile, mut part: &File, said: &mut dyn FnMut(u64)) -> Result<(), String> {
     let word = if *file == HELLO { "hello" } else { "world" };

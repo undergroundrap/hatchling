@@ -527,7 +527,10 @@ mod tests {
         let mut speech = CellConfig::skill("cell-x").unwrap();
         let agent = speech.clone();
         speech.skill_code = Some(PathBuf::from("/tmp/code"));
-        speech.speech = Some(PathBuf::from("/opt/models"));
+        speech.speech = Some(crate::SpeechPart {
+            models: PathBuf::from("/opt/models"),
+            voice: None,
+        });
         for config in [agent, speech] {
             std::fs::write(&spec, serde_json::to_string(&config).unwrap()).unwrap();
             let refused = run_helper(spec.to_str()).unwrap_err().to_string();

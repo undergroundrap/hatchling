@@ -19,13 +19,14 @@ mod common;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hatchling_broker::speech_cell::{Heard, ListenerCell, ListenerLauncher};
+use hatchling_broker::speaker_cell::{SpeakerCell, Spoken};
+use hatchling_broker::speech_cell::{Heard, ListenerCell, SpeechLauncher};
 use hatchling_broker::{CellIds, machine};
 use hatchling_core::ui::operator::CellKind;
 
-/// The listener's cell `cell_id` running the stand-in, ready, and its models'
-/// directory. `None`, to skip.
-fn listener(cell_id: &str) -> Option<(ListenerCell, PathBuf)> {
+/// What starts the stand-in in a cell, and its models' directory, named for
+/// `cell_id`. `None`, to skip.
+fn launcher(cell_id: &str) -> Option<(SpeechLauncher, PathBuf)> {
     if !common::guard_cell_available().unwrap() {
         return None;
     }
@@ -37,14 +38,21 @@ fn listener(cell_id: &str) -> Option<(ListenerCell, PathBuf)> {
     let models = std::env::temp_dir().join(format!("{cell_id}-{}", std::process::id()));
     std::fs::create_dir_all(&models).unwrap();
     std::fs::write(models.join("listener-words.txt"), "the words\n").unwrap();
-    let launcher = ListenerLauncher::new(
+    let launcher = SpeechLauncher::new(
         PathBuf::from(env!("CARGO_BIN_EXE_hatchling-broker")),
         common::speech_fixture_binary().unwrap(),
         models.clone(),
         CellIds::Own,
         group,
     );
-    let mut cell = launcher.start(cell_id).unwrap();
+    Some((launcher, models))
+}
+
+/// The listener's cell `cell_id`, ready, and its models' directory. `None`, to
+/// skip.
+fn listener(cell_id: &str) -> Option<(ListenerCell, PathBuf)> {
+    let (launcher, models) = launcher(cell_id)?;
+    let mut cell = launcher.listen(cell_id).unwrap();
     assert_eq!(cell.ready(Duration::from_secs(30)), Ok(true));
     Some((cell, models))
 }
@@ -137,4 +145,64 @@ fn it_ends_when_it_does_what_it_may_not() {
         drop(cell);
         std::fs::remove_dir_all(models).unwrap();
     }
+}
+
+/// The same for one that speaks.
+fn speaker(cell_id: &str) -> Option<(SpeakerCell, PathBuf)> {
+    let (launcher, models) = launcher(cell_id)?;
+    let mut cell = launcher.speak(cell_id, "harper").unwrap();
+    assert_eq!(cell.ready(Duration::from_secs(30)), Ok(true));
+    Some((cell, models))
+}
+
+/// What `cell` says next: the stand-in's sound is text.
+fn said(cell: &mut SpeakerCell) -> String {
+    match cell.next(Duration::from_secs(20)).unwrap().unwrap() {
+        Spoken::Sound(sound) => String::from_utf8(sound).unwrap().trim_end().to_owned(),
+        other @ (Spoken::Not(_) | Spoken::Said) => format!("{other:?}"),
+    }
+}
+
+/// The cell that speaks is as shut in as the one that listens, with limits of
+/// its own.
+#[test]
+fn it_speaks_and_sees_its_models_and_nothing_else() {
+    let Some((mut cell, models)) = speaker("speech-speaks") else {
+        return;
+    };
+    let listed = || {
+        machine::cells()
+            .into_iter()
+            .find(|cell| cell.cell_id == "speech-speaks")
+    };
+    let shown = listed().unwrap();
+    assert_eq!(shown.kind, CellKind::Speaking);
+    assert_eq!(shown.limits.memory, Some(1_073_741_824));
+    let processors = shown.limits.cpu_millis.unwrap() / 1000;
+    cell.say("hello there").unwrap();
+    cell.say("threads").unwrap();
+    cell.say("sees").unwrap();
+    cell.end().unwrap();
+    for heard in [
+        String::from("hello there"),
+        String::from("threads came to 6"),
+        format!(
+            "args /agent speak /models harper {processors} env 0 model the words there 0 written 0"
+        ),
+        String::from("Said"),
+    ] {
+        assert_eq!(said(&mut cell), heard);
+    }
+    // Stopped, and nothing of it is heard, but the next answer is.
+    cell.say("never heard").unwrap();
+    cell.stop().unwrap();
+    cell.say("next").unwrap();
+    assert_eq!(said(&mut cell), "next");
+    cell.say("socket").unwrap();
+    let why = cell.next(Duration::from_secs(20)).unwrap_err();
+    assert!(why.contains("the speaker ended"), "{why}");
+    assert!(cell.over());
+    drop(cell);
+    assert_eq!(listed(), None, "listed once it's gone");
+    std::fs::remove_dir_all(models).unwrap();
 }

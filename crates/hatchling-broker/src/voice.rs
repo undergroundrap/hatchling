@@ -14,7 +14,7 @@ use std::io::{IsTerminal as _, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use crate::speech_files::{self, Home, LISTENER, SPEECH_DIR, SpeechFile, Stands};
+use crate::speech_files::{self, Home, MODELS, SPEECH_DIR, SpeechFile, Stands};
 use crate::windows_setup::here;
 
 /// The command, as typed.
@@ -38,7 +38,7 @@ pub fn voice_main(args: &[String]) -> ExitCode {
             owner: 0,
             lock: Path::new(LOCK),
         },
-        all: &LISTENER,
+        all: &MODELS,
     };
     let mut out = std::io::stdout();
     let live = out.is_terminal();

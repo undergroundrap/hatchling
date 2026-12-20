@@ -12,6 +12,9 @@
 //! - `leave`: says something on stderr, and exits 3.
 //! - `soon`: answers, and exits half a second later.
 //!
+//! Told to speak, it gives each piece of an answer back as its sound, or what
+//! the cell shows it for `sees`. A `socket` is to end it there too.
+//!
 //! Dev-only, like the probe: never linked into the runtime.
 
 #[allow(
@@ -26,12 +29,15 @@ use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
-use wire::{HEARD, MOST, UNHEARD};
+use wire::{END, HEARD, MOST, SAID, SAY, SOUND, STOP, TEXT, UNHEARD};
 
 fn main() -> ExitCode {
     let (mut from, mut to) = (std::io::stdin().lock(), std::io::stdout().lock());
     if wire::write(&mut to, b"").is_err() {
         return ExitCode::FAILURE;
+    }
+    if std::env::args().nth(1).as_deref() == Some("speak") {
+        return speak(&mut from, &mut to);
     }
     let mut soon = false;
     while let Ok(Some(asked)) = wire::read(&mut from, MOST) {
@@ -67,6 +73,32 @@ fn main() -> ExitCode {
         if soon {
             std::thread::sleep(std::time::Duration::from_millis(500));
             return ExitCode::from(3);
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// Says each piece of an answer from `from`, as the sound it isn't, to `to`.
+fn speak(from: &mut impl std::io::Read, to: &mut impl std::io::Write) -> ExitCode {
+    while let Ok(Some(piece)) = wire::read(from, TEXT) {
+        let said = match piece.split_first() {
+            Some((&SAY, text)) => {
+                let mut sound = match text {
+                    b"sees" => sees().into_bytes(),
+                    b"threads" => threads().into_bytes(),
+                    b"socket" => format!("{:?}", std::net::UdpSocket::bind("[::]:0")).into_bytes(),
+                    text => text.to_vec(),
+                };
+                if sound.len() % 2 != 0 {
+                    sound.push(b' ');
+                }
+                [vec![SOUND], sound].concat()
+            }
+            Some((&(END | STOP), [])) => vec![SAID],
+            _ => return ExitCode::FAILURE,
+        };
+        if wire::write(to, &said).is_err() {
+            return ExitCode::FAILURE;
         }
     }
     ExitCode::SUCCESS

@@ -24,7 +24,7 @@ use hatchling_speech::reading::Reader;
 use hatchling_speech::sound::{from_bytes, to_bytes};
 use hatchling_speech::speaker::Speaker;
 use hatchling_speech::wire::{
-    self, END, HEARD, MOST, SAID, SAY, SOUND, STOP, TEXT, UNHEARD, UNSAID, most_said,
+    self, END, HEARD, MOST, SAID, SAY, SOUND, SOUNDS, STOP, TEXT, UNHEARD, UNSAID, WHY, most_said,
 };
 
 fn main() -> ExitCode {
@@ -135,7 +135,10 @@ fn say(
                 if stopped() {
                     return Err(String::from("it was stopped"));
                 }
-                tell(SOUND, &to_bytes(sound)).inspect_err(|why| lost = Some(why.clone()))
+                to_bytes(sound)
+                    .chunks(SOUNDS)
+                    .try_for_each(|some| tell(SOUND, some))
+                    .inspect_err(|why| lost = Some(why.clone()))
             })
         };
         if let Some(why) = lost {
@@ -144,7 +147,7 @@ fn say(
         if let Err(why) = said
             && !stopped()
         {
-            tell(UNSAID, why.as_bytes())?;
+            tell(UNSAID, cut(why, WHY).as_bytes())?;
         }
     }
     Ok(())
@@ -188,6 +191,12 @@ fn read(
     Ok(())
 }
 
+/// `text`, of which `most` bytes at most are left.
+fn cut(mut text: String, most: usize) -> String {
+    text.truncate(text.floor_char_boundary(most));
+    text
+}
+
 /// What goes back for a recording, given what was `heard` in it: `most` bytes at
 /// most, since a longer one ends the cell this runs in. Too many words are noise
 /// taken for speech, and half of them would be too.
@@ -199,10 +208,7 @@ fn answer(heard: Result<String, String>, most: usize) -> Vec<u8> {
             UNHEARD,
             String::from("more words than anyone says in that time"),
         ),
-        Err(mut why) => {
-            why.truncate(why.floor_char_boundary(room));
-            (UNHEARD, why)
-        }
+        Err(why) => (UNHEARD, cut(why, room)),
     };
     let mut answer = vec![start];
     answer.extend(text.into_bytes());
@@ -340,6 +346,40 @@ mod tests {
                 (None, 1)
             ]),
             [sound.clone(), b"\x04".to_vec(), sound, b"\x04".to_vec()]
+        );
+    }
+
+    /// What's said at once has an end, so the one that takes it can have one
+    /// too: much sound comes in pieces, and a long reason is cut.
+    #[test]
+    fn no_more_is_sent_at_once_than_is_taken() {
+        let (to, from) = channel();
+        let next = Next {
+            sentence: Some(String::from("long")),
+            stops: 0,
+        };
+        to.send(next).unwrap();
+        drop(to);
+        let mut out = Vec::new();
+        say(&from, &AtomicUsize::new(0), &mut out, |_, each| {
+            each(&vec![0.0; SOUNDS / 2 + 1])?;
+            Err("é".repeat(WHY))
+        })
+        .unwrap();
+        let mut line = &*out;
+        let sent: Vec<_> =
+            std::iter::from_fn(|| wire::read(&mut line, SOUNDS + 1).unwrap()).collect();
+        let lengths: Vec<_> = sent
+            .iter()
+            .map(|piece| (piece.first().copied(), piece.len()))
+            .collect();
+        assert_eq!(
+            lengths,
+            [
+                (Some(SOUND), SOUNDS + 1),
+                (Some(SOUND), 3),
+                (Some(UNSAID), WHY + 1)
+            ]
         );
     }
 

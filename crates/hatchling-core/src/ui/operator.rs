@@ -217,6 +217,8 @@ pub enum CellKind {
     Browser,
     /// The speech program, hearing the owner in a call (WO-049).
     Listening,
+    /// The same program, saying the agent's answer aloud in one (WO-049).
+    Speaking,
 }
 
 /// The limits a cell is held to; `None` is unlimited, or the broker's own
@@ -351,6 +353,7 @@ mod tests {
             (CellKind::Harness, "harness"),
             (CellKind::Browser, "browser"),
             (CellKind::Listening, "listening"),
+            (CellKind::Speaking, "speaking"),
         ] {
             assert_eq!(serde_json::to_value(kind).unwrap(), json!(name));
         }

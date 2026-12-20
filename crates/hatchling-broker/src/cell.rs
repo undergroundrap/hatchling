@@ -116,11 +116,11 @@ pub struct CellConfig {
     /// connection: no socket, no broker uid.
     #[serde(default)]
     pub browser: Option<BrowserDirs>,
-    /// A speech cell's models (WO-049): the host directory it sees, read-only,
-    /// at `/models`. `None` for every other cell. A speech cell learns nothing
-    /// about the broker, and has no way to it but its input and output.
+    /// A speech cell's own part (WO-049). `None` for every other cell. A speech
+    /// cell learns nothing about the broker, and has no way to it but its input
+    /// and output.
     #[serde(default)]
-    pub speech: Option<PathBuf>,
+    pub speech: Option<SpeechPart>,
     /// What the cell's program, and everything it starts, is held to.
     #[serde(default)]
     pub limits: CellLimits,
@@ -523,6 +523,16 @@ pub struct HarnessNetwork {
     /// The CLI's own environment: its relay URL, its surrogate key, its
     /// `PATH`, and its quiet settings.
     pub env: Vec<(String, String)>,
+}
+
+/// A speech cell's own part (WO-049): what it sees, and whether it listens or
+/// speaks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechPart {
+    /// The host directory of the models, read-only at `/models`.
+    pub models: PathBuf,
+    /// The voice it speaks in, by name. One without listens.
+    pub voice: Option<String>,
 }
 
 /// A browser cell's own part (WO-029): where its browser, fonts and
@@ -1016,9 +1026,9 @@ impl CellConfig {
         !self.is_skill_cell() && !self.is_speech_cell()
     }
 
-    /// A speech cell (WO-049), `cell_id`, on the ids `ids`: `program` on the
-    /// models in `models`, held to [`crate::speech_cell::speech_limits`] in the
-    /// delegated group under `cgroup`, without which it isn't started.
+    /// A speech cell (WO-049), `cell_id`, on the ids `ids`: `program` on its
+    /// `part`, held to [`crate::speech_cell::speech_limits`] in the delegated
+    /// group under `cgroup`, without which it isn't started.
     ///
     /// # Errors
     ///
@@ -1027,13 +1037,13 @@ impl CellConfig {
         cell_id: &str,
         ids: CellIds,
         program: PathBuf,
-        models: PathBuf,
+        part: SpeechPart,
         cgroup: PathBuf,
     ) -> Result<Self, Error> {
         let mut cell = Self::skill_on(cell_id, ids)?;
         cell.agent_bin = program;
-        cell.speech = Some(models);
-        cell.limits = crate::speech_cell::speech_limits();
+        cell.limits = crate::speech_cell::speech_limits(&part);
+        cell.speech = Some(part);
         cell.cgroup = Some(cgroup);
         Ok(cell)
     }
@@ -1495,10 +1505,15 @@ fn program_env(config: &CellConfig, log_level: LogLevel) -> (Vec<String>, Vec<(S
             browser_env(config, browser, log_level),
         );
     }
-    if config.is_speech_cell() {
+    if let Some(part) = &config.speech {
         let threads = config.limits.cpu_millis.map_or(1, |millis| millis / 1000);
-        let argv = [PROGRAM, "listen", IN_CELL_MODELS, &threads.to_string()];
-        return (argv.map(String::from).to_vec(), Vec::new());
+        let mut argv = vec![String::from(PROGRAM)];
+        match &part.voice {
+            None => argv.extend(["listen", IN_CELL_MODELS].map(String::from)),
+            Some(voice) => argv.extend(["speak", IN_CELL_MODELS, voice].map(String::from)),
+        }
+        argv.push(threads.to_string());
+        return (argv, Vec::new());
     }
     let mut env = vec![(String::from("HATCHLING_CELL_ID"), config.cell_id.clone())];
     if !config.is_skill_cell() {
@@ -1640,9 +1655,9 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
             label: "skill code dir",
         });
     }
-    if let Some(models) = &config.speech {
+    if let Some(part) = &config.speech {
         exposures.push(Exposure {
-            source: models.clone(),
+            source: part.models.clone(),
             name: String::from("models"),
             writable: false,
             label: "speech models dir",
@@ -1712,22 +1727,57 @@ mod tests {
         cell
     }
 
-    /// WO-049: its program, told to listen, with its models and nothing else.
-    #[test]
-    fn a_speech_cell_has_its_models_and_no_way_to_the_broker() {
-        let cell = CellConfig::speech(
+    /// The cell that listens, or that speaks in `voice`.
+    fn speech_view(voice: Option<&str>) -> CellConfig {
+        let part = SpeechPart {
+            models: PathBuf::from("/opt/models"),
+            voice: voice.map(String::from),
+        };
+        CellConfig::speech(
             "speech-view",
             CellIds::Own,
             PathBuf::from("/opt/speech"),
-            PathBuf::from("/opt/models"),
+            part,
             PathBuf::from("/group"),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// WO-049: the one that speaks differs from the one that listens in what
+    /// it's told and what it's held to, and in nothing else.
+    #[test]
+    fn a_speech_cell_that_speaks_is_told_its_voice() {
+        let cell = speech_view(Some("harper"));
+        let mut spec = cell_spec(&cell, LogLevel::Error);
+        let limits = crate::speech_cell::speech_limits(cell.speech.as_ref().unwrap());
+        let processors = limits.cpu_millis.unwrap() / 1000;
+        assert_eq!(
+            spec.argv,
+            [
+                PROGRAM,
+                "speak",
+                "/models",
+                "harper",
+                &processors.to_string()
+            ]
+        );
+        assert_eq!(spec.limits, limits.into());
+        let listens = cell_spec(&speech_view(None), LogLevel::Error);
+        spec.argv.clone_from(&listens.argv);
+        spec.limits = listens.limits;
+        assert_eq!(format!("{spec:?}"), format!("{listens:?}"));
+    }
+
+    /// WO-049: its program, told to listen, with its models and nothing else.
+    #[test]
+    fn a_speech_cell_has_its_models_and_no_way_to_the_broker() {
+        let cell = speech_view(None);
         assert!(cell.is_speech_cell() && !cell.is_skill_cell() && !cell.is_browser_cell());
         let spec = cell_spec(&cell, LogLevel::Error);
         assert_eq!(spec.filter, Filter::Speech);
         assert_eq!(spec.program, Path::new("/opt/speech"));
-        let processors = crate::speech_cell::speech_limits().cpu_millis.unwrap() / 1000;
+        let limits = crate::speech_cell::speech_limits(cell.speech.as_ref().unwrap());
+        let processors = limits.cpu_millis.unwrap() / 1000;
         assert_eq!(
             spec.argv,
             [PROGRAM, "listen", "/models", &processors.to_string()]
@@ -1743,7 +1793,7 @@ mod tests {
         assert!(spec.relay.is_none() && spec.scratch.is_none() && spec.workdir.is_none());
         assert!(spec.tools.is_empty());
         assert_eq!(spec.cgroup.as_deref(), Some(Path::new("/group")));
-        assert_eq!(spec.limits, crate::speech_cell::speech_limits().into());
+        assert_eq!(spec.limits, limits.into());
         let seen: Vec<_> = spec
             .exposures
             .iter()

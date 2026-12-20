@@ -20,6 +20,10 @@ pub const UNHEARD: u8 = 1;
 /// How some of the sound of what's said starts: 24,000 samples a second of 16
 /// bits are after it.
 pub const SOUND: u8 = 2;
+/// The most sound sent at once, in bytes: two seconds of it.
+pub const SOUNDS: usize = 96_000;
+/// The most said of why a sentence wasn't.
+pub const WHY: usize = 512;
 /// How it starts when a sentence wasn't said, with why after it.
 pub const UNSAID: u8 = 3;
 /// All that's sent when the whole of an answer has been said, or it was

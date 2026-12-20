@@ -1,4 +1,4 @@
-//! The real model hears a real recording. It's 726 MB, so this runs only where
+//! The real model hears a real recording. It's 728 MB, so this runs only where
 //! `HATCHLING_SPEECH_MODELS` names its directory and `HATCHLING_SPEECH_HEARD`
 //! one of recordings (16-bit samples at 16 kHz, `<name>.pcm`), each beside the
 //! words in it (`<name>.txt`).
@@ -20,7 +20,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "needs the model, 726 MB"]
+#[ignore = "needs the model, 728 MB"]
 fn the_words_in_a_recording_are_heard() {
     let dir = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
     let listener = Listener::open(&dir("HATCHLING_SPEECH_MODELS"), 4).unwrap();

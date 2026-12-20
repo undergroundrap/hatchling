@@ -64,7 +64,7 @@ use crate::room_launch::Session;
 use crate::room_session::{DiskReply, Kept, Ledger, Limits, Seat, Sessions};
 
 use crate::browser_session::BrowserSettings;
-use crate::cell::{CellConfig, CellLimits, Process, agent_identity};
+use crate::cell::{CellConfig, CellLimits, Process, SpeechPart, agent_identity};
 use crate::harness_tree::TreeOp;
 use crate::room_disk::{InboxAnswer, InboxOp, RoomDisk};
 use crate::run_launcher::{BROKER_PID_ENV, broker_pid, forget_spec, spec_args};
@@ -114,7 +114,7 @@ pub enum HelperKind {
     SkillCell,
     /// A browser's cell ([`crate::browser_cell::BROWSER_CELL_SUBCOMMAND`]).
     BrowserCell,
-    /// The cell that hears the owner
+    /// The cell that hears the owner, or the one that speaks to them
     /// ([`crate::speech_cell::SPEECH_CELL_SUBCOMMAND`]).
     SpeechCell,
 }
@@ -289,7 +289,7 @@ impl Paths {
 fn host_paths(config: &CellConfig) -> Vec<PathBuf> {
     let mut paths = vec![config.agent_bin.clone()];
     paths.extend(config.skill_code.clone());
-    paths.extend(config.speech.clone());
+    paths.extend(config.speech.as_ref().map(|part| part.models.clone()));
     if let Some(harness) = &config.harness {
         paths.extend([harness.work.clone(), harness.scratch.clone()]);
         if let Some(network) = &harness.network {
@@ -314,7 +314,7 @@ fn host_paths(config: &CellConfig) -> Vec<PathBuf> {
 fn host_paths_mut(config: &mut CellConfig) -> Vec<&mut PathBuf> {
     let mut paths = vec![&mut config.agent_bin];
     paths.extend(config.skill_code.as_mut());
-    paths.extend(config.speech.as_mut());
+    paths.extend(config.speech.as_mut().map(|part| &mut part.models));
     if let Some(harness) = &mut config.harness {
         paths.extend([&mut harness.work, &mut harness.scratch]);
         if let Some(network) = &mut harness.network {
@@ -544,10 +544,10 @@ impl Policy {
         if config.sign_ins_for.is_some() && helper != HelperKind::BrowserCell {
             return Err(String::from("sign-ins for a cell that isn't a browser"));
         }
-        let limits = match helper {
-            HelperKind::BrowserCell => crate::browser_session::browser_limits(),
-            HelperKind::SpeechCell => crate::speech_cell::speech_limits(),
-            HelperKind::AgentRun | HelperKind::SkillCell => self.limits,
+        let limits = match (helper, &config.speech) {
+            (HelperKind::BrowserCell, _) => crate::browser_session::browser_limits(),
+            (_, Some(part)) => crate::speech_cell::speech_limits(part),
+            _ => self.limits,
         };
         if config.limits != limits {
             return Err(String::from("its limits aren't the configured ones"));
@@ -559,21 +559,26 @@ impl Policy {
             }
             _ => return Err(String::from("its group isn't the delegated group")),
         }
-        if let Some(models) = &config.speech {
-            return self.speech(&config.agent_bin, models);
+        if let Some(part) = &config.speech {
+            return self.speech(&config.agent_bin, part);
         }
         host_paths(config)
             .iter()
             .try_for_each(|path| self.paths.allow(path))
     }
 
-    /// Whether a speech cell may run `program` on `models`: why not, if not.
-    fn speech(&self, program: &Path, models: &Path) -> Result<(), String> {
+    /// Whether a speech cell may run `program` on `part`: why not, if not.
+    fn speech(&self, program: &Path, part: &SpeechPart) -> Result<(), String> {
         if self.speech_program.as_deref() != Some(program) {
             return Err(String::from("its program isn't the configured speech one"));
         }
-        if resolved(&self.speech_models).as_deref() != Ok(models) {
+        if resolved(&self.speech_models).as_deref() != Ok(part.models.as_path()) {
             return Err(String::from("its models aren't the ones voice on gets"));
+        }
+        if let Some(voice) = &part.voice {
+            if !crate::speech_files::voices().any(|one| one == voice) {
+                return Err(String::from("its voice isn't one voice on gets"));
+            }
         }
         Ok(())
     }
@@ -5454,13 +5459,18 @@ sleep 30 </dev/null >/dev/null 2>&1 &
     }
 
     /// The speech cell `hatchling-broker voice on` and the settings make, and
-    /// the policy that takes it: its models are in `dir`.
-    fn speech_cell(dir: &Path) -> (CellConfig, Policy) {
+    /// the policy that takes it: its models are in `dir`. With a `voice`, it
+    /// speaks.
+    fn speech_cell(dir: &Path, voice: Option<&str>) -> (CellConfig, Policy) {
+        let part = SpeechPart {
+            models: dir.to_path_buf(),
+            voice: voice.map(String::from),
+        };
         let cell = CellConfig::speech(
             "speech",
             crate::CellIds::Own,
             PathBuf::from("/opt/speech"),
-            dir.to_path_buf(),
+            part,
             PathBuf::from("/group"),
         )
         .unwrap();
@@ -5480,7 +5490,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
     /// on` gets, in a group, held to its own limits, and is nothing besides.
     #[test]
     fn a_speech_cell_is_the_configured_one_and_nothing_besides() {
-        let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap());
+        let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap(), None);
         assert_eq!(policy.check(HelperKind::SpeechCell, &cell), Ok(()));
         let refused = |change: &dyn Fn(&mut CellConfig)| {
             let mut changed = cell.clone();
@@ -5530,7 +5540,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 "its program isn't the configured speech one",
             ),
             (
-                &|cell| cell.speech = Some(PathBuf::from("/etc")),
+                &|cell| cell.speech.as_mut().unwrap().models = PathBuf::from("/etc"),
                 "its models aren't the ones voice on gets",
             ),
         ];
@@ -5558,11 +5568,39 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         );
     }
 
+    /// The one that speaks is held to less, and has a voice that's pinned: its
+    /// name is a word its program is started with, and part of a file's name.
+    #[test]
+    fn a_speech_cell_speaks_in_a_pinned_voice_only() {
+        let usr = std::fs::canonicalize("/usr").unwrap();
+        for voice in crate::speech_files::voices() {
+            let (cell, policy) = speech_cell(&usr, Some(voice));
+            assert_eq!(policy.check(HelperKind::SpeechCell, &cell), Ok(()));
+        }
+        for voice in ["", "Harper", "../harper", "harper ", "nobody"] {
+            let (cell, policy) = speech_cell(&usr, Some(voice));
+            assert_eq!(
+                policy.check(HelperKind::SpeechCell, &cell).unwrap_err(),
+                "its voice isn't one voice on gets"
+            );
+        }
+        // Neither has the other's limits.
+        let (mut speaks, policy) = speech_cell(&usr, Some("harper"));
+        let (mut listens, _) = speech_cell(&usr, None);
+        std::mem::swap(&mut speaks.limits, &mut listens.limits);
+        for cell in [speaks, listens] {
+            assert_eq!(
+                policy.check(HelperKind::SpeechCell, &cell).unwrap_err(),
+                "its limits aren't the configured ones"
+            );
+        }
+    }
+
     /// And no other cell is given what it has: its program, its models, or a
     /// speech cell's own part.
     #[test]
     fn no_other_cell_is_given_the_speech_cells_parts() {
-        let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap());
+        let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap(), None);
         let browser = crate::cell::BrowserDirs {
             browser_dir: PathBuf::from("/opt/browser"),
             browser_name: String::from("chrome"),
@@ -5592,7 +5630,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 format!("not a cell {} starts", helper.subcommand())
             );
         }
-        for path in [&cell.agent_bin, cell.speech.as_ref().unwrap()] {
+        for path in [&cell.agent_bin, &cell.speech.as_ref().unwrap().models] {
             assert!(policy.paths.allow(path).is_err(), "{path:?}");
         }
         assert_eq!(

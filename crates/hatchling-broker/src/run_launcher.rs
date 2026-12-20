@@ -3806,7 +3806,10 @@ echo the answer
         assert!(format!("{err}").contains(ONLY), "{err}");
         let mut speech = CellConfig::skill("cell-x").unwrap();
         speech.connected = true;
-        speech.speech = Some(PathBuf::from("/opt/models"));
+        speech.speech = Some(crate::SpeechPart {
+            models: PathBuf::from("/opt/models"),
+            voice: None,
+        });
         let err =
             run_helper(Some(&test_spec(&serde_json::to_string(&speech).unwrap()))).unwrap_err();
         assert!(format!("{err}").contains(ONLY), "{err}");
