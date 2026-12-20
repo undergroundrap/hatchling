@@ -12,7 +12,8 @@
 //!   it took to record, so what's late is known to be.
 //! - **What was begun is dropped too.** A turn the speech cut into isn't one.
 //! - **A turn ends with a pause**, found by loudness alone: the part that holds
-//!   keys reads nothing in the sound.
+//!   keys reads nothing in the sound. People pause between sentences too, so a
+//!   short one only hands over what there is, to be turned into words meanwhile.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -26,10 +27,13 @@ const PART: usize = SECOND / 50;
 /// owner's speakers, and the room.
 const AFTER: Duration = Duration::from_millis(600);
 
-/// How long a pause ends a turn, in parts.
-const PAUSE: usize = 40;
+/// How long a pause hands over what was said, in parts.
+const PAUSE: usize = 30;
 
-/// The least that's loud in a turn, in parts. Less is a click or a cough.
+/// How long a pause ends a turn, in parts.
+const END: usize = 80;
+
+/// The least that's loud in what was said, in parts. Less is a click or a cough.
 const LEAST: usize = 6;
 
 /// What's kept from before a turn was loud, in bytes: a word starts softly.
@@ -38,22 +42,23 @@ const BEFORE: usize = PART * 15;
 /// The least that's loud, and how many times as strong as the room it is, both
 /// as the mean of the samples' squares.
 const LOUD: u64 = 40_000;
-const ABOVE: u64 = 16;
+const ABOVE: u64 = 8;
 
 /// What was said to the microphone. Its sound isn't in what a log would have.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Turn {
-    /// All of it, up to a pause: 16-bit samples, 16,000 a second.
-    Whole(Vec<u8>),
-    /// A minute of it, which is the most that's heard at once. It goes on.
-    Some(Vec<u8>),
+    /// The next of it: 16-bit samples, 16,000 a second, a minute at most.
+    Part(Vec<u8>),
+    /// The parts since the last of these are a turn. Those of one the app spoke
+    /// over never are: this doesn't come, and [`Ear::in_turn`] is false.
+    Over,
 }
 
 impl std::fmt::Debug for Turn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Whole(sound) => write!(f, "Whole({} bytes)", sound.len()),
-            Self::Some(sound) => write!(f, "Some({} bytes)", sound.len()),
+            Self::Part(sound) => write!(f, "Part({} bytes)", sound.len()),
+            Self::Over => write!(f, "Over"),
         }
     }
 }
@@ -73,10 +78,14 @@ pub struct Ear {
     before: VecDeque<u8>,
     /// How strong the room's own sound is.
     room: Option<u64>,
+    /// What was said and not handed over yet, and how many parts of it were
+    /// loud.
     turn: Vec<u8>,
-    /// The parts of the turn that were loud, and those since the last that was.
     loud: usize,
+    /// How many have gone by since the last that was.
     quiet: usize,
+    /// Whether some of a turn was handed over, and not its end.
+    open: bool,
 }
 
 impl std::fmt::Debug for Ear {
@@ -120,13 +129,14 @@ impl Ear {
         self.turn.clear();
         self.loud = 0;
         self.quiet = 0;
+        self.open = false;
     }
 
     /// Whether the owner is in the middle of a turn: nothing should be said
     /// then.
     #[must_use]
     pub const fn in_turn(&self) -> bool {
-        self.loud >= LEAST
+        self.open || self.loud >= LEAST
     }
 
     /// Takes the next `sound` of the microphone, which came at `now`: the turns
@@ -162,27 +172,26 @@ impl Ear {
         let is_loud = strength >= LOUD && strength / ABOVE >= room;
         // It's found at once when it gets quieter, and slowly when it doesn't.
         self.room = Some(room + room / 200 + 1);
+        self.quiet = if is_loud { 0 } else { self.quiet + 1 };
         if !is_loud && self.loud == 0 {
             self.before.extend(part);
             let over = self.before.len().saturating_sub(BEFORE);
             self.before.drain(..over);
-            return None;
+            let ends = self.open && self.quiet >= END;
+            self.open = self.open && !ends;
+            return ends.then_some(Turn::Over);
         }
         self.turn.extend(self.before.drain(..));
         self.turn.extend(part);
-        if is_loud {
-            self.loud += 1;
-            self.quiet = 0;
-        } else {
-            self.quiet += 1;
+        self.loud += usize::from(is_loud);
+        let paused = self.quiet >= PAUSE;
+        if !paused && self.turn.len() + PART <= MOST {
+            return None;
         }
-        if self.quiet >= PAUSE {
-            let (turn, loud) = (std::mem::take(&mut self.turn), self.loud);
-            self.loud = 0;
-            self.quiet = 0;
-            return (loud >= LEAST).then_some(Turn::Whole(turn));
-        }
-        (self.turn.len() + PART > MOST).then(|| Turn::Some(std::mem::take(&mut self.turn)))
+        let said = std::mem::take(&mut self.turn);
+        let is_speech = std::mem::take(&mut self.loud) >= LEAST;
+        self.open = self.open || is_speech;
+        is_speech.then_some(Turn::Part(said))
     }
 }
 
