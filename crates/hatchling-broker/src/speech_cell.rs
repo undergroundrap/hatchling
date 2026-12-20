@@ -54,7 +54,7 @@ pub const SPEECH_CELL_SUBCOMMAND: &str = "speech-cell";
 /// seen to hold 1.7 at most, as its model is made ready.
 pub const SPEECH_MEMORY: u64 = 2_684_354_560;
 
-/// The same for one that speaks: 1 GiB.
+/// The same for one that speaks: 1 GiB. It was seen to hold 290 MB at most.
 pub const SPEAKER_MEMORY: u64 = 1_073_741_824;
 
 /// Its threads: the listener works on eight at most.
