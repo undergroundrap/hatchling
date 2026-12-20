@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - 'speech/**'
+      # Its copy of what the two say to each other: a test here holds them the same.
+      - 'crates/hatchling-broker/src/speech/**'
       - 'Cargo.toml'
       - 'clippy.toml'
       - 'deny.toml'
@@ -18,6 +20,8 @@ on:
   pull_request:
     paths:
       - 'speech/**'
+      # Its copy of what the two say to each other: a test here holds them the same.
+      - 'crates/hatchling-broker/src/speech/**'
       - 'Cargo.toml'
       - 'clippy.toml'
       - 'deny.toml'

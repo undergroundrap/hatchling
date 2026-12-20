@@ -5563,14 +5563,30 @@ sleep 30 </dev/null >/dev/null 2>&1 &
     #[test]
     fn no_other_cell_is_given_the_speech_cells_parts() {
         let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap());
-        for helper in [
-            HelperKind::AgentRun,
-            HelperKind::SkillCell,
-            HelperKind::BrowserCell,
-        ] {
+        let browser = crate::cell::BrowserDirs {
+            browser_dir: PathBuf::from("/opt/browser"),
+            browser_name: String::from("chrome"),
+            fonts: None,
+            nss: Vec::new(),
+            ca_keys: Vec::new(),
+            relay: 1,
+            handoff: PathBuf::from("/tmp/handoff"),
+        };
+        let others: [(HelperKind, Change<'_>); 3] = [
+            (HelperKind::AgentRun, &|cell| cell.connected = true),
+            (HelperKind::SkillCell, &|cell| {
+                cell.skill_code = Some(PathBuf::from("/usr"));
+            }),
+            (HelperKind::BrowserCell, &|cell| {
+                cell.browser = Some(browser.clone());
+            }),
+        ];
+        for (helper, change) in others {
             let mut both = cell.clone();
-            both.skill_code = Some(PathBuf::from("/usr"));
-            both.connected = true;
+            change(&mut both);
+            let mut without = both.clone();
+            without.speech = None;
+            assert!(helper.starts(&without), "{helper:?}");
             assert_eq!(
                 policy.check(helper, &both).unwrap_err(),
                 format!("not a cell {} starts", helper.subcommand())

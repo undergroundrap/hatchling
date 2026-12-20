@@ -10,6 +10,7 @@
 //! - `long`: says far more than a recording can hold.
 //! - `socket`, `process`: makes one, which is to end it.
 //! - `leave`: says something on stderr, and exits 3.
+//! - `soon`: answers, and exits half a second later.
 //!
 //! Dev-only, like the probe: never linked into the runtime.
 
@@ -21,7 +22,7 @@
 #[path = "../../hatchling-broker/src/speech/wire.rs"]
 mod wire;
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -32,6 +33,7 @@ fn main() -> ExitCode {
     if wire::write(&mut to, b"").is_err() {
         return ExitCode::FAILURE;
     }
+    let mut soon = false;
     while let Ok(Some(asked)) = wire::read(&mut from, MOST) {
         let asked = String::from_utf8_lossy(&asked);
         let (start, text) = match asked.trim_end() {
@@ -43,6 +45,10 @@ fn main() -> ExitCode {
             "process" => {
                 let started = std::process::Command::new("/agent").spawn();
                 (HEARD, format!("{started:?}"))
+            }
+            "soon" => {
+                soon = true;
+                (HEARD, String::from("it ends in half a second"))
             }
             "leave" => {
                 let _ = writeln!(std::io::stderr(), "the fixture leaves");
@@ -57,6 +63,10 @@ fn main() -> ExitCode {
         answer.extend(text.into_bytes());
         if wire::write(&mut to, &answer).is_err() {
             return ExitCode::FAILURE;
+        }
+        if soon {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            return ExitCode::from(3);
         }
     }
     ExitCode::SUCCESS
@@ -82,7 +92,12 @@ fn threads() -> String {
 /// and this one doesn't, and where it can write.
 fn sees() -> String {
     let args: Vec<String> = std::env::args().collect();
-    let model = std::fs::read_to_string("/models/listener-words.txt");
+    // Opened and closed here, not in the standard library: a build for
+    // development then asks the kernel of the file as it's closed.
+    let mut model = String::new();
+    if let Ok(mut file) = std::fs::File::open("/models/listener-words.txt") {
+        let _ = file.read_to_string(&mut model);
+    }
     let there = [
         "/sock",
         "/skill",
@@ -109,6 +124,6 @@ fn sees() -> String {
         "args {} env {} model {} there {there} written {written}",
         args.join(" "),
         std::env::vars_os().count(),
-        model.unwrap_or_default().trim(),
+        model.trim(),
     )
 }

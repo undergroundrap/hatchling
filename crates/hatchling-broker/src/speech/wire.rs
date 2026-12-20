@@ -22,10 +22,32 @@ pub const UNHEARD: u8 = 1;
 pub const SOUND: u8 = 2;
 /// How it starts when a sentence wasn't said, with why after it.
 pub const UNSAID: u8 = 3;
-/// All that's sent when the whole of what was given has been said.
+/// All that's sent when the whole of an answer has been said, or it was
+/// stopped.
 pub const SAID: u8 = 4;
+/// How a piece of an answer to say starts, with some of its text after it.
+pub const SAY: u8 = 5;
+/// The answer's end: all that's sent then.
+pub const END: u8 = 6;
+/// Its end too, and no more of it is to be said.
+pub const STOP: u8 = 7;
 /// The most text taken at once, in bytes.
 pub const TEXT: usize = 65_536;
+
+/// The most bytes of words in a second of sound, and what an answer may have
+/// beside them. Quick speech is about 20 letters a second, and no letter of the
+/// languages heard takes more than two bytes.
+const BYTES_A_SECOND: usize = 128;
+const BYTES_BESIDE: usize = 256;
+
+/// The most an answer to `bytes` of sound may hold, with how it starts.
+#[must_use]
+pub const fn most_said(bytes: usize) -> usize {
+    bytes
+        .div_ceil(SECOND)
+        .saturating_mul(BYTES_A_SECOND)
+        .saturating_add(BYTES_BESIDE)
+}
 
 /// The next piece, which may be at most `most` bytes. None when there are no
 /// more.

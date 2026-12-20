@@ -81,15 +81,39 @@ fn it_hears_and_sees_its_models_and_nothing_else() {
         Ok(Heard::Not(String::from("no reason")))
     );
     assert_eq!(hear(&mut cell, "threads"), Ok(words("threads came to 6")));
+    let processors = shown.limits.cpu_millis.unwrap() / 1000;
     assert_eq!(
         hear(&mut cell, "sees"),
-        Ok(words(
-            "args /agent listen /models env 0 model the words there 0 written 0"
-        ))
+        Ok(words(&format!(
+            "args /agent listen /models {processors} env 0 model the words there 0 written 0"
+        )))
     );
     assert!(!cell.over());
     drop(cell);
     assert_eq!(listed(), None, "listed once it's gone");
+    std::fs::remove_dir_all(models).unwrap();
+}
+
+/// One that ends while nobody asks it anything is known to have, before a
+/// recording is spent on finding out.
+#[test]
+fn one_that_ends_between_recordings_is_over() {
+    let Some((mut cell, models)) = listener("speech-between") else {
+        return;
+    };
+    assert_eq!(
+        hear(&mut cell, "soon"),
+        Ok(words("it ends in half a second"))
+    );
+    assert!(!cell.over());
+    let began = std::time::Instant::now();
+    while !cell.over() {
+        assert!(began.elapsed() < Duration::from_secs(20), "never over");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let why = cell.ready(Duration::ZERO).unwrap_err();
+    assert!(why.contains("the listener has ended"), "{why}");
+    drop(cell);
     std::fs::remove_dir_all(models).unwrap();
 }
 
