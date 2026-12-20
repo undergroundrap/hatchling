@@ -549,16 +549,13 @@ fn a_held_file_that_is_too_long_is_started_over() {
     out.result.as_ref().unwrap();
     assert_eq!(file.holds(), b"hello");
     assert!(!out.ask(0).contains("Range:"));
-    // So the first wrong answer is the server's, and it isn't asked twice.
+    // It's emptied before it's read: what was left there may be huge.
     let file = Scratch::holding("long", b"hello and more");
-    let out = run(
-        5,
-        sha(b"hello"),
-        &file,
-        vec![(&site, whole(b"cello"), Ending::Notify)],
-    );
-    assert!(matches!(out.result, Err(DownloadError::WrongHash)));
-    assert_eq!(out.asked.len(), 1, "{:?}", out.asked);
+    assert_eq!(Held::read(&mut file.open(), 5).unwrap().have, 0);
+    assert!(file.holds().is_empty());
+    // One exactly as long may be the file.
+    let file = Scratch::holding("long", b"hello");
+    assert_eq!(Held::read(&mut file.open(), 5).unwrap().have, 5);
 }
 
 /// An answer of any other size, or another part, is refused before a byte
