@@ -325,15 +325,10 @@ fn an_answer_said_in_one_cell_is_heard_in_the_other() {
     assert!(missing.len() <= 2, "not heard: {missing:?} in {heard:?}");
     assert!(heard.len().abs_diff(words.len()) <= 2, "{heard:?}");
 
-    for cell in std::fs::read_dir(&group).unwrap().filter_map(Result::ok) {
-        if let Ok(peak) = std::fs::read_to_string(cell.path().join("memory.peak")) {
-            writeln!(
-                out,
-                "most memory of {:?}: {}",
-                cell.file_name(),
-                peak.trim()
-            )
-            .unwrap();
+    // The cells' groups are in one of the broker's own.
+    for cell in std::fs::read_dir(group.join("cells")).unwrap() {
+        if let Ok(peak) = std::fs::read_to_string(cell.unwrap().path().join("memory.peak")) {
+            writeln!(out, "most memory of a cell: {}", peak.trim()).unwrap();
         }
     }
     assert!(!speaker.over() && !listener.over());
