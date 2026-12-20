@@ -11,8 +11,8 @@
 //!
 //! Two invocations don't name a subcommand, because the broker makes
 //! them itself:
-//! - The broker starts its spawner helpers (`skill-cell`, `agent-run`,
-//!   `browser-cell`) by re-running its own executable, which is `hatchling` here.
+//! - The broker starts its helpers (`skill-cell`, `agent-run` and the others in
+//!   [`hatchling_broker::cli::HELPERS`]) by re-running its own executable, which is `hatchling` here.
 //! - A cell runs its program as `/agent`, so `hatchling` started under
 //!   that name is the agent. Point `HATCHLING_AGENT_BIN` at `hatchling`
 //!   and the one binary serves both sides.
@@ -22,13 +22,7 @@
 
 use std::path::Path;
 
-use hatchling_broker::AGENT_RUN_SUBCOMMAND;
-use hatchling_broker::browser_cell::BROWSER_CELL_SUBCOMMAND;
-use hatchling_broker::egress_authority::EGRESS_AUTHORITY_SUBCOMMAND;
-use hatchling_broker::harness_tree::HARNESS_TREE_SUBCOMMAND;
-use hatchling_broker::keeper::VAULT_KEEPER_SUBCOMMAND;
-use hatchling_broker::skill_run::SKILL_CELL_SUBCOMMAND;
-use hatchling_broker::spawner::{ROOM_MOUNT_SUBCOMMAND, SPAWNER_SUBCOMMAND};
+use hatchling_broker::cli::helper;
 use hatchling_isolation::PROGRAM;
 
 /// Usage, printed for `--help` on stdout and for a usage error on stderr.
@@ -90,16 +84,7 @@ pub fn route<'a>(argv0: &str, args: &'a [String]) -> Route<'a> {
         Some("broker") => Route::Broker(rest),
         Some("agent") => Route::Agent(rest),
         Some("skill") => Route::Skill(rest),
-        Some(
-            SKILL_CELL_SUBCOMMAND
-            | AGENT_RUN_SUBCOMMAND
-            | BROWSER_CELL_SUBCOMMAND
-            | HARNESS_TREE_SUBCOMMAND
-            | VAULT_KEEPER_SUBCOMMAND
-            | EGRESS_AUTHORITY_SUBCOMMAND
-            | SPAWNER_SUBCOMMAND
-            | ROOM_MOUNT_SUBCOMMAND,
-        ) => Route::Broker(args),
+        Some(word) if helper(word).is_some() => Route::Broker(args),
         Some("--help" | "-h" | "help") if args.len() == 1 => Route::Help,
         Some("--version" | "-V") if args.len() == 1 => Route::Version,
         Some(_) | None => Route::Usage,
@@ -137,16 +122,7 @@ mod tests {
 
     #[test]
     fn the_brokers_spawner_helpers_reach_the_broker_with_their_subcommand() {
-        for helper in [
-            SKILL_CELL_SUBCOMMAND,
-            AGENT_RUN_SUBCOMMAND,
-            BROWSER_CELL_SUBCOMMAND,
-            HARNESS_TREE_SUBCOMMAND,
-            VAULT_KEEPER_SUBCOMMAND,
-            EGRESS_AUTHORITY_SUBCOMMAND,
-            SPAWNER_SUBCOMMAND,
-            ROOM_MOUNT_SUBCOMMAND,
-        ] {
+        for (helper, _) in hatchling_broker::cli::HELPERS {
             let given = args(&[helper, "/run/spec"]);
             assert_eq!(
                 route("/usr/local/bin/hatchling", &given),

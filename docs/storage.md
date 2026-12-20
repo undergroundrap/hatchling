@@ -86,7 +86,7 @@ To restore, put each path back where its setting points, mode `0700` for directo
 
 ## Uninstall
 
-Stop the broker, run `hatchling-broker clean`, then delete every path set under **Your data** that Hatchling owns (not your projects under `HATCHLING_HARNESS_ROOTS`), and the binaries. Nothing else is left: Hatchling writes no files outside the paths you configure and `$TMPDIR`. (A delegated cgroup, `HATCHLING_CELL_CGROUP`, is kernel state, not files on disk; the broker removes each cell's.)
+Stop the broker, run `hatchling-broker clean`, then delete every path set under **Your data** that Hatchling owns (not your projects under `HATCHLING_HARNESS_ROOTS`), and the binaries. If you fetched the speech models, `sudo hatchling-broker voice off` takes them away first, and leaves `/usr/local/share/hatchling` empty if nothing else is in it. Nothing else is left but an empty lock, `/run/hatchling-voice.lock`, until the machine restarts: those apart, Hatchling writes no files outside the paths you configure and `$TMPDIR`. (A delegated cgroup, `HATCHLING_CELL_CGROUP`, is kernel state, not files on disk; the broker removes each cell's.)
 
 ## On WSL2
 

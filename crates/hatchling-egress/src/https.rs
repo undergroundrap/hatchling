@@ -17,10 +17,10 @@
 //!   server's `close_notify`; one that just stops is a truncation, and
 //!   fails.
 
-use std::io::Write as _;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -200,6 +200,37 @@ fn send_or_cut(
     cut: &crate::Cut,
     progress: &dyn Fn(u64),
 ) -> Result<EgressResponse> {
+    let stream = open(tls, pinned, destination, bytes, cut, FORWARD_TIME)?;
+    if posted {
+        // Sent whole: a paid call that fails from here was billed (WO-066).
+        progress(0);
+    }
+    crate::local::read_watched(
+        stream,
+        posted,
+        crate::MAX_HOSTED_STREAM_RESPONSE_BYTES,
+        progress,
+    )
+}
+
+/// Connects to one of `pinned`, the addresses of `destination`
+/// (`host:port`), holds the connection for `cut`, sends the framed request
+/// `bytes`, and gives back the stream its answer comes on. All of it, to
+/// the answer's last byte, is done within `time` or fails.
+///
+/// # Errors
+///
+/// As [`forward`], and [`Error::UpstreamFailed`] once cut.
+pub(crate) fn open(
+    tls: &TlsClient,
+    pinned: &[SocketAddr],
+    destination: &str,
+    bytes: &[u8],
+    cut: &crate::Cut,
+    time: Duration,
+) -> Result<StreamOwned<ClientConnection, Timed>> {
+    let now = Instant::now();
+    let until = now.checked_add(time).unwrap_or(now);
     let host = destination
         .rsplit_once(':')
         .map(|(host, _)| host)
@@ -207,11 +238,8 @@ fn send_or_cut(
     let name = ServerName::try_from(host.to_owned()).map_err(|_| Error::InvalidSurrogate)?;
     let tcp = connect(pinned, cut)?;
     cut.hold(&tcp)?;
-    tcp.set_read_timeout(Some(IO_TIMEOUT))
-        .and_then(|()| tcp.set_write_timeout(Some(IO_TIMEOUT)))
-        .map_err(|_| Error::UpstreamFailed)?;
     let connection = tls.connection(name)?;
-    let mut stream = StreamOwned::new(connection, tcp);
+    let mut stream = StreamOwned::new(connection, Timed { tcp, until });
     stream
         .write_all(bytes)
         .and_then(|()| stream.flush())
@@ -219,16 +247,49 @@ fn send_or_cut(
             tracing::warn!(%error, %destination, "egress TLS request failed");
             Error::UpstreamFailed
         })?;
-    if posted {
-        // Sent whole: a paid call that fails from here was billed (WO-066).
-        progress(0);
+    Ok(stream)
+}
+
+/// A connection that must be done by a time.
+///
+/// The clock is looked at before each read and write of the socket itself,
+/// under TLS, and no wait goes past it. A limit kept above TLS can't hold: one
+/// read there goes on until a whole record has come, and a server may send it a
+/// byte at a time.
+#[derive(Debug)]
+pub(crate) struct Timed {
+    tcp: TcpStream,
+    until: Instant,
+}
+
+impl Timed {
+    /// The longest the next wait may be: what's left, up to [`IO_TIMEOUT`].
+    fn wait(&self) -> std::io::Result<Duration> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(left.min(IO_TIMEOUT))
     }
-    crate::local::read_watched(
-        crate::local::within(stream, FORWARD_TIME),
-        posted,
-        crate::MAX_HOSTED_STREAM_RESPONSE_BYTES,
-        progress,
-    )
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.tcp.set_read_timeout(Some(self.wait()?))?;
+        self.tcp.read(buffer)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.tcp.set_write_timeout(Some(self.wait()?))?;
+        self.tcp.write(bytes)
+    }
+
+    /// A socket holds nothing back.
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Connects to the first pinned address that answers, then checks that
@@ -259,7 +320,6 @@ pub(crate) fn connect(pinned: &[SocketAddr], cut: &crate::Cut) -> Result<TcpStre
     reason = "the proxy's tests share this module's in-memory certificates"
 )]
 pub(crate) mod tests {
-    use std::io::Read as _;
     use std::net::TcpListener;
     use std::sync::mpsc;
 
@@ -313,7 +373,7 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(300));
             cutter.cut();
         });
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let client = TlsClient::bundled().unwrap();
         let request = EgressRequest {
             method: String::from("GET"),
@@ -338,6 +398,53 @@ pub(crate) mod tests {
             "the upstream wasn't hung up on"
         );
         cutting.join().unwrap();
+    }
+
+    /// The time being up is said as that, not left to the system to refuse a
+    /// wait of nothing.
+    #[test]
+    fn no_wait_is_left_once_the_time_is_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let until = Instant::now();
+        let error = Timed { tcp, until }.wait().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    /// A server that sends one TLS record a byte at a time is held to the
+    /// time: each byte comes well within the wait for one, and the record
+    /// never ends.
+    #[test]
+    fn a_server_sending_a_byte_at_a_time_cannot_outlast_the_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut tcp, _) = listener.accept().unwrap();
+            // A handshake record said to be 16 KiB long. It stops by itself
+            // after four seconds, so the test fails without the limit, and
+            // doesn't hang.
+            let mut bytes = vec![0x16, 0x03, 0x03, 0x40, 0x00];
+            bytes.resize(200, 0);
+            for byte in bytes {
+                if tcp.write_all(&[byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let started = Instant::now();
+        let opened = open(
+            &TlsClient::bundled().unwrap(),
+            &[addr],
+            "localhost:443",
+            b"GET / HTTP/1.1\r\n\r\n",
+            &crate::Cut::default(),
+            Duration::from_millis(400),
+        );
+        assert!(matches!(opened, Err(Error::UpstreamFailed)));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     /// An HTTPS forward cut before it connects opens no connection (#684).
@@ -533,6 +640,10 @@ pub(crate) mod tests {
         Notify,
         /// By dropping the connection: a truncation, to the client.
         Drop,
+        /// With `close_notify`, the answer itself coming only after a while.
+        Late(Duration),
+        /// By saying nothing more for a while, the connection open.
+        Hold(Duration),
     }
 
     /// A TLS server on 127.0.0.1 with `pki`'s certificate, answering one
@@ -570,9 +681,16 @@ pub(crate) mod tests {
                 }
             }
             let _ = heads.send(String::from_utf8_lossy(&request).into_owned());
+            if let Ending::Late(late) = ending {
+                std::thread::sleep(late);
+            }
             let _ = tls.write_all(&answer);
             match ending {
-                Ending::Notify => {
+                Ending::Hold(quiet) => {
+                    let _ = tls.flush();
+                    std::thread::sleep(quiet);
+                }
+                Ending::Notify | Ending::Late(_) => {
                     tls.conn.send_close_notify();
                     let _ = tls.flush();
                 }

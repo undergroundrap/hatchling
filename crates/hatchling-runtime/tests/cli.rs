@@ -145,4 +145,7 @@ fn the_brokers_spawner_helpers_reach_the_broker() {
     let out = hatchling(None, &["room-mount-helper"]).expect("hatchling runs");
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).starts_with("hatchling room mount helper:"));
+    let out = hatchling(None, &["speech-fetch", "other.onnx", "1"]).expect("hatchling runs");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "failed: it names no file of a speech model\n");
 }

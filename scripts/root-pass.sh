@@ -10,7 +10,7 @@
 #
 #   - sudo, and a kernel that builds cells (see CONTRIBUTING);
 #   - the README's users, which it never makes itself:
-#       for u in hatchling-cell hatchling-broker hatchling-keeper hatchling-egress hatchling-room; do
+#       for u in hatchling-cell hatchling-broker hatchling-keeper hatchling-egress hatchling-fetch hatchling-room; do
 #         sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$u"
 #       done
 #   - optionally HATCHLING_TEST_BROWSER, a headless Chromium every user
@@ -40,6 +40,7 @@ SUITES=(
     "-p hatchling-broker --test skill_cell_spawn"
     "-p hatchling-broker --test skill_envelope"
     "-p hatchling-broker --test skill_run"
+    "-p hatchling-broker --test speech_fetch"
     "-p hatchling-broker --test spend_default"
     "-p hatchling-broker --test spawner"
     "-p hatchling-broker --test subagents"
@@ -53,7 +54,7 @@ SUITES=(
     "-p hatchling-sys --test seccomp_startup"
 )
 
-USERS=(hatchling-cell hatchling-broker hatchling-keeper hatchling-egress)
+USERS=(hatchling-cell hatchling-broker hatchling-keeper hatchling-egress hatchling-fetch)
 if [ "$(uname -m)" = x86_64 ]; then
     USERS+=(hatchling-room)
 fi

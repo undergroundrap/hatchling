@@ -468,6 +468,20 @@ impl Child {
         })
     }
 
+    /// [`wait_deadline`](Self::wait_deadline), and no longer than `parent`
+    /// lives: once that has ended the child is killed too, as it is when its
+    /// time is up. It waits without a thread, which a process that has
+    /// unshared its pid namespace can't start.
+    ///
+    /// # Errors
+    ///
+    /// As [`wait_deadline`](Self::wait_deadline), with
+    /// [`Error::ProcessTimeout`] for a parent that ended, too.
+    pub fn wait_with_parent(&self, parent: &ParentWatch, timeout: Duration) -> Result<i32, Error> {
+        crate::fds::wait_readable_for(&[self.pidfd.as_fd(), parent.0.as_fd()], timeout)?;
+        self.wait_deadline(Duration::ZERO)
+    }
+
     /// [`wait_deadline`](Self::wait_deadline), for a child that leads its
     /// own process group: past the deadline its whole group is killed
     /// first, while the leader is unreaped and its id can't name another
@@ -774,6 +788,18 @@ impl ChildWatch {
     pub fn ended_within(&self, limit: Duration) -> bool {
         crate::fds::wait_readable_for(&[self.0.as_fd()], limit)
             .map_or(true, |ready| ready.contains(&true))
+    }
+
+    /// Waits until `fd` can be read or is closed, or the child has ended:
+    /// whether each has. One that can't be asked is taken as ended.
+    #[must_use]
+    pub fn readable_or_ended(&self, fd: BorrowedFd<'_>) -> (bool, bool) {
+        // The child first: all that one wrote is there by the time it's seen to
+        // have ended, and `fd` is looked at after.
+        match crate::fds::wait_readable(&[self.0.as_fd(), fd]).as_deref() {
+            Ok(&[ended, readable]) => (readable, ended),
+            Ok(_) | Err(_) => (false, true),
+        }
     }
 
     /// Returns once the child has ended, or can't be asked: what waits on
@@ -1189,6 +1215,22 @@ pub fn hold_core_dumps_off() -> Result<(), Error> {
         operation: "setrlimit(RLIMIT_CORE)",
         source: source.into(),
     })
+}
+
+/// Makes this process the leader of a session of its own, without a terminal:
+/// `/dev/tty` is then nothing to it, and nothing typed is its to read.
+///
+/// # Errors
+///
+/// [`Error::Process`] when this process already leads a process group, as one
+/// started from a shell does.
+pub fn own_session() -> Result<(), Error> {
+    rustix::process::setsid()
+        .map(|_| ())
+        .map_err(|source| Error::Process {
+            operation: "setsid",
+            source: source.into(),
+        })
 }
 
 /// A limit the kernel holds a process, and every process it starts, to.
@@ -1884,6 +1926,31 @@ mod tests {
             ),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn a_session_of_its_own_is_led_by_the_process_that_asked() {
+        match fork().expect("fork") {
+            ForkResult::Parent { child } => {
+                let status = child.wait_deadline(REAP).expect("child");
+                assert_eq!(
+                    child_exit_code(status),
+                    0,
+                    "1: it led one before; 2: it leads none; 3: it left the one it leads"
+                );
+            }
+            ForkResult::Child => {
+                let me = rustix::process::getpid();
+                let leads = || rustix::process::getsid(None).is_ok_and(|leader| leader == me);
+                if leads() {
+                    exit_child(1);
+                }
+                if own_session().is_err() || !leads() {
+                    exit_child(2);
+                }
+                exit_child(if own_session().is_err() { 0 } else { 3 });
+            }
+        }
     }
 
     #[test]
@@ -3111,6 +3178,58 @@ mod tests {
             "expected ProcessTimeout, got {err:?}"
         );
         assert_reaped(pid);
+    }
+
+    /// A child waited for with its parent ends by itself, with its time, or
+    /// with that parent, whichever is first.
+    #[test]
+    fn a_child_waited_for_with_its_parent_outlives_neither_it_nor_its_time() {
+        // Another child stands for the parent: the watch is on a process.
+        let stand_in = sleeper();
+        let parent = ParentWatch(stand_in.pidfd.try_clone().unwrap());
+
+        let child = match fork().unwrap() {
+            ForkResult::Parent { child } => child,
+            ForkResult::Child => exit_child(42),
+        };
+        let status = child.wait_with_parent(&parent, REAP).unwrap();
+        assert_eq!(child_exit_code(status), 42);
+
+        let child = sleeper();
+        let ended = child.wait_with_parent(&parent, Duration::from_millis(200));
+        assert!(matches!(ended, Err(Error::ProcessTimeout { .. })));
+        assert_reaped(child.pid().get());
+
+        let child = sleeper();
+        let started = std::time::Instant::now();
+        stand_in.terminate().unwrap();
+        let ended = child.wait_with_parent(&parent, Duration::from_secs(60));
+        assert!(matches!(ended, Err(Error::ProcessTimeout { .. })));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_reaped(child.pid().get());
+    }
+
+    /// What a child writes is told from its having ended, and each is seen
+    /// without the other.
+    #[test]
+    fn a_pipe_and_its_writers_end_are_told_apart() {
+        use std::io::Read as _;
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo a; read -r wait"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let watch = watch_child(child.id()).unwrap();
+        let mut out = child.stdout.take().unwrap();
+        assert_eq!(watch.readable_or_ended(out.as_fd()), (true, false));
+        let mut said = [0; 2];
+        out.read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"a\n");
+        let (quiet, _held) = crate::fds::pipe().unwrap();
+        child.kill().unwrap();
+        assert_eq!(watch.readable_or_ended(quiet.as_fd()), (false, true));
+        child.wait().unwrap();
     }
 
     #[test]
