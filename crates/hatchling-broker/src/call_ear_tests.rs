@@ -244,6 +244,28 @@ fn it_goes_by_the_least_late() {
     }
 }
 
+/// Nor do two, the first of a stretch and its last: one between them came as it
+/// was recorded, and says when the recording began.
+#[test]
+fn it_goes_by_the_least_late_of_a_whole_stretch() {
+    let began = Instant::now() + Duration::from_secs(100);
+    let mut ear = Ear::default();
+    let quiet = sound(5, ROOM);
+    for piece in 1..=22_u32 {
+        let recorded = Duration::from_millis(100) * piece;
+        let came = match piece {
+            1 | 2 => Duration::from_millis(300),
+            22 => recorded + Duration::from_millis(200),
+            _ => recorded,
+        };
+        ear.hear(&quiet, began + came);
+        if piece > 2 {
+            assert_eq!(ear.began, Some(began), "{piece}");
+        }
+    }
+    assert!(ear.steady.is_some_and(|stretch| stretch.before == ear.came));
+}
+
 /// A recording of ten minutes, as it might come: held up for a while and then
 /// all at once, or a few pieces at a time and held up again, or not recorded at
 /// all, while the app speaks now and then. No
