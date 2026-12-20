@@ -256,6 +256,8 @@ struct Shared {
     changed: Condvar,
     /// The bytes of answers the cell hasn't taken.
     waiting: AtomicUsize,
+    /// How long the cell may take to do what it has to.
+    patience: Duration,
 }
 
 impl Shared {
@@ -265,7 +267,8 @@ impl Shared {
 
     /// Takes what comes `from` the cell, until it ends or nobody listens. What
     /// was stopped is dropped as it comes, so the cell can always come to its
-    /// end, whether or not the broker asks for more.
+    /// end, whether or not the broker asks for more. One that goes on past its
+    /// time isn't listened to any longer.
     fn hear(&self, mut from: File) {
         let mut most = 0;
         loop {
@@ -280,6 +283,10 @@ impl Shared {
                 return;
             }
             let taken = piece.and_then(|piece| state.take(&piece));
+            let taken = match taken {
+                Ok(()) if state.late(self.patience) => Err(self.silent()),
+                taken => taken,
+            };
             let failed = taken.is_err();
             state.failed = taken.err();
             drop(state);
@@ -289,6 +296,13 @@ impl Shared {
             }
             most = SOUNDS + 1;
         }
+    }
+
+    fn silent(&self) -> String {
+        format!(
+            "the speaker hasn't come to an answer's end in {} s",
+            self.patience.as_secs()
+        )
     }
 
     /// Gives the cell each piece that's `given`, `to` its input.
@@ -306,8 +320,6 @@ impl Shared {
 struct Line {
     to: Sender<Vec<u8>>,
     shared: Arc<Shared>,
-    /// How long the cell may take to do what it has to.
-    patience: Duration,
 }
 
 impl Drop for Line {
@@ -335,17 +347,14 @@ impl Line {
             }),
             changed: Condvar::new(),
             waiting: AtomicUsize::new(0),
+            patience,
         });
         let (give, given) = mpsc::channel();
         let teller = Arc::clone(&shared);
         std::thread::spawn(move || teller.tell(to, given));
         let hearer = Arc::clone(&shared);
         std::thread::spawn(move || hearer.hear(from));
-        Self {
-            to: give,
-            shared,
-            patience,
-        }
+        Self { to: give, shared }
     }
 
     /// It says no more, and nobody listens.
@@ -434,8 +443,8 @@ impl Line {
         let length = piece.len();
         let given = if self.is_over() {
             Err(gone())
-        } else if self.shared.state().late(self.patience) {
-            Err(self.silent())
+        } else if self.shared.state().late(self.shared.patience) {
+            Err(self.shared.silent())
         } else if self.shared.waiting.fetch_add(length, Ordering::Relaxed) + length > WAITING {
             Err(String::from("the speaker takes no more"))
         } else {
@@ -465,15 +474,17 @@ impl Line {
             if state.failed.is_some() {
                 return failed(state).map(|()| None);
             }
-            if state.late(self.patience) {
+            if state.late(self.shared.patience) {
                 state.over = true;
-                return Err(self.silent());
+                return Err(self.shared.silent());
             }
             let left = wait.saturating_sub(began.elapsed());
             if left.is_zero() {
                 return Ok(None);
             }
-            let left = state.left(self.patience).map_or(left, |its| its.min(left));
+            let left = state
+                .left(self.shared.patience)
+                .map_or(left, |its| its.min(left));
             (state, _) = self
                 .shared
                 .changed
@@ -496,14 +507,8 @@ impl Line {
     /// Whether it's over, or has had its time and is to be ended.
     fn is_done(&self) -> bool {
         let state = self.shared.state();
-        state.over || state.late(self.patience)
-    }
-
-    fn silent(&self) -> String {
-        format!(
-            "the speaker hasn't come to an answer's end in {} s",
-            self.patience.as_secs()
-        )
+        let told = state.failed.is_some() && state.came.is_empty();
+        state.over || told || state.late(self.shared.patience)
     }
 }
 

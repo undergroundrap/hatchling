@@ -199,6 +199,27 @@ fn one_that_doesnt_stop_is_over() {
     noise.join().unwrap();
 }
 
+/// One that goes on isn't listened to for good, though nobody asks it anything:
+/// its next word has nowhere to go.
+#[test]
+fn one_that_doesnt_stop_is_cut_off() {
+    let (line, _given, mut said) = line();
+    line.say("One.").unwrap();
+    line.stop().unwrap();
+    for _ in 0..SOUNDS_WAITING * 2 {
+        write(&mut said, b"\x02aa").unwrap();
+    }
+    assert!(!line.is_done());
+    later(&line, SOON);
+    let began = Instant::now();
+    while write(&mut said, b"\x02aa").is_ok() {
+        assert!(began.elapsed() < SOON, "never cut off");
+    }
+    assert!(line.is_done() && !line.is_over());
+    let why = line.next(SOON).unwrap_err();
+    assert!(why.contains("hasn't come to an answer's end"), "{why}");
+}
+
 /// It's found out by whatever it's asked next.
 #[test]
 fn one_that_doesnt_stop_is_given_no_more() {
@@ -243,7 +264,7 @@ fn a_wait_ends_when_its_time_does() {
         hatchling_sys::pipe().unwrap(),
         hatchling_sys::pipe().unwrap(),
     );
-    let patience = Duration::from_millis(50);
+    let patience = Duration::from_secs(1);
     let line = Line::over(File::from(to.1), File::from(from.0), patience);
     write(&mut File::from(from.1.try_clone().unwrap()), b"").unwrap();
     assert_eq!(line.ready(SOON), Ok(true));

@@ -327,11 +327,13 @@ impl MountPlan {
             )
             .map_err(mount_err("open(bind source)"))?;
             // What's mounted is judged, not its path (#680): a device bind
-            // is writable with no NODEV, so it must be what the plan saw.
-            if bind.device && !opened_char_device(&source) {
+            // is writable with no NODEV, so it must be what the plan saw. And
+            // a file is a file: not a folder of more, nor a pipe to another.
+            let (kind, said) = kind(bind);
+            if !opened_as(&source, kind) {
                 return Err(Error::InvalidMountPlan {
                     reason: format!(
-                        "a device bind's source is no longer a character device: {}",
+                        "a bind's source is no longer {said}: {}",
                         bind.source.display()
                     ),
                 });
@@ -489,12 +491,21 @@ fn mount_err(operation: &'static str) -> impl Fn(rustix::io::Errno) -> Error {
     }
 }
 
-/// Whether `path` is a character device (not following a final symlink).
-/// Whether `fd`, as opened, is a character device.
-fn opened_char_device(fd: impl rustix::fd::AsFd) -> bool {
-    rustix::fs::fstat(fd).is_ok_and(|stat| {
-        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::CharacterDevice
-    })
+/// What the source of `bind` has to be, and how that's said.
+const fn kind(bind: &BindMount) -> (rustix::fs::FileType, &'static str) {
+    if bind.device {
+        (rustix::fs::FileType::CharacterDevice, "a character device")
+    } else if bind.is_dir {
+        (rustix::fs::FileType::Directory, "a directory")
+    } else {
+        (rustix::fs::FileType::RegularFile, "a file")
+    }
+}
+
+/// Whether `fd`, as opened, is of `kind`.
+fn opened_as(fd: impl rustix::fd::AsFd, kind: rustix::fs::FileType) -> bool {
+    rustix::fs::fstat(fd)
+        .is_ok_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode) == kind)
 }
 
 /// Whether `target` is `place` or under it.
@@ -509,6 +520,7 @@ fn is_reserved(target: &str) -> bool {
     under(target, "old") || under(target, "proc")
 }
 
+/// Whether `path` is a character device (not following a final symlink).
 fn is_char_device(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt as _;
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_char_device())
@@ -802,13 +814,74 @@ pub(crate) mod tests {
         );
     }
 
-    /// A device bind is judged on the opened fd too: a character device
-    /// is one, a file or a directory isn't (#680).
+    /// A source is judged on the opened fd too: a character device is one, a
+    /// file or a directory isn't (#680), and so for each.
     #[test]
-    fn an_opened_source_is_a_character_device_or_not() {
-        assert!(opened_char_device(opened(Path::new("/dev/null"))));
-        assert!(!opened_char_device(opened(Path::new("/etc/passwd"))));
-        assert!(!opened_char_device(opened(Path::new("/dev"))));
+    fn an_opened_source_is_what_it_should_be_or_not() {
+        let device = BindMount {
+            device: true,
+            ..bind("/dev/null", "dev/null", false)
+        };
+        let kinds = [
+            ("/dev/null", device),
+            ("/etc/passwd", bind("/etc/passwd", "file", false)),
+            ("/dev", bind("/dev", "dir", true)),
+        ];
+        for (path, _) in &kinds {
+            for (of, bind) in &kinds {
+                let is_it = opened_as(opened(Path::new(path)), kind(bind).0);
+                assert_eq!(is_it, path == of, "{path} as {of}");
+            }
+        }
+    }
+
+    /// What was put in a source's place since is refused, not shown: a folder
+    /// or a pipe for a file, a file for a folder, and nothing at all.
+    #[test]
+    fn a_source_of_another_kind_is_refused_at_the_mount() {
+        let base =
+            std::env::temp_dir().join(format!("hatchling-mount-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for dir in ["root", "folder"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        std::fs::write(base.join("file"), b"a file").unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            base.join("pipe"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        let path = |name: &str| base.join(name).to_string_lossy().into_owned();
+        for (name, is_dir, said) in [
+            ("folder", false, Some("no longer a file")),
+            ("pipe", false, Some("no longer a file")),
+            ("file", true, Some("no longer a directory")),
+            ("gone", false, None),
+        ] {
+            let source = path(name);
+            let code = in_namespaces(|| {
+                let one = bind(&source, "one", is_dir);
+                let allowed = allowlist(&[source.as_str()]);
+                let Ok(plan) = MountPlan::new(base.join("root"), &allowed, vec![one]) else {
+                    return 2;
+                };
+                match (plan.apply(), said) {
+                    (Err(Error::InvalidMountPlan { reason }), Some(said))
+                        if reason.contains(said) =>
+                    {
+                        0
+                    }
+                    (Err(Error::Mount { .. }), None) => 0,
+                    (Err(_), _) => 5,
+                    (Ok(()), _) => 6,
+                }
+            });
+            assert!(matches!(code, None | Some(0)), "{name}: {code:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// The plan's own places are refused before any mount: the pivot's
