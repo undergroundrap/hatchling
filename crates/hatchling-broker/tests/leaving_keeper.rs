@@ -41,8 +41,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use common::{
-    TestDir, broker_config, guard_cell_available, harness_fixture_binary, mapped_agent_uid,
-    run_fixture_binary, test_dir,
+    TestDir, broker_config, guard_cell_available, guard_tool_cell_available,
+    harness_fixture_binary, mapped_agent_uid, run_fixture_binary, test_dir,
 };
 use hatchling_broker::browser_credentials::{SignIn, SignInAnswer, SignInRequest};
 use hatchling_broker::browser_ops::{Browser, BrowserSession, Browsers, handle_browser_op};
@@ -936,7 +936,7 @@ fn a_brief_holding_a_key_ends_the_session() -> Result<(), String> {
 /// the owner's told what happened, which isn't that the agent sent it.
 #[test]
 fn a_harness_that_hands_back_a_key_ends_the_session() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let install = install()?;
@@ -1393,7 +1393,7 @@ fn a_child_that_sends_a_key_ends_the_whole_tree_at_once() -> Result<(), String> 
 /// though the session that asked for it can't yet be told.
 #[test]
 fn a_hit_elsewhere_kills_a_harness_cell_as_it_runs() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let install = install()?;

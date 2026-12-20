@@ -827,12 +827,16 @@ mod tests {
         assert_eq!(child_exit_code(status), 0, "1: another report; 2: panicked");
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_raw_call_answers_like_the_kernel() {
         // Two numbers inert with `-1` arguments outside a cell: `getpid`
         // takes none, and `close(-1)` is EBADF.
-        assert_eq!(raw_syscall_nr(39), i64::from(std::process::id()), "getpid");
-        assert_eq!(raw_syscall_nr(3), -9, "close(-1): -EBADF");
+        let number = |name| hatchling_sys::seccomp::syscall_number(name).unwrap();
+        assert_eq!(
+            raw_syscall_nr(number("getpid")),
+            i64::from(std::process::id()),
+            "getpid"
+        );
+        assert_eq!(raw_syscall_nr(number("close")), -9, "close(-1): -EBADF");
     }
 }

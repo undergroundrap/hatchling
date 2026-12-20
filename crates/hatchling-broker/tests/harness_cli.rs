@@ -37,7 +37,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use common::{TestDir, broker_config, guard_cell_available, harness_fixture_binary, test_dir};
+use common::{
+    TestDir, broker_config, guard_cell_available, guard_tool_cell_available,
+    harness_fixture_binary, test_dir,
+};
 use hatchling_broker::harness::{HarnessKeys, HarnessKind};
 use hatchling_broker::{Config, Harnesses, SkillRuntime, Skills, VaultConfig, handle_skill_op};
 use hatchling_core::subagent::{ActivityEvent, HarnessNetworkUse, SubagentEvent};
@@ -587,7 +590,7 @@ fn text<'a>(report: &'a Value, pointer: &str) -> &'a str {
 #[test]
 fn a_hostile_harness_reaches_its_vendor_only_through_the_relay_and_only_with_its_surrogate()
 -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     for (kind, path) in [
@@ -707,7 +710,7 @@ fn a_hostile_harness_reaches_its_vendor_only_through_the_relay_and_only_with_its
     reason = "a manifest's placeholders, {task}, {relay} and {key}, look like format arguments"
 )]
 fn a_harness_defined_by_a_manifest_runs_as_a_built_in_one() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let vendor = MockVendor::start()?;
@@ -823,7 +826,7 @@ fn a_harness_defined_by_a_manifest_runs_as_a_built_in_one() -> Result<(), String
 /// have it; removed (`tools remove`), they don't.
 #[test]
 fn a_pinned_tool_runs_in_its_cell_and_a_changed_one_refuses_the_run() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let kind = HarnessKind::ClaudeCode;
@@ -1044,7 +1047,7 @@ fn a_scripted_session_ends_in_a_patch(
 
 #[test]
 fn real_claude_code_runs_in_its_cell_through_the_relay() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     real("HATCHLING_TEST_CLAUDE_CODE").map_or(Ok(()), |binary| {
@@ -1061,7 +1064,7 @@ fn real_claude_code_runs_in_its_cell_through_the_relay() -> Result<(), String> {
     reason = "a manifest's placeholders, {task}, {relay} and {key}, look like format arguments"
 )]
 fn real_opencode_runs_by_its_manifest_in_its_cell_through_the_relay() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let Some(binary) = real("HATCHLING_TEST_OPENCODE") else {
@@ -1099,7 +1102,7 @@ fn real_opencode_runs_by_its_manifest_in_its_cell_through_the_relay() -> Result<
 
 #[test]
 fn the_real_codex_cli_runs_in_its_cell_through_the_relay() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     match (

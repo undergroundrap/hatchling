@@ -17,7 +17,10 @@ mod common;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use common::{TestDir, broker_config, guard_cell_available, harness_fixture_binary, test_dir};
+use common::{
+    TestDir, broker_config, guard_cell_available, guard_tool_cell_available,
+    harness_fixture_binary, test_dir,
+};
 use hatchling_broker::{
     Config, Harnesses, SkillRuntime, Skills, handle_run_skill_op, handle_skill_op,
 };
@@ -187,7 +190,7 @@ fn said(report: &Value) -> &str {
 
 #[test]
 fn claude_code_edits_its_slice_and_returns_a_patch_for_review() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-claude")?;
@@ -238,7 +241,7 @@ fn claude_code_edits_its_slice_and_returns_a_patch_for_review() -> Result<(), St
 
 #[test]
 fn a_secret_a_harness_saw_stays_out_of_what_it_hands_back() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-secret")?;
@@ -383,7 +386,7 @@ impl hatchling_broker::harness::HarnessVault for Goes {
 /// that can't be answered found nothing, so it ends no agent's run.
 #[test]
 fn what_a_run_wrote_goes_nowhere_when_the_vault_goes_during_it() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-goes")?;
@@ -454,7 +457,7 @@ fn subordinate_cells() -> Result<bool, String> {
 /// `HATCHLING_REQUIRE_SUBID=1`.
 #[test]
 fn a_harness_on_subordinate_ids_edits_its_slice_the_same_way() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     if !subordinate_cells()? {
@@ -498,7 +501,7 @@ STUB remove notes.txt";
 
 #[test]
 fn codex_cli_runs_the_same_way_with_its_own_arguments() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-codex")?;
@@ -526,7 +529,7 @@ fn codex_cli_runs_the_same_way_with_its_own_arguments() -> Result<(), String> {
 
 #[test]
 fn the_harness_sees_no_vault_no_broker_and_no_host_variable() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-scope")?;
@@ -582,7 +585,7 @@ fn the_harness_sees_no_vault_no_broker_and_no_host_variable() -> Result<(), Stri
 
 #[test]
 fn injected_directives_stay_data_inside_one_envelope() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-hostile")?;
@@ -630,7 +633,7 @@ fn injected_directives_stay_data_inside_one_envelope() -> Result<(), String> {
 
 #[test]
 fn a_question_ends_the_run_and_its_answer_comes_in_the_next_brief() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-question")?;
@@ -663,7 +666,7 @@ fn a_question_ends_the_run_and_its_answer_comes_in_the_next_brief() -> Result<()
 
 #[test]
 fn failures_are_reported_in_hatchlings_words() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-failures")?;
@@ -701,7 +704,7 @@ fn failures_are_reported_in_hatchlings_words() -> Result<(), String> {
 /// minute.
 #[test]
 fn a_hung_harness_is_stopped_at_its_timeout() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-hung")?;
@@ -730,7 +733,7 @@ fn a_hung_harness_is_stopped_at_its_timeout() -> Result<(), String> {
 /// refuses to read them.
 #[test]
 fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     nested_runs_leave_nothing(
@@ -745,7 +748,7 @@ fn a_nested_work_tree_leaves_nothing_behind() -> Result<(), String> {
 /// Skips as [`subordinate_cells`] says.
 #[test]
 fn a_nested_work_tree_on_subordinate_ids_leaves_nothing_behind() -> Result<(), String> {
-    if !guard_cell_available()? || !subordinate_cells()? {
+    if !guard_tool_cell_available()? || !subordinate_cells()? {
         return Ok(());
     }
     nested_runs_leave_nothing(
@@ -817,7 +820,7 @@ const NESTS: &str = "HATCHLING_HARNESS_TEST_NESTS";
 /// so no other test's run is counted.
 #[test]
 fn a_hung_harness_leaves_nothing_behind() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let tmp = test_dir("harness-hung-tmp");
@@ -909,7 +912,7 @@ fn nothing_but_the_main_session_reaches_a_harness() -> Result<(), String> {
 
 #[test]
 fn every_run_is_in_the_activity_log_with_its_pinned_binary_and_brief_hash() -> Result<(), String> {
-    if !guard_cell_available()? {
+    if !guard_tool_cell_available()? {
         return Ok(());
     }
     let deployment = Deployment::new("harness-audit")?;
