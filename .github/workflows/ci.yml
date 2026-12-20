@@ -230,6 +230,73 @@ jobs:
           echo 'kernel log tail:'
           sudo dmesg -T | tail -40 || true
 
+  # The same tests on an ARM machine (#1363): the programs are released for
+  # aarch64, where a cell's system calls have other numbers and a list of
+  # their own. What only x86_64 has (the agent's computer, the browser's cell
+  # and the coding tools') is refused there: a test says so, and those that
+  # need one of them skip.
+  arm:
+    name: cells on ARM
+    runs-on: ubuntu-26.04-arm
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      HATCHLING_REQUIRE_CELL: "1"
+      HATCHLING_REQUIRE_CGROUP: "1"
+      HATCHLING_TEST_CGROUP: /sys/fs/cgroup/hatchling-ci/cells
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.98.1
+          components: clippy
+
+      - name: Keep the dependencies' build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # One test asks the real tool for its version.
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants@27.1.0
+
+      # As the gate's own job, for the same reasons.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Don't hand core dumps to apport
+        run: sudo sysctl -w kernel.core_pattern=/var/tmp/core
+      - name: Delegate cgroups for real resource-limit tests
+        run: |
+          cg=/sys/fs/cgroup/hatchling-ci
+          sudo mkdir "$cg"
+          echo '+pids +memory +cpu' | sudo tee "$cg/cgroup.subtree_control" > /dev/null
+          sudo mkdir "$cg/runner" "$cg/cells"
+          sudo chown "$(id -u):$(id -g)" "$cg" "$cg/cgroup.procs" "$cg/cgroup.subtree_control"
+          sudo chown -R "$(id -u):$(id -g)" "$cg/runner" "$cg/cells"
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      # Code for one architecture alone is linted only on it.
+      - name: Lint what only ARM compiles
+        if: always()
+        run: cargo clippy -p hatchling-sys -p hatchling-isolation --all-targets --all-features --locked -- -D warnings
+
+      - name: The tests, with real cells
+        if: always()
+        run: |
+          echo $$ | sudo tee /sys/fs/cgroup/hatchling-ci/runner/cgroup.procs > /dev/null
+          cargo nextest run --workspace --locked --no-fail-fast
+
   # WO-015: the cell suites as root, as the README's quickstart runs the
   # broker. Built as the runner, run as root from a copy the cells' user can
   # read (scripts/root-pass.sh), with the README's users, every suite

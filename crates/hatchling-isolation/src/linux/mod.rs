@@ -148,6 +148,13 @@ pub(crate) fn cell_available() -> bool {
     works
 }
 
+/// Whether it can run a coding tool's: that filter was tried on `x86_64` alone
+/// and is refused elsewhere.
+#[cfg(test)]
+pub(crate) fn tool_cell_available() -> bool {
+    cfg!(target_arch = "x86_64") && cell_available()
+}
+
 /// A program that exits with code 1 under the cell's filter: GNU
 /// `false` where the distribution ships it beside another `false`.
 #[cfg(test)]

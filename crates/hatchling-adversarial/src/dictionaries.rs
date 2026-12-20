@@ -55,10 +55,24 @@ pub const LIB_CANDIDATES: &[&str] = &[
     "/usr/lib64/ld-linux-x86-64.so.2",
 ];
 
-/// Non-x86_64: the suite is x86_64-only (the syscall table is), so the
-/// dictionary is empty and the driver skips before spawning.
-#[cfg(not(target_arch = "x86_64"))]
-pub const LIB_CANDIDATES: &[&str] = &[];
+/// ARM's: the loader is under `/lib`, and there is no `/lib64`.
+#[cfg(target_arch = "aarch64")]
+pub const LIB_CANDIDATES: &[&str] = &[
+    "/lib/ld-linux-aarch64.so.1",
+    "/lib/aarch64-linux-gnu/libc.so.6",
+    "/lib/aarch64-linux-gnu/libm.so.6",
+    "/lib/aarch64-linux-gnu/libgcc_s.so.1",
+    "/lib/aarch64-linux-gnu/libpthread.so.0",
+    "/lib/aarch64-linux-gnu/libdl.so.2",
+    "/lib/aarch64-linux-gnu/librt.so.1",
+    "/usr/lib/aarch64-linux-gnu/libc.so.6",
+    "/usr/lib/aarch64-linux-gnu/libm.so.6",
+    "/usr/lib/aarch64-linux-gnu/libgcc_s.so.1",
+    "/usr/lib/aarch64-linux-gnu/libpthread.so.0",
+    "/usr/lib/aarch64-linux-gnu/libdl.so.2",
+    "/usr/lib/aarch64-linux-gnu/librt.so.1",
+    "/usr/lib/ld-linux-aarch64.so.1",
+];
 
 /// Paths that must not exist in the cell: schedulers, service
 /// managers, ambient `PATH` entries, temp dirs, device/proc/sys.
