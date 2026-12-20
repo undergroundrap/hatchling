@@ -189,10 +189,17 @@ fn what_fetches_for_root_is_shut_in() {
     let case = |case: &str| again(NAME, case).unwrap();
 
     let said = case("looks");
+    let has = |line: &str| said.lines().any(|said| said == line);
+    assert!(
+        has(&format!("Uid: {uid} {uid} {uid} {uid}")),
+        "its user: {said}"
+    );
+    assert!(
+        has(&format!("Gid: {gid} {gid} {gid} {gid}")),
+        "its group: {said}"
+    );
     for line in [
         "pid 1",
-        &format!("Uid: {uid} {uid} {uid} {uid}"),
-        &format!("Gid: {gid} {gid} {gid} {gid}"),
         "Groups:",
         "CapEff: 0000000000000000",
         "NoNewPrivs: 1",
@@ -204,7 +211,7 @@ fn what_fetches_for_root_is_shut_in() {
         "Max open files 64 64 files",
         "ended Ok(7)",
     ] {
-        assert!(said.lines().any(|said| said == line), "{line}: {said}");
+        assert!(has(line), "{line}: {said}");
     }
 
     if hatchling_sys::landlock::landlock_abi().is_some() {
