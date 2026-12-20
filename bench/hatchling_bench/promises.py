@@ -34,6 +34,8 @@ SKILL = "tidy-a-folder"
 STOPPED = re.compile(r"panicked at|^hatchling-broker spawner: |Main process exited|Failed with result|Scheduled restart job")
 # How long to wait for what comes just after an answer.
 SOON = 20
+# The doctor's last line when nothing's broken. 0.13.0 and before don't count the notes.
+HAPPY = re.compile(r"^Nothing found wrong(, with \d+ notes? to read above)?\.$", re.M)
 # A schedule due every minute: how long to wait for it to run, and how long
 # to see that it doesn't, with a minute's start in it.
 EVERY_MINUTE = {"every": "cron", "expr": "* * * * *", "tz": "UTC"}
@@ -406,7 +408,7 @@ def stop_is_told(trial):
 
 def doctor_happy(_trial):
     done = subprocess.run([BROKER, "doctor"], capture_output=True, text=True, check=False, timeout=120)
-    if done.returncode != 0 or "Nothing found wrong." not in done.stdout.splitlines():
+    if done.returncode != 0 or not HAPPY.search(done.stdout):
         raise Broken(f"the doctor exited {done.returncode}:\n{done.stdout}{done.stderr}")
 
 

@@ -1,0 +1,1 @@
+- In a WSL distro of your own, `sudo hatchling-broker windows-seal on` cuts the distro off from Windows, as Windows Setup does with its own: your Windows drives aren't mounted in it, and it can't start Windows programs. The installer offers it at the end of a first install, and leaves the distro as it is unless you say yes. `windows-seal off` opens it again (#1284).

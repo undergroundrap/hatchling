@@ -15,14 +15,17 @@ systemd WSL distro.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import http.server
 import io
 import os
+import pty
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import termios
 import threading
 import unittest
 from pathlib import Path
@@ -273,6 +276,78 @@ class GetTest(unittest.TestCase):
         self.assertNotIn("sleep infinity", self.run_get(*endpoint).stdout, "not on Linux")
         odd = self.run_get(*endpoint, env={"WSL_DISTRO_NAME": "a'; bad"})
         self.assertNotIn("sleep infinity", odd.stdout, "a name that isn't one isn't printed to paste")
+
+    def seal(self, status: int, answer: str | None, *args: str, update: bool = False) -> str:
+        """What's said at the end of an install in a distro whose seal `status` says, with `answer` typed at it."""
+        stand_in(
+            self.bin / "hatchling-broker",
+            f'[ "$*" = "windows-seal status" ] && exit {status}\nexit 9\n',
+        )
+        asked = '[ "$*" = "is-enabled --quiet hatchling.service" ] || exit 9'
+        stand_in(self.bin / "systemctl", f"{asked}\nexit {0 if update else 1}\n")
+        command = ["sh", str(self.script), "--from-url", f"file://{self.release}"]
+        command += ["--model-endpoint", "http://localhost:18089/v1", "--model", "stand-in", *args]
+        here, there = pty.openpty()
+        self.addCleanup(os.close, here)
+
+        def own_terminal() -> None:
+            os.setsid()
+            if answer is not None:
+                fcntl.ioctl(there, termios.TIOCSCTTY, 0)
+
+        os.write(here, f"{answer or ''}\n".encode())
+        done = subprocess.run(
+            command,
+            env={"PATH": str(self.bin), "HOME": str(self.dir), "TMPDIR": str(self.dir), "WSL_DISTRO_NAME": "Ubuntu"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            pass_fds=[there],
+            preexec_fn=own_terminal,
+        )
+        os.set_blocking(here, False)
+        try:
+            self.prompted = os.read(here, 4096).decode()
+        except BlockingIOError:
+            self.prompted = ""
+        os.close(there)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("WSL stops Hatchling", done.stdout)
+        return done.stdout
+
+    def test_an_open_distro_is_cut_off_from_windows_only_when_asked_to(self) -> None:
+        sealing = "sudo env WSL_DISTRO_NAME=Ubuntu hatchling-broker windows-seal on\n"
+        for answer in ["", "n", "what?"]:
+            said = self.seal(1, answer)
+            self.assertIn("you'd no longer see C: in it", said)
+            self.assertIn("To cut it off later: sudo hatchling-broker windows-seal on", said)
+            self.assertNotIn(sealing, self.recorded(), answer)
+            self.assertIn("Cut this distro off from Windows? [y/N]", self.prompted)
+        said = self.seal(1, "y")
+        self.assertNotIn("later", said)
+        self.assertIn(sealing, self.recorded())
+
+    def test_a_seal_that_fails_leaves_the_install_done_and_says_how_to_try_again(self) -> None:
+        stand_in(self.bin / "sudo", '[ "$1" != env ]\n')
+        said = self.seal(1, "y")
+        self.assertIn("Hatchling is installed all the same. To cut it off later: sudo", said)
+
+    def test_with_nobody_to_ask_a_distro_is_left_open_and_told_how(self) -> None:
+        for answer, args in [(None, []), ("y", ["--yes"])]:
+            self.assertIn("It's left as it was. To cut it off later", self.seal(1, answer, *args))
+            self.assertNotIn("[y/N]", self.prompted)
+            self.assertNotIn("windows-seal on", self.recorded())
+
+    def test_an_update_of_an_open_distro_doesnt_ask_again(self) -> None:
+        self.assertNotIn("cut off from Windows", self.seal(1, "y", update=True))
+        self.assertNotIn("windows-seal on", self.recorded())
+
+    def test_a_distro_cut_off_already_isnt_asked_about(self) -> None:
+        # 2 waits for a restart, or can't be told. 64 is a broker with no such command.
+        for status in [0, 2, 64]:
+            self.assertNotIn("cut off from Windows", self.seal(status, "y"))
+            self.assertNotIn("windows-seal on", self.recorded())
 
     def test_without_ollama_it_says_how_to_get_it_and_installs_nothing(self) -> None:
         done = self.run_get()

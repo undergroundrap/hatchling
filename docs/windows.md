@@ -120,16 +120,21 @@ The setup seals its distro off from your PC: Windows' drives aren't mounted in i
 
 It doesn't stop everything: root in the distro could mount a drive again, so it holds below root. Windows can still reach in, which is how updates arrive.
 
-If you installed Hatchling in a WSL distro of your own instead, it has neither wall by default. To add them, put this in that distro's `/etc/wsl.conf`, then run `wsl --terminate <distro>`:
+If you installed Hatchling in a WSL distro of your own instead, it has neither wall by default. The installer asks whether you want them, and you can add them later. In that distro:
 
-```ini
-[automount]
-enabled=false
-
-[interop]
-enabled=false
-appendWindowsPath=false
+```bash
+sudo hatchling-broker windows-seal on
 ```
+
+It counts from the distro's next start. Restarting it stops everything running in it, so save your work first. Then, in PowerShell, with your distro's name in place of `Ubuntu` (`wsl -l -v` lists them):
+
+```powershell
+wsl --terminate Ubuntu
+```
+
+Open the distro again, and Hatchling starts with it. If your vault opens with a security key or an authenticator app, unlock it then. If you [have Windows keep Hatchling running](install.md#keep-it-running-on-windows), open that shortcut in your Startup folder again.
+
+It's for everything in that distro, not only Hatchling: you won't see `C:` in it, or start Windows programs from it. It changes three settings in `/etc/wsl.conf` (`enabled=false` under `[automount]` and under `[interop]`, and `appendWindowsPath=false`, without which each terminal opens with a page of warnings) and keeps the rest. `sudo hatchling-broker windows-seal off` opens the distro to Windows, drives and programs both, and `hatchling-broker windows-seal status` says how it stands.
 
 ## What Hatchling can't protect you from
 

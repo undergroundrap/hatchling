@@ -13,6 +13,8 @@
 //! - `tools <action>`: the approved tools a CLI cell may run (WO-019).
 //! - `doctor [--env <file>]`: what stops Hatchling working on this
 //!   machine, and the fix for each ([`crate::doctor`]).
+//! - `windows-seal on | off | status`: a WSL distro cut off from Windows, or
+//!   opened again ([`crate::windows_seal`]).
 //! - `secret add <name> | --for <host:port> [--replace]`: a key into the
 //!   vault, typed unseen or piped in ([`crate::secret_ops`]).
 //!
@@ -101,6 +103,10 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
         // It reads the settings itself, and reports one that doesn't
         // parse rather than stopping at it.
         Some("doctor") => return crate::doctor::doctor_main(args.get(1..).unwrap_or_default()),
+        // It's about the distro, and reads no settings of Hatchling's.
+        Some(crate::windows_seal::WINDOWS_SEAL) => {
+            return crate::windows_seal::windows_seal_main(args.get(1..).unwrap_or_default());
+        }
         // Root's, before the service's settings are taken on: it writes the
         // file they're read from, and restarts the service.
         Some(crate::model_switch::USE_HOSTED | crate::model_switch::USE_LOCAL) => {
@@ -186,7 +192,7 @@ pub fn help(program: &str) -> String {
     render_help(
         program,
         "[subcommand] | --help | -h | --version | -V",
-        "Serve agents with no subcommand. Operator subcommands:\n  doctor [--env <file>]   (what stops it working here, and the fix)\n  migrate-vault\n  rekey-vault [<new-key-file>]   (no file with a keyring)\n  vault-keyring <action>\n    setup   (security keys, guided; run again, it carries on)\n    lost-key   (a key that's lost or stolen, guided)\n    change-pin   (a new PIN on the key plugged in)\n    reminders-off, reminders-on   (the reminder to try a key that's gone quiet)\n    init, enroll-totp, enroll-keys, use-file-tier, backup-codes,\n    status, add-key, remove-key, label-key\n  unlock   (a vault with a security key or codes waits, locked, after a\n    start as a service: open it here, with the key or a code)\n  redactions list | stats | categories\n  redactions show <id> | raw <id> | override <id> [--any-scope]\n  vault-audit [log [count]]\n  tools list | add <path> | remove <path>   (what a CLI cell may run)\n  secret add <name> | --for <host:port> [--replace | --if-missing]   (a key, shown as *)\n  use-hosted openrouter | openai | anthropic | --endpoint <url> [--model <id>] [--window <tokens>]\n    [--thinking off|on] [--add [--name <name>]]\n  use-local --model <name> [--endpoint <url>] [--window <tokens>] [--thinking off|on]\n    [--add [--name <name>]]\n    (switch the model, its server and its egress together, and restart; with\n    --add, set one up beside the one in use instead, for the owner to switch to)\n  clean [--dry-run]   (a dead broker's leftovers; never your data)\n  lock   (the vault's key out of memory and the room disk closed, now, until it's unlocked)\n  room-disk close   (the agent's room disk closed, now: what stopping the service does)\n  room-disk grow <size>   (a closed room disk grown, keeping what's on it: 20G, or bytes)\n  backup [<file>]   (one sealed file)\n  restore <file>\n  reset conversation | agent | everything [--yes] [--no-backup]\n  schedule list | add <task> <when> | remove <id> | retry <id> | resolve <id>\n    (as yourself, not sudo)\n  skills list | enable <name> | disable <name>   (as yourself, not sudo)\n  limits | set <limit> <amount> | clear <limit>   (spend and token limits, as yourself)\n  models | use <name>   (the model servers set up, and the one in use, as yourself)\n  pause | resume | paused   (hold back all that runs without you, and lift it, as yourself)\n  browser-digest <browser>   (the digest HATCHLING_BROWSER_SHA256 pins)\n\nThe broker builds and supervises the agent's cell. Internal spawner\ncommands skill-cell <spec-file>, agent-run <spec-file>, browser-cell <spec-file>,\nharness-tree, vault-keeper, egress-authority and spawner are broker-owned.",
+        "Serve agents with no subcommand. Operator subcommands:\n  doctor [--env <file>]   (what stops it working here, and the fix)\n  windows-seal on | off | status   (in WSL: cut this distro off from Windows, or open it)\n  migrate-vault\n  rekey-vault [<new-key-file>]   (no file with a keyring)\n  vault-keyring <action>\n    setup   (security keys, guided; run again, it carries on)\n    lost-key   (a key that's lost or stolen, guided)\n    change-pin   (a new PIN on the key plugged in)\n    reminders-off, reminders-on   (the reminder to try a key that's gone quiet)\n    init, enroll-totp, enroll-keys, use-file-tier, backup-codes,\n    status, add-key, remove-key, label-key\n  unlock   (a vault with a security key or codes waits, locked, after a\n    start as a service: open it here, with the key or a code)\n  redactions list | stats | categories\n  redactions show <id> | raw <id> | override <id> [--any-scope]\n  vault-audit [log [count]]\n  tools list | add <path> | remove <path>   (what a CLI cell may run)\n  secret add <name> | --for <host:port> [--replace | --if-missing]   (a key, shown as *)\n  use-hosted openrouter | openai | anthropic | --endpoint <url> [--model <id>] [--window <tokens>]\n    [--thinking off|on] [--add [--name <name>]]\n  use-local --model <name> [--endpoint <url>] [--window <tokens>] [--thinking off|on]\n    [--add [--name <name>]]\n    (switch the model, its server and its egress together, and restart; with\n    --add, set one up beside the one in use instead, for the owner to switch to)\n  clean [--dry-run]   (a dead broker's leftovers; never your data)\n  lock   (the vault's key out of memory and the room disk closed, now, until it's unlocked)\n  room-disk close   (the agent's room disk closed, now: what stopping the service does)\n  room-disk grow <size>   (a closed room disk grown, keeping what's on it: 20G, or bytes)\n  backup [<file>]   (one sealed file)\n  restore <file>\n  reset conversation | agent | everything [--yes] [--no-backup]\n  schedule list | add <task> <when> | remove <id> | retry <id> | resolve <id>\n    (as yourself, not sudo)\n  skills list | enable <name> | disable <name>   (as yourself, not sudo)\n  limits | set <limit> <amount> | clear <limit>   (spend and token limits, as yourself)\n  models | use <name>   (the model servers set up, and the one in use, as yourself)\n  pause | resume | paused   (hold back all that runs without you, and lift it, as yourself)\n  browser-digest <browser>   (the digest HATCHLING_BROWSER_SHA256 pins)\n\nThe broker builds and supervises the agent's cell. Internal spawner\ncommands skill-cell <spec-file>, agent-run <spec-file>, browser-cell <spec-file>,\nharness-tree, vault-keeper, egress-authority and spawner are broker-owned.",
         crate::environment::ENVIRONMENT,
     )
 }
@@ -241,6 +247,7 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
         | ["room-disk", "close"]
         | ["room-disk", "grow", _]
         | ["doctor", "--env", _]
+        | [crate::windows_seal::WINDOWS_SEAL, "on" | "off" | "status"]
         | [
             "backup" | "restore" | "rekey-vault" | BROWSER_DIGEST_SUBCOMMAND,
             _,
@@ -512,6 +519,9 @@ mod tests {
             args(&["room-disk", "grow", "20G"]),
             args(&["doctor"]),
             args(&["doctor", "--env", "/etc/hatchling/hatchling.env"]),
+            args(&["windows-seal", "on"]),
+            args(&["windows-seal", "off"]),
+            args(&["windows-seal", "status"]),
             args(&[SKILL_CELL_SUBCOMMAND]),
             args(&[ROOM_MOUNT_SUBCOMMAND]),
             args(&[AGENT_RUN_SUBCOMMAND, "/spec"]),
@@ -563,6 +573,9 @@ mod tests {
             args(&["room-disk", "grow"]),
             args(&["room-disk", "grow", "20G", "extra"]),
             args(&["doctor", "--env"]),
+            args(&["windows-seal"]),
+            args(&["windows-seal", "maybe"]),
+            args(&["windows-seal", "on", "off"]),
             args(&["doctor", "--fix"]),
             args(&["doctor", "--env", "/a", "/b"]),
             args(&[SKILL_CELL_SUBCOMMAND, "/spec", "extra"]),
