@@ -529,6 +529,18 @@ fn apart(act: impl FnOnce() -> i32) -> i32 {
     }
 }
 
+/// Nor is one that's still written to: only what was in the pipe is read.
+#[test]
+fn what_is_left_behind_cant_talk_on() {
+    let dir = Dir::new("talks");
+    let part = File::create(dir.0.join("part")).unwrap();
+    let started = Instant::now();
+    let talker = "(while echo on; do :; done) & echo 'failed: it went'; exit 1";
+    let ended = fetched_by(fetcher(talker), &HELLO, &part, &mut |_| {});
+    assert_eq!(ended, Err(String::from("it went")));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
 /// What's held to reading writes to the file it was handed and to no other, and
 /// runs nothing.
 #[test]
