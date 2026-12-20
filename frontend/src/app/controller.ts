@@ -211,7 +211,8 @@ export class App implements AppContext {
         const previousSidebar = this.root.querySelector('.route-chat .navigation-panel') !== null;
         applyAppearance(this.state.settings);
         const characterName = this.state.settings.name.trim() || 'hatchling';
-        document.title = `${routeTitles[this.ui.route]} — ${characterName}`;
+        // The note can be behind a dialog, or this page behind another tab: its title says it too.
+        document.title = `${this.call?.current().kind === 'on' ? 'On a call · ' : ''}${routeTitles[this.ui.route]} — ${characterName}`;
         const contextualSidebar = this.ui.route === 'chat' || this.ui.route === 'library';
         const needsSidebar = contextualSidebar || this.ui.pageNavOpen;
         const sidebarOpen = contextualSidebar ? this.ui.navOpen : this.ui.pageNavOpen;
@@ -602,6 +603,12 @@ export class App implements AppContext {
             return;
         if (event.key === 'Escape' && event.composedPath().some(node => node instanceof HTMLDialogElement))
             return;
+        const call = this.call?.current();
+        if (event.key === 'Escape' && call?.kind === 'on' && call.phase === 'speaking' && !document.querySelector('dialog:modal, details.menu[open]')) {
+            event.preventDefault();
+            this.call?.hush();
+            return;
+        }
         if (event.key === 'Escape' && this.ui.route === 'chat' && this.ui.navOpen && !this.dock.isOpen && !document.querySelector('dialog:modal, details.menu[open]')) {
             const active = document.activeElement;
             if (!this.state.settings.keepChatPanelVisible || innerWidth <= 800 || active?.closest('.navigation-panel, .conversation-location')) {

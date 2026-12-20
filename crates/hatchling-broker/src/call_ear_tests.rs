@@ -98,6 +98,18 @@ fn a_loud_room_isnt_a_turn() {
 }
 
 /// Someone who stops just as the minute is up has ended their turn too.
+/// While the microphone is muted there's no sound at all, and after it the room is
+/// still the room.
+#[test]
+fn a_room_is_known_after_it_was_muted() {
+    let mut call = Call::new();
+    call.records(1500, 400);
+    call.records(END, 400);
+    assert_eq!(call.records(500, 0), []);
+    assert_eq!(call.records(500, 400), []);
+    assert!(!call.ear.in_turn());
+}
+
 #[test]
 fn a_minute_is_the_most_at_once() {
     let mut call = Call::new();

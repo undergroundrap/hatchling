@@ -66,6 +66,9 @@ impl Speaks for Says {
     }
 
     fn next(&mut self) -> Result<Option<Spoken>, String> {
+        if self.ready(Duration::ZERO) != Ok(true) {
+            return Err(String::from("it isn't ready yet"));
+        }
         self.0.borrow_mut().next.pop_front().unwrap_or(Ok(None))
     }
 }
@@ -189,7 +192,7 @@ fn the_cells_here_do_as_real_ones_do() {
     for mut speaker in speakers {
         assert_eq!(speaker.ready(Duration::ZERO), Ok(false));
         assert!(speaker.say("hi").is_err());
-        assert!(matches!(speaker.next(), Ok(None)));
+        assert!(speaker.next().is_err());
         assert_eq!(speaker.stop(), Ok(()));
         assert_eq!(speaker.ready(Duration::ZERO), Ok(false));
     }
@@ -212,6 +215,18 @@ fn the_cells_here_do_as_real_ones_do() {
         let over = AtomicBool::new(true);
         assert!(matches!(listener.hear(b"hi", &over), Ok(None)));
     }
+}
+
+/// Nor is it sent in the chat.
+#[test]
+fn the_owner_ends_the_call_by_saying_so() {
+    let mut it = Through::on();
+    it.words
+        .send(Ok(Heard::Words(String::from("End the call."))))
+        .unwrap();
+    assert_eq!(it.sounds(10, 3000), []);
+    assert_eq!(it.until(1), [over(CallOver::Ended)]);
+    assert!(it.sent.is_empty());
 }
 
 /// What's said is sent once it's been made out, and the answer is read out.

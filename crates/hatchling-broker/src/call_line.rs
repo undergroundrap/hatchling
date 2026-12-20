@@ -445,6 +445,7 @@ impl<S: Speaks> Line<S> {
                     self.speaker.stop().map_err(|why| stopped(&why))?;
                 }
                 Do::End => return Err(CallOver::TooFarBehind),
+                Do::HangUp => return Err(CallOver::Ended),
             }
         }
         Ok(())

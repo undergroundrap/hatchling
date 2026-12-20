@@ -145,5 +145,11 @@ body.has-browser-session .has-chat-notice .chat-scroll { padding-top: 20px; }
 .main-region.has-pause-notice > :last-child { flex: 1 0 auto; }
 .main-region.has-pause-notice > .chat-view, .main-region.has-pause-notice > .browser-session-content { flex: 1 1 0; min-height: 0; }
 .main-region.has-pause-notice > .pause-notice, .main-region.has-pause-notice > .call-note { margin: var(--space-3) var(--space-4) 0; align-items: center; }
+/* The microphone is open: the note stays in sight as a page scrolls, and over a document that covers it. */
+.main-region > .call-note { position: sticky; top: var(--space-3); z-index: 5; outline-offset: -2px; }
+body.artifact-expanded .main-region > .call-note { visibility: visible; position: fixed; inset: auto var(--space-4) var(--space-4); max-width: 560px; margin-inline: auto; z-index: 70; }
+@media (max-width: 1000px) {
+  body.has-artifact-dock .main-region > .call-note { position: fixed; inset: auto var(--space-4) var(--space-4); max-width: 560px; margin-inline: auto; z-index: 70; }
+}
 /* Goals' corner toggle floats over the page's top: above the note, it takes its own row. */
 .route-goals .main-region.has-pause-notice > .mobile-page-toolbar { position: static; margin: var(--space-1) 0 0 18px; }

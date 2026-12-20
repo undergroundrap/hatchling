@@ -239,19 +239,93 @@ fn a_listener_that_doesnt_keep_up_ends_it() {
     assert_eq!(it.quiet(17), [Do::End]);
 }
 
+/// However much is made out of what was said, each message is one the chat takes.
 #[test]
 fn someone_who_goes_on_is_sent_as_more_than_one() {
     let mut it = Through::new();
-    it.talks(5);
-    it.quiet(10);
-    let long = "a".repeat(WORDS);
-    assert_eq!(it.words(&long), send(&long));
-    assert_eq!(it.quiet(10), []);
+    // Three parts of one turn, all of them waiting for their words.
+    for _ in 0..3 {
+        assert_eq!(it.talks(5), []);
+        assert!(matches!(it.quiet(7).as_slice(), [Do::Hear(_)]));
+    }
+    let long = "a".repeat(8_000);
+    assert_eq!(it.words(&long), []);
+    let two = format!("{long} {long}");
+    assert_eq!(it.words(&long), []);
+    assert_eq!(it.words(&long), send(&two));
+    assert!(two.len() <= hatchling_channel::MAX_INGRESS_TEXT_BYTES);
+    // The rest of it goes on until the turn is over.
     it.says_it();
-    assert_eq!(it.words("b"), send("b"));
-    // Under it, with a minute's words after, it's still one the chat takes.
-    let most = hatchling_channel::MAX_INGRESS_TEXT_BYTES;
-    assert!(WORDS + 4_000 < most, "{most}");
+    let last = format!("{long} b");
+    assert_eq!(it.words("b"), send(&last));
+    it.says_it();
+    assert_eq!(it.words("c"), send("c"));
+}
+
+/// A message is sent as it's full, whatever more of the turn is waited for, and
+/// what's left of it comes before the next turn.
+#[test]
+fn what_is_left_over_is_the_next_message() {
+    let mut it = Through::new();
+    for _ in 0..3 {
+        assert_eq!(it.talks(5), []);
+        assert!(matches!(it.quiet(7).as_slice(), [Do::Hear(_)]));
+    }
+    it.says_it();
+    it.says_it();
+    let long = "a".repeat(8_000);
+    assert_eq!(it.words(&long), []);
+    assert_eq!(it.words(&long), []);
+    assert_eq!(it.words(&long), send(&format!("{long} {long}")));
+    assert_eq!(it.words("b"), send(&format!("{long} b")));
+    assert_eq!(it.words("c"), send("c"));
+}
+
+/// The most there can be in one message, to the byte, and more than one turn's.
+#[test]
+fn a_message_is_never_more_than_the_chat_takes() {
+    for (more, whole) in [(WORDS - 11, true), (WORDS - 10, false)] {
+        let mut it = Through::new();
+        assert_eq!(it.talks(5), []);
+        assert!(matches!(it.quiet(7).as_slice(), [Do::Hear(_)]));
+        it.says_it();
+        let (first, then) = ("a".repeat(10), "b".repeat(more));
+        assert_eq!(it.words(&first), []);
+        let sent = it.words(&then);
+        if whole {
+            let all = format!("{first} {then}");
+            assert_eq!(all.len(), WORDS);
+            assert_eq!(sent, send(&all));
+        } else {
+            assert_eq!(sent, [send(&first), send(&then)].concat());
+        }
+    }
+}
+
+#[test]
+fn saying_so_ends_the_call_and_is_no_message() {
+    for words in ["End the call.", "end call", "Hang up!", " End, this call "] {
+        let mut it = Through::new();
+        it.says_it();
+        assert_eq!(it.words(words), [Do::HangUp], "{words}");
+    }
+    for words in [
+        "When does the call end?",
+        "End the call with Sam.",
+        "the call",
+    ] {
+        let mut it = Through::new();
+        it.says_it();
+        assert_eq!(it.words(words), send(words));
+    }
+    // Spoken over, the rest of it wasn't heard: it could have been anything.
+    let mut it = Through::new();
+    it.call.answer(String::from("One."), it.now);
+    it.talks(5);
+    assert!(matches!(it.quiet(10).as_slice(), [Do::Hear(_)]));
+    it.call.stop(it.now);
+    let shown = Do::Show(String::from("End the call"));
+    assert_eq!(it.words("End the call"), [shown]);
 }
 
 #[test]
@@ -265,9 +339,12 @@ fn what_is_said_isnt_in_what_a_log_would_have() {
         Do::Play(vec![7; 6]),
         Do::Stop,
         Do::End,
+        Do::HangUp,
     ];
     let shown = all.map(|it| format!("{it:?}").replace("(6 bytes)", ""));
-    let names = ["Hear", "Send", "Show", "Say", "Play", "Stop", "End"];
+    let names = [
+        "Hear", "Send", "Show", "Say", "Play", "Stop", "End", "HangUp",
+    ];
     assert_eq!(shown, names);
     let mut it = Through::new();
     it.call.answer(String::from("secret"), it.now);

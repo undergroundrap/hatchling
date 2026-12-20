@@ -223,6 +223,10 @@ export class LiveClient {
         this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action }));
         return reply;
     }
+    /** How many actions aren't answered yet. The broker takes them in order. */
+    waiting(): number {
+        return this.#settlers.size;
+    }
     /** Close for good. */
     dispose(): void {
         this.#lost({ kind: 'offline', detail: 'The app closed its connection.' }, 'ended');

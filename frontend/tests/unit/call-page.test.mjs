@@ -57,11 +57,14 @@ class FakeContext {
         audio.sources.push(source);
         return source;
     }
-    createMediaStreamSource(stream) { assert.equal(stream, audio.stream); return { connect: node => { audio.connected = node; } }; }
+    createMediaStreamSource(stream) { assert.equal(stream, audio.stream); return { connect: node => { audio.connected = audio.node = node; }, disconnect: () => { audio.connected = undefined; } }; }
+}
+function microphone() {
+    const track = new FakeTrack();
+    return { track, stream: { getTracks: () => [track], getAudioTracks: () => [track] } };
 }
 function browser() {
-    const track = new FakeTrack();
-    const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+    const { track, stream } = microphone();
     audio = { contexts: [], sources: [], track, stream, module: undefined, ask: async () => stream };
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: wanted => { audio.wanted = wanted; return audio.ask(); } } } });
     globalThis.AudioContext = FakeContext;
@@ -80,7 +83,7 @@ async function opened() {
     const log = [];
     assert.equal(await sound.open(samples => log.push([...samples]), () => log.push('lost')), 'open');
     const [speaks, hears] = made.contexts;
-    return { ...made, sound, log, speaks, hears, hear: samples => made.connected.port.onmessage({ data: samples }) };
+    return { ...made, sound, log, speaks, hears, hear: (samples, at = hears.currentTime) => made.node.port.onmessage({ data: { samples, at } }) };
 }
 test('the microphone is opened with the app’s own sound taken out of it, and let go of at the end', async () => {
     const { sound, log, speaks, hears, track, hear, wanted } = { ...await opened(), wanted: audio.wanted };
@@ -88,7 +91,6 @@ test('the microphone is opened with the app’s own sound taken out of it, and l
     assert.deepEqual(speaks.options, { sampleRate: 24000 });
     assert.deepEqual([speaks.resumed, hears.resumed], [1, 1]);
     hear(Int16Array.of(1, 2));
-    hear('not sound');
     sound.close();
     hear(Int16Array.of(3));
     track.ended();
@@ -124,7 +126,6 @@ test('a microphone that isn’t given, or comes too late, is none', async () => 
 });
 test('an answer is played without gaps, and nothing of it once it’s hushed', async () => {
     const { sound, sources, speaks } = await opened();
-    assert.equal(sound.sounding(), false);
     speaks.currentTime = 10;
     sound.play(new Int16Array(0));
     assert.equal(sources.length, 0);
@@ -137,10 +138,6 @@ test('an answer is played without gaps, and nothing of it once it’s hushed', a
     speaks.currentTime = 10.35;
     sound.play(new Int16Array(240));
     assert.ok(Math.abs(sources[2].from - 10.38) < 1e-9);
-    for (const [at, heard] of [[10.2, true], [10.8, true], [10.9, false]]) {
-        speaks.currentTime = at;
-        assert.equal(sound.sounding(), heard, String(at));
-    }
     // After a gap it starts afresh.
     speaks.currentTime = 12;
     sound.play(new Int16Array(24000));
@@ -148,16 +145,90 @@ test('an answer is played without gaps, and nothing of it once it’s hushed', a
     sources[0].onended();
     sound.hush();
     assert.deepEqual(sources.map(source => source.stopped), [undefined, true, true, true]);
-    assert.equal(sound.sounding(), true, 'the room still carries it');
-    speaks.currentTime = 12.6;
-    assert.equal(sound.sounding(), false);
-    speaks.state = 'suspended';
-    speaks.currentTime = 12.1;
-    assert.equal(sound.sounding(), false, 'nothing plays');
     sound.close();
     sound.play(new Int16Array(10));
+    sound.hush();
     assert.equal(sources.length, 4);
-    assert.equal(sound.sounding(), false);
+});
+test('an answer is never heard as the owner, however late it plays or what’s heard comes', async () => {
+    const { sound, log, speaks, hears, hear } = await opened();
+    /** Whether what was recorded `at` is heard, the clocks being at `now`: the loudspeaker's is 90 behind the microphone's. */
+    const heard = (at, now = at) => {
+        [speaks.currentTime, hears.currentTime] = [now - 90, now];
+        log.length = 0;
+        hear(Int16Array.of(7, 8), at);
+        assert.ok(log.length === 1 && log[0].length === 2);
+        return log[0][0] === 7;
+    };
+    assert.equal(heard(100), true);
+    // A second of it, from 100.08 to 101.08, and half a second in the room.
+    sound.play(new Int16Array(24000));
+    for (const [at, now, is] of [[100.1, 100.1, false], [101.5, 101.5, false], [101.7, 101.7, true], [101.5, 104, false], [101.7, 104, true]])
+        assert.equal(heard(at, now), is, `${at} at ${now}`);
+    // A loudspeaker that plays later than it's given sound.
+    speaks.outputLatency = 0.3;
+    heard(110);
+    sound.play(new Int16Array(24000));
+    assert.equal(heard(111.8), false);
+    assert.equal(heard(112), true);
+    speaks.outputLatency = undefined;
+    // One the browser held back plays that much later, too.
+    heard(120);
+    sound.play(new Int16Array(24000));
+    heard(120.5);
+    speaks.state = 'suspended';
+    const at = speaks.currentTime;
+    const recorded = (now, when) => {
+        [speaks.currentTime, hears.currentTime] = [when, now];
+        log.length = 0;
+        hear(Int16Array.of(7));
+        return log[0][0] === 7;
+    };
+    assert.equal(recorded(130, at), true, 'nothing plays');
+    speaks.state = 'running';
+    assert.equal(recorded(130.1, at + 0.1), false);
+    assert.equal(recorded(130.9, at + 0.9), false);
+    assert.equal(recorded(131.3, at + 1.3), true);
+    // Stopped, the room still carries what was playing, and no more.
+    heard(140);
+    sound.play(new Int16Array(240000));
+    assert.equal(heard(141), false);
+    sound.hush();
+    assert.equal(heard(141.4), false);
+    assert.equal(heard(141.6), true);
+    sound.close();
+});
+test('muted, the microphone is let go of, and it’s asked for again', async () => {
+    const made = await opened();
+    const { sound, log, track, hear } = made;
+    sound.mute();
+    assert.equal(track.stopped, 1);
+    assert.equal(audio.connected, undefined);
+    track.ended();
+    hear(Int16Array.of(0));
+    assert.deepEqual(log, [[0]], 'silence goes on, and the microphone isn’t lost');
+    const second = microphone();
+    audio.stream = second.stream;
+    audio.ask = async () => second.stream;
+    assert.equal(await sound.unmute(), 'open');
+    assert.equal(audio.connected, audio.node);
+    hear(Int16Array.of(5));
+    second.track.ended();
+    assert.deepEqual(log, [[0], [5], 'lost']);
+    sound.mute();
+    audio.ask = async () => { throw new DOMException('no', 'NotAllowedError'); };
+    assert.equal(await sound.unmute(), 'refused');
+    // Ended while the owner is being asked: what opens since is let go of.
+    const third = microphone();
+    audio.stream = third.stream;
+    let go;
+    audio.ask = () => new Promise(resolve => { go = () => resolve(third.stream); });
+    const asked = sound.unmute();
+    sound.close();
+    go();
+    assert.equal(await asked, 'missing');
+    assert.deepEqual([second.track.stopped, third.track.stopped], [1, 1]);
+    assert.equal(audio.connected, undefined);
 });
 test('a microphone that gives nothing is lost, and sound the browser held back is asked for again', async () => {
     mock.timers.enable({ apis: ['setInterval'] });
@@ -200,11 +271,13 @@ test('a page without a microphone to offer offers no call', () => {
 test('what the microphone gives is made 16,000 samples a second, 1,600 at a time', async () => {
     let Capture;
     globalThis.AudioWorkletProcessor = class {
-        port = { postMessage: piece => this.pieces.push(piece) };
+        port = { postMessage: ({ samples, at }) => { this.pieces.push(samples); this.times.push(at); } };
         pieces = [];
+        times = [];
     };
     globalThis.registerProcessor = (name, processor) => { assert.equal(name, 'call-capture'); Capture = processor; };
     globalThis.sampleRate = 48000;
+    globalThis.currentTime = 4;
     await import('../../public/call-capture.js');
     for (const rate of [48000, 44100, 16000, 8000]) {
         globalThis.sampleRate = rate;
@@ -223,6 +296,14 @@ test('what the microphone gives is made 16,000 samples a second, 1,600 at a time
     assert.equal(loud.process([[]]), true);
     assert.equal(loud.process([]), true);
     assert.deepEqual(loud.pieces.map(piece => [piece.length, piece[0], piece[1599]]), [[1600, 32767, 32767], [1600, -32767, -32767]]);
+    assert.deepEqual(loud.times, [4, 4]);
+    // With no microphone it goes on as often, in silence.
+    const none = new Capture();
+    for (const inputs of [[[]], []])
+        for (let i = 0; i < 75; i++)
+            assert.equal(none.process(inputs), true);
+    assert.equal(none.pieces.length, 4);
+    assert.ok(none.pieces.flatMap(piece => [...piece]).every(value => value === 0));
     // What's too high to carry isn't folded down into the voice.
     const high = new Capture();
     high.process([[Float32Array.from({ length: 4800 }, (_, i) => i % 3 === 0 ? 1 : -0.5)]]);
@@ -262,6 +343,7 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.deepEqual(speaking.asked, ['hush', false]);
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
     assert.match(text(callNote(page(on({ unsent: 'delete it' })))), /Not sent.*delete it/u);
+    assert.equal(named(callNote(page(on({ phase: 'microphone' }))), 'call-mute'), undefined, 'there is none to let go of yet');
     assert.equal(callNote(page({ kind: 'none' })), null);
     assert.equal(callNote({}), null);
     const over = page({ kind: 'over', detail: 'The call is over.' });
@@ -274,6 +356,7 @@ test('the keyboard goes on from a button that goes as it’s used', () => {
     const shown = (view) => {
         const made = page(view);
         const content = new FakeElement('div');
+        content.setAttribute('id', 'main');
         content.append(...[callNote(made), callButton(made)].filter(node => node !== null));
         replacePreservingFocus(root, content);
     };
@@ -281,18 +364,23 @@ test('the keyboard goes on from a button that goes as it’s used', () => {
     shown({ kind: 'none' });
     named(root, 'call-start').focus();
     for (const [view, id] of [
-        [on({ phase: 'microphone' }), 'call-end'],
-        [on({ phase: 'speaking' }), 'call-end'],
-        [{ kind: 'over', detail: 'x' }, 'call-dismiss'],
-        [{ kind: 'none' }, 'call-start'],
+        [on({ phase: 'microphone' }), 'call-note'],
+        [on({ phase: 'speaking' }), 'call-note'],
+        [{ kind: 'over', detail: 'x' }, 'call-note'],
+        [{ kind: 'none' }, 'main'],
     ]) {
         shown(view);
         assert.equal(at(), id);
     }
-    shown(on({ phase: 'speaking' }));
-    named(root, 'call-hush').focus();
-    shown(on({}));
-    assert.equal(at(), 'call-mute');
-    shown({ kind: 'none' });
-    assert.equal(at(), 'call-start');
+    for (const [id, before, after, next] of [
+        ['call-hush', on({ phase: 'speaking' }), on({}), 'call-note'],
+        ['call-mute', on({}), on({ muted: true }), 'call-mute'],
+        ['call-end', on({}), { kind: 'none' }, 'main'],
+        ['call-dismiss', { kind: 'over', detail: 'x' }, { kind: 'none' }, 'main'],
+    ]) {
+        shown(before);
+        named(root, id).focus();
+        shown(after);
+        assert.equal(at(), next, id);
+    }
 });

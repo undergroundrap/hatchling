@@ -25,7 +25,7 @@ export interface CallPort {
     current(): CallView;
     /** Asks for the microphone, then starts a call, unless one is on. */
     start(): void;
-    /** While it's muted the agent hears silence, whatever the microphone does. */
+    /** Muted, the microphone is let go of, and the agent hears silence. */
     mute(muted: boolean): void;
     /** Reads no more of the answer out. The agent's work goes on. */
     hush(): void;
@@ -33,18 +33,23 @@ export interface CallPort {
     /** Lets go of why the last call ended. */
     dismiss(): void;
 }
+/** What came of asking for the microphone: the browser didn't allow it, or there is none. */
+export type Opened = 'open' | 'refused' | 'missing';
 /** The computer's microphone and loudspeaker, so a test can stand in for them. */
 export interface CallSound {
     /**
      * Asks for the microphone and opens it. `heard` is given its sound, 16,000
-     * samples a second, about ten times a second; `lost` is called once if it
-     * stops by itself, or nothing comes from it.
+     * samples a second, about ten times a second, and silence for as long as
+     * what's played can still be heard; `lost` is called if it stops by
+     * itself, or nothing comes from it.
      */
-    open(heard: (samples: Int16Array) => void, lost: () => void): Promise<'open' | 'refused' | 'missing'>;
+    open(heard: (samples: Int16Array) => void, lost: () => void): Promise<Opened>;
+    /** Lets go of the microphone alone: silence comes from it, as often as before. */
+    mute(): void;
+    /** Asks for it again. */
+    unmute(): Promise<Opened>;
     /** Plays `samples`, 24,000 a second, after what's still to be played. */
     play(samples: Int16Array): void;
-    /** Whether some of that can still be heard. */
-    sounding(): boolean;
     /** Plays nothing more of what it was given. */
     hush(): void;
     /** Closes both. The microphone is let go of. */

@@ -15,18 +15,22 @@ const DOING: Readonly<Record<CallPhase, string>> = {
     working: 'Working on it. You can keep talking.',
     speaking: 'Speaking. It isn’t listening until it’s done.',
 };
-/** `node`, and where the keyboard goes when using it takes it away. */
-function leadsOn(node: HTMLButtonElement, id: string, next: string): HTMLButtonElement {
+/** Where the keyboard goes from what goes away as it's used: never to a button, or the next press of the same key would use that. */
+const NEXT = 'call-note main';
+function leadsOn<T extends HTMLElement>(node: T, id: string): T {
     node.setAttribute('id', id);
-    node.setAttribute('data-focus-next', next);
+    node.setAttribute('data-focus-next', NEXT);
     return node;
+}
+function note(kind: string, ...children: (HTMLElement | null)[]): HTMLElement {
+    return leadsOn(h('div', { class: `file-import-status call-note${kind}`, role: 'group', 'aria-label': 'Call', tabindex: -1 }, ...children), 'call-note');
 }
 /** The Call button, where a call can be made now and none is on. */
 export function callButton(ctx: AppContext): HTMLElement | null {
     const port = ctx.call;
     if (port === undefined || !port.takes(ctx.ui.chatId) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || pauseOf(ctx) !== null)
         return null;
-    return leadsOn(iconButton('phone', 'Call Hatchling', () => port.start(), 'call-button'), 'call-start', 'call-end');
+    return leadsOn(iconButton('phone', 'Call Hatchling', () => port.start(), 'call-button'), 'call-start');
 }
 /** The call that's on, or why the last one ended: on every page, as the microphone is open on all of them. */
 export function callNote(ctx: AppContext): HTMLElement | null {
@@ -35,9 +39,8 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     if (port === undefined || view === undefined || view.kind === 'none')
         return null;
     if (view.kind === 'over')
-        return h('div', { class: 'file-import-status call-note failed' }, h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss', 'call-start'));
+        return note(' failed', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
     const doing = view.muted && view.phase === 'listening' ? 'You’re muted.' : DOING[view.phase];
     const unsent = view.unsent === '' ? null : h('span', { class: 'call-unsent' }, ' Not sent, please say it again: ', h('bdi', {}, view.unsent));
-    const after = 'call-dismiss call-start';
-    return h('div', { class: 'file-import-status call-note' }, h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('phone', 14)), h('span', { role: 'status' }, doing, unsent), view.phase === 'speaking' ? leadsOn(button('Stop speaking', () => port.hush(), { variant: 'link' }), 'call-hush', `call-mute ${after}`) : null, leadsOn(button(view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), { variant: 'link' }), 'call-mute', after), leadsOn(button('End call', () => port.end(), { variant: 'link' }), 'call-end', after));
+    return note('', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('phone', 14)), h('span', { role: 'status' }, doing, unsent), view.phase === 'speaking' ? leadsOn(button('Stop speaking', () => port.hush(), { variant: 'link' }), 'call-hush') : null, view.phase === 'microphone' ? null : leadsOn(button(view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), { variant: 'link' }), 'call-mute'), leadsOn(button('End call', () => port.end(), { variant: 'link' }), 'call-end'));
 }

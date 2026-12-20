@@ -38,8 +38,9 @@ class FakeSound {
         return this.answer;
     }
     play(samples) { this.log.push([...samples]); }
-    still = false;
-    sounding() { return this.still; }
+    mute() { this.log.push('mute'); }
+    again = Promise.resolve('open');
+    unmute() { this.log.push('unmute'); return this.again; }
     hush() { this.log.push('hush'); }
     close() { this.log.push('close'); }
 }
@@ -116,22 +117,56 @@ test('what is heard goes up in order, and silence while it is muted', async () =
     assert.equal(call.current().muted, true);
     mic.heard(Int16Array.of(5, 6));
     call.mute(false);
+    mic.heard(Int16Array.of(8));
+    assert.equal(call.current().muted, true, 'until it’s open again');
+    await settle();
+    assert.equal(call.current().muted, false);
     mic.heard(Int16Array.of(7));
     await settle();
-    assert.deepEqual(transport.actions().slice(1), [sound(0, [1, -2, 32767, -32768]), sound(1, [0, 0]), sound(2, [7])]);
+    assert.deepEqual(mic.log, ['open', 'mute', 'unmute']);
+    assert.deepEqual(transport.actions().slice(1), [sound(0, [1, -2, 32767, -32768]), sound(1, [0, 0]), sound(2, [0]), sound(3, [7])]);
     assert.equal(call.current().kind, 'on');
 });
-test('what the loudspeaker still plays is never heard as the owner', async () => {
-    const { transport, sound: mic } = await calling();
-    mic.still = true;
-    mic.heard(Int16Array.of(5, 6));
-    mic.still = false;
-    mic.heard(Int16Array.of(7));
+test('the microphone is let go of once, asked for again once, and a call without it is over', async () => {
+    for (const [answer, why] of [['refused', /didn’t let/u], ['missing', /wasn’t found again/u]]) {
+        const { transport, sound: mic, call } = await calling();
+        call.mute(false);
+        call.mute(true);
+        call.mute(true);
+        let give;
+        mic.again = new Promise(resolve => { give = resolve; });
+        call.mute(false);
+        call.mute(false);
+        assert.deepEqual(mic.log, ['open', 'mute', 'unmute']);
+        give(answer);
+        await settle();
+        assert.match(call.current().detail, why);
+        assert.equal(transport.actions().at(-1).action, 'end_call');
+    }
+    // However often.
+    const often = await calling();
+    for (const muted of [true, false, true, false]) {
+        often.call.mute(muted);
+        await settle();
+        assert.equal(often.call.current().muted, muted);
+    }
+    // One that ended meanwhile stays as it ended.
+    const { sound: mic, call } = await calling();
+    call.mute(true);
+    call.mute(false);
+    call.end();
     await settle();
-    assert.deepEqual(transport.actions().slice(1), [sound(0, [0, 0]), sound(1, [7])]);
+    assert.deepEqual(call.current(), { kind: 'none' });
+    // Nor is there one to let go of while it's being asked for.
+    const asking = connected();
+    asking.sound.answer = new Promise(() => undefined);
+    asking.call.start();
+    asking.call.mute(true);
+    assert.deepEqual([asking.sound.log, asking.call.current().muted], [['open'], false]);
+    assert.deepEqual(mic.log, ['open', 'mute', 'unmute', 'close']);
 });
 test('a connection too slow for the sound ends the call, and not one that is only behind', async () => {
-    const { transport, sound: mic, call } = await calling(action => action.action === 'call_sound' ? undefined : broker(action));
+    const { transport, sound: mic, call } = await calling(action => action.action === 'call_sound' ? undefined : broker(action) ?? { result: 'refused', reason: 'unavailable' });
     const answer = () => {
         const asked = transport.sent.find(frame => frame.action?.action === 'call_sound');
         transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'call_taken', call_id: 'call-1' } });
@@ -146,6 +181,16 @@ test('a connection too slow for the sound ends the call, and not one that is onl
     assert.match(call.current().detail, /too slow/u);
     assert.equal(transport.actions().at(-1).action, 'end_call');
     assert.deepEqual(mic.log, ['open', 'close']);
+});
+test('a broker busy with something else of this page’s is waited for, though not for good', async () => {
+    // What else the page asked for as it connected isn't answered here.
+    const { transport, sound: mic, call } = await calling(action => action.action === 'start_call' ? broker(action) : undefined);
+    for (let i = 0; i < 600; i++)
+        mic.heard(Int16Array.of(1));
+    assert.equal(call.current().kind, 'on');
+    mic.heard(Int16Array.of(1));
+    assert.match(call.current().detail, /too slow/u);
+    assert.equal(transport.actions().at(-1).action, 'end_call');
 });
 test('samples travel 16-bit and little-endian', () => {
     assert.deepEqual([...bytesOf(Int16Array.of(1, -2))], [1, 0, 254, 255]);

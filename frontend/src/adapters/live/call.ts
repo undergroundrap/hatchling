@@ -1,6 +1,6 @@
 // The app's end of a call (WO-049). The microphone is asked for first, then the
-// broker; its sound goes up in order, silence while it's muted, and what comes
-// back is played. A call belongs to this connection: when that goes, so does
+// broker; its sound goes up in order, silence while it's muted and let go of,
+// and what comes back is played. A call belongs to this connection: when that goes, so does
 // the call, and nothing starts another but the owner.
 import type { CallPort, CallSound, CallView } from '../../session/call.js';
 import type { CallFrame, LiveClient, Refusal, Reply } from './client.js';
@@ -27,6 +27,8 @@ const NOT_STARTED: Readonly<Record<CallRefusal, string>> = {
 };
 /** How many pieces of sound, a tenth of a second each, may wait for their answers: more, and what's said comes too late. */
 const WAITING = 50;
+/** And how many while the broker is busy with something else of this page's, as with a file it's given: it takes them after that, and knows when each was said. */
+const BEHIND = 600;
 const ENDED: Readonly<Record<CallOver, string>> = {
     ended: 'The call is over.',
     listener_stopped: 'The call ended: Hatchling’s listening stopped. Its log says why.',
@@ -46,6 +48,8 @@ interface Calling {
     waiting: number;
     /** How often the owner asked for no more of an answer, and wasn't answered yet: what comes until then is of before. */
     hushing: number;
+    /** Whether the microphone is being asked for again. */
+    unmuting: boolean;
 }
 const NONE: CallView = { kind: 'none' };
 const ASKING: CallView = { kind: 'on', phase: 'microphone', muted: false, unsent: '' };
@@ -87,7 +91,7 @@ export class LiveCall implements CallPort {
     start(): void {
         if (this.#sound === undefined || this.#calling !== undefined)
             return;
-        const calling: Calling = { id: undefined, seq: 0, waiting: 0, hushing: 0 };
+        const calling: Calling = { id: undefined, seq: 0, waiting: 0, hushing: 0, unmuting: false };
         this.#calling = calling;
         this.#show(ASKING);
         void this.#begin(calling, this.#sound);
@@ -136,15 +140,15 @@ export class LiveCall implements CallPort {
     #heard(calling: Calling, samples: Int16Array): void {
         if (calling !== this.#calling || calling.id === undefined)
             return;
-        if (calling.waiting >= WAITING) {
+        const isAlone = this.#client.waiting() <= calling.waiting;
+        if (calling.waiting >= (isAlone ? WAITING : BEHIND)) {
             this.#over(calling, 'The call ended: the connection to Hatchling is too slow for one.');
             return;
         }
         calling.waiting++;
-        // The broker hears nothing while it speaks, by its own clock. An
-        // answer that plays later than that is still never heard as the owner.
-        const silent = (this.#view.kind === 'on' && this.#view.muted) || this.#sound?.sounding() === true;
-        const data = base64(bytesOf(silent ? new Int16Array(samples.length) : samples));
+        // What was recorded before it was muted isn't sent after it either.
+        const isMuted = this.#view.kind === 'on' && this.#view.muted;
+        const data = base64(bytesOf(isMuted ? new Int16Array(samples.length) : samples));
         const action = { action: 'call_sound', call_id: calling.id, seq: calling.seq++, data } as const;
         void this.#client.request(this.#nextId(), action).then(reply => {
             calling.waiting--;
@@ -183,7 +187,22 @@ export class LiveCall implements CallPort {
         }
     }
     mute(muted: boolean): void {
-        this.#change({ muted });
+        const [calling, view, sound] = [this.#calling, this.#view, this.#sound];
+        if (calling === undefined || sound === undefined || view.kind !== 'on' || view.phase === 'microphone' || view.muted === muted || calling.unmuting)
+            return;
+        if (muted) {
+            sound.mute();
+            this.#change({ muted });
+            return;
+        }
+        calling.unmuting = true;
+        void sound.unmute().then(opened => {
+            calling.unmuting = false;
+            if (opened !== 'open')
+                this.#over(calling, opened === 'refused' ? 'The call ended: the browser didn’t let Hatchling use the microphone again.' : 'The call ended: the microphone wasn’t found again.');
+            else if (calling === this.#calling)
+                this.#change({ muted });
+        });
     }
     hush(): void {
         const calling = this.#calling;

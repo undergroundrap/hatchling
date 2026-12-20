@@ -21,9 +21,12 @@ const SPOKEN: u64 = 48_000;
 /// keeping up.
 const WAITING: usize = 8;
 
-/// How much of one message is enough, in bytes: someone who goes on is heard in
-/// the next. The chat takes 16,384, and the last of it may be a minute's words.
-const WORDS: usize = 12_000;
+/// The most one message holds, in bytes: what the chat takes. Someone who goes on
+/// is heard in the next.
+const WORDS: usize = hatchling_channel::MAX_INGRESS_TEXT_BYTES;
+
+/// What ends the call when it's all that was said. It's no message then.
+const GOODBYES: [&str; 4] = ["end the call", "end this call", "end call", "hang up"];
 
 /// What's to be done.
 #[derive(Clone, PartialEq, Eq)]
@@ -43,6 +46,8 @@ pub enum Do {
     Stop,
     /// End the call: the listener isn't keeping up.
     End,
+    /// End the call: the owner said so.
+    HangUp,
 }
 
 impl std::fmt::Debug for Do {
@@ -56,6 +61,7 @@ impl std::fmt::Debug for Do {
             Self::Play(sound) => write!(f, "Play({} bytes)", sound.len()),
             Self::Stop => write!(f, "Stop"),
             Self::End => write!(f, "End"),
+            Self::HangUp => write!(f, "HangUp"),
         }
     }
 }
@@ -76,12 +82,32 @@ impl Said {
         self.over && self.waiting == 0
     }
 
-    fn add(&mut self, words: &str) {
+    /// Adds the next `words`, or as many more messages of it as they need: what's
+    /// left over is the next.
+    fn add(&mut self, words: &str) -> Option<Self> {
         let words = words.trim();
+        if !self.words.is_empty() && self.words.len() + words.len() >= WORDS {
+            let rest = Self {
+                words: String::from(words),
+                ..*self
+            };
+            self.waiting = 0;
+            self.over = true;
+            return Some(rest);
+        }
         if !self.words.is_empty() && !words.is_empty() {
             self.words.push(' ');
         }
         self.words.push_str(words);
+        None
+    }
+
+    /// Whether it's the owner ending the call, in so many words.
+    fn is_goodbye(&self) -> bool {
+        let letters = self.words.split(|c: char| !c.is_alphabetic());
+        let words: Vec<&str> = letters.filter(|word| !word.is_empty()).collect();
+        let said = words.join(" ");
+        GOODBYES.iter().any(|one| said.eq_ignore_ascii_case(one))
     }
 }
 
@@ -145,10 +171,12 @@ impl Call {
     /// The first sound that was to be turned into words, and wasn't yet, is
     /// `words`. None, if there were none in it.
     pub fn words(&mut self, words: &str, now: Instant) -> Vec<Do> {
-        if let Some(said) = self.said.iter_mut().find(|said| said.waiting > 0) {
+        let at = self.said.iter().position(|said| said.waiting > 0);
+        if let Some((at, said)) = at.and_then(|at| Some((at, self.said.get_mut(at)?))) {
             said.waiting -= 1;
-            said.add(words);
-            said.over = said.over || said.words.len() >= WORDS;
+            if let Some(rest) = said.add(words) {
+                self.said.insert(at + 1, rest);
+            }
         }
         self.next(now)
     }
@@ -216,6 +244,7 @@ impl Call {
             match self.said.pop_front() {
                 Some(said) if said.words.is_empty() => {}
                 Some(said) if said.lost => to_do.push(Do::Show(said.words)),
+                Some(said) if said.is_goodbye() => to_do.push(Do::HangUp),
                 Some(said) => to_do.push(Do::Send(said.words)),
                 None => break,
             }
