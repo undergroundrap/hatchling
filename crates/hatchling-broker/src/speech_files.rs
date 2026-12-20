@@ -193,7 +193,6 @@ pub fn place(
 ) -> Result<(), String> {
     let _held = held(dir)?;
     let mut wanted = Vec::new();
-    let mut here = 0;
     for file in files {
         remove(&new_path(dir, file))?;
         let part = part_path(dir, file);
@@ -202,12 +201,13 @@ pub fn place(
             continue;
         }
         match std::fs::symlink_metadata(&part) {
-            Ok(came) if is_ours(&came) && came.len() <= file.size => here += came.len(),
+            Ok(came) if is_ours(&came) && came.len() <= file.size => {}
             Ok(_) | Err(_) => remove(&part)?,
         }
         wanted.push(file);
     }
     let free = hatchling_sys::space(dir).map_err(|error| error.to_string())?;
+    let here = half_fetched(dir, wanted.iter().copied());
     room(&wanted, here, free.available)?;
     for file in wanted {
         let part = part_path(dir, file);
@@ -224,6 +224,16 @@ pub fn place(
         remove(&part)?;
     }
     Ok(())
+}
+
+/// How many bytes of `files` wait in `dir`, half fetched.
+#[must_use]
+pub fn half_fetched<'f>(dir: &Path, files: impl IntoIterator<Item = &'f SpeechFile>) -> u64 {
+    files
+        .into_iter()
+        .filter_map(|file| std::fs::symlink_metadata(part_path(dir, file)).ok())
+        .map(|part| part.len())
+        .sum()
 }
 
 /// Where what came of `file` is, until it's whole.

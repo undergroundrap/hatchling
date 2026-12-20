@@ -269,6 +269,21 @@ fn what_is_of_no_use_is_removed() {
     assert_eq!(dir.holds(), names(["world.onnx", "hello.onnx"]));
 }
 
+/// What's left of earlier calls is counted, and one that can't be removed is
+/// said before anything is fetched.
+#[test]
+fn what_waits_is_counted_and_what_cant_be_removed_is_said() {
+    let dir = Dir::new("waits");
+    dir.write(".world.onnx.part", b"wor");
+    dir.write(".hello.onnx.part", b"he");
+    dir.write("hello.onnx", b"hello");
+    assert_eq!(half_fetched(&dir.0, &[HELLO, WORLD]), 5);
+    assert_eq!(half_fetched(&dir.0, &[HELLO]), 2);
+    std::fs::create_dir(dir.0.join(".world.onnx.new")).unwrap();
+    let why = place(&dir.0, &[WORLD], &mut not_fetched).unwrap_err();
+    assert!(why.starts_with("cannot remove "), "{why}");
+}
+
 /// Wrong bytes never get the file's name, and the next call starts over. What
 /// had the name before keeps it.
 #[test]
