@@ -20,6 +20,7 @@ HATCHLING_SPEECH, HATCHLING_E2E_MODEL_LOG, HATCHLING_E2E_HOME (the broker's
 own files) and HATCHLING_E2E_SCREENSHOTS naming a directory for screenshots.
 """
 import array
+import difflib
 import json
 import os
 import random
@@ -138,9 +139,10 @@ class Call:
         self.page.wait_for_function("before => window.__played > before + 12000", arg=played, timeout=STEP_TIMEOUT_MS)
         print(f"{text!r}: in the chat {heard_after:.1f} s after it was said, "
               f"answered aloud after {time.monotonic() - started - long:.1f} s")
+        # "Tide pool" may be heard as "Tidepool": the letters are compared.
         shown = row.inner_text()
-        missing = [word for word in words(text) if word not in words(shown)]
-        if len(missing) > 1:
+        said, heard = "".join(words(text)), "".join(words(shown.replace("Said in a call", "", 1)))
+        if difflib.SequenceMatcher(None, said, heard, autojunk=False).ratio() < 0.9:
             raise AssertionError(f"said {text!r}, shown {shown!r}")
 
 

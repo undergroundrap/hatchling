@@ -17,7 +17,7 @@ from http.server import ThreadingHTTPServer
 import idea_model
 import turns_model
 
-ABOUT = "tide pool"
+ABOUT = "tidepool"
 GIVEN = "given: "
 
 
@@ -29,7 +29,7 @@ def asked(messages):
 
 def next_message(messages):
     """What the model says next, given the conversation so far."""
-    if ABOUT in asked(messages).lower():
+    if ABOUT in asked(messages).lower().replace(" ", ""):
         return idea_model.next_message(messages)
     return turns_model.answer(messages)
 

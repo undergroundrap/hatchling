@@ -133,11 +133,12 @@ class CallTests(unittest.TestCase):
             self.page.wait_for_timeout(500)
             self.page.evaluate('() => window.__app.dock.close()')
             for _ in range(2):
+                # The first is once the document has slid away.
+                self.page.wait_for_timeout(400)
                 self.mutes()
                 note, composer = self.page.locator('.call-note').bounding_box(), self.page.locator('.composer').bounding_box()
                 if width > 1100:
                     self.assertLessEqual(note['y'] + note['height'], composer['y'], width)
-                self.page.wait_for_timeout(400)
 
     def test_a_page_stays_where_it_was_read(self):
         self.page.set_viewport_size({'width': 900, 'height': 400})

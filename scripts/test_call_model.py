@@ -11,7 +11,7 @@ def owner(text):
 
 class CallModelTests(unittest.TestCase):
     def test_a_tide_pool_is_saved_as_an_idea_however_it_is_written(self):
-        for text in ("Save my tide pool zine idea.", "save my Tide Pool zine"):
+        for text in ("Save my tide pool zine idea.", "save my Tide Pool zine", "save my Tidepool zine"):
             message = call_model.next_message([owner(text)])
             self.assertEqual(message["tool_calls"][0]["function"]["name"], "idea_capture")
 
