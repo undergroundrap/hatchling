@@ -29,10 +29,10 @@ fn main() {
             use std::io::Write as _;
             let _ = writeln!(std::io::stdout(), "room_image_tools: test");
         }
-        return;
+    } else {
+        #[cfg(target_arch = "x86_64")]
+        proof::run();
     }
-    #[cfg(target_arch = "x86_64")]
-    proof::run();
 }
 
 #[cfg(target_arch = "x86_64")]
