@@ -55,15 +55,12 @@ pub fn voice_main(args: &[String]) -> ExitCode {
     };
     let done = needs_root(word, hatchling_sys::euid())
         .and_then(|()| {
-            if word == "on" {
-                has_program(
-                    &|key| std::env::var(key).ok(),
-                    Path::new(SERVICE_SETTINGS),
-                    hatchling_sys::euid(),
-                )
-            } else {
-                Ok(())
-            }
+            needs_program(
+                word,
+                &|key| std::env::var(key).ok(),
+                Path::new(SERVICE_SETTINGS),
+                hatchling_sys::euid(),
+            )
         })
         .and_then(|()| files.run(word, &mut fetch, live, &mut out));
     match done {
@@ -92,19 +89,23 @@ fn needs_root(word: &str, user: u32) -> Result<(), String> {
     ))
 }
 
-/// Refuses to fetch what nothing here could use: the models are hundreds of
-/// megabytes, and it takes the program that hears and speaks to make a call.
-/// `get` is the environment's settings, and `service` is the service's, which
-/// `owner` has to own.
+/// Refuses an `on` that would fetch what nothing here could use: the models are
+/// hundreds of megabytes, and it takes the program that hears and speaks to
+/// make a call. `get` is the environment's settings, and `service` is the
+/// service's, which `owner` has to own.
 ///
 /// # Errors
 ///
 /// What's missing, and that nothing was fetched.
-fn has_program(
+fn needs_program(
+    word: &str,
     get: &dyn Fn(&str) -> Option<String>,
     service: &Path,
     owner: u32,
 ) -> Result<(), String> {
+    if word != "on" {
+        return Ok(());
+    }
     let mut program = speech_program(get).map_err(|error| error.to_string())?;
     if program.is_none() && service.exists() {
         let settings = read_trusted(service, owner)

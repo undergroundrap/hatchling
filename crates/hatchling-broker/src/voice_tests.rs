@@ -264,19 +264,25 @@ fn models_nothing_could_use_arent_fetched() {
         let path = path.display().to_string();
         move |key: &str| (key == "HATCHLING_SPEECH").then(|| path.clone())
     };
-    assert_eq!(has_program(&named(&program), &none, owner), Ok(()));
+    assert_eq!(needs_program("on", &named(&program), &none, owner), Ok(()));
     for (path, why) in [(&plain, "isn't a program"), (&none, "isn't a program")] {
-        let said = has_program(&named(path), &none, owner).unwrap_err();
+        let said = needs_program("on", &named(path), &none, owner).unwrap_err();
         assert!(
             said.starts_with("nothing was fetched") && said.contains(why),
             "{said}"
         );
     }
-    let said = has_program(&named(Path::new("hatchling-speech")), &none, owner).unwrap_err();
+    let said =
+        needs_program("on", &named(Path::new("hatchling-speech")), &none, owner).unwrap_err();
     assert!(said.contains("isn't an absolute path"), "{said}");
 
+    // Nothing else needs it.
+    for word in ["off", "status"] {
+        assert_eq!(needs_program(word, &|_| None, &none, owner), Ok(()));
+    }
+
     // Not in the environment, it's the service's that count.
-    let said = has_program(&|_| None, &none, owner).unwrap_err();
+    let said = needs_program("on", &|_| None, &none, owner).unwrap_err();
     assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
     let service = dir.join("hatchling.env");
     let write = |text: &str| {
@@ -288,12 +294,12 @@ fn models_nothing_could_use_arent_fetched() {
         .unwrap();
     };
     write("HATCHLING_CELL_ID=cell-01\n");
-    let said = has_program(&|_| None, &service, owner).unwrap_err();
+    let said = needs_program("on", &|_| None, &service, owner).unwrap_err();
     assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
     write(&format!("HATCHLING_SPEECH={}\n", program.display()));
-    assert_eq!(has_program(&|_| None, &service, owner), Ok(()));
+    assert_eq!(needs_program("on", &|_| None, &service, owner), Ok(()));
     // Settings that aren't the owner's say nothing here either.
-    has_program(&|_| None, &service, owner + 1).unwrap_err();
+    needs_program("on", &|_| None, &service, owner + 1).unwrap_err();
 }
 
 /// Without root nothing is changed, and it says how to run it. Anyone may ask
