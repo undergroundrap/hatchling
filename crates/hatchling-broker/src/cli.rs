@@ -43,9 +43,49 @@ use crate::harness_tree::{HARNESS_TREE_SUBCOMMAND, harness_tree_main};
 use crate::keeper::{VAULT_KEEPER_SUBCOMMAND, vault_keeper_main};
 use crate::skill_run::{SKILL_CELL_SUBCOMMAND, skill_cell_main};
 use crate::spawner::{ROOM_MOUNT_SUBCOMMAND, SPAWNER_SUBCOMMAND, spawner_main};
+use crate::speech_files::{SPEECH_FETCH_SUBCOMMAND, fetch_main};
 use crate::vault_keyring::run_keyring;
 use crate::{AGENT_RUN_SUBCOMMAND, agent_run_main, run_operator};
 use crate::{Config, Error, run_migrate_vault, run_rekey_vault, run_serve};
+
+/// What a helper runs, given the words after its name.
+pub type HelperMain = fn(&[String]) -> ExitCode;
+
+/// What the broker runs its own program again as: fresh, single-threaded
+/// processes for a cell, a run, the vault's keeper and the like, started before
+/// any configuration is read.
+///
+/// The one list of them, each with what it runs. `hatchling`, which is the
+/// broker too, hands on what's here: a helper left out works in neither
+/// program, so it can't work in one and fail in the other.
+pub const HELPERS: [(&str, HelperMain); 9] = [
+    (SKILL_CELL_SUBCOMMAND, |rest| skill_cell_main(first(rest))),
+    (AGENT_RUN_SUBCOMMAND, |rest| agent_run_main(first(rest))),
+    (BROWSER_CELL_SUBCOMMAND, |rest| {
+        browser_cell_main(first(rest))
+    }),
+    (HARNESS_TREE_SUBCOMMAND, harness_tree_main),
+    (VAULT_KEEPER_SUBCOMMAND, |_| vault_keeper_main()),
+    (EGRESS_AUTHORITY_SUBCOMMAND, |_| egress_authority_main()),
+    (SPAWNER_SUBCOMMAND, |_| spawner_main()),
+    (ROOM_MOUNT_SUBCOMMAND, |_| {
+        crate::room_launch::helper_main(hatchling_sys::take_stdin)
+    }),
+    (SPEECH_FETCH_SUBCOMMAND, fetch_main),
+];
+
+/// What `word` runs, if it's one of [`HELPERS`].
+#[must_use]
+pub fn helper(word: &str) -> Option<HelperMain> {
+    HELPERS
+        .iter()
+        .find_map(|(name, run)| (*name == word).then_some(*run))
+}
+
+/// The first of `words`.
+fn first(words: &[String]) -> Option<&str> {
+    words.first().map(String::as_str)
+}
 
 /// Runs the broker's command line.
 ///
@@ -70,42 +110,27 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
         let _ = write!(std::io::stderr().lock(), "{}", help(program));
         return ExitCode::from(EX_USAGE);
     }
-    // The spawner helpers: fresh, single-threaded processes the broker
-    // starts for one skill cell, one scheduled run or one browser cell,
-    // before any config.
-    match args.first().map(String::as_str) {
-        Some(SKILL_CELL_SUBCOMMAND) => return skill_cell_main(args.get(1).map(String::as_str)),
-        Some(BROWSER_CELL_SUBCOMMAND) => {
-            return browser_cell_main(args.get(1).map(String::as_str));
-        }
+    // The words after the subcommand.
+    let rest = args.get(1..).unwrap_or_default();
+    if let Some(run) = first(args).and_then(helper) {
+        return run(rest);
+    }
+    match first(args) {
         // The operator's, and like the helpers it reads no configuration.
         Some(BROWSER_DIGEST_SUBCOMMAND) => {
-            return browser_digest_main(args.get(1).map(String::as_str));
+            return browser_digest_main(first(rest));
         }
         // The installer's: how a loaded model fits, from its server; it
         // reads no settings.
         Some(crate::model_window::MODEL_FIT_SUBCOMMAND) => {
-            return crate::model_window::model_fit_main(args.get(1..).unwrap_or_default());
-        }
-        Some(AGENT_RUN_SUBCOMMAND) => return agent_run_main(args.get(1).map(String::as_str)),
-        Some(HARNESS_TREE_SUBCOMMAND) => {
-            return harness_tree_main(args.get(1..).unwrap_or_default());
-        }
-        Some(crate::speech_files::SPEECH_FETCH_SUBCOMMAND) => {
-            return crate::speech_files::fetch_main(args.get(1..).unwrap_or_default());
-        }
-        Some(VAULT_KEEPER_SUBCOMMAND) => return vault_keeper_main(),
-        Some(EGRESS_AUTHORITY_SUBCOMMAND) => return egress_authority_main(),
-        Some(SPAWNER_SUBCOMMAND) => return spawner_main(),
-        Some(ROOM_MOUNT_SUBCOMMAND) => {
-            return crate::room_launch::helper_main(hatchling_sys::take_stdin);
+            return crate::model_window::model_fit_main(rest);
         }
         // It reads the settings itself, and reports one that doesn't
         // parse rather than stopping at it.
-        Some("doctor") => return crate::doctor::doctor_main(args.get(1..).unwrap_or_default()),
+        Some("doctor") => return crate::doctor::doctor_main(rest),
         // It's about the distro, and reads no settings of Hatchling's.
         Some(crate::windows_seal::WINDOWS_SEAL) => {
-            return crate::windows_seal::windows_seal_main(args.get(1..).unwrap_or_default());
+            return crate::windows_seal::windows_seal_main(rest);
         }
         // Root's, before the service's settings are taken on: it writes the
         // file they're read from, and restarts the service.
@@ -253,8 +278,7 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
             _,
         ]
         | [
-            crate::model_window::MODEL_FIT_SUBCOMMAND
-            | crate::speech_files::SPEECH_FETCH_SUBCOMMAND,
+            crate::model_window::MODEL_FIT_SUBCOMMAND | SPEECH_FETCH_SUBCOMMAND,
             _,
             _,
         ]

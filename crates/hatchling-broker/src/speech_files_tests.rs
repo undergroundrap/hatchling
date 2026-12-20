@@ -176,22 +176,53 @@ fn a_directory_in_the_files_place_is_said() {
     );
 }
 
-/// Files go only where nobody else could change them.
+/// Files go only where nobody else could change them, and everyone can read
+/// them.
 #[test]
-fn a_directory_others_can_write_is_refused() {
+fn a_directory_others_can_write_or_cant_read_is_refused() {
     let dir = Dir::new("open");
     let real = Dir::new("open-real");
     let link = dir.0.join("link");
     std::os::unix::fs::symlink(&real.0, &link).unwrap();
-    for (at, mode) in [(&dir.0, 0o775), (&dir.0, 0o757), (&link, 0o755)] {
+    for (at, mode) in [
+        (&dir.0, 0o775),
+        (&dir.0, 0o757),
+        (&dir.0, 0o700),
+        (&dir.0, 0o750),
+        (&dir.0, 0o745),
+        (&link, 0o755),
+    ] {
         allow(&dir.0, mode);
         let why = place(at, &[HELLO], &mut not_fetched).unwrap_err();
         assert!(
-            why.contains("only this user can write to"),
+            why.contains("everyone can read and only its owner"),
             "{mode:o}: {why}"
         );
     }
     assert!(place(&dir.0.join("none"), &[HELLO], &mut its_word).is_err());
+    let me = hatchling_sys::euid();
+    assert_eq!(fit(&real.0, me), Ok(()));
+    assert!(fit(&real.0, me + 1).is_err(), "another's");
+}
+
+/// A half-fetched file that leads to another isn't gone on with: what's
+/// fetched would be written there.
+#[test]
+fn a_part_that_leads_elsewhere_is_removed() {
+    let other = Dir::new("elsewhere");
+    for hard in [false, true] {
+        let dir = Dir::new("planted");
+        other.write("theirs", b"he");
+        let (from, to) = (other.0.join("theirs"), dir.0.join(".hello.onnx.part"));
+        if hard {
+            std::fs::hard_link(from, to).unwrap();
+        } else {
+            std::os::unix::fs::symlink(from, to).unwrap();
+        }
+        place(&dir.0, &[HELLO], &mut its_word).unwrap();
+        assert_eq!(dir.read("hello.onnx"), b"hello");
+        assert_eq!(other.read("theirs"), b"he", "hard: {hard}");
+    }
 }
 
 /// Two calls at once would mix their files: the second is told, and the first
@@ -456,20 +487,20 @@ fn what_cant_be_shut_in_isnt_run() {
         return; // The root test in tests/speech_fetch.rs is for that.
     }
     let dir = Dir::new("not-shut-in");
-    let ran = File::create(dir.0.join("ran")).unwrap();
+    let mark = File::create(dir.0.join("mark")).unwrap();
     let parent = i32::try_from(std::process::id()).unwrap();
     let code = apart(|| {
-        let run = || {
-            let _ = (&ran).write_all(b"x");
+        let act = || {
+            let _ = (&mark).write_all(b"x");
             0
         };
-        match shut_in((1, 1), parent, 5, Duration::from_secs(5), run) {
+        match shut_in((1, 1), parent, 5, Duration::from_secs(5), act) {
             Err(why) if !why.contains("in time") => 7,
             Ok(_) | Err(_) => 1,
         }
     });
     assert_eq!(code, 7);
-    assert!(dir.read("ran").is_empty());
+    assert!(dir.read("mark").is_empty());
 }
 
 /// The fetcher takes a pinned file's name and a process, and nothing else.

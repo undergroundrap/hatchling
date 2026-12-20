@@ -199,11 +199,9 @@ pub fn place(
             remove(&part)?;
             continue;
         }
-        let came = std::fs::symlink_metadata(&part).map_or(0, |part| part.len());
-        if came > file.size {
-            remove(&part)?;
-        } else {
-            here += came;
+        match std::fs::symlink_metadata(&part) {
+            Ok(came) if is_ours(&came) && came.len() <= file.size => here += came.len(),
+            Ok(_) | Err(_) => remove(&part)?,
         }
         wanted.push(file);
     }
@@ -246,17 +244,33 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether `file` is one this user made here, and no link to another.
+fn is_ours(file: &std::fs::Metadata) -> bool {
+    file.is_file() && file.uid() == hatchling_sys::euid() && file.nlink() == 1
+}
+
+/// Says what's wrong with `dir` as a place to keep the files in: only `owner`
+/// may be able to change what's in it, and everyone must be able to read it.
+///
+/// # Errors
+///
+/// What's wrong with it.
+pub fn fit(dir: &Path, owner: u32) -> Result<(), String> {
+    let seen = std::fs::symlink_metadata(dir)
+        .map_err(|error| format!("cannot look at {}: {error}", dir.display()))?;
+    if seen.is_dir() && seen.uid() == owner && seen.mode() & 0o077 == 0o055 {
+        return Ok(());
+    }
+    Err(format!(
+        "{} must be a directory that everyone can read and only its owner, user {owner}, can write to",
+        dir.display()
+    ))
+}
+
 /// Holds `dir` for this call alone, once it's seen that only this user can
 /// change what's in it.
 fn held(dir: &Path) -> Result<hatchling_sys::HeldLock, String> {
-    let seen = std::fs::symlink_metadata(dir)
-        .map_err(|error| format!("cannot look at {}: {error}", dir.display()))?;
-    if !seen.is_dir() || seen.uid() != hatchling_sys::euid() || seen.mode() & 0o022 != 0 {
-        return Err(format!(
-            "{} must be a directory only this user can write to",
-            dir.display()
-        ));
-    }
+    fit(dir, hatchling_sys::euid())?;
     hatchling_sys::claim_dir(dir).ok_or_else(|| {
         String::from("the speech models are being put in place already, by another command")
     })
