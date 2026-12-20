@@ -396,6 +396,98 @@ fn a_pipe_held_open_is_not_waited_for() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// Runs `act` in a process of its own, and gives the code it ends with.
+fn apart(act: impl FnOnce() -> i32) -> i32 {
+    match hatchling_sys::fork().unwrap() {
+        hatchling_sys::ForkResult::Child => hatchling_sys::exit_child(act()),
+        hatchling_sys::ForkResult::Parent { child } => {
+            let status = child.wait_deadline(Duration::from_secs(10)).unwrap();
+            hatchling_sys::child_exit_code(status)
+        }
+    }
+}
+
+/// What's held to reading writes to the file it was handed and to no other, and
+/// runs nothing.
+#[test]
+fn what_only_reads_has_the_file_it_was_handed_and_no_other() {
+    if hatchling_sys::landlock::landlock_abi().is_none() {
+        return; // This kernel leaves it to the user's own rights.
+    }
+    let dir = Dir::new("only-reads");
+    dir.write("there", b"x");
+    let mut handed = File::create(dir.0.join("handed")).unwrap();
+    let code = apart(|| {
+        if only_reads().is_err() {
+            return 1;
+        }
+        if handed.write_all(b"hello").is_err() || handed.set_len(4).is_err() {
+            return 2;
+        }
+        if std::fs::read(dir.0.join("there")).is_err() {
+            return 3;
+        }
+        if std::fs::write(dir.0.join("new"), b"x").is_ok()
+            || OpenOptions::new()
+                .write(true)
+                .open(dir.0.join("there"))
+                .is_ok()
+        {
+            return 4;
+        }
+        if Command::new("/bin/true").status().is_ok() {
+            return 5;
+        }
+        0
+    });
+    assert_eq!(
+        code, 0,
+        "1: not held; 2: can't write what it was handed; 3: can't read; 4: wrote to another \
+         file; 5: ran a program"
+    );
+    assert_eq!(dir.read("handed"), b"hell");
+}
+
+/// Only root can shut a fetcher in. For anyone else nothing is run: never
+/// half shut in.
+#[test]
+fn what_cant_be_shut_in_isnt_run() {
+    if hatchling_sys::euid() == 0 {
+        return; // The root test in tests/speech_fetch.rs is for that.
+    }
+    let dir = Dir::new("not-shut-in");
+    let ran = File::create(dir.0.join("ran")).unwrap();
+    let parent = i32::try_from(std::process::id()).unwrap();
+    let code = apart(|| {
+        let run = || {
+            let _ = (&ran).write_all(b"x");
+            0
+        };
+        match shut_in((1, 1), parent, 5, Duration::from_secs(5), run) {
+            Err(why) if !why.contains("in time") => 7,
+            Ok(_) | Err(_) => 1,
+        }
+    });
+    assert_eq!(code, 7);
+    assert!(dir.read("ran").is_empty());
+}
+
+/// The fetcher takes a pinned file's name and a process, and nothing else.
+#[test]
+fn the_fetcher_takes_a_name_and_who_asked() {
+    let asked = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| String::from(*arg)).collect();
+        fetch_for(&args)
+    };
+    let refused = |args: &[&str]| asked(args).unwrap_err();
+    assert!(refused(&[]).contains("a file's name and who asked"));
+    assert!(refused(&["listener-words.txt"]).contains("a file's name"));
+    assert!(refused(&["words.txt", "1"]).contains("names no file"));
+    assert!(refused(&["listener-words.txt", "me"]).contains("isn't a process"));
+    let ended = fetch_main(&[]);
+    assert_eq!(format!("{ended:?}"), format!("{:?}", ExitCode::from(1)));
+}
+
 /// What the fetcher says talks to the network, so it's shown as plain text and
 /// cut short. One that says nothing is still a failure.
 #[test]

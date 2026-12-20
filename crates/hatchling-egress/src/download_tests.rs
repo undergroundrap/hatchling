@@ -149,7 +149,10 @@ fn run_within(
             Ok(addrs.get(at).copied().into_iter().collect())
         },
         internal,
-        pause: |time| pauses.borrow_mut().push(time),
+        pause: |time| {
+            pauses.borrow_mut().push(time);
+            assert!(pauses.borrow().len() < 50, "it never gives up");
+        },
     };
     let url = WebUrl::parse("https://files.example/big").unwrap();
     let wanted = Wanted {
@@ -384,6 +387,28 @@ fn an_internal_address_is_never_connected_to() {
     ));
     assert_eq!(out.looked_up.len(), 2);
     assert_eq!(out.asked.len(), 1, "only the first was asked");
+}
+
+/// What callers use looks names up itself, and refuses the same addresses.
+#[test]
+fn a_download_reaches_nothing_on_this_machine() {
+    let file = Scratch::holding("this-machine", b"he");
+    let url = WebUrl::parse("https://localhost/big").unwrap();
+    let wanted = Wanted {
+        url: &url,
+        size: 5,
+        sha256: sha(b"hello"),
+    };
+    let tls = TlsClient::bundled().unwrap();
+    let result = download(&tls, &wanted, &mut file.open(), &mut |_| {});
+    assert!(
+        matches!(
+            result,
+            Err(DownloadError::Site(FetchError::Internal { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(file.holds(), b"he");
 }
 
 /// Nothing past the file's length is kept, whatever else the server sends.

@@ -34,9 +34,9 @@ pub const MAX_REDIRECTS: usize = 5;
 /// How many tries in a row may bring nothing before a download gives up.
 pub const FRUITLESS_TRIES: u32 = 5;
 
-/// The most a download takes in all: a gigabyte at about half a megabit a
-/// second.
-pub const DOWNLOAD_TIME: Duration = Duration::from_secs(5 * 60 * 60);
+/// The most a download takes in all, five hours: a gigabyte at about half a
+/// megabit a second.
+pub const DOWNLOAD_TIME: Duration = Duration::from_secs(18_000);
 
 /// How much is read, hashed and written at a time.
 const PIECE_BYTES: usize = 64 * 1024;
