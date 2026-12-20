@@ -1,0 +1,133 @@
+use super::*;
+
+/// A tone of `hertz`, `samples` long.
+fn tone(hertz: f64, samples: usize) -> Vec<f32> {
+    (0..samples)
+        .map(|i| narrow(0.5 * (2.0 * PI * hertz * real(i) / real(RATE)).sin()))
+        .collect()
+}
+
+#[test]
+fn a_transform_finds_the_pitch_it_was_given() {
+    let bands = Bands::default();
+    // Step 10 of 512, at 16 kHz: 312.5 Hz, which fits the span exactly.
+    let line: Vec<(f64, f64)> = (0..SPAN)
+        .map(|i| ((2.0 * PI * 10.0 * real(i) / real(SPAN)).cos(), 0.0))
+        .collect();
+    let found = transform(&line, &bands.turns);
+    assert_eq!(found.len(), SPAN);
+    for (i, (a, b)) in found.iter().enumerate() {
+        let size = a.hypot(*b);
+        let wanted = if i == 10 || i == SPAN - 10 {
+            real(SPAN) / 2.0
+        } else {
+            0.0
+        };
+        assert!((size - wanted).abs() < 1e-9, "step {i}: {size}");
+    }
+}
+
+#[test]
+fn a_transform_tells_where_in_its_turn_a_pitch_started() {
+    // A step of 1 at sample 1 turns once round, backwards.
+    let bands = Bands::default();
+    let mut line = vec![(0.0, 0.0); SPAN];
+    *line.get_mut(1).unwrap() = (1.0, 0.0);
+    let found = transform(&line, &bands.turns);
+    let quarter = found.get(SPAN / 4).unwrap();
+    assert!(
+        quarter.0.abs() < 1e-12 && (quarter.1 + 1.0).abs() < 1e-12,
+        "{quarter:?}"
+    );
+}
+
+#[test]
+fn the_scale_goes_there_and_back() {
+    for hertz in [0.0, 60.0, 999.0, 1000.0, 1001.0, 4000.0, 8000.0] {
+        assert!((to_hertz(to_mel(hertz)) - hertz).abs() < 1e-9, "{hertz}");
+    }
+    assert!((to_mel(1000.0) - 15.0).abs() < 1e-12);
+    assert!((to_mel(6400.0) - 42.0).abs() < 1e-12);
+}
+
+#[test]
+fn each_band_is_evened_out() {
+    let mut sound = tone(440.0, RATE / 2);
+    sound.extend(tone(2500.0, RATE / 2));
+    let (bands, frames) = Bands::default().of(&sound);
+    assert_eq!(frames, 100);
+    assert_eq!(bands.len(), BANDS * frames);
+    for band in bands.chunks(frames) {
+        let mean = band.iter().map(|v| f64::from(*v)).sum::<f64>() / 100.0;
+        let spread = band
+            .iter()
+            .map(|v| (f64::from(*v) - mean).powi(2))
+            .sum::<f64>()
+            / 99.0;
+        assert!(mean.abs() < 1e-4, "{mean}");
+        assert!((spread - 1.0).abs() < 1e-2, "{spread}");
+    }
+}
+
+#[test]
+fn a_band_is_loud_while_its_pitch_sounds() {
+    // Which bands are louder in the second half is which pitch came then.
+    let mut sound = tone(440.0, RATE / 2);
+    sound.extend(tone(2500.0, RATE / 2));
+    let (bands, frames) = Bands::default().of(&sound);
+    let rises: Vec<f32> = bands
+        .chunks(frames)
+        .map(|band| {
+            let (first, second) = band.split_at(frames / 2);
+            second.iter().sum::<f32>() - first.iter().sum::<f32>()
+        })
+        .collect();
+    // 440 Hz is mel 6.6 and 2500 Hz mel 28.3, of 45.2 for 129 steps.
+    assert!(*rises.get(18).unwrap() < -90.0, "{rises:?}");
+    assert!(*rises.get(80).unwrap() > 90.0, "{rises:?}");
+}
+
+#[test]
+fn too_little_sound_has_no_frames() {
+    let bands = Bands::default();
+    assert_eq!(bands.of(&[]), (Vec::new(), 0));
+    assert_eq!(bands.of(&vec![0.1; 2 * HOP - 1]), (Vec::new(), 0));
+    assert_eq!(bands.of(&vec![0.1; 2 * HOP]).1, 2);
+}
+
+#[test]
+fn silence_is_only_numbers() {
+    let (bands, _) = Bands::default().of(&vec![0.0; RATE]);
+    assert!(bands.iter().all(|value| value.is_finite()));
+}
+
+#[test]
+fn sound_is_cut_at_its_pause() {
+    let most = 3 * RATE;
+    let mut sound = tone(300.0, 4 * RATE);
+    // A quiet fifth of a second, in the last third of what may be taken.
+    let quiet = 2 * RATE + RATE / 2;
+    sound
+        .iter_mut()
+        .skip(quiet)
+        .take(RATE / 5)
+        .for_each(|s| *s *= 0.01);
+    let at = pause_before(&sound, most);
+    assert!(at.abs_diff(quiet + RATE / 10) <= HOP, "cut at {at}");
+    // A quieter one too early isn't taken.
+    sound
+        .iter_mut()
+        .skip(RATE)
+        .take(RATE / 5)
+        .for_each(|s| *s = 0.0);
+    assert_eq!(pause_before(&sound, most), at);
+}
+
+#[test]
+fn a_cut_is_never_at_the_start_or_past_the_most() {
+    for level in [0.0, 0.5] {
+        let at = pause_before(&vec![level; 100_000], 80_000);
+        assert!((53_000..=80_000).contains(&at), "{at}");
+    }
+    assert_eq!(pause_before(&[0.0; 10], 80_000), 10);
+}
