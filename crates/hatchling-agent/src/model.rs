@@ -169,7 +169,7 @@ impl Transport for EgressTransport<'_> {
             seconds = wait.as_secs(),
             "the model's provider has too many requests: waiting to ask again"
         );
-        std::thread::sleep(wait);
+        hatchling_sys::pause(wait);
         true
     }
 }

@@ -566,6 +566,22 @@ fn raw_status(status: &WaitidStatus) -> i32 {
     0
 }
 
+/// Waits for `time`, with a call every cell's filter allows: `poll`, or `ppoll`
+/// on ARM, on nothing. [`std::thread::sleep`] makes one the agent's filter
+/// doesn't, and the agent is killed at it.
+pub fn pause(time: Duration) {
+    let until = Instant::now() + time;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        // In whole milliseconds, rounded up, and again if a signal ends it.
+        let left = i32::try_from(left.as_micros().div_ceil(1000)).unwrap_or(i32::MAX);
+        let _ = rustix::event::poll(&mut [], left);
+    }
+}
+
 /// Opens a pidfd for the calling process.
 ///
 /// A supervisor opens this on itself *before* forking; the child inherits
@@ -1817,6 +1833,18 @@ pub fn exec_uid_egid() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     /// The real uid is the kernel's, read apart from the effective one.
+    /// A pause is as long as it's asked to be, and no test waits for a minute.
+    #[test]
+    fn a_pause_lasts_as_long_as_asked() {
+        let started = Instant::now();
+        pause(Duration::ZERO);
+        pause(Duration::from_micros(1_500));
+        pause(Duration::from_millis(60));
+        let took = started.elapsed();
+        assert!(took >= Duration::from_micros(61_500), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
     #[test]
     fn the_real_uid_is_the_kernels() {
         assert_eq!(uid(), rustix::process::getuid().as_raw());
