@@ -24,7 +24,7 @@ About 25 more rules on the Room's profile would have wrapped it. A wrong-archite
 ## What it does now
 
 - **Refused, not wrapped.** `jump_offset` and `jump_distance` return `None` for a jump that isn't forward or doesn't fit, and an unplaced label is an error rather than position 0. `assemble`, `build` and `install` return the error, so a profile that can't be compiled exactly is never installed and its cell doesn't start. The layout is unchanged.
-- **aarch64 fails loudly.** `harness()`, `harness_cli()` and `browser()` add x86_64-only syscalls, so elsewhere they were the agent's profile under another name. They now return an error there (`verified`). Releases are x86_64.
+- **aarch64 fails loudly.** `harness()`, `harness_cli()` and `browser()` add x86_64-only syscalls, so elsewhere they were the agent's profile under another name. They now return an error there (`verified`). (Releases have had ARM programs too since 0.5.0, and the agent could not start on them: #1363.)
 - **`prlimit64`'s pid is documented.** It isn't checked: a cell's processes share its uid, as with `setpriority`.
 
 ## Tests
