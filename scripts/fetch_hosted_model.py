@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tarfile
@@ -15,10 +16,12 @@ import urllib.request
 # no error) is fetched again, from scratch, at most this many times (#624).
 ATTEMPTS = 3
 PAUSE_SECONDS = 5
-# A host that says it's busy is waited for instead, as long as it asks and
-# never longer than the last of these, which are for one that doesn't say.
+# A host that says it's busy is waited for instead: as long as it asks, or
+# half a minute and then twice as long each time. Never longer than this in
+# all, which is past the five minutes Hugging Face counts its limit over.
 BUSY = (429, 503)
-BUSY_SECONDS = (30, 60, 120)
+BUSY_SECONDS = 30
+BUSY_IN_ALL = 420
 
 
 class Oversize(ValueError):
@@ -44,11 +47,14 @@ def fetch_once(pin, destination, opener):
 
 
 def busy_pause(error, otherwise):
-    """The seconds a busy host asked for in `error`, or `otherwise`."""
-    asked = (error.headers or {}).get('Retry-After') or ''
-    if not (asked.isascii() and asked.isdigit()):
-        return otherwise
-    return min(max(int(asked), PAUSE_SECONDS), BUSY_SECONDS[-1])
+    """The seconds a busy host asked for in `error`, or `otherwise`.
+
+    In `Retry-After`, or in `RateLimit`, which Hugging Face sends instead:
+    `"resolvers";r=0;t=108` is nothing left for 108 seconds."""
+    headers = error.headers or {}
+    asked = (re.fullmatch(r'([0-9]{1,9})', headers.get('Retry-After') or '')
+             or re.search(r';\s*t=([0-9]{1,9})(?![0-9])', headers.get('RateLimit') or ''))
+    return max(int(asked[1]), PAUSE_SECONDS) if asked else otherwise
 
 
 def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
@@ -59,7 +65,7 @@ def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
     once. Nothing is left behind on failure."""
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
-    attempt, waits = 1, list(BUSY_SECONDS)
+    attempt, otherwise, left = 1, BUSY_SECONDS, BUSY_IN_ALL
     while True:
         try:
             fetch_once(pin, destination, opener)
@@ -72,9 +78,10 @@ def download(pin, destination, opener=urllib.request.urlopen, sleep=time.sleep):
         except (Mismatch, OSError) as error:
             destination.unlink(missing_ok=True)
             if getattr(error, 'code', None) in BUSY:
-                if not waits:
+                if not left:
                     raise
-                pause = busy_pause(error, waits.pop(0))
+                pause = min(busy_pause(error, otherwise), left)
+                otherwise, left = otherwise * 2, left - pause
                 print(f'{pin["url"]}: the host is busy ({error}); fetching it again in {pause} s',
                       file=sys.stderr)
                 sleep(pause)

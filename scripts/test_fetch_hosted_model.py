@@ -4,8 +4,10 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 
+import fetch_hosted_model
 from fetch_hosted_model import ATTEMPTS, PAUSE_SECONDS, download, put
 
 
@@ -77,16 +79,22 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(served.opened, 3)
 
     def test_a_busy_host_is_waited_for_as_long_as_it_asks(self):
-        def busy(code, asked=None):
+        def busy(code, asked=None, limit=None):
             headers = email.message.Message()
-            if asked is not None:
-                headers['Retry-After'] = asked
+            for name, value in [('Retry-After', asked), ('RateLimit', limit)]:
+                if value is not None:
+                    headers[name] = value
             return urllib.error.HTTPError(PIN['url'], code, 'busy', headers, None)
 
         for replies, paused in [
-            ([busy(429), busy(503), busy(429)], [30, 60, 120]),
-            ([busy(429, '17'), busy(429, '0'), busy(429, '86400')], [17, 5, 120]),
-            ([busy(429, 'Wed, 21 Oct 2026 07:28:00 GMT'), busy(429, '-3')], [30, 60]),
+            ([busy(429), busy(503), busy(429), busy(429)], [30, 60, 120, 210]),
+            ([busy(429, '17'), busy(429, '0'), busy(429, '250')], [17, 5, 250]),
+            ([busy(429, '300'), busy(429, '300')], [300, 120]),
+            # As Hugging Face says it.
+            ([busy(429, limit='"resolvers";r=0;t=108')], [108]),
+            ([busy(429, '9', '"resolvers";r=0;t=108')], [9]),
+            ([busy(429, 'Wed, 21 Oct 2026 07:28:00 GMT'), busy(429, '-3'), busy(429, '9' * 5000)], [30, 60, 120]),
+            ([busy(429, limit='"resolvers";r=0'), busy(429, limit='t'), busy(429, limit=';t=' + '9' * 5000)], [30, 60, 120]),
             # It isn't one of the tries a broken download has.
             ([WHOLE[:5], busy(429, '9'), WHOLE[:5]], [5, 9, 5]),
         ]:
@@ -97,13 +105,16 @@ class RetryTests(unittest.TestCase):
                 self.assertEqual(self.target.read_bytes(), WHOLE)
                 self.assertEqual(self.paused, paused)
 
-        self.target.unlink()
-        self.paused.clear()
-        served = Served(*[busy(429, '7') for _ in range(5)])
-        with self.assertRaises(urllib.error.HTTPError):
-            self.fetch(served)
-        self.assertEqual((served.opened, self.paused), (4, [7, 7, 7]))
-        self.assertFalse(self.target.exists())
+        # Seven minutes in all, then it's refused.
+        for asked, paused in [(None, [30, 60, 120, 210]), ('200', [200, 200, 20])]:
+            with self.subTest(asked=asked):
+                self.target.unlink(missing_ok=True)
+                self.paused.clear()
+                served = Served(*[busy(429, asked) for _ in range(9)])
+                with self.assertRaises(urllib.error.HTTPError):
+                    self.fetch(served)
+                self.assertEqual((served.opened, self.paused), (len(paused) + 1, paused))
+                self.assertFalse(self.target.exists())
 
     def test_another_refusal_is_not_waited_for(self):
         gone = [urllib.error.HTTPError(PIN['url'], 404, 'gone', None, None) for _ in range(ATTEMPTS)]
@@ -167,6 +178,24 @@ class KeptTests(unittest.TestCase):
                 self.put(self.kept)
                 self.assertEqual(self.fetched, number)
                 self.assertEqual(Path(self.kept, 'model.gguf').read_bytes(), WHOLE)
+
+    def test_a_wrong_copy_is_let_go_of_before_the_real_one_is_fetched(self):
+        source = Path(self.temporary.name, 'source')
+        source.write_bytes(WHOLE)
+        self.kept.mkdir(parents=True)
+        Path(self.kept, 'model.gguf').write_bytes(WHOLE[:-1])
+        put(dict(PIN, url=source.as_uri()), self.target, self.kept)
+        self.assertEqual(self.target.read_bytes(), WHOLE)
+
+    def test_the_command_passes_on_where_copies_are_kept(self):
+        class Enough(Exception):
+            pass
+
+        with (mock.patch.object(fetch_hosted_model, 'put', side_effect=[None, Enough]) as puts,
+              mock.patch('sys.argv', ['fetch', str(Path(self.temporary.name, 'to')), '--kept', str(self.kept)]),
+              self.assertRaises(Enough)):
+            fetch_hosted_model.main()
+        self.assertEqual([call.args[2] for call in puts.call_args_list], [self.kept, self.kept])
 
     def test_an_existing_output_is_refused_with_a_copy_kept_too(self):
         self.put(self.kept)
