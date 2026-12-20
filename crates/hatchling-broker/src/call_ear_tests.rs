@@ -172,17 +172,104 @@ fn what_comes_late_is_known_to() {
     assert_eq!(call.records(END, ROOM).len(), 2);
 }
 
-/// With the microphone let go of, no sound comes, and that isn't lateness.
+/// A PC that slept, or a microphone that was taken out, recorded nothing, and
+/// what comes after isn't late for long.
 #[test]
-fn a_new_recording_is_heard_at_once() {
+fn what_wasnt_recorded_doesnt_make_the_rest_late() {
     let mut call = Call::new();
-    call.records(10, SPEECH);
-    call.ear.let_go();
-    assert!(!call.ear.in_turn());
-    call.ear.speaks(call.now + Duration::from_secs(1));
-    call.now += Duration::from_secs(60);
+    call.now += Duration::from_secs(600);
+    call.ear.speaks(call.now);
+    call.records(150, ROOM);
     call.records(30, SPEECH);
     assert_eq!(call.records(END, ROOM).len(), 2);
+}
+
+/// One piece a little late doesn't make the rest later than it was, whichever
+/// it is.
+#[test]
+fn it_goes_by_the_least_late() {
+    for on_time in 0..40 {
+        let mut call = Call::new();
+        let began = call.ear.began;
+        call.records(on_time * 5, ROOM);
+        call.now += Duration::from_millis(400);
+        call.records(5, ROOM);
+        assert_eq!(call.ear.began, began, "{on_time}");
+    }
+}
+
+/// A recording of ten minutes, as it might come: held up for a while and then
+/// all at once, or a few pieces at a time and held up again, or not recorded at
+/// all, while the app speaks now and then. No
+/// sound of its speech is ever heard, and most of the rest is.
+#[test]
+fn however_it_comes_nothing_the_app_says_is_heard() {
+    let mut seed = 7_u64;
+    let mut random = |most: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % most
+    };
+    let piece = Duration::from_millis(100);
+    let (quiet, loud) = (sound(5, ROOM), sound(5, SPEECH));
+    let (mut said, mut heard) = (0, 0);
+    for _ in 0..10 {
+        let mut ear = Ear::default();
+        let mut now = Instant::now() + Duration::from_secs(100);
+        let (mut until, mut free) = (now, now + Duration::from_secs(3));
+        let mut held = VecDeque::new();
+        let mut at_once = usize::MAX;
+        for _ in 0..6000 {
+            now += piece;
+            match random(400) {
+                0 => {
+                    free = now + piece * u32::try_from(random(400)).unwrap();
+                    at_once = match random(4) {
+                        0 => 2,
+                        1 => 3,
+                        2 => 10,
+                        _ => usize::MAX,
+                    };
+                }
+                // Again, before it has caught up.
+                1..20 if held.len() > 1 && now >= free => {
+                    free = now + piece * u32::try_from(random(100)).unwrap();
+                }
+                // Nothing is recorded, nor does the app speak.
+                1 if held.is_empty() => {
+                    now += piece * u32::try_from(random(3000)).unwrap();
+                    continue;
+                }
+                2 | 3 if now >= until && !ear.in_turn() => {
+                    until = now + piece * u32::try_from(random(300)).unwrap();
+                    ear.speaks(until);
+                }
+                _ => {}
+            }
+            // The microphone has the app's speech in it, and nothing else.
+            held.push_back(now < until + piece);
+            if now < free {
+                continue;
+            }
+            for is_speech in held.drain(..at_once.min(held.len())) {
+                let turns = ear.hear(if is_speech { &loud } else { &quiet }, now);
+                assert_eq!(turns, []);
+                assert!(!ear.in_turn());
+            }
+            // And now and then the owner says something, in good time.
+            if held.is_empty() && now > until + Duration::from_secs(5) && random(100) == 0 {
+                said += 1;
+                let mut turns = Vec::new();
+                for size in [SPEECH, SPEECH, SPEECH].into_iter().chain([ROOM; 17]) {
+                    now += piece;
+                    turns.extend(ear.hear(&sound(5, size), now));
+                }
+                heard += usize::from(turns.last() == Some(&Turn::Over));
+            }
+        }
+    }
+    assert!(said > 100 && heard * 100 > said * 95, "{heard} of {said}");
 }
 
 /// However it's cut, the same is heard.

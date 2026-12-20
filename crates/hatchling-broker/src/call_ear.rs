@@ -9,7 +9,9 @@
 //!
 //! - **By when it was recorded, not when it came.** A page that was held up
 //!   sends what it recorded all at once, later. The sound itself says how long
-//!   it took to record, so what's late is known to be.
+//!   it took to record, so what's late is known to be. Once it comes steadily
+//!   again it's on time, whatever was never recorded in between: a PC that
+//!   slept, or a microphone taken out.
 //! - **What was begun is dropped too.** A turn the speech cut into isn't one.
 //! - **A turn ends with a pause**, found by loudness alone: the part that holds
 //!   keys reads nothing in the sound. People pause between sentences too, so a
@@ -26,6 +28,14 @@ const PART: usize = SECOND / 50;
 /// How long after the speech nothing is heard yet: the sound has to leave the
 /// owner's speakers, and the room.
 const AFTER: Duration = Duration::from_millis(600);
+
+/// How long sound has to come steadily for it to be what's recorded now.
+const STEADY: Duration = Duration::from_secs(2);
+
+/// The longest between two pieces, and the most that's come beyond the time it
+/// took, that's still steady.
+const APART: Duration = Duration::from_millis(500);
+const AHEAD: Duration = Duration::from_millis(300);
 
 /// How long a pause hands over what was said, in parts.
 const PAUSE: usize = 30;
@@ -63,6 +73,18 @@ impl std::fmt::Debug for Turn {
     }
 }
 
+/// A stretch of sound that has come steadily.
+#[derive(Clone, Copy)]
+struct Steady {
+    /// When its first piece came, and its last.
+    since: Instant,
+    last: Instant,
+    /// How much had come before it.
+    before: u64,
+    /// When the recording began, going by the least held up of it.
+    began: Instant,
+}
+
 /// The microphone of one call.
 #[derive(Default)]
 pub struct Ear {
@@ -70,6 +92,7 @@ pub struct Ear {
     /// much has come since.
     began: Option<Instant>,
     came: u64,
+    steady: Option<Steady>,
     /// Nothing recorded before this is heard.
     deaf: Option<Instant>,
     /// What isn't a whole part yet.
@@ -107,13 +130,6 @@ impl Ear {
     pub fn hushed(&mut self, now: Instant) {
         self.deaf = None;
         self.deafen(now);
-    }
-
-    /// The microphone was let go of, and what comes next is a new recording.
-    pub fn let_go(&mut self) {
-        self.began = None;
-        self.came = 0;
-        self.forget();
     }
 
     fn deafen(&mut self, until: Instant) {
@@ -159,11 +175,46 @@ impl Ear {
         self.came = start.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
         // All of it was recorded by now. The least any of it was held up by is
         // the nearest there is to not at all.
-        let began = now.checked_sub(lasts(self.came)).unwrap_or(now);
-        let began = self.began.map_or(began, |known| known.min(began));
+        let least = now.checked_sub(lasts(self.came)).unwrap_or(now);
+        let began = self.began.map_or(least, |known| known.min(least));
+        let began = self.steadily(least, now).unwrap_or(began);
         self.began = Some(began);
         let start = began.checked_add(lasts(start)).unwrap_or(now);
         self.deaf.is_some_and(|deaf| start < deaf)
+    }
+
+    /// When the recording began, going by the last of it alone, if that came
+    /// steadily for long enough: what's held up comes all at once when it does.
+    /// It began at `least` if what came `now` isn't late.
+    fn steadily(&mut self, least: Instant, now: Instant) -> Option<Instant> {
+        let fresh = Steady {
+            since: now,
+            last: now,
+            before: self.came,
+            began: least,
+        };
+        let Some(so_far) = self.steady else {
+            self.steady = Some(fresh);
+            return None;
+        };
+        let took = now.saturating_duration_since(so_far.since);
+        let apart = now.saturating_duration_since(so_far.last);
+        let came = lasts(self.came.saturating_sub(so_far.before));
+        if apart > APART || came > took + AHEAD {
+            self.steady = Some(fresh);
+            return None;
+        }
+        let began = so_far.began.min(least);
+        if took >= STEADY {
+            self.steady = Some(fresh);
+            return Some(began);
+        }
+        self.steady = Some(Steady {
+            last: now,
+            began,
+            ..so_far
+        });
+        None
     }
 
     fn part(&mut self, part: &[u8]) -> Option<Turn> {

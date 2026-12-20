@@ -50,6 +50,7 @@ pub mod browser_profiles;
 pub mod browser_proxy;
 pub mod browser_session;
 pub use artifact_ops::{SealedArtifactStore, handle_artifact_op, held_secrets, is_workspace_name};
+pub mod call;
 pub mod call_ear;
 pub mod cell;
 pub use cell::{CellConfig, CellHandle, CellIds, CellLimits, ScheduledRun, SpeechPart, spawn_cell};
