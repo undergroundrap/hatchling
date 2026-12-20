@@ -130,12 +130,11 @@ fn run_case(case: &str) -> Result<(), Box<dyn Error>> {
                     std::thread::sleep(long);
                     0
                 }
-                Ok(hatchling_sys::ForkResult::Parent { child }) => {
+                Ok(hatchling_sys::ForkResult::Parent { .. }) => {
                     std::thread::sleep(Duration::from_millis(500));
-                    // Dropped, it would be killed here, and not by the end of
-                    // the namespace.
-                    std::mem::forget(child);
-                    3
+                    // Ending here keeps the child from being dropped, which
+                    // would kill it before the end of the namespace does.
+                    hatchling_sys::exit_child(3)
                 }
                 Err(_) => 1,
             }
