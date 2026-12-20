@@ -442,6 +442,23 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "lost"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "event": {
+                        "const": "called",
+                        "type": "string"
+                    },
+                    "seconds": {
+                        "minimum": 0,
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "event",
+                    "seconds"
+                ],
+                "type": "object"
             }
         ],
         "properties": {
@@ -714,6 +731,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "end_file_in",
+                "type": "string"
+            },
+            {
+                "const": "start_call",
+                "type": "string"
+            },
+            {
+                "const": "call_sound",
+                "type": "string"
+            },
+            {
+                "const": "stop_speaking",
+                "type": "string"
+            },
+            {
+                "const": "end_call",
                 "type": "string"
             },
             {
@@ -1176,6 +1209,74 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "CallOver": {
+        "oneOf": [
+            {
+                "const": "ended",
+                "type": "string"
+            },
+            {
+                "const": "listener_stopped",
+                "type": "string"
+            },
+            {
+                "const": "speaker_stopped",
+                "type": "string"
+            },
+            {
+                "const": "too_far_behind",
+                "type": "string"
+            },
+            {
+                "const": "paused",
+                "type": "string"
+            },
+            {
+                "const": "long_silence",
+                "type": "string"
+            },
+            {
+                "const": "too_long",
+                "type": "string"
+            }
+        ]
+    },
+    "CallRefusal": {
+        "oneOf": [
+            {
+                "const": "no_voice",
+                "type": "string"
+            },
+            {
+                "const": "unknown_voice",
+                "type": "string"
+            },
+            {
+                "const": "no_room",
+                "type": "string"
+            },
+            {
+                "const": "busy",
+                "type": "string"
+            },
+            {
+                "const": "failed",
+                "type": "string"
+            },
+            {
+                "const": "paused",
+                "type": "string"
+            },
+            {
+                "const": "unknown_call",
+                "type": "string"
+            },
+            {
+                "const": "out_of_step",
+                "type": "string"
+            }
+        ]
+    },
     "CallSide": {
         "oneOf": [
             {
@@ -1185,6 +1286,147 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "reply",
                 "type": "string"
+            }
+        ]
+    },
+    "CallState": {
+        "oneOf": [
+            {
+                "properties": {
+                    "state": {
+                        "const": "getting_ready",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "state"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "state": {
+                        "const": "listening",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "state"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "state": {
+                        "const": "working",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "state"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "state": {
+                        "const": "speaking",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "state"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "state": {
+                        "const": "over",
+                        "type": "string"
+                    },
+                    "why": {
+                        "$ref": "#/$defs/CallOver"
+                    }
+                },
+                "required": [
+                    "state",
+                    "why"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "CallUpdate": {
+        "oneOf": [
+            {
+                "properties": {
+                    "now": {
+                        "$ref": "#/$defs/CallState"
+                    },
+                    "told": {
+                        "const": "state",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "told",
+                    "now"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "became": {
+                        "$ref": "#/$defs/HeardWords"
+                    },
+                    "told": {
+                        "const": "heard",
+                        "type": "string"
+                    },
+                    "words": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "told",
+                    "words",
+                    "became"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "data": {
+                        "type": "string"
+                    },
+                    "seq": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
+                    "told": {
+                        "const": "speech",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "told",
+                    "seq",
+                    "data"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "told": {
+                        "const": "hush",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "told"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -1232,6 +1474,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "string",
                     "null"
                 ]
+            },
+            "spoken": {
+                "type": "boolean"
             },
             "text": {
                 "type": "string"
@@ -2678,6 +2923,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "refused",
+                "type": "string"
+            }
+        ]
+    },
+    "HeardWords": {
+        "oneOf": [
+            {
+                "const": "sent",
+                "type": "string"
+            },
+            {
+                "const": "spoken_over",
+                "type": "string"
+            },
+            {
+                "const": "not_taken",
                 "type": "string"
             }
         ]
@@ -7980,6 +8241,85 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "start_call",
+                        "type": "string"
+                    },
+                    "chat_id": {
+                        "type": "string"
+                    },
+                    "voice": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    }
+                },
+                "required": [
+                    "action",
+                    "chat_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "call_sound",
+                        "type": "string"
+                    },
+                    "call_id": {
+                        "type": "string"
+                    },
+                    "data": {
+                        "type": "string"
+                    },
+                    "seq": {
+                        "minimum": 0,
+                        "type": "integer"
+                    }
+                },
+                "required": [
+                    "action",
+                    "call_id",
+                    "seq",
+                    "data"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "stop_speaking",
+                        "type": "string"
+                    },
+                    "call_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action",
+                    "call_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "end_call",
+                        "type": "string"
+                    },
+                    "call_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action",
+                    "call_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "list_inbox",
                         "type": "string"
                     }
@@ -8860,6 +9200,54 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "result",
                     "chat_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "call_id": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "const": "call_started",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "call_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "call_id": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "const": "call_taken",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "call_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "reason": {
+                        "$ref": "#/$defs/CallRefusal"
+                    },
+                    "result": {
+                        "const": "call_refused",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "reason"
                 ],
                 "type": "object"
             },
@@ -9801,6 +10189,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "type",
                     "request_id",
                     "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "call_id": {
+                        "type": "string"
+                    },
+                    "type": {
+                        "const": "call",
+                        "type": "string"
+                    },
+                    "update": {
+                        "$ref": "#/$defs/CallUpdate"
+                    }
+                },
+                "required": [
+                    "type",
+                    "call_id",
+                    "update"
                 ],
                 "type": "object"
             }

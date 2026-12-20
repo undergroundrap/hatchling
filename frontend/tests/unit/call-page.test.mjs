@@ -57,8 +57,12 @@ class FakeContext {
         audio.sources.push(source);
         return source;
     }
-    createMediaStreamSource(stream) { if (audio.unfit)
-        throw new Error('another rate'); assert.equal(stream, audio.stream); return { connect: node => { audio.connected = audio.node = node; }, disconnect: () => { audio.connected = undefined; } }; }
+    createMediaStreamSource(stream) {
+        if (audio.unfit)
+            throw new Error('another rate');
+        assert.equal(stream, audio.stream);
+        return { connect: node => { audio.connected = audio.node = node; }, disconnect: () => { audio.connected = undefined; } };
+    }
 }
 function microphone() {
     const track = new FakeTrack();
