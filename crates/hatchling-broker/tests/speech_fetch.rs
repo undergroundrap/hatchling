@@ -239,3 +239,21 @@ fn what_fetches_for_root_is_shut_in() {
     let took = started.elapsed();
     assert!(took < Duration::from_secs(50), "{took:?}");
 }
+
+/// The program itself says how the models stand, to anyone, and a script can
+/// tell by its code. Where they aren't kept there are none.
+#[test]
+fn the_command_says_how_the_models_stand() {
+    let dir = std::path::Path::new(hatchling_broker::speech_files::SPEECH_DIR);
+    if std::fs::symlink_metadata(dir).is_ok() {
+        return; // This machine has its own: what's said of them is its affair.
+    }
+    let asked = Command::new(env!("CARGO_BIN_EXE_hatchling-broker"))
+        .args(["voice", "status"])
+        .env_clear()
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&asked.stdout);
+    assert!(said.contains("speech models aren't here"), "{said}");
+    assert_eq!(asked.status.code(), Some(1));
+}

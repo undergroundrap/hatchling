@@ -436,7 +436,7 @@ fn a_disk_without_room_is_said_before_anything_is_fetched() {
     assert!(room(&[&small, &big], 500, needed - 501).is_err());
     assert_eq!(
         room(&[&small, &big], 0, needed - 1).unwrap_err(),
-        "the speech models need 1807 MB of room here, and 1806 MB is free"
+        "the speech models need 1770 MB of room here, and 1769 MB is free"
     );
     assert_eq!(room(&[], 0, 0), Ok(()), "nothing to fetch needs no room");
 
@@ -556,7 +556,9 @@ fn a_directory_is_made_readable_and_one_thats_there_is_left() {
 #[test]
 fn what_was_placed_is_taken_away() {
     let dir = Dir::new("cleared");
-    assert_eq!(clear(&dir.0.join("none"), &[HELLO]), Ok(0));
+    let none = dir.0.join("none");
+    let cleared = within(&dir.0, &none, |home| super::clear(home, &[HELLO]));
+    assert_eq!(cleared, Ok(0));
     place(&dir.0, &[HELLO], &mut its_word).unwrap();
     dir.write(".world.onnx.part", b"wor");
     dir.write(".world.onnx.new", b"w");
