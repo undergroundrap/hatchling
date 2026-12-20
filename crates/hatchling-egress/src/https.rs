@@ -400,6 +400,17 @@ pub(crate) mod tests {
         cutting.join().unwrap();
     }
 
+    /// The time being up is said as that, not left to the system to refuse a
+    /// wait of nothing.
+    #[test]
+    fn no_wait_is_left_once_the_time_is_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let until = Instant::now();
+        let error = Timed { tcp, until }.wait().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
     /// A server that sends one TLS record a byte at a time is held to the
     /// time: each byte comes well within the wait for one, and the record
     /// never ends.

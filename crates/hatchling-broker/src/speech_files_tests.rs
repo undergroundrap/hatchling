@@ -312,6 +312,14 @@ fn a_part_that_leads_elsewhere_is_removed() {
         assert_eq!(dir.read("hello.onnx"), b"hello");
         assert_eq!(other.read("theirs"), b"he", "hard: {hard}");
     }
+    // A link is as long as the path in it: this one no longer than the file,
+    // as any is beside a model's 650 MB.
+    let dir = Dir::new("short-link");
+    dir.write("to", b"he");
+    std::os::unix::fs::symlink("to", dir.0.join(".hello.onnx.part")).unwrap();
+    place(&dir.0, &[HELLO], &mut its_word).unwrap();
+    assert_eq!(dir.read("hello.onnx"), b"hello");
+    assert_eq!(dir.read("to"), b"he");
 }
 
 /// Two calls at once would mix their files: the second is told, and the first
