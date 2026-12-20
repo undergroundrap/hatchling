@@ -100,34 +100,31 @@ pub struct SpeechFile {
 }
 
 /// The listener's credit: the model's makers, and who put it in this form.
-const PARAKEET: &str = "Parakeet TDT 0.6B v3 by NVIDIA, CC-BY-4.0; converted to ONNX by csukuangfj for sherpa-onnx (Hugging Face)";
+const PARAKEET: &str = "Parakeet Ultra by Moondream, trained further from Parakeet TDT 0.6B v3 by NVIDIA, CC-BY-4.0; converted to ONNX by Masterx and drakulavich (Hugging Face)";
 
-/// As [`PARAKEET`], for the files another project converted.
-const PARAKEET_DECODER: &str =
-    "Parakeet TDT 0.6B v3 by NVIDIA, CC-BY-4.0; converted to ONNX by istupakov (Hugging Face)";
-
-/// The listener's files: sound to words.
+/// The listener's files: sound to words. Every weight in them was held
+/// against Moondream's own file when they were pinned.
 pub const LISTENER: [SpeechFile; 3] = [
     SpeechFile {
         name: "listener-encoder.onnx",
-        url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/encoder.int8.onnx",
-        size: 653_312_901,
-        sha256: "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8",
+        url: "https://huggingface.co/drakulavich/parakeet-tdt-0.6b-ultra-onnx/resolve/2358d15a9854003c81547067b9f619c64c2696cd/encoder-model.int8.onnx",
+        size: 655_248_516,
+        sha256: "8124da5362adb8d340a02c0a7a4d5f02946592401651a3f3e75beb6f245181f1",
         credit: PARAKEET,
     },
     SpeechFile {
         name: "listener-decoder.onnx",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/12905fe4f1766394867ef901b8ef4673a1f4fe2b/decoder_joint-model.onnx",
-        size: 72_520_894,
-        sha256: "71908bef686a06e9be1c75479cc9137bd577709ad1384bd197e432c1dc1da583",
-        credit: PARAKEET_DECODER,
+        url: "https://huggingface.co/drakulavich/parakeet-tdt-0.6b-ultra-onnx/resolve/2358d15a9854003c81547067b9f619c64c2696cd/decoder_joint-model.onnx",
+        size: 72_520_893,
+        sha256: "87cdaae0a1102f6be1cb2bb45d6a7d4d914b23b764d5fba704a82960f988f958",
+        credit: PARAKEET,
     },
     SpeechFile {
         name: "listener-words.txt",
-        url: "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/12905fe4f1766394867ef901b8ef4673a1f4fe2b/vocab.txt",
+        url: "https://huggingface.co/drakulavich/parakeet-tdt-0.6b-ultra-onnx/resolve/2358d15a9854003c81547067b9f619c64c2696cd/vocab.txt",
         size: 93_939,
         sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
-        credit: PARAKEET_DECODER,
+        credit: PARAKEET,
     },
 ];
 
