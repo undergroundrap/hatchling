@@ -286,8 +286,9 @@ impl Write for Timed {
         self.tcp.write(bytes)
     }
 
+    /// A socket holds nothing back.
     fn flush(&mut self) -> std::io::Result<()> {
-        self.tcp.flush()
+        Ok(())
     }
 }
 

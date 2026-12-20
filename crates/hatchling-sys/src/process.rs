@@ -1893,6 +1893,31 @@ mod tests {
     }
 
     #[test]
+    fn a_session_of_its_own_is_led_by_the_process_that_asked() {
+        match fork().expect("fork") {
+            ForkResult::Parent { child } => {
+                let status = child.wait_deadline(REAP).expect("child");
+                assert_eq!(
+                    child_exit_code(status),
+                    0,
+                    "1: it led one before; 2: it leads none; 3: it left the one it leads"
+                );
+            }
+            ForkResult::Child => {
+                let me = rustix::process::getpid();
+                let leads = || rustix::process::getsid(None).is_ok_and(|leader| leader == me);
+                if leads() {
+                    exit_child(1);
+                }
+                if own_session().is_err() || !leads() {
+                    exit_child(2);
+                }
+                exit_child(if own_session().is_err() { 0 } else { 3 });
+            }
+        }
+    }
+
+    #[test]
     fn set_not_dumpable_makes_the_process_not_dumpable() {
         // In a child: not dumpable, this test process's /proc files would
         // belong to root.
