@@ -502,6 +502,8 @@ const CLONE_NAMESPACES: u32 = 0x7E02_0000;
 const CLONE_A_THREAD: u32 = 0x003D_0F00;
 /// `prctl`'s request to name a thread.
 const PR_SET_NAME: u32 = 15;
+/// `fcntl`'s request for a descriptor's own flags.
+const F_GETFD: u32 = 1;
 const AF_INET: u32 = 2;
 const EPERM: u32 = 1;
 /// Every `prlimit64` resource but `RLIMIT_CORE` (4): glibc and std read
@@ -1007,13 +1009,16 @@ impl SeccompProfile {
     /// input and output.
     ///
     /// What turns sound from outside into words is what a crafted recording
-    /// would take over, so there's less here than the agent has: no socket
-    /// of any kind, and nothing that sends or receives on one.
+    /// would take over. So, unlike the agent, it has no call that opens a
+    /// socket, nor any that sends or receives on one. Unlike the agent, it
+    /// has threads.
     ///
     /// - `clone` starts a thread, with glibc's own flags, and never a
     ///   process: that is the kill. `clone3`, whose flags the filter can't
     ///   read, answers `ENOSYS`, and glibc goes back to `clone`.
     /// - `prctl` names a thread, and nothing else.
+    /// - `fcntl` reads a descriptor's flags, and nothing else: a build for
+    ///   development does, in the standard library, as it closes a file.
     ///
     /// # Errors
     ///
@@ -1037,6 +1042,14 @@ impl SeccompProfile {
             Check::OneOf {
                 arg: 0,
                 values: vec![PR_SET_NAME],
+            },
+            Refusal::Errno(EPERM),
+        )?;
+        profile.allow_if(
+            "fcntl",
+            Check::OneOf {
+                arg: 1,
+                values: vec![F_GETFD],
             },
             Refusal::Errno(EPERM),
         )?;
@@ -3416,7 +3429,7 @@ mod tests {
                      munmap mremap madvise brk rt_sigaction rt_sigprocmask rt_sigreturn \
                      sigaltstack execve exit exit_group getpid gettid getrandom futex \
                      sched_yield sched_getaffinity clock_gettime set_tid_address \
-                     set_robust_list rseq clone prctl prlimit64";
+                     set_robust_list rseq clone prctl fcntl prlimit64";
         #[cfg(target_arch = "x86_64")]
         let (own, refused) = ("arch_prctl access poll restart_syscall", "clone3");
         #[cfg(target_arch = "aarch64")]
@@ -3428,7 +3441,7 @@ mod tests {
         );
         assert_eq!(
             profile.ruled_numbers(),
-            numbers(&format!("clone prctl prlimit64 {refused}"))
+            numbers(&format!("clone prctl fcntl prlimit64 {refused}"))
         );
         for name in ["socket", "connect", "sendto", "recvfrom"] {
             assert!(!profile.allowed_numbers().contains(&number(name)), "{name}");
@@ -3459,6 +3472,12 @@ mod tests {
         assert_eq!(prctl(15), SECCOMP_RET_ALLOW);
         for option in [0, 1, 4, 22, 38] {
             assert_eq!(prctl(option), refused(EPERM), "{option}");
+        }
+        // Nor does it copy a descriptor, or change one.
+        let fcntl = |request| call(&program, "fcntl", [3, request, 0, 0, 0, 0]);
+        assert_eq!(fcntl(1), SECCOMP_RET_ALLOW);
+        for request in [0, 2, 4, 8, 1030] {
+            assert_eq!(fcntl(request), refused(EPERM), "{request}");
         }
         for family in [AF_UNIX, AF_INET] {
             assert_eq!(

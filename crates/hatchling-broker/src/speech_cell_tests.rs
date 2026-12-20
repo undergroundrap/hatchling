@@ -1,6 +1,6 @@
 use super::*;
 
-/// A second, which every wait here but a wanted one is well within.
+/// Far longer than any wait here takes, but the one that's meant to run out.
 const SOON: Duration = Duration::from_secs(20);
 
 /// A conversation, and the cell's ends of it: what it's asked, and what it
@@ -108,8 +108,8 @@ fn one_that_doesnt_answer_in_time_is_over() {
     let (mut talk, mut asked, mut said) = talk();
     write(&mut said, b"").unwrap();
     assert_eq!(talk.ready(SOON), Ok(true));
-    // Nothing here lasts a second, so the wait given is the wait there is:
-    // its own two seconds more.
+    // Less than a second of sound counts as one, and has twice that to be
+    // heard in, beside the wait given.
     let began = std::time::Instant::now();
     let why = talk.hear(b"hi", Duration::ZERO).unwrap_err();
     assert_eq!(why, "the listener didn't answer in 2 s");
@@ -141,10 +141,6 @@ fn an_answer_that_isnt_one_ends_it() {
 
 #[test]
 fn an_answer_may_be_as_long_as_the_sound_allows() {
-    assert_eq!(most_said(2), 384);
-    assert_eq!(most_said(SECOND), 384);
-    assert_eq!(most_said(SECOND + 2), 512);
-    assert_eq!(most_said(MOST), 7936);
     assert_eq!(length(2), Duration::from_secs(1));
     assert_eq!(length(MOST), Duration::from_secs(60));
     let answer = vec![b' '; 384];
@@ -229,7 +225,7 @@ fn the_helper_starts_speech_cells_only() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// What can't be started is listed no more, and leaves nothing.
+/// What can't be started is listed no more.
 #[test]
 fn a_speech_cell_without_its_group_is_never_started() {
     let launcher = ListenerLauncher::new(
@@ -245,4 +241,118 @@ fn a_speech_cell_without_its_group_is_never_started() {
         .iter()
         .any(|cell| cell.cell_id == "speech-no-group");
     assert!(!listed);
+}
+
+#[test]
+fn the_words_heard_arent_in_what_a_log_would_have() {
+    let heard = format!("{:?}", Heard::Words(String::from("my secret")));
+    assert_eq!(heard, "Words(9 bytes)");
+    assert_eq!(
+        format!("{:?}", Heard::Not(String::from("too quiet"))),
+        "Not(\"too quiet\")"
+    );
+}
+
+/// A listener whose cell is `/bin/sh -c script`, with the kernel's count of
+/// programs stopped for want of memory read under `group`.
+fn shell(script: &str, group: &Path) -> ListenerCell {
+    let (their_in, to) = hatchling_sys::pipe().unwrap();
+    let (from, their_out) = hatchling_sys::pipe().unwrap();
+    let (errors, their_err) = hatchling_sys::pipe().unwrap();
+    let started = std::process::Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(their_in)
+        .stdout(their_out)
+        .stderr(their_err)
+        .spawn()
+        .unwrap();
+    let process =
+        hatchling_isolation::IsolationBackend::supervise(&hatchling_isolation::platform(), started)
+            .unwrap();
+    ListenerCell {
+        talk: Talk::over(File::from(to), File::from(from)),
+        kills: MemoryKills::now(Some(group.to_path_buf())),
+        helper: Helper::of(crate::cell::Process::Local(process), File::from(errors)),
+        _group: None,
+        _running: crate::machine::Running::start(
+            "speech-shell",
+            CellKind::Listening,
+            &speech_limits(),
+        ),
+        _run_dir: RunDir::create().unwrap(),
+    }
+}
+
+/// Says it's ready, answers one recording of two bytes with "hi", and ends at
+/// the next, saying why.
+const ONE_THEN_GONE: &str = "printf '\\0\\0\\0\\0'; head -c 6 > /dev/null; \
+     printf '\\3\\0\\0\\0\\0hi'; head -c 6 > /dev/null; echo its own words >&2; exit 3";
+
+/// The count is every cell's. One that went up before this cell last answered
+/// was for another, and isn't why this one ended; and what it said is kept
+/// either way.
+#[test]
+fn one_that_ends_says_why_and_is_blamed_on_memory_only_when_it_was() {
+    let group = std::env::temp_dir().join(format!("hatchling-heard-{}", std::process::id()));
+    let cells = hatchling_sys::cgroup::together(&group);
+    for (before, during, after, memory) in [
+        (1, 1, 1, false),
+        (0, 1, 1, false),
+        (0, 0, 1, true),
+        (1, 2, 3, true),
+    ] {
+        let _ = std::fs::remove_dir_all(&group);
+        std::fs::create_dir_all(&cells).unwrap();
+        let count = |kills: u32| {
+            std::fs::write(cells.join("memory.events"), format!("oom_kill {kills}\n")).unwrap();
+        };
+        let mut cell = shell(ONE_THEN_GONE, &group);
+        count(before);
+        assert_eq!(cell.ready(SOON), Ok(true));
+        count(during);
+        assert_eq!(
+            cell.hear(b"yo"),
+            Ok(Heard::Words(String::from("hi"))),
+            "{before} {during} {after}"
+        );
+        assert!(!cell.over());
+        count(after);
+        let why = cell.hear(b"yo").unwrap_err();
+        assert!(why.contains("the listener ended"), "{why}");
+        assert!(why.contains("its own words"), "{why}");
+        assert_eq!(why.contains("ran out of memory"), memory, "{why}");
+        assert!(cell.over());
+    }
+    // One that ends before it has answered anything.
+    count_then_end(&group, &cells);
+    std::fs::remove_dir_all(group).unwrap();
+}
+
+/// Another cell was stopped for want of memory before this was ready, which
+/// then ended of itself.
+fn count_then_end(group: &Path, cells: &Path) {
+    let mut cell = shell("printf '\\0\\0\\0\\0'; head -c 6 > /dev/null", group);
+    std::fs::write(cells.join("memory.events"), "oom_kill 9\n").unwrap();
+    assert_eq!(cell.ready(SOON), Ok(true));
+    let why = cell.hear(b"yo").unwrap_err();
+    assert!(!why.contains("memory"), "{why}");
+}
+
+/// One that ends while nobody asks it anything: its hour was up, say.
+#[test]
+fn one_that_ends_between_recordings_is_known_to_have() {
+    let none = Path::new("/nonexistent-group");
+    let mut cell = shell("printf '\\0\\0\\0\\0'; head -c 1 > /dev/null", none);
+    assert_eq!(cell.ready(SOON), Ok(true));
+    assert_eq!(cell.ready(Duration::ZERO), Ok(true));
+    assert!(!cell.over());
+    let mut cell = shell("printf '\\0\\0\\0\\0'; sleep 0.2", none);
+    assert_eq!(cell.ready(SOON), Ok(true));
+    let began = std::time::Instant::now();
+    while !cell.over() {
+        assert!(began.elapsed() < SOON, "never over");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let why = cell.ready(Duration::ZERO).unwrap_err();
+    assert!(why.contains("the listener has ended"), "{why}");
 }

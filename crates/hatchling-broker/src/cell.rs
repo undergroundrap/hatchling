@@ -1478,8 +1478,9 @@ const BROWSER_LIBS: &str = "browser-libs";
 ///   ([`hatchling_isolation::CONNECTION_FD_VAR`]).
 /// - **A skill cell** learns nothing about the broker: it has no socket
 ///   to reach, and gets no address or uid to try.
-/// - **A speech cell** learns nothing at all: it's told what to do, and where
-///   its models are.
+/// - **A speech cell** learns nothing at all: it's told what to do, where its
+///   models are, and how many processors it has. It can't see the last for
+///   itself, and works slower on more threads than that.
 /// - **A run cell** is an agent cell that adds exactly its run's
 ///   variables ([`ScheduledRun::env`]) and runs the agent's `run`
 ///   subcommand on its task.
@@ -1495,7 +1496,8 @@ fn program_env(config: &CellConfig, log_level: LogLevel) -> (Vec<String>, Vec<(S
         );
     }
     if config.is_speech_cell() {
-        let argv = [PROGRAM, "listen", IN_CELL_MODELS];
+        let threads = config.limits.cpu_millis.map_or(1, |millis| millis / 1000);
+        let argv = [PROGRAM, "listen", IN_CELL_MODELS, &threads.to_string()];
         return (argv.map(String::from).to_vec(), Vec::new());
     }
     let mut env = vec![(String::from("HATCHLING_CELL_ID"), config.cell_id.clone())];
@@ -1725,7 +1727,17 @@ mod tests {
         let spec = cell_spec(&cell, LogLevel::Error);
         assert_eq!(spec.filter, Filter::Speech);
         assert_eq!(spec.program, Path::new("/opt/speech"));
-        assert_eq!(spec.argv, [PROGRAM, "listen", "/models"]);
+        let processors = crate::speech_cell::speech_limits().cpu_millis.unwrap() / 1000;
+        assert_eq!(
+            spec.argv,
+            [PROGRAM, "listen", "/models", &processors.to_string()]
+        );
+        let mut slower = cell.clone();
+        slower.limits.cpu_millis = Some(3000);
+        assert_eq!(
+            cell_spec(&slower, LogLevel::Error).argv.last().unwrap(),
+            "3"
+        );
         assert_eq!(spec.env, []);
         assert!(spec.endpoint.is_none() && !spec.connection && !spec.vault_channel);
         assert!(spec.relay.is_none() && spec.scratch.is_none() && spec.workdir.is_none());

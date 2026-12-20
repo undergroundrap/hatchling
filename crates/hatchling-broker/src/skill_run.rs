@@ -467,7 +467,7 @@ fn run_helper(spec: Option<&str>) -> Result<i32, Error> {
     let config: CellConfig = serde_json::from_str(&spec).map_err(|err| Error::Usage {
         reason: format!("skill-cell spec is not a cell config: {err}"),
     })?;
-    if config.skill_code.is_none() {
+    if !crate::spawner::HelperKind::SkillCell.starts(&config) {
         return Err(Error::Usage {
             reason: String::from("skill-cell spawns skill cells only"),
         });
@@ -517,6 +517,24 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    /// A speech cell with a skill's code is neither, and isn't started.
+    #[test]
+    fn the_helper_starts_skill_cells_only() {
+        let dir = std::env::temp_dir().join(format!("hatchling-skill-spec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = dir.join("spec.json");
+        let mut speech = CellConfig::skill("cell-x").unwrap();
+        let agent = speech.clone();
+        speech.skill_code = Some(PathBuf::from("/tmp/code"));
+        speech.speech = Some(PathBuf::from("/opt/models"));
+        for config in [agent, speech] {
+            std::fs::write(&spec, serde_json::to_string(&config).unwrap()).unwrap();
+            let refused = run_helper(spec.to_str()).unwrap_err().to_string();
+            assert!(refused.contains("spawns skill cells only"), "{refused}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// Only a cell that was killed as the kernel stopped one more for want
     /// of memory is said to have run out of it.

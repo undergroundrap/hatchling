@@ -53,3 +53,11 @@ fn one_that_stops_partway_is_an_error() {
         assert_eq!(error.kind(), ErrorKind::UnexpectedEof, "{cut:?}");
     }
 }
+
+#[test]
+fn an_answer_holds_so_much_for_each_second_begun() {
+    assert_eq!(most_said(2), 384);
+    assert_eq!(most_said(SECOND), 384);
+    assert_eq!(most_said(SECOND + 2), 512);
+    assert_eq!(most_said(MOST), 7936);
+}

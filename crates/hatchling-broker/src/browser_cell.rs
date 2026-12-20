@@ -472,6 +472,11 @@ impl Helper {
         worded(reason, &said)
     }
 
+    /// Whether it has ended, and its cell with it. One that can't be asked has.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.process.has_ended().unwrap_or(true)
+    }
+
     pub(crate) fn stop(&self) {
         let _ = self.process.terminate();
         let _ = self.process.wait_deadline(REAP_AFTER_KILL);

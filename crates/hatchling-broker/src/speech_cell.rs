@@ -9,8 +9,9 @@
 //!
 //! - no network, no broker, no vault, no other program and no folder it can
 //!   write: its input, its output and its models, read-only;
-//! - a filter of its own ([`hatchling_isolation::Filter::Speech`]), narrower
-//!   than the agent's;
+//! - a filter of its own ([`hatchling_isolation::Filter::Speech`]): no call that
+//!   opens a socket or uses one, and none that starts a process, though it may
+//!   start threads;
 //! - memory, threads and processors of its own, and it isn't started without
 //!   the group that holds it to them;
 //! - the spawner starts only the program the settings name, on the folder
@@ -40,7 +41,7 @@ use crate::memory_kills::MemoryKills;
 use crate::run_launcher::{BROKER_PID_ENV, take_spec, watch_broker};
 use crate::skill_run::RunDir;
 use crate::spawner::{HelperKind, Input, start_helper};
-use crate::speech_wire::{HEARD, MOST, SECOND, UNHEARD, read, write};
+use crate::speech_wire::{HEARD, MOST, SECOND, UNHEARD, most_said, read, write};
 use crate::{CellConfig, CellIds, CellLimits, Error, environment as env, spawn_cell};
 
 /// The broker subcommand the speech cell's helper runs as.
@@ -63,12 +64,6 @@ const MOST_PROCESSORS: usize = 8;
 /// own length more.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-/// The most bytes of words in a second of sound, and what an answer may have
-/// beside them. Quick speech is about 20 letters a second, and no letter of
-/// the languages it hears takes more than two bytes.
-const BYTES_A_SECOND: usize = 128;
-const BYTES_BESIDE: usize = 256;
-
 /// The speech program `get` names, if it names one.
 ///
 /// # Errors
@@ -90,7 +85,7 @@ pub fn speech_program(get: impl Fn(&str) -> Option<String>) -> Result<Option<Pat
 }
 
 /// A speech cell's limits: its own memory, threads and files, and half of this
-/// machine's processors, as many as the program makes threads for. The rest of
+/// machine's processors, of which the program makes a thread each. The rest of
 /// the machine is in use during a call.
 #[must_use]
 pub fn speech_limits() -> CellLimits {
@@ -188,14 +183,23 @@ impl ListenerLauncher {
     }
 }
 
-/// What was heard in a recording. The words are the owner's own, and go in no
-/// log.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What was heard in a recording. The words are the owner's own, and the broker
+/// puts them in no log: not even this, written out, has them.
+#[derive(Clone, PartialEq, Eq)]
 pub enum Heard {
     /// These words: none, if nothing was said.
     Words(String),
     /// It couldn't be heard, and why.
     Not(String),
+}
+
+impl std::fmt::Debug for Heard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Words(words) => write!(f, "Words({} bytes)", words.len()),
+            Self::Not(why) => write!(f, "Not({why:?})"),
+        }
+    }
 }
 
 /// A running listener, as the broker holds it. Dropped, it ends: its helper is
@@ -226,7 +230,13 @@ impl ListenerCell {
     ///
     /// A sentence for the broker's log: it ended first, and hears nothing.
     pub fn ready(&mut self, wait: Duration) -> Result<bool, String> {
+        if self.talk.ready && self.helper.has_ended() {
+            self.talk.over = true;
+        }
         let ready = self.talk.ready(wait);
+        if ready.is_ok() {
+            self.kills.again();
+        }
         ready.map_err(|why| self.ended(why))
     }
 
@@ -240,13 +250,17 @@ impl ListenerCell {
     /// would be taken for the next recording's.
     pub fn hear(&mut self, sound: &[u8]) -> Result<Heard, String> {
         let heard = self.talk.hear(sound, ANSWER_WITHIN);
+        if heard.is_ok() {
+            self.kills.again();
+        }
         heard.map_err(|why| self.ended(why))
     }
 
-    /// Whether it hears no more.
+    /// Whether it hears no more. It may have ended since it was last asked
+    /// anything: its hour was up, or it was stopped.
     #[must_use]
-    pub const fn over(&self) -> bool {
-        self.talk.over
+    pub fn over(&self) -> bool {
+        self.talk.over || self.helper.has_ended()
     }
 
     /// `why`, and what the cell said, if that ended it. It's stopped then: it
@@ -258,8 +272,9 @@ impl ListenerCell {
         let why = if self.kills.more() {
             format!("{why}: it ran out of memory")
         } else {
-            self.helper.ended_saying(&why)
+            why
         };
+        let why = self.helper.ended_saying(&why);
         self.helper.stop();
         why
     }
@@ -358,14 +373,6 @@ fn next(from: &mut File, most: usize) -> Result<Vec<u8>, String> {
 /// How long `bytes` of sound last.
 fn length(bytes: usize) -> Duration {
     Duration::from_secs(u64::try_from(bytes.div_ceil(SECOND)).unwrap_or(u64::MAX))
-}
-
-/// The most an answer to `bytes` of sound may hold.
-const fn most_said(bytes: usize) -> usize {
-    bytes
-        .div_ceil(SECOND)
-        .saturating_mul(BYTES_A_SECOND)
-        .saturating_add(BYTES_BESIDE)
 }
 
 /// What the cell `said` of a recording: text on one line, without characters
