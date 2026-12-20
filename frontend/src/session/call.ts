@@ -12,8 +12,8 @@ export type CallView = {
     readonly kind: 'on';
     readonly phase: CallPhase;
     readonly muted: boolean;
-    /** Words that were heard and not sent, or nothing: untrusted text, shown as text. */
-    readonly unsent: string;
+    /** Words that were heard and not sent, empty if none could be made out: untrusted text, shown as text. Null once something is sent. */
+    readonly unsent: string | null;
 } | {
     /** It ended, or never started, and not by the owner: why. */
     readonly kind: 'over';

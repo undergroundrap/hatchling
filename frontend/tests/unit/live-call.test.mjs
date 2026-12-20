@@ -75,7 +75,7 @@ async function calling(respond) {
     await settle();
     return made;
 }
-const on = (fields) => ({ kind: 'on', phase: 'getting_ready', muted: false, unsent: '', ...fields });
+const on = (fields) => ({ kind: 'on', phase: 'getting_ready', muted: false, unsent: null, ...fields });
 const sound = (seq, samples) => ({ action: 'call_sound', call_id: 'call-1', seq, data: base64(bytesOf(Int16Array.from(samples))) });
 test('a call is offered in the main chat alone, and only with a microphone to offer', () => {
     const { call } = connected();
@@ -238,7 +238,7 @@ test('what the broker says of the call is shown and played', async () => {
     told({ told: 'heard', words: 'again', became: 'not_taken' });
     assert.equal(call.current().unsent, 'again');
     told({ told: 'heard', words: 'hello', became: 'sent' });
-    assert.equal(call.current().unsent, '');
+    assert.equal(call.current().unsent, null);
     told({ told: 'state', now: { state: 'over', why: 'ended' } }, 'call-other');
     assert.equal(call.current().kind, 'on', 'another call’s word changes nothing');
 });
@@ -364,7 +364,7 @@ test('a call that cannot start says why, until it is dismissed', async () => {
     for (const [answer, words] of [
         [{ result: 'call_refused', reason: 'no_voice' }, /voice on\. On Windows, open Turn on voice/u],
         [{ result: 'call_refused', reason: 'busy' }, /another window/u],
-        [{ result: 'refused', reason: 'unavailable' }, /voice on/u],
+        [{ result: 'refused', reason: 'unavailable' }, /can’t make calls.*doctor/u],
         [{ result: 'refused', reason: 'not_granted' }, /may not call/u],
         [{ result: 'message_accepted', chat_id: 'local', message_id: 'm' }, /something else/u],
     ])

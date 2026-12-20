@@ -101,7 +101,7 @@ export class ArtifactDock {
             if (dialog.classList.contains('dock-expanded'))
                 expand.click();
             document.querySelector<HTMLElement>('.composer textarea, #main')?.focus({ preventScroll: true });
-        }), h('h2', { id: label }, title)), h('div', { class: 'dock-header-actions' }, expand, iconButton('close', `Close ${title}`, close))), body);
+        }), h('h2', { id: label, tabindex: -1 }, title)), h('div', { class: 'dock-header-actions' }, expand, iconButton('close', `Close ${title}`, close))), body);
         this.root.append(dialog);
         this.ref = { element: dialog, body, close };
         document.body.classList.add('has-artifact-dock');

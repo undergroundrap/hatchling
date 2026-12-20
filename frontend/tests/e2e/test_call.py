@@ -1,0 +1,149 @@
+"""A call's note (WO-049), in a real browser over a stand-in call: while the microphone
+is open it's in sight and works, whatever lies over the page."""
+import os
+from pathlib import Path
+import shutil
+import unittest
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[2]
+MADE = 'const disposeAgentControl'
+CALL = """() => {
+    const app = window.__app, asked = window.__asked = [];
+    let view = { kind: 'on', phase: 'listening', muted: false, unsent: null };
+    window.__call = next => { view = next.kind === 'over' ? next : { ...view, ...next }; app.render(); };
+    app.adapter.call = {
+        takes: () => true, current: () => view, start: () => asked.push('start'),
+        mute: muted => { asked.push(muted ? 'mute' : 'unmute'); window.__call({ muted }); },
+        hush: () => asked.push('hush'), end: () => { asked.push('end'); window.__call({ kind: 'over', detail: 'The call is over.' }); },
+        dismiss: () => { asked.push('dismiss'); view = { kind: 'none' }; app.render(); },
+    };
+    app.render();
+}"""
+# Over the whole page, with a last control to reach.
+DOCUMENT = """() => {
+    const last = Object.assign(document.createElement('button'), { id: 'last', textContent: 'Last' });
+    const long = Object.assign(document.createElement('div'), { style: 'height: 1500px' });
+    const body = document.createElement('div');
+    body.append(long, last);
+    window.__app.dock.open('A document', body, '', undefined, { expanded: true });
+}"""
+
+class CallTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        executable = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
+        cls.browser = cls.playwright.chromium.launch(**({'executable_path': executable} if executable else {}), headless=True, args=['--no-sandbox'])
+        html = (ROOT / 'dist' / 'hatchling-standalone.html').read_text(encoding='utf-8')
+        if html.count(MADE) != 1:
+            raise AssertionError('the app is made somewhere else now')
+        cls.html = html.replace(MADE, 'window.__app = app;\n' + MADE)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def setUp(self):
+        # The page's policy names its script by hash, and this one was changed to be reached.
+        self.context = self.browser.new_context(viewport={'width': 1400, 'height': 900}, reduced_motion='reduce', bypass_csp=True)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(6000)
+        self.errors = []
+        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
+        self.page.set_content(self.html, wait_until='domcontentloaded')
+        expect(self.page.locator('#message-input')).to_be_visible()
+        self.page.evaluate(CALL)
+
+    def tearDown(self):
+        self.context.close()
+        self.assertEqual(self.errors, [])
+
+    def told(self, **view):
+        self.page.evaluate('view => window.__call(view)', view)
+
+    def asked(self):
+        return self.page.evaluate('() => window.__asked.splice(0)')
+
+    def focused(self):
+        return self.page.evaluate('() => document.activeElement.id')
+
+    def mutes(self):
+        # A click goes to what's on top: one that lands elsewhere times out.
+        self.page.locator('#call-mute').click()
+        self.page.locator('#call-mute').click()
+        self.assertEqual(self.asked(), ['mute', 'unmute'])
+        self.assertEqual(self.page.locator('.call-note').count(), 1)
+
+    def test_nothing_covers_the_note(self):
+        self.mutes()
+        self.page.evaluate(DOCUMENT)
+        self.mutes()
+        self.page.evaluate('() => window.__app.dock.close()')
+        self.mutes()
+        self.page.set_viewport_size({'width': 390, 'height': 800})
+        for panels in ({'navOpen': False, 'contextOpen': False}, {'navOpen': True, 'contextOpen': False}, {'navOpen': False, 'contextOpen': True}):
+            self.page.evaluate('panels => { Object.assign(window.__app.ui, panels); window.__app.render(); }', panels)
+            for panel, open_ in (('.navigation-panel', panels['navOpen']), ('.context-panel', panels['contextOpen'])):
+                self.assertEqual(self.page.locator(panel).count(), int(open_))
+            self.mutes()
+        self.page.evaluate('() => { window.__app.ui.contextOpen = false; window.__app.render(); }')
+        self.page.evaluate("() => { window.__app.navigate('goals'); window.__app.ui.pageNavOpen = true; window.__app.render(); }")
+        expect(self.page.locator('.navigation-panel')).to_be_visible()
+        self.mutes()
+
+    def test_the_note_covers_nothing(self):
+        for width in (1400, 390):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.told(unsent='some words that were heard and not sent, long enough to take a few lines')
+            self.page.evaluate(DOCUMENT)
+            last = self.page.locator('#last')
+            last.evaluate("node => { window.__pressed = 0; node.addEventListener('click', () => window.__pressed++); const body = node.closest('.dock-body'); body.scrollTop = body.scrollHeight; }")
+            note, control = self.page.locator('.call-note').bounding_box(), last.bounding_box()
+            self.assertLessEqual(control['y'] + control['height'], note['y'])
+            self.page.evaluate('() => window.__app.dock.close()')
+            self.assertEqual(self.page.evaluate("() => document.documentElement.style.getPropertyValue('--call-room')"), '0px')
+
+    def test_escape_stops_the_answer_before_anything_closes(self):
+        self.page.evaluate(DOCUMENT)
+        self.page.locator('#last').evaluate("node => { node.before(Object.assign(document.createElement('input'), { type: 'checkbox', id: 'tick', checked: true }), Object.assign(document.createElement('input'), { id: 'typed', value: 'words' }), Object.assign(document.createElement('input'), { type: 'search', id: 'sought', value: 'words' })); }")
+        self.told(phase='speaking')
+        for field in ('#tick', '#typed', '#sought'):
+            self.page.locator(field).focus()
+            self.page.keyboard.press('Escape')
+            self.assertEqual(self.asked(), ['hush'], field)
+            self.assertTrue(self.page.evaluate('() => window.__app.dock.isOpen'), field)
+        self.told(phase='listening')
+        self.page.locator('#tick').focus()
+        self.page.keyboard.press('Escape')
+        self.assertEqual(self.asked(), [])
+        self.assertFalse(self.page.evaluate('() => window.__app.dock.isOpen'))
+
+    def test_the_keyboard_goes_round_the_document_and_the_note(self):
+        self.page.evaluate(DOCUMENT)
+        self.page.locator('#last').focus()
+        self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'call-mute')
+        self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'call-end')
+        self.page.keyboard.press('Tab')
+        self.assertTrue(self.page.evaluate("() => document.activeElement.closest('.dock-header') !== null"))
+        self.page.keyboard.press('Shift+Tab')
+        self.assertEqual(self.focused(), 'call-end')
+
+    def test_the_keyboard_is_never_dropped(self):
+        for covered, end in ((False, 'main'), (True, 'artifact-dock-title')):
+            self.told(kind='on', phase='listening', muted=False, unsent=None)
+            if covered:
+                self.page.evaluate(DOCUMENT)
+            self.page.locator('#call-end').focus()
+            self.page.keyboard.press('Enter')
+            self.assertEqual(self.focused(), 'call-note')
+            self.page.locator('#call-dismiss').focus()
+            self.page.keyboard.press('Enter')
+            self.assertEqual(self.focused(), end)
+            self.assertEqual(self.asked(), ['end', 'dismiss'])
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

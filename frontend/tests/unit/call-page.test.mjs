@@ -21,6 +21,7 @@ class FakeElement extends FakeNode {
     get id() { return this.attributes.get('id') ?? ''; }
     get dataset() { return { focusNext: this.attributes.get('data-focus-next') }; }
     get all() { return [this, ...this.childNodes.filter(child => child instanceof FakeElement).flatMap(child => child.all)]; }
+    closest(selector) { assert.equal(selector, '[inert]'); return this.inert ? this : null; }
     contains(node) { return this.all.includes(node); }
     querySelectorAll() { return []; }
     replaceChildren(...nodes) { this.childNodes = nodes; }
@@ -344,7 +345,7 @@ function page(view, { chat = 'main', connection = 'ready', paused = null } = {})
     const call = { takes: id => id === 'main', current: () => view, start: () => asked.push('start'), mute: muted => asked.push(muted), hush: () => asked.push('hush'), end: () => asked.push('end'), dismiss: () => asked.push('dismiss') };
     return { asked, call, ui: { chatId: chat }, delivery: { connection: { kind: connection } }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
 }
-const on = (fields) => ({ kind: 'on', phase: 'listening', muted: false, unsent: '', ...fields });
+const on = (fields) => ({ kind: 'on', phase: 'listening', muted: false, unsent: null, ...fields });
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const named = (node, id) => node.all.find(one => one.id === id);
 test('the Call button is there when a call can be made, and only then', () => {
@@ -374,6 +375,8 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
     assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
     assert.match(text(callNote(page(on({ unsent: 'delete it' })))), /Not sent.*delete it/u);
+    assert.match(text(callNote(page(on({ unsent: '' })))), /couldn’t be made out/u);
+    assert.doesNotMatch(text(callNote(page(on({})))), /say it again/u);
     assert.equal(named(callNote(page(on({ phase: 'microphone' }))), 'call-mute'), undefined, 'there is none to let go of yet');
     assert.equal(callNote(page({ kind: 'none' })), null);
     assert.equal(callNote({}), null);

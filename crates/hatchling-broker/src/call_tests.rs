@@ -293,6 +293,18 @@ fn a_turn_with_a_gap_is_shown_and_not_sent() {
     }
 }
 
+/// A turn nothing at all was made out of is told too: its owner waits for an
+/// answer to it.
+#[test]
+fn a_turn_nothing_was_made_out_of_is_told() {
+    let mut it = Through::new();
+    it.says_it();
+    assert_eq!(it.call.missed(it.now), [Do::Show(String::new())]);
+    assert_eq!(it.call.missed(it.now), []);
+    it.says_it();
+    assert_eq!(it.words(""), []);
+}
+
 /// A message is sent as it's full, whatever more of the turn is waited for, and
 /// what's left of it comes before the next turn.
 #[test]

@@ -8,11 +8,12 @@ import type { CallOver, CallRefusal } from './protocol/generated.js';
 import { MAIN_CHAT, wireChat } from './chat.js';
 import { base64 } from './inbox.js';
 const NO_VOICE = 'Hatchling’s voice isn’t on this computer yet. In a terminal, run: sudo hatchling-broker voice on. On Windows, open Turn on voice from the Start menu.';
+const NO_CALLS = 'This installation of Hatchling can’t make calls: the part that hears and speaks isn’t set up. In a terminal, hatchling-broker doctor says more.';
 const CUT_OFF = 'The call ended: the app lost its connection to Hatchling.';
 const REFUSED: Readonly<Record<Refusal, string>> = {
     not_granted: 'This connection may not call Hatchling.',
     bad_request: 'A call is made in the main chat only.',
-    unavailable: NO_VOICE,
+    unavailable: NO_CALLS,
     not_connected: 'Not connected to Hatchling, so no call was made.',
 };
 const NOT_STARTED: Readonly<Record<CallRefusal, string>> = {
@@ -54,7 +55,7 @@ interface Calling {
     unmuting: boolean;
 }
 const NONE: CallView = { kind: 'none' };
-const ASKING: CallView = { kind: 'on', phase: 'microphone', muted: false, unsent: '' };
+const ASKING: CallView = { kind: 'on', phase: 'microphone', muted: false, unsent: null };
 /** Samples as the wire carries them: 16-bit and little-endian, whatever this computer is. */
 export function bytesOf(samples: Int16Array): Uint8Array {
     const view = new DataView(new ArrayBuffer(samples.length * 2));
@@ -178,7 +179,7 @@ export class LiveCall implements CallPort {
                 return;
             case 'heard':
                 // What was sent shows in the chat, as the message it is.
-                this.#change({ unsent: update.became === 'sent' ? '' : update.words });
+                this.#change({ unsent: update.became === 'sent' ? null : update.words });
                 return;
             case 'speech':
                 if (calling.hushing === 0)

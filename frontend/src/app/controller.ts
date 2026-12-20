@@ -242,7 +242,7 @@ export class App implements AppContext {
         // So does a call, as the microphone is open on every page (WO-049).
         const onCall = callNote(this);
         // What lies over the page doesn't cover it, or stop it being used.
-        const isCovered = this.dock.coversConversation || (showContext && innerWidth <= 1100);
+        const isCovered = this.dock.coversConversation || (showContext && innerWidth <= 1100) || (needsSidebar && sidebarOpen && innerWidth <= 800);
         if (onCall !== null && !isCovered) {
             main.classList.add('has-pause-notice');
             main.append(onCall);
@@ -307,6 +307,8 @@ export class App implements AppContext {
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
         replacePreservingFocus(this.callRoot, ...(onCall !== null && isCovered ? [onCall] : []));
+        // What the note lies over keeps that much room at its end, so nothing stays under it.
+        document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall?.offsetHeight ?? 0 : 0}px`);
         reopenMenu();
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
@@ -609,8 +611,6 @@ export class App implements AppContext {
     private onStopSpeaking = (event: KeyboardEvent): void => {
         const call = this.call?.current();
         if (event.key !== 'Escape' || event.isComposing || call?.kind !== 'on' || call.phase !== 'speaking' || document.querySelector('dialog:modal, details.menu[open]') !== null)
-            return;
-        if (event.target instanceof HTMLInputElement && event.target.value !== '')
             return;
         event.preventDefault();
         event.stopPropagation();

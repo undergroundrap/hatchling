@@ -257,8 +257,8 @@ impl Call {
         let mut to_do = Vec::new();
         while self.said.front().is_some_and(Said::is_done) {
             match self.said.pop_front() {
-                Some(said) if said.words.is_empty() => {}
                 Some(said) if said.lost => to_do.push(Do::Show(said.words)),
+                Some(said) if said.words.is_empty() => {}
                 Some(said) if said.is_goodbye() => to_do.push(Do::HangUp),
                 Some(said) => to_do.push(Do::Send(said.words)),
                 None => break,

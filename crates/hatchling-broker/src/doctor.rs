@@ -750,31 +750,38 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
 
 /// How calls stand here, for cells with a `cgroup` or without.
 fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
-    use crate::{speech_cell, speech_files};
+    use crate::{speech_cell, speech_cell::speech_program, speech_files};
+    let program = speech_program(|key| lookup(key).filter(|value| !value.trim().is_empty()));
     voice_said(
-        is_set(lookup(env::HATCHLING_SPEECH.name)),
+        program
+            .map(|program| program.is_some())
+            .map_err(|error| error.to_string()),
         speech_files::all_there(speech_cell::models(), &speech_files::MODELS),
         cgroup,
     )
 }
 
 /// What doctor says of calls: off, for want of the `program` that hears and
-/// speaks or of its `models`, set where its cells can't start, or on. The
+/// speaks or of its `models`; set so that the broker won't start; or on. The
 /// models go by their sizes here: `voice status` reads them whole.
-fn voice_said(program: bool, models: bool, cgroup: bool) -> Finding {
-    match (program, models, cgroup) {
-        (false, ..) => Finding::Fine(String::from(
+fn voice_said(program: Result<bool, String>, models: bool, cgroup: bool) -> Finding {
+    match (program, cgroup, models) {
+        (Err(why), ..) => Finding::problem(
+            format!("{why}: Hatchling won't start"),
+            "Set HATCHLING_SPEECH to the program's absolute path, or take it out: the rest works without calls",
+        ),
+        (Ok(false), ..) => Finding::Fine(String::from(
             "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
         )),
-        (true, false, _) => Finding::Note {
+        (Ok(true), false, _) => Finding::problem(
+            "HATCHLING_SPEECH is set, but cells are held by process limits alone: Hatchling won't start, as a call's cells need a cgroup",
+            PROCESS_LIMITS_FIX,
+        ),
+        (Ok(true), true, false) => Finding::Note {
             what: String::from("off: the speech models aren't here, or not all of them"),
             fix: String::from("To talk with Hatchling, fetch them: sudo hatchling-broker voice on"),
         },
-        (true, true, false) => Finding::problem(
-            "the speech models are here, but cells are held by process limits alone: a call can't start without a cgroup",
-            PROCESS_LIMITS_FIX,
-        ),
-        (true, true, true) => Finding::Fine(String::from(
+        (Ok(true), true, true) => Finding::Fine(String::from(
             "on: what hears a call and what speaks run in cells of their own, which can reach nothing",
         )),
     }
@@ -2690,18 +2697,39 @@ mod tests {
     fn how_calls_stand_is_said() {
         for cgroup in [true, false] {
             for models in [true, false] {
-                let (kind, words) = said(&voice_said(false, models, cgroup));
+                let (kind, words) = said(&voice_said(Ok(false), models, cgroup));
                 assert!(kind == "fine" && words.starts_with("off:"), "{words}");
+                let (kind, words) = said(&voice_said(Err(String::from("bad")), models, cgroup));
+                assert!(kind == "problem" && words.contains("bad: Hatchling won't start"));
             }
-            let (kind, words) = said(&voice_said(true, false, cgroup));
-            assert_eq!(kind, "note");
-            assert!(words.contains("hatchling-broker voice on"), "{words}");
         }
-        let (kind, words) = said(&voice_said(true, true, false));
-        assert_eq!(kind, "problem");
-        assert!(words.contains("can't start without a cgroup"), "{words}");
-        let (kind, words) = said(&voice_said(true, true, true));
+        // The broker doesn't start without a cgroup, whether the models are here or not.
+        for models in [true, false] {
+            let (kind, words) = said(&voice_said(Ok(true), models, false));
+            assert_eq!(kind, "problem");
+            assert!(words.contains("won't start"), "{words}");
+            assert!(!words.contains("voice on"), "{words}");
+        }
+        let (kind, words) = said(&voice_said(Ok(true), false, true));
+        assert_eq!(kind, "note");
+        assert!(words.contains("hatchling-broker voice on"), "{words}");
+        let (kind, words) = said(&voice_said(Ok(true), true, true));
         assert!(kind == "fine" && words.starts_with("on:"), "{words}");
+    }
+
+    /// The path is judged as the broker judges it, or doctor passes what it
+    /// won't start on.
+    #[test]
+    fn a_speech_program_the_broker_refuses_is_said() {
+        let with = |path: &'static str| {
+            said(&check_voice(
+                &move |key: &str| (key == "HATCHLING_SPEECH").then(|| path.to_owned()),
+                true,
+            ))
+        };
+        assert_eq!(with("bin/hatchling-speech").0, "problem");
+        assert_eq!(with(" ").0, "fine");
+        assert_ne!(with("/opt/hatchling-speech").0, "problem");
     }
 
     /// Nobody accepted as the agent's uid is said (WO-037).

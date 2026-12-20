@@ -33,7 +33,7 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
         }
     }
     if (activeId) {
-        const target = [activeId, ...next].map(id => id === '' ? null : document.getElementById(id)).find(found => found !== null);
+        const target = [activeId, ...next].map(id => id === '' ? null : document.getElementById(id)).find(found => found !== null && found.closest('[inert]') === null);
         target?.focus({ preventScroll: true });
         if (selection && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.type !== 'number') {
             try {

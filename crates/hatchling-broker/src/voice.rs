@@ -141,7 +141,7 @@ impl Files<'_> {
         Ok((
             0,
             format!(
-                "The speech models are in place, in {}. Calls are still being built, so nothing uses them yet.\nTo take them away: sudo hatchling-broker {VOICE} off",
+                "The speech models are in place, in {}. To talk with Hatchling, press Call in the app's chat; hatchling-broker doctor says whether this install can make calls.\nTo take them away: sudo hatchling-broker {VOICE} off",
                 self.home.dir.display()
             ),
         ))
