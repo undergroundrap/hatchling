@@ -172,9 +172,9 @@ fn run_case(case: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// What root starts to fetch has a user of its own, no rights, no terminal, no
-/// other process in sight, and can't fill the disk, go on for ever, or leave
-/// anything behind it.
+/// What root starts to fetch has a user of its own, no rights and no terminal,
+/// writes to no other file and runs no program where Landlock is on, and can't
+/// go on for ever, outlive whoever asked for it, or leave anything behind it.
 #[test]
 fn what_fetches_for_root_is_shut_in() {
     const NAME: &str = "what_fetches_for_root_is_shut_in";
