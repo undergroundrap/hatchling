@@ -202,7 +202,7 @@ pub fn ask(
     let grants = match receive()? {
         UiResponse::Welcome { grants, .. } => grants,
         UiResponse::Incompatible { message, .. } => return Err(message),
-        UiResponse::Event(_) | UiResponse::ActionResult { .. } => {
+        UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
             return Err(String::from("the broker didn't say hello"));
         }
     };
@@ -230,7 +230,8 @@ pub fn ask(
             UiResponse::Welcome { .. }
             | UiResponse::Incompatible { .. }
             | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. } => {}
+            | UiResponse::ActionResult { .. }
+            | UiResponse::Call { .. } => {}
         }
     }
 }

@@ -1,0 +1,203 @@
+// The app's end of a call (WO-049). The microphone is asked for first, then the
+// broker; its sound goes up in order, silence while it's muted, and what comes
+// back is played. A call belongs to this connection: when that goes, so does
+// the call, and nothing starts another but the owner.
+import type { CallPort, CallSound, CallView } from '../../session/call.js';
+import type { CallFrame, LiveClient, Refusal, Reply } from './client.js';
+import type { CallOver, CallRefusal } from './protocol/generated.js';
+import { MAIN_CHAT, wireChat } from './chat.js';
+import { base64 } from './inbox.js';
+const NO_VOICE = 'Hatchling’s voice isn’t on this computer yet. In a terminal, run: sudo hatchling-broker voice on';
+const CUT_OFF = 'The call ended: the app lost its connection to Hatchling.';
+const REFUSED: Readonly<Record<Refusal, string>> = {
+    not_granted: 'This connection may not call Hatchling.',
+    bad_request: 'A call is made in the main chat only.',
+    unavailable: NO_VOICE,
+    not_connected: 'Not connected to Hatchling, so no call was made.',
+};
+const NOT_STARTED: Readonly<Record<CallRefusal, string>> = {
+    no_voice: NO_VOICE,
+    unknown_voice: 'Hatchling doesn’t have that voice.',
+    no_room: 'There isn’t enough memory free for a call: it needs 3 GB. Close something large and try again.',
+    busy: 'A call is already on, in another window.',
+    failed: 'The call couldn’t be started. Hatchling’s log says why.',
+    paused: 'Hatchling is paused. Resume it to call.',
+    unknown_call: 'The call is over.',
+    out_of_step: 'The call is over.',
+};
+const ENDED: Readonly<Record<CallOver, string>> = {
+    ended: 'The call is over.',
+    listener_stopped: 'The call ended: Hatchling’s listening stopped. Its log says why.',
+    speaker_stopped: 'The call ended: Hatchling’s voice stopped. Its log says why.',
+    too_far_behind: 'The call ended: this computer couldn’t keep up with what was said.',
+    paused: 'The call ended because Hatchling was paused.',
+};
+/** A call, from the owner asking for it. */
+interface Calling {
+    /** The broker's id for it, once it started. */
+    id: string | undefined;
+    /** The place of the next piece of sound. */
+    seq: number;
+}
+const NONE: CallView = { kind: 'none' };
+const ASKING: CallView = { kind: 'on', phase: 'microphone', muted: false, unsent: '' };
+/** Samples as the wire carries them: 16-bit and little-endian, whatever this computer is. */
+export function bytesOf(samples: Int16Array): Uint8Array {
+    const view = new DataView(new ArrayBuffer(samples.length * 2));
+    samples.forEach((sample, at) => view.setInt16(at * 2, sample, true));
+    return new Uint8Array(view.buffer);
+}
+/** The samples in `data`, as the wire carries them. */
+export function samplesOf(data: string): Int16Array {
+    const bytes = Uint8Array.from(atob(data), letter => letter.charCodeAt(0));
+    const view = new DataView(bytes.buffer);
+    return Int16Array.from({ length: Math.floor(bytes.length / 2) }, (_, at) => view.getInt16(at * 2, true));
+}
+export class LiveCall implements CallPort {
+    readonly #client: LiveClient;
+    readonly #publish: () => void;
+    readonly #nextId: () => string;
+    readonly #sound: CallSound | undefined;
+    #view: CallView = NONE;
+    #calling: Calling | undefined;
+    /** Without `sound`, as on a page with no microphone to offer, no call is offered. */
+    constructor(client: LiveClient, publish: () => void, nextId: () => string, sound?: CallSound) {
+        this.#client = client;
+        this.#publish = publish;
+        this.#nextId = nextId;
+        this.#sound = sound;
+        client.onCall(frame => this.#apply(frame));
+    }
+    takes(chatId: string): boolean {
+        return this.#sound !== undefined && chatId === MAIN_CHAT;
+    }
+    current(): CallView {
+        return this.#view;
+    }
+    start(): void {
+        if (this.#sound === undefined || this.#calling !== undefined)
+            return;
+        const calling: Calling = { id: undefined, seq: 0 };
+        this.#calling = calling;
+        this.#show(ASKING);
+        void this.#begin(calling, this.#sound);
+    }
+    async #begin(calling: Calling, sound: CallSound): Promise<void> {
+        const opened = await sound.open(samples => this.#heard(calling, samples), () => this.#over(calling, 'The call ended: the microphone stopped.'));
+        if (calling !== this.#calling) {
+            // Ended while the owner was being asked: what opened since is let go.
+            if (this.#calling === undefined)
+                sound.close();
+            return;
+        }
+        if (opened !== 'open') {
+            this.#over(calling, opened === 'refused' ? 'The browser didn’t let Hatchling use the microphone, so no call was made. Allow it in the address bar and try again.' : 'No microphone was found, so no call was made.');
+            return;
+        }
+        this.#change({ phase: 'starting' });
+        const reply = await this.#client.request(this.#nextId(), { action: 'start_call', chat_id: wireChat(MAIN_CHAT) });
+        const started = reply.kind === 'answered' && reply.result.result === 'call_started' ? reply.result.call_id : undefined;
+        if (calling !== this.#calling) {
+            // Ended before the broker answered: the call it made is ended too.
+            if (started !== undefined)
+                void this.#client.request(this.#nextId(), { action: 'end_call', call_id: started });
+            return;
+        }
+        if (started === undefined) {
+            this.#over(calling, this.#why(reply));
+            return;
+        }
+        calling.id = started;
+        this.#change({ phase: 'getting_ready' });
+    }
+    /** Why `reply` isn't what was asked for. */
+    #why(reply: Reply): string {
+        if (reply.kind !== 'answered')
+            return reply.kind === 'unsent' ? REFUSED.not_connected : CUT_OFF;
+        if (reply.result.result === 'call_refused')
+            return NOT_STARTED[reply.result.reason];
+        return reply.result.result === 'refused' ? REFUSED[reply.result.reason] : 'Hatchling answered with something else, so the call ended.';
+    }
+    #heard(calling: Calling, samples: Int16Array): void {
+        if (calling !== this.#calling || calling.id === undefined)
+            return;
+        const muted = this.#view.kind === 'on' && this.#view.muted;
+        const data = base64(bytesOf(muted ? new Int16Array(samples.length) : samples));
+        const action = { action: 'call_sound', call_id: calling.id, seq: calling.seq++, data } as const;
+        void this.#client.request(this.#nextId(), action).then(reply => {
+            if (reply.kind === 'answered' && reply.result.result === 'call_taken')
+                return;
+            // One piece out of step is let go of: those after it are taken.
+            if (reply.kind === 'answered' && reply.result.result === 'call_refused' && reply.result.reason === 'out_of_step')
+                return;
+            this.#over(calling, reply.kind === 'answered' ? this.#why(reply) : CUT_OFF);
+        });
+    }
+    /** What the broker says of the call. One of a call that's over changes nothing. */
+    #apply(frame: CallFrame): void {
+        const calling = this.#calling;
+        if (calling === undefined || calling.id !== frame.call_id)
+            return;
+        const { update } = frame;
+        switch (update.told) {
+            case 'state':
+                if (update.now.state === 'over')
+                    this.#over(calling, ENDED[update.now.why]);
+                else
+                    this.#change({ phase: update.now.state });
+                return;
+            case 'heard':
+                // What was sent shows in the chat, as the message it is.
+                this.#change({ unsent: update.became === 'sent' ? '' : update.words });
+                return;
+            case 'speech':
+                this.#sound?.play(samplesOf(update.data));
+                return;
+            case 'hush':
+                this.#sound?.hush();
+                return;
+        }
+    }
+    mute(muted: boolean): void {
+        this.#change({ muted });
+    }
+    hush(): void {
+        const id = this.#calling?.id;
+        if (id === undefined)
+            return;
+        this.#sound?.hush();
+        void this.#client.request(this.#nextId(), { action: 'stop_speaking', call_id: id });
+    }
+    end(): void {
+        const calling = this.#calling;
+        if (calling === undefined)
+            return;
+        if (calling.id !== undefined)
+            void this.#client.request(this.#nextId(), { action: 'end_call', call_id: calling.id });
+        this.#letGo(NONE);
+    }
+    dismiss(): void {
+        if (this.#view.kind === 'over')
+            this.#show(NONE);
+    }
+    /** `calling` ended, and not by the owner. */
+    #over(calling: Calling, detail: string): void {
+        if (calling === this.#calling)
+            this.#letGo({ kind: 'over', detail });
+    }
+    #letGo(view: CallView): void {
+        this.#calling = undefined;
+        this.#sound?.close();
+        this.#show(view);
+    }
+    #change(change: Partial<Extract<CallView, {
+        kind: 'on';
+    }>>): void {
+        if (this.#view.kind === 'on')
+            this.#show({ ...this.#view, ...change });
+    }
+    #show(view: CallView): void {
+        this.#view = view;
+        this.#publish();
+    }
+}

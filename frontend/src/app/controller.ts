@@ -5,6 +5,7 @@ import { FrameDraw } from './frame-draw.js';
 import { ApprovalReview } from '../features/approvals/review.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
 import type { CodePort } from '../session/codes.js';
+import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
@@ -64,6 +65,9 @@ export class App implements AppContext {
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;
     readonly dialogs: DialogManager;
+    get call(): CallPort | undefined {
+        return this.adapter.call;
+    }
     get inbox(): InboxPort | undefined {
         return this.adapter.inbox;
     }
@@ -128,6 +132,7 @@ export class App implements AppContext {
         readonly chatSession?: ChatSessionPort;
         readonly taskApprovals?: TaskApprovalPort;
         readonly codes?: CodePort;
+        readonly call?: CallPort;
         readonly inbox?: InboxPort;
         readonly agentFiles?: AgentFilesPort;
         readonly conversations?: ConversationPort;

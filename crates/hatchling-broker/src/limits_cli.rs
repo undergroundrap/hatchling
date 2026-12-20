@@ -326,7 +326,7 @@ impl<'a> Session<'a> {
         match session.receive()? {
             UiResponse::Welcome { .. } => Ok(session),
             UiResponse::Incompatible { message, .. } => Err(message),
-            UiResponse::Event(_) | UiResponse::ActionResult { .. } => {
+            UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
                 Err(String::from("the broker didn't say hello"))
             }
         }
@@ -355,7 +355,8 @@ impl<'a> Session<'a> {
                 UiResponse::Welcome { .. }
                 | UiResponse::Incompatible { .. }
                 | UiResponse::Event(_)
-                | UiResponse::ActionResult { .. } => {}
+                | UiResponse::ActionResult { .. }
+                | UiResponse::Call { .. } => {}
             }
         }
     }

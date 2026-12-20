@@ -53,6 +53,8 @@ use hatchling_vault::OpensStores;
 use crate::api_auth::Caller;
 use crate::api_stream::Bus;
 use crate::browser_board::{InputRefusal, OwnerAct};
+use crate::call_line::Came;
+use crate::call_ops::{Calling, Chat};
 use crate::conversation_store::ConversationStore;
 use crate::file_in::{Ready, Sending};
 use crate::schedule_ops::{held_grants, list_schedules};
@@ -331,10 +333,7 @@ impl<'a> Ops<'a> {
             }
             UiAction::KeepGoing { chat_id } => self.keep_going(owns, chat_id, replies),
             UiAction::NewConversation { chat_id, idea } => {
-                if !owns {
-                    return refused(ActionRefusal::NotGranted);
-                }
-                self.new_conversation(chat_id, idea.as_deref())
+                self.new_conversation(owns, chat_id, idea.as_deref())
             }
             UiAction::StopRun { chat_id } => self.stop_run(owns, chat_id),
             UiAction::InvokeSkill { op } => self.skill(owns, op),
@@ -404,6 +403,10 @@ impl<'a> Ops<'a> {
             | UiAction::EndFileIn { .. }
             | UiAction::ListInbox {}
             | UiAction::RemoveInboxFile { .. } => self.inbox(owns, action, replies),
+            UiAction::StartCall { .. }
+            | UiAction::CallSound { .. }
+            | UiAction::StopSpeaking { .. }
+            | UiAction::EndCall { .. } => self.call(owns, action, replies),
             UiAction::ListLibrary {}
             | UiAction::BeginFileOut { .. }
             | UiAction::FileOutPart { .. }
@@ -930,6 +933,7 @@ impl<'a> Ops<'a> {
             chat_id,
             text,
             |hub, message| Some(hub.inject(message)),
+            false,
             replies,
         )
     }
@@ -957,17 +961,20 @@ impl<'a> Ops<'a> {
             chat_id,
             crate::chat_run::KEEP_GOING_TEXT,
             LocalHub::inject_keep_going,
+            false,
             replies,
         )
     }
 
     /// As [`Self::send`], queued with `queue`: `None` from it, there was
-    /// nothing to keep going from, and nothing is sent.
+    /// nothing to keep going from, and nothing is sent. `spoken`, it was said
+    /// in a call, and is shown so.
     fn send_as(
         &self,
         chat_id: &str,
         text: &str,
         queue: impl FnOnce(&LocalHub, Message) -> Option<IngressEvent>,
+        spoken: bool,
         replies: &mut Replies<'a>,
     ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
@@ -1010,6 +1017,7 @@ impl<'a> Ops<'a> {
                         run: None,
                         out_of_steps: false,
                         remembered: None,
+                        spoken,
                         text: text.to_owned(),
                     }),
                 );
@@ -1127,8 +1135,16 @@ impl Ops<'_> {
     /// started it for `idea`, one on their Ideas page that they started,
     /// the conversation is kept as that idea's; for any other id it is a
     /// new conversation like any.
-    fn new_conversation(&self, chat_id: &str, idea: Option<&str>) -> (UiActionResult, ApiOutcome) {
+    fn new_conversation(
+        &self,
+        owns: bool,
+        chat_id: &str,
+        idea: Option<&str>,
+    ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owns {
+            return refused(ActionRefusal::NotGranted);
+        }
         if chat_id != LOCAL_CHAT {
             return refused(ActionRefusal::BadRequest);
         }
@@ -1196,6 +1212,7 @@ impl Ops<'_> {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                spoken: false,
                 text: String::from(NEW_CONVERSATION),
             }),
         );
@@ -1304,6 +1321,7 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
                 run: origin.run.clone(),
                 out_of_steps: origin.out_of_steps,
                 remembered: None,
+                spoken: false,
             }),
             cleared.held(),
         );
@@ -1903,6 +1921,82 @@ fn standing(shelf: &crate::library::Shelf) -> LibraryStanding {
     }
 }
 
+/// The owner's chat, as a call uses it.
+struct CalledIn<'o, 'a> {
+    ops: &'o Ops<'a>,
+    replies: &'o mut Replies<'a>,
+}
+
+impl Chat for CalledIn<'_, '_> {
+    fn paused(&self) -> bool {
+        crate::pause_ops::held(&self.ops.config.scheduler, self.ops.key)
+    }
+
+    fn last(&self) -> Option<u64> {
+        self.ops.bus.after(None).last().map(|event| event.seq)
+    }
+
+    fn came(&self, mark: Option<u64>) -> (Option<u64>, Vec<Came>) {
+        let events = self.ops.bus.after(mark);
+        let last = events.last().map(|event| event.seq).or(mark);
+        let came = events.into_iter().filter_map(|event| {
+            let UiEventBody::ChatMessage(message) = event.body else {
+                return None;
+            };
+            if message.chat_id != LOCAL_CHAT {
+                return None;
+            }
+            match message.author {
+                ChatAuthor::User => None,
+                ChatAuthor::Agent => Some(Came::Answer(message.text)),
+                ChatAuthor::System => Some(Came::Notice),
+            }
+        });
+        (last, came.collect())
+    }
+
+    fn send(&mut self, words: &str) -> bool {
+        // Words of theirs are the owner being there; a call's silence isn't.
+        crate::away::seen(&self.ops.config.scheduler, self.ops.key, Timestamp::now());
+        let queue = |hub: &LocalHub, message| Some(hub.inject(message));
+        let sent = self
+            .ops
+            .send_as(LOCAL_CHAT, words, queue, true, self.replies);
+        matches!(sent.0, UiActionResult::MessageAccepted { .. })
+    }
+}
+
+impl<'a> Ops<'a> {
+    /// An `action` on a call (WO-049): the owner's alone, as what's said in
+    /// one is a message of theirs.
+    fn call(
+        &self,
+        owns: bool,
+        action: &UiAction,
+        replies: &mut Replies<'a>,
+    ) -> (UiActionResult, ApiOutcome) {
+        let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owns {
+            return refused(ActionRefusal::NotGranted);
+        }
+        if matches!(action, UiAction::StartCall { chat_id, .. } if chat_id != LOCAL_CHAT) {
+            return refused(ActionRefusal::BadRequest);
+        }
+        if self.hub.is_none() {
+            return refused(ActionRefusal::Unavailable);
+        }
+        // Out of the connection's replies while it sends by them.
+        let mut calling = std::mem::take(&mut replies.calling);
+        let mut chat = CalledIn { ops: self, replies };
+        let done = calling.act(action, &mut chat, Instant::now());
+        replies.calling = calling;
+        done.map_or_else(
+            || refused(ActionRefusal::Unavailable),
+            |result| (result, ApiOutcome::Served),
+        )
+    }
+}
+
 /// One connection's reply route: while attached, the agent's replies on
 /// the local channel go to the stream. Detached when dropped, unless a
 /// newer client has taken the route since.
@@ -1914,6 +2008,8 @@ pub struct Replies<'h> {
     /// The file it is reading out of the Library, by its download id
     /// (WO-041): the copy is let go when the connection ends.
     download: Option<String>,
+    /// The call it has on, if it has one (WO-049).
+    pub(crate) calling: Calling,
     /// Where its copy is held: the broker's own, unless a test gives one.
     holding: Option<&'static crate::file_out::Holding>,
 }

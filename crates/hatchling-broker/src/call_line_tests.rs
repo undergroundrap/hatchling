@@ -1,0 +1,390 @@
+use super::*;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+/// A tenth of a second of the microphone's sound, `size` strong.
+fn tenth(size: i16) -> Vec<u8> {
+    let pair = [size.to_le_bytes(), size.wrapping_neg().to_le_bytes()].concat();
+    pair.repeat(800)
+}
+
+/// A listener that answers what a test gives it, in order.
+struct Hears {
+    ready: Receiver<Result<bool, String>>,
+    words: Receiver<Result<Heard, String>>,
+    /// Closed when it's dropped.
+    _gone: Sender<()>,
+}
+
+impl Listens for Hears {
+    fn ready(&mut self, _wait: Duration) -> Result<bool, String> {
+        self.ready
+            .recv_timeout(Duration::from_millis(5))
+            .unwrap_or(Ok(false))
+    }
+
+    fn hear(&mut self, _sound: &[u8]) -> Result<Heard, String> {
+        self.words
+            .recv()
+            .unwrap_or_else(|_| Err(String::from("no more words")))
+    }
+}
+
+/// What a speaker was asked, and what it has to say.
+#[derive(Default)]
+struct Said {
+    asked: Vec<String>,
+    next: VecDeque<Result<Option<Spoken>, String>>,
+    ready: Option<Result<bool, String>>,
+}
+
+#[derive(Clone, Default)]
+struct Says(Rc<RefCell<Said>>);
+
+impl Speaks for Says {
+    fn ready(&mut self, _wait: Duration) -> Result<bool, String> {
+        self.0.borrow().ready.clone().unwrap_or(Ok(true))
+    }
+
+    fn say(&mut self, answer: &str) -> Result<(), String> {
+        self.0.borrow_mut().asked.push(format!("say {answer}"));
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        self.0.borrow_mut().asked.push(String::from("stop"));
+        Ok(())
+    }
+
+    fn next(&mut self) -> Result<Option<Spoken>, String> {
+        self.0.borrow_mut().next.pop_front().unwrap_or(Ok(None))
+    }
+}
+
+/// A call gone through with a clock of its own.
+struct Through {
+    line: Line<Says>,
+    says: Says,
+    ready: Sender<Result<bool, String>>,
+    words: Sender<Result<Heard, String>>,
+    gone: Receiver<()>,
+    sent: Vec<String>,
+    takes: bool,
+    now: Instant,
+}
+
+const fn state(now: CallState) -> CallUpdate {
+    CallUpdate::State { now }
+}
+
+const fn over(why: CallOver) -> CallUpdate {
+    state(CallState::Over { why })
+}
+
+fn heard(words: &str, became: HeardWords) -> CallUpdate {
+    CallUpdate::Heard {
+        words: words.to_owned(),
+        became,
+    }
+}
+
+impl Through {
+    fn new() -> Self {
+        let (ready, is_ready) = channel();
+        let (words, has_words) = channel();
+        let (left, gone) = channel();
+        let says = Says::default();
+        let now = Instant::now() + Duration::from_secs(100);
+        let listener = Hears {
+            ready: is_ready,
+            words: has_words,
+            _gone: left,
+        };
+        Self {
+            line: Line::new(listener, says.clone(), now).unwrap(),
+            says,
+            ready,
+            words,
+            gone,
+            sent: Vec::new(),
+            takes: true,
+            now,
+        }
+    }
+
+    /// One whose cells are ready, and that has heard a quiet second.
+    fn on() -> Self {
+        let mut it = Self::new();
+        it.ready.send(Ok(true)).unwrap();
+        assert_eq!(it.until(1), [state(CallState::GettingReady)]);
+        assert_eq!(it.until(1), [state(CallState::Listening)]);
+        assert_eq!(it.sounds(10, 20), []);
+        it
+    }
+
+    fn step(&mut self, size: i16, came: Vec<Came>) -> Vec<CallUpdate> {
+        self.now += Duration::from_millis(100);
+        let (sent, takes) = (&mut self.sent, self.takes);
+        self.line.sound(&tenth(size), came, self.now, &mut |words| {
+            sent.push(words.to_owned());
+            takes
+        })
+    }
+
+    fn sounds(&mut self, tenths: usize, size: i16) -> Vec<CallUpdate> {
+        (0..tenths)
+            .flat_map(|_| self.step(size, Vec::new()))
+            .collect()
+    }
+
+    /// Quiet until `many` updates have come, the listener's thread having its
+    /// own time; or as many as came in five seconds.
+    fn until(&mut self, many: usize) -> Vec<CallUpdate> {
+        let began = Instant::now();
+        let mut updates = Vec::new();
+        while updates.len() < many && began.elapsed() < Duration::from_secs(5) {
+            updates.extend(self.step(20, Vec::new()));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        updates
+    }
+
+    fn says(&self, next: Vec<Spoken>) {
+        let mut said = self.says.0.borrow_mut();
+        said.next
+            .extend(next.into_iter().map(|spoken| Ok(Some(spoken))));
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.says.0.borrow().asked.clone()
+    }
+}
+
+fn answer(text: &str) -> Vec<Came> {
+    vec![Came::Answer(text.to_owned())]
+}
+
+/// What's said is sent once it's been made out, and the answer is read out.
+#[test]
+fn a_turn_is_sent_and_its_answer_is_read_out() {
+    let mut it = Through::on();
+    it.words
+        .send(Ok(Heard::Words(String::from("is it raining"))))
+        .unwrap();
+    assert_eq!(it.sounds(10, 3000), []);
+    assert_eq!(
+        it.until(2),
+        [
+            heard("is it raining", HeardWords::Sent),
+            state(CallState::Working)
+        ]
+    );
+    assert_eq!(it.sent, ["is it raining"]);
+    assert_eq!(it.step(20, answer("It is.")), [state(CallState::Speaking)]);
+    assert_eq!(it.asked(), ["say It is."]);
+    // Half a second of sound, and it goes on for as long as that plays.
+    it.says(vec![Spoken::Sound(vec![0; 24_000]), Spoken::Said]);
+    assert_eq!(
+        it.sounds(1, 20),
+        [CallUpdate::Speech {
+            seq: 0,
+            data: "A".repeat(32_000)
+        }]
+    );
+    assert_eq!(it.sounds(4, 20), []);
+    assert_eq!(it.sounds(2, 20), [state(CallState::Listening)]);
+}
+
+/// Sound longer than a piece is sent in pieces, each with the next place.
+#[test]
+fn long_sound_is_sent_in_pieces() {
+    let mut it = Through::on();
+    it.step(20, answer("A long one."));
+    it.says(vec![
+        Spoken::Sound(vec![0; 70_000]),
+        Spoken::Sound(vec![0; 3]),
+    ]);
+    let updates = it.sounds(1, 20);
+    let pieces: Vec<(u32, usize)> = updates
+        .iter()
+        .filter_map(|update| match update {
+            CallUpdate::Speech { seq, data } => Some((*seq, data.len())),
+            CallUpdate::State { .. } | CallUpdate::Heard { .. } | CallUpdate::Hush => None,
+        })
+        .collect();
+    // 32,768 bytes twice and the 4,464 left over, then 3: in base64.
+    assert_eq!(pieces, [(0, 43_692), (1, 43_692), (2, 5_952), (3, 4)]);
+    assert_eq!(updates.len(), 4);
+}
+
+/// The connection isn't filled with a whole answer's sound at once.
+#[test]
+fn sound_is_taken_a_little_at_a_time() {
+    let mut it = Through::on();
+    it.step(20, answer("A long one."));
+    it.says(vec![Spoken::Sound(vec![0; 4]); 20]);
+    let each: Vec<usize> = (0..4).map(|_| it.sounds(1, 20).len()).collect();
+    assert_eq!(each, [8, 8, 4, 0]);
+}
+
+/// The page is told what was heard and not sent, and why.
+#[test]
+fn what_the_chat_doesnt_take_is_shown_as_not_sent() {
+    let mut it = Through::on();
+    it.takes = false;
+    it.words
+        .send(Ok(Heard::Words(String::from("hello"))))
+        .unwrap();
+    it.sounds(10, 3000);
+    assert_eq!(it.until(1), [heard("hello", HeardWords::NotTaken)]);
+    assert_eq!(it.sounds(3, 20), [], "nothing is being worked on");
+}
+
+/// A part that couldn't be heard is left out, and the call goes on.
+#[test]
+fn a_part_that_isnt_heard_doesnt_end_the_call() {
+    let mut it = Through::on();
+    it.words
+        .send(Ok(Heard::Not(String::from("too noisy"))))
+        .unwrap();
+    it.sounds(10, 3000);
+    assert_eq!(it.sounds(20, 20), []);
+    it.words
+        .send(Ok(Heard::Words(String::from("again"))))
+        .unwrap();
+    it.sounds(10, 3000);
+    assert_eq!(it.until(1).first(), Some(&heard("again", HeardWords::Sent)));
+    // Nothing is left waiting for words, or no answer would be read out.
+    it.step(20, answer("Yes."));
+    assert_eq!(it.asked(), ["say Yes."]);
+}
+
+/// A notice ends the wait for an answer, and isn't read out.
+#[test]
+fn a_notice_is_not_read_out() {
+    let mut it = Through::on();
+    it.words
+        .send(Ok(Heard::Words(String::from("do it"))))
+        .unwrap();
+    it.sounds(10, 3000);
+    it.until(2);
+    assert_eq!(
+        it.step(20, vec![Came::Notice]),
+        [state(CallState::Listening)]
+    );
+    assert_eq!(it.asked(), [""; 0]);
+}
+
+/// Stopped, what's playing is hushed and no more is read out; the call is on.
+#[test]
+fn stopping_hushes_the_page_and_the_speaker() {
+    let mut it = Through::on();
+    assert_eq!(it.line.hush(it.now), [], "nothing is being read out");
+    it.step(20, answer("One."));
+    it.says(vec![Spoken::Sound(vec![0; 48_000])]);
+    it.sounds(1, 20);
+    assert_eq!(it.line.hush(it.now), [CallUpdate::Hush]);
+    assert_eq!(it.asked(), ["say One.", "stop"]);
+    assert_eq!(it.sounds(1, 20), [state(CallState::Listening)]);
+}
+
+/// A call whose cells never get ready is over, whichever it was, and not
+/// before its time.
+#[test]
+fn a_call_that_never_gets_ready_is_over() {
+    for (listens, why) in [
+        (false, CallOver::ListenerStopped),
+        (true, CallOver::SpeakerStopped),
+    ] {
+        let mut it = Through::new();
+        let started = it.now;
+        it.says.0.borrow_mut().ready = Some(Ok(!listens));
+        if listens {
+            it.ready.send(Ok(true)).unwrap();
+            while !it.line.ready.0 {
+                it.step(20, Vec::new());
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        it.now = started + Duration::from_secs(119);
+        it.step(3000, Vec::new());
+        assert!(!it.line.over(), "{why:?}");
+        it.now = started + Duration::from_millis(119_900);
+        assert_eq!(it.step(3000, Vec::new()), [over(why)]);
+        assert!(it.line.over());
+    }
+}
+
+/// What ends a cell ends the call, and the page is told once which it was.
+#[test]
+fn a_cell_that_stops_ends_the_call() {
+    let no = || String::from("no");
+    let mut it = Through::new();
+    it.ready.send(Err(no())).unwrap();
+    assert_eq!(
+        it.until(2),
+        [
+            state(CallState::GettingReady),
+            over(CallOver::ListenerStopped)
+        ]
+    );
+    let mut it = Through::on();
+    it.words.send(Err(no())).unwrap();
+    it.sounds(10, 3000);
+    assert_eq!(it.until(1), [over(CallOver::ListenerStopped)]);
+    assert_eq!(it.sounds(10, 3000), [], "it's over once");
+    let mut it = Through::on();
+    it.says.0.borrow_mut().next.push_back(Err(no()));
+    assert_eq!(it.sounds(5, 20), [over(CallOver::SpeakerStopped)]);
+    assert_eq!(it.line.hush(it.now), []);
+    assert_eq!(it.line.end_for(CallOver::Ended), []);
+    let mut it = Through::new();
+    it.says.0.borrow_mut().ready = Some(Err(no()));
+    assert_eq!(it.step(20, Vec::new()), [over(CallOver::SpeakerStopped)]);
+}
+
+/// More said than the listener can keep up with ends the call.
+#[test]
+fn a_call_too_far_behind_is_over() {
+    let mut it = Through::on();
+    let mut updates = Vec::new();
+    for _ in 0..8 {
+        updates.extend(it.sounds(10, 3000));
+        updates.extend(it.sounds(20, 20));
+    }
+    assert_eq!(updates, []);
+    assert_eq!(it.sounds(10, 3000), []);
+    assert_eq!(it.sounds(20, 20), [over(CallOver::TooFarBehind)]);
+}
+
+/// A call that ended in the middle of an answer plays and stops no more.
+#[test]
+fn a_call_thats_over_is_not_hushed() {
+    let mut it = Through::on();
+    it.step(20, answer("One."));
+    it.says(vec![Spoken::Sound(vec![0; 48_000])]);
+    it.sounds(1, 20);
+    assert_eq!(it.line.end_for(CallOver::Ended), [over(CallOver::Ended)]);
+    assert_eq!(it.line.hush(it.now), []);
+    assert_eq!(it.asked(), ["say One."]);
+}
+
+/// Ended, the call says so once, and its listener is let go of: one still
+/// getting ready too.
+#[test]
+fn an_ended_call_lets_its_cells_go() {
+    let mut it = Through::on();
+    assert_eq!(it.line.end_for(CallOver::Paused), [over(CallOver::Paused)]);
+    assert_eq!(it.line.end_for(CallOver::Ended), []);
+    for mut it in [it, Through::new()] {
+        let (_, unused) = channel();
+        let gone = std::mem::replace(&mut it.gone, unused);
+        drop(it);
+        assert_eq!(
+            gone.recv_timeout(Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+}

@@ -317,6 +317,7 @@ pub fn show(bus: &Bus, unseen: &Unseen) {
                         run: said.run.clone(),
                         out_of_steps: false,
                         remembered: None,
+                        spoken: false,
                         text: said.text.clone(),
                     }),
                     Some(number),

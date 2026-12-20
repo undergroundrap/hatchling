@@ -1,0 +1,50 @@
+// A call with the agent: the owner talks, and hears the answers in the main
+// chat read out (WO-049). What's heard becomes a message of theirs in the
+// broker, never here, so no page or automation can put words in their mouth.
+// Optional frontend capability: only a live install has it. NOT an addition to
+// the frozen wire protocol.
+/** What a call that's on is doing. */
+export type CallPhase = 'microphone' | 'starting' | 'getting_ready' | 'listening' | 'working' | 'speaking';
+/** The call, as the page shows it. */
+export type CallView = {
+    readonly kind: 'none';
+} | {
+    readonly kind: 'on';
+    readonly phase: CallPhase;
+    readonly muted: boolean;
+    /** Words that were heard and not sent, or nothing: untrusted text, shown as text. */
+    readonly unsent: string;
+} | {
+    /** It ended, or never started, and not by the owner: why. */
+    readonly kind: 'over';
+    readonly detail: string;
+};
+export interface CallPort {
+    /** Whether a call may be made in `chatId`: the main chat alone. */
+    takes(chatId: string): boolean;
+    current(): CallView;
+    /** Asks for the microphone, then starts a call, unless one is on. */
+    start(): void;
+    /** While it's muted the agent hears silence, whatever the microphone does. */
+    mute(muted: boolean): void;
+    /** Reads no more of the answer out. The agent's work goes on. */
+    hush(): void;
+    end(): void;
+    /** Lets go of why the last call ended. */
+    dismiss(): void;
+}
+/** The computer's microphone and loudspeaker, so a test can stand in for them. */
+export interface CallSound {
+    /**
+     * Asks for the microphone and opens it. `heard` is given its sound, 16,000
+     * samples a second, about ten times a second; `lost` is called once if it
+     * stops by itself.
+     */
+    open(heard: (samples: Int16Array) => void, lost: () => void): Promise<'open' | 'refused' | 'missing'>;
+    /** Plays `samples`, 24,000 a second, after what's still to be played. */
+    play(samples: Int16Array): void;
+    /** Plays nothing more of what it was given. */
+    hush(): void;
+    /** Closes both. The microphone is let go of. */
+    close(): void;
+}

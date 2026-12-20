@@ -35,7 +35,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hatchling_channel::LocalHub;
 use hatchling_core::PeerUid;
@@ -381,7 +381,8 @@ impl Api {
             },
             other @ (UiResponse::Incompatible { .. }
             | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. }) => other,
+            | UiResponse::ActionResult { .. }
+            | UiResponse::Call { .. }) => other,
         };
         // Listed before it is welcomed: a caller that has its welcome is
         // already one the operator can see.
@@ -442,6 +443,10 @@ fn requests(
     if let Some(left) = replies.abandon() {
         audit.keep(left);
     }
+    replies.calling.hang_up(Instant::now());
+    if let Some(called) = replies.calling.take_ended() {
+        audit.keep(called);
+    }
     answered
 }
 
@@ -483,6 +488,9 @@ fn answer<'a>(
                 };
                 audited(audit, caller, &action, outcome, replies);
                 reply(writer, request_id, result)?;
+                for (call_id, update) in replies.calling.take_news() {
+                    send(writer, &UiResponse::Call { call_id, update })?;
+                }
             }
         }
     }
@@ -492,7 +500,8 @@ fn answer<'a>(
 /// Keeps one action of `caller`'s in the audit trail, as the API answered
 /// it. A file in is kept once, by how it ended, and not by its parts
 /// (WO-041): a part the backend answered isn't a line of its own. A file
-/// out is kept by its beginning, and not by its parts, the same way.
+/// out is kept by its beginning, and not by its parts, the same way. So is a
+/// call (WO-049), by its start and how long it was, and never by its sound.
 fn audited(
     audit: &mut Audit,
     caller: &Caller,
@@ -502,13 +511,16 @@ fn audited(
 ) {
     let part = matches!(
         action,
-        UiAction::FileInPart { .. } | UiAction::FileOutPart { .. }
+        UiAction::FileInPart { .. } | UiAction::FileOutPart { .. } | UiAction::CallSound { .. }
     );
     if !(part && outcome == ApiOutcome::Served) {
         audit.record(Some(caller), ApiRequest::of_action(action), outcome);
     }
     if let Some(crossed) = replies.take_crossed() {
         audit.keep(crossed);
+    }
+    if let Some(called) = replies.calling.take_ended() {
+        audit.keep(called);
     }
 }
 
@@ -729,7 +741,8 @@ mod tests {
                     | SubagentEvent::RunSummary { .. }
                     | SubagentEvent::FileIn { .. }
                     | SubagentEvent::FileOut { .. }
-                    | SubagentEvent::RunInterrupted { .. } => None,
+                    | SubagentEvent::RunInterrupted { .. }
+                    | SubagentEvent::Called { .. } => None,
                 },
             )
             .collect()
@@ -998,6 +1011,7 @@ mod tests {
             run: None,
             out_of_steps: false,
             remembered: None,
+            spoken: false,
             text: text.to_owned(),
         })
     }
@@ -1983,6 +1997,7 @@ mod tests {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                spoken: false,
                 text: text.to_owned(),
             })
         };
@@ -2028,8 +2043,8 @@ mod tests {
                 finished.store(true, Ordering::SeqCst);
             });
             scope.spawn(|| {
-                let give_up = std::time::Instant::now() + PATIENCE;
-                while !finished.load(Ordering::SeqCst) && std::time::Instant::now() < give_up {
+                let give_up = Instant::now() + PATIENCE;
+                while !finished.load(Ordering::SeqCst) && Instant::now() < give_up {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 if !finished.load(Ordering::SeqCst) {
