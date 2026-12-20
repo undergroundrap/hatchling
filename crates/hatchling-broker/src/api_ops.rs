@@ -7058,7 +7058,8 @@ mod tests {
     /// broker that can answer and speak.
     #[test]
     fn a_call_is_the_owners_alone_and_needs_a_voice() {
-        let config = owner_config(Some("/srv/hatchling/schedules"));
+        let dir = scratch("call-alone");
+        let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
         let key = MasterKey::generate().unwrap();
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());

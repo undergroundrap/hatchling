@@ -364,7 +364,10 @@ fn one_that_ends_says_why_and_is_blamed_on_memory_only_when_it_was() {
         count(after);
         let why = cell.hear(b"yo").unwrap_err();
         assert!(why.contains("the listener ended"), "{why}");
-        assert!(why.contains("its own words"), "{why}");
+        assert!(
+            !why.contains("its own words"),
+            "they could be the owner's: {why}"
+        );
         assert_eq!(why.contains("ran out of memory"), memory, "{why}");
         assert!(cell.over());
     }

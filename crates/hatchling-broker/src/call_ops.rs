@@ -17,7 +17,7 @@ use hatchling_core::ui::{
 };
 
 use crate::call_line::{Came, Line, Listens, Speaks};
-use crate::cell::{CellIds, env_value};
+use crate::cell::{CellIds, cgroup_parent, env_value};
 use crate::error::Error;
 use crate::speaker_cell::Spoken;
 use crate::speech_cell::{Heard, SpeechLauncher, models, speech_program};
@@ -166,7 +166,7 @@ pub fn configure_from_env(spawner: PathBuf) -> Result<bool, Error> {
     let Some(program) = speech_program(get)? else {
         return Ok(false);
     };
-    let cgroup = crate::cell::cgroup_parent(&get)?.ok_or_else(|| Error::InvalidConfig {
+    let cgroup = cgroup_parent(&get)?.ok_or_else(|| Error::InvalidConfig {
         key: "HATCHLING_CELL_CGROUP",
         reason: String::from("a speech cell is bounded as a whole or not started: set it"),
     })?;

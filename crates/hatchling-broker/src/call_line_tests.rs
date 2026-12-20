@@ -127,8 +127,8 @@ impl Through {
     /// One whose cells are ready, and that has heard a quiet second.
     fn on() -> Self {
         let mut it = Self::new();
-        it.ready.send(Ok(true)).unwrap();
         assert_eq!(it.until(1), [state(CallState::GettingReady)]);
+        it.ready.send(Ok(true)).unwrap();
         assert_eq!(it.until(1), [state(CallState::Listening)]);
         assert_eq!(it.sounds(10, 20), []);
         it
@@ -322,15 +322,16 @@ fn a_turn_with_a_part_that_isnt_heard_is_not_sent() {
     assert_eq!(it.until(1), [heard("delete it", HeardWords::SpokenOver)]);
 }
 
-/// A part that couldn't be heard is left out, and the call goes on.
+/// The owner is told of a part that couldn't be heard, and the call goes on.
 #[test]
 fn a_part_that_isnt_heard_doesnt_end_the_call() {
     let mut it = Through::on();
+    it.sounds(10, 3000);
+    assert_eq!(it.sounds(20, 20), []);
     it.words
         .send(Ok(Heard::Not(String::from("too noisy"))))
         .unwrap();
-    it.sounds(10, 3000);
-    assert_eq!(it.sounds(20, 20), []);
+    assert_eq!(it.until(1), [heard("", HeardWords::SpokenOver)]);
     it.words
         .send(Ok(Heard::Words(String::from("again"))))
         .unwrap();

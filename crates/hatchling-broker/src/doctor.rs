@@ -751,7 +751,7 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
 /// How calls stand here, for cells with a `cgroup` or without.
 fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
     use crate::{speech_cell, speech_cell::speech_program, speech_files};
-    let program = speech_program(|key| lookup(key).filter(|value| !value.trim().is_empty()));
+    let program = speech_program(|key| lookup(key).filter(|path| !path.trim().is_empty()));
     voice_said(
         program
             .map(|program| program.is_some())
