@@ -87,18 +87,24 @@ impl Pieces {
         numbers
     }
 
-    /// The text `numbers` stand for.
+    /// The text `numbers` stand for. A character's bytes are the character
+    /// again, and one whose bytes aren't all there is left out.
     #[must_use]
     pub fn text(&self, numbers: &[u32]) -> String {
-        let pieces = numbers.iter().filter_map(|number| {
-            let place = usize::try_from(*number).ok()?;
-            self.texts.get(place).map(String::as_str)
-        });
-        pieces
-            .collect::<String>()
-            .replace(START, " ")
-            .trim_start()
-            .to_owned()
+        let (mut text, mut bytes) = (String::new(), Vec::new());
+        for number in numbers {
+            let place = usize::try_from(*number).ok();
+            let piece = place.and_then(|place| self.texts.get(place));
+            let piece = piece.map_or("", String::as_str);
+            if let Some(byte) = byte(piece) {
+                bytes.push(byte);
+            } else {
+                whole(&mut bytes, &mut text);
+                text.push_str(piece);
+            }
+        }
+        whole(&mut bytes, &mut text);
+        text.replace(START, " ").trim_start().to_owned()
     }
 
     /// Adds the numbers of `word`'s likeliest pieces to `numbers`.
@@ -167,6 +173,18 @@ impl Pieces {
 #[cfg(test)]
 #[path = "pieces_tests.rs"]
 mod tests;
+
+/// The byte a piece such as `<0xC3>` stands for.
+fn byte(piece: &str) -> Option<u8> {
+    let hex = piece.strip_prefix("<0x")?.strip_suffix('>')?;
+    u8::from_str_radix(hex, 16).ok()
+}
+
+/// Moves the characters `bytes` are to `text`. Bytes of none are dropped.
+fn whole(bytes: &mut Vec<u8>, text: &mut String) {
+    text.extend(bytes.utf8_chunks().map(|some| some.valid()));
+    bytes.clear();
+}
 
 /// `text`'s words, each with the mark of a start before it. One space more is a
 /// word of its own: a start with nothing after it.

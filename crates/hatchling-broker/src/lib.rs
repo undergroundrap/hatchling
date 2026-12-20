@@ -20,7 +20,8 @@
     test,
     allow(
         clippy::large_stack_arrays,
-        reason = "the test harness's own list of this crate's tests passed 16 KiB at 2,048 tests: clippy 1.85 flags that generated array, with no span"
+        clippy::large_stack_frames,
+        reason = "the test harness's own list of this crate's tests passed 16 KiB at 2,048 tests, and 512,000 bytes at 2,561: clippy 1.85 flags that generated array, with no span"
     )
 )]
 

@@ -57,6 +57,13 @@ fn numbers_are_text_again() {
     let pieces = some();
     assert_eq!(pieces.text(&[6, 5, 1, 3]), "abbc b");
     assert_eq!(pieces.text(&[99]), "");
+    // A character that went as its bytes is itself again, and half of one is
+    // nothing: it's never said as the name of a byte.
+    assert_eq!(
+        pieces.text(&pieces.numbers("ab\u{e9}c \u{e9}")),
+        "ab\u{e9}c \u{e9}"
+    );
+    assert_eq!(pieces.text(&[6, 10, 4, 11]), "abc");
 }
 
 #[test]

@@ -1005,7 +1005,7 @@ impl SeccompProfile {
     /// A speech program's profile (WO-049), on both architectures: what
     /// `hatchling-speech` was traced making as it read its models and heard
     /// recordings (2026-12-19), and what the standard and C libraries fall
-    /// back to. It computes on several threads, and talks only over its
+    /// back to. It wasn't traced speaking yet. It computes on several threads, and talks only over its
     /// input and output.
     ///
     /// What turns sound from outside into words is what a crafted recording

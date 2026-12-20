@@ -9,7 +9,7 @@ rust-version = "1.91"
 license = "AGPL-3.0-or-later"
 authors = ["Ocean Bennett"]
 repository = "https://github.com/undergroundrap/hatchling"
-description = "Hatchling's speech program: it hears words in a recording, in a cell of its own."
+description = "Hatchling's speech program: it hears words in a recording and says an answer aloud, in a cell for each."
 publish = false
 
 [workspace]

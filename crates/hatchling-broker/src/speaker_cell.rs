@@ -7,24 +7,28 @@
 //! owner is told, and an answer can't reach what was heard.
 //!
 //! Its sound is all it gives back, and the owner can always end that: what
-//! comes after a stop is dropped here, and a cell that doesn't own up to the
-//! stop in time is ended itself.
+//! comes after a stop is dropped here, whether or not anyone asks for more, and
+//! a cell that doesn't own up to the stop in time is ended itself, the next time
+//! it's asked anything. Another stop doesn't give it longer.
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::speech_cell::{Held, next};
 use crate::speech_wire::{END, SAID, SAY, SOUND, SOUNDS, STOP, TEXT, UNSAID, WHY, write};
 
 /// The longest an answer may take to be over once it's stopped, or to go on
-/// once it's whole.
+/// once it's whole. What the cell said and nobody took yet isn't its silence.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// The pieces of an answer that may wait to be taken. The program takes them at
-/// once, whatever it's saying.
-const PIECES: usize = 1024;
+/// The most of answers that may wait to be taken, in bytes: hours of speech. The
+/// program takes them at once, whatever it's saying, so one that lets this many
+/// wait takes none.
+const WAITING: usize = 1_000_000;
 
 /// The pieces of sound that may wait here. The program waits then.
 const SOUNDS_WAITING: usize = 64;
@@ -62,8 +66,7 @@ pub struct SpeakerCell {
 impl std::fmt::Debug for SpeakerCell {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SpeakerCell")
-            .field("ready", &self.line.ready)
-            .field("over", &self.line.over)
+            .field("over", &self.line.is_over())
             .finish_non_exhaustive()
     }
 }
@@ -72,7 +75,7 @@ impl SpeakerCell {
     /// The one whose input is `to` and output `from`, in the cell `held`.
     pub(crate) fn over_in(to: File, from: File, held: Held) -> Self {
         Self {
-            line: Line::over(to, from),
+            line: Line::over(to, from, PATIENCE),
             held,
         }
     }
@@ -83,8 +86,8 @@ impl SpeakerCell {
     ///
     /// A sentence for the broker's log: it ended first, and says nothing.
     pub fn ready(&mut self, wait: Duration) -> Result<bool, String> {
-        if self.line.ready && self.held.has_ended() {
-            self.line.over = true;
+        if self.line.begun().is_ok() && self.held.has_ended() {
+            self.line.close();
         }
         let ready = self.line.ready(wait);
         self.held(ready)
@@ -132,21 +135,22 @@ impl SpeakerCell {
     ///
     /// As [`SpeakerCell::say`].
     pub fn next(&mut self, wait: Duration) -> Result<Option<Spoken>, String> {
-        let spoken = self.line.next(wait, PATIENCE);
+        let spoken = self.line.next(wait);
         self.held(spoken)
     }
 
     /// Whether some of an answer may still come.
     #[must_use]
     pub fn speaking(&self) -> bool {
-        !self.line.over && (self.line.open || self.line.ends.contains(&Ending::Whole))
+        self.line.speaking()
     }
 
     /// Whether it says no more. It may have ended since it was last asked
-    /// anything: its hour was up, or it was stopped.
+    /// anything: its hour was up, or it was stopped. So may one that has had
+    /// its time to come to an answer's end.
     #[must_use]
     pub fn over(&self) -> bool {
-        self.line.over || self.held.has_ended()
+        self.line.is_done() || self.held.has_ended()
     }
 
     /// `outcome`, with what the cell said if this ended it.
@@ -156,7 +160,7 @@ impl SpeakerCell {
                 self.held.lives();
                 Ok(it)
             }
-            Err(why) if self.line.over => Err(self.held.ended(why)),
+            Err(why) if self.line.is_over() => Err(self.held.ended(why)),
             Err(why) => Err(why),
         }
     }
@@ -171,101 +175,252 @@ enum Ending {
     Stopped,
 }
 
-/// Answers and their sound, over the cell's input and output.
-struct Line {
-    to: SyncSender<Vec<u8>>,
-    from: Receiver<Result<Vec<u8>, String>>,
+/// An end the cell was given, and when. A later one doesn't give it longer.
+#[derive(Debug, Clone, Copy)]
+struct End {
+    how: Ending,
+    at: Instant,
+}
+
+/// How the conversation stands, for the broker and for the thread that reads
+/// what the cell says.
+struct State {
     ready: bool,
     over: bool,
     /// Whether some of an answer was given, and not its end.
     open: bool,
     /// The ends the cell was given and hasn't come to, oldest first.
-    ends: VecDeque<Ending>,
-    /// When it last did what it should, or was last given an end.
-    since: Instant,
+    ends: VecDeque<End>,
+    /// What it said that nobody has taken yet. None of it was stopped.
+    came: VecDeque<Spoken>,
+    /// Why nothing more comes after that, once nothing does.
+    failed: Option<String>,
+    /// When it last came to an end.
+    ended: Instant,
+    /// When it last said something, or something it had said was taken.
+    heard: Instant,
+}
+
+impl State {
+    /// Whether what comes next was stopped.
+    fn stopped(&self) -> bool {
+        matches!(self.ends.front(), Some(end) if end.how == Ending::Stopped)
+    }
+
+    /// Takes the next piece the cell `said`.
+    fn take(&mut self, said: &[u8]) -> Result<(), String> {
+        // Its first is empty: nothing longer is read then.
+        if !self.ready {
+            self.ready = true;
+            return Ok(());
+        }
+        let came = spoken(said)?;
+        let is_end = came == Spoken::Said;
+        if self.ends.is_empty() && (is_end || !self.open) {
+            return Err(String::from("the speaker says what it wasn't asked to"));
+        }
+        if !self.stopped() {
+            self.came.push_back(came);
+        }
+        self.heard = Instant::now();
+        if is_end {
+            self.ends.pop_front();
+            self.ended = self.heard;
+        }
+        Ok(())
+    }
+
+    /// How long it still has to do what it has to, of `patience`: own up to a
+    /// stop, or go on with an answer that's whole. None, if it has nothing to
+    /// do.
+    fn left(&self, patience: Duration) -> Option<Duration> {
+        let end = self.ends.front()?;
+        let since = match end.how {
+            Ending::Stopped => self.ended,
+            Ending::Whole => self.heard,
+        };
+        Some(patience.saturating_sub(end.at.max(since).elapsed()))
+    }
+
+    /// Whether it has had its time. What it said and nobody has taken is no
+    /// silence of its own.
+    fn late(&self, patience: Duration) -> bool {
+        self.came.is_empty() && self.left(patience) == Some(Duration::ZERO)
+    }
+}
+
+/// What the broker and its two threads share.
+struct Shared {
+    state: Mutex<State>,
+    /// Something in `state` changed.
+    changed: Condvar,
+    /// The bytes of answers the cell hasn't taken.
+    waiting: AtomicUsize,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes what comes `from` the cell, until it ends or nobody listens. What
+    /// was stopped is dropped as it comes, so the cell can always come to its
+    /// end, whether or not the broker asks for more.
+    fn hear(&self, mut from: File) {
+        let mut most = 0;
+        loop {
+            let piece = next(&mut from, most, "speaker");
+            let mut state = self
+                .changed
+                .wait_while(self.state(), |state| {
+                    !state.over && !state.stopped() && state.came.len() >= SOUNDS_WAITING
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.over {
+                return;
+            }
+            let taken = piece.and_then(|piece| state.take(&piece));
+            let failed = taken.is_err();
+            state.failed = taken.err();
+            drop(state);
+            self.changed.notify_all();
+            if failed {
+                return;
+            }
+            most = SOUNDS + 1;
+        }
+    }
+
+    /// Gives the cell each piece that's `given`, `to` its input.
+    fn tell(&self, mut to: File, given: Receiver<Vec<u8>>) {
+        for piece in given {
+            if write(&mut to, &piece).is_err() {
+                return;
+            }
+            self.waiting.fetch_sub(piece.len(), Ordering::Relaxed);
+        }
+    }
+}
+
+/// Answers and their sound, over the cell's input and output.
+struct Line {
+    to: Sender<Vec<u8>>,
+    shared: Arc<Shared>,
+    /// How long the cell may take to do what it has to.
+    patience: Duration,
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 impl Line {
     /// Over `to` and `from`, each with a thread of its own: either can be
     /// waited on for good, and the broker isn't to be. They end when the cell
     /// does, or once this is dropped.
-    fn over(mut to: File, mut from: File) -> Self {
-        let (give, given) = mpsc::sync_channel::<Vec<u8>>(PIECES);
-        std::thread::spawn(move || {
-            for piece in given {
-                if write(&mut to, &piece).is_err() {
-                    return;
-                }
-            }
+    fn over(to: File, from: File, patience: Duration) -> Self {
+        let now = Instant::now();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                ready: false,
+                over: false,
+                open: false,
+                ends: VecDeque::new(),
+                came: VecDeque::new(),
+                failed: None,
+                ended: now,
+                heard: now,
+            }),
+            changed: Condvar::new(),
+            waiting: AtomicUsize::new(0),
         });
-        let (came, comes) = mpsc::sync_channel(SOUNDS_WAITING);
-        std::thread::spawn(move || {
-            let mut most = 0;
-            loop {
-                let piece = next(&mut from, most, "speaker");
-                let over = piece.is_err();
-                if came.send(piece).is_err() || over {
-                    return;
-                }
-                most = SOUNDS + 1;
-            }
-        });
+        let (give, given) = mpsc::channel();
+        let teller = Arc::clone(&shared);
+        std::thread::spawn(move || teller.tell(to, given));
+        let hearer = Arc::clone(&shared);
+        std::thread::spawn(move || hearer.hear(from));
         Self {
             to: give,
-            from: comes,
-            ready: false,
-            over: false,
-            open: false,
-            ends: VecDeque::new(),
-            since: Instant::now(),
+            shared,
+            patience,
         }
+    }
+
+    /// It says no more, and nobody listens.
+    fn close(&self) {
+        self.shared.state().over = true;
+        self.shared.changed.notify_all();
     }
 
     /// As [`SpeakerCell::ready`].
-    fn ready(&mut self, wait: Duration) -> Result<bool, String> {
-        if self.ready && !self.over {
+    fn ready(&self, wait: Duration) -> Result<bool, String> {
+        let (state, _) = self
+            .shared
+            .changed
+            .wait_timeout_while(self.shared.state(), wait, |state| {
+                !state.ready && !state.over && state.failed.is_none()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.ready && !state.over {
             return Ok(true);
         }
-        self.ready = self.piece(wait)?.is_some();
-        Ok(self.ready)
+        failed(state).map(|()| false)
     }
 
     /// As [`SpeakerCell::say`].
-    fn say(&mut self, text: &str) -> Result<(), String> {
+    fn say(&self, text: &str) -> Result<(), String> {
+        self.begun()?;
         for some in pieces(text, TEXT - 1) {
+            // Before the cell has it: its sound may be here at once.
+            self.shared.state().open = true;
             self.give(SAY, some)?;
-            self.open = true;
         }
         Ok(())
     }
 
     /// As [`SpeakerCell::end`].
-    fn end(&mut self) -> Result<(), String> {
-        self.give(END, "")?;
-        self.ending(Ending::Whole);
-        Ok(())
+    fn end(&self) -> Result<(), String> {
+        self.begun()?;
+        let mut state = self.shared.state();
+        state.open = false;
+        state.ends.push_back(End {
+            how: Ending::Whole,
+            at: Instant::now(),
+        });
+        drop(state);
+        self.give(END, "")
     }
 
     /// As [`SpeakerCell::stop`].
-    fn stop(&mut self) -> Result<(), String> {
-        if !self.open && self.ends.is_empty() {
+    fn stop(&self) -> Result<(), String> {
+        let stop = End {
+            how: Ending::Stopped,
+            at: Instant::now(),
+        };
+        let mut state = self.shared.state();
+        // What came of them before, of one that was said to its end too.
+        state.came.clear();
+        self.shared.changed.notify_all();
+        if !state.open && state.ends.is_empty() {
             return Ok(());
         }
-        self.give(STOP, "")?;
-        self.ends.iter_mut().for_each(|end| *end = Ending::Stopped);
-        self.ending(Ending::Stopped);
-        Ok(())
-    }
-
-    fn ending(&mut self, how: Ending) {
-        self.ends.push_back(how);
-        self.open = false;
-        self.since = Instant::now();
+        for end in &mut state.ends {
+            if end.how == Ending::Whole {
+                *end = stop;
+            }
+        }
+        state.ends.push_back(stop);
+        state.open = false;
+        drop(state);
+        self.give(STOP, "")
     }
 
     /// Refuses one that isn't ready yet.
     fn begun(&self) -> Result<(), String> {
-        if self.ready || self.over {
+        let state = self.shared.state();
+        if state.ready || state.over {
             Ok(())
         } else {
             Err(String::from("the speaker isn't ready yet"))
@@ -274,81 +429,93 @@ impl Line {
 
     /// Gives the cell a piece that starts with `start` and has `text` after it,
     /// without waiting for it to be taken.
-    fn give(&mut self, start: u8, text: &str) -> Result<(), String> {
-        self.begun()?;
-        let given = if self.over {
+    fn give(&self, start: u8, text: &str) -> Result<(), String> {
+        let piece = [&[start], text.as_bytes()].concat();
+        let length = piece.len();
+        let given = if self.is_over() {
             Err(gone())
+        } else if self.shared.state().late(self.patience) {
+            Err(self.silent())
+        } else if self.shared.waiting.fetch_add(length, Ordering::Relaxed) + length > WAITING {
+            Err(String::from("the speaker takes no more"))
         } else {
-            self.to
-                .try_send([&[start], text.as_bytes()].concat())
-                .map_err(|error| match error {
-                    mpsc::TrySendError::Full(_) => String::from("the speaker takes no more"),
-                    mpsc::TrySendError::Disconnected(_) => gone(),
-                })
+            self.to.send(piece).map_err(|_| gone())
         };
-        self.over = given.is_err();
+        if given.is_err() {
+            self.close();
+        }
         given
     }
 
-    /// As [`SpeakerCell::next`], with `patience` for a cell that's to come to
-    /// an end.
-    fn next(&mut self, wait: Duration, patience: Duration) -> Result<Option<Spoken>, String> {
+    /// As [`SpeakerCell::next`].
+    fn next(&self, wait: Duration) -> Result<Option<Spoken>, String> {
         self.begun()?;
-        let until = Instant::now() + wait;
+        let began = Instant::now();
+        let mut state = self.shared.state();
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            let came = self.piece(left)?.map(|said| spoken(&said)).transpose();
-            let came = came.and_then(|came| self.meant(came, patience));
-            self.over = came.is_err();
-            let came = came?;
-            if came.is_some() || Instant::now() >= until {
-                return Ok(came);
+            if state.over {
+                return Err(gone());
             }
+            if let Some(came) = state.came.pop_front() {
+                state.heard = Instant::now();
+                drop(state);
+                self.shared.changed.notify_all();
+                return Ok(Some(came));
+            }
+            if state.failed.is_some() {
+                return failed(state).map(|()| None);
+            }
+            if state.late(self.patience) {
+                state.over = true;
+                return Err(self.silent());
+            }
+            let left = wait.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let left = state.left(self.patience).map_or(left, |its| its.min(left));
+            (state, _) = self
+                .shared
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
-    /// `came`, unless it's of an answer that was stopped.
-    fn meant(
-        &mut self,
-        came: Option<Spoken>,
-        patience: Duration,
-    ) -> Result<Option<Spoken>, String> {
-        let end = self.ends.front().copied();
-        match (came, end) {
-            (Some(Spoken::Said), Some(end)) => {
-                self.ends.pop_front();
-                self.since = Instant::now();
-                Ok((end == Ending::Whole).then_some(Spoken::Said))
-            }
-            (Some(came), Some(Ending::Whole)) => {
-                self.since = Instant::now();
-                Ok(Some(came))
-            }
-            (Some(came), None) if self.open && came != Spoken::Said => Ok(Some(came)),
-            (Some(_), None) => Err(String::from("the speaker says what it wasn't asked to")),
-            (_, Some(_)) if self.since.elapsed() > patience => Err(format!(
-                "the speaker hasn't come to an answer's end in {} s",
-                patience.as_secs()
-            )),
-            (_, _) => Ok(None),
-        }
+    /// Whether some of an answer may still come.
+    fn speaking(&self) -> bool {
+        let state = self.shared.state();
+        let more = state.open || state.ends.iter().any(|end| end.how == Ending::Whole);
+        !state.over && (more || !state.came.is_empty())
     }
 
-    /// The next piece that comes, waiting up to `wait` for it. None, if none
-    /// has.
-    fn piece(&mut self, wait: Duration) -> Result<Option<Vec<u8>>, String> {
-        let piece = if self.over {
-            Err(gone())
-        } else {
-            match self.from.recv_timeout(wait) {
-                Ok(piece) => piece.map(Some),
-                Err(RecvTimeoutError::Timeout) => Ok(None),
-                Err(RecvTimeoutError::Disconnected) => Err(gone()),
-            }
-        };
-        self.over = piece.is_err();
-        piece
+    fn is_over(&self) -> bool {
+        self.shared.state().over
     }
+
+    /// Whether it's over, or has had its time and is to be ended.
+    fn is_done(&self) -> bool {
+        let state = self.shared.state();
+        state.over || state.late(self.patience)
+    }
+
+    fn silent(&self) -> String {
+        format!(
+            "the speaker hasn't come to an answer's end in {} s",
+            self.patience.as_secs()
+        )
+    }
+}
+
+/// Why nothing more comes, if nothing does: it's over then.
+fn failed(mut state: MutexGuard<'_, State>) -> Result<(), String> {
+    let why = if state.over {
+        Some(gone())
+    } else {
+        state.failed.take()
+    };
+    state.over = why.is_some();
+    why.map_or(Ok(()), Err)
 }
 
 fn gone() -> String {

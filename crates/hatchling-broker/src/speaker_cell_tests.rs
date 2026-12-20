@@ -11,11 +11,41 @@ const SOON: Duration = Duration::from_secs(20);
 fn line() -> (Line, File, File) {
     let (given, to) = hatchling_sys::pipe().unwrap();
     let (from, said) = hatchling_sys::pipe().unwrap();
-    let mut line = Line::over(File::from(to), File::from(from));
+    let line = Line::over(File::from(to), File::from(from), SOON);
     let mut said = File::from(said);
     write(&mut said, b"").unwrap();
     assert_eq!(line.ready(SOON), Ok(true));
     (line, File::from(given), said)
+}
+
+/// As much later: `by` has gone by since anything was given, said or taken.
+fn later(line: &Line, by: Duration) {
+    let mut guard = line.shared.state();
+    let state = &mut *guard;
+    let times = state.ends.iter_mut().map(|end| &mut end.at);
+    for at in times.chain([&mut state.ended, &mut state.heard]) {
+        *at = at.checked_sub(by).unwrap();
+    }
+    drop(guard);
+}
+
+/// Whether the cell has come to every end it was given, waiting for it.
+fn ended(line: &Line) -> bool {
+    let (state, _) = line
+        .shared
+        .changed
+        .wait_timeout_while(line.shared.state(), SOON, |state| !state.ends.is_empty())
+        .unwrap();
+    state.ends.is_empty()
+}
+
+/// The ends it has yet to come to.
+fn ends(line: &Line) -> Vec<Ending> {
+    line.shared.state().ends.iter().map(|end| end.how).collect()
+}
+
+fn open(line: &Line) -> bool {
+    line.shared.state().open
 }
 
 /// The next piece the cell is given.
@@ -29,35 +59,36 @@ fn sound(bytes: &[u8]) -> Spoken {
 
 #[test]
 fn an_answer_goes_in_as_its_written_and_its_sound_comes_out() {
-    let (mut line, mut given, mut said) = line();
-    assert!(!line.open);
+    let (line, mut given, mut said) = line();
+    assert!(!open(&line));
     line.say("The first is done. The sec").unwrap();
     line.say("").unwrap();
     line.say("ond is too.").unwrap();
-    assert!(line.open && line.ends.is_empty());
+    assert!(open(&line) && ends(&line).is_empty());
     assert_eq!(piece(&mut given), b"\x05The first is done. The sec");
     assert_eq!(piece(&mut given), b"\x05ond is too.");
     write(&mut said, b"\x02abcd").unwrap();
-    assert_eq!(line.next(SOON, SOON), Ok(Some(sound(b"abcd"))));
+    assert_eq!(line.next(SOON), Ok(Some(sound(b"abcd"))));
     // While it's still being written, nothing has to come.
-    assert_eq!(line.next(Duration::ZERO, Duration::ZERO), Ok(None));
+    later(&line, SOON * 2);
+    assert_eq!(line.next(Duration::ZERO), Ok(None));
     line.end().unwrap();
     assert_eq!(piece(&mut given), b"\x06");
-    assert!(!line.open);
+    assert!(!open(&line));
     for one in [&b"\x03no\nreason"[..], b"\x02ef", b"\x04"] {
         write(&mut said, one).unwrap();
     }
     let not = Spoken::Not(String::from("no reason"));
     for came in [not, sound(b"ef"), Spoken::Said] {
-        assert_eq!(line.next(SOON, SOON), Ok(Some(came)));
+        assert_eq!(line.next(SOON), Ok(Some(came)));
     }
-    assert!(line.ends.is_empty() && !line.over);
+    assert!(ends(&line).is_empty() && !line.is_done());
 }
 
 /// Two answers may be given before the first has been said.
 #[test]
 fn each_answer_has_an_end_of_its_own() {
-    let (mut line, _given, mut said) = line();
+    let (line, _given, mut said) = line();
     line.say("One.").unwrap();
     line.end().unwrap();
     line.say("Two.").unwrap();
@@ -66,7 +97,7 @@ fn each_answer_has_an_end_of_its_own() {
         write(&mut said, one).unwrap();
     }
     for came in [sound(b"aa"), Spoken::Said, sound(b"bb"), Spoken::Said] {
-        assert_eq!(line.next(SOON, SOON), Ok(Some(came)));
+        assert_eq!(line.next(SOON), Ok(Some(came)));
     }
 }
 
@@ -74,15 +105,15 @@ fn each_answer_has_an_end_of_its_own() {
 /// answer is.
 #[test]
 fn what_was_stopped_isnt_heard() {
-    let (mut line, mut given, mut said) = line();
+    let (line, mut given, mut said) = line();
     // With nothing to stop, nothing is sent.
     line.stop().unwrap();
-    assert!(line.ends.is_empty());
+    assert!(ends(&line).is_empty());
     line.say("One.").unwrap();
     line.end().unwrap();
     line.say("Two.").unwrap();
     line.stop().unwrap();
-    assert_eq!(line.ends, [Ending::Stopped, Ending::Stopped]);
+    assert_eq!(ends(&line), [Ending::Stopped, Ending::Stopped]);
     line.say("Three.").unwrap();
     for one in [
         &b"\x05One."[..],
@@ -97,65 +128,156 @@ fn what_was_stopped_isnt_heard() {
     for one in [&b"\x02aa"[..], b"\x04", b"\x03why", b"\x04", b"\x02cc"] {
         write(&mut said, one).unwrap();
     }
-    assert_eq!(line.next(SOON, SOON), Ok(Some(sound(b"cc"))));
-    assert!(line.ends.is_empty() && line.open);
+    assert_eq!(line.next(SOON), Ok(Some(sound(b"cc"))));
+    assert!(ends(&line).is_empty() && open(&line));
     // An answer that's whole is stopped as one that isn't.
     line.end().unwrap();
     line.stop().unwrap();
-    assert_eq!(line.ends, [Ending::Stopped, Ending::Stopped]);
+    assert_eq!(ends(&line), [Ending::Stopped, Ending::Stopped]);
+}
+
+/// What had come of an answer is gone with the stop, though all of it had, and
+/// though nobody asked for more until long after. More than may wait here comes
+/// after the stop, so the cell couldn't have come to its end had nobody dropped
+/// it.
+#[test]
+fn a_stop_is_done_though_nobody_asks_for_more() {
+    let (line, _given, mut said) = line();
+    line.say("One.").unwrap();
+    line.end().unwrap();
+    write(&mut said, b"\x02aa").unwrap();
+    write(&mut said, b"\x04").unwrap();
+    assert!(ended(&line));
+    assert!(line.speaking());
+    line.stop().unwrap();
+    assert!(!line.speaking());
+    assert_eq!(line.next(Duration::ZERO), Ok(None));
+    line.say("Two.").unwrap();
+    let sounds = std::thread::spawn(move || {
+        for _ in 0..SOUNDS_WAITING * 3 {
+            write(&mut said, b"\x02bb").unwrap();
+        }
+        write(&mut said, b"\x04").unwrap();
+        said
+    });
+    line.stop().unwrap();
+    assert!(ended(&line));
+    later(&line, SOON * 2);
+    assert!(!line.is_done());
+    line.say("Three.").unwrap();
+    let mut said = sounds.join().unwrap();
+    write(&mut said, b"\x02cc").unwrap();
+    assert_eq!(line.next(SOON), Ok(Some(sound(b"cc"))));
 }
 
 /// One that goes on with what was stopped is ended: the owner can always have
-/// quiet.
+/// quiet. Neither another answer nor another stop gives it longer.
 #[test]
 fn one_that_doesnt_stop_is_over() {
-    let (mut line, _given, mut said) = line();
+    let (line, _given, mut said) = line();
     line.say("One.").unwrap();
     line.stop().unwrap();
     let noise = std::thread::spawn(move || while write(&mut said, b"\x02aa").is_ok() {});
-    let patience = Duration::from_millis(300);
-    let began = Instant::now();
-    let why = loop {
-        assert!(began.elapsed() < SOON, "never over");
-        match line.next(Duration::from_millis(10), patience) {
-            Ok(came) => assert_eq!(came, None),
-            Err(why) => break why,
-        }
-    };
-    assert!(why.contains("hasn't come to an answer's end"), "{why}");
-    assert!(began.elapsed() >= patience);
-    assert!(line.over);
+    later(&line, SOON / 2);
+    assert_eq!(line.next(Duration::from_millis(10)), Ok(None));
+    line.say("Two.").unwrap();
+    line.end().unwrap();
+    line.stop().unwrap();
+    assert!(!line.is_done());
+    later(&line, SOON / 2);
+    assert!(line.is_done());
+    let why = line.next(SOON).unwrap_err();
+    assert!(
+        why.contains("hasn't come to an answer's end in 20 s"),
+        "{why}"
+    );
     for after in [line.say("More."), line.end(), line.stop()] {
         assert_eq!(after.unwrap_err(), "the speaker has ended");
     }
-    assert_eq!(line.next(SOON, SOON).unwrap_err(), "the speaker has ended");
+    assert_eq!(line.next(SOON).unwrap_err(), "the speaker has ended");
     drop(line);
     noise.join().unwrap();
 }
 
+/// It's found out by whatever it's asked next.
+#[test]
+fn one_that_doesnt_stop_is_given_no_more() {
+    let (line, _given, _said) = line();
+    line.say("One.").unwrap();
+    line.stop().unwrap();
+    later(&line, SOON);
+    let why = line.say("Two.").unwrap_err();
+    assert!(why.contains("hasn't come to an answer's end"), "{why}");
+    assert!(line.is_over());
+}
+
 /// An answer that's whole has to come to its end, and may take as long as
-/// there's more of it to say.
+/// there's more of it to say, or as nobody takes what was.
 #[test]
 fn one_that_falls_silent_is_over() {
-    let (mut line, _given, mut said) = line();
+    let (line, _given, mut said) = line();
     line.say("One.").unwrap();
     line.end().unwrap();
-    let patience = Duration::from_millis(400);
-    let began = Instant::now();
-    while began.elapsed() < patience * 2 {
+    for _ in 0..3 {
+        later(&line, SOON / 2);
         write(&mut said, b"\x02aa").unwrap();
-        assert_eq!(line.next(SOON, patience), Ok(Some(sound(b"aa"))));
-        std::thread::sleep(Duration::from_millis(10));
-        assert_eq!(line.next(Duration::ZERO, patience), Ok(None));
+        assert_eq!(line.next(SOON), Ok(Some(sound(b"aa"))));
     }
-    let why = line.next(SOON.min(patience * 2), patience).unwrap_err();
+    write(&mut said, b"\x02bb").unwrap();
+    while line.shared.state().came.is_empty() {
+        std::thread::yield_now();
+    }
+    later(&line, SOON * 2);
+    assert!(!line.is_done());
+    assert_eq!(line.next(Duration::ZERO), Ok(Some(sound(b"bb"))));
+    assert_eq!(line.next(Duration::ZERO), Ok(None));
+    later(&line, SOON);
+    let why = line.next(Duration::ZERO).unwrap_err();
     assert!(why.contains("hasn't come to an answer's end"), "{why}");
+}
+
+/// Waiting for more is no longer than it has left.
+#[test]
+fn a_wait_ends_when_its_time_does() {
+    let (to, from) = (
+        hatchling_sys::pipe().unwrap(),
+        hatchling_sys::pipe().unwrap(),
+    );
+    let patience = Duration::from_millis(50);
+    let line = Line::over(File::from(to.1), File::from(from.0), patience);
+    write(&mut File::from(from.1.try_clone().unwrap()), b"").unwrap();
+    assert_eq!(line.ready(SOON), Ok(true));
+    line.say("One.").unwrap();
+    line.end().unwrap();
+    let began = Instant::now();
+    line.next(SOON * 3).unwrap_err();
+    assert!(began.elapsed() < SOON);
+}
+
+/// What nobody takes waits, so much and no more: the cell waits then too.
+#[test]
+fn sound_waits_until_its_taken() {
+    let (line, _given, mut said) = line();
+    line.say("One.").unwrap();
+    let all = SOUNDS_WAITING * 2;
+    let sounds = std::thread::spawn(move || {
+        for _ in 0..all {
+            write(&mut said, b"\x02aa").unwrap();
+        }
+        said
+    });
+    let _said = sounds.join().unwrap();
+    for _ in 0..all {
+        assert!(line.shared.state().came.len() <= SOUNDS_WAITING);
+        assert_eq!(line.next(SOON), Ok(Some(sound(b"aa"))));
+    }
+    assert_eq!(line.next(Duration::ZERO), Ok(None));
 }
 
 #[test]
 fn what_it_shouldnt_say_ends_it() {
-    let given: fn(&mut Line) = |line| line.say("One.").unwrap();
-    let nothing: fn(&mut Line) = |_| ();
+    let given: fn(&Line) = |line| line.say("One.").unwrap();
+    let nothing: fn(&Line) = |_| ();
     let unasked = "what it wasn't asked to";
     for (before, came, why) in [
         (nothing, b"\x02aa".to_vec(), unasked),
@@ -172,58 +294,67 @@ fn what_it_shouldnt_say_ends_it() {
         (given, b"\x03\xff".to_vec(), "isn't text"),
         (given, vec![SOUND; SOUNDS + 2], "96002 bytes, and 96001"),
     ] {
-        let (mut line, _given, mut said) = line();
-        before(&mut line);
-        write(&mut said, &came).unwrap();
-        let told = line.next(SOON, SOON).unwrap_err();
+        let (line, _given, mut said) = line();
+        before(&line);
+        // One that's too long is refused before all of it is written.
+        let _ = write(&mut said, &came);
+        let told = line.next(SOON).unwrap_err();
         assert!(told.contains(why), "{told}");
-        assert!(line.over, "{told}");
+        assert!(line.is_over(), "{told}");
     }
-    let (mut line, _given, mut said) = line();
+    let (line, _given, mut said) = line();
     line.say("One.").unwrap();
     write(&mut said, &[SOUND].repeat(SOUNDS + 1)).unwrap();
-    assert_eq!(line.next(SOON, SOON), Ok(Some(sound(&vec![SOUND; SOUNDS]))));
+    assert_eq!(line.next(SOON), Ok(Some(sound(&vec![SOUND; SOUNDS]))));
 }
 
 #[test]
 fn one_that_isnt_ready_says_so_and_goes_on() {
     let (_given, to) = hatchling_sys::pipe().unwrap();
     let (from, said) = hatchling_sys::pipe().unwrap();
-    let mut line = Line::over(File::from(to), File::from(from));
+    let line = Line::over(File::from(to), File::from(from), SOON);
     assert_eq!(line.ready(Duration::ZERO), Ok(false));
     for why in [
         line.say("One.").unwrap_err(),
         line.end().unwrap_err(),
-        line.next(SOON, SOON).unwrap_err(),
+        line.next(SOON).unwrap_err(),
     ] {
         assert_eq!(why, "the speaker isn't ready yet");
     }
-    assert!(!line.over && !line.open);
+    assert!(!line.is_over() && !open(&line));
     let mut said = File::from(said);
     write(&mut said, b"").unwrap();
     assert_eq!(line.ready(SOON), Ok(true));
     assert_eq!(line.ready(Duration::ZERO), Ok(true));
     drop(said);
     line.say("One.").unwrap();
-    let why = line.next(SOON, SOON).unwrap_err();
+    let why = line.next(SOON).unwrap_err();
     assert!(why.contains("the speaker ended"), "{why}");
     // One that speaks before it's ready never is.
     let (_given, to) = hatchling_sys::pipe().unwrap();
     let (from, said) = hatchling_sys::pipe().unwrap();
-    let mut line = Line::over(File::from(to), File::from(from));
+    let line = Line::over(File::from(to), File::from(from), SOON);
     write(&mut File::from(said), b"\x02aa").unwrap();
     let why = line.ready(SOON).unwrap_err();
     assert!(why.contains("3 bytes, and 0"), "{why}");
 }
 
-/// The broker never waits for it to take an answer.
+/// The broker never waits for it to take an answer. One given a word at a time,
+/// as fast as can be, is no reason to end it.
 #[test]
 fn one_that_takes_nothing_is_over() {
-    let (mut line, _given, _said) = line();
-    let long = "x".repeat(1000);
-    let refused = (0..PIECES + 1000).find_map(|_| line.say(&long).err());
-    assert_eq!(refused.unwrap(), "the speaker takes no more");
-    assert!(line.over);
+    let (line, mut given, _said) = line();
+    for _ in 0..20_000 {
+        line.say("word ").unwrap();
+    }
+    for _ in 0..20_000 {
+        assert_eq!(piece(&mut given), b"\x05word ");
+    }
+    let long = "x".repeat(60_000);
+    let told = (0..40).map_while(|_| line.say(&long).ok()).count();
+    // A megabyte, and one more that's being written.
+    assert!((16..=17).contains(&told), "{told}");
+    assert!(line.is_over());
 }
 
 #[test]
@@ -233,7 +364,7 @@ fn a_long_text_is_given_in_pieces_of_whole_characters() {
     assert_eq!(cut("four", 4), ["four"]);
     assert_eq!(cut("fives", 4), ["five", "s"]);
     assert_eq!(cut("aé€𝄞b", 4), ["aé", "€", "𝄞", "b"]);
-    let (mut line, mut given, _said) = line();
+    let (line, mut given, _said) = line();
     let long = "é".repeat(TEXT);
     let writes = std::thread::spawn(move || {
         line.say(&long).unwrap();
