@@ -45,6 +45,7 @@ use crate::harness_tree::{HARNESS_TREE_SUBCOMMAND, harness_tree_main};
 use crate::keeper::{VAULT_KEEPER_SUBCOMMAND, vault_keeper_main};
 use crate::skill_run::{SKILL_CELL_SUBCOMMAND, skill_cell_main};
 use crate::spawner::{ROOM_MOUNT_SUBCOMMAND, SPAWNER_SUBCOMMAND, spawner_main};
+use crate::speech_cell::{SPEECH_CELL_SUBCOMMAND, speech_cell_main};
 use crate::speech_files::{SPEECH_FETCH_SUBCOMMAND, fetch_main};
 use crate::vault_keyring::run_keyring;
 use crate::{AGENT_RUN_SUBCOMMAND, agent_run_main, run_operator};
@@ -60,12 +61,13 @@ pub type HelperMain = fn(&[String]) -> ExitCode;
 /// The one list of them, each with what it runs. `hatchling`, which is the
 /// broker too, hands on what's here: a helper left out works in neither
 /// program, so it can't work in one and fail in the other.
-pub const HELPERS: [(&str, HelperMain); 9] = [
+pub const HELPERS: [(&str, HelperMain); 10] = [
     (SKILL_CELL_SUBCOMMAND, |rest| skill_cell_main(first(rest))),
     (AGENT_RUN_SUBCOMMAND, |rest| agent_run_main(first(rest))),
     (BROWSER_CELL_SUBCOMMAND, |rest| {
         browser_cell_main(first(rest))
     }),
+    (SPEECH_CELL_SUBCOMMAND, |rest| speech_cell_main(first(rest))),
     (HARNESS_TREE_SUBCOMMAND, harness_tree_main),
     (VAULT_KEEPER_SUBCOMMAND, |_| vault_keeper_main()),
     (EGRESS_AUTHORITY_SUBCOMMAND, |_| egress_authority_main()),
@@ -335,7 +337,10 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
         ] => args.len() == 1,
         ["vault-audit", "log", count] => count.parse::<usize>().is_ok(),
         [
-            SKILL_CELL_SUBCOMMAND | AGENT_RUN_SUBCOMMAND | BROWSER_CELL_SUBCOMMAND,
+            SKILL_CELL_SUBCOMMAND
+            | AGENT_RUN_SUBCOMMAND
+            | BROWSER_CELL_SUBCOMMAND
+            | SPEECH_CELL_SUBCOMMAND,
             ..,
         ] => args.len() <= 2,
         _ => false,
@@ -396,6 +401,7 @@ mod tests {
             SKILL_CELL_SUBCOMMAND,
             AGENT_RUN_SUBCOMMAND,
             BROWSER_CELL_SUBCOMMAND,
+            SPEECH_CELL_SUBCOMMAND,
         ] {
             assert_eq!(
                 main("hatchling-broker", &args(&[helper])),
@@ -570,6 +576,7 @@ mod tests {
             args(&["voice", "off"]),
             args(&["voice", "status"]),
             args(&[SKILL_CELL_SUBCOMMAND]),
+            args(&[SPEECH_CELL_SUBCOMMAND, "/spec"]),
             args(&[ROOM_MOUNT_SUBCOMMAND]),
             args(&[AGENT_RUN_SUBCOMMAND, "/spec"]),
             args(&[BROWSER_DIGEST_SUBCOMMAND, "/opt/chrome/chrome"]),
@@ -629,6 +636,7 @@ mod tests {
             args(&["doctor", "--fix"]),
             args(&["doctor", "--env", "/a", "/b"]),
             args(&[SKILL_CELL_SUBCOMMAND, "/spec", "extra"]),
+            args(&[SPEECH_CELL_SUBCOMMAND, "/spec", "extra"]),
         ] {
             assert!(!valid_args(&given), "{given:?}");
         }

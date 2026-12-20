@@ -240,7 +240,14 @@ pub mod skill_run;
 pub mod skills;
 pub mod space_ops;
 pub mod spawner;
+pub mod speech_cell;
 pub mod speech_files;
+#[allow(
+    unreachable_pub,
+    reason = "the speech program's own file, the same in both"
+)]
+#[path = "speech/wire.rs"]
+mod speech_wire;
 pub mod subagent_ops;
 pub mod sweep;
 pub mod trace_store;

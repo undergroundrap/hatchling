@@ -1,4 +1,4 @@
-//! The listener: the words in a recording, by the Parakeet model
+//! The listener: the words in a recording, by the Parakeet Ultra model
 //! (`hatchling-broker`'s `speech_files.rs` pins its files).
 
 use std::path::Path;

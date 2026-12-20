@@ -398,9 +398,10 @@ fn sign_ins_for(
         .map(String::from)
 }
 
-/// A browser cell's helper, under the backend's supervision. Dropped, it's
-/// killed and reaped, and its cell dies with it.
-struct Helper {
+/// A long-lived cell's helper, a browser's or the listener's, under the
+/// backend's supervision. Dropped, it's killed and reaped, and its cell dies
+/// with it.
+pub(crate) struct Helper {
     process: Process,
     errors: Option<JoinHandle<Vec<u8>>>,
 }
@@ -424,22 +425,23 @@ impl Helper {
             crate::spawner::Input::Fd(OwnedFd::from(channel)),
             false,
         )?;
-        let mut pipe = started.stderr;
+        Ok(Self::of(started.process, started.stderr))
+    }
+
+    /// The helper that runs as `process`, with what it says on `stderr` kept.
+    pub(crate) fn of(process: Process, mut stderr: std::fs::File) -> Self {
         let errors = Some(std::thread::spawn(move || {
             let mut kept = Vec::new();
-            let _ = (&mut pipe).take(STDERR_KEEP).read_to_end(&mut kept);
+            let _ = (&mut stderr).take(STDERR_KEEP).read_to_end(&mut kept);
             // Keep draining so the helper can never block on stderr.
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
             kept
         }));
-        Ok(Self {
-            process: started.process,
-            errors,
-        })
+        Self { process, errors }
     }
 
     /// `reason`, with what the helper said, once it's killed and reaped.
-    fn failed(mut self, reason: &str) -> String {
+    pub(crate) fn failed(mut self, reason: &str) -> String {
         self.stop();
         let said = self
             .errors
@@ -452,7 +454,7 @@ impl Helper {
     /// `reason`, with what the helper said if it has ended, waiting a
     /// moment for it to: a cell that dies says why in the broker's log.
     /// One still running is left to run.
-    fn ended_saying(&mut self, reason: &str) -> String {
+    pub(crate) fn ended_saying(&mut self, reason: &str) -> String {
         let deadline = Instant::now() + SAID_WAIT;
         // Its words are all in once its stderr closes, which it does as it
         // ends.
@@ -470,7 +472,7 @@ impl Helper {
         worded(reason, &said)
     }
 
-    fn stop(&self) {
+    pub(crate) fn stop(&self) {
         let _ = self.process.terminate();
         let _ = self.process.wait_deadline(REAP_AFTER_KILL);
     }

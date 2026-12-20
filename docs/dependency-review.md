@@ -633,6 +633,17 @@ own. It brings nothing new: it was already in the tree, through `curve25519-dale
 
 What holds them: the workflow's token can only read the repository. What the workflow saves is the corpus cache, from a passing run on main, which only later fuzz runs read, and a failing run's inputs, kept 14 days for whoever looks into it. The targets are built with the pinned nightly in `fuzz/rust-toolchain.toml`.
 
+## The speech workspace
+
+`speech/` holds the speech program (WO-049) in a workspace of its own: its engine needs Rust 1.91, newer than the rest of Hatchling promises, and its crates stay out of the lock file of the programs that hold keys. `cargo deny` runs on it in the `speech` workflow, under the root's own rules (`speech/deny.toml`; a test holds the two the same), with one licence more, Zlib. It isn't part of a release yet.
+
+- **`tract-onnx`** and **`tract-linalg`** (0.23.12, MIT or Apache-2.0): the engine that runs the listener's model, in Rust, first made at Sonos. Chosen over ONNX Runtime and the C++ engines since nothing has to be downloaded to build it and nothing in it is a library of its own to keep up to date. Pinned exactly, because the model was checked against this version. They bring about a hundred crates, nearly all small ones for numbers, arrays and parsing (`ndarray`, `num-*`, `rustfft`, `prost`, `nom`, `rayon`).
+- **`anyhow`** (1, MIT or Apache-2.0): errors with a reason. Already the engine's.
+
+`tract-linalg`'s build script compiles the assembly it carries with the machine's own compiler, and downloads nothing. The engine, unlike the rest of Hatchling, has a lot of `unsafe` Rust and that assembly, and it works on sound anyone near the microphone can make.
+
+What holds it: the program runs only in a cell of its own (`speech_cell.rs`), with its input, its output and its models, read-only. It has no network, no way to the broker and no file to write. Its own syscall filter gives it threads and memory, and no socket and no other program, and it's killed past its share of memory, or after an hour as any cell is. What it can still do: say words that weren't said. They're shown to the owner as they were heard, and approve nothing.
+
 ## The Room's image
 
 The agent's own computer runs a read-only system image built by `scripts/room-image.sh` (Debian 13 from a dated snapshot, its signed indexes pinned by SHA-256), with Node and Python wheels pinned by hash (`scripts/room-image-wheels.lock`). None of it is a crate, so `cargo deny` doesn't check it; the image's SBOM and package inventory list it, release by release ([Verifying a release](releasing.md#room-system-image)).

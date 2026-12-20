@@ -1,8 +1,19 @@
-//! What goes between Hatchling's broker and this program, over the program's
-//! input and output: pieces, each its length in four bytes, the lowest first,
-//! and then that many bytes.
+//! What goes between Hatchling's broker and its speech program, over the
+//! program's input and output: pieces, each its length in four bytes, the
+//! lowest first, and then that many bytes. An empty one says it's ready.
+//!
+//! Both programs have this file, the same in each, and a test of the speech
+//! program's holds them to it.
 
 use std::io::{Error, ErrorKind, Read, Write};
+
+/// A second of sound, in bytes: 16,000 samples of 16 bits.
+pub const SECOND: usize = 32_000;
+/// The longest recording taken at once, in bytes: a minute.
+pub const MOST: usize = 1_920_000;
+/// How an answer starts: with the words heard after it, or with why none were.
+pub const HEARD: u8 = 0;
+pub const UNHEARD: u8 = 1;
 
 /// The next piece, which may be at most `most` bytes. None when there are no
 /// more.

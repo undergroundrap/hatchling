@@ -405,6 +405,10 @@ pub enum Filter {
     /// descriptors between its own processes, and shared memory. Its cell
     /// is a CLI cell's in every other way.
     Browser,
+    /// What a speech program needs (WO-049): to read its models, its input
+    /// and its output, and to compute on several threads. No sockets, and no
+    /// other process.
+    Speech,
 }
 
 impl Filter {

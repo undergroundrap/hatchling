@@ -11,14 +11,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use hatchling_speech::listener::Listener;
-use hatchling_speech::sound::{RATE, from_bytes};
-use hatchling_speech::wire;
-
-/// The longest recording taken at once, in bytes: a minute.
-const MOST: usize = 60 * RATE * 2;
-/// How an answer starts.
-const HEARD: u8 = 0;
-const UNHEARD: u8 = 1;
+use hatchling_speech::sound::from_bytes;
+use hatchling_speech::wire::{self, HEARD, MOST, UNHEARD};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

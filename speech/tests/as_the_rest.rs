@@ -42,6 +42,21 @@ fn its_rules_for_what_it_depends_on_are_the_roots() {
     }
 }
 
+/// The broker speaks to it in the pieces it speaks in.
+#[test]
+fn its_pieces_are_the_brokers() {
+    let text = |path: &str| {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        std::fs::read_to_string(path).unwrap_or_default()
+    };
+    for file in ["wire.rs", "wire_tests.rs"] {
+        let own = text(&format!("src/{file}"));
+        assert!(own.len() > 500, "{file}");
+        let brokers = text(&format!("../crates/hatchling-broker/src/speech/{file}"));
+        assert!(own == brokers, "{file} isn't the broker's");
+    }
+}
+
 #[test]
 fn its_version_and_author_are_the_roots() {
     let root = section("../Cargo.toml", "[workspace.package]");

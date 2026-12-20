@@ -299,8 +299,8 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("fchmodat2", 452),
 ];
 
-/// ARM's numbers, for the agent's profile alone: the others' calls haven't
-/// been tried there. A test holds both tables to the `libc` crate's.
+/// ARM's numbers, for the agent's profile and speech's: the others' calls
+/// haven't been tried there. A test holds both tables to the `libc` crate's.
 #[cfg(target_arch = "aarch64")]
 const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("read", 63),
@@ -345,9 +345,15 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("recvfrom", 207),
     ("fcntl", 25),
     ("faccessat", 48),
-    // Answered "not here" (see `SeccompProfile::agent`).
+    // Answered "not here" (see `SeccompProfile::agent`), but for speech's
+    // `madvise`.
     ("madvise", 233),
     ("uname", 160),
+    // Speech's threads (see `SeccompProfile::speech`).
+    ("sched_yield", 124),
+    ("clone", 220),
+    ("clone3", 435),
+    ("prctl", 167),
     // Allowed to no cell: the probes name them.
     ("unshare", 97),
     ("bind", 200),
@@ -427,6 +433,54 @@ struct Rule {
     otherwise: Refusal,
 }
 
+/// What each architecture has of its own, for the C library and the standard
+/// one: ARM has no `arch_prctl`, and the other two go by other names there.
+/// `restart_syscall` is how `x86_64` goes on with a `poll` after the process
+/// was stopped or frozen, as when the machine sleeps; ARM's `ppoll` goes on as
+/// itself. It can only resume the caller's own interrupted call, here one
+/// already allowed (#1365).
+#[cfg(target_arch = "x86_64")]
+const ARCH_CALLS: [&str; 4] = ["arch_prctl", "access", "poll", "restart_syscall"];
+#[cfg(target_arch = "aarch64")]
+const ARCH_CALLS: [&str; 2] = ["faccessat", "ppoll"];
+
+/// What a speech program may call, whatever it asks for
+/// ([`SeccompProfile::speech`]).
+const SPEECH_CALLS: [&str; 32] = [
+    "read",
+    "write",
+    "openat",
+    "close",
+    "fstat",
+    "fstatat",
+    "statx",
+    "lseek",
+    "pread64",
+    "mmap",
+    "mprotect",
+    "munmap",
+    "mremap",
+    "madvise",
+    "brk",
+    "rt_sigaction",
+    "rt_sigprocmask",
+    "rt_sigreturn",
+    "sigaltstack",
+    "execve",
+    "exit",
+    "exit_group",
+    "getpid",
+    "gettid",
+    "getrandom",
+    "futex",
+    "sched_yield",
+    "sched_getaffinity",
+    "clock_gettime",
+    "set_tid_address",
+    "set_robust_list",
+    "rseq",
+];
+
 /// A seccomp allowlist profile under construction.
 #[derive(Debug, Clone, Default)]
 pub struct SeccompProfile {
@@ -441,6 +495,13 @@ pub struct SeccompProfile {
 // 0x0200_0000, NEWUTS 0x0400_0000, NEWIPC 0x0800_0000, NEWUSER
 // 0x1000_0000, NEWPID 0x2000_0000, NEWNET 0x4000_0000.
 const CLONE_NAMESPACES: u32 = 0x7E02_0000;
+/// Exactly what glibc starts a thread with: the process's memory, files,
+/// signals and group, shared (`CLONE_VM`, `FS`, `FILES`, `SIGHAND`, `THREAD`,
+/// `SYSVSEM`, `SETTLS`, `PARENT_SETTID` and `CHILD_CLEARTID`). A process of
+/// its own lacks `CLONE_THREAD`.
+const CLONE_A_THREAD: u32 = 0x003D_0F00;
+/// `prctl`'s request to name a thread.
+const PR_SET_NAME: u32 = 15;
 const AF_INET: u32 = 2;
 const EPERM: u32 = 1;
 /// Every `prlimit64` resource but `RLIMIT_CORE` (4): glibc and std read
@@ -831,17 +892,7 @@ impl SeccompProfile {
         ] {
             profile.allow(name)?;
         }
-        // What each architecture has of its own: ARM has no `arch_prctl`,
-        // and the other two go by other names there.
-        // `restart_syscall` is how x86_64 goes on with a `poll` after the process
-        // was stopped or frozen, as when the machine sleeps; ARM's `ppoll` goes
-        // on as itself. It can only resume the caller's own interrupted call,
-        // here one already allowed (#1365).
-        #[cfg(target_arch = "x86_64")]
-        let own = ["arch_prctl", "access", "poll", "restart_syscall"];
-        #[cfg(target_arch = "aarch64")]
-        let own = ["faccessat", "ppoll"];
-        for name in own {
+        for name in ARCH_CALLS {
             profile.allow(name)?;
         }
         // On ARM glibc's allocator asks for huge pages as its heap grows
@@ -946,6 +997,61 @@ impl SeccompProfile {
         for (name, errno) in BROWSER_PROBES {
             profile.allow_if(name, Check::Never, Refusal::Errno(errno))?;
         }
+        Ok(profile)
+    }
+
+    /// A speech program's profile (WO-049), on both architectures: what
+    /// `hatchling-speech` was traced making as it read its models and heard
+    /// recordings (2026-12-19), and what the standard and C libraries fall
+    /// back to. It computes on several threads, and talks only over its
+    /// input and output.
+    ///
+    /// What turns sound from outside into words is what a crafted recording
+    /// would take over, so there's less here than the agent has: no socket
+    /// of any kind, and nothing that sends or receives on one.
+    ///
+    /// - `clone` starts a thread, with glibc's own flags, and never a
+    ///   process: that is the kill. `clone3`, whose flags the filter can't
+    ///   read, answers `ENOSYS`, and glibc goes back to `clone`.
+    /// - `prctl` names a thread, and nothing else.
+    ///
+    /// # Errors
+    ///
+    /// As [`SeccompProfile::agent`].
+    pub fn speech() -> Result<Self, Error> {
+        let mut profile = Self::default();
+        for name in SPEECH_CALLS.iter().chain(&ARCH_CALLS) {
+            profile.allow(name)?;
+        }
+        profile.allow_if(
+            "clone",
+            Check::OneOf {
+                arg: 0,
+                values: vec![CLONE_A_THREAD],
+            },
+            Refusal::Kill,
+        )?;
+        profile.refuse("clone3", ENOSYS)?;
+        profile.allow_if(
+            "prctl",
+            Check::OneOf {
+                arg: 0,
+                values: vec![PR_SET_NAME],
+            },
+            Refusal::Errno(EPERM),
+        )?;
+        profile.allow_if(
+            "prlimit64",
+            Check::OneOfOrNull {
+                arg: 1,
+                values: LIMITS_BUT_CORE.to_vec(),
+                null: 2,
+            },
+            Refusal::Errno(EPERM),
+        )?;
+        // As the agent's: the host's name and its kernel's version.
+        #[cfg(target_arch = "aarch64")]
+        profile.refuse("uname", ENOSYS)?;
         Ok(profile)
     }
 
@@ -3294,6 +3400,77 @@ mod tests {
             .collect();
         expected.sort_unstable();
         assert_eq!(SeccompProfile::agent().unwrap().allowed_numbers(), expected);
+    }
+
+    /// Speech's, on every machine: the calls it may make, and those it's held
+    /// to a rule for. Nothing that opens a socket, or uses one.
+    #[test]
+    fn a_speech_program_may_make_these_calls_alone() {
+        let number = |name: &str| syscall_number(name).unwrap();
+        let numbers = |names: &str| {
+            let mut numbers: Vec<u32> = names.split_whitespace().map(number).collect();
+            numbers.sort_unstable();
+            numbers
+        };
+        let every = "read write openat close fstat fstatat statx lseek pread64 mmap mprotect \
+                     munmap mremap madvise brk rt_sigaction rt_sigprocmask rt_sigreturn \
+                     sigaltstack execve exit exit_group getpid gettid getrandom futex \
+                     sched_yield sched_getaffinity clock_gettime set_tid_address \
+                     set_robust_list rseq clone prctl prlimit64";
+        #[cfg(target_arch = "x86_64")]
+        let (own, refused) = ("arch_prctl access poll restart_syscall", "clone3");
+        #[cfg(target_arch = "aarch64")]
+        let (own, refused) = ("faccessat ppoll", "clone3 uname");
+        let profile = SeccompProfile::speech().unwrap();
+        assert_eq!(
+            profile.allowed_numbers(),
+            numbers(&format!("{every} {own}"))
+        );
+        assert_eq!(
+            profile.ruled_numbers(),
+            numbers(&format!("clone prctl prlimit64 {refused}"))
+        );
+        for name in ["socket", "connect", "sendto", "recvfrom"] {
+            assert!(!profile.allowed_numbers().contains(&number(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_speech_program_starts_threads_and_no_process() {
+        let program = SeccompProfile::speech().unwrap().build().unwrap();
+        let no = [0_u64; 6];
+        let clone = |flags: u64| call(&program, "clone", [flags, 0, 0, 0, 0, 0]);
+        let thread = 0x003D_0F00;
+        assert_eq!(clone(thread), SECCOMP_RET_ALLOW);
+        // A fork, what a program is started with, nothing, a thread outside
+        // the process's own, and one in a new user namespace.
+        for flags in [
+            0x0120_0011,
+            0x4111,
+            0,
+            thread - 0x0001_0000,
+            thread + 0x1000_0000,
+        ] {
+            assert_eq!(clone(flags), SECCOMP_RET_KILL_PROCESS, "{flags:#x}");
+        }
+        let refused = |errno| SECCOMP_RET_ERRNO + errno;
+        assert_eq!(call(&program, "clone3", no), refused(ENOSYS));
+        let prctl = |option| call(&program, "prctl", [option, 0, 0, 0, 0, 0]);
+        assert_eq!(prctl(15), SECCOMP_RET_ALLOW);
+        for option in [0, 1, 4, 22, 38] {
+            assert_eq!(prctl(option), refused(EPERM), "{option}");
+        }
+        for family in [AF_UNIX, AF_INET] {
+            assert_eq!(
+                call(&program, "socket", [u64::from(family), 1, 0, 0, 0, 0]),
+                SECCOMP_RET_KILL_PROCESS
+            );
+        }
+        // It reads any limit, and never moves the core one.
+        let limit = |what, new| call(&program, "prlimit64", [0, what, new, 1, 0, 0]);
+        assert_eq!(limit(4, 0), SECCOMP_RET_ALLOW);
+        assert_eq!(limit(4, 1), refused(EPERM));
+        assert_eq!(limit(3, 1), SECCOMP_RET_ALLOW);
     }
 
     /// The agent's, on every machine: its sockets, its limits, and what ARM's

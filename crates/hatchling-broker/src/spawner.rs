@@ -9,7 +9,7 @@
 //! makes a socket pair and sends the spawner one end.
 //!
 //! On a connection the broker asks one thing:
-//! - **A helper** (`agent-run`, `skill-cell`, `browser-cell`), with its
+//! - **A helper** (`agent-run`, `skill-cell`, `browser-cell`, `speech-cell`), with its
 //!   cell spec, its run's private directory, and its three stdio
 //!   descriptors ([`Spawner::helper`]). The spawner holds the spec to its
 //!   own policy ([`Policy`]) before anything else, writes it to the run's
@@ -114,6 +114,9 @@ pub enum HelperKind {
     SkillCell,
     /// A browser's cell ([`crate::browser_cell::BROWSER_CELL_SUBCOMMAND`]).
     BrowserCell,
+    /// The cell that hears the owner
+    /// ([`crate::speech_cell::SPEECH_CELL_SUBCOMMAND`]).
+    SpeechCell,
 }
 
 impl HelperKind {
@@ -124,12 +127,24 @@ impl HelperKind {
             Self::AgentRun => crate::AGENT_RUN_SUBCOMMAND,
             Self::SkillCell => crate::skill_run::SKILL_CELL_SUBCOMMAND,
             Self::BrowserCell => crate::browser_cell::BROWSER_CELL_SUBCOMMAND,
+            Self::SpeechCell => crate::speech_cell::SPEECH_CELL_SUBCOMMAND,
         }
     }
 
     /// Whether `config` is a cell this helper starts: what each helper
     /// checks of its own spec, checked first by the spawner.
-    const fn starts(self, config: &CellConfig) -> bool {
+    pub(crate) const fn starts(self, config: &CellConfig) -> bool {
+        // A speech cell is that and nothing else: whatever another kind of
+        // cell is given, it isn't.
+        if config.is_speech_cell() {
+            return matches!(self, Self::SpeechCell)
+                && config.skill_code.is_none()
+                && config.harness.is_none()
+                && config.browser.is_none()
+                && config.scheduled.is_none()
+                && config.sign_ins_for.is_none()
+                && !config.connected;
+        }
         match self {
             Self::AgentRun => {
                 !config.is_skill_cell()
@@ -138,6 +153,7 @@ impl HelperKind {
             }
             Self::SkillCell => config.skill_code.is_some(),
             Self::BrowserCell => config.browser.is_some(),
+            Self::SpeechCell => false,
         }
     }
 }
@@ -273,6 +289,7 @@ impl Paths {
 fn host_paths(config: &CellConfig) -> Vec<PathBuf> {
     let mut paths = vec![config.agent_bin.clone()];
     paths.extend(config.skill_code.clone());
+    paths.extend(config.speech.clone());
     if let Some(harness) = &config.harness {
         paths.extend([harness.work.clone(), harness.scratch.clone()]);
         if let Some(network) = &harness.network {
@@ -297,6 +314,7 @@ fn host_paths(config: &CellConfig) -> Vec<PathBuf> {
 fn host_paths_mut(config: &mut CellConfig) -> Vec<&mut PathBuf> {
     let mut paths = vec![&mut config.agent_bin];
     paths.extend(config.skill_code.as_mut());
+    paths.extend(config.speech.as_mut());
     if let Some(harness) = &mut config.harness {
         paths.extend([&mut harness.work, &mut harness.scratch]);
         if let Some(network) = &mut harness.network {
@@ -349,7 +367,7 @@ pub(crate) struct Policy {
     /// agent's identity, which the configuration may set apart from a
     /// skill cell's.
     agent: RunsAs,
-    /// Every cell's limits, but a browser cell's.
+    /// Every cell's limits, but a browser's and a speech cell's.
     limits: CellLimits,
     /// The delegated group a cell's group is made in, if any.
     cgroup: Option<PathBuf>,
@@ -359,6 +377,11 @@ pub(crate) struct Policy {
     /// a run cell runs: a program of the broker's own choosing in its place
     /// would act with the run's grants. None configured, none runs.
     agent_program: Option<PathBuf>,
+    /// The speech program (`HATCHLING_SPEECH`, resolved), the only one a
+    /// speech cell runs, and the only models it's given. No other cell may be
+    /// given either.
+    speech_program: Option<PathBuf>,
+    speech_models: PathBuf,
     /// Where approved deliveries are written, if anywhere: the owner's
     /// workspace.
     workspace: Option<PathBuf>,
@@ -399,6 +422,8 @@ impl Policy {
             cgroup: reference.cgroup.clone(),
             paths,
             agent_program: None,
+            speech_program: None,
+            speech_models: crate::speech_cell::models().to_path_buf(),
             workspace: None,
             owner: crate::owner::recorded(),
             room,
@@ -486,6 +511,7 @@ impl Policy {
         };
         Ok(Self {
             agent_program: agent_program.map(resolve),
+            speech_program: crate::speech_cell::speech_program(get)?.map(resolve),
             workspace: config.artifacts.workspace,
             owner: crate::owner::owner()?,
             ..Self::of(&reference, agent, paths, room)
@@ -512,16 +538,16 @@ impl Policy {
         {
             return Err(String::from("its program isn't the configured agent's"));
         }
-        if !config.is_skill_cell() && !config.connected {
+        if !config.is_skill_cell() && !config.is_speech_cell() && !config.connected {
             return Err(String::from("a cell with an endpoint"));
         }
         if config.sign_ins_for.is_some() && helper != HelperKind::BrowserCell {
             return Err(String::from("sign-ins for a cell that isn't a browser"));
         }
-        let limits = if helper == HelperKind::BrowserCell {
-            crate::browser_session::browser_limits()
-        } else {
-            self.limits
+        let limits = match helper {
+            HelperKind::BrowserCell => crate::browser_session::browser_limits(),
+            HelperKind::SpeechCell => crate::speech_cell::speech_limits(),
+            HelperKind::AgentRun | HelperKind::SkillCell => self.limits,
         };
         if config.limits != limits {
             return Err(String::from("its limits aren't the configured ones"));
@@ -529,12 +555,27 @@ impl Policy {
         // The cell's group is the spawner's to make, in the delegated one.
         match (&self.cgroup, &config.cgroup) {
             (Some(parent), Some(group)) if group == parent => {}
-            (None, None) if helper != HelperKind::BrowserCell => {}
+            (None, None) if !matches!(helper, HelperKind::BrowserCell | HelperKind::SpeechCell) => {
+            }
             _ => return Err(String::from("its group isn't the delegated group")),
+        }
+        if let Some(models) = &config.speech {
+            return self.speech(&config.agent_bin, models);
         }
         host_paths(config)
             .iter()
             .try_for_each(|path| self.paths.allow(path))
+    }
+
+    /// Whether a speech cell may run `program` on `models`: why not, if not.
+    fn speech(&self, program: &Path, models: &Path) -> Result<(), String> {
+        if self.speech_program.as_deref() != Some(program) {
+            return Err(String::from("its program isn't the configured speech one"));
+        }
+        if resolved(&self.speech_models).as_deref() != Ok(models) {
+            return Err(String::from("its models aren't the ones voice on gets"));
+        }
+        Ok(())
     }
 }
 
@@ -4953,6 +4994,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(HelperKind::AgentRun.subcommand(), "agent-run");
         assert_eq!(HelperKind::SkillCell.subcommand(), "skill-cell");
         assert_eq!(HelperKind::BrowserCell.subcommand(), "browser-cell");
+        assert_eq!(HelperKind::SpeechCell.subcommand(), "speech-cell");
     }
 
     /// A helper the spawner starts runs on the broker's descriptors, in a
@@ -5411,6 +5453,146 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(policy.check(HelperKind::AgentRun, &connected_run), Ok(()));
     }
 
+    /// The speech cell `hatchling-broker voice on` and the settings make, and
+    /// the policy that takes it: its models are in `dir`.
+    fn speech_cell(dir: &Path) -> (CellConfig, Policy) {
+        let cell = CellConfig::speech(
+            "speech",
+            crate::CellIds::Own,
+            PathBuf::from("/opt/speech"),
+            dir.to_path_buf(),
+            PathBuf::from("/group"),
+        )
+        .unwrap();
+        let policy = Policy {
+            speech_program: Some(cell.agent_bin.clone()),
+            speech_models: dir.to_path_buf(),
+            cgroup: Some(PathBuf::from("/group")),
+            ..policy()
+        };
+        (cell, policy)
+    }
+
+    /// A change to a cell's configuration.
+    type Change<'a> = &'a dyn Fn(&mut CellConfig);
+
+    /// WO-049: a speech cell runs the configured program on the models `voice
+    /// on` gets, in a group, held to its own limits, and is nothing besides.
+    #[test]
+    fn a_speech_cell_is_the_configured_one_and_nothing_besides() {
+        let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap());
+        assert_eq!(policy.check(HelperKind::SpeechCell, &cell), Ok(()));
+        let refused = |change: &dyn Fn(&mut CellConfig)| {
+            let mut changed = cell.clone();
+            change(&mut changed);
+            policy.check(HelperKind::SpeechCell, &changed).unwrap_err()
+        };
+        let not_one = "not a cell speech-cell starts";
+        let dirs = crate::cell::HarnessDirs {
+            work: PathBuf::from("/work"),
+            scratch: PathBuf::from("/scratch"),
+            args: Vec::new(),
+            network: None,
+        };
+        let browser = crate::cell::BrowserDirs {
+            browser_dir: PathBuf::from("/browser"),
+            browser_name: String::from("chrome"),
+            fonts: None,
+            nss: Vec::new(),
+            ca_keys: Vec::new(),
+            relay: 2,
+            handoff: PathBuf::from("/browser.sock"),
+        };
+        let cases: [(Change<'_>, &str); 11] = [
+            (&|cell| cell.speech = None, not_one),
+            (&|cell| cell.connected = true, not_one),
+            (
+                &|cell| cell.skill_code = Some(PathBuf::from("/usr")),
+                not_one,
+            ),
+            (&|cell| cell.harness = Some(dirs.clone()), not_one),
+            (&|cell| cell.browser = Some(browser.clone()), not_one),
+            (&|cell| cell.sign_ins_for = Some(String::from("p")), not_one),
+            (
+                &|cell| cell.uid_base += 1,
+                "its identity isn't the configured cell's",
+            ),
+            (
+                &|cell| cell.limits.memory = None,
+                "its limits aren't the configured ones",
+            ),
+            (
+                &|cell| cell.cgroup = None,
+                "its group isn't the delegated group",
+            ),
+            (
+                &|cell| cell.agent_bin = PathBuf::from("/bin/sh"),
+                "its program isn't the configured speech one",
+            ),
+            (
+                &|cell| cell.speech = Some(PathBuf::from("/etc")),
+                "its models aren't the ones voice on gets",
+            ),
+        ];
+        for (change, why) in cases {
+            assert_eq!(refused(change), why);
+        }
+        // Where there's no group to hold it, none is started.
+        let mut free = cell.clone();
+        free.cgroup = None;
+        let ungrouped = Policy {
+            cgroup: None,
+            ..policy.clone()
+        };
+        assert_eq!(
+            ungrouped.check(HelperKind::SpeechCell, &free).unwrap_err(),
+            "its group isn't the delegated group"
+        );
+        let unnamed = Policy {
+            speech_program: None,
+            ..policy
+        };
+        assert_eq!(
+            unnamed.check(HelperKind::SpeechCell, &cell).unwrap_err(),
+            "its program isn't the configured speech one"
+        );
+    }
+
+    /// And no other cell is given what it has: its program, its models, or a
+    /// speech cell's own part.
+    #[test]
+    fn no_other_cell_is_given_the_speech_cells_parts() {
+        let (cell, policy) = speech_cell(&std::fs::canonicalize("/usr").unwrap());
+        for helper in [
+            HelperKind::AgentRun,
+            HelperKind::SkillCell,
+            HelperKind::BrowserCell,
+        ] {
+            let mut both = cell.clone();
+            both.skill_code = Some(PathBuf::from("/usr"));
+            both.connected = true;
+            assert_eq!(
+                policy.check(helper, &both).unwrap_err(),
+                format!("not a cell {} starts", helper.subcommand())
+            );
+        }
+        for path in [&cell.agent_bin, cell.speech.as_ref().unwrap()] {
+            assert!(policy.paths.allow(path).is_err(), "{path:?}");
+        }
+        assert_eq!(
+            host_paths(&cell),
+            [cell.agent_bin.clone(), PathBuf::from("/usr")]
+        );
+        let mut renamed = cell;
+        for path in host_paths_mut(&mut renamed) {
+            path.push("x");
+        }
+        assert_eq!(
+            host_paths(&renamed),
+            [PathBuf::from("/opt/speech/x"), PathBuf::from("/usr/x")]
+        );
+    }
+
     /// A run cell runs the configured agent's program and nothing else:
     /// it holds the vault channel, and the broker's own program in its
     /// place would have the grants' secrets. With none configured, no run
@@ -5803,6 +5985,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             ),
             ("HATCHLING_AGENT_BIN", String::from("/opt/hatchling/agent")),
             ("HATCHLING_HARNESS_TOOLS", String::from("/usr/bin/env")),
+            ("HATCHLING_SPEECH", String::from("/opt/hatchling/speech")),
         ]);
         let get = |key: &str| settings.get(key).cloned();
         let temp = PathBuf::from("/tmp/hatchling-policy-temp");
@@ -5816,6 +5999,10 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             std::collections::BTreeSet::from([PathBuf::from("/opt/hatchling/agent")])
         );
         assert!(read.paths.under.is_empty(), "no scheduler, no fonts");
+        // Nor is the speech program: no other cell may be given it.
+        let speech = (read.speech_program.as_deref(), read.speech_models.as_path());
+        let named = Some(Path::new("/opt/hatchling/speech"));
+        assert_eq!(speech, (named, crate::speech_cell::models()));
         let reference = CellConfig::skill_with("policy", get).unwrap();
         assert_eq!(read.skill.identity, reference.identity());
         assert_eq!(read.skill.broker_in_cell, reference.broker_uid_in_cell);
@@ -5873,17 +6060,19 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             );
         }
         // Settings that don't parse: no policy.
-        let broken = |key: &str| (key == "HATCHLING_SEARCH").then(|| String::from("bing"));
-        assert!(Policy::parse(&broken, temp.clone(), (owner, hatchling_sys::egid())).is_err());
-        let too_small = |key: &str| {
-            (key == "HATCHLING_ROOM_DISK_SIZE")
-                .then(|| String::from("1M"))
-                .or_else(|| get(key))
-        };
-        assert!(
-            Policy::parse(&too_small, temp, (owner, hatchling_sys::egid())).is_err(),
-            "a room disk size out of bounds was taken"
-        );
+        for (name, value) in [
+            ("HATCHLING_SEARCH", "bing"),
+            ("HATCHLING_ROOM_DISK_SIZE", "1M"),
+            ("HATCHLING_SPEECH", "speech"),
+        ] {
+            let broken = |key: &str| {
+                (key == name)
+                    .then(|| String::from(value))
+                    .or_else(|| get(key))
+            };
+            let read = Policy::parse(&broken, temp.clone(), (owner, hatchling_sys::egid()));
+            assert!(read.is_err(), "{name} of {value} was taken");
+        }
         // This process isn't a broker: without its settings, no policy.
         if std::env::var_os("HATCHLING_BROKER_SOCKET").is_none() {
             assert!(Policy::from_env().is_err());

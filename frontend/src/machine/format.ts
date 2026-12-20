@@ -51,6 +51,7 @@ const KINDS: Readonly<Record<CellKind, string>> = {
     skill: 'Skill',
     harness: 'Coding CLI',
     browser: 'Browser',
+    listening: 'Listening',
 };
 /** What a cell is for, in a word or two. */
 export function kind(cell: CellKind): string {

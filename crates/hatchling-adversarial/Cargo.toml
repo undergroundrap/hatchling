@@ -41,6 +41,12 @@ path = "src/builder_fixture.rs"
 name = "hatchling-harness-fixture"
 path = "src/harness_fixture.rs"
 
+# a stand-in for the speech program, run by the broker in a real speech cell
+# (WO-049). What a recording says picks what it does.
+[[bin]]
+name = "hatchling-speech-fixture"
+path = "src/speech_fixture.rs"
+
 [dependencies]
 # The probe performs the real broker handshake and session protocol,
 # so the peer-gate and uniform-deny attacks exercise production code
