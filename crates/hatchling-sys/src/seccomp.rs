@@ -474,7 +474,7 @@ const IOCTL_REQUESTS: [u32; 6] = [
 /// its file watcher, the same as `epoll_pwait` with no signal mask; and
 /// `pwritev2`, the write that `preadv2` reads with, to a descriptor the
 /// cell holds as `pwrite64` and `writev` do.
-const CLI_CALLS: [&str; 63] = [
+const CLI_CALLS: [&str; 62] = [
     "open",
     "stat",
     "lstat",
@@ -518,7 +518,6 @@ const CLI_CALLS: [&str; 63] = [
     "sched_getparam",
     "sched_getscheduler",
     "listxattr",
-    "restart_syscall",
     "clock_nanosleep",
     "epoll_ctl",
     "inotify_add_watch",
@@ -833,8 +832,12 @@ impl SeccompProfile {
         }
         // What each architecture has of its own: ARM has no `arch_prctl`,
         // and the other two go by other names there.
+        // `restart_syscall` is how x86_64 goes on with a `poll` after the process
+        // was stopped or frozen, as when the machine sleeps; ARM's `ppoll` goes
+        // on as itself. It can only resume the caller's own interrupted call,
+        // here one already allowed (#1365).
         #[cfg(target_arch = "x86_64")]
-        let own = ["arch_prctl", "access", "poll"];
+        let own = ["arch_prctl", "access", "poll", "restart_syscall"];
         #[cfg(target_arch = "aarch64")]
         let own = ["faccessat", "ppoll"];
         for name in own {
