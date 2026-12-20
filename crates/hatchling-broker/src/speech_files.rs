@@ -174,26 +174,45 @@ pub fn stands(dir: &Path, file: &SpeechFile) -> Result<Stands, String> {
     })
 }
 
-/// Puts each of `files` in `dir`, which only root can change, unless it's
-/// there and right already: `fetch` is given the file and where to write it,
+/// Where the files are kept.
+#[derive(Debug, Clone, Copy)]
+pub struct Home<'d> {
+    /// The directory they're in, and `top`, the one it's looked at from: `/`,
+    /// but for a test's own.
+    pub dir: &'d Path,
+    /// See `dir`.
+    pub top: &'d Path,
+    /// Who alone may change them: nobody else may write any directory from
+    /// `top` down to `dir`.
+    pub owner: u32,
+    /// The file a command that changes them holds, which nobody else can open.
+    /// It isn't in `dir`: an update makes everything there readable.
+    pub lock: &'d Path,
+}
+
+/// Puts each of `files` in its `home`, made if need be, unless it's there and
+/// right already: `fetch` is given the file and where to write it,
 /// with what an earlier call left there.
 ///
-/// `dir` is held for as long as this takes. What an earlier call left that's of
+/// No other call goes on beside it. What an earlier call left that's of
 /// no more use is removed first.
 ///
-/// Every file that has its name in `dir` when this returns, whatever it
+/// Every file that has its name there when this returns, whatever it
 /// returns, is either right or as it was before.
 ///
 /// # Errors
 ///
 /// Why a file couldn't be put there: another call is at it, others can write
-/// `dir`, no room, `fetch`'s reason, or that what it brought isn't the file.
+/// its directory, no room, `fetch`'s reason, or that what it brought isn't the file.
 pub fn place(
-    dir: &Path,
+    home: &Home<'_>,
     files: &[SpeechFile],
     fetch: &mut dyn FnMut(&SpeechFile, &File) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _held = held(dir)?;
+    let _held = held(home)?;
+    make_dir(home)?;
+    fit(home)?;
+    let dir = home.dir;
     let mut wanted = Vec::new();
     for file in files {
         remove(&new_path(dir, file))?;
@@ -228,39 +247,51 @@ pub fn place(
     Ok(())
 }
 
-/// Makes `dir`, and any it's in, readable by everyone whatever the umask is,
-/// and never open to others' writing meanwhile. One that's there stays as it
-/// is: [`fit`] says whether it will do.
-///
-/// # Errors
-///
-/// Why it couldn't be made.
-pub fn make_dir(dir: &Path) -> Result<(), String> {
-    let mut missing: Vec<&Path> = dir.ancestors().take_while(|dir| !dir.exists()).collect();
-    while let Some(dir) = missing.pop() {
-        match DirBuilder::new().mode(0o755).create(dir) {
-            Ok(()) => File::open(dir)
-                .and_then(|dir| dir.set_permissions(Permissions::from_mode(0o755)))
-                .map_err(|error| format!("cannot open {} to everyone: {error}", dir.display()))?,
-            // Another call has just made it.
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(format!("cannot make {}: {error}", dir.display())),
-        }
+/// Makes the directory of `home`, and any it's in, if it isn't there: readable
+/// by everyone whatever the umask is, in one step, and only where nobody else
+/// can put something in its place.
+fn make_dir(home: &Home<'_>) -> Result<(), String> {
+    let mut above = home.dir;
+    let mut missing = Vec::new();
+    while !is_there(above)? {
+        missing.push(above);
+        above = above.parent().unwrap_or(home.top);
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    fit(&Home {
+        dir: above,
+        ..*home
+    })?;
+    for dir in missing.into_iter().rev() {
+        hatchling_sys::with_umask(0o022, || DirBuilder::new().mode(0o755).create(dir))
+            .map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
     }
     Ok(())
 }
 
-/// Takes `files` out of `dir`, with what's left of any download of them, and
-/// then `dir` if nothing else is in it: how many bytes went.
+/// Whether something is at `path`, a link to nothing too.
+fn is_there(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot look at {}: {error}", path.display())),
+    }
+}
+
+/// Takes `files` out of their `home`, with what's left of any download of them,
+/// and then its directory if nothing else is in it: how many bytes went.
 ///
 /// # Errors
 ///
 /// As for [`place`], or which couldn't be removed. The others go all the same.
-pub fn clear(dir: &Path, files: &[SpeechFile]) -> Result<u64, String> {
-    if !dir.exists() {
+pub fn clear(home: &Home<'_>, files: &[SpeechFile]) -> Result<u64, String> {
+    let _held = held(home)?;
+    if !made(home)? {
         return Ok(0);
     }
-    let _held = held(dir)?;
+    let dir = home.dir;
     let mut gone = 0;
     let mut left = Vec::new();
     for file in files {
@@ -319,31 +350,51 @@ fn is_ours(file: &std::fs::Metadata) -> bool {
     file.is_file() && file.uid() == hatchling_sys::euid() && file.nlink() == 1
 }
 
-/// Says what's wrong with `dir` as a place to keep the files in: only `owner`
-/// may be able to change what's in it, and everyone must be able to read it.
+/// Whether the directory of `home` is there: it may be missing, but not unfit.
 ///
 /// # Errors
 ///
-/// What's wrong with it.
-pub fn fit(dir: &Path, owner: u32) -> Result<(), String> {
-    let seen = std::fs::symlink_metadata(dir)
-        .map_err(|error| format!("cannot look at {}: {error}", dir.display()))?;
-    if seen.is_dir() && seen.uid() == owner && seen.mode() & 0o077 == 0o055 {
-        return Ok(());
+/// What's wrong with it, as a place to keep the files in: only its owner may be
+/// able to change what's in it or put another in its place, and everyone must
+/// be able to read it.
+pub fn made(home: &Home<'_>) -> Result<bool, String> {
+    if !is_there(home.dir)? {
+        return Ok(false);
     }
-    Err(format!(
-        "{} must be a directory that everyone can read and only its owner, user {owner}, can write to",
-        dir.display()
-    ))
+    fit(home)?;
+    Ok(true)
 }
 
-/// Holds `dir` for this call alone, once it's seen that only this user can
-/// change what's in it.
-fn held(dir: &Path) -> Result<hatchling_sys::HeldLock, String> {
-    fit(dir, hatchling_sys::euid())?;
-    hatchling_sys::claim_dir(dir).ok_or_else(|| {
-        String::from("the speech models are being put in place already, by another command")
-    })
+/// Says what's wrong with the directory of `home`, or one it's in.
+fn fit(home: &Home<'_>) -> Result<(), String> {
+    hatchling_sys::trusted_dir_chain_from(home.top, home.dir, &[home.owner]).map_err(|error| {
+        format!(
+            "{} must be kept where only user {} can change it: {error}",
+            home.dir.display(),
+            home.owner
+        )
+    })?;
+    for dir in home.dir.ancestors() {
+        let seen = std::fs::metadata(dir)
+            .map_err(|error| format!("cannot look at {}: {error}", dir.display()))?;
+        if seen.mode() & 0o055 != 0o055 {
+            return Err(format!(
+                "not everyone can read {}: sudo chmod 755 {0}",
+                dir.display()
+            ));
+        }
+        if dir == home.top {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Holds `home` for this call alone.
+fn held(home: &Home<'_>) -> Result<hatchling_sys::HeldLock, String> {
+    hatchling_sys::try_lock(home.lock)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| String::from("another command is changing the speech models already"))
 }
 
 /// Whether `free` bytes are enough to place `wanted`, `here` bytes of which have

@@ -23,6 +23,41 @@ const WORLD: SpeechFile = SpeechFile {
 /// A directory of a test's own, gone when dropped.
 struct Dir(PathBuf);
 
+/// The lock a test's own `dir` is held by: beside it, as the real one isn't in
+/// the real one.
+fn lock_of(dir: &Path) -> PathBuf {
+    dir.with_extension("lock")
+}
+
+/// Does `act` with `dir` as the files' home, looked at from `top` down.
+fn within<T>(top: &Path, dir: &Path, act: impl FnOnce(&Home<'_>) -> T) -> T {
+    act(&Home {
+        dir,
+        top,
+        owner: hatchling_sys::euid(),
+        lock: &lock_of(top),
+    })
+}
+
+/// [`within`], looked at from `dir` itself.
+fn at<T>(dir: &Path, act: impl FnOnce(&Home<'_>) -> T) -> T {
+    within(dir, dir, act)
+}
+
+/// [`super::place`], in a test's own `dir`.
+fn place(
+    dir: &Path,
+    files: &[SpeechFile],
+    fetch: &mut dyn FnMut(&SpeechFile, &File) -> Result<(), String>,
+) -> Result<(), String> {
+    at(dir, |home| super::place(home, files, fetch))
+}
+
+/// [`super::clear`], in a test's own `dir`.
+fn clear(dir: &Path, files: &[SpeechFile]) -> Result<u64, String> {
+    at(dir, |home| super::clear(home, files))
+}
+
 impl Dir {
     fn new(name: &str) -> Self {
         let path =
@@ -53,6 +88,7 @@ impl Dir {
 impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_file(lock_of(&self.0));
     }
 }
 
@@ -194,25 +230,68 @@ fn a_directory_others_can_write_or_cant_read_is_refused() {
     let real = Dir::new("open-real");
     let link = dir.0.join("link");
     std::os::unix::fs::symlink(&real.0, &link).unwrap();
-    for (at, mode) in [
-        (&dir.0, 0o775),
-        (&dir.0, 0o757),
-        (&dir.0, 0o700),
-        (&dir.0, 0o750),
-        (&dir.0, 0o745),
-        (&link, 0o755),
+    for (wrong, mode, why) in [
+        (&dir.0, 0o775, "writable by others"),
+        (&dir.0, 0o757, "writable by others"),
+        (&dir.0, 0o700, "not everyone can read"),
+        (&dir.0, 0o750, "not everyone can read"),
+        (&dir.0, 0o745, "not everyone can read"),
+        (&link, 0o755, "isn't a directory itself"),
     ] {
         allow(&dir.0, mode);
-        let why = place(at, &[HELLO], &mut not_fetched).unwrap_err();
-        assert!(
-            why.contains("everyone can read and only its owner"),
-            "{mode:o}: {why}"
-        );
+        let said = place(wrong, &[HELLO], &mut not_fetched).unwrap_err();
+        assert!(said.contains(why), "{mode:o}: {said}");
+        assert_eq!(at(wrong, made), Err(said));
     }
-    assert!(place(&dir.0.join("none"), &[HELLO], &mut its_word).is_err());
-    let me = hatchling_sys::euid();
-    assert_eq!(fit(&real.0, me), Ok(()));
-    assert!(fit(&real.0, me + 1).is_err(), "another's");
+    assert_eq!(at(&real.0, made), Ok(true));
+    let anothers = at(&real.0, |home| {
+        made(&Home {
+            owner: home.owner + 1,
+            ..*home
+        })
+    });
+    assert!(anothers.unwrap_err().contains("isn't owned by"));
+}
+
+/// Nor may anyone change a directory it's in: they could put another in its
+/// place. Nothing is made there either.
+#[test]
+fn a_directory_in_one_others_can_write_is_refused() {
+    let dir = Dir::new("above");
+    let inner = dir.0.join("share").join("speech");
+    let put = |fetch: &mut dyn FnMut(&SpeechFile, &File) -> Result<(), String>| {
+        within(&dir.0, &inner, |home| super::place(home, &[HELLO], fetch))
+    };
+    put(&mut its_word).unwrap();
+    for (mode, why) in [
+        (0o777, "writable by others"),
+        (0o775, "writable by others"),
+        (0o700, "not everyone can read"),
+    ] {
+        allow(&dir.0.join("share"), mode);
+        let said = put(&mut not_fetched).unwrap_err();
+        assert!(said.contains(why), "{mode:o}: {said}");
+        assert!(within(&dir.0, &inner, made).is_err(), "{mode:o}");
+    }
+    std::fs::remove_dir_all(dir.0.join("share")).unwrap();
+    allow(&dir.0, 0o777);
+    assert_eq!(within(&dir.0, &inner, made), Ok(false), "none yet");
+    let said = put(&mut not_fetched).unwrap_err();
+    assert!(said.contains("writable by others"), "{said}");
+    assert_eq!(dir.holds(), names([]));
+}
+
+/// Another user can open the files' directory, and lock it: that holds nobody
+/// up. What's held is a file only its owner can open.
+#[test]
+fn a_lock_on_the_directory_holds_nobody_up() {
+    let dir = Dir::new("anyones");
+    let held = hatchling_sys::claim_dir(&dir.0).unwrap();
+    place(&dir.0, &[HELLO], &mut its_word).unwrap();
+    assert_eq!(clear(&dir.0, &[HELLO]), Ok(5));
+    drop(held);
+    let lock = std::fs::metadata(lock_of(&dir.0)).unwrap();
+    assert_eq!(lock.mode() & 0o777, 0o600);
 }
 
 /// A half-fetched file that leads to another isn't gone on with: what's
@@ -242,7 +321,7 @@ fn two_calls_at_once_are_refused() {
     let dir = Dir::new("twice");
     place(&dir.0, &[HELLO], &mut |file, part| {
         let why = place(&dir.0, &[HELLO], &mut not_fetched).unwrap_err();
-        assert!(why.contains("already, by another command"), "{why}");
+        assert!(why.contains("another command is changing"), "{why}");
         its_word(file, part)
     })
     .unwrap();
@@ -458,23 +537,19 @@ fn a_pipe_held_open_is_not_waited_for() {
 fn a_directory_is_made_readable_and_one_thats_there_is_left() {
     let dir = Dir::new("made");
     let inner = dir.0.join("a").join("b");
-    allow(&dir.0, 0o700);
-    // As from a shell that keeps what it makes to itself.
-    let failed = apart(|| {
-        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
-        i32::from(make_dir(&inner).is_err())
-    });
-    assert_eq!(failed, 0);
+    let make = |path: &Path| within(&dir.0, path, make_dir);
+    make(&inner).unwrap();
     let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
     assert_eq!(mode(&inner), 0o755);
     assert_eq!(mode(&dir.0.join("a")), 0o755);
-    assert_eq!(mode(&dir.0), 0o700);
     allow(&inner, 0o750);
-    make_dir(&inner).unwrap();
+    make(&inner).unwrap();
     assert_eq!(mode(&inner), 0o750);
     std::fs::write(dir.0.join("file"), "x").unwrap();
-    let why = make_dir(&dir.0.join("file").join("under")).unwrap_err();
-    assert!(why.starts_with("cannot make "), "{why}");
+    let why = make(&dir.0.join("file").join("under")).unwrap_err();
+    assert!(why.starts_with("cannot look at "), "{why}");
+    let why = make(&dir.0.join("a".repeat(300))).unwrap_err();
+    assert!(why.starts_with("cannot "), "{why}");
 }
 
 /// Everything of the files goes, half a download too, and nothing else.
@@ -512,7 +587,7 @@ fn what_cant_be_taken_away_is_said_and_the_rest_goes() {
 fn nothing_is_taken_away_while_its_being_placed() {
     let dir = Dir::new("clear-held");
     dir.write("hello.onnx", b"hello");
-    let held = hatchling_sys::claim_dir(&dir.0).unwrap();
+    let held = hatchling_sys::try_lock(&lock_of(&dir.0)).unwrap().unwrap();
     assert!(clear(&dir.0, &[HELLO]).unwrap_err().contains("already"));
     assert_eq!(dir.holds(), names(["hello.onnx"]));
     drop(held);

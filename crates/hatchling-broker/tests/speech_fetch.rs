@@ -199,7 +199,7 @@ fn what_fetches_for_root_is_shut_in() {
         "own session true",
         "terminal false",
         &format!("Max file size {MOST} {MOST} bytes"),
-        "Max address space 1073741824 1073741824 bytes",
+        "Max address space 1000000000 1000000000 bytes",
         "Max processes 1 1 processes",
         "Max open files 64 64 files",
         "ended Ok(7)",

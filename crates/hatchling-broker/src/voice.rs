@@ -14,11 +14,14 @@ use std::io::{IsTerminal as _, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
-use crate::speech_files::{self, LISTENER, SPEECH_DIR, SpeechFile, Stands};
+use crate::speech_files::{self, Home, LISTENER, SPEECH_DIR, SpeechFile, Stands};
 use crate::windows_setup::here;
 
 /// The command, as typed.
 pub const VOICE: &str = "voice";
+
+/// What a command that changes the files holds, where only root can make one.
+const LOCK: &str = "/run/hatchling-voice.lock";
 
 /// What fetches a file into the one it's handed, telling how many bytes that
 /// holds as it goes.
@@ -29,14 +32,26 @@ type Fetch<'f> = dyn FnMut(&SpeechFile, &File, &mut dyn FnMut(u64)) -> Result<()
 pub fn voice_main(args: &[String]) -> ExitCode {
     let word = args.first().map_or("status", String::as_str);
     let files = Files {
-        dir: Path::new(SPEECH_DIR),
-        owner: 0,
+        home: Home {
+            dir: Path::new(SPEECH_DIR),
+            top: Path::new("/"),
+            owner: 0,
+            lock: Path::new(LOCK),
+        },
         all: &LISTENER,
     };
     let mut out = std::io::stdout();
     let live = out.is_terminal();
     let done = needs_root(word, hatchling_sys::euid()).and_then(|()| match word {
-        "on" => files.on(&mut fetched, live, &mut out),
+        "on" => {
+            // Found once: an update may put another in its place meanwhile.
+            let this = std::env::current_exe()
+                .map_err(|error| format!("cannot find its own program: {error}"))?;
+            let mut fetch = |file: &SpeechFile, part: &File, said: &mut dyn FnMut(u64)| {
+                speech_files::fetched_by(Command::new(&this), file, part, said)
+            };
+            files.on(&mut fetch, live, &mut out)
+        }
         "off" => files.off(),
         _ => files.status(),
     });
@@ -72,18 +87,10 @@ fn failed(word: &str) -> u8 {
     if word == "status" { 2 } else { 1 }
 }
 
-/// Fetches `file` with this same program, run again without root's rights.
-fn fetched(file: &SpeechFile, part: &File, said: &mut dyn FnMut(u64)) -> Result<(), String> {
-    let this = std::env::current_exe().map_err(|error| format!("cannot find itself: {error}"))?;
-    speech_files::fetched_by(Command::new(this), file, part, said)
-}
-
 /// The speech models' files, and where they're kept.
 #[derive(Debug, Clone, Copy)]
 struct Files<'f> {
-    dir: &'f Path,
-    /// Who alone may change them.
-    owner: u32,
+    home: Home<'f>,
     all: &'f [SpeechFile],
 }
 
@@ -97,7 +104,6 @@ impl Files<'_> {
         live: bool,
         out: &mut dyn Write,
     ) -> Result<(u8, String), String> {
-        speech_files::make_dir(self.dir)?;
         let _ = writeln!(
             out,
             "The speech models are {} MB in all. What's here already isn't fetched again.",
@@ -106,7 +112,7 @@ impl Files<'_> {
         for credit in self.credits() {
             let _ = writeln!(out, "  {credit}");
         }
-        speech_files::place(self.dir, self.all, &mut |file, part| {
+        speech_files::place(&self.home, self.all, &mut |file, part| {
             let _ = writeln!(out, "Fetching {}, {} MB", file.name, megabytes(file.size));
             let fetched = fetch(file, part, &mut |held| {
                 if live {
@@ -123,21 +129,21 @@ impl Files<'_> {
             0,
             format!(
                 "The speech models are in place, in {}. Calls are still being built, so nothing uses them yet.\nTo take them away: sudo hatchling-broker {VOICE} off",
-                self.dir.display()
+                self.home.dir.display()
             ),
         ))
     }
 
     /// Takes every file away: the code to end with and what to say.
     fn off(&self) -> Result<(u8, String), String> {
-        let gone = speech_files::clear(self.dir, self.all)?;
+        let gone = speech_files::clear(&self.home, self.all)?;
         Ok((
             0,
             if gone == 0 {
                 String::from("There were no speech models here.")
             } else {
                 format!(
-                    "The speech models are gone, {} MB of them. To fetch them again: sudo hatchling-broker {VOICE} on",
+                    "The speech models' files are gone, {} MB of them. To fetch them again: sudo hatchling-broker {VOICE} on",
                     megabytes(gone)
                 )
             },
@@ -147,17 +153,19 @@ impl Files<'_> {
     /// How the files stand: 0 with all of them right, 1 with none there, and 2
     /// for anything between. Each is read whole.
     fn status(&self) -> Result<(u8, String), String> {
-        if self.dir.exists() {
-            speech_files::fit(self.dir, self.owner)?;
-        }
+        speech_files::made(&self.home)?;
         let mut said = Vec::new();
         let (mut right, mut missing) = (0, 0);
+        let mut unfinished = Vec::new();
         for file in self.all {
-            said.push(match speech_files::stands(self.dir, file)? {
-                Stands::Right => {
-                    right += 1;
-                    format!("{}: in place, and the one pinned", file.name)
-                }
+            let stands = speech_files::stands(self.home.dir, file)?;
+            if stands == Stands::Right {
+                right += 1;
+            } else {
+                unfinished.push(file);
+            }
+            said.push(match stands {
+                Stands::Right => format!("{}: in place, and the one pinned", file.name),
                 Stands::Wrong => format!("{}: not the one pinned", file.name),
                 Stands::Missing => {
                     missing += 1;
@@ -165,10 +173,10 @@ impl Files<'_> {
                 }
             });
         }
-        let half = speech_files::half_fetched(self.dir, self.all);
+        let half = speech_files::half_fetched(self.home.dir, unfinished);
         if half > 0 {
             said.push(format!(
-                "{} MB of a download that stopped are kept: on goes on with it, and off takes it away",
+                "{} MB of a download have come so far. If no command is at it now, on goes on with it, and off takes it away",
                 megabytes(half)
             ));
         }

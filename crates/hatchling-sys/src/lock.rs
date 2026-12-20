@@ -122,8 +122,7 @@ pub fn hold_dir(path: &Path) -> Result<HeldLock, Error> {
 ///
 /// `None` if a process holds it ([`hold_dir`]), or it can't be opened as
 /// a directory itself (a symlink isn't followed), or locked. Held while
-/// it is removed, no one can take it meanwhile, nor is it taken by one who
-/// opened it before that: they'd hold a directory that's no longer there.
+/// it is removed, no one can take it meanwhile.
 #[must_use]
 pub fn claim_dir(path: &Path) -> Option<HeldLock> {
     let fd = rustix::fs::open(
@@ -132,18 +131,10 @@ pub fn claim_dir(path: &Path) -> Option<HeldLock> {
         Mode::empty(),
     )
     .ok()?;
-    claim(std::fs::File::from(fd), path)
-}
-
-/// Claims `file`, a directory opened at `path`, if it's still the one there.
-fn claim(file: std::fs::File, path: &Path) -> Option<HeldLock> {
-    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive).ok()?;
-    let held = HeldLock(file);
-    let (ours, there) = (
-        held.0.metadata().ok()?,
-        std::fs::symlink_metadata(path).ok()?,
-    );
-    ((ours.dev(), ours.ino()) == (there.dev(), there.ino())).then_some(held)
+    let file = std::fs::File::from(fd);
+    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)
+        .ok()
+        .map(|()| HeldLock(file))
 }
 
 /// Whether a process holds the directory at `path` ([`hold_dir`]), or it
@@ -255,23 +246,6 @@ mod tests {
             soon(|| free(FlockOperation::NonBlockingLockExclusive)),
             "let go"
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// One opened before it was removed is no lock on the one made since.
-    #[test]
-    fn a_directory_thats_been_replaced_isnt_claimed() {
-        let dir = std::env::temp_dir().join(format!("hatchling-replaced-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let open = || std::fs::File::open(&dir).unwrap();
-        assert!(claim(open(), &dir).is_some());
-        let before = open();
-        std::fs::remove_dir(&dir).unwrap();
-        assert!(claim(before.try_clone().unwrap(), &dir).is_none(), "gone");
-        std::fs::create_dir(&dir).unwrap();
-        assert!(claim(before, &dir).is_none(), "another is there");
-        assert!(claim_dir(&dir).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

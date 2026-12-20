@@ -20,21 +20,29 @@ const WORLD: SpeechFile = SpeechFile {
 
 const BOTH: [SpeechFile; 2] = [HELLO, WORLD];
 
-/// A path of a test's own with nothing there, gone when dropped.
-struct Place(PathBuf);
+/// A path of a test's own with nothing there, in a directory that's gone when
+/// this is dropped, and a lock beside it.
+struct Place(PathBuf, PathBuf);
 
 impl Place {
     fn new(name: &str) -> Self {
         let path =
             std::env::temp_dir().join(format!("hatchling-voice-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        Self(path)
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        Self(path.join("speech"), path.join("lock"))
     }
 
     fn files(&self) -> Files<'_> {
         Files {
-            dir: &self.0,
-            owner: hatchling_sys::euid(),
+            home: Home {
+                dir: &self.0,
+                top: self.1.parent().unwrap(),
+                owner: hatchling_sys::euid(),
+                lock: &self.1,
+            },
             all: &BOTH,
         }
     }
@@ -42,7 +50,7 @@ impl Place {
 
 impl Drop for Place {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.1.parent().unwrap());
     }
 }
 
@@ -85,7 +93,7 @@ fn voice_goes_on_and_off_and_says_how_it_stands() {
     let (code, said) = files.off().unwrap();
     assert_eq!(code, 0);
     assert!(
-        said.starts_with("The speech models are gone, 1 MB"),
+        said.starts_with("The speech models' files are gone, 1 MB"),
         "{said}"
     );
     assert!(!place.0.exists());
@@ -146,7 +154,7 @@ fn a_failed_download_says_why() {
     assert!(out.ends_with(b" 20%\n"));
     let (code, said) = place.files().status().unwrap();
     assert_eq!(code, 1);
-    assert!(!said.contains("a download that stopped"), "{said}");
+    assert!(!said.contains("have come so far"), "{said}");
 
     let mut stops = |_: &SpeechFile, mut part: &File, _: &mut dyn FnMut(u64)| {
         part.write_all(b"hel").unwrap();
@@ -156,7 +164,7 @@ fn a_failed_download_says_why() {
     let (code, said) = place.files().status().unwrap();
     assert_eq!(code, 1);
     assert!(
-        said.contains("voice on\n1 MB of a download that stopped"),
+        said.contains("voice on\n1 MB of a download have come so far"),
         "{said}"
     );
 }
@@ -165,7 +173,9 @@ fn a_failed_download_says_why() {
 #[test]
 fn a_state_that_cant_be_told_isnt_off() {
     let place = Place::new("untold");
-    speech_files::make_dir(&place.0).unwrap();
+    let files = place.files();
+    files.on(&mut its_word, false, &mut Vec::new()).unwrap();
+    std::fs::remove_file(place.0.join("hello.onnx")).unwrap();
     std::fs::create_dir(place.0.join("hello.onnx")).unwrap();
     let why = place.files().status().unwrap_err();
     assert!(why.ends_with("is a directory: remove it"), "{why}");
@@ -180,12 +190,28 @@ fn the_directory_counts_too() {
     let place = Place::new("whose");
     let files = place.files();
     files.on(&mut its_word, false, &mut Vec::new()).unwrap();
+    // What's left of a download of a file that's placed since isn't one to go
+    // on with.
+    std::fs::write(place.0.join(".hello.onnx.part"), "hel").unwrap();
+    let (code, said) = files.status().unwrap();
+    assert_eq!(code, 0);
+    assert!(!said.contains("come so far"), "{said}");
+
     let anothers = Files {
-        owner: files.owner + 1,
+        home: Home {
+            owner: files.home.owner + 1,
+            ..files.home
+        },
         ..files
     };
     let why = anothers.status().unwrap_err();
-    assert!(why.contains("only its owner"), "{why}");
+    assert!(why.contains("isn't owned by"), "{why}");
+
+    // A link to nothing is something: not "there are none".
+    std::fs::remove_dir_all(&place.0).unwrap();
+    std::os::unix::fs::symlink("nowhere", &place.0).unwrap();
+    let why = files.status().unwrap_err();
+    assert!(why.contains("isn't a directory itself"), "{why}");
 }
 
 /// Without root nothing is changed, and it says how to run it. Anyone may ask
