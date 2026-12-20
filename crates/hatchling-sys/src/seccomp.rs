@@ -848,9 +848,11 @@ impl SeccompProfile {
         // (2.43), and goes on without them.
         #[cfg(target_arch = "aarch64")]
         profile.refuse("madvise", ENOSYS)?;
-        // On ARM the agent also calls this once as it starts (seen with
-        // glibc 2.43), and goes on without an answer. It tells the host's
-        // name, which the agent has no use for.
+        // On ARM the agent was seen to call this once as it starts (glibc
+        // 2.43): where the processor has SVE, glibc asks for the kernel's
+        // version to choose its memory copy, and takes a new kernel's if
+        // there's no answer. It would tell the host's name too, which the
+        // agent has no use for.
         #[cfg(target_arch = "aarch64")]
         profile.refuse("uname", ENOSYS)?;
         // Reads of any limit, and changes to any but the core size, which
@@ -3271,8 +3273,30 @@ mod tests {
         );
     }
 
+    /// The calls the agent may make, by name: one more or one fewer is a
+    /// decision, written here as well as in the profile.
+    #[test]
+    fn the_agent_may_make_these_calls_alone() {
+        let every = "read write openat close mmap mprotect munmap mremap brk \
+                     rt_sigaction rt_sigprocmask rt_sigreturn sigaltstack connect \
+                     getsockopt execve exit exit_group getpid gettid getrandom futex \
+                     clock_gettime set_tid_address set_robust_list rseq fstatat fstat \
+                     lseek pread64 sched_getaffinity statx sendto recvfrom fcntl socket";
+        #[cfg(target_arch = "x86_64")]
+        let own = "arch_prctl access poll restart_syscall";
+        #[cfg(target_arch = "aarch64")]
+        let own = "faccessat ppoll";
+        let mut expected: Vec<u32> = every
+            .split_whitespace()
+            .chain(own.split_whitespace())
+            .map(|name| syscall_number(name).unwrap())
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(SeccompProfile::agent().unwrap().allowed_numbers(), expected);
+    }
+
     /// The agent's, on every machine: its sockets, its limits, and what ARM's
-    /// allocator is answered.
+    /// C library is answered.
     #[test]
     fn the_agents_rules_in_effect_are_these_alone() {
         let number = |name| syscall_number(name).unwrap();
