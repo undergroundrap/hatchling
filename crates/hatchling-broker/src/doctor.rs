@@ -760,7 +760,7 @@ fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding
 }
 
 /// Whether there's a file at `path` that can be run.
-fn is_program(path: &Path) -> bool {
+pub(crate) fn is_program(path: &Path) -> bool {
     std::fs::metadata(path)
         .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
 }

@@ -37,7 +37,7 @@ const LONG: Duration = Duration::from_secs(3_300);
 const LONGEST: Duration = Duration::from_secs(3_480);
 
 /// The most of one piece of sound the page is sent, in bytes: whole samples.
-const PIECE: usize = 32 * 1024;
+const PIECE: usize = 32_768;
 
 /// The most pieces of speech taken from the speaker at a time. It speaks far
 /// faster than it's played, and the page has the connection to itself but for

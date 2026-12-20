@@ -121,6 +121,8 @@ export class App implements AppContext {
         top: number;
         bottom: boolean;
         height: number;
+        /** How much of it was in sight. */
+        view: number;
     }>();
     private readonly drafts = new ComposerDrafts();
     private readQueued = false;
@@ -224,7 +226,9 @@ export class App implements AppContext {
         const shell = h('div', { class: `app-shell route-${this.ui.route} ${needsSidebar && sidebarOpen ? 'with-navigation' : ''} ${showContext ? 'with-context' : ''} ${this.ui.route === 'chat' && !this.state.settings.keepChatPanelVisible ? 'transient-navigation' : ''}` }, renderRail(this));
         if (needsSidebar && sidebarOpen)
             shell.append(renderSidebar(this));
-        const main = h('main', { id: 'main', class: 'main-region', 'data-scroll': this.ui.route, tabindex: -1 });
+        // Another list on the same page starts at its top.
+        const lists: Partial<Record<Route, string>> = { goals: this.ui.goalFilter, ideas: this.ui.ideaFilter, memory: this.ui.memoryFilter };
+        const main = h('main', { id: 'main', class: 'main-region', 'data-scroll': `${this.ui.route} ${lists[this.ui.route] ?? ''}`, tabindex: -1 });
         if (this.ui.route !== 'chat')
             main.append(h('div', { class: 'mobile-page-toolbar' }, iconButton('panel', 'Toggle navigation', () => {
                 if (contextualSidebar)
@@ -298,8 +302,12 @@ export class App implements AppContext {
         }
         const previous = this.root.querySelector<HTMLElement>('.chat-scroll');
         const previousKey = previous?.dataset['scroll'];
-        if (previous && previousKey)
-            this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: previous.scrollHeight - previous.scrollTop - previous.clientHeight < 40, height: previous.scrollHeight });
+        if (previous && previousKey) {
+            // Left where it was at its end, it's there still: made lower by a notice, or wrapped anew beside a document, it wasn't the owner who moved it.
+            const last = this.chatScrolls.get(previousKey);
+            const isLeft = last?.bottom === true && last.top === previous.scrollTop;
+            this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: isLeft || previous.scrollHeight - previous.scrollTop - previous.clientHeight < 40, height: previous.scrollHeight, view: previous.clientHeight });
+        }
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
@@ -319,14 +327,14 @@ export class App implements AppContext {
         const streamKey = stream?.dataset['scroll'];
         if (stream && streamKey) {
             const saved = this.chatScrolls.get(streamKey);
-            stream.scrollTop = !saved || (saved.bottom && saved.height !== stream.scrollHeight) ? stream.scrollHeight : saved.top;
+            stream.scrollTop = !saved || (saved.bottom && (saved.height !== stream.scrollHeight || saved.view !== stream.clientHeight)) ? stream.scrollHeight : saved.top;
             const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
             const update = (): void => {
                 // A reflow scroll is not the user leaving the bottom of the conversation.
                 if (window.innerWidth !== this.lastViewportWidth || window.innerHeight !== this.lastViewportHeight)
                     return;
                 const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
-                this.chatScrolls.set(streamKey, { top: stream.scrollTop, bottom, height: stream.scrollHeight });
+                this.chatScrolls.set(streamKey, { top: stream.scrollTop, bottom, height: stream.scrollHeight, view: stream.clientHeight });
                 if (jump)
                     jump.hidden = bottom;
             };

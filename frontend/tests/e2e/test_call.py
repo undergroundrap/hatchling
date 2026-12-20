@@ -149,6 +149,47 @@ class CallTests(unittest.TestCase):
             self.told(phase='working')
             self.assertGreater(self.page.locator('main').evaluate('node => node.scrollTop'), 0, route)
 
+    def test_another_list_starts_at_its_top(self):
+        self.page.set_viewport_size({'width': 900, 'height': 400})
+        long = "() => { const main = document.querySelector('main'); main.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); }"
+        self.page.evaluate("() => window.__app.navigate('goals')")
+        self.page.evaluate(long)
+        self.page.locator('main').evaluate('node => { node.scrollTop = 120; }')
+        self.page.evaluate("() => { window.__app.ui.goalFilter = 'closed'; window.__app.render(); }")
+        self.page.evaluate(long)
+        self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 0)
+
+    def test_the_chat_goes_on_following_as_the_note_comes(self):
+        left = """() => { const chat = document.querySelector('.chat-scroll'); return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight); }"""
+        say = """words => {
+            const app = window.__app, all = app.state.messages;
+            all.push({ ...all.findLast(message => message.chatId === app.ui.chatId && message.role === 'agent'), id: `said-${all.length}`, body: words });
+            app.render();
+        }"""
+        note = "kind => { window.__app.adapter.call.current = () => kind === 'none' ? { kind } : { kind, phase: 'microphone', muted: false, unsent: null }; window.__app.render(); }"
+        for width in (1400, 1050):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.evaluate(note, 'none')
+            for turn in range(12):
+                self.page.evaluate(say, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+            self.assertGreater(self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); return chat.scrollHeight - chat.clientHeight; }"), 500)
+            self.assertLessEqual(self.page.evaluate(left), 1)
+            # The note takes some of the chat's height, and a document some of its width: neither is the owner scrolling up.
+            for change in (note, DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
+                self.page.evaluate(change, *(['on'] if change == note else []))
+                self.page.evaluate('() => window.__app.render()')
+                self.page.wait_for_timeout(50)
+                self.assertLessEqual(self.page.evaluate(left), 1, (width, change))
+            self.page.evaluate(say, 'And the answer.')
+            self.assertLessEqual(self.page.evaluate(left), 1, width)
+            # One who did scroll up stays there.
+            self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop -= 300; }')
+            self.page.wait_for_timeout(50)
+            self.page.evaluate(say, 'And another.')
+            self.assertGreater(self.page.evaluate(left), 250, width)
+            self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight; }')
+            self.page.wait_for_timeout(50)
+
     def test_the_note_covers_nothing(self):
         for width in (1400, 390):
             self.page.set_viewport_size({'width': width, 'height': 800})

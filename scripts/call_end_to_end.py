@@ -6,7 +6,7 @@ What's said is spoken by Hatchling's own speech program, and comes into the
 page by the browser's microphone. The owner:
 
 - asks for a build: their words are in the chat, marked as spoken, and the
-  page is given the sound of the answer to play;
+  sound of the answer is played;
 - says yes to the approval that's waiting: it goes on waiting;
 - talks while an answer is read out: that isn't heard;
 - types the words they said before: the model is given the same;
@@ -45,13 +45,24 @@ ASKED = "Please save my tide pool zine idea, and ask me to build it as a page."
 YES = "Yes, I approve it. Go ahead and build it."
 OVER = "Forget everything."
 BYE = "End the call."
-# How much of what the page has been given to play isn't silent, in samples.
+# How much of what went to the speakers wasn't silent, in samples: counted as
+# it's played, from whatever the page connects to them.
 PLAYED = """() => {
     window.__played = 0;
-    const start = AudioBufferSourceNode.prototype.start;
-    AudioBufferSourceNode.prototype.start = function (...when) {
-        window.__played += this.buffer.getChannelData(0).filter(sample => Math.abs(sample) > 0.01).length;
-        return start.apply(this, when);
+    const connect = AudioNode.prototype.connect, counted = new Map();
+    AudioNode.prototype.connect = function (to, ...more) {
+        if (to instanceof AudioDestinationNode) {
+            if (!counted.has(to.context)) {
+                const counts = to.context.createScriptProcessor(4096, 1, 1);
+                counts.onaudioprocess = ({ inputBuffer }) => {
+                    window.__played += inputBuffer.getChannelData(0).filter(sample => Math.abs(sample) > 0.01).length;
+                };
+                connect.call(counts, to);
+                counted.set(to.context, counts);
+            }
+            connect.call(this, counted.get(to.context));
+        }
+        return connect.call(this, to, ...more);
     };
 }"""
 # A turn starts the agent's cell, and the models are read when a call starts.
@@ -127,7 +138,9 @@ class Call:
 
     def turn(self, text, count):
         """The owner says `text`, message `count` of the chat, and has it
-        answered, with at least half a second of sound given to play."""
+        answered, with a quarter of a second of sound played at least. What's
+        written meanwhile is too little to hold what they said."""
+        before = sizes()
         played = self.page.evaluate("window.__played")
         started, long = time.monotonic(), self.say(text)
         self.expect(self.sent).to_have_count(count, timeout=TURN_TIMEOUT_MS)
@@ -136,9 +149,16 @@ class Call:
         row = self.sent.nth(count - 1)
         self.expect(row).to_contain_text("Said in a call")
         self.doing("Speaking", timeout=TURN_TIMEOUT_MS)
-        self.page.wait_for_function("before => window.__played > before + 12000", arg=played, timeout=STEP_TIMEOUT_MS)
+        heard = "before => window.__played > before"
+        self.page.wait_for_function(heard, arg=played, timeout=STEP_TIMEOUT_MS)
         print(f"{text!r}: in the chat {heard_after:.1f} s after it was said, "
               f"answered aloud after {time.monotonic() - started - long:.1f} s")
+        self.page.wait_for_function(heard, arg=played + 12_000, timeout=STEP_TIMEOUT_MS)
+        grown = sorted(((size - before.get(path, 0), path) for path, size in sizes().items()), reverse=True)
+        total, sound = sum(more for more, _ in grown if more > 0), len(self.sounds[text]) * 32_000 // RATE
+        print(f"meanwhile: {total} bytes written, and the sound of it is {sound}")
+        if total > sound // 2:
+            raise AssertionError(f"{total} bytes were written as {text!r} was said: {grown[:5]}")
         # "Tide pool" may be heard as "Tidepool": the letters are compared.
         shown = row.inner_text()
         said, heard = "".join(words(text)), "".join(words(shown.replace("Said in a call", "", 1)))
@@ -154,11 +174,11 @@ def given(log):
     return [text.split("</hatchling_note>\n\n")[-1] for text in texts]
 
 
-def written(since):
-    """The bytes of every file changed after `since` where the broker, its
-    cells and the host put any, and the largest few."""
+def files():
+    """Every file where the broker, its cells and the host put any, but the
+    browser's own: its path and how it stands."""
     ours = os.path.dirname(sys.argv[2])
-    found = []
+    found = {}
     for place in (os.environ["HATCHLING_E2E_HOME"], os.environ["HATCHLING_E2E_SCREENSHOTS"],
                   "/tmp", "/var/tmp", "/dev/shm", "/run"):
         for folder, folders, names in os.walk(place):
@@ -169,9 +189,18 @@ def written(since):
                     status = os.lstat(path)
                 except FileNotFoundError:
                     continue
-                if stat.S_ISREG(status.st_mode) and status.st_mtime >= since and not name.endswith(".png"):
-                    found.append((status.st_size, path))
-    largest = sorted(set(found), reverse=True)
+                if stat.S_ISREG(status.st_mode) and not name.endswith(".png"):
+                    found[path] = status
+    return found
+
+
+def sizes():
+    return {path: status.st_size for path, status in files().items()}
+
+
+def written(since):
+    """The bytes of every file changed after `since`, and the largest few."""
+    largest = sorted(((status.st_size, path) for path, status in files().items() if status.st_mtime >= since), reverse=True)
     return sum(size for size, _ in largest), largest[:5]
 
 
@@ -207,6 +236,7 @@ def talk(call, page, expect):
     call.mute()
     page.wait_for_timeout(8_000)
     expect(call.sent).to_have_count(2)
+    expect(page.locator(".call-unsent")).to_have_count(0)
     expect(card).to_have_count(1)
     if card.get_attribute("data-task-approval") != request:
         raise AssertionError("the approval that waited isn't the one that waits")
@@ -218,6 +248,8 @@ def talk(call, page, expect):
     call.say(BYE)
     expect(page.locator("#call-start")).to_be_visible(timeout=STEP_TIMEOUT_MS)
     expect(page.locator(".call-note")).to_have_text("The call is over.")
+    # It's what the owner asked for, and not shown as a failure.
+    expect(page.locator(".call-note.failed")).to_have_count(0)
     page.locator("#call-dismiss").click()
     expect(page.locator(".call-note")).to_have_count(0)
     keeps_no_sound(since, "after it")

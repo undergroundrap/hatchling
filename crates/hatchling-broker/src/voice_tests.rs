@@ -247,6 +247,55 @@ fn the_directory_counts_too() {
     assert!(why.contains("isn't a directory itself"), "{why}");
 }
 
+/// Hundreds of megabytes nothing could use aren't fetched: it says what's
+/// missing. The program is looked for where the broker's settings are.
+#[test]
+fn models_nothing_could_use_arent_fetched() {
+    let place = Place::new("program");
+    let dir = place.1.parent().unwrap();
+    let (program, plain) = (dir.join("hatchling-speech"), dir.join("plain"));
+    for (path, mode) in [(&program, 0o755), (&plain, 0o644)] {
+        std::fs::write(path, "").unwrap();
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    }
+    let owner = hatchling_sys::euid();
+    let none = dir.join("none");
+    let named = |path: &Path| {
+        let path = path.display().to_string();
+        move |key: &str| (key == "HATCHLING_SPEECH").then(|| path.clone())
+    };
+    assert_eq!(has_program(&named(&program), &none, owner), Ok(()));
+    for (path, why) in [(&plain, "isn't a program"), (&none, "isn't a program")] {
+        let said = has_program(&named(path), &none, owner).unwrap_err();
+        assert!(
+            said.starts_with("nothing was fetched") && said.contains(why),
+            "{said}"
+        );
+    }
+    let said = has_program(&named(Path::new("hatchling-speech")), &none, owner).unwrap_err();
+    assert!(said.contains("isn't an absolute path"), "{said}");
+
+    // Not in the environment, it's the service's that count.
+    let said = has_program(&|_| None, &none, owner).unwrap_err();
+    assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
+    let service = dir.join("hatchling.env");
+    let write = |text: &str| {
+        std::fs::write(&service, text).unwrap();
+        std::fs::set_permissions(
+            &service,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+    };
+    write("HATCHLING_CELL_ID=cell-01\n");
+    let said = has_program(&|_| None, &service, owner).unwrap_err();
+    assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
+    write(&format!("HATCHLING_SPEECH={}\n", program.display()));
+    assert_eq!(has_program(&|_| None, &service, owner), Ok(()));
+    // Settings that aren't the owner's say nothing here either.
+    has_program(&|_| None, &service, owner + 1).unwrap_err();
+}
+
 /// Without root nothing is changed, and it says how to run it. Anyone may ask
 /// how things stand.
 #[test]

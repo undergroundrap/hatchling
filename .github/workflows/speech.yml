@@ -180,7 +180,7 @@ jobs:
             sudo install -d -m 755 "$HATCHLING_TEST_SPEECH_MODELS"
             sudo install -m 644 "$RUNNER_TEMP"/speech-models/* "$HATCHLING_TEST_SPEECH_MODELS"
           fi
-          sudo target/debug/hatchling-broker voice on
+          sudo env "HATCHLING_SPEECH=$HATCHLING_TEST_SPEECH" target/debug/hatchling-broker voice on
           target/debug/hatchling-broker voice status
       - name: Copy them to keep
         if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
@@ -269,7 +269,7 @@ jobs:
             sudo install -d -m 755 "$models"
             sudo install -m 644 "$RUNNER_TEMP"/speech-models/* "$models"
           fi
-          sudo hatchling-broker voice on
+          sudo env HATCHLING_SPEECH=/usr/local/bin/hatchling-speech hatchling-broker voice on
 
       - name: Check the scripted model
         run: python3 -m unittest discover -s scripts -p 'test_call_model.py' -v

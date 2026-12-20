@@ -136,7 +136,8 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
         Some(crate::windows_seal::WINDOWS_SEAL) => {
             return crate::windows_seal::windows_seal_main(rest);
         }
-        // The files are the program's own choice, so it reads no settings.
+        // The files are the program's own choice. It only looks in the
+        // settings for what would use them.
         Some(crate::voice::VOICE) => {
             return crate::voice::voice_main(rest);
         }

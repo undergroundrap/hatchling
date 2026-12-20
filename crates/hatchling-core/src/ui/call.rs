@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The most bytes of sound one piece carries, before base64, either way.
-pub const CALL_SOUND_BYTES: u32 = 32 * 1024;
+pub const CALL_SOUND_BYTES: u32 = 32_768;
 
 /// What a call is doing.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
