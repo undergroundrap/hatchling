@@ -23,6 +23,8 @@ const MEMORY: [usize; 3] = [2, 1, 640];
 /// The most words, or parts of one, heard in one moment: past it the decoder
 /// is made to go on, so one that never would can't hold a call for ever.
 const AT_ONCE: usize = 10;
+/// How far it may go on at once: from 0 moments to 4.
+const SKIPS: usize = 5;
 /// How a part of a word that starts one is marked in the list.
 const START: char = '\u{2581}';
 
@@ -112,7 +114,9 @@ impl Listener {
         let seen = self.encoder.run(tvec!(whole.into(), count.into()))?;
         let seen = output(&seen, 0)?;
         let seen = seen.to_plain_array_view::<f32>()?;
-        let moments = seen.shape().get(2).copied().unwrap_or(0);
+        let [1, WIDE, moments] = *seen.shape() else {
+            bail!("the first half gave {:?}", seen.shape());
+        };
 
         let nothing = self.parts.len();
         let mut last = nothing;
@@ -139,14 +143,12 @@ impl Listener {
                 .iter()
                 .copied()
                 .collect();
-            ensure!(scores.len() > nothing + 1, "{} scores", scores.len());
-            let (parts, skips) = scores.split_at(nothing + 1);
-            let part = best(parts);
+            let (part, skip) = chosen(&scores, nothing)?;
             if part != nothing {
                 last = part;
                 memory = [output(&out, 2)?.clone(), output(&out, 3)?.clone()];
             }
-            Ok((part, best(skips)))
+            Ok((part, skip))
         })?;
         Ok(joined(&self.parts, &heard))
     }
@@ -198,15 +200,33 @@ fn greedy(
     Ok(heard)
 }
 
-/// Which of `scores` is the highest; the first, if several are.
-fn best(scores: &[f32]) -> usize {
+/// The part `scores` has as likeliest, and how many moments to go on by: they
+/// have one for each part, for `nothing`, and for each of [`SKIPS`]. A list of
+/// another length would be read as other words, so it's refused.
+fn chosen(scores: &[f32], nothing: usize) -> TractResult<(usize, usize)> {
+    ensure!(
+        scores.len() == nothing + 1 + SKIPS,
+        "{} scores for {nothing} parts",
+        scores.len()
+    );
+    let (parts, skips) = scores.split_at(nothing + 1);
+    Ok((best(parts)?, best(skips)?))
+}
+
+/// Which of `scores` is the highest; the first, if several are. Scores that
+/// aren't numbers are an error: they'd pass for a quiet room.
+fn best(scores: &[f32]) -> TractResult<usize> {
+    ensure!(
+        scores.iter().all(|score| score.is_finite()),
+        "a score isn't a number"
+    );
     let mut top = (0, f32::NEG_INFINITY);
     for (i, score) in scores.iter().enumerate() {
         if *score > top.1 {
             top = (i, *score);
         }
     }
-    top.0
+    Ok(top.0)
 }
 
 /// The list of parts: a line each, the part and its number, in order.

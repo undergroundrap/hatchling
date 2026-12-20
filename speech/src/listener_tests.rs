@@ -43,8 +43,8 @@ fn a_decoder_that_never_goes_on_is_made_to() {
         asked += 1;
         Ok((1, 0))
     });
-    assert_eq!(heard.unwrap().len(), 3 * AT_ONCE);
-    assert_eq!(asked, 3 * AT_ONCE);
+    assert_eq!(heard.unwrap().len(), 30);
+    assert_eq!(asked, 30);
     assert_eq!(greedy(3, 9, |_| Ok((9, 0))).unwrap(), Vec::<usize>::new());
 }
 
@@ -53,9 +53,9 @@ fn the_count_at_one_moment_starts_again_at_the_next() {
     let mut asked = 0;
     let heard = greedy(2, 9, |_| {
         asked += 1;
-        Ok((1, usize::from(asked % 6 == 0)))
+        Ok((1, usize::from(asked % 9 == 0)))
     });
-    assert_eq!(heard.unwrap().len(), 12);
+    assert_eq!(heard.unwrap().len(), 18);
 }
 
 #[test]
@@ -65,9 +65,33 @@ fn a_step_that_fails_ends_it() {
 
 #[test]
 fn the_best_is_the_first_of_the_highest() {
-    assert_eq!(best(&[0.1, 3.0, -1.0, 3.0]), 1);
-    assert_eq!(best(&[f32::NAN, 0.5]), 1);
-    assert_eq!(best(&[]), 0);
+    assert_eq!(best(&[0.1, 3.0, -1.0, 3.0]).unwrap(), 1);
+    for wrong in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(best(&[0.5, wrong]).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn scores_are_for_the_parts_then_how_far_to_go_on() {
+    // Two parts, "nothing", and five ways to go on.
+    let scores = [0.1, 0.9, 0.5, 0.0, 0.0, 7.0, 0.0, 0.0];
+    assert_eq!(chosen(&scores, 2).unwrap(), (1, 2));
+    assert!(chosen(&scores, 1).is_err());
+    assert!(chosen(&scores, 3).is_err());
+}
+
+#[test]
+fn a_long_sound_is_cut_where_its_quiet() {
+    let most = FRAMES * HOP;
+    let mut sound = vec![0.5; most + 10];
+    let quiet = most - 6000;
+    sound
+        .iter_mut()
+        .skip(quiet)
+        .take(3200)
+        .for_each(|s| *s = 0.0);
+    let first = pieces(&sound).next().unwrap().len();
+    assert!((quiet..quiet + 3200).contains(&first), "{first}");
 }
 
 #[test]

@@ -87,6 +87,44 @@ fn a_band_is_loud_while_its_pitch_sounds() {
     assert!(*rises.get(80).unwrap() > 90.0, "{rises:?}");
 }
 
+/// Worked out apart from this code, with the window and filters of the model's
+/// own `nemo128.onnx` (at the revision `speech_files.rs` pins): any other step
+/// on the way changes them.
+#[test]
+fn the_bands_are_the_models_own() {
+    let mut seed = 1_u32;
+    let sound: Vec<f32> = (0..3200_u32)
+        .map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = f64::from(seed >> 16) / 65536.0 - 0.5;
+            let wave = if (i / (8 + i / 400)).is_multiple_of(2) {
+                0.3
+            } else {
+                -0.3
+            };
+            narrow(wave * (f64::from(i) / 3200.0) + noise * 0.1)
+        })
+        .collect();
+    let (bands, frames) = Bands::default().of(&sound);
+    assert_eq!(frames, 20);
+    for (band, frame, wanted) in [
+        (0, 0, -2.5050),
+        (0, 10, 0.2250),
+        (5, 3, -1.2797),
+        (20, 7, -0.1603),
+        (40, 0, -0.3469),
+        (40, 19, -0.2383),
+        (64, 12, -0.2971),
+        (90, 5, 0.2531),
+        (110, 15, 1.4951),
+        (127, 1, -1.1427),
+        (127, 19, 1.2969),
+    ] {
+        let found = bands.get(band * frames + frame).unwrap();
+        assert!((found - wanted).abs() < 2e-4, "{band}, {frame}: {found}");
+    }
+}
+
 #[test]
 fn too_little_sound_has_no_frames() {
     let bands = Bands::default();

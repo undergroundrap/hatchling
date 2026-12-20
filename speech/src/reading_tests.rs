@@ -8,11 +8,18 @@ fn said(answer: &str) -> Vec<String> {
     said
 }
 
+/// Each answer with what's said of it.
+fn all_said(cases: &[(&str, &[&str])]) {
+    for (answer, wanted) in cases {
+        assert_eq!(said(answer), *wanted, "{answer:?}");
+    }
+}
+
 /// An answer with some of everything.
 const ANSWER: &str = "## What I **found**\n\nThe build took 3.5 seconds, down from 12. It's *fine* now! \
-Dr. Lee asked: is `cargo test` green? Yes.\n\n- See [the notes. All of them](https://example.com/a(b) for more\n\
+Dr. Lee asked: is `cargo test` green? Yes.\n\n- See [the notes. All of them](https://example.com/a(b)) for more\n\
 - It's in crates/hatchling-broker/src/voice.rs, e.g. line 4\n1. First\n\n```rust\nlet a = 1. ;\n\n| x |\n```\n\
-Then:\n\n| a | b |\n|---|---|\n| 1. x | 2 |\n\nAll done \u{1f389}\u{fe0f}";
+Then:\n\n| a | b |\n|---|---|\n| 1. x | 2 |\n\n$$\nx = 1. 2\n$$\nAll done \u{1f389}\u{fe0f}";
 
 #[test]
 fn an_answer_is_said_a_sentence_at_a_time() {
@@ -30,6 +37,7 @@ fn an_answer_is_said_a_sentence_at_a_time() {
             CODE,
             "Then:",
             TABLE,
+            FORMULA,
             "All done",
         ]
     );
@@ -53,35 +61,152 @@ fn however_it_was_cut_the_same_is_said() {
 #[test]
 fn a_sentence_is_said_as_soon_as_its_over() {
     let mut reader = Reader::default();
-    assert!(
-        reader
-            .push("It's ready. ")
-            .contains(&String::from("It's ready."))
-    );
+    assert_eq!(reader.push("It's ready. "), ["It's ready."]);
     assert!(reader.push("It costs 3.").is_empty());
     assert!(reader.push("5 now").is_empty());
-    assert_eq!(reader.push("! So").len(), 1);
-    // Code is told of when it's over, or the line that opens it is.
+    assert_eq!(reader.push("! So"), ["It costs 3.5 now!"]);
+    // Code is told of when the line that opens it is over.
     assert_eq!(reader.push("\n```\n"), ["So", CODE]);
     assert!(reader.push("a. b. c.\n").is_empty());
     assert!(reader.finish().is_empty());
-    assert_eq!(
-        reader.push("New. "),
-        ["New."],
-        "the next answer starts afresh"
-    );
+    // The next answer starts afresh. One word is enough.
+    assert!(reader.push("No. ").is_empty());
+    assert_eq!(reader.push("T"), ["No."]);
+    // A line that's a whole sentence doesn't wait for the next.
+    assert_eq!(reader.push("he build broke.\n"), ["The build broke."]);
+    assert_eq!(reader.push("# Why\n"), ["Why"], "nor does a heading");
+}
+
+#[test]
+fn what_follows_code_is_never_lost() {
+    all_said(&[
+        // Marks alone on their line, but not a fence.
+        (
+            "```npm i``` adds it.\n\nThen go.",
+            &["npm i adds it.", "Then go."],
+        ),
+        ("- ```sh\n  rm a\n  ```\n- Go on.", &[CODE, "Go on."]),
+        ("1. ```sh\n   rm a\n   ```\n2. Go on.", &[CODE, "2. Go on."]),
+        ("> ```sh\n> rm a\n> ```\n> Go on.", &[CODE, "Go on."]),
+        ("> ```sh\n> rm a\n\nGo on.", &[CODE, "Go on."]),
+        // A longer fence, and another kind, hold the usual one.
+        (
+            "````md\n```sh\nrm a\n```\nb\n````\nGo on.",
+            &[CODE, "Go on."],
+        ),
+        ("~~~\n```\nrm a\n~~~\nGo on.", &[CODE, "Go on."]),
+        ("```\nrm a\n``` sh\nb\n`````\nGo on.", &[CODE, "Go on."]),
+        // Opened at the end of a line of text.
+        ("Run: ```sh\nrm a\n```\nGo on.", &["Run:", CODE, "Go on."]),
+        (
+            "Run: ````\nrm a\n```\nb\n````\nGo on.",
+            &["Run:", CODE, "Go on."],
+        ),
+        (
+            "It's ```a``` and ```b```\nand so on",
+            &["It's a and b and so on"],
+        ),
+        ("~~~\na. b\nc. d", &[CODE]),
+    ]);
+}
+
+#[test]
+fn a_table_is_told_by_the_rule_under_its_first_row() {
+    all_said(&[
+        (
+            "| a. b | c |\n| --- | :-: |\n| 1 | 2 |\nGo on.",
+            &[TABLE, "Go on."],
+        ),
+        ("a | b\n--- | ---\n1 | 2\n\nGo | on", &[TABLE, "Go | on"]),
+        ("> | a |\n> |---|\n> | 1 |", &[TABLE]),
+        ("These:\na | b\n-|-\n1 | 2", &["These:", TABLE]),
+        (
+            "|x| is its size. It's never less than 0.\nGo on.",
+            &["|x| is its size. It's never less than 0.", "Go on."],
+        ),
+        ("a | b\n\n---\n\nc", &["a | b", "c"]),
+        ("a\n---\nb", &["a", "b"]),
+    ]);
+}
+
+#[test]
+fn a_formula_on_its_own_is_told_of() {
+    all_said(&[
+        ("So:\n$$x = 1. 2$$\nGo on.", &["So:", FORMULA, "Go on."]),
+        ("\\[\nx = 1. 2\n\\]\nGo on.", &[FORMULA, "Go on."]),
+        ("\\[ x \\]\nGo on.", &[FORMULA, "Go on."]),
+    ]);
+}
+
+#[test]
+fn lines_cut_to_a_width_are_one_sentence() {
+    let wide = "This line is as wide as they get, and goes on after";
+    assert!(wide.len() >= WIDE);
+    all_said(&[
+        (
+            &format!("{wide}\nMr Lee's name. Yes."),
+            &[&format!("{wide} Mr Lee's name."), "Yes."],
+        ),
+        ("It's cut\nhere.", &["It's cut here."]),
+        (
+            "See [the\nNotes](https://example.com).",
+            &["See the Notes."],
+        ),
+        ("> It's\n> quoted", &["It's quoted"]),
+        // And these aren't.
+        ("**Name:** Mia\n**Age:** 9", &["Name: Mia", "Age: 9"]),
+        ("It's cut  \nhere", &["It's cut", "here"]),
+        ("It's cut\\\nhere", &["It's cut\\", "here"]),
+        ("- one\n- two\n\nthree", &["one", "two", "three"]),
+        ("> one\ntwo", &["one", "two"]),
+        (&format!("# {wide}\nand this"), &[wide, "and this"]),
+    ]);
 }
 
 #[test]
 fn a_long_piece_is_said_in_parts() {
     let long = "word and, ".repeat(100);
     let parts = said(&long);
-    assert!(parts.len() > 3, "{}", parts.len());
     assert!(parts.iter().all(|part| part.chars().count() <= LONGEST));
+    assert!(parts.iter().all(|part| part.ends_with(',')), "{parts:?}");
+    assert_eq!(parts.len(), 4);
     assert_eq!(parts.join(" "), long.trim());
-    // And with nowhere to cut.
+    // A comma near its start is no place to cut.
+    let parts = said(&format!("So, {}", "word ".repeat(80)));
+    assert_eq!(parts.len(), 2);
+    assert!(parts.iter().all(|part| part.len() > 50), "{parts:?}");
+    // With nowhere to cut, it's cut where it must be.
     let solid = "\u{e9}".repeat(2 * LONGEST + 5);
-    assert_eq!(said(&solid).concat(), solid);
+    let parts = said(&solid);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts.concat(), solid);
+    // Written out, it may be longer than it came.
+    let parts = said(&"\u{221a}4 ".repeat(90));
+    assert!(parts.iter().all(|part| part.chars().count() <= LONGEST));
+    assert_eq!(parts.join(" ").matches("root of 4").count(), 90);
+}
+
+#[test]
+fn an_address_is_never_cut_and_read() {
+    let long = format!("https://example.com/?{}", "q=1&".repeat(60));
+    let link = "the link on your screen";
+    let before = "word ".repeat(30);
+    let words = before.trim();
+    assert_eq!(
+        said(&format!("{before}{long} after")).join(" "),
+        format!("{words} {link} after")
+    );
+    assert_eq!(
+        said(&format!("{before}[my page]({long}) after")).join(" "),
+        format!("{words} my page after")
+    );
+    // Nor is one too long to keep.
+    let endless = long.repeat(9);
+    assert!(endless.len() > MOST);
+    assert_eq!(
+        said(&format!("{endless} after")).join(" "),
+        format!("{link} after")
+    );
 }
 
 #[test]
@@ -91,86 +216,100 @@ fn short_forms_and_numbers_dont_end_a_sentence() {
         "J. Smith wrote it.",
         "Mostly (approx. 5) of them.",
         "Wait for it... then go.",
+        "At 9 a.m. on Monday the U.S. team left.",
+        "Acme Inc. said no. 5 is on Dec. 24, etc. (and more).",
+        "\"Really?\" she said.",
+        "**1. Install** it.",
+        "**2. Run it.**",
+        "Use `a. b` here.",
+        r"So \(a. b\) holds.",
     ] {
-        let parts = said(whole);
-        let wanted = if whole.contains("...") { 2 } else { 1 };
-        assert_eq!(parts.len(), wanted, "{parts:?}");
+        assert_eq!(said(whole).len(), 1, "{:?}", said(whole));
     }
-    assert_eq!(
-        said("He said \"go.\" She went."),
-        ["He said \"go.\"", "She went."]
-    );
-    assert_eq!(said("**Done.** Next."), ["Done.", "Next."]);
+    all_said(&[
+        (
+            "It shipped in Dec. We left.",
+            &["It shipped in December.", "We left."],
+        ),
+        (
+            "We left at 9 a.m. Then rain.",
+            &["We left at 9 a.m.", "Then rain."],
+        ),
+        (
+            "He said \"go.\" She went.",
+            &["He said \"go.\"", "She went."],
+        ),
+        ("**Done.** Next.", &["Done.", "Next."]),
+        ("It's in main.rs. then go", &["It's in main.rs.", "then go"]),
+        // A bracket left open isn't waited for for ever.
+        (
+            &format!("From [0, 1). {}Go. On.", "So it is. ".repeat(25)),
+            &[
+                format!("From 0, 1). {}", "So it is. ".repeat(20)).trim(),
+                "So it is.",
+                "So it is.",
+                "So it is.",
+                "So it is.",
+                "So it is.",
+                "Go.",
+                "On.",
+            ],
+        ),
+    ]);
 }
 
 #[test]
-fn what_the_voice_misreads_is_written_out() {
-    for (written, wanted) in [
-        ("It's on Dec 23.", "It's on December 23."),
-        ("It's on Dec. 23, at noon", "It's on December 23, at noon"),
-        ("the 5 Jan meeting", "the 5 January meeting"),
-        ("Jan met Mar", "Jan met Mar"),
-        ("due in Nov.", "due in November."),
-        ("May 5 is fine", "May 5 is fine"),
+fn marks_at_the_start_of_a_line_arent_said() {
+    all_said(&[
         (
-            "from 2026-12-23 at 14:05",
-            "from December 23, 2026 at 2:05 PM",
+            "- [x] a\n* [ ] b\n+ [X] c\n\u{2022} d",
+            &["a", "b", "c", "d"],
         ),
-        (
-            "not 2026-13-23 or 2026-12-40",
-            "not 2026-13-23 or 2026-12-40",
-        ),
-        ("00:15, 09:30 and 23:59", "12:15 AM, 9:30 AM and 11:59 PM"),
-        ("9:30 or 10:30 or 12:00", "9:30 or 10:30 or 12:00"),
-        ("at 09:30 AM or 02:15 p.m.", "at 09:30 AM or 02:15 p.m."),
-        ("24:00 and 1:234", "24:00 and 1:234"),
-        (
-            "new, e.g. a flag (i.e. one)",
-            "new, for example a flag (that is one)",
-        ),
-        ("1/2 or 3/4", "one half or 3/4"),
-        ("about ~5 of ~them", "about about 5 of ~them"),
-        ("3 * 4 -> 12", "3 times 4 to 12"),
-    ] {
-        assert_eq!(said(written), [wanted]);
-    }
-}
-
-#[test]
-fn a_path_is_said_by_its_last_name() {
-    for (written, wanted) in [
-        ("in src/main.rs.", "in main.rs."),
-        ("in /etc/hosts", "in hosts"),
-        ("in ~/notes", "in notes"),
-        (r"in C:\Users\me\a.txt", "in a.txt"),
-        ("a .env in app/.env", "a .env in .env"),
-        ("and/or 5 km/h", "and/or 5 km/h"),
-        ("on 12/23/2026", "on 12/23/2026"),
-        ("report_final.pdf", "report_final.pdf"),
-        ("https://example.com/x?y=1", LINK),
-        ("<https://example.com>.", "the link on your screen."),
-    ] {
-        assert_eq!(said(written), [wanted]);
-    }
-}
-
-#[test]
-fn links_and_pictures_are_said_by_their_words() {
-    assert_eq!(said("See [this](a) and [that](b)."), ["See this and that."]);
-    assert_eq!(said("![A cat](cat.png) sat"), ["A cat sat"]);
-    assert_eq!(said("[1] says [so"), ["1 says so"]);
+        ("> - # a", &["a"]),
+        ("3) a\n12. b", &["3. a", "12. b"]),
+        ("#5 is a", &["number 5 is a"]),
+        ("3.5 is a", &["3.5 is a"]),
+        ("[1]: https://example.com\n[^2]: A note.", &["A note."]),
+        ("[this]: that", &["this: that"]),
+        ("    It's indented.", &["It's indented."]),
+        (&format!("{}far in", " ".repeat(2 * MOST)), &["far in"]),
+    ]);
 }
 
 #[test]
 fn nothing_to_say_is_not_said() {
-    for nothing in ["", "\n\n", "---\n", "***", "- \n", "\u{1f389}", "\u{2014}"] {
+    for nothing in [
+        "",
+        "\n\n",
+        "---\n",
+        "***",
+        "- \n",
+        "\u{1f389}",
+        "\u{2014}",
+        ".",
+    ] {
         assert!(said(nothing).is_empty(), "{nothing:?}");
     }
 }
 
+/// Each would take minutes if every letter looked again at all before it.
 #[test]
-fn code_left_open_is_told_of_once() {
-    assert_eq!(said("~~~\na. b\nc. d"), [CODE]);
-    assert_eq!(said("| a |\n| b |"), [TABLE]);
-    assert_eq!(said("| a |\nand\n| b |"), [TABLE, "and", TABLE]);
+fn a_long_answer_takes_no_longer_by_the_letter() {
+    let start = std::time::Instant::now();
+    for (first, unit) in [
+        ("```\n", "x"),
+        ("```\n", " "),
+        ("", "["),
+        ("", "| a "),
+        ("", "`a "),
+        ("", "a. "),
+        ("", "-"),
+        ("", "$a"),
+        ("", "<a"),
+        ("", "\\("),
+        ("$$\n", "x"),
+    ] {
+        said(&format!("{first}{}", unit.repeat(200_000 / unit.len())));
+    }
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 }

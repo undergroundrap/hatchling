@@ -3,12 +3,16 @@ name: speech
 # The speech workspace (WO-049): a workspace of its own, which the gate doesn't
 # see. Its format, lints, tests and dependencies, when any of them changes.
 on:
+  # A known hole in something it's built on is told of after it's merged too.
+  schedule:
+    - cron: '37 5 * * 1'
   push:
     branches: [main]
     paths:
       - 'speech/**'
       - 'Cargo.toml'
       - 'clippy.toml'
+      - 'deny.toml'
       - 'rustfmt.toml'
       - '.github/workflows/speech.yml'
   pull_request:
@@ -16,6 +20,7 @@ on:
       - 'speech/**'
       - 'Cargo.toml'
       - 'clippy.toml'
+      - 'deny.toml'
       - 'rustfmt.toml'
       - '.github/workflows/speech.yml'
 
@@ -61,3 +66,11 @@ jobs:
         run: cargo test --locked
       - name: Dependencies
         run: cargo deny --locked check
+
+      # The oldest Rust its Cargo.toml says it's built with.
+      - name: Install the oldest Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.91.0
+      - name: Build with the oldest Rust
+        run: cargo +1.91.0 check --all-targets --locked

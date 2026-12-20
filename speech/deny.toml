@@ -11,7 +11,19 @@ ignore = []
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
+deny = [
+ { crate = "openssl", reason = "TLS is rustls only " },
+ { crate = "openssl-sys", reason = "TLS is rustls only " },
+ { crate = "native-tls", reason = "TLS is rustls only " },
+ { crate = "schannel", reason = "TLS is rustls only " },
+ { crate = "security-framework", reason = "TLS is rustls only " },
+ { crate = "rustls-native-certs", reason = "the system CA store is never read " },
+ { crate = "rustls-platform-verifier", reason = "the system CA store is never read " },
+ { crate = "aws-lc-rs", reason = "ring is the one crypto backend " },
+ { crate = "aws-lc-sys", reason = "ring is the one crypto backend " },
+]
 
 [[bans.skip]]
 name = "syn"

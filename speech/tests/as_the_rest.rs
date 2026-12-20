@@ -28,6 +28,21 @@ fn its_lints_are_the_roots() {
 }
 
 #[test]
+fn its_rules_for_what_it_depends_on_are_the_roots() {
+    // Of these, only the root's list of licences is longer.
+    for part in ["[bans]", "[sources]", "[licenses.private]"] {
+        let root = section("../deny.toml", part);
+        assert!(!root.is_empty(), "{part}");
+        assert_eq!(section("deny.toml", part), root, "{part}");
+    }
+    let root = section("../deny.toml", "[licenses]");
+    for licence in section("deny.toml", "[licenses]") {
+        let more = licence.starts_with("\"Zlib\"");
+        assert!(more || root.contains(&licence), "{licence}");
+    }
+}
+
+#[test]
 fn its_version_and_author_are_the_roots() {
     let root = section("../Cargo.toml", "[workspace.package]");
     let own = section("Cargo.toml", "[package]");
