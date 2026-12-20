@@ -105,7 +105,11 @@ class CallTests(unittest.TestCase):
             self.page.set_viewport_size({'width': width, 'height': 800})
             for dragged in (240, 400):
                 self.page.evaluate("width => document.documentElement.style.setProperty('--nav-width', `${width}px`)", dragged)
-                self.page.evaluate(show, [True, False])
+                for listed in (False, True, False, True):
+                    # The note moves as the list comes and goes, and the keyboard with it.
+                    self.page.locator('#call-mute').focus()
+                    self.page.evaluate(show, [listed, False])
+                    self.assertEqual(self.focused(), 'call-mute')
                 self.mutes()
                 self.page.evaluate(DOCUMENT.replace('true', 'false'))
                 for kept in (False, True):
