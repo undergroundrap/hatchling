@@ -24,10 +24,12 @@
 //! - **It goes on.** A download that broke off is kept, and the next call
 //!   fetches the rest. A file already in place and whole isn't fetched again.
 
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{Read, Seek as _, Write};
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -224,6 +226,62 @@ pub fn place(
         remove(&part)?;
     }
     Ok(())
+}
+
+/// Makes `dir`, and any it's in, readable by everyone whatever the umask is,
+/// and never open to others' writing meanwhile. One that's there stays as it
+/// is: [`fit`] says whether it will do.
+///
+/// # Errors
+///
+/// Why it couldn't be made.
+pub fn make_dir(dir: &Path) -> Result<(), String> {
+    let mut missing: Vec<&Path> = dir.ancestors().take_while(|dir| !dir.exists()).collect();
+    while let Some(dir) = missing.pop() {
+        match DirBuilder::new().mode(0o755).create(dir) {
+            Ok(()) => File::open(dir)
+                .and_then(|dir| dir.set_permissions(Permissions::from_mode(0o755)))
+                .map_err(|error| format!("cannot open {} to everyone: {error}", dir.display()))?,
+            // Another call has just made it.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("cannot make {}: {error}", dir.display())),
+        }
+    }
+    Ok(())
+}
+
+/// Takes `files` out of `dir`, with what's left of any download of them, and
+/// then `dir` if nothing else is in it: how many bytes went.
+///
+/// # Errors
+///
+/// As for [`place`], or which couldn't be removed. The others go all the same.
+pub fn clear(dir: &Path, files: &[SpeechFile]) -> Result<u64, String> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let _held = held(dir)?;
+    let mut gone = 0;
+    let mut left = Vec::new();
+    for file in files {
+        for path in [
+            dir.join(file.name),
+            part_path(dir, file),
+            new_path(dir, file),
+        ] {
+            let here = std::fs::symlink_metadata(&path).map_or(0, |seen| seen.len());
+            match remove(&path) {
+                Ok(()) => gone += here,
+                Err(why) => left.push(why),
+            }
+        }
+    }
+    if !left.is_empty() {
+        return Err(left.join("; "));
+    }
+    // Something else may be in it, and then it stays.
+    let _ = std::fs::remove_dir(dir);
+    Ok(gone)
 }
 
 /// How many bytes of `files` wait in `dir`, half fetched.

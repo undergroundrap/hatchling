@@ -1,0 +1,223 @@
+//! `hatchling-broker voice on | off | status`: puts the speech models in
+//! place, takes them away, or says how they stand (WO-049).
+//!
+//! Voice is on when every file is there and is the one pinned, and off when
+//! they're gone. There's no setting beside them, so nothing can say it's on
+//! when it isn't.
+//!
+//! It's a command, run as root, and not a switch in the app: whatever the
+//! service can write, something that took it over could change
+//! ([`crate::speech_files`]).
+
+use std::fs::File;
+use std::io::{IsTerminal as _, Write};
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use crate::speech_files::{self, LISTENER, SPEECH_DIR, SpeechFile, Stands};
+use crate::windows_setup::here;
+
+/// The command, as typed.
+pub const VOICE: &str = "voice";
+
+/// What fetches a file into the one it's handed, telling how many bytes that
+/// holds as it goes.
+type Fetch<'f> = dyn FnMut(&SpeechFile, &File, &mut dyn FnMut(u64)) -> Result<(), String> + 'f;
+
+/// Runs `voice` with `args`, the words after it.
+#[must_use]
+pub fn voice_main(args: &[String]) -> ExitCode {
+    let word = args.first().map_or("status", String::as_str);
+    let files = Files {
+        dir: Path::new(SPEECH_DIR),
+        owner: 0,
+        all: &LISTENER,
+    };
+    let mut out = std::io::stdout();
+    let live = out.is_terminal();
+    let done = needs_root(word, hatchling_sys::euid()).and_then(|()| match word {
+        "on" => files.on(&mut fetched, live, &mut out),
+        "off" => files.off(),
+        _ => files.status(),
+    });
+    match done {
+        Ok((code, said)) => {
+            let _ = writeln!(out, "{}", here(&said));
+            ExitCode::from(code)
+        }
+        Err(why) => {
+            let _ = writeln!(std::io::stderr(), "{VOICE}: {}", here(&why));
+            ExitCode::from(failed(word))
+        }
+    }
+}
+
+/// Refuses `word` to a `user` who isn't root, if it changes anything.
+///
+/// # Errors
+///
+/// How to run it.
+fn needs_root(word: &str, user: u32) -> Result<(), String> {
+    if word == "status" || user == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "its files are kept where only root can change them, so run it as root: sudo hatchling-broker {VOICE} {word}"
+    ))
+}
+
+/// The code to end with when `word` couldn't be done. For `status` it's 2, as
+/// for anything that isn't right: its 1 says there are no models.
+fn failed(word: &str) -> u8 {
+    if word == "status" { 2 } else { 1 }
+}
+
+/// Fetches `file` with this same program, run again without root's rights.
+fn fetched(file: &SpeechFile, part: &File, said: &mut dyn FnMut(u64)) -> Result<(), String> {
+    let this = std::env::current_exe().map_err(|error| format!("cannot find itself: {error}"))?;
+    speech_files::fetched_by(Command::new(this), file, part, said)
+}
+
+/// The speech models' files, and where they're kept.
+#[derive(Debug, Clone, Copy)]
+struct Files<'f> {
+    dir: &'f Path,
+    /// Who alone may change them.
+    owner: u32,
+    all: &'f [SpeechFile],
+}
+
+impl Files<'_> {
+    /// Puts in place what isn't there and right, with `fetch`: the code to end
+    /// with and what to say. `out` is told what's fetched and whom to credit,
+    /// and, if it's `live`, how far each file has come.
+    fn on(
+        &self,
+        fetch: &mut Fetch<'_>,
+        live: bool,
+        out: &mut dyn Write,
+    ) -> Result<(u8, String), String> {
+        speech_files::make_dir(self.dir)?;
+        let _ = writeln!(
+            out,
+            "The speech models are {} MB in all. What's here already isn't fetched again.",
+            megabytes(self.all.iter().map(|file| file.size).sum())
+        );
+        for credit in self.credits() {
+            let _ = writeln!(out, "  {credit}");
+        }
+        speech_files::place(self.dir, self.all, &mut |file, part| {
+            let _ = writeln!(out, "Fetching {}, {} MB", file.name, megabytes(file.size));
+            let fetched = fetch(file, part, &mut |held| {
+                if live {
+                    let _ = write!(out, "\r{:>3}%", percent(held, file.size));
+                    let _ = out.flush();
+                }
+            });
+            if live {
+                let _ = writeln!(out);
+            }
+            fetched
+        })?;
+        Ok((
+            0,
+            format!(
+                "The speech models are in place, in {}. Calls are still being built, so nothing uses them yet.\nTo take them away: sudo hatchling-broker {VOICE} off",
+                self.dir.display()
+            ),
+        ))
+    }
+
+    /// Takes every file away: the code to end with and what to say.
+    fn off(&self) -> Result<(u8, String), String> {
+        let gone = speech_files::clear(self.dir, self.all)?;
+        Ok((
+            0,
+            if gone == 0 {
+                String::from("There were no speech models here.")
+            } else {
+                format!(
+                    "The speech models are gone, {} MB of them. To fetch them again: sudo hatchling-broker {VOICE} on",
+                    megabytes(gone)
+                )
+            },
+        ))
+    }
+
+    /// How the files stand: 0 with all of them right, 1 with none there, and 2
+    /// for anything between. Each is read whole.
+    fn status(&self) -> Result<(u8, String), String> {
+        if self.dir.exists() {
+            speech_files::fit(self.dir, self.owner)?;
+        }
+        let mut said = Vec::new();
+        let (mut right, mut missing) = (0, 0);
+        for file in self.all {
+            said.push(match speech_files::stands(self.dir, file)? {
+                Stands::Right => {
+                    right += 1;
+                    format!("{}: in place, and the one pinned", file.name)
+                }
+                Stands::Wrong => format!("{}: not the one pinned", file.name),
+                Stands::Missing => {
+                    missing += 1;
+                    format!("{}: not here", file.name)
+                }
+            });
+        }
+        let half = speech_files::half_fetched(self.dir, self.all);
+        if half > 0 {
+            said.push(format!(
+                "{} MB of a download that stopped are kept: on goes on with it, and off takes it away",
+                megabytes(half)
+            ));
+        }
+        if missing == self.all.len() {
+            let half = if half > 0 { said.pop() } else { None };
+            return Ok((
+                1,
+                format!(
+                    "The speech models aren't here. To fetch them, {} MB: sudo hatchling-broker {VOICE} on{}",
+                    megabytes(self.all.iter().map(|file| file.size).sum()),
+                    half.map_or_else(String::new, |half| format!("\n{half}"))
+                ),
+            ));
+        }
+        let whole = right == self.all.len();
+        said.push(if whole {
+            String::from("The speech models are in place.")
+        } else {
+            format!("To put that right: sudo hatchling-broker {VOICE} on")
+        });
+        said.extend(self.credits().into_iter().map(String::from));
+        Ok((if whole { 0 } else { 2 }, said.join("\n")))
+    }
+
+    /// Whom to credit, each once.
+    fn credits(&self) -> Vec<&'static str> {
+        let mut credits = Vec::new();
+        for file in self.all {
+            if !credits.contains(&file.credit) {
+                credits.push(file.credit);
+            }
+        }
+        credits
+    }
+}
+
+/// `bytes` in whole megabytes, rounded up.
+const fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1_000_000)
+}
+
+/// How many hundredths of `size` `held` is, rounded down.
+const fn percent(held: u64, size: u64) -> u64 {
+    match held.saturating_mul(100).checked_div(size) {
+        Some(percent) => percent,
+        None => 100,
+    }
+}
+
+#[cfg(test)]
+#[path = "voice_tests.rs"]
+mod tests;

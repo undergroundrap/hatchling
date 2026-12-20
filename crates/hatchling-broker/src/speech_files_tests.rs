@@ -452,6 +452,72 @@ fn a_pipe_held_open_is_not_waited_for() {
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 
+/// A directory is made for everyone to read, with any it's in, and one that's
+/// there isn't changed.
+#[test]
+fn a_directory_is_made_readable_and_one_thats_there_is_left() {
+    let dir = Dir::new("made");
+    let inner = dir.0.join("a").join("b");
+    allow(&dir.0, 0o700);
+    // As from a shell that keeps what it makes to itself.
+    let failed = apart(|| {
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
+        i32::from(make_dir(&inner).is_err())
+    });
+    assert_eq!(failed, 0);
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+    assert_eq!(mode(&inner), 0o755);
+    assert_eq!(mode(&dir.0.join("a")), 0o755);
+    assert_eq!(mode(&dir.0), 0o700);
+    allow(&inner, 0o750);
+    make_dir(&inner).unwrap();
+    assert_eq!(mode(&inner), 0o750);
+    std::fs::write(dir.0.join("file"), "x").unwrap();
+    let why = make_dir(&dir.0.join("file").join("under")).unwrap_err();
+    assert!(why.starts_with("cannot make "), "{why}");
+}
+
+/// Everything of the files goes, half a download too, and nothing else.
+#[test]
+fn what_was_placed_is_taken_away() {
+    let dir = Dir::new("cleared");
+    assert_eq!(clear(&dir.0.join("none"), &[HELLO]), Ok(0));
+    place(&dir.0, &[HELLO], &mut its_word).unwrap();
+    dir.write(".world.onnx.part", b"wor");
+    dir.write(".world.onnx.new", b"w");
+    dir.write("notes.txt", b"mine");
+    assert_eq!(clear(&dir.0, &[HELLO, WORLD]), Ok(9));
+    assert_eq!(dir.holds(), names(["notes.txt"]));
+    std::fs::remove_file(dir.0.join("notes.txt")).unwrap();
+    assert_eq!(clear(&dir.0, &[HELLO, WORLD]), Ok(0));
+    assert!(!dir.0.exists());
+}
+
+/// One that can't be removed is said, and doesn't keep the others.
+#[test]
+fn what_cant_be_taken_away_is_said_and_the_rest_goes() {
+    let dir = Dir::new("stuck");
+    std::fs::create_dir(dir.0.join("hello.onnx")).unwrap();
+    dir.write("world.onnx", b"world");
+    dir.write(".hello.onnx.part", b"he");
+    assert_eq!(half_fetched(&dir.0, &[HELLO, WORLD]), 2);
+    let why = clear(&dir.0, &[HELLO, WORLD]).unwrap_err();
+    assert!(why.starts_with("cannot remove "), "{why}");
+    assert!(why.contains("hello.onnx: "), "{why}");
+    assert_eq!(dir.holds(), names(["hello.onnx"]));
+}
+
+/// Files aren't taken from under a command that's placing them.
+#[test]
+fn nothing_is_taken_away_while_its_being_placed() {
+    let dir = Dir::new("clear-held");
+    dir.write("hello.onnx", b"hello");
+    let held = hatchling_sys::claim_dir(&dir.0).unwrap();
+    assert!(clear(&dir.0, &[HELLO]).unwrap_err().contains("already"));
+    assert_eq!(dir.holds(), names(["hello.onnx"]));
+    drop(held);
+}
+
 /// Runs `act` in a process of its own, and gives the code it ends with.
 fn apart(act: impl FnOnce() -> i32) -> i32 {
     match hatchling_sys::fork().unwrap() {

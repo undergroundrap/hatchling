@@ -1,0 +1,220 @@
+use std::path::PathBuf;
+
+use super::*;
+
+/// "hello", as a file of a speech model.
+const HELLO: SpeechFile = SpeechFile {
+    name: "hello.onnx",
+    url: "https://files.example/resolve/1/hello.onnx",
+    size: 5,
+    sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    credit: "somebody, CC-BY-4.0",
+};
+
+/// "world", as another by the same people.
+const WORLD: SpeechFile = SpeechFile {
+    name: "world.onnx",
+    sha256: "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7",
+    ..HELLO
+};
+
+const BOTH: [SpeechFile; 2] = [HELLO, WORLD];
+
+/// A path of a test's own with nothing there, gone when dropped.
+struct Place(PathBuf);
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("hatchling-voice-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        Self(path)
+    }
+
+    fn files(&self) -> Files<'_> {
+        Files {
+            dir: &self.0,
+            owner: hatchling_sys::euid(),
+            all: &BOTH,
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Fetches by writing each file's own word, in two steps.
+fn its_word(file: &SpeechFile, mut part: &File, said: &mut dyn FnMut(u64)) -> Result<(), String> {
+    let word = if *file == HELLO { "hello" } else { "world" };
+    said(2);
+    said(5);
+    part.write_all(word.as_bytes())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn voice_goes_on_and_off_and_says_how_it_stands() {
+    let place = Place::new("on-off");
+    let files = place.files();
+    let (code, said) = files.status().unwrap();
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.ends_with("1 MB: sudo hatchling-broker voice on"),
+        "{said}"
+    );
+
+    let mut out = Vec::new();
+    let (code, said) = files.on(&mut its_word, false, &mut out).unwrap();
+    assert_eq!(code, 0);
+    assert!(said.ends_with("sudo hatchling-broker voice off"), "{said}");
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(
+        out,
+        "The speech models are 1 MB in all. What's here already isn't fetched again.\n  \
+         somebody, CC-BY-4.0\nFetching hello.onnx, 1 MB\nFetching world.onnx, 1 MB\n"
+    );
+
+    let (code, said) = files.status().unwrap();
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("The speech models are in place."), "{said}");
+    assert_eq!(said.matches("CC-BY-4.0").count(), 1, "{said}");
+
+    let (code, said) = files.off().unwrap();
+    assert_eq!(code, 0);
+    assert!(
+        said.starts_with("The speech models are gone, 1 MB"),
+        "{said}"
+    );
+    assert!(!place.0.exists());
+    assert_eq!(files.status().unwrap().0, 1);
+    let (code, said) = files.off().unwrap();
+    assert_eq!(
+        (code, said.as_str()),
+        (0, "There were no speech models here.")
+    );
+}
+
+/// How far a file has come is for someone watching: in a log it's noise.
+#[test]
+fn how_far_it_has_come_is_shown_on_a_terminal() {
+    let place = Place::new("live");
+    let mut out = Vec::new();
+    place.files().on(&mut its_word, true, &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("Fetching hello.onnx, 1 MB\n\r 40%\r100%\nFetching world"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_file_thats_wrong_or_missing_is_named_with_how_to_mend_it() {
+    let place = Place::new("half");
+    let files = place.files();
+    files.on(&mut its_word, false, &mut Vec::new()).unwrap();
+    std::fs::write(place.0.join("hello.onnx"), "hallo").unwrap();
+    std::fs::remove_file(place.0.join("world.onnx")).unwrap();
+    let (code, said) = files.status().unwrap();
+    assert_eq!(code, 2);
+    assert!(said.contains("hello.onnx: not the one pinned\n"), "{said}");
+    assert!(said.contains("world.onnx: not here\n"), "{said}");
+    assert!(
+        said.contains("put that right: sudo hatchling-broker voice on"),
+        "{said}"
+    );
+
+    std::fs::write(place.0.join("hello.onnx"), "hello").unwrap();
+    let (code, said) = files.status().unwrap();
+    assert_eq!(code, 2, "one of two isn't all: {said}");
+    assert!(said.contains("hello.onnx: in place"), "{said}");
+}
+
+/// A download that fails says which file and why, on a line of its own.
+#[test]
+fn a_failed_download_says_why() {
+    let place = Place::new("failed");
+    let mut out = Vec::new();
+    let mut fails = |_: &SpeechFile, _: &File, said: &mut dyn FnMut(u64)| {
+        said(1);
+        Err(String::from("the host refused"))
+    };
+    let why = place.files().on(&mut fails, true, &mut out).unwrap_err();
+    assert_eq!(why, "hello.onnx: the host refused");
+    assert!(out.ends_with(b" 20%\n"));
+    let (code, said) = place.files().status().unwrap();
+    assert_eq!(code, 1);
+    assert!(!said.contains("a download that stopped"), "{said}");
+
+    let mut stops = |_: &SpeechFile, mut part: &File, _: &mut dyn FnMut(u64)| {
+        part.write_all(b"hel").unwrap();
+        Err(String::from("the line went"))
+    };
+    place.files().on(&mut stops, false, &mut out).unwrap_err();
+    let (code, said) = place.files().status().unwrap();
+    assert_eq!(code, 1);
+    assert!(
+        said.contains("voice on\n1 MB of a download that stopped"),
+        "{said}"
+    );
+}
+
+/// What can't be told isn't "there are none": a script would take it for off.
+#[test]
+fn a_state_that_cant_be_told_isnt_off() {
+    let place = Place::new("untold");
+    speech_files::make_dir(&place.0).unwrap();
+    std::fs::create_dir(place.0.join("hello.onnx")).unwrap();
+    let why = place.files().status().unwrap_err();
+    assert!(why.ends_with("is a directory: remove it"), "{why}");
+    assert_eq!(failed("status"), 2);
+    assert_eq!(failed("on"), 1);
+    assert_eq!(failed("off"), 1);
+}
+
+/// Right files in a directory someone else could change aren't right for long.
+#[test]
+fn the_directory_counts_too() {
+    let place = Place::new("whose");
+    let files = place.files();
+    files.on(&mut its_word, false, &mut Vec::new()).unwrap();
+    let anothers = Files {
+        owner: files.owner + 1,
+        ..files
+    };
+    let why = anothers.status().unwrap_err();
+    assert!(why.contains("only its owner"), "{why}");
+}
+
+/// Without root nothing is changed, and it says how to run it. Anyone may ask
+/// how things stand.
+#[test]
+fn only_root_may_change_anything() {
+    for word in ["on", "off"] {
+        let why = needs_root(word, 1000).unwrap_err();
+        assert!(
+            why.ends_with(&format!("sudo hatchling-broker voice {word}")),
+            "{why}"
+        );
+        assert_eq!(needs_root(word, 0), Ok(()));
+    }
+    assert_eq!(needs_root("status", 1000), Ok(()));
+    if hatchling_sys::euid() != 0 {
+        let ended = voice_main(&[String::from("off")]);
+        assert_eq!(format!("{ended:?}"), format!("{:?}", ExitCode::FAILURE));
+    }
+}
+
+#[test]
+fn amounts_are_whole() {
+    assert_eq!(megabytes(0), 0);
+    assert_eq!(megabytes(1), 1);
+    assert_eq!(megabytes(1_000_000), 1);
+    assert_eq!(megabytes(1_000_001), 2);
+    assert_eq!(percent(0, 7), 0);
+    assert_eq!(percent(6, 7), 85);
+    assert_eq!(percent(7, 7), 100);
+    assert_eq!(percent(0, 0), 100);
+}
