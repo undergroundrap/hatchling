@@ -1,0 +1,49 @@
+# cargo-deny for the speech workspace: the root's rules (../deny.toml), and what
+# this one alone needs. Run from here: `cargo deny check`.
+
+[graph]
+all-features = true
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+ { crate = "openssl", reason = "TLS is rustls only " },
+ { crate = "openssl-sys", reason = "TLS is rustls only " },
+ { crate = "native-tls", reason = "TLS is rustls only " },
+ { crate = "schannel", reason = "TLS is rustls only " },
+ { crate = "security-framework", reason = "TLS is rustls only " },
+ { crate = "rustls-native-certs", reason = "the system CA store is never read " },
+ { crate = "rustls-platform-verifier", reason = "the system CA store is never read " },
+ { crate = "aws-lc-rs", reason = "ring is the one crypto backend " },
+ { crate = "aws-lc-sys", reason = "ring is the one crypto backend " },
+]
+
+[[bans.skip]]
+name = "syn"
+version = "=2.0.119"
+reason = "some build-time macros still need syn 2 and others syn 3; neither is in the program"
+
+[licenses]
+# What's needed of the root's list, and Zlib: permissive, and asks only that changed source says
+# it was changed.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[licenses.private]
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
