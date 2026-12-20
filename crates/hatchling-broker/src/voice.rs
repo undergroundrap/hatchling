@@ -42,19 +42,16 @@ pub fn voice_main(args: &[String]) -> ExitCode {
     };
     let mut out = std::io::stdout();
     let live = out.is_terminal();
-    let done = needs_root(word, hatchling_sys::euid()).and_then(|()| match word {
-        "on" => {
-            // Found once: an update may put another in its place meanwhile.
-            let this = std::env::current_exe()
-                .map_err(|error| format!("cannot find its own program: {error}"))?;
-            let mut fetch = |file: &SpeechFile, part: &File, said: &mut dyn FnMut(u64)| {
-                speech_files::fetched_by(Command::new(&this), file, part, said)
-            };
-            files.on(&mut fetch, live, &mut out)
-        }
-        "off" => files.off(),
-        _ => files.status(),
-    });
+    // Found once: an update may put another in its place meanwhile.
+    let this = std::env::current_exe();
+    let mut fetch = |file: &SpeechFile, part: &File, said: &mut dyn FnMut(u64)| {
+        let this = this
+            .as_ref()
+            .map_err(|error| format!("cannot find its own program: {error}"))?;
+        speech_files::fetched_by(Command::new(this), file, part, said)
+    };
+    let done = needs_root(word, hatchling_sys::euid())
+        .and_then(|()| files.run(word, &mut fetch, live, &mut out));
     match done {
         Ok((code, said)) => {
             let _ = writeln!(out, "{}", here(&said));
@@ -95,6 +92,22 @@ struct Files<'f> {
 }
 
 impl Files<'_> {
+    /// Does what `word` says, and for any other than on and off tells how they
+    /// stand: the code to end with and what to say.
+    fn run(
+        &self,
+        word: &str,
+        fetch: &mut Fetch<'_>,
+        live: bool,
+        out: &mut dyn Write,
+    ) -> Result<(u8, String), String> {
+        match word {
+            "on" => self.on(fetch, live, out),
+            "off" => self.off(),
+            _ => self.status(),
+        }
+    }
+
     /// Puts in place what isn't there and right, with `fetch`: the code to end
     /// with and what to say. `out` is told what's fetched and whom to credit,
     /// and, if it's `live`, how far each file has come.
