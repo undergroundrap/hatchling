@@ -2,10 +2,11 @@
 # A whole call, in the app (WO-049): a root broker, the cells that hear and
 # speak with their real models, a scripted model, the app's host, and
 # scripts/call_end_to_end.py, which talks to the agent through the browser's
-# microphone. Afterwards, nothing the size of the call's sound may have been
-# written anywhere.
+# microphone.
 #
-# Usage, as root, in a disposable PID namespace, from the clone:
+# Usage, as root, on a machine that can be thrown away (the broker makes its
+# room disk where an install has it), in a disposable PID namespace, from the
+# clone:
 #   scripts/call_end_to_end.sh <app-python> <logs> <hatchling-speech> <cgroup>
 # <app-python> is a Python with Playwright; <cgroup> is one that's delegated.
 # The speech models are where `hatchling-broker voice on` puts them, the other
@@ -76,11 +77,5 @@ for _ in $(seq 100); do
 done
 [ -n "$address" ] || { echo "the host printed no address"; cat "$logs/host.log"; exit 1; }
 
-touch "$page/before"
-TMPDIR=$page HATCHLING_E2E_SCREENSHOTS=$logs HATCHLING_E2E_MODEL_LOG=$logs/model.log \
+TMPDIR=$page HATCHLING_E2E_SCREENSHOTS=$logs HATCHLING_E2E_MODEL_LOG=$logs/model.log HATCHLING_E2E_HOME=$home \
   "$app_python" scripts/call_end_to_end.py "$address" "$page/microphone.wav"
-# A minute of a call's sound is 1.9 MB, or 5.8 MB as the browser had it.
-held=$(find "$home" "$logs" /tmp /var/tmp /dev/shm /run -path "$page" -prune -o \
-  -type f -newer "$page/before" -size +64k ! -name '*.png' -printf '%s %p\n' 2> /dev/null)
-[ -z "$held" ] || { echo "something as large as sound was written during the call:"; echo "$held"; exit 1; }
-echo "nothing as large as sound was written"

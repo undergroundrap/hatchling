@@ -46,8 +46,11 @@ class CallTests(unittest.TestCase):
         cls.playwright.stop()
 
     def setUp(self):
+        self.open('reduce')
+
+    def open(self, motion):
         # The page's policy names its script by hash, and this one was changed to be reached.
-        self.context = self.browser.new_context(viewport={'width': 1400, 'height': 900}, reduced_motion='reduce', bypass_csp=True)
+        self.context = self.browser.new_context(viewport={'width': 1400, 'height': 900}, reduced_motion=motion, bypass_csp=True)
         self.page = self.context.new_page()
         self.page.set_default_timeout(6000)
         self.errors = []
@@ -120,6 +123,31 @@ class CallTests(unittest.TestCase):
                 self.mutes()
                 self.page.evaluate('() => window.__app.dock.close()')
 
+    def test_nothing_covers_it_as_a_document_closes(self):
+        self.context.close()
+        self.open('no-preference')
+        for width in (1001, 1050, 1200, 1384, 1450):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.evaluate('() => { window.__app.ui.contextOpen = true; window.__app.render(); }')
+            self.page.evaluate(DOCUMENT.replace('true', 'false'))
+            self.page.wait_for_timeout(500)
+            self.page.evaluate('() => window.__app.dock.close()')
+            for _ in range(2):
+                self.mutes()
+                note, composer = self.page.locator('.call-note').bounding_box(), self.page.locator('.composer').bounding_box()
+                if width > 1100:
+                    self.assertLessEqual(note['y'] + note['height'], composer['y'], width)
+                self.page.wait_for_timeout(400)
+
+    def test_a_page_stays_where_it_was_read(self):
+        self.page.set_viewport_size({'width': 900, 'height': 400})
+        for route in ('goals', 'library'):
+            self.page.evaluate('route => window.__app.navigate(route)', route)
+            self.page.locator('main').evaluate("node => { node.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); node.scrollTop = 120; }")
+            self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 120)
+            self.told(phase='working')
+            self.assertGreater(self.page.locator('main').evaluate('node => node.scrollTop'), 0, route)
+
     def test_the_note_covers_nothing(self):
         for width in (1400, 390):
             self.page.set_viewport_size({'width': width, 'height': 800})
@@ -161,7 +189,9 @@ class CallTests(unittest.TestCase):
 
     def test_the_keyboard_is_never_dropped(self):
         kept = DOCUMENT.replace('expanded: true', 'expanded: true, preserveRail: true')
-        for covered, end in ((None, 'main'), (DOCUMENT, 'artifact-dock-title'), (kept, 'artifact-dock-title')):
+        beside = kept.replace('expanded: true', 'expanded: false')
+        for width, covered, end in ((1400, None, 'main'), (1400, DOCUMENT, 'artifact-dock-title'), (1400, kept, 'artifact-dock-title'), (900, beside, 'artifact-dock-title')):
+            self.page.set_viewport_size({'width': width, 'height': 800})
             self.told(kind='on', phase='listening', muted=False, unsent=None)
             if covered:
                 self.page.evaluate(covered)

@@ -304,6 +304,8 @@ export class App implements AppContext {
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
+        // So that the keyboard isn't left on what a document is about to put out of reach.
+        this.dock.syncAccessibility();
         // What lies over the page doesn't cover the note, or stop it being used.
         const isCovered = onCall !== null && (this.dock.coversConversation || [...this.root.querySelectorAll('.navigation-panel, .context-panel')].some(panel => overlap(panel, onCall)));
         if (isCovered)

@@ -25,7 +25,10 @@ on:
       # The call itself, in the broker and in the app.
       - 'crates/hatchling-broker/src/call*.rs'
       - 'frontend/src/**/call*.ts'
-      - 'scripts/call_*'
+      - 'frontend/public/call-*.js'
+      - 'scripts/*call_*'
+      - 'scripts/*_model.py'
+      - 'scripts/approval_end_to_end.py'
       - 'crates/hatchling-isolation/src/**'
       - 'crates/hatchling-sys/src/**'
       - 'Cargo.lock'
@@ -52,7 +55,10 @@ on:
       # The call itself, in the broker and in the app.
       - 'crates/hatchling-broker/src/call*.rs'
       - 'frontend/src/**/call*.ts'
-      - 'scripts/call_*'
+      - 'frontend/public/call-*.js'
+      - 'scripts/*call_*'
+      - 'scripts/*_model.py'
+      - 'scripts/approval_end_to_end.py'
       - 'crates/hatchling-isolation/src/**'
       - 'crates/hatchling-sys/src/**'
       - 'Cargo.lock'

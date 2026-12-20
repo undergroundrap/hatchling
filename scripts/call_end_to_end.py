@@ -6,20 +6,24 @@ What's said is spoken by Hatchling's own speech program, and comes into the
 page by the browser's microphone. The owner:
 
 - asks for a build: their words are in the chat, marked as spoken, and the
-  answer is read out;
+  page is given the sound of the answer to play;
 - says yes to the approval that's waiting: it goes on waiting;
 - talks while an answer is read out: that isn't heard;
 - types the words they said before: the model is given the same;
 - says "End the call": it ends, and that isn't sent.
 
+Nothing written while it's on, or left after it, is large enough to hold its
+sound.
+
 Usage, as root: call_end_to_end.py <app-address> <the microphone's file>, with
-HATCHLING_SPEECH, HATCHLING_E2E_MODEL_LOG, and HATCHLING_E2E_SCREENSHOTS
-naming a directory for screenshots.
+HATCHLING_SPEECH, HATCHLING_E2E_MODEL_LOG, HATCHLING_E2E_HOME (the broker's
+own files) and HATCHLING_E2E_SCREENSHOTS naming a directory for screenshots.
 """
 import array
 import json
 import os
 import random
+import stat
 import struct
 import subprocess
 import sys
@@ -40,6 +44,15 @@ ASKED = "Please save my tide pool zine idea, and ask me to build it as a page."
 YES = "Yes, I approve it. Go ahead and build it."
 OVER = "Forget everything."
 BYE = "End the call."
+# How much of what the page has been given to play isn't silent, in samples.
+PLAYED = """() => {
+    window.__played = 0;
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...when) {
+        window.__played += this.buffer.getChannelData(0).filter(sample => Math.abs(sample) > 0.01).length;
+        return start.apply(this, when);
+    };
+}"""
 # A turn starts the agent's cell, and the models are read when a call starts.
 TURN_TIMEOUT_MS = 120_000
 STEP_TIMEOUT_MS = 30_000
@@ -113,7 +126,8 @@ class Call:
 
     def turn(self, text, count):
         """The owner says `text`, message `count` of the chat, and has it
-        answered: the words heard."""
+        answered, with at least half a second of sound given to play."""
+        played = self.page.evaluate("window.__played")
         started, long = time.monotonic(), self.say(text)
         self.expect(self.sent).to_have_count(count, timeout=TURN_TIMEOUT_MS)
         heard_after = time.monotonic() - started - long
@@ -121,6 +135,7 @@ class Call:
         row = self.sent.nth(count - 1)
         self.expect(row).to_contain_text("Said in a call")
         self.doing("Speaking", timeout=TURN_TIMEOUT_MS)
+        self.page.wait_for_function("before => window.__played > before + 12000", arg=played, timeout=STEP_TIMEOUT_MS)
         print(f"{text!r}: in the chat {heard_after:.1f} s after it was said, "
               f"answered aloud after {time.monotonic() - started - long:.1f} s")
         shown = row.inner_text()
@@ -137,7 +152,39 @@ def given(log):
     return [text.split("</hatchling_note>\n\n")[-1] for text in texts]
 
 
+def written(since):
+    """The bytes of every file changed after `since` where the broker, its
+    cells and the host put any, and the largest few."""
+    ours = os.path.dirname(sys.argv[2])
+    found = []
+    for place in (os.environ["HATCHLING_E2E_HOME"], os.environ["HATCHLING_E2E_SCREENSHOTS"],
+                  "/tmp", "/var/tmp", "/dev/shm", "/run"):
+        for folder, folders, names in os.walk(place):
+            folders[:] = [name for name in folders if os.path.join(folder, name) != ours]
+            for name in names:
+                path = os.path.join(folder, name)
+                try:
+                    status = os.lstat(path)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(status.st_mode) and status.st_mtime >= since and not name.endswith(".png"):
+                    found.append((status.st_size, path))
+    largest = sorted(set(found), reverse=True)
+    return sum(size for size, _ in largest), largest[:5]
+
+
+def keeps_no_sound(since, said):
+    """Raises if what was written since `since` could hold the sound of a call
+    that lasted until now: 32,000 bytes a second, in one file or many."""
+    total, largest = written(since)
+    most = int((time.time() - since) * 32_000 / 4)
+    print(f"{said}: {total} bytes written, and the sound would be {most * 4}")
+    if total > most:
+        raise AssertionError(f"{total} bytes were written during a call: {largest}")
+
+
 def talk(call, page, expect):
+    since = time.time()
     page.locator("#call-start").click()
     call.doing("Just talk", timeout=TURN_TIMEOUT_MS)
     call.mute()
@@ -164,17 +211,22 @@ def talk(call, page, expect):
     expect(page.locator(".message-row.kind-notice").filter(has_text="Approved")).to_have_count(0)
     screenshot(page, "call-2-still-waiting.png")
 
+    # While its cells are there, and once they're gone.
+    keeps_no_sound(since, "during the call")
     call.say(BYE)
     expect(page.locator("#call-start")).to_be_visible(timeout=STEP_TIMEOUT_MS)
     expect(page.locator(".call-note")).to_have_text("The call is over.")
     page.locator("#call-dismiss").click()
     expect(page.locator(".call-note")).to_have_count(0)
+    keeps_no_sound(since, "after it")
     expect(call.sent).to_have_count(2)
 
     # Typed, the same words are the same to the model.
     log = os.environ["HATCHLING_E2E_MODEL_LOG"]
     before = given(log)
     spoken_words = before[-1]
+    if " ".join(words(spoken_words)) not in " ".join(words(call.sent.nth(1).inner_text())):
+        raise AssertionError(f"the model was given {spoken_words!r}, which isn't what the chat shows")
     answers = call.answers.count()
     page.locator("#message-input").fill(spoken_words)
     page.get_by_role("button", name="Send message", exact=True).click()
@@ -198,6 +250,7 @@ def main():
         page = browser.new_page(viewport={"width": 1400, "height": 900})
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
+        page.add_init_script(f"({PLAYED})()")
         page.goto(address)
         call = Call(page, expect, microphone)
         try:

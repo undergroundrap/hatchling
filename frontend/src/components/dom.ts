@@ -29,10 +29,12 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
     // A control that goes as it's used names those to go on from: the first that's there.
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
-    const scrolls = [...root.querySelectorAll<HTMLElement>('[data-scroll]')].map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft }));
+    // A page and what's in it may share a key: they're told apart by which comes first.
+    const keyed = (key: string | undefined): HTMLElement[] => [...root.querySelectorAll<HTMLElement>('[data-scroll]')].filter(element => element.dataset['scroll'] === key);
+    const scrolls = [...root.querySelectorAll<HTMLElement>('[data-scroll]')].map((element) => ({ key: element.dataset['scroll'], place: keyed(element.dataset['scroll']).indexOf(element), top: element.scrollTop, left: element.scrollLeft }));
     root.replaceChildren(...content);
     for (const saved of scrolls) {
-        const target = [...root.querySelectorAll<HTMLElement>('[data-scroll]')].find((element) => element.dataset['scroll'] === saved.key);
+        const target = keyed(saved.key)[saved.place];
         if (target) {
             target.scrollTop = saved.top;
             target.scrollLeft = saved.left;
