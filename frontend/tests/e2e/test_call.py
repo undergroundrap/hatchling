@@ -284,6 +284,14 @@ class CallTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate(LEFT), 30)
         self.page.evaluate(SAY, 'New words, near the end.')
         self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        # Who was near it still is when less of the chat is in sight: only its size changed.
+        self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop -= 30; }")
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.evaluate(box, '140px')
+        self.assertGreater(self.page.evaluate(LEFT), 60)
+        self.page.evaluate(SAY, 'And more, with less in sight.')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.page.evaluate(box, '')
         # At its end it's kept there, and at the very top too.
         self.page.evaluate(box, '140px')
         self.assertLessEqual(self.page.evaluate(LEFT), 1)
