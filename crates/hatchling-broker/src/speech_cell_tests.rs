@@ -226,6 +226,9 @@ fn the_program_is_the_one_named_by_a_whole_path() {
         speech_program(move |key| (key == "HATCHLING_SPEECH").then(|| String::from(path)))
     };
     assert_eq!(speech_program(|_| None).unwrap(), None);
+    for empty in ["", "  "] {
+        assert_eq!(named(empty).unwrap(), None);
+    }
     assert_eq!(
         named(" /usr/local/bin/hatchling-speech ").unwrap(),
         Some(PathBuf::from("/usr/local/bin/hatchling-speech"))
