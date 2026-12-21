@@ -12,10 +12,13 @@ page by the browser's microphone. The owner:
 - types the words they said before: the model is given the same;
 - says "End the call": it ends, and that isn't sent.
 
-No file that grew during the call, or was left after it, could hold half of what the owner said, nor could what the page keeps. It isn't seen if something is
-written and deleted again between two looks, if a file is written over at the size
-it had with less than a quarter of the call's sound, or if one short sentence alone
-is kept.
+No file that grew during the call, or was left after it, could hold half of
+what the owner said as it was recorded, and what the page keeps could hold no
+recording of it at all. It isn't seen if sound is kept on disk made much
+smaller, or in the agent's own computer's disk; if something is written and
+deleted again between two looks; if a file is written over, at the size it had,
+with less than a quarter of the call's sound; or if one short sentence alone is
+kept.
 
 Usage, as root: call_end_to_end.py <app-address> <the microphone's file>, with
 HATCHLING_SPEECH, HATCHLING_E2E_MODEL_LOG, HATCHLING_E2E_HOME (the broker's
@@ -41,6 +44,9 @@ MODELS = "/usr/local/share/hatchling/speech"
 # The agent's own computer's, encrypted, 10 GiB, and written to by its file
 # system at any time, where a machine has one.
 ROOM_DISK = "/var/lib/hatchling/room/disk.img"
+# More than the page keeps of its own, in bytes, and less than the owner's words
+# made as small as a browser can.
+PAGE_KEEPS = 5_000
 VOICE = "hadley"
 RATE = 24_000
 # What goes between the broker and the speech program: speech/src/wire.rs.
@@ -212,7 +218,7 @@ def sizes():
 def keeps_no_sound(call, since, before, when):
     """Raises if what was written since `since` could hold half of what the
     owner said until now: by how much every file grew from `before`, in one or
-    many, and by what the page keeps. A file written over, at the size it had,
+    many; or if the page keeps more than it does of its own. A file written over, at the size it had,
     may hold no more than a quarter of the whole call's sound."""
     now = {path: status for path, status in files().items() if path != ROOM_DISK}
     changed = {path: status.st_size for path, status in now.items() if status.st_mtime >= since}
@@ -226,7 +232,7 @@ def keeps_no_sound(call, since, before, when):
     if more > call.said // 2 or sum(changed.values()) > whole // 4:
         largest = sorted(((size, path) for path, size in changed.items()), reverse=True)[:5]
         raise AssertionError(f"{more} bytes more after a call: {grown[:5]}; written to: {largest}")
-    if kept > call.said // 2:
+    if kept > PAGE_KEEPS:
         raise AssertionError(f"the page kept {kept} bytes of a call")
 
 

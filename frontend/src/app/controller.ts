@@ -23,6 +23,7 @@ import type { RunsPort } from '../session/runs.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
+import { ChatPlaces } from './chat-place.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
@@ -43,7 +44,7 @@ import { DialogManager } from '../components/dialog.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
-import { renderChat } from '../features/chat/chat.js';
+import { fitComposer, renderChat } from '../features/chat/chat.js';
 import { openActivity } from '../features/activity/activity.js';
 import { renderContextPanel } from '../features/context/panel.js';
 import { renderLibrary, createArtifactDialog } from '../features/library/library.js';
@@ -117,18 +118,9 @@ export class App implements AppContext {
     private artifactOrigin: string | null = null;
     private dockNavigation: boolean | null = null;
     private readonly unsubscribe: () => void;
-    private readonly chatScrolls = new Map<string, {
-        top: number;
-        /** Near enough its end to be taken along by new words. */
-        bottom: boolean;
-        /** Right at its end, where another size leaves it too. */
-        atEnd: boolean;
-        height: number;
-        /** How much of it was in sight. */
-        view: number;
-    }>();
+    private readonly chatPlaces = new ChatPlaces();
     /** Tells when the chat in sight is given another size: a document beside it, a notice, another window. */
-    private readonly chatSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.keepChatPlace(); }) : null;
+    private readonly chatSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.lookAtChat(); }) : null;
     private readonly drafts = new ComposerDrafts();
     private readQueued = false;
     /** What the broker changes is drawn at the next frame, once (#528); what the owner does, at once. */
@@ -304,15 +296,8 @@ export class App implements AppContext {
             backdrop.addEventListener('click', () => { this.ui.pageNavOpen = false; setChatNavigationOpen(this, false, true); });
             shell.append(backdrop);
         }
-        const previous = this.root.querySelector<HTMLElement>('.chat-scroll');
-        const previousKey = previous?.dataset['scroll'];
-        if (previous && previousKey) {
-            // Where it was last seen to be, it's as it was: made lower by a notice, or wrapped anew beside a document, it wasn't the owner who moved it. What it measured then is kept, so that it's seen to have changed.
-            if (this.chatScrolls.get(previousKey)?.top !== previous.scrollTop) {
-                const left = previous.scrollHeight - previous.scrollTop - previous.clientHeight;
-                this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: left < 40, atEnd: left < 2, height: previous.scrollHeight, view: previous.clientHeight });
-            }
-        }
+        // Moved by the owner since it was last looked at, perhaps.
+        this.lookAtChat();
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
@@ -331,17 +316,12 @@ export class App implements AppContext {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const streamKey = stream?.dataset['scroll'];
         if (stream && streamKey) {
-            const saved = this.chatScrolls.get(streamKey);
-            const isTaken = !saved || (saved.bottom && saved.height !== stream.scrollHeight) || (saved.atEnd && saved.view !== stream.clientHeight);
-            stream.scrollTop = isTaken ? stream.scrollHeight : saved.top;
-            const update = (): void => {
-                // A reflow scroll is not the user leaving the bottom of the conversation.
-                if (window.innerWidth === this.lastViewportWidth && window.innerHeight === this.lastViewportHeight)
-                    this.placeChat(stream, streamKey);
-            };
-            stream.addEventListener('scroll', update, { passive: true });
+            // Given its height first: the chat's own depends on it.
+            fitComposer(this.root);
+            this.showChatPlace(this.chatPlaces.draw(streamKey, stream));
+            stream.addEventListener('scroll', () => { this.lookAtChat(); }, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
-            update();
+            this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => { this.chatPlaces.go(streamKey); }, { capture: true });
             this.chatSize?.disconnect();
             this.chatSize?.observe(stream);
         }
@@ -593,41 +573,22 @@ export class App implements AppContext {
         }
         this.render();
     };
-    /** The chat in sight was given another size. */
-    private keepChatPlace(): void {
+    /** The chat in sight was scrolled, or given another size. */
+    private lookAtChat(): void {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const key = stream?.dataset['scroll'];
-        if (stream && key && this.chatScrolls.has(key))
-            this.placeChat(stream, key);
+        if (stream && key)
+            this.showChatPlace(this.chatPlaces.look(key, stream));
     }
-    /**
-     * Notes where a chat is. One that's where it was seen last and has another size wasn't moved by the owner: at its
-     * end, it's put at its end again, and near it, it goes on being near.
-     */
-    private placeChat(stream: HTMLElement, key: string): void {
-        // One that's been drawn anew has no place any more, and may still hear of a scroll.
-        if (!stream.isConnected)
-            return;
-        const was = this.chatScrolls.get(key);
-        const isResized = was?.top === stream.scrollTop && (was.height !== stream.scrollHeight || was.view !== stream.clientHeight);
-        if (isResized && was.atEnd)
-            stream.scrollTop = stream.scrollHeight;
-        const left = stream.scrollHeight - stream.scrollTop - stream.clientHeight;
-        const bottom = left < 60 || (isResized && was.bottom);
-        this.chatScrolls.set(key, { top: stream.scrollTop, bottom, atEnd: left < 2, height: stream.scrollHeight, view: stream.clientHeight });
-        // At its end nothing else may move it: the browser keeps the words in sight where they are, and can't be told from the owner.
-        stream.classList.toggle('is-at-end', left < 2);
+    private showChatPlace(isNear: boolean): void {
         const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
         if (jump)
-            jump.hidden = bottom;
+            jump.hidden = isNear;
     }
     private onResize = (): void => {
         const width = window.innerWidth;
         const resized = width !== this.lastViewportWidth || window.innerHeight !== this.lastViewportHeight;
-        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
-        const saved = stream?.dataset['scroll'] ? this.chatScrolls.get(stream.dataset['scroll']) : undefined;
-        if (stream && saved?.bottom)
-            stream.scrollTop = stream.scrollHeight;
+        this.lookAtChat();
         let changed = false;
         if (width <= 800 && this.lastViewportWidth > 800) {
             this.ui.navOpen = false;
