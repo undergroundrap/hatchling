@@ -508,6 +508,7 @@ fn a_cell_speaks_until_it_ends() {
     // Asked again, it's as ready as it was.
     assert_eq!(cell.ready(Duration::ZERO), Ok(true));
     assert!(!cell.speaking() && !cell.over());
+    assert_eq!(format!("{cell:?}"), "SpeakerCell { over: false, .. }");
     cell.say("hi").unwrap();
     assert!(cell.speaking());
     assert_eq!(cell.next(SOON), Ok(Some(sound(b"ab"))));
@@ -521,6 +522,7 @@ fn a_cell_speaks_until_it_ends() {
     // They could be the answer's, which is in no log.
     assert!(!why.contains("its own words"), "{why}");
     assert!(cell.over() && !cell.speaking());
+    assert_eq!(format!("{cell:?}"), "SpeakerCell { over: true, .. }");
 }
 
 /// One that was never ready was given nothing, so what it said is why.
