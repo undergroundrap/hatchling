@@ -80,7 +80,7 @@ It checks every file against the release's `SHA256SUMS` before it changes anythi
 
 This is for trying a change before it's released. Nothing here is attested: only a release is. You're trusting the commit you built, or the workflow run you chose.
 
-**Your own build:** put the four programs and the app in one directory, as [Install Hatchling as a service](install.md#switching-models) describes under "From your own build", and pass it as `--from` with `--keep-model`. With no `SHA256SUMS` beside them, the files aren't checked.
+**Your own build:** put the programs and the app in one directory, as [Install Hatchling as a service](install.md#switching-models) describes under "From your own build", and pass it as `--from` with `--keep-model`. With no `SHA256SUMS` beside them, the files aren't checked. The speech program goes in too, if you talk with Hatchling: one from an earlier version may not work with a newer broker.
 
 **A build from CI:** every push to `main`, and every pull request that changes how a release is built, runs the release workflow as a dry run. It builds everything a release has, twice, compares the two builds byte for byte, and releases nothing. Its artifacts stay on the run:
 
@@ -124,7 +124,7 @@ Each artifact lands in a folder of its own. Wait for the run's comparison jobs t
 
 ## Disk space
 
-- **An update doesn't keep the old version.** It replaces the programs (about 23 MB) and the app in place. The agent's computer's image, where Setup installs it, is about 240 MB, and is replaced too.
+- **An update doesn't keep the old version.** It replaces the programs (about 65 MB, half of it what hears and speaks) and the app in place. The agent's computer's image, where Setup installs it, is about 240 MB, and is replaced too.
 - **What it leaves behind is small**: a copy of your configuration when it changed it.
 - **A snapshot is the only large thing**, and it's yours to delete.
 - **You don't need to compact WSL's disk after an update.** A distro's disk file grows and never shrinks by itself, but an update adds little to it, and a snapshot isn't inside it. Compacting is worth it after you've deleted many gigabytes inside a distro, such as old models or build output: **Hatchling Tools → Free up disk space** does it ([Freeing disk space](windows.md#freeing-disk-space)). It stops every distro, so a protected vault is locked after.

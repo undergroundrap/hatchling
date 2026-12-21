@@ -110,6 +110,9 @@ for entry in $PROGRAMS "$SPEECH:$SPEECH"; do
     *GCC:*) ;;
     *) echo "$program doesn't say what made it" >&2; exit 1 ;;
   esac
+  # Its list of crates, which `cargo audit bin` reads, is in it.
+  readelf -SW "$out/$program-$target" | grep -q ' \.dep-v0 ' \
+    || { echo "$program doesn't hold its list of crates" >&2; exit 1; }
 done
 
 # What built them, so a mismatch between two builds can be traced, and a

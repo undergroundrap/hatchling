@@ -422,16 +422,25 @@ fi
 install -D -m 644 "$PACKAGING/systemd/hatchling-host@.service" /etc/systemd/system/hatchling-host@.service
 systemctl daemon-reload
 
-# Calls (WO-049): what hears and what speaks each need a cgroup of their own, and
-# a broker told of them without one doesn't start. A setting that's there is the
-# owner's: one left empty keeps calls off.
-if [ -z "$SPEECH" ] || grep -q '^HATCHLING_SPEECH=' "$ENV"; then :
-elif [ -f /etc/systemd/system/hatchling.service.d/cgroup.conf ]; then
-  [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
-  echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV"
-  say "to talk with Hatchling, get its voices (796 MB): sudo hatchling-broker voice on"
-else
-  say "no calls on this machine: what hears and speaks needs a cgroup of its own"
+# Calls (WO-049). A setting that's there is the owner's: one left empty keeps
+# calls off. What hears and what speaks each need a cgroup of their own: with
+# none the broker makes no calls, and all else works.
+if [ -n "$SPEECH" ]; then
+  added=
+  if ! grep -q '^[[:space:]]*HATCHLING_SPEECH=' "$ENV"; then
+    [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
+    echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV"
+    added=1
+  fi
+  if [ ! -f /etc/systemd/system/hatchling.service.d/cgroup.conf ]; then
+    say "no calls on this machine: what hears and speaks needs a cgroup of its own"
+  elif [ -n "$added" ] && [ -n "$WINDOWS_SETUP" ]; then
+    say "to talk with Hatchling, open Turn on voice in the Start menu (796 MB)"
+  elif [ -n "$added" ]; then
+    say "to talk with Hatchling, get its voices (796 MB): sudo hatchling-broker voice on"
+  fi
+elif [ -e /usr/local/bin/hatchling-speech ]; then
+  say "$FROM has no hatchling-speech, so the one that's here stays. It's another version's: if a call fails, install one built with these programs"
 fi
 
 if [ -z "$(ls -A /var/lib/hatchling/vault)" ]; then

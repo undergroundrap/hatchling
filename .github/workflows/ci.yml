@@ -576,6 +576,30 @@ jobs:
           grep -q "sudo hatchling-broker voice on" "$RUNNER_TEMP/install.log"
           sudo hatchling-broker doctor | grep "the speech models aren't here"
 
+      - name: A machine that loses its cells' cgroup has no calls, and Hatchling starts
+        run: |
+          conf=/etc/systemd/system/hatchling.service.d/cgroup.conf
+          # Until it has written its new token, and the agent answers.
+          started() {
+            token=$(cat /var/lib/hatchling/ui.sock.token)
+            sudo systemctl daemon-reload
+            sudo systemctl restart hatchling.service
+            for _ in $(seq 60); do
+              [ -s /var/lib/hatchling/ui.sock.token ] && [ "$(cat /var/lib/hatchling/ui.sock.token)" != "$token" ] && break
+              sleep 1
+            done
+            timeout 180 python3 docs/examples/first-run.py /var/lib/hatchling/api.sock
+          }
+          sudo mv "$conf" "$RUNNER_TEMP/cgroup.conf"
+          started
+          [ "$(systemctl show hatchling.service -p NRestarts --value)" = 0 ]
+          sudo hatchling-broker doctor > "$RUNNER_TEMP/doctor.log" || true
+          grep "off: a call's cells need a cgroup" "$RUNNER_TEMP/doctor.log"
+          if sudo hatchling-broker voice on > "$RUNNER_TEMP/voice.log" 2>&1; then exit 1; fi
+          grep "nothing was fetched: no calls can be made on this machine" "$RUNNER_TEMP/voice.log"
+          sudo mv "$RUNNER_TEMP/cgroup.conf" "$conf"
+          started
+
       - name: Doctor finds nothing wrong, then names a stopped model
         run: |
           sudo hatchling-broker doctor | tee "$RUNNER_TEMP/doctor.log"
@@ -620,7 +644,7 @@ jobs:
           sudo sed -i 's|^HATCHLING_SPEECH=.*|HATCHLING_SPEECH=|' /etc/hatchling/hatchling.env
           script -qefc "sudo sh '$RUNNER_TEMP/release-installer/scripts/install.sh' --from '$RUNNER_TEMP/release' --unverified --keep-model" "$RUNNER_TEMP/install-terminal.log" < /dev/null > /dev/null || { cat "$RUNNER_TEMP/install-terminal.log"; exit 1; }
           grep -qF "http://127.0.0.1:7340/#hatchling-ui=$(cat /var/lib/hatchling/ui.sock.token)" "$RUNNER_TEMP/install-terminal.log"
-          [ "$(sudo grep '^HATCHLING_SPEECH=' /etc/hatchling/hatchling.env)" = HATCHLING_SPEECH= ]
+          [ "$(sudo grep 'HATCHLING_SPEECH=' /etc/hatchling/hatchling.env)" = HATCHLING_SPEECH= ]
           sudo hatchling-broker doctor | grep "this install can't make calls"
           sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_ENDPOINT=https://openrouter.ai/api/v1' /etc/hatchling/hatchling.env
           sudo grep -qx 'HATCHLING_EGRESS_ALLOWLIST=openrouter.ai:443' /etc/hatchling/hatchling.env
