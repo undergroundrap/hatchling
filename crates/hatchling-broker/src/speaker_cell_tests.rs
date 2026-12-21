@@ -508,6 +508,7 @@ fn a_cell_speaks_until_it_ends_and_says_why() {
     // Asked again, it's as ready as it was.
     assert_eq!(cell.ready(Duration::ZERO), Ok(true));
     assert!(!cell.speaking() && !cell.over());
+    assert_eq!(format!("{cell:?}"), "SpeakerCell { over: false, .. }");
     cell.say("hi").unwrap();
     assert!(cell.speaking());
     assert_eq!(cell.next(SOON), Ok(Some(sound(b"ab"))));
@@ -520,6 +521,7 @@ fn a_cell_speaks_until_it_ends_and_says_why() {
     assert!(why.contains("the speaker ended"), "{why}");
     assert!(why.contains("its own words"), "{why}");
     assert!(cell.over() && !cell.speaking());
+    assert_eq!(format!("{cell:?}"), "SpeakerCell { over: true, .. }");
 }
 
 /// One that's asked too soon isn't ended for it: it's as ready later as it would
