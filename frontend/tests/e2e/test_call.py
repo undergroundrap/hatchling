@@ -29,6 +29,22 @@ DOCUMENT = """() => {
     window.__app.dock.open('A document', body, '', undefined, { expanded: true });
 }"""
 
+# How far the chat is from its end, once what was asked of the page is painted.
+LEFT = """async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(done => { const later = new MessageChannel(); later.port1.onmessage = done; later.port2.postMessage(0); });
+    const chat = document.querySelector('.chat-scroll');
+    return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight);
+}"""
+# The agent says something more.
+SAY = """words => {
+    const app = window.__app, all = app.adapter.state.messages;
+    all.push({ ...all.findLast(message => message.chatId === app.ui.chatId && message.role === 'agent' && message.kind === 'text'), id: `said-${all.length}`, text: words });
+    app.render();
+    if (!document.querySelector('.chat-scroll').textContent.includes(words.trim()))
+        throw new Error('nothing new was said');
+}"""
+
 class CallTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -173,20 +189,14 @@ class CallTests(unittest.TestCase):
         self.follows(drawn_again=False, slides=True)
 
     def follows(self, drawn_again, slides=False):
-        left = """() => { const chat = document.querySelector('.chat-scroll'); return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight); }"""
-        say = """words => {
-            const app = window.__app, all = app.state.messages;
-            all.push({ ...all.findLast(message => message.chatId === app.ui.chatId && message.role === 'agent'), id: `said-${all.length}`, body: words });
-            app.render();
-        }"""
         note = "kind => { window.__app.adapter.call.current = () => kind === 'none' ? { kind } : { kind, phase: 'microphone', muted: false, unsent: null }; window.__app.render(); }"
         for width in (1400, 1050):
             self.page.set_viewport_size({'width': width, 'height': 800})
             self.page.evaluate(note, 'none')
             for turn in range(12):
-                self.page.evaluate(say, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+                self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
             self.assertGreater(self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); return chat.scrollHeight - chat.clientHeight; }"), 500)
-            self.assertLessEqual(self.page.evaluate(left), 1)
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
             # The note takes some of the chat's height, and a document some of its width: neither is the owner scrolling up.
             wide = self.page.locator('.chat-scroll').evaluate('node => node.clientWidth')
             for change in ([] if slides else [note]) + [DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()']:
@@ -198,25 +208,88 @@ class CallTests(unittest.TestCase):
                 for _ in range(9 if slides else 1):
                     self.page.wait_for_timeout(50)
                     widths.add(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'))
-                    self.assertLessEqual(self.page.evaluate(left), 1, (width, change))
+                    self.assertLessEqual(self.page.evaluate(LEFT), 1, (width, change))
                 if slides:
                     self.assertGreater(len(widths), 2, 'nothing slid')
             self.assertEqual(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'), wide)
-            self.page.evaluate(say, 'And the answer.')
-            self.assertLessEqual(self.page.evaluate(left), 1, width)
+            self.page.evaluate(SAY, 'And the answer.')
+            self.assertLessEqual(self.page.evaluate(LEFT), 1, width)
             # One who did scroll up stays there.
             self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop -= 300; }')
             self.page.wait_for_timeout(50)
-            self.page.evaluate(say, 'And another.')
-            self.assertGreater(self.page.evaluate(left), 250, width)
+            self.page.evaluate(SAY, 'And another.')
+            self.assertGreater(self.page.evaluate(LEFT), 250, width)
             # And one who reads just above the end isn't taken to it by the page being drawn.
             self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight - node.clientHeight - 30; }')
             self.page.wait_for_timeout(50)
             self.page.evaluate('() => window.__app.render()')
             self.page.wait_for_timeout(50)
-            self.assertAlmostEqual(self.page.evaluate(left), 30, delta=1)
+            self.assertAlmostEqual(self.page.evaluate(LEFT), 30, delta=1)
             self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight; }')
             self.page.wait_for_timeout(50)
+
+    def test_a_document_that_slides_leaves_the_owner_where_they_are(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        slide, close = DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'
+        scroll = "up => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= up; }"
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        # At its end, however long the chat is, and drawn all the while.
+        for turn in range(6):
+            self.page.evaluate(SAY, f'more {turn}: ' + 'word ' * 9 * turn)
+            for change in (slide, close):
+                self.page.evaluate(change)
+                self.page.evaluate("""async draws => {
+                    for (const until = performance.now() + 400; performance.now() < until; await new Promise(requestAnimationFrame))
+                        if (draws)
+                            window.__app.render();
+                }""", turn % 2 == 0)
+                self.assertLessEqual(self.page.evaluate(LEFT), 1, (turn, change))
+        # Scrolled up as it slides, they stay up.
+        for by, frames in ((70, 1), (200, 4), (400, 9)):
+            self.page.evaluate(scroll, 0)
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+            self.page.evaluate(slide)
+            self.page.evaluate("""async ([by, frames]) => {
+                while (frames-- > 0)
+                    await new Promise(requestAnimationFrame);
+                document.querySelector('.chat-scroll').scrollTop -= by;
+                for (const until = performance.now() + 400; performance.now() < until;)
+                    await new Promise(requestAnimationFrame);
+            }""", [by, frames])
+            self.assertGreater(self.page.evaluate(LEFT), by / 2, (by, frames))
+            self.page.evaluate(close)
+            self.page.evaluate("""async () => { for (const until = performance.now() + 400; performance.now() < until;) await new Promise(requestAnimationFrame); }""")
+
+    def test_a_taller_box_moves_nobody_and_new_words_take_along_who_is_near(self):
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        place = "() => document.querySelector('.chat-scroll').scrollTop"
+        box = "height => { document.querySelector('#message-input').style.minHeight = height; }"
+        self.told(kind='none')
+        self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= 30; }")
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        top = self.page.evaluate(place)
+        self.told(kind='on')
+        self.assertGreater(self.page.evaluate(LEFT), 40)
+        self.assertEqual(self.page.evaluate(place), top)
+        self.told(kind='none')
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.evaluate(box, '140px')
+        self.assertGreater(self.page.evaluate(LEFT), 60)
+        self.assertEqual(self.page.evaluate(place), top)
+        self.page.evaluate(box, '')
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.evaluate(SAY, 'New words, near the end.')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        # At its end it's kept there, and at the very top too.
+        self.page.evaluate(box, '140px')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop = 0; window.__app.render(); }")
+        self.page.evaluate(LEFT)
+        self.assertEqual(self.page.evaluate(place), 0)
 
     def test_the_note_covers_nothing(self):
         for width in (1400, 390):
