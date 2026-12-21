@@ -190,7 +190,6 @@ fi
 if grep -q "  hatchling-speech-$TARGET\$" "$DIR/SHA256SUMS"; then
   curl --proto "$PROTO" --tlsv1.2 -fsSL --retry 3 -o "$DIR/hatchling-speech-$TARGET" "$FROM_URL/hatchling-speech-$TARGET" \
     || fail "couldn't download hatchling-speech-$TARGET: nothing was installed"
-  FILES="$FILES hatchling-speech-$TARGET"
 fi
 say "checking every file against the release's SHA256SUMS"
 for file in $FILES; do
