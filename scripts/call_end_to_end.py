@@ -12,8 +12,9 @@ page by the browser's microphone. The owner:
 - types the words they said before: the model is given the same;
 - says "End the call": it ends, and that isn't sent.
 
-Nothing written while it's on, or left after it, is large enough to hold its
-sound.
+No file that grew during the call, or was left after it, could hold half of what
+the owner said, nor could what the page keeps. What's written and deleted again
+between two looks isn't seen.
 
 Usage, as root: call_end_to_end.py <app-address> <the microphone's file>, with
 HATCHLING_SPEECH, HATCHLING_E2E_MODEL_LOG, HATCHLING_E2E_HOME (the broker's
@@ -112,6 +113,8 @@ class Call:
         self.sent = page.locator(".message-row.user.kind-text")
         self.answers = page.locator(".message-row.agent.kind-text")
         self.sounds = {text: spoken(text) for text in (ASKED, YES, OVER, BYE)}
+        # The bytes of what was said so far, as the broker is given it.
+        self.said = 0
         self.hears(None)
 
     def hears(self, text):
@@ -127,7 +130,11 @@ class Call:
         self.hears(text)
         self.page.locator("#call-mute").click()
         self.expect(self.page.locator("#call-mute")).to_have_text("Mute", timeout=STEP_TIMEOUT_MS)
+        self.said += self.bytes_of(text)
         return 0.5 + len(self.sounds[text]) / RATE
+
+    def bytes_of(self, text):
+        return len(self.sounds[text]) * 32_000 // RATE
 
     def mute(self):
         self.page.locator("#call-mute").click()
@@ -155,7 +162,7 @@ class Call:
               f"answered aloud after {time.monotonic() - started - long:.1f} s")
         self.page.wait_for_function(heard, arg=played + 12_000, timeout=STEP_TIMEOUT_MS)
         grown = sorted(((size - before.get(path, 0), path) for path, size in sizes().items()), reverse=True)
-        total, sound = sum(more for more, _ in grown if more > 0), len(self.sounds[text]) * 32_000 // RATE
+        total, sound = sum(more for more, _ in grown if more > 0), self.bytes_of(text)
         print(f"meanwhile: {total} bytes written, and the sound of it is {sound}")
         if total > sound // 2:
             raise AssertionError(f"{total} bytes were written as {text!r} was said: {grown[:5]}")
@@ -180,7 +187,7 @@ def files():
     ours = os.path.dirname(sys.argv[2])
     found = {}
     for place in (os.environ["HATCHLING_E2E_HOME"], os.environ["HATCHLING_E2E_SCREENSHOTS"],
-                  "/tmp", "/var/tmp", "/dev/shm", "/run"):
+                  "/tmp", "/var/tmp", "/dev/shm", "/run", "/var/lib/hatchling", "/root"):
         for folder, folders, names in os.walk(place):
             folders[:] = [name for name in folders if os.path.join(folder, name) != ours]
             for name in names:
@@ -198,24 +205,27 @@ def sizes():
     return {path: status.st_size for path, status in files().items()}
 
 
-def written(since):
-    """The bytes of every file changed after `since`, and the largest few."""
-    largest = sorted(((status.st_size, path) for path, status in files().items() if status.st_mtime >= since), reverse=True)
-    return sum(size for size, _ in largest), largest[:5]
-
-
-def keeps_no_sound(since, said):
-    """Raises if what was written since `since` could hold the sound of a call
-    that lasted until now: 32,000 bytes a second, in one file or many."""
-    total, largest = written(since)
-    most = int((time.time() - since) * 32_000 / 4)
-    print(f"{said}: {total} bytes written, and the sound would be {most * 4}")
-    if total > most:
-        raise AssertionError(f"{total} bytes were written during a call: {largest}")
+def keeps_no_sound(call, since, before, when):
+    """Raises if what was written since `since` could hold half of what the
+    owner said until now: by how much every file grew from `before`, in one or
+    many, and by what the page keeps. A file written over, at the size it had,
+    may hold no more than a quarter of the whole call's sound."""
+    now = files()
+    changed = {path: status.st_size for path, status in now.items() if status.st_mtime >= since}
+    grown = sorted(((status.st_size - before.get(path, 0), path) for path, status in now.items()), reverse=True)
+    more = sum(size for size, _ in grown if size > 0)
+    kept = call.page.evaluate("async () => (await navigator.storage.estimate()).usage")
+    whole = int((time.time() - since) * 32_000)
+    print(f"{when}: {more} bytes more on disk, {sum(changed.values())} in files written to, {kept} kept by the page; "
+          f"the owner's words are {call.said} as sound, and the whole call {whole}")
+    if more > call.said // 2 or sum(changed.values()) > whole // 4:
+        raise AssertionError(f"{more} bytes were written during a call: {grown[:5]}")
+    if kept > call.said // 2:
+        raise AssertionError(f"the page kept {kept} bytes of a call")
 
 
 def talk(call, page, expect):
-    since = time.time()
+    since, before_it = time.time(), sizes()
     page.locator("#call-start").click()
     call.doing("Just talk", timeout=TURN_TIMEOUT_MS)
     call.mute()
@@ -244,7 +254,7 @@ def talk(call, page, expect):
     screenshot(page, "call-2-still-waiting.png")
 
     # While its cells are there, and once they're gone.
-    keeps_no_sound(since, "during the call")
+    keeps_no_sound(call, since, before_it, "during the call")
     call.say(BYE)
     expect(page.locator("#call-start")).to_be_visible(timeout=STEP_TIMEOUT_MS)
     expect(page.locator(".call-note")).to_have_text("The call is over.")
@@ -252,7 +262,7 @@ def talk(call, page, expect):
     expect(page.locator(".call-note.failed")).to_have_count(0)
     page.locator("#call-dismiss").click()
     expect(page.locator(".call-note")).to_have_count(0)
-    keeps_no_sound(since, "after it")
+    keeps_no_sound(call, since, before_it, "after it")
     expect(call.sent).to_have_count(2)
 
     # Typed, the same words are the same to the model.
