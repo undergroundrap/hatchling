@@ -178,7 +178,8 @@ class CallTests(unittest.TestCase):
             for change in (note, DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
                 self.page.evaluate(change, *(['on'] if change == note else []))
                 self.page.evaluate('() => window.__app.render()')
-                self.page.wait_for_timeout(50)
+                # A document slides in and out, and the chat is wrapped anew all the while.
+                self.page.wait_for_timeout(400)
                 self.assertLessEqual(self.page.evaluate(left), 1, (width, change))
             self.page.evaluate(say, 'And the answer.')
             self.assertLessEqual(self.page.evaluate(left), 1, width)

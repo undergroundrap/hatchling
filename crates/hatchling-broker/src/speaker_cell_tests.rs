@@ -211,13 +211,48 @@ fn one_that_doesnt_stop_is_cut_off() {
     }
     assert!(!line.is_done());
     later(&line, SOON);
-    let began = Instant::now();
-    while write(&mut said, b"\x02aa").is_ok() {
-        assert!(began.elapsed() < SOON, "never cut off");
-    }
+    // In a thread: a write nobody reads waits for good.
+    let (cut_off, is_cut_off) = mpsc::channel();
+    std::thread::spawn(move || {
+        while write(&mut said, b"\x02aa").is_ok() {}
+        cut_off.send(())
+    });
+    assert_eq!(is_cut_off.recv_timeout(SOON), Ok(()), "never cut off");
     assert!(line.is_done() && !line.is_over());
     let why = line.next(SOON).unwrap_err();
     assert!(why.contains("hasn't come to an answer's end"), "{why}");
+}
+
+/// One that only falls silent once it's stopped has ended nothing either.
+#[test]
+fn one_that_says_nothing_to_a_stop_is_over() {
+    let (line, _given, _said) = line();
+    line.say("One.").unwrap();
+    line.stop().unwrap();
+    assert_eq!(line.next(Duration::ZERO), Ok(None));
+    later(&line, SOON);
+    let why = line.next(Duration::ZERO).unwrap_err();
+    assert!(why.contains("hasn't come to an answer's end"), "{why}");
+}
+
+/// One whose output is gone is known to say no more before anybody asks it for
+/// anything, but not before what it did say is taken.
+#[test]
+fn one_whose_output_ends_is_done() {
+    let (line, _given, mut said) = line();
+    line.say("One.").unwrap();
+    write(&mut said, b"\x02aa").unwrap();
+    drop(said);
+    let (state, _) = line
+        .shared
+        .changed
+        .wait_timeout_while(line.shared.state(), SOON, |state| state.failed.is_none())
+        .unwrap();
+    assert!(state.failed.is_some());
+    drop(state);
+    assert!(!line.is_done());
+    assert_eq!(line.next(Duration::ZERO), Ok(Some(sound(b"aa"))));
+    assert!(line.is_done() && !line.is_over());
 }
 
 /// It's found out by whatever it's asked next.
@@ -275,6 +310,40 @@ fn a_wait_ends_when_its_time_does() {
     assert!(began.elapsed() < SOON);
 }
 
+/// Waits until as many sounds as may wait here do, and no longer.
+fn full(line: &Line) {
+    let came = |most: usize, wait| {
+        let (state, _) = line
+            .shared
+            .changed
+            .wait_timeout_while(line.shared.state(), wait, |state| state.came.len() < most)
+            .unwrap();
+        state.came.len()
+    };
+    assert_eq!(came(SOUNDS_WAITING, SOON), SOUNDS_WAITING);
+    let more = came(SOUNDS_WAITING + 1, Duration::from_millis(100));
+    assert_eq!(more, SOUNDS_WAITING);
+}
+
+/// One that's let go of keeps nothing: neither thread stays, not even one that
+/// waited for somebody to take what had come.
+#[test]
+fn one_thats_dropped_leaves_nothing_behind() {
+    let (line, _given, mut said) = line();
+    line.say("One.").unwrap();
+    for _ in 0..SOUNDS_WAITING * 2 {
+        write(&mut said, b"\x02aa").unwrap();
+    }
+    full(&line);
+    let shared = Arc::downgrade(&line.shared);
+    drop(line);
+    let began = Instant::now();
+    while shared.strong_count() > 0 {
+        assert!(began.elapsed() < SOON, "a thread stays");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// What nobody takes waits, so much and no more: the cell waits then too.
 #[test]
 fn sound_waits_until_its_taken() {
@@ -288,6 +357,7 @@ fn sound_waits_until_its_taken() {
         said
     });
     let _said = sounds.join().unwrap();
+    full(&line);
     for _ in 0..all {
         assert!(line.shared.state().came.len() <= SOUNDS_WAITING);
         assert_eq!(line.next(SOON), Ok(Some(sound(b"aa"))));
@@ -378,6 +448,17 @@ fn one_that_takes_nothing_is_over() {
     assert!(line.is_over());
 }
 
+/// As much as may wait is taken, to the byte. It's one piece, longer than the
+/// cell's input holds, so none of it has been taken as the next is given.
+#[test]
+fn a_megabyte_may_wait_and_not_a_byte_more() {
+    let (line, _given, _said) = line();
+    line.give(SAY, &"x".repeat(WAITING - 1)).unwrap();
+    assert_eq!(line.give(SAY, "").unwrap_err(), "the speaker takes no more");
+    let (line, _given, _said) = self::line();
+    line.give(SAY, &"x".repeat(WAITING)).unwrap_err();
+}
+
 #[test]
 fn a_long_text_is_given_in_pieces_of_whole_characters() {
     let cut = |text, most| pieces(text, most).collect::<Vec<_>>();
@@ -424,6 +505,8 @@ const ONE_THEN_GONE: &str = "printf '\\0\\0\\0\\0'; head -c 7 > /dev/null; \
 fn a_cell_speaks_until_it_ends() {
     let mut cell = shell(ONE_THEN_GONE);
     assert_eq!(cell.ready(SOON), Ok(true));
+    // Asked again, it's as ready as it was.
+    assert_eq!(cell.ready(Duration::ZERO), Ok(true));
     assert!(!cell.speaking() && !cell.over());
     cell.say("hi").unwrap();
     assert!(cell.speaking());
@@ -446,6 +529,23 @@ fn a_cell_that_never_got_ready_says_why() {
     let mut cell = shell("echo its own words >&2; exit 3");
     let why = cell.ready(SOON).unwrap_err();
     assert!(why.contains("its own words"), "{why}");
+}
+
+/// One that's asked too soon isn't ended for it: it's as ready later as it would
+/// have been.
+#[test]
+fn a_cell_asked_too_soon_goes_on() {
+    let name = format!("hatchling-too-soon-{}", std::process::id());
+    let go = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_file(&go);
+    let wait = format!("while [ ! -e '{}' ]; do sleep 0.01; done", go.display());
+    let mut cell = shell(&format!("{wait}; printf '\\0\\0\\0\\0'; cat > /dev/null"));
+    assert_eq!(cell.ready(Duration::ZERO), Ok(false));
+    assert_eq!(cell.say("hi").unwrap_err(), "the speaker isn't ready yet");
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(cell.ready(SOON), Ok(true));
+    cell.say("hi").unwrap();
+    std::fs::remove_file(go).unwrap();
 }
 
 /// What's stopped isn't being said, though the cell hasn't come to its end.
@@ -472,4 +572,16 @@ fn one_that_ends_between_answers_is_known_to_have() {
     }
     let why = cell.ready(Duration::ZERO).unwrap_err();
     assert!(why.contains("the speaker has ended"), "{why}");
+}
+
+/// And so is one whose output is still open: something it started has it.
+#[test]
+fn one_that_ends_with_its_output_open_is_known_to_have() {
+    let cell = shell("sleep 60 2> /dev/null & printf '\\0\\0\\0\\0'");
+    let began = Instant::now();
+    while !cell.over() {
+        assert!(began.elapsed() < SOON, "never over");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!cell.line.is_done());
 }

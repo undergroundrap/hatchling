@@ -54,6 +54,26 @@ fn one_that_stops_partway_is_an_error() {
     }
 }
 
+/// Fails once, as a pipe that's broken does, and then has nothing.
+struct Broken(bool);
+
+impl Read for Broken {
+    fn read(&mut self, _into: &mut [u8]) -> std::io::Result<usize> {
+        if std::mem::replace(&mut self.0, true) {
+            Ok(0)
+        } else {
+            Err(ErrorKind::BrokenPipe.into())
+        }
+    }
+}
+
+/// Only an interruption is tried again.
+#[test]
+fn one_that_cant_be_read_is_an_error_and_not_the_end() {
+    let error = read(&mut Broken(false), 5).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+}
+
 #[test]
 fn an_answer_holds_so_much_for_each_second_begun() {
     assert_eq!(most_said(2), 384);
