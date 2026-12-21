@@ -6,6 +6,26 @@ use std::sync::{Arc, Mutex};
 
 use hatchling_core::ui::{CallState, HeardWords};
 
+/// A machine whose cells have no cgroup has no calls, and Hatchling starts: a
+/// speech cell is never started unbounded, and never stops the rest. A setting
+/// that's wrong is still refused.
+#[test]
+fn without_a_cgroup_there_are_no_calls_and_no_error() {
+    let of = |cgroup: Option<&'static str>, program: Option<&'static str>| {
+        launcher(PathBuf::from("/spawner"), &move |key| match key {
+            "HATCHLING_SPEECH" => program.map(str::to_owned),
+            "HATCHLING_CELL_CGROUP" => cgroup.map(str::to_owned),
+            _ => None,
+        })
+        .map(|found| found.is_some())
+    };
+    let program = Some("/usr/local/bin/hatchling-speech");
+    assert!(!of(None, program).unwrap());
+    assert!(!of(Some("/nonexistent/cgroup"), None).unwrap());
+    of(Some("/nonexistent/cgroup"), program).unwrap_err();
+    of(None, Some("bin/hatchling-speech")).unwrap_err();
+}
+
 /// What a test's cells are, and what was asked for.
 struct Made {
     voice: bool,

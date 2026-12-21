@@ -155,25 +155,36 @@ impl Drop for Only {
 }
 
 /// Sets up the broker's calls from its environment, its cells started by
-/// `spawner`. Nothing, when there's no speech program. Called once, at startup.
+/// `spawner`. Called once, at startup. Says whether there can be calls.
 ///
 /// # Errors
 ///
-/// [`Error::InvalidConfig`]: a bad setting, or a speech program without the
-/// resource group (`HATCHLING_CELL_CGROUP`) its cells need.
+/// [`Error::InvalidConfig`]: a bad setting.
 pub fn configure_from_env(spawner: PathBuf) -> Result<bool, Error> {
-    let Some(program) = speech_program(|key| env_value(std::env::var(key)))? else {
-        return Ok(false);
+    let found = launcher(spawner, &|key| env_value(std::env::var(key)))?;
+    Ok(found.is_some_and(|cells| CALLS.set(Calls::new(Box::new(cells))).is_ok()))
+}
+
+/// What starts a call's cells, by the settings `get` reads. None without a
+/// speech program, and none where cells have no resource group
+/// (`HATCHLING_CELL_CGROUP`): a speech cell is bounded as a whole or not
+/// started, and Hatchling does without calls there.
+fn launcher(
+    spawner: PathBuf,
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<SpeechLauncher>, Error> {
+    let Some(program) = speech_program(get)? else {
+        return Ok(None);
     };
-    let cgroup = cgroup_parent(&|key| env_value(std::env::var(key)))?.ok_or_else(|| {
-        Error::InvalidConfig {
-            key: "HATCHLING_CELL_CGROUP",
-            reason: String::from("a speech cell is bounded as a whole or not started: set it"),
-        }
-    })?;
-    let ids = CellIds::parse(|key| env_value(std::env::var(key)))?;
-    let launcher = SpeechLauncher::new(spawner, program, models().to_path_buf(), ids, cgroup);
-    Ok(CALLS.set(Calls::new(Box::new(launcher))).is_ok())
+    let Some(cgroup) = cgroup_parent(&get)? else {
+        tracing::warn!("no calls: a call's cells need a cgroup (HATCHLING_CELL_CGROUP isn't set)");
+        return Ok(None);
+    };
+    let ids = CellIds::parse(get)?;
+    let models = models().to_path_buf();
+    Ok(Some(SpeechLauncher::new(
+        spawner, program, models, ids, cgroup,
+    )))
 }
 
 /// What a call needs of the chat it's in.

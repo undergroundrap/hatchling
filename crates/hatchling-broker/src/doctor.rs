@@ -772,15 +772,14 @@ fn voice_said(program: Result<Option<PathBuf>, String>, models: bool, cgroup: bo
     match program {
         Err(why) => Finding::problem(
             format!("{why}: Hatchling won't start"),
-            "Set HATCHLING_SPEECH to the program's absolute path, or take it out: the rest works without calls",
+            "Set HATCHLING_SPEECH to the program's absolute path, or leave it empty: the rest works without calls",
         ),
         Ok(None) => Finding::Fine(String::from(
             "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
         )),
-        Ok(Some(_)) if !cgroup => Finding::problem(
-            "HATCHLING_SPEECH is set, but cells are held by process limits alone: Hatchling won't start, as a call's cells need a cgroup",
-            PROCESS_LIMITS_FIX,
-        ),
+        Ok(Some(_)) if !cgroup => Finding::Fine(String::from(
+            "off: a call's cells need a cgroup, and cells here are held by process limits alone",
+        )),
         Ok(Some(program)) if !is_program(&program) => Finding::Note {
             what: format!("off: {} isn't there, or isn't a program", program.display()),
             fix: String::from(
@@ -2701,8 +2700,8 @@ mod tests {
         );
     }
 
-    /// Calls are off until the program and its models are here, and a
-    /// machine whose cells have no cgroup is told they can't start (WO-049).
+    /// Calls are off until the program and its models are here, and on a
+    /// machine whose cells have no cgroup (WO-049).
     #[test]
     fn how_calls_stand_is_said() {
         let there = || Ok(Some(std::env::current_exe().unwrap()));
@@ -2714,11 +2713,14 @@ mod tests {
                 assert!(kind == "problem" && words.contains("bad: Hatchling won't start"));
             }
         }
-        // The broker doesn't start without a cgroup, whether the models are here or not.
+        // Without a cgroup, nothing is offered that couldn't be used.
         for models in [true, false] {
             let (kind, words) = said(&voice_said(there(), models, false));
-            assert_eq!(kind, "problem");
-            assert!(words.contains("won't start"), "{words}");
+            assert_eq!(kind, "fine");
+            assert!(
+                words.starts_with("off: a call's cells need a cgroup"),
+                "{words}"
+            );
             assert!(!words.contains("voice on"), "{words}");
         }
         let (kind, words) = said(&voice_said(there(), false, true));

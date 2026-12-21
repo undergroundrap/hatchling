@@ -264,25 +264,38 @@ fn models_nothing_could_use_arent_fetched() {
         let path = path.display().to_string();
         move |key: &str| (key == "HATCHLING_SPEECH").then(|| path.clone())
     };
-    assert_eq!(needs_program("on", &named(&program), &none, owner), Ok(()));
+    let grouped = || Some(String::from("/sys/fs/cgroup/x"));
+    assert_eq!(
+        needs_program("on", &named(&program), &none, owner, &grouped),
+        Ok(())
+    );
     for (path, why) in [(&plain, "isn't a program"), (&none, "isn't a program")] {
-        let said = needs_program("on", &named(path), &none, owner).unwrap_err();
+        let said = needs_program("on", &named(path), &none, owner, &grouped).unwrap_err();
         assert!(
             said.starts_with("nothing was fetched") && said.contains(why),
             "{said}"
         );
     }
-    let said =
-        needs_program("on", &named(Path::new("hatchling-speech")), &none, owner).unwrap_err();
+    let said = needs_program(
+        "on",
+        &named(Path::new("hatchling-speech")),
+        &none,
+        owner,
+        &grouped,
+    )
+    .unwrap_err();
     assert!(said.contains("isn't an absolute path"), "{said}");
 
     // Nothing else needs it.
     for word in ["off", "status"] {
-        assert_eq!(needs_program(word, &|_| None, &none, owner), Ok(()));
+        assert_eq!(
+            needs_program(word, &|_| None, &none, owner, &grouped),
+            Ok(())
+        );
     }
 
     // Not in the environment, it's the service's that count.
-    let said = needs_program("on", &|_| None, &none, owner).unwrap_err();
+    let said = needs_program("on", &|_| None, &none, owner, &grouped).unwrap_err();
     assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
     let service = dir.join("hatchling.env");
     let write = |text: &str| {
@@ -294,12 +307,29 @@ fn models_nothing_could_use_arent_fetched() {
         .unwrap();
     };
     write("HATCHLING_CELL_ID=cell-01\n");
-    let said = needs_program("on", &|_| None, &service, owner).unwrap_err();
+    let said = needs_program("on", &|_| None, &service, owner, &grouped).unwrap_err();
     assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
     write(&format!("HATCHLING_SPEECH={}\n", program.display()));
-    assert_eq!(needs_program("on", &|_| None, &service, owner), Ok(()));
+    assert_eq!(
+        needs_program("on", &|_| None, &service, owner, &grouped),
+        Ok(())
+    );
+    // Where the service's cells have no cgroup, no call could be made.
+    let said = needs_program("on", &|_| None, &service, owner, &|| None).unwrap_err();
+    assert!(
+        said.starts_with("nothing was fetched") && said.contains("cgroup"),
+        "{said}"
+    );
+    write(&format!(
+        "HATCHLING_SPEECH={}\nHATCHLING_CELL_CGROUP=/sys/fs/cgroup/x\n",
+        program.display()
+    ));
+    assert_eq!(
+        needs_program("on", &|_| None, &service, owner, &|| None),
+        Ok(())
+    );
     // Settings that aren't the owner's say nothing here either.
-    needs_program("on", &|_| None, &service, owner + 1).unwrap_err();
+    needs_program("on", &|_| None, &service, owner + 1, &grouped).unwrap_err();
 }
 
 /// Without root nothing is changed, and it says how to run it. Anyone may ask
