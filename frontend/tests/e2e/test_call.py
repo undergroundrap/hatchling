@@ -160,18 +160,19 @@ class CallTests(unittest.TestCase):
         self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 0)
 
     def test_the_chat_goes_on_following_as_the_note_comes(self):
-        self.follows(True)
+        self.follows(drawn_again=True)
 
     def test_and_with_nothing_drawn_again(self):
-        self.follows(False)
+        self.follows(drawn_again=False)
 
     def test_and_as_a_document_slides(self):
+        # It does with no call on, and no less motion asked for.
         self.context.close()
         self.open('no-preference')
-        self.follows(True)
-        self.follows(False)
+        self.follows(drawn_again=True, slides=True)
+        self.follows(drawn_again=False, slides=True)
 
-    def follows(self, drawn_again):
+    def follows(self, drawn_again, slides=False):
         left = """() => { const chat = document.querySelector('.chat-scroll'); return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight); }"""
         say = """words => {
             const app = window.__app, all = app.state.messages;
@@ -187,13 +188,20 @@ class CallTests(unittest.TestCase):
             self.assertGreater(self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); return chat.scrollHeight - chat.clientHeight; }"), 500)
             self.assertLessEqual(self.page.evaluate(left), 1)
             # The note takes some of the chat's height, and a document some of its width: neither is the owner scrolling up.
-            for change in (note, DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
+            wide = self.page.locator('.chat-scroll').evaluate('node => node.clientWidth')
+            for change in ([] if slides else [note]) + [DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()']:
                 self.page.evaluate(change, *(['on'] if change == note else []))
                 if drawn_again:
                     self.page.evaluate('() => window.__app.render()')
-                # A document slides in and out, unless a call is on or less motion is asked for: the chat is wrapped anew all the while.
-                self.page.wait_for_timeout(400)
-                self.assertLessEqual(self.page.evaluate(left), 1, (width, change))
+                # The chat is wrapped anew at once, or a little at a time.
+                widths = set()
+                for _ in range(9 if slides else 1):
+                    self.page.wait_for_timeout(50)
+                    widths.add(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'))
+                    self.assertLessEqual(self.page.evaluate(left), 1, (width, change))
+                if slides:
+                    self.assertGreater(len(widths), 2, 'nothing slid')
+            self.assertEqual(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'), wide)
             self.page.evaluate(say, 'And the answer.')
             self.assertLessEqual(self.page.evaluate(left), 1, width)
             # One who did scroll up stays there.
