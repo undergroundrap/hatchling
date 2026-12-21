@@ -299,6 +299,71 @@ class CallTests(unittest.TestCase):
         self.page.evaluate(LEFT)
         self.assertEqual(self.page.evaluate(place), 0)
 
+    def test_only_the_owner_moves_the_chat(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        up = "up => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= up; }"
+        box, jump = self.page.locator('#message-input'), self.page.locator('.jump-to-latest')
+        # A message of several lines, typed at the chat's end, and one put in at once.
+        self.page.evaluate(up, 0)
+        box.click()
+        low = box.bounding_box()['height']
+        for _ in range(5):
+            self.page.keyboard.type('a line')
+            self.page.keyboard.press('Shift+Enter')
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.assertGreater(box.bounding_box()['height'], low + 60)
+        box.fill('')
+        box.fill('a line\n' * 9)
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        # With that draft in it, the page is drawn anew.
+        for by in (30, 80, 300):
+            self.page.evaluate(up, by)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+            expect(jump).to_be_visible(visible=by >= 60)
+            self.page.evaluate('() => window.__app.render()')
+            self.assertEqual(self.page.evaluate(LEFT), by)
+        box.fill('')
+        # A document is opened and closed.
+        for by in (30, 300):
+            self.page.evaluate(up, by)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+            for change in (DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
+                self.page.evaluate(change)
+                self.page.wait_for_timeout(500)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+        # Near its end, and new words come while a call's note takes some of the room.
+        self.told(kind='none')
+        self.page.evaluate(up, 30)
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.told(kind='on')
+        self.assertGreater(self.page.evaluate(LEFT), 60)
+        self.page.evaluate('() => window.__app.render()')
+        self.page.evaluate(LEFT)
+        self.page.evaluate(SAY, 'New words, beside the note.')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.told(kind='none')
+        # The window is made lower.
+        self.page.evaluate(up, 30)
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.set_viewport_size({'width': 1400, 'height': 700})
+        self.assertEqual(self.page.evaluate(LEFT), 130)
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        # On its way to its end, the page is drawn anew.
+        self.page.evaluate(up, 1200)
+        jump.click()
+        self.page.evaluate("""async () => {
+            for (let turn = 0; turn < 10; turn++) {
+                await new Promise(done => setTimeout(done, 50));
+                window.__app.render();
+            }
+        }""")
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+
     def test_the_note_covers_nothing(self):
         for width in (1400, 390):
             self.page.set_viewport_size({'width': width, 'height': 800})
