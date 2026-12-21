@@ -61,6 +61,10 @@
 #
 # It installs:
 #   /usr/local/bin/hatchling-{broker,agent,host,browser}
+#   /usr/local/bin/hatchling-speech                    what hears and speaks in a
+#                                                      call, when <dir> has it. Its
+#                                                      models come with
+#                                                      `hatchling-broker voice on`
 #   /usr/local/share/hatchling/ui                      the app
 #   /usr/local/share/hatchling/skills/<name>           the skills Hatchling ships,
 #                                                      each off until the owner
@@ -214,10 +218,12 @@ found() { # program
   for name in "$1-$TARGET" "$1"; do
     if [ -f "$FROM/$name" ]; then echo "$FROM/$name"; return; fi
   done
-  fail "$FROM holds no $1 (or $1-$TARGET)"
+  [ "$1" = hatchling-speech ] || fail "$FROM holds no $1 (or $1-$TARGET)"
 }
 BROKER=$(found hatchling-broker); AGENT=$(found hatchling-agent)
 HOST=$(found hatchling-host); BROWSER=$(found hatchling-browser)
+# A release from before calls has none, and a build of your own needn't.
+SPEECH=$(found hatchling-speech)
 if [ -f "$FROM/hatchling-ui.tar.gz" ]; then UI=$FROM/hatchling-ui.tar.gz
 elif [ -d "$FROM/ui" ]; then UI=$FROM/ui
 else fail "$FROM holds no app: hatchling-ui.tar.gz, or a built ui directory"
@@ -227,7 +233,7 @@ if [ -f "$FROM/SHA256SUMS" ]; then
   say "checking every file against SHA256SUMS"
   (cd "$FROM" && sha256sum --check --ignore-missing --quiet SHA256SUMS) \
     || fail "a file differs from SHA256SUMS: nothing was installed"
-  for file in "$BROKER" "$AGENT" "$HOST" "$BROWSER" "$UI"; do
+  for file in "$BROKER" "$AGENT" "$HOST" "$BROWSER" ${SPEECH:+"$SPEECH"} "$UI"; do
     [ -d "$file" ] && continue
     grep -q "  $(basename "$file")\$" "$FROM/SHA256SUMS" \
       || fail "$(basename "$file") isn't in SHA256SUMS: nothing was installed"
@@ -268,7 +274,7 @@ if [ -z "$WINDOWS_ROOM_BUNDLE" ] && [ "$TARGET" = x86_64-unknown-linux-gnu ] && 
 fi
 
 say "installing the programs and the app"
-for pair in "$BROKER:hatchling-broker" "$AGENT:hatchling-agent" "$HOST:hatchling-host" "$BROWSER:hatchling-browser"; do
+for pair in "$BROKER:hatchling-broker" "$AGENT:hatchling-agent" "$HOST:hatchling-host" "$BROWSER:hatchling-browser" ${SPEECH:+"$SPEECH:hatchling-speech"}; do
   install -m 755 "${pair%%:*}" "/usr/local/bin/${pair##*:}"
 done
 mkdir -p /usr/local/share/hatchling
@@ -415,6 +421,18 @@ else
 fi
 install -D -m 644 "$PACKAGING/systemd/hatchling-host@.service" /etc/systemd/system/hatchling-host@.service
 systemctl daemon-reload
+
+# Calls (WO-049): what hears and what speaks each need a cgroup of their own, and
+# a broker told of them without one doesn't start. A setting that's there is the
+# owner's: one left empty keeps calls off.
+if [ -z "$SPEECH" ] || grep -q '^HATCHLING_SPEECH=' "$ENV"; then :
+elif [ -f /etc/systemd/system/hatchling.service.d/cgroup.conf ]; then
+  [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
+  echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV"
+  say "to talk with Hatchling, get its voices (796 MB): sudo hatchling-broker voice on"
+else
+  say "no calls on this machine: what hears and speaks needs a cgroup of its own"
+fi
 
 if [ -z "$(ls -A /var/lib/hatchling/vault)" ]; then
   say "sealing the vault"

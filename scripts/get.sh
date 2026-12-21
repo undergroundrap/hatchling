@@ -185,6 +185,13 @@ if [ "$TARGET" = x86_64-unknown-linux-gnu ] && grep -q "  room-system-x86_64.squ
   done
   FILES="$FILES $ROOM"
 fi
+# What hears and speaks in a call, when the release has it (0.14.0 and later).
+# Its models aren't in it: `voice on` gets them, if the owner wants calls.
+if grep -q "  hatchling-speech-$TARGET\$" "$DIR/SHA256SUMS"; then
+  curl --proto "$PROTO" --tlsv1.2 -fsSL --retry 3 -o "$DIR/hatchling-speech-$TARGET" "$FROM_URL/hatchling-speech-$TARGET" \
+    || fail "couldn't download hatchling-speech-$TARGET: nothing was installed"
+  FILES="$FILES hatchling-speech-$TARGET"
+fi
 say "checking every file against the release's SHA256SUMS"
 for file in $FILES; do
   [ "$file" = SHA256SUMS ] && continue

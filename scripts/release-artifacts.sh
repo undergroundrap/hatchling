@@ -42,6 +42,9 @@ cd "$(dirname "$0")/.."
 # The released programs, as package:program, and the released targets.
 PROGRAMS="hatchling-broker:hatchling-broker hatchling-agent:hatchling-agent
 hatchling-host:hatchling-host hatchling-browser:hatchling-browser hatchling-runtime:hatchling"
+# The speech program (WO-049) is a workspace of its own, speech/, which asks for
+# a newer Rust than the rest does.
+SPEECH=hatchling-speech
 TARGETS="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu"
 
 if [ "$mode" = ui ]; then
@@ -60,17 +63,21 @@ if [ "$mode" = sbom ]; then
   for target in $TARGETS; do
     case $target in x86_64-*) arch=amd64 ;; aarch64-*) arch=arm64 ;; esac
     bash scripts/release-build.sh built-with "$arch" > "$built_with"
-    cargo cyclonedx --format json --spec-version 1.5 --describe binaries \
-      --target "$target" --target-in-filename
-    for entry in $PROGRAMS; do
+    for manifest in Cargo.toml speech/Cargo.toml; do
+      cargo cyclonedx --manifest-path "$manifest" --format json --spec-version 1.5 --describe binaries \
+        --target "$target" --target-in-filename
+    done
+    for entry in $PROGRAMS "$SPEECH:$SPEECH"; do
       program=${entry##*:}
-      mv "crates/${entry%%:*}/${program}_bin_${target}.cdx.json" "$out/$program-$target.cdx.json"
+      from=crates/${entry%%:*}
+      [ "$program" != "$SPEECH" ] || from=speech
+      mv "$from/${program}_bin_${target}.cdx.json" "$out/$program-$target.cdx.json"
       python3 -I scripts/release-sbom-built-with.py "$out/$program-$target.cdx.json" "$built_with"
     done
-    find crates -name '*.cdx.json' -delete
+    find crates speech -name '*.cdx.json' -delete
   done
-  # Every SBOM is of the lockfile's crates: one that resolved others is wrong.
-  git diff --exit-code Cargo.lock
+  # Every SBOM is of the lockfiles' crates: one that resolved others is wrong.
+  git diff --exit-code Cargo.lock speech/Cargo.lock
   ls -l "$out"
   exit 0
 fi
@@ -88,11 +95,15 @@ export RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo -Clinker=gcc"
 # commit, and the build fails on a checkout with changes
 # (crates/hatchling-broker/build.rs). Anywhere else, it's a source build.
 if [ -n "${HATCHLING_BUILD_ROOT:-}" ]; then export HATCHLING_BUILD=release; fi
+built=$(realpath -m -- "${CARGO_TARGET_DIR:-target}")
 cargo auditable build --release --locked "${packages[@]}" --bins
+cargo auditable build --release --locked --manifest-path speech/Cargo.toml --target-dir "$built/speech" --bins
 
-for entry in $PROGRAMS; do
+for entry in $PROGRAMS "$SPEECH:$SPEECH"; do
   program=${entry##*:}
-  install -m 755 "${CARGO_TARGET_DIR:-target}/release/$program" "$out/$program-$target"
+  from=$built/release
+  [ "$program" != "$SPEECH" ] || from=$built/speech/release
+  install -m 755 "$from/$program" "$out/$program-$target"
   made_by=$(readelf -p .comment "$out/$program-$target")
   case $made_by in
     *LLD*) echo "$program was linked by Rust's own linker, not GNU ld" >&2; exit 1 ;;
@@ -117,7 +128,7 @@ done
   fi
   # The newest glibc symbol version each program needs: the oldest glibc
   # it runs on.
-  for entry in $PROGRAMS; do
+  for entry in $PROGRAMS "$SPEECH:$SPEECH"; do
     program=${entry##*:}
     needs=$(objdump -p "$out/$program-$target" | grep -o 'GLIBC_[A-Z0-9_.]*' | sort -uV | tail -1)
     echo "$program needs glibc ${needs#GLIBC_}"
