@@ -336,6 +336,10 @@ export class App implements AppContext {
                 if (window.innerWidth !== this.lastViewportWidth || window.innerHeight !== this.lastViewportHeight)
                     return;
                 const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
+                // Nor is one that's wrapped anew before it hears of its own last scroll, as beside a document that slides: nobody moved it up. It's put at its end when its size is told.
+                const was = this.chatScrolls.get(streamKey);
+                if (!bottom && was?.bottom && stream.scrollTop >= was.top && (was.height !== stream.scrollHeight || was.view !== stream.clientHeight))
+                    return;
                 this.chatScrolls.set(streamKey, { top: stream.scrollTop, bottom, height: stream.scrollHeight, view: stream.clientHeight });
                 if (jump)
                     jump.hidden = bottom;
