@@ -372,7 +372,9 @@ if [ -n "$WINDOWS_ROOM_BUNDLE" ] && [ -z "$HOSTED$KEEP_MODEL" ] && [ -f "$ENV" ]
   && [ "$(grep -cE '^[[:space:]]*HATCHLING_SCHEDULER_MODEL_(ENDPOINT|NAME)[[:space:]]*=' "$ENV")" = 2 ]; then
   RESUME_LOCAL=1
 fi
+KEPT_CONFIG= backup=
 if [ -f "$ENV" ] && [ -z "$FORCE" ]; then
+  KEPT_CONFIG=1
   say "keeping the configuration in $ENV (--force writes it again)"
   keep_up
 else
@@ -428,11 +430,17 @@ systemctl daemon-reload
 if [ -n "$SPEECH" ]; then
   added=
   if ! grep -q '^[[:space:]]*HATCHLING_SPEECH=' "$ENV"; then
+    # As keep_up does, unless it just did.
+    if [ -n "$KEPT_CONFIG" ] && [ -z "$backup" ]; then
+      backup="$ENV.before-$(date +%Y%m%d-%H%M%S)"
+      cp -p "$ENV" "$backup"
+      say "added HATCHLING_SPEECH (the old configuration is $backup)"
+    fi
     [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
     echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV"
     added=1
   fi
-  if [ ! -f /etc/systemd/system/hatchling.service.d/cgroup.conf ]; then
+  if [ ! -f /etc/systemd/system/hatchling.service.d/cgroup.conf ] && ! grep -q '^[[:space:]]*HATCHLING_CELL_CGROUP=' "$ENV"; then
     say "no calls on this machine: what hears and speaks needs a cgroup of its own"
   elif [ -n "$added" ] && [ -n "$WINDOWS_SETUP" ]; then
     say "to talk with Hatchling, open Turn on voice in the Start menu (796 MB)"
@@ -441,6 +449,8 @@ if [ -n "$SPEECH" ]; then
   fi
 elif [ -e /usr/local/bin/hatchling-speech ]; then
   say "$FROM has no hatchling-speech, so the one that's here stays. It's another version's: if a call fails, install one built with these programs"
+else
+  say "no calls: $FROM has no hatchling-speech, which hears and speaks"
 fi
 
 if [ -z "$(ls -A /var/lib/hatchling/vault)" ]; then

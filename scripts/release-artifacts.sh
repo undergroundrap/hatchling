@@ -111,7 +111,7 @@ for entry in $PROGRAMS "$SPEECH:$SPEECH"; do
     *) echo "$program doesn't say what made it" >&2; exit 1 ;;
   esac
   # Its list of crates, which `cargo audit bin` reads, is in it.
-  readelf -SW "$out/$program-$target" | grep -q ' \.dep-v0 ' \
+  readelf -SW "$out/$program-$target" | grep ' \.dep-v0 ' > /dev/null \
     || { echo "$program doesn't hold its list of crates" >&2; exit 1; }
 done
 
