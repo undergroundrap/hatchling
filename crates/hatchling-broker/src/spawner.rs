@@ -5838,6 +5838,27 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         }
     }
 
+    /// A browser's cell is held to a browser's limits, which aren't a skill's.
+    #[test]
+    fn the_policy_holds_a_browser_to_its_own_limits() {
+        let mut cell: CellConfig = serde_json::from_str(&skill_spec()).unwrap();
+        cell.browser = Some(crate::cell::BrowserDirs {
+            browser_dir: PathBuf::from("/opt/browser"),
+            browser_name: String::from("chrome"),
+            fonts: None,
+            nss: Vec::new(),
+            ca_keys: Vec::new(),
+            relay: 1,
+            handoff: PathBuf::from("/tmp/handoff"),
+        });
+        let refused =
+            |cell: &CellConfig| policy().check(HelperKind::BrowserCell, cell).unwrap_err();
+        assert_eq!(refused(&cell), "its limits aren't the configured ones");
+        cell.limits = crate::browser_session::browser_limits();
+        // They're right, and what's asked next isn't.
+        assert_eq!(refused(&cell), "its group isn't the delegated group");
+    }
+
     /// A path a cell may be given: one the operator configured, exactly
     /// or under a configured directory, or inside a run directory of the
     /// broker's own; nothing else, each refusal on its own.

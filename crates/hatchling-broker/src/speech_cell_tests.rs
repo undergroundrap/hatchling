@@ -77,6 +77,20 @@ fn one_that_ends_before_its_ready_is_over() {
     }
 }
 
+/// Nothing of the broker's is kept for a cell that's gone, though the listener
+/// is still held.
+#[test]
+fn one_that_ends_has_its_input_closed() {
+    let (mut talk, mut asked, said) = talk();
+    drop(said);
+    talk.ready(SOON).unwrap_err();
+    // In a thread: a read of one that's kept open waits for good.
+    let (closed, is_closed) = mpsc::channel();
+    std::thread::spawn(move || closed.send(read(&mut asked, MOST).is_ok_and(|it| it.is_none())));
+    assert_eq!(is_closed.recv_timeout(SOON), Ok(true), "never closed");
+    assert!(talk.over);
+}
+
 #[test]
 fn it_says_nothing_before_its_ready() {
     let (mut talk, _asked, mut said) = talk();
@@ -376,6 +390,10 @@ fn one_that_ends_between_recordings_is_known_to_have() {
     assert_eq!(cell.ready(SOON), Ok(true));
     assert_eq!(cell.ready(Duration::ZERO), Ok(true));
     assert!(!cell.over());
+    assert_eq!(
+        format!("{cell:?}"),
+        "ListenerCell { ready: true, over: false, .. }"
+    );
     let mut cell = shell("printf '\\0\\0\\0\\0'; sleep 0.2", none);
     assert_eq!(cell.ready(SOON), Ok(true));
     let began = std::time::Instant::now();
