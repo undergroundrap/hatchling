@@ -160,6 +160,18 @@ class CallTests(unittest.TestCase):
         self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 0)
 
     def test_the_chat_goes_on_following_as_the_note_comes(self):
+        self.follows(True)
+
+    def test_and_with_nothing_drawn_again(self):
+        self.follows(False)
+
+    def test_and_as_a_document_slides(self):
+        self.context.close()
+        self.open('no-preference')
+        self.follows(True)
+        self.follows(False)
+
+    def follows(self, drawn_again):
         left = """() => { const chat = document.querySelector('.chat-scroll'); return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight); }"""
         say = """words => {
             const app = window.__app, all = app.state.messages;
@@ -177,8 +189,9 @@ class CallTests(unittest.TestCase):
             # The note takes some of the chat's height, and a document some of its width: neither is the owner scrolling up.
             for change in (note, DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
                 self.page.evaluate(change, *(['on'] if change == note else []))
-                self.page.evaluate('() => window.__app.render()')
-                # A document slides in and out, and the chat is wrapped anew all the while.
+                if drawn_again:
+                    self.page.evaluate('() => window.__app.render()')
+                # A document slides in and out, unless a call is on or less motion is asked for: the chat is wrapped anew all the while.
                 self.page.wait_for_timeout(400)
                 self.assertLessEqual(self.page.evaluate(left), 1, (width, change))
             self.page.evaluate(say, 'And the answer.')
@@ -188,6 +201,12 @@ class CallTests(unittest.TestCase):
             self.page.wait_for_timeout(50)
             self.page.evaluate(say, 'And another.')
             self.assertGreater(self.page.evaluate(left), 250, width)
+            # And one who reads just above the end isn't taken to it by the page being drawn.
+            self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight - node.clientHeight - 30; }')
+            self.page.wait_for_timeout(50)
+            self.page.evaluate('() => window.__app.render()')
+            self.page.wait_for_timeout(50)
+            self.assertAlmostEqual(self.page.evaluate(left), 30, delta=1)
             self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight; }')
             self.page.wait_for_timeout(50)
 

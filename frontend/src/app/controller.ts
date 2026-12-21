@@ -124,6 +124,8 @@ export class App implements AppContext {
         /** How much of it was in sight. */
         view: number;
     }>();
+    /** Tells when the chat in sight is given another size: a document beside it, a notice, another window. */
+    private readonly chatSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.keepChatEnd(); }) : null;
     private readonly drafts = new ComposerDrafts();
     private readQueued = false;
     /** What the broker changes is drawn at the next frame, once (#528); what the owner does, at once. */
@@ -182,7 +184,6 @@ export class App implements AppContext {
         this.ui.navOpen = window.innerWidth > 800 && this.state.settings.keepChatPanelVisible;
         this.colorScheme.addEventListener('change', this.render);
         document.addEventListener('visibilitychange', this.acknowledgeVisible);
-        this.root.addEventListener('transitionend', this.onDockTransition);
         window.addEventListener('focus', this.acknowledgeVisible);
         this.readLocation();
         this.startFocus();
@@ -303,10 +304,11 @@ export class App implements AppContext {
         const previous = this.root.querySelector<HTMLElement>('.chat-scroll');
         const previousKey = previous?.dataset['scroll'];
         if (previous && previousKey) {
-            // Left where it was at its end, it's there still: made lower by a notice, or wrapped anew beside a document, it wasn't the owner who moved it.
+            // Left where it was at its end, it's there still: made lower by a notice, or wrapped anew beside a document, it wasn't the owner who moved it. What it measured then is kept, so that it's seen to have changed.
             const last = this.chatScrolls.get(previousKey);
             const isLeft = last?.bottom === true && last.top === previous.scrollTop;
-            this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: isLeft || previous.scrollHeight - previous.scrollTop - previous.clientHeight < 40, height: previous.scrollHeight, view: previous.clientHeight });
+            if (!isLeft)
+                this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: previous.scrollHeight - previous.scrollTop - previous.clientHeight < 40, height: previous.scrollHeight, view: previous.clientHeight });
         }
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
@@ -341,6 +343,8 @@ export class App implements AppContext {
             stream.addEventListener('scroll', update, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
             update();
+            this.chatSize?.disconnect();
+            this.chatSize?.observe(stream);
         }
         const contextBody = this.root.querySelector<HTMLElement>('.context-body');
         if (contextBody)
@@ -590,14 +594,13 @@ export class App implements AppContext {
         }
         this.render();
     };
-    private onDockTransition = (event: TransitionEvent): void => {
-        if (event.propertyName !== 'width' || event.target !== this.root)
-            return;
+    /** A chat that was at its end and was given another size is at its end again. */
+    private keepChatEnd(): void {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const saved = stream?.dataset['scroll'] ? this.chatScrolls.get(stream.dataset['scroll']) : undefined;
-        if (stream && saved?.bottom)
+        if (stream && saved?.bottom && (saved.height !== stream.scrollHeight || saved.view !== stream.clientHeight))
             stream.scrollTop = stream.scrollHeight;
-    };
+    }
     private onResize = (): void => {
         const width = window.innerWidth;
         const resized = width !== this.lastViewportWidth || window.innerHeight !== this.lastViewportHeight;
@@ -715,7 +718,7 @@ export class App implements AppContext {
         window.removeEventListener('beforeunload', this.beforeUnload);
         window.removeEventListener('online', this.networkChanged);
         window.removeEventListener('offline', this.networkChanged);
-        this.root.removeEventListener('transitionend', this.onDockTransition);
+        this.chatSize?.disconnect();
         this.disposeTooltips();
         this.disposeMenus();
         this.dock.dispose();
