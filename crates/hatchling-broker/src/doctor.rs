@@ -2753,7 +2753,7 @@ mod tests {
             let refused = crate::speech_cell::speech_program(get).is_err();
             let (kind, words) = said(&check_voice(&get, true));
             assert_eq!(kind == "problem", refused, "{path:?}: {words}");
-            assert_eq!(refused, !path.trim().starts_with('/'), "{path:?}");
+            assert_eq!(refused, path == "bin/hatchling-speech", "{path:?}");
         }
         assert_eq!(said(&check_voice(&|_| None, true)).0, "fine");
     }

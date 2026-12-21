@@ -77,16 +77,19 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// How often it's looked whether an answer is still wanted.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
 
-/// The speech program `get` names, if it names one.
+/// The speech program `get` names, if it names one. A setting left empty
+/// names none: it's how an owner keeps calls off.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidConfig`] for a path that isn't absolute.
 pub fn speech_program(get: impl Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, Error> {
     let key = env::HATCHLING_SPEECH.name;
-    let Some(program) = get(key).map(|path| PathBuf::from(path.trim())) else {
+    let named = get(key).unwrap_or_default();
+    if named.trim().is_empty() {
         return Ok(None);
-    };
+    }
+    let program = PathBuf::from(named.trim());
     if program.is_absolute() {
         Ok(Some(program))
     } else {
