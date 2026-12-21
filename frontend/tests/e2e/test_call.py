@@ -335,6 +335,15 @@ class CallTests(unittest.TestCase):
                 self.page.evaluate(change)
                 self.page.wait_for_timeout(500)
             self.assertEqual(self.page.evaluate(LEFT), by)
+        # Left higher up, and shown its end while the chat list is away: new words take them along, as many as come.
+        self.page.evaluate(up, 200)
+        self.assertEqual(self.page.evaluate(LEFT), 200)
+        self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        for turn in range(4):
+            self.page.evaluate(SAY, f'{turn} beside: ' + 'words to fill a line or two of the chat ' * 4)
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.page.evaluate('() => { window.__app.ui.navOpen = true; window.__app.render(); }')
         # Near its end, and new words come while a call's note takes some of the room.
         self.told(kind='none')
         self.page.evaluate(up, 30)
