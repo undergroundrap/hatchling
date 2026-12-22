@@ -21,11 +21,11 @@ const SCRIPTS: [&str; 9] = ["bash", "cjs", "cts", "js", "mjs", "mts", "py", "sh"
 
 /// The programs that only look at files, keep them, or sort what others
 /// print.
-const LOOKS: [&str; 39] = [
-    "[", "awk", "cat", "cd", "chmod", "cmp", "cp", "cut", "date", "diff", "du", "echo", "false",
-    "file", "find", "git", "grep", "head", "jq", "less", "ls", "mkdir", "mv", "nl", "printf",
-    "pwd", "rg", "rm", "sed", "sort", "stat", "tail", "test", "tr", "tree", "true", "uniq", "wc",
-    "which",
+const LOOKS: [&str; 45] = [
+    "[", "[[", "awk", "cat", "cd", "chmod", "cmp", "cp", "cut", "date", "diff", "du", "echo",
+    "exit", "export", "false", "file", "find", "git", "grep", "head", "jq", "less", "ls", "mkdir",
+    "mv", "nl", "printf", "pwd", "rg", "rm", "sed", "set", "sort", "stat", "tail", "tee", "test",
+    "touch", "tr", "tree", "true", "uniq", "wc", "which",
 ];
 
 /// The scripts a run changed since a program was last started.
@@ -51,27 +51,16 @@ impl Unrun {
     }
 
     /// Notes that the program `argv` was started. What was changed before
-    /// it has been run, unless it only looks. A file it takes away, moves or
-    /// puts back isn't the one that was changed any more.
+    /// it has been run, unless it only looks. A file it takes away or puts
+    /// back isn't the one that was changed any more.
     pub fn started(&self, argv: &[String]) {
         let mut files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(commands) = looks(argv) else {
             files.clear();
             return;
         };
-        for command in commands {
-            let mut words = command.iter().map(String::as_str);
-            let takes = match words.next().map(name) {
-                Some("rm" | "mv") => true,
-                Some("git") => matches!(
-                    words.next(),
-                    Some("checkout" | "restore" | "rm" | "mv" | "clean" | "stash" | "reset")
-                ),
-                _ => false,
-            };
-            if takes {
-                files.retain(|file| !command.iter().any(|word| name(word) == name(file)));
-            }
+        for command in &commands {
+            files.retain(|file| !undoes(command, file));
         }
     }
 
@@ -106,6 +95,24 @@ fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Whether `command` takes the file at `path` away, or puts back what it was.
+fn undoes(command: &[String], path: &str) -> bool {
+    let mut words = command.iter().map(String::as_str);
+    let takes = match words.next().map(name) {
+        Some("rm") => true,
+        Some("git") => matches!(words.next(), Some("checkout" | "restore" | "rm")),
+        _ => false,
+    };
+    let is_it = |word: &str| {
+        let word = word.strip_prefix("./").unwrap_or(word);
+        path.strip_suffix(word)
+            .is_some_and(|folder| folder.is_empty() || folder.ends_with('/'))
+    };
+    // These only change what git is about to keep.
+    let staged = |word: &str| matches!(word, "--staged" | "--cached" | "-S");
+    takes && !words.clone().any(staged) && words.any(is_it)
+}
+
 /// The commands of the program `argv`, each as its words, when it only looks
 /// at files; `None` when it may run one. A shell's line only looks when each
 /// of its commands does.
@@ -121,20 +128,28 @@ fn looks(argv: &[String]) -> Option<Vec<Vec<String>>> {
         _ => vec![argv.to_vec()],
     };
     let runs = |command: &Vec<String>| {
-        let looks = command
-            .first()
-            .is_none_or(|program| LOOKS.contains(&name(program)));
-        // find runs what these name.
-        !looks
-            || command
+        // A project's own `./test` is another program than `test`.
+        let looks = command.first().is_none_or(|program| {
+            let program = ["/usr/bin/", "/bin/"]
                 .iter()
-                .any(|word| word.starts_with("-exec") || word.starts_with("-ok"))
+                .find_map(|folder| program.strip_prefix(folder))
+                .unwrap_or(program);
+            LOOKS.contains(&program)
+        });
+        // find and git run what these name.
+        let named = |word: &String| {
+            ["-exec", "--exec", "-ok"]
+                .iter()
+                .any(|flag| word.starts_with(flag))
+        };
+        !looks || command.iter().any(named)
     };
     (!commands.iter().any(runs)).then_some(commands)
 }
 
-/// The commands of a shell's `line`, each as its words, with quotes taken
-/// off; `None` when one is run inside another, as in `echo "$(./a.sh)"`.
+/// The commands of a shell's `line`, each as its words, without its quotes,
+/// its comments and what's set for it alone. `None` when one is run inside
+/// another, as in `echo "$(./a.sh)"`, or a quote never ends.
 fn commands(line: &str) -> Option<Vec<Vec<String>>> {
     let mut commands = vec![vec![String::new()]];
     let mut quote = None;
@@ -153,7 +168,12 @@ fn commands(line: &str) -> Option<Vec<Vec<String>>> {
         if quote == Some(c) {
             quote = None;
         } else if c == '\\' && quote != Some('\'') {
-            command.last_mut()?.extend(chars.next());
+            // One at a line's end goes on to the next line.
+            command
+                .last_mut()?
+                .extend(chars.next().filter(|next| *next != '\n'));
+        } else if quote.is_none() && c == '#' && command.last()?.is_empty() {
+            while chars.next_if(|next| *next != '\n').is_some() {}
         } else if quote.is_none() && matches!(c, '"' | '\'') {
             quote = Some(c);
         } else if quote.is_none() && !joins && matches!(c, '\n' | ';' | '|' | '&') {
@@ -167,8 +187,17 @@ fn commands(line: &str) -> Option<Vec<Vec<String>>> {
     }
     for command in &mut commands {
         command.retain(|word| !word.is_empty());
+        let set = command.iter().take_while(|word| sets(word)).count();
+        command.drain(..set);
     }
-    Some(commands)
+    quote.is_none().then_some(commands)
+}
+
+/// Whether `word` sets a variable, as in `CI=1 git diff`.
+fn sets(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 #[cfg(test)]
@@ -255,6 +284,13 @@ mod tests {
             &["bash", "-c", "(cd x; [ -f a.py ])"],
             &["bash", "-c", "echo 'a\\'; cat a.py"],
             &["/bin/sh", "-lc", "cat a.py"],
+            &["/bin/cat", "a.py"],
+            &["bash", "-c", "# it's shown; ./b\nset -e; git diff # ./c; d"],
+            &["bash", "-c", "cd x && \\\ngit diff"],
+            &["bash", "-c", "GIT_PAGER=cat LC_ALL=C git diff"],
+            &["bash", "-c", "A_1=2"],
+            &["bash", "-c", "grep '# a' a.py"],
+            &["bash", "-c", "grep '#' a.py"],
             &["sh", "-c", ""],
             &[],
         ] {
@@ -272,6 +308,16 @@ mod tests {
             &["bash", "-x", "cat"],
             &["bash", "c", "cat"],
             &["make", "-c", "cat"],
+            &["./test"],
+            &["bash", "-c", "cd x && ./bin/test"],
+            &["bash", "-c", "CI=1 ./a.sh"],
+            &["bash", "-c", "./a=1.sh"],
+            &["bash", "-c", "=1"],
+            &["bash", "-c", "cat a#b; ./a.sh"],
+            &["bash", "-c", "echo '#'; ./a.sh"],
+            &["bash", "-c", "ls # all\n./a.sh"],
+            &["bash", "-c", "echo 'a\n./a.sh"],
+            &["git", "rebase", "--exec", "./a.sh"],
             &["bash", "-c", "cd x && python3 -m pytest | tail"],
             &["sh", "-c", "cat a.py; ./a.sh"],
             &["sh", "-c", "cat a.py & ./a.sh"],
@@ -290,17 +336,17 @@ mod tests {
         }
     }
 
-    /// A file that was taken away, moved or put back isn't told of; the
-    /// others still are.
+    /// A file that was taken away or put back isn't told of; the others still
+    /// are.
     #[test]
     fn a_file_that_is_gone_is_not_told() {
         for takes in [
             &["rm", "-f", "x/a.py"][..],
-            &["mv", "x/a.py", "c.py"],
-            &["bash", "-c", "cd x; rm 'a.py'"],
+            &["/bin/rm", "/workspace/x/a.py"],
+            &["bash", "-c", "cd x; rm './a.py'"],
             &["git", "checkout", "--", "a.py"],
             &["git", "restore", "a.py"],
-            &["git", "stash", "push", "a.py"],
+            &["git", "rm", "-f", "a.py"],
         ] {
             let told = after(&["/workspace/x/a.py", "b.py"], takes).unwrap();
             assert!(told.contains("changed b.py, and"), "{takes:?}: {told}");
@@ -308,7 +354,14 @@ mod tests {
         for keeps in [
             &["cat", "a.py"][..],
             &["git", "diff", "a.py"],
+            &["git", "reset", "a.py"],
+            &["git", "restore", "--staged", "a.py"],
+            &["git", "restore", "-S", "a.py"],
+            &["git", "rm", "--cached", "a.py"],
+            &["mv", "x/a.py", "c.py"],
             &["rm", "aa.py"],
+            &["rm", "y/a.py"],
+            &["rm", ".py"],
             &["bash", "-c", "rm b.txt; cat a.py"],
         ] {
             assert!(after(&["x/a.py"], keeps).is_some(), "{keeps:?}");
