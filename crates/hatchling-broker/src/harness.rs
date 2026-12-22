@@ -1753,6 +1753,15 @@ fn no_key(secret: &str) -> String {
     format!("the vendor key is not in the vault: store it as the secret {secret}")
 }
 
+/// The refusal of a run whose vendor key is stored, as the vault secret
+/// `secret`, and can't be sent ([`key_text`]). It names the secret, and says
+/// nothing of what's in it.
+pub(crate) fn unusable_key(secret: &str) -> String {
+    format!(
+        "the vendor key stored as the secret {secret} can't be sent: it's blank, or it holds a line break or another character that a request's header can't carry. Store it again"
+    )
+}
+
 /// What a run's relay starts from: the handoff socket, the vendor's
 /// destination, and the relay made ready.
 struct Relaying {
@@ -2029,16 +2038,25 @@ fn vendor_key(vault_root: &Path, key: &dyn OpensStores, secret: &str) -> Option<
         .broker_read("harness", std::slice::from_ref(&name))
         .ok()?
         .pop()??;
-    key_text(&secret)
+    let key = key_text(&secret);
+    if key.is_none() {
+        tracing::warn!("{}", unusable_key(name.as_str()));
+    }
+    key
 }
 
 /// A vendor key as its relay sends it: the secret's text, trimmed, or
-/// `None` when it isn't text or is blank.
+/// `None` when it isn't text, is blank, or holds a character that a header
+/// can't carry, a line break among them: its relay writes it into one
+/// (#959).
 pub(crate) fn key_text(secret: &hatchling_vault::Secret) -> Option<Zeroizing<String>> {
     std::str::from_utf8(secret.as_bytes())
         .ok()
-        .map(|text| Zeroizing::new(text.trim().to_owned()))
-        .filter(|text| !text.is_empty())
+        .map(str::trim)
+        .filter(|text| {
+            !text.is_empty() && hatchling_egress::local::is_header_credential(text.as_bytes())
+        })
+        .map(|text| Zeroizing::new(text.to_owned()))
 }
 
 /// Each place on this install an agent or a skill can get bytes written,
@@ -3207,8 +3225,9 @@ mod tests {
         );
     }
 
-    /// A vendor key is its secret's text, trimmed, and none when blank or
-    /// not text; a run with none is refused naming the secret to store;
+    /// A vendor key is its secret's text, trimmed, and none when blank, not
+    /// text, or not fit for a header; a run with none is refused naming the
+    /// secret to store;
     /// no harness configured is no vendor.
     #[test]
     fn a_vendor_key_is_its_trimmed_text_and_its_absence_names_the_secret() {
@@ -3221,6 +3240,9 @@ mod tests {
         );
         assert!(key_text(&secret(b"  \n")).is_none());
         assert!(key_text(&secret(&[0xff, 0xfe])).is_none());
+        for bad in [&b"sk\nX: 1"[..], b"sk\rX: 1", b"sk\r\nX: 1", b"sk\0", b"\0"] {
+            assert!(key_text(&secret(bad)).is_none(), "{bad:?}");
+        }
         assert_eq!(
             no_key(HarnessKind::CodexCli.secret_name()),
             "the vendor key is not in the vault: store it as the secret harness-codex-cli"
@@ -4066,6 +4088,20 @@ mod tests {
             )
             .unwrap();
         assert!(keys("harness-codex-cli").is_none(), "a blank key is none");
+        // One that can't go in a header is none too, and the log says which
+        // it is, never what it holds.
+        vault
+            .store(
+                &"harness-codex-cli".parse().unwrap(),
+                &hatchling_vault::Secret::new(b"sk-broken-zq\r9".to_vec()).unwrap(),
+            )
+            .unwrap();
+        let logged = crate::test_log::captured(|| assert!(keys("harness-codex-cli").is_none()));
+        assert!(
+            logged.contains("stored as the secret harness-codex-cli can't be sent"),
+            "{logged}"
+        );
+        assert!(!logged.contains("sk-broken-zq"), "{logged}");
         let other = MasterKey::generate().unwrap();
         assert!(
             vendor_key(&root, &other, "harness-claude-code").is_none(),

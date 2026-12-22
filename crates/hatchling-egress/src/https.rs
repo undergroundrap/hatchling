@@ -757,6 +757,37 @@ pub(crate) mod tests {
         assert!(head.contains("\r\naccept: application/json\r\n"), "{head}");
     }
 
+    /// A credential that a header can't carry goes nowhere over HTTPS
+    /// either: the server's one answer is still there for a good one
+    /// (#959).
+    #[test]
+    fn a_credential_no_header_carries_is_never_sent() {
+        let pki = pki("localhost");
+        let (addr, head) = serve(
+            &pki,
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+            Ending::Notify,
+        );
+        let destination = format!("localhost:{}", addr.port());
+        let sent = |credential: &[u8]| {
+            forward(
+                &trusting(&pki),
+                &[addr],
+                &get(&destination),
+                Some(credential),
+            )
+        };
+        for bad in [&b"key\nX: 1"[..], b"key\rX: 1", b"key\0"] {
+            assert!(matches!(sent(bad), Err(Error::UpstreamFailed)), "{bad:?}");
+        }
+        assert_eq!(sent(b"good").unwrap().status, 200);
+        let head = head.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            head.contains("\r\nAuthorization: Bearer good\r\n"),
+            "{head}"
+        );
+    }
+
     #[test]
     fn the_bundled_roots_alone_refuse_a_private_ca() {
         let pki = pki("localhost");

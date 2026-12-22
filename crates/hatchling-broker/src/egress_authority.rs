@@ -1501,14 +1501,16 @@ fn ready_relay(shared: &Shared, harness: &str, surrogate: String) -> (Reply, Opt
     let Ok(name) = secret.parse::<SecretName>() else {
         return no_key();
     };
-    let key = shared
+    let stored = shared
         .keeper
         .read("harness", std::slice::from_ref(&name))
         .ok()
-        .and_then(|mut read| read.pop().flatten())
-        .and_then(|secret| crate::harness::key_text(&secret));
-    let Some(key) = key else {
+        .and_then(|mut read| read.pop().flatten());
+    let Some(stored) = stored else {
         return no_key();
+    };
+    let Some(key) = crate::harness::key_text(&stored) else {
+        return refused(crate::harness::unusable_key(&secret));
     };
     let ready = ReadyRelay {
         vendor: vendor.clone(),
@@ -2046,6 +2048,42 @@ mod tests {
         assert_eq!(*asked.lock().unwrap(), ["egress"]);
         drop(link);
         drop(authority);
+        served.join().unwrap();
+    }
+
+    /// A surrogate is its own session's: another session under the same
+    /// authority, with the same uid and the same destination, can't spend
+    /// it, and no credential is read for it (#948).
+    #[test]
+    fn a_surrogate_from_another_session_is_refused() {
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
+        let (port, upstream) = upstream(reply);
+        let destination = format!("localhost:{port}");
+        let config = egressing(&format!("local:{destination}"), &[&destination]);
+        let (shared, asked) =
+            shared_with(config, &[("egress", b"cred-zq-7")], None, FETCH_DEADLINE);
+        let (authority, served) = serving(shared);
+        let first = authority.connect().unwrap().egress().unwrap();
+        let second = authority.connect().unwrap().egress().unwrap();
+        let request = |surrogate_b64: String| EgressRequest {
+            method: String::from("POST"),
+            destination: destination.clone(),
+            path: String::from("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: b"{}".to_vec(),
+            surrogate_b64,
+        };
+        let firsts = request(first.mint(1000, &destination, 60).unwrap());
+        // The second may ask for this very thing, with a surrogate of its own.
+        second.mint(1000, &destination, 60).unwrap();
+        let refused = second.forward(1000, &firsts).unwrap_err();
+        assert_eq!(refused.kind, RefusalKind::BadSurrogate);
+        assert!(asked.lock().unwrap().is_empty(), "a credential was read");
+        // It's good all the same, in the session it was made for.
+        assert_eq!(first.forward(1000, &firsts).unwrap().status, 200);
+        upstream.join().unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["egress"]);
+        drop((first, second, authority));
         served.join().unwrap();
     }
 
@@ -3199,6 +3237,80 @@ mod tests {
         assert!(
             matches!(unknown, Reply::Refused { reason } if reason == "\"vim\" is not a harness with a vendor API configured")
         );
+    }
+
+    /// A vendor key that a header can't carry makes no relay ready, so
+    /// nothing is sent with it: the refusal names the secret, never what it
+    /// holds (#959).
+    #[test]
+    fn a_vendor_key_no_header_carries_makes_no_relay_ready() {
+        let bad: [&'static [(&'static str, &'static [u8])]; 4] = [
+            &[("harness", b"sk-zq-7\nX: 1")],
+            &[("harness", b"sk-zq-7\rX: 1")],
+            &[("harness", b"sk-zq-7\0")],
+            &[("harness", b" \n")],
+        ];
+        for held in bad {
+            let (mut shared, _) = shared_with(
+                crate::api_auth::tests::owner_config(None),
+                held,
+                None,
+                FETCH_DEADLINE,
+            );
+            let allowlist = hatchling_egress::Allowlist::parse("local:localhost:1").unwrap();
+            shared.vendors.insert(
+                String::from("claude-code"),
+                Vendor {
+                    wire: crate::harness_relay::Wire::Anthropic,
+                    destination: String::from("localhost:1"),
+                    allowlist: Arc::new(allowlist),
+                    tls: TlsClient::bundled().unwrap(),
+                },
+            );
+            let (reply, ready) = ready_relay(&shared, "claude-code", String::from("s"));
+            assert!(ready.is_none(), "{held:?}");
+            let Reply::Refused { reason } = reply else {
+                unreachable!("not refused: {held:?}")
+            };
+            assert!(
+                reason.starts_with(
+                    "the vendor key stored as the secret harness-claude-code can't be sent"
+                ),
+                "{reason}"
+            );
+            assert!(!reason.contains("sk-zq-7"), "{reason}");
+        }
+    }
+
+    /// The log says which destination's credential a header can't carry,
+    /// and never what the credential holds (#959).
+    #[test]
+    fn a_credential_no_header_carries_is_logged_by_its_destination() {
+        // Held, and never answered: nothing connects to it.
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination = format!("localhost:{}", held.local_addr().unwrap().port());
+        let fetch: Fetcher = |_| Some(Zeroizing::new(b"sk-zq-8\0tail".to_vec()));
+        let proxy = Proxy::new(&format!("local:{destination}"), fetch).unwrap();
+        let request = EgressRequest {
+            method: String::from("GET"),
+            destination: destination.clone(),
+            path: String::from("/v1/models"),
+            headers: Vec::new(),
+            body: Vec::new(),
+            surrogate_b64: proxy.mint_surrogate(1000, &destination, 60).unwrap(),
+        };
+        let logged = crate::test_log::captured(|| {
+            assert!(matches!(
+                proxy.forward(1000, &request),
+                Err(hatchling_egress::Error::UpstreamFailed)
+            ));
+        });
+        let line = logged
+            .lines()
+            .find(|line| line.contains("can't go in a header"))
+            .unwrap_or_else(|| unreachable!("not said: {logged}"));
+        assert!(line.contains(&destination), "{line}");
+        assert!(!logged.contains("sk-zq-8"), "{logged}");
     }
 
     /// A relay is started only once made ready, and finished only once

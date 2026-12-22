@@ -111,6 +111,13 @@ A new crate is a decision about crates.io as well as code. Say which it is in th
 - The `hatchling-dev` crate is never a dependency of shipped code.
 - Protocol types are generated from Rust via schemars — never hand-edit
   `frontend/protocol/schema.json` or the generated TypeScript.
+- The app's security page is generated from `docs/your-security.md`: after
+  editing that, run `cargo run -p hatchling-dev -- your-security --write`.
+  The audit fails on a copy that's behind.
+- Count the tries of a call that a signal interrupted, or end them by a
+  deadline. The audit flags a `loop` that goes round on
+  `ErrorKind::Interrupted` with neither, unless a comment there says why it
+  may, `// retry-unbounded: <why>`. It's a scan of the source, not a proof.
 - `AGENTS.md` files (this one and `frontend/AGENTS.md`) must reference
   `STYLE_GUIDE.md` — the frontend design gate checks this.
 

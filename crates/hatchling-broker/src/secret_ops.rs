@@ -214,8 +214,9 @@ fn secret_from(input: &mut impl BufRead, said: &mut impl Write) -> Result<Secret
 }
 
 /// The secret `bytes` read, once checked: its trailing line breaks taken
-/// off, a copy's stray ones, and then one line, from 1 byte to the
-/// longest a secret may be. How many characters were read is said on
+/// off, a copy's stray ones, and then one line with no control character
+/// but tab, which no request's header could carry (#959), from 1 byte to
+/// the longest a secret may be. How many characters were read is said on
 /// `said`, which shows a paste that went wrong without showing it.
 fn finish(mut bytes: Zeroizing<Vec<u8>>, said: &mut impl Write) -> Result<Secret, Error> {
     while matches!(bytes.last(), Some(b'\n' | b'\r')) {
@@ -227,6 +228,14 @@ fn finish(mut bytes: Zeroizing<Vec<u8>>, said: &mut impl Write) -> Result<Secret
     if bytes.contains(&b'\n') || bytes.contains(&b'\r') {
         return Err(refused(
             "the secret is more than one line: nothing was stored",
+        ));
+    }
+    if bytes
+        .iter()
+        .any(|byte| byte.is_ascii_control() && *byte != b'\t')
+    {
+        return Err(refused(
+            "the secret holds a control character, such as a NUL: nothing was stored",
         ));
     }
     if bytes.len() > MAX_SECRET_BYTES {
@@ -325,7 +334,16 @@ mod tests {
         for nothing in ["", "\n", "\r\n"] {
             assert!(matches!(read(nothing).0, Err(Error::Secret { .. })));
         }
-        for broken in ["a\rb", "first\nsecond\n", "\nkey"] {
+        assert_eq!(read("a\tb").0.unwrap(), b"a\tb");
+        for broken in [
+            "a\rb",
+            "first\nsecond\n",
+            "\nkey",
+            "key\0",
+            "\0",
+            "k\x1b[31mey",
+            "k\x7fey",
+        ] {
             let (secret, said) = read(broken);
             assert!(matches!(secret, Err(Error::Secret { .. })), "{broken:?}");
             assert_eq!(said, "", "nothing is said of a secret refused");

@@ -67,6 +67,7 @@ pub fn read(from: &mut impl Read, most: usize) -> std::io::Result<Option<Vec<u8>
         match from.read(first) {
             Ok(0) => return Ok(None),
             Ok(_) => break,
+            // retry-unbounded: it waits for the next piece, however long that takes.
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
