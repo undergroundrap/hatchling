@@ -54,6 +54,22 @@ impl Running {
         }
     }
 
+    /// Notes that the program `argv` was started, if `result` says it was or
+    /// may have been, and gives back whether it does.
+    pub fn started(&self, argv: &[String], result: &Result<RoomResult, Error>) -> bool {
+        let started = matches!(
+            result,
+            Ok(RoomResult::Running { .. }
+                | RoomResult::Ended { .. }
+                | RoomResult::Lost { .. }
+                | RoomResult::Failed { job: Some(_), .. })
+        );
+        if started {
+            self.unrun.started(argv);
+        }
+        started
+    }
+
     /// Notes what a Room reply says of a program, which the agent says
     /// `takes` so many seconds, when it says so now. Gives back what is known
     /// of its time.
