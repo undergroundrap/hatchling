@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::flaky::Command;
 use crate::no_tests;
+use crate::quick;
 use crate::room::{Running, Took};
 use crate::subagent::Children;
 use crate::weaker_tests::{self, Made};
@@ -1549,6 +1550,10 @@ impl Tool for RunTool<'_> {
                 "limit_seconds": {
                     "type": "integer",
                     "description": "How long it may run before it is stopped: 120 unless you say, or three times takes_seconds when that is more, at most 600."
+                },
+                "unchecked_because": {
+                    "type": "string",
+                    "description": "Only when a long program wasn't started because nothing short had tried what you changed: why nothing short could show a mistake."
                 }
             },
             "required": ["command"],
@@ -1588,6 +1593,16 @@ impl Tool for RunTool<'_> {
             dir: optional_string(self.name(), &arguments, "dir")?,
             stdin: optional_string(self.name(), &arguments, "stdin")?,
         };
+        let why = optional_string(self.name(), &arguments, "unchecked_because")?;
+        let long = takes.or_else(|| limit.filter(|limit| *limit > quick::LONG));
+        let held = self
+            .running
+            .unrun
+            .quick
+            .hold(&started.argv, long, why.as_deref());
+        if let Some(held) = held {
+            return Ok(ToolOutput::Err(held));
+        }
         let op = RoomOp::Run {
             argv,
             dir: started.dir.clone(),
@@ -1598,6 +1613,7 @@ impl Tool for RunTool<'_> {
         let result = crate::room::ask(self.stream, op);
         self.running.started(&started.argv, &result);
         if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
+            self.running.unrun.quick.started(job, &started.argv);
             self.running.unrun.flaky.started(job, started);
         }
         Ok(with_quoted_note(
@@ -1931,6 +1947,9 @@ pub(crate) fn job_answer(
 ) -> ToolOutput {
     let seen = result.as_ref().ok();
     let late = seen.and_then(|result| time_note(result, running.saw(result, takes)));
+    if let Some(result) = seen {
+        running.unrun.quick.saw(result);
+    }
     let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
     let mut told = match room_answer(result) {
         ToolOutput::Ok(Value::Object(told)) => told,
@@ -6269,6 +6288,7 @@ pub(crate) mod tests {
             ("wait_seconds", "integer"),
             ("takes_seconds", "integer"),
             ("limit_seconds", "integer"),
+            ("unchecked_because", "string"),
         ] {
             assert_eq!(
                 schema
@@ -6599,6 +6619,58 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(serve.join().unwrap(), asked);
+    }
+
+    /// #1391: a long program on a script that nothing short has tried isn't
+    /// asked for, and is once a short one ended well, or a reason is given.
+    #[test]
+    fn a_long_program_is_asked_for_once_a_short_one_ended_well() {
+        let running = Running::new();
+        let (agent, serve) = room_broker((0..4).map(|_| room_ended(0, "", "")).collect());
+        let mut started = Vec::new();
+        let mut run = |given: Value| {
+            let mut call = given;
+            let said = call.as_object_mut().unwrap();
+            said.insert(String::from("command"), json!(["python3", "sim.py"]));
+            let told = RunTool::new(&agent, &running).execute(call.clone());
+            match told.unwrap() {
+                ToolOutput::Err(held) => {
+                    assert!(held.starts_with("Not started."), "{held}");
+                    false
+                }
+                ToolOutput::Ok(_) => {
+                    let seconds = |key| {
+                        let given = call.get(key).and_then(Value::as_u64);
+                        given.and_then(|given| u32::try_from(given).ok())
+                    };
+                    let limit = seconds("limit_seconds");
+                    started.push(limit.or_else(|| seconds("takes_seconds").map(limit_for)));
+                    true
+                }
+            }
+        };
+        running.unrun.changed("sim.py");
+        assert!(!run(json!({ "takes_seconds": 300 })));
+        assert!(!run(json!({ "limit_seconds": 121 })));
+        assert!(run(json!({ "limit_seconds": 120 })));
+        assert!(run(json!({ "takes_seconds": 300 })));
+        running.unrun.changed("sim.py");
+        assert!(!run(json!({ "takes_seconds": 300 })));
+        assert!(run(
+            json!({ "takes_seconds": 300, "unchecked_because": "it has one step" })
+        ));
+        running.unrun.changed("sim.py");
+        assert!(run(json!({ "takes_seconds": 119, "limit_seconds": 600 })));
+        let asked: Vec<Option<u32>> = serve
+            .join()
+            .unwrap()
+            .iter()
+            .map(|asked| match asked {
+                SessionRequest::Room(RoomOp::Run { limit_secs, .. }) => *limit_secs,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, started);
     }
 
     /// #1380: a program that goes on for longer than was said is told as
