@@ -174,6 +174,8 @@ command -v systemctl > /dev/null || fail "Hatchling's service needs systemd"
 HERE=$(cd "$(dirname "$0")/.." && pwd -P)
 PACKAGING=$HERE/packaging
 [ -d "$PACKAGING" ] || fail "no packaging/ beside this script: run it from a clone"
+. "$PACKAGING/another-hatchling.sh"
+refuse_another_hatchling
 
 # The model: an http endpoint on this machine, as host:port, unless it's
 # hosted.

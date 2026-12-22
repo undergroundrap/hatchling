@@ -276,8 +276,11 @@ pub(crate) fn request_bytes(
         request.body.len()
     );
     if let Some(credential) = credential {
-        if !std::str::from_utf8(credential).is_ok_and(is_field_value) {
-            tracing::warn!("egress credential cannot travel in a header");
+        if !is_header_credential(credential) {
+            tracing::warn!(
+                destination = %request.destination,
+                "the credential for this destination can't go in a header, as it holds a line break or another character no header carries: the request wasn't sent"
+            );
             return Err(Error::UpstreamFailed);
         }
     }
@@ -331,10 +334,18 @@ fn is_token(name: &str) -> bool {
 
 /// A header value: no control character but tab, so no line break can
 /// smuggle in a header or a second request.
-pub(crate) fn is_field_value(value: &str) -> bool {
+fn is_field_value(value: &str) -> bool {
     !value
         .bytes()
         .any(|byte| byte.is_ascii_control() && byte != b'\t')
+}
+
+/// Whether `credential` can be sent in a request's header: text, with no
+/// line break, NUL or other control character but tab. One that can't is
+/// refused wherever a header is made of it (#959).
+#[must_use]
+pub fn is_header_credential(credential: &[u8]) -> bool {
+    std::str::from_utf8(credential).is_ok_and(is_field_value)
 }
 
 /// How a response's body is delimited.
@@ -957,7 +968,19 @@ pub(crate) mod tests {
         // Every token character is a header name; a tab may sit in a value.
         let name = "Az09!#$%&'*+-.^_`|~";
         assert!(request_bytes(&request("POST", &[(name, "a\tb c")], b""), None).is_ok());
-        for credential in [&b"key\r\nX: y"[..], b"key\n", b"\xff\xfe"] {
+        for credential in [
+            &b"key\r\nX: y"[..],
+            b"key\n",
+            b"key\r",
+            b"key\0",
+            b"\0",
+            b"k\x7fy",
+            b"\xff\xfe",
+        ] {
+            assert!(
+                !is_header_credential(credential),
+                "credential {credential:?}"
+            );
             assert!(
                 matches!(
                     request_bytes(&request("POST", &[], b""), Some(credential)),
@@ -966,6 +989,7 @@ pub(crate) mod tests {
                 "credential {credential:?}"
             );
         }
+        assert!(is_header_credential(b"sk-key a\tb"));
     }
 
     #[test]

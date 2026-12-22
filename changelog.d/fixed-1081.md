@@ -1,0 +1,1 @@
+- **Windows Setup no longer takes a deleted distro's Hatchling for one that's running** ([#1081](https://github.com/undergroundrap/hatchling/issues/1081)). After you stopped or deleted a WSL distro with Hatchling in it, Setup refused to install in another, saying that a copy was running, until WSL itself restarted. It now refuses only when something is running there.

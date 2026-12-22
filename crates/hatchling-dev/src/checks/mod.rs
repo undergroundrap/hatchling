@@ -16,6 +16,8 @@ pub mod mutants;
 pub mod pins;
 pub mod preflight;
 pub mod protocol_schema;
+pub mod retries;
+pub mod security_page;
 pub mod sha256;
 pub mod skills;
 pub mod space_surface;
@@ -131,6 +133,8 @@ mod tests {
             ("vault_surface", vault_surface::run(&root).unwrap()),
             ("space_surface", space_surface::run(&root).unwrap()),
             ("workflows", workflows::run(&root).unwrap()),
+            ("retries", retries::run(&root).unwrap()),
+            ("security_page", security_page::run(&root, false).unwrap()),
         ] {
             assert!(
                 findings.is_empty(),

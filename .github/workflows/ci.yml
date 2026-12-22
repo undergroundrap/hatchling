@@ -7,8 +7,9 @@ on:
       # Run on everything except pure docs/assets pushes (saves minutes),
       # but always run when a machine-checked doc changes:
       # crates/hatchling-core/tests/local_api_doc.rs reads
-      # docs/local-api.md, and hatchling-dev's arch check reads
-      # docs/dependency-review.md and docs/arch/module-map.md.
+      # docs/local-api.md, hatchling-dev's arch check reads
+      # docs/dependency-review.md and docs/arch/module-map.md, and the
+      # app's security page is made from docs/your-security.md.
       - '**'
       - '!docs/**'
       - '!**.md'
@@ -16,6 +17,7 @@ on:
       - 'docs/local-api.md'
       - 'docs/dependency-review.md'
       - 'docs/arch/module-map.md'
+      - 'docs/your-security.md'
       - 'README.md'
       - 'docs/examples/**'
   # Every pull request, with no path filter: main requires these checks,
@@ -423,6 +425,9 @@ jobs:
 
       - name: install.sh checks who built the release when gh can (attested, not, or unchecked)
         run: python3 -m unittest discover -s scripts -p 'test_provenance.py' -v
+
+      - name: install.sh stops before it makes anything where another distro's Hatchling runs
+        run: python3 -m unittest discover -s scripts -p 'test_another_hatchling.py' -v
 
       - name: The Room's git keeps uncommitted changes a command throws away
         run: python3 -m unittest discover -s scripts -p 'test_room_image_git.py' -v
