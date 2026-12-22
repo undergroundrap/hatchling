@@ -5358,6 +5358,20 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert!(matches!(serde_json::from_slice(&asked), Ok(Request::Kill)));
     }
 
+    /// The group the spawner says it made for a cell is what the cell is known
+    /// by, and none when it says none.
+    #[test]
+    fn a_cell_is_known_by_the_group_the_spawner_made() {
+        for made in [Some(PathBuf::from("/cells/one")), None] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let process = SpawnedProcess::watching(ours, 7, made.clone()).unwrap();
+            send(&theirs, &Reply::Exited { status: 0 }).unwrap();
+            let stderr = File::open("/dev/null").unwrap();
+            let helper = crate::browser_cell::Helper::of(Process::Spawned(process), stderr);
+            assert_eq!(helper.group(None), made);
+        }
+    }
+
     /// `serve_helper` and `trees`, called directly: a spec its helper
     /// doesn't start is refused, and so is a tree change the spawner can't
     /// make.
