@@ -264,6 +264,8 @@ export interface MemoryDetailsPort {
     setMode(automatic: boolean): Promise<CommandResult>;
     /** Whether what's kept was read. */
     listed(): MemoryListView;
+    /** Whether that list was read on this connection: not since it was lost, until it's read again. */
+    fresh(): boolean;
     /**
      * The owner opened a page that says the mode or lists what's kept: when
      * connected, read them and the memory loop again, settled once read or

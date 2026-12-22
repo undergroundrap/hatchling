@@ -212,9 +212,10 @@ test('a long text is read in one go, whatever it is made of', () => {
         ticks: '`'.repeat(100000), tildes: `${'~'.repeat(99999)}x`, trailing: `\`\`\`\n${`\`\`\`${' '.repeat(50000)}x\n`.repeat(20)}`, 'set in': `${' '.repeat(5000)}x\n`.repeat(200), open: '```aaaaaaaaa\n'.repeat(20000), brackets: '['.repeat(20000),
         'open, set in': '- ```\n'.repeat(20000), 'open, set in a little': ' ```a\n'.repeat(80000), 'set in far': `-${' '.repeat(50000)}\`\`\`\n${`${' '.repeat(50001)}a\n`.repeat(3)}`, attributes: `\`\`\`a${' {a} b=c'.repeat(20000)} d`, 'long language': `\`\`\`${'a'.repeat(100000)} b`, 'never closed': Array.from({ length: 300 }, (_, at) => ` ${'`'.repeat(3 + at)}\n`).join('') + 'a\n'.repeat(50000), 'open tildes': '~~~ a\n'.repeat(20000), marks: `${'- '.repeat(20000)}\`\`\``, 'every width': Array.from({ length: 3000 }, (_, at) => `- ${'`'.repeat(3 + at % 60)}${' '.repeat(at % 7)}a`).join('\n'), 'not set in': '- ```\na\n'.repeat(50000), 'not set in, far apart': `${'- ```\n'.repeat(20000)}${'\n'.repeat(100000)}a`, small: '- ```\n  a\n  ```\n'.repeat(60000), numbers: '1. '.repeat(20000),
     })) {
-        const start = performance.now();
+        // Its own time: another program that keeps the machine busy isn't its fault.
+        const start = process.cpuUsage();
         markdown(text, false);
-        const took = performance.now() - start;
+        const { user, system } = process.cpuUsage(start), took = (user + system) / 1000;
         assert.ok(took < 2000, `${name}: ${Math.round(took)} ms`);
     }
 });

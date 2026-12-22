@@ -50,6 +50,7 @@ export class LiveGoals implements GoalsPort {
     #goals: readonly Goal[] = [];
     #listed: GoalListView = 'unread';
     #ready = false;
+    #fresh = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
         this.#changed = changed;
@@ -63,6 +64,12 @@ export class LiveGoals implements GoalsPort {
     listed(): GoalListView {
         return this.#listed;
     }
+    fresh(): boolean {
+        return this.#fresh;
+    }
+    opened(): Promise<void> {
+        return this.#ready ? this.refresh() : Promise.resolve();
+    }
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
         if (outcome?.result !== 'listed') {
@@ -70,10 +77,13 @@ export class LiveGoals implements GoalsPort {
             if (listed === this.#listed)
                 return;
             this.#listed = listed;
+            if (listed === 'off')
+                this.#goals = [];
             this.#changed();
             return;
         }
         this.#listed = 'read';
+        this.#fresh = true;
         this.#goals = outcome.goals.map(goalOf);
         this.#changed();
     }
@@ -109,6 +119,8 @@ export class LiveGoals implements GoalsPort {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
             void this.refresh();
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
     async #ask(op: GoalOp): Promise<GoalResult | undefined> {

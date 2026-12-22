@@ -135,6 +135,7 @@ export class LiveInbox implements InboxPort {
     readonly #given = new Map<string, Kept>();
     #state: InboxState = { kind: 'unread' };
     #ready = false;
+    #fresh = false;
     /** The read of the list under way, and whether another is wanted after it. */
     #reading: Promise<void> | null = null;
     #again = false;
@@ -192,6 +193,9 @@ export class LiveInbox implements InboxPort {
     current(): InboxState {
         return this.#state;
     }
+    fresh(): boolean {
+        return this.#fresh;
+    }
     /**
      * The stream's word that a file was put: the chat shows it, and a send
      * not confirmed is settled by it. The client tells the app once the event
@@ -232,6 +236,7 @@ export class LiveInbox implements InboxPort {
         else if (reply.result.result === 'inbox') {
             this.#state = { kind: 'read', files: reply.result.files.filter(file => isInboxName(file.name)).map(file => ({ name: file.name, bytes: file.bytes })) };
             this.#listed = read;
+            this.#fresh = true;
         }
         else if (reply.result.result === 'file_in_refused' && reply.result.reason.refusal === 'no_room')
             this.#state = { kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' };
@@ -358,6 +363,8 @@ export class LiveInbox implements InboxPort {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
             void this.refresh();
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
 }

@@ -243,6 +243,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #asked = 0;
     readonly #now: () => number;
     #ready = false;
+    #fresh = false;
     /** Whether a page has asked how much is kept. */
     #shown = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
@@ -272,6 +273,9 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     listed(): MemoryListView {
         return this.#listed;
+    }
+    fresh(): boolean {
+        return this.#fresh;
     }
     opened(): Promise<void> {
         // The memory map (WO-062) is read only for the page that shows it.
@@ -466,6 +470,7 @@ export class LiveMemory implements MemoryDetailsPort {
             return;
         }
         this.#listed = 'read';
+        this.#fresh = true;
         this.#entries = all.map(entryOf);
         this.#details = new Map(all.map(kept => [kept.id, detailOf(kept)]));
         this.#newest = all.length === 0 ? null : dayOf(all.reduce((newest, kept) => Math.max(newest, kept.kept_at), 0));
@@ -532,6 +537,8 @@ export class LiveMemory implements MemoryDetailsPort {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
             void this.retry().then(() => this.#shown ? this.measure() : undefined);
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {

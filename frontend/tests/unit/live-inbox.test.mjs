@@ -345,10 +345,18 @@ test('a page that shows the inbox reads it again once connected, and what failed
     answer = { result: 'inbox', files: [{ name: '0001-notes.txt', bytes: 3 }] };
     await inbox.opened();
     assert.deepEqual([inbox.current().kind, reads()], ['read', 2]);
-    // Not connected, what was read stays: connecting reads it.
+    assert.equal(inbox.fresh(), true);
+    // Not connected, what was read stays, as an earlier connection's: connecting reads it.
     transport.drop();
+    assert.equal(inbox.fresh(), false);
     await inbox.opened();
     assert.deepEqual([inbox.current().kind, reads()], ['read', 2]);
+    void adapter.chatSession.reconnect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual([inbox.current().kind, inbox.fresh()], ['read', false], 'not before it answers');
+    await settle();
+    assert.deepEqual([inbox.current().kind, inbox.fresh(), reads()], ['read', true, 3]);
 });
 test('a file is removed by the inbox\'s name alone, and the chat says it was', async () => {
     const removing = async (answer) => {

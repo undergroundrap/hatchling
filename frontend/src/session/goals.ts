@@ -7,6 +7,10 @@ export type GoalListView = 'unread' | 'read' | 'failed' | 'off';
 export interface GoalsPort {
     /** Whether the list of goals was read. One that couldn't be leaves those last read. */
     listed(): GoalListView;
+    /** Whether that list was read on this connection: not since it was lost, until it's read again. */
+    fresh(): boolean;
+    /** Reads the list again for the search, as it opens: not before the app is connected, which reads it. */
+    opened(): Promise<void>;
     /** Close the goal `id`, `achieved` or set aside. */
     close(id: string, achieved: boolean): Promise<CommandResult>;
 }

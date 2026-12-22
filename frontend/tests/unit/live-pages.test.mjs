@@ -42,6 +42,11 @@ class FakeElement extends FakeNode {
     removeEventListener() { }
     replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
     replaceWith() { }
+    insertBefore(node, before) {
+        this.append(node);
+        if (before !== null)
+            this.childNodes.splice(this.childNodes.indexOf(before), 0, this.childNodes.pop());
+    }
     prepend(...nodes) { const before = this.childNodes; this.childNodes = []; this.append(...nodes, ...before); }
     before(...nodes) {
         const around = this.parentElement;

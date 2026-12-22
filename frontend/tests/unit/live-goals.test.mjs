@@ -66,17 +66,37 @@ test('the goals are listed once each time the connection opens, and are empty un
     assert.deepEqual(live.goals().map(goal => goal.id), ['g1']);
     assert.equal(changes(), 1);
     assert.equal(live.listed(), 'read');
-    // A list that doesn't answer with goals leaves them as they were, and is said not to be read.
+    // Goals switched off meanwhile: there are none.
     client.set('offline');
     client.set('ready');
     await flush();
     assert.equal(live.listed(), 'off');
+    assert.deepEqual(live.goals(), []);
     for (const again of [1, 2]) {
         await live.refresh();
         assert.equal(live.listed(), 'failed');
         assert.equal(changes(), 3, `no news the time after: ${again}`);
     }
-    assert.deepEqual(live.goals().map(goal => goal.id), ['g1']);
+});
+test('a list that can’t be read leaves the goals last read, and one is this connection’s only once it’s read on it', async () => {
+    const { client, live } = surface([listed(view('g1')), { kind: 'failed', detail: 'gone' }, listed(view('g2'))]);
+    const says = () => [live.listed(), live.fresh(), ...live.goals().map(goal => goal.id)];
+    // Not connected: connecting reads them.
+    await live.opened();
+    assert.deepEqual([client.sent.length, ...says()], [0, 'unread', false]);
+    client.set('ready');
+    assert.equal(live.fresh(), false);
+    await flush();
+    assert.deepEqual(says(), ['read', true, 'g1']);
+    client.set('reconnecting');
+    assert.deepEqual(says(), ['read', false, 'g1']);
+    client.set('ready');
+    assert.deepEqual(says(), ['read', false, 'g1'], 'not before it answers');
+    await flush();
+    assert.deepEqual(says(), ['failed', false, 'g1']);
+    // The search opened: asked again.
+    await live.opened();
+    assert.deepEqual([client.sent.length, ...says()], [3, 'read', true, 'g2']);
 });
 test('setting, changing and closing a goal reads the list again', async () => {
     const saved = goals({ result: 'saved', goal: view('g1') });
