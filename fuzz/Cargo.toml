@@ -63,6 +63,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "messages_reply"
+path = "fuzz_targets/messages_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "responses_reply"
+path = "fuzz_targets/responses_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "skill_manifest"
 path = "fuzz_targets/skill_manifest.rs"
 test = false

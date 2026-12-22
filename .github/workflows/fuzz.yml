@@ -35,6 +35,8 @@ jobs:
           - session_messages
           - session_frames
           - model_reply
+          - messages_reply
+          - responses_reply
           - skill_manifest
           - trust_roots
           - web_text

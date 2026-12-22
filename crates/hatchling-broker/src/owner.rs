@@ -43,6 +43,29 @@ pub(crate) fn recorded() -> u32 {
     OWNER.get().copied().unwrap_or_else(hatchling_sys::euid)
 }
 
+/// The owner the setting `get` reads names, if it's set: by a uid or an
+/// account's name, so the settings file needs no `id -u`.
+fn named(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<u32>, Error> {
+    get(OWNER_UID)
+        .map(|raw| crate::config::uid_value("HATCHLING_OWNER_UID", &raw))
+        .transpose()
+}
+
+/// The owner of a service that `get` reads the settings of and `uid` runs:
+/// what [`owner`] is once it starts.
+///
+/// `SUDO_UID` isn't read. The service has none, and what looks at its
+/// settings, `doctor`, is most often run with `sudo`, where it names
+/// whoever did that (#1333).
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] when `HATCHLING_OWNER_UID` is neither a uid
+/// nor a local account's name.
+pub(crate) fn of_service(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Result<u32, Error> {
+    Ok(named(get)?.unwrap_or(uid))
+}
+
 /// The owner `get` names, for a process whose real uid is `uid` and
 /// effective uid `euid`.
 ///
@@ -50,9 +73,8 @@ pub(crate) fn recorded() -> u32 {
 ///
 /// As [`owner`].
 fn owner_from(get: &impl Fn(&str) -> Option<String>, uid: u32, euid: u32) -> Result<u32, Error> {
-    // A uid or an account's name, so the settings file needs no `id -u`.
-    if let Some(raw) = get(OWNER_UID) {
-        return crate::config::uid_value("HATCHLING_OWNER_UID", &raw);
+    if let Some(owner) = named(get)? {
+        return Ok(owner);
     }
     // sudo sets a number: SUDO_UID is never a name.
     if euid == 0 {
@@ -101,6 +123,12 @@ mod tests {
         // /etc/passwd, at uid 0.
         let by_name = with(&[("HATCHLING_OWNER_UID", "root"), ("SUDO_UID", "1000")]);
         assert_eq!(owner_from(&by_name, 1001, 1001).unwrap(), 0);
+        // A service's is the setting's, else its own user, whoever ran sudo.
+        assert_eq!(of_service(&named, 0).unwrap(), 1234);
+        assert_eq!(of_service(&by_name, 1001).unwrap(), 0);
+        assert_eq!(of_service(&sudo, 0).unwrap(), 0);
+        assert_eq!(of_service(&sudo, 1001).unwrap(), 1001);
+        assert!(of_service(&with(&[("HATCHLING_OWNER_UID", "-1")]), 0).is_err());
         for (bad, key) in [
             (
                 with(&[("HATCHLING_OWNER_UID", "no-such-account-here")]),

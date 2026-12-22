@@ -558,12 +558,7 @@ impl<T: Transport> MessagesProvider<T> {
                 &headers,
                 wire,
             )?;
-            if is_stream(&reply) {
-                return Ok(messages_stream::assemble(&reply)?);
-            }
-            serde_json::from_slice(&reply).map_err(|error| Error::BadResponse {
-                reason: format!("response is not JSON: {error}"),
-            })
+            read(&reply)
         })?;
         if let Some(prompt_tokens) = input_tokens(&reply) {
             // One request is answered at a time: a load and a store don't
@@ -775,6 +770,38 @@ fn thought(content: &[Value]) -> Result<bool, Error> {
         thought = true;
     }
     Ok(thought)
+}
+
+/// The reply `body` holds: a stream put back together, or its JSON.
+fn read(body: &[u8]) -> Result<Value, Error> {
+    if is_stream(body) {
+        return Ok(messages_stream::assemble(body)?);
+    }
+    serde_json::from_slice(body).map_err(|error| Error::BadResponse {
+        reason: format!("response is not JSON: {error}"),
+    })
+}
+
+/// A Messages reply read as the provider reads it, streamed or not, for the
+/// fuzz targets (WO-050): the action, and the turn kept to send back.
+///
+/// # Errors
+///
+/// As the provider's own reading.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_parse_reply(body: &[u8]) -> Result<(ModelAction, Vec<Value>), Error> {
+    parse(&read(body)?)
+}
+
+/// A finished Messages reply holding `turn`, read again, for the fuzz targets
+/// (WO-050).
+///
+/// # Errors
+///
+/// As the provider's own reading.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_parse_turn(turn: &[Value]) -> Result<(ModelAction, Vec<Value>), Error> {
+    parse(&json!({"stop_reason": "end_turn", "content": turn}))
 }
 
 /// Reads a Messages reply into the loop's next action, and the content

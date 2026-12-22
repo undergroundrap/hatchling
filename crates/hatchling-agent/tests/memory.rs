@@ -11,7 +11,7 @@ pub(crate) mod common;
 
 use std::path::PathBuf;
 
-use common::{BrokerBehavior, FixtureBroker};
+use common::{ANSWERS_WITHIN, BrokerBehavior, FixtureBroker};
 use hatchling_agent::memory::{self, MemoryScope};
 use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
 use hatchling_broker::{MemoryAction, MemoryGrant};
@@ -279,7 +279,7 @@ fn bounded_memory_session(name: &str) -> (FixtureBroker, Cell<Ready>, PathBuf) {
     .unwrap();
     let cell = ready_cell(&broker).unwrap();
     cell.broker()
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .set_read_timeout(Some(ANSWERS_WITHIN))
         .unwrap();
     (broker, cell, root)
 }
@@ -444,9 +444,7 @@ fn context_read_returns_a_long_log_across_pages() {
     .unwrap();
     let cell = ready_cell(&broker).unwrap();
     let stream = cell.broker();
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
-        .unwrap();
+    stream.set_read_timeout(Some(ANSWERS_WITHIN)).unwrap();
     let big = "\"".repeat(13_900);
     let texts: Vec<String> = (0..8)
         .map(|n| {

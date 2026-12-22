@@ -15,6 +15,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use hatchling_agent::{AgentMessage, BrokerMessage, LogLevel, PROTOCOL_VERSION, PeerUid};
 use hatchling_broker::{
@@ -22,6 +23,16 @@ use hatchling_broker::{
 };
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{ChannelResult, SessionRequest, SessionResponse};
+
+/// How long a store's answer is waited for before a test says the broker
+/// stopped answering. Each write waits for the disk, and on a machine busy
+/// writing out a build that has taken more than 10 seconds (#732): this is
+/// for one that never answers, not for a slow one.
+#[allow(
+    dead_code,
+    reason = "only some integration targets wait on a store's answer"
+)]
+pub(crate) const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 
 /// A test's scratch path, file or directory, removed on drop so a
 /// failing assertion cannot leak it.

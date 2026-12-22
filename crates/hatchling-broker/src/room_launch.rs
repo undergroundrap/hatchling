@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::{Mutex, Once, PoisonError};
+use std::sync::{Mutex, Once, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use hatchling_core::framing::{read_frame, write_frame};
@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 use crate::room_disk::RoomDisk;
 use crate::spawner::ROOM_MOUNT_SUBCOMMAND;
 
-pub(crate) const RECORD: &str = "/etc/hatchling/room-image.admission";
-pub(crate) const IMAGE_DIR: &str = "/usr/local/share/hatchling/room";
+const RECORD: &str = "/etc/hatchling/room-image.admission";
+const IMAGE_DIR: &str = "/usr/local/share/hatchling/room";
 const UNSHARE: &str = "/usr/bin/unshare";
 const SUPERVISOR: &str = "/usr/local/libexec/hatchling-room";
 const SUPERVISOR_FD: i32 = 3;
@@ -80,8 +80,8 @@ struct MountSpec {
 /// The installer must publish this record from separately attested
 /// release data. The image directory itself has no authority over it.
 /// The installed image's admission record at `path`: read, checked to be
-/// root's and whole (WO-037: doctor reads it too).
-pub(crate) fn read_admission(path: &Path) -> Result<(String, String), String> {
+/// root's and whole.
+fn read_admission(path: &Path) -> Result<(String, String), String> {
     let parent = path.parent().ok_or("no room image admission directory")?;
     hatchling_sys::trusted_dir_chain(parent, &[0]).map_err(|error| error.to_string())?;
     let meta = fs::symlink_metadata(path).map_err(|error| {
@@ -105,6 +105,93 @@ pub(crate) fn read_admission(path: &Path) -> Result<(String, String), String> {
         .filter(|(root, digest)| root.len() == 64 && !digest.contains('\n'))
         .ok_or("the installed room image admission record is malformed")?;
     Ok((root.to_owned(), digest.to_owned()))
+}
+
+/// What stops the agent's computer, the Room, starting here (WO-037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoomMissing {
+    /// Its supervisor needs `x86_64`.
+    Arch,
+    /// No image is admitted (`/etc/hatchling/room-image.admission`).
+    Admission,
+    /// Its image isn't in place.
+    Image,
+    /// Cells have no cgroup, which it needs.
+    Cgroup,
+}
+
+impl RoomMissing {
+    /// What the owner is told of it.
+    pub(crate) const fn said(self) -> &'static str {
+        match self {
+            Self::Arch => "it needs x86_64 Linux",
+            Self::Admission => "no image is installed (/etc/hatchling/room-image.admission)",
+            Self::Image => "its image isn't in place (/usr/local/share/hatchling/room)",
+            Self::Cgroup => "cells are held by process limits alone, and it needs a cgroup",
+        }
+    }
+
+    /// What the owner can do about it (#584): the installer adds the image
+    /// on Linux as Windows Setup does on Windows, and neither helps a
+    /// machine that isn't `x86_64` or has no cgroup for cells.
+    pub(crate) const fn fix(self) -> &'static str {
+        match self {
+            Self::Arch => {
+                "run Hatchling on an x86_64 machine; the agent itself works here without it"
+            }
+            Self::Admission | Self::Image => {
+                "install a release that has its image, on x86_64: the installer adds it on Linux (docs/install.md), Windows Setup on Windows (docs/windows.md)"
+            }
+            Self::Cgroup => "give cells a cgroup, as the cell limits line above says",
+        }
+    }
+}
+
+/// The first of `checks` that fails, in order: what stops the Room.
+pub(crate) fn room_missing(checks: [(bool, RoomMissing); 4]) -> Option<RoomMissing> {
+    checks
+        .into_iter()
+        .find(|(passed, _)| !passed)
+        .map(|(_, missing)| missing)
+}
+
+/// What stops the Room starting on this machine, if anything, with a
+/// `cgroup` for cells or none: what [`check_installed`] would refuse a
+/// launch for that can be read without one. Root alone may read the
+/// admission record: to anyone else none is admitted.
+pub(crate) fn missing_here(cgroup: bool) -> Option<RoomMissing> {
+    room_missing([
+        (cfg!(target_arch = "x86_64"), RoomMissing::Arch),
+        (
+            read_admission(Path::new(RECORD)).is_ok(),
+            RoomMissing::Admission,
+        ),
+        (Path::new(IMAGE_DIR).is_dir(), RoomMissing::Image),
+        (cgroup, RoomMissing::Cgroup),
+    ])
+}
+
+/// What stopped the Room starting, if anything, as this broker started.
+static AT_START: OnceLock<Option<RoomMissing>> = OnceLock::new();
+
+/// Keeps what stops the Room starting, `missing`, for as long as the broker
+/// runs: once it's its own user it can't read the admission record again
+/// (#549). Once: a later one is ignored. An image installed since waits for
+/// a restart, which the installer does.
+pub(crate) fn remember_start(missing: Option<RoomMissing>) {
+    if let Some(missing) = missing {
+        tracing::info!(
+            why = missing.said(),
+            "the agent isn't offered its computer: it can't start here"
+        );
+    }
+    let _ = AT_START.set(missing);
+}
+
+/// Whether the Room could start, as this broker started: no, where that was
+/// never looked at.
+pub(crate) fn could_start() -> bool {
+    matches!(AT_START.get(), Some(None))
 }
 
 fn reconcile(pending: &mut Option<Pending>) -> Result<(), String> {

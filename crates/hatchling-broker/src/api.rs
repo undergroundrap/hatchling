@@ -125,16 +125,7 @@ pub fn open_api(config: &Config, api: &ApiConfig) -> Result<Option<Api>, Error> 
     // The sockets are made for the broker's owner and given to it: its
     // uid, recorded at start, never read back from a path.
     let owner = PeerUid::from_kernel(crate::owner::owner()?);
-    if owner == config.agent_uid {
-        return Err(Error::InvalidConfig {
-            key: "HATCHLING_API_SOCKET",
-            reason: format!(
-                "the API serves uid {owner}, the broker's owner, which is also the agent's: \
-                 the cell could drive the API; {}",
-                crate::cell::OWN_UID_HINT
-            ),
-        });
-    }
+    refuse_the_agents(config, owner)?;
     let listener = bind_owner_socket(socket, API_SOCKET_MODE, owner.as_u32())?;
     let peer = PeerProvider::new(owner, api.grants.clone());
     let mut opened = Api::new(
@@ -148,6 +139,26 @@ pub fn open_api(config: &Config, api: &ApiConfig) -> Result<Option<Api>, Error> 
         opened = opened.with_ui(listener, Box::new(TokenProvider::new(peer, token)));
     }
     Ok(Some(opened))
+}
+
+/// Refuses an API whose `owner` is the user `config`'s agent runs as:
+/// the agent would be admitted as the owner. `doctor` says it too (#1333).
+///
+/// # Errors
+///
+/// [`Error::InvalidConfig`] when they're the same.
+pub(crate) fn refuse_the_agents(config: &Config, owner: PeerUid) -> Result<(), Error> {
+    if owner != config.agent_uid {
+        return Ok(());
+    }
+    Err(Error::InvalidConfig {
+        key: "HATCHLING_API_SOCKET",
+        reason: format!(
+            "the API serves uid {owner}, the broker's owner, which is also the agent's: \
+             the cell could drive the API; {}",
+            crate::cell::OWN_UID_HINT
+        ),
+    })
 }
 
 impl Api {
