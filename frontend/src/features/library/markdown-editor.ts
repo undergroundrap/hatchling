@@ -52,6 +52,8 @@ export interface MarkdownDocument {
     reread?: boolean;
     /** How a run of the read view's text is shown, when not as itself (memory: its hidden characters). */
     reveal?: (text: string) => Node;
+    /** What the read view shows under each of the source's bullets, by its place (memory: where it came from). Not part of the file. */
+    underBullets?(content: string): (index: number) => Node | null;
 }
 /** Direct Markdown editing with a read view. Unsaved drafts survive closing/switching in this session. */
 export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument): {
@@ -160,7 +162,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         }
         else {
             input = null;
-            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}) }));
+            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}), ...(document.underBullets ? { underBullet: document.underBullets(draft.value) } : {}) }));
         }
         root.replaceChildren(paper);
     };

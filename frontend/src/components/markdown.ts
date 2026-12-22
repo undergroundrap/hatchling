@@ -4,6 +4,11 @@ export interface MarkdownOptions {
     openArtifact?: (id: string) => void;
     /** How a run of text is shown, when not as itself: memory's text shows its hidden characters. */
     reveal?: (text: string) => Node;
+    /**
+     * What's shown under the bullet at `index`, counted through the text: memory's says where it came from.
+     * With it, a bullet has its indented lines in it.
+     */
+    underBullet?: (index: number) => Node | null;
 }
 /** Only explicit http(s)/mailto links are navigable. HTML and embedded images are always plain text. */
 export function safeLink(value: string): string | null {
@@ -56,6 +61,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
     const root = h('div', { class: 'markdown' });
     const lines = text.replaceAll('\r\n', '\n').split('\n');
     let index = 0;
+    let bullets = 0;
     // JavaScript's whitespace takes in U+FEFF, which draws as nothing: a line or cell of it isn't blank, so it can be shown.
     const blank = (line: string): boolean => !line.replace(/[^\S\uFEFF]+/gu, '');
     const special = (line: string): boolean => /^(?:```|#{1,6} |[-*•] |\d+\. |> ?|\|)/u.test(line);
@@ -104,8 +110,13 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             const ordered = /^\d+\. /u.test(line);
             const list = ordered ? h('ol') : h('ul');
             while (index < lines.length && (ordered ? /^\d+\. /u : /^[-*•] /u).test(lines[index] ?? '')) {
-                list.append(h('li', {}, inlineText((lines[index] ?? '').replace(/^([-*•]|\d+\.) /u, ''), options)));
+                const said = [(lines[index] ?? '').replace(/^([-*•]|\d+\.) /u, '')];
                 index++;
+                while (!ordered && options.underBullet && (lines[index] ?? '').startsWith('  ')) {
+                    said.push((lines[index] ?? '').slice(2));
+                    index++;
+                }
+                list.append(h('li', {}, inlineText(said.join('\n'), options), ordered ? null : options.underBullet?.(bullets++)));
             }
             root.append(list);
             continue;
