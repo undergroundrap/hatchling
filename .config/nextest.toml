@@ -9,3 +9,15 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # No retries: a test that fails once fails the gate, and a flaky one is a
 # bug to fix, not to retry past.
 retries = 0
+
+# One looks through the temporary directory for a browser's profile, and the
+# other's browser keeps its own there: never at the same time.
+[test-groups]
+real-browser-profile = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = """
+test(=a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host)
+| test(=the_controller_drives_a_real_browser_in_a_cell_through_the_relay_alone)
+"""
+test-group = "real-browser-profile"
