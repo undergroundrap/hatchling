@@ -1109,6 +1109,99 @@ fn when_a_run_started_is_kept_out_of_what_comes_before_it() {
     assert_eq!(early.0.replace("06:31", "07:45"), late.0);
 }
 
+/// A conversation whose first turn is the agent's, as a chat's is that
+/// carries on a run that stopped, opens with a line saying what follows.
+/// The rest is as it was: the system prompt, the tools and the conversation
+/// are marked for the cache, and nothing else.
+#[test]
+fn a_conversation_that_opens_with_the_agents_turn_is_opened_by_a_line() {
+    let asking = provider(Scripted::answering(stream(
+        &[said("Hi.")],
+        "end_turn",
+        &usage(),
+    )));
+    let history = [
+        Message::System(String::from("You are Hatchling.")),
+        Message::Assistant(String::from("The record.")),
+        Message::Note(String::from("It's 06:31.")),
+        Message::User(String::from("Go on.")),
+    ];
+    asking.next_action(&history, &[tool("ls")]).unwrap();
+    assert_eq!(
+        asking.transport.last(),
+        json!({
+            "model": "claude-test",
+            "max_tokens": MESSAGES_MAX_TOKENS,
+            "system": [{"type": "text", "text": "You are Hatchling.",
+                        "cache_control": {"type": "ephemeral"}}],
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "[Earlier in this conversation]"},
+                ]},
+                {"role": "assistant", "content": [{"type": "text", "text": "The record."}]},
+                {"role": "user", "content": [
+                    {"type": "text", "text": "It's 06:31."},
+                    {"type": "text", "text": "Go on."},
+                ]},
+            ],
+            "tools": [{"name": "ls", "description": "The ls tool.",
+                       "input_schema": {"type": "object", "properties": {}},
+                       "cache_control": {"type": "ephemeral"}}],
+            "thinking": {"type": "adaptive"},
+            "output_config": {"effort": "high"},
+            "cache_control": {"type": "ephemeral"},
+            "service_tier": "standard_only",
+            "stream": true,
+        })
+    );
+}
+
+/// The line is there on each call of the run, so the model's own turn still
+/// goes back as it came. One the person opened has none.
+#[test]
+fn the_opening_line_stays_through_a_run_and_only_where_its_needed() {
+    let opens = |history: Vec<Message>| {
+        let asking = provider(Scripted::new([
+            Ok(stream(
+                &[thought("Look."), call("toolu_a", "ls", &json!({}))],
+                "tool_use",
+                &usage(),
+            )),
+            Ok(stream(&[said("Done.")], "end_turn", &usage())),
+        ]));
+        let mut history = history;
+        let calls = calls_of(asking.next_action(&history, &[tool("ls")]));
+        history.push(Message::ToolUse {
+            calls,
+            results: vec![ToolOutput::Ok(json!([]))],
+        });
+        asking.next_action(&history, &[tool("ls")]).unwrap();
+        let bodies: Vec<String> = asking
+            .transport
+            .seen()
+            .iter()
+            .map(|request| request.body.to_string())
+            .collect();
+        let lines: Vec<usize> = bodies
+            .iter()
+            .map(|body| body.matches("[Earlier in this conversation]").count())
+            .collect();
+        (lines, asking.transport.last())
+    };
+    let mut carried = opening();
+    carried.insert(1, Message::Assistant(String::from("The record.")));
+    let (lines, last) = opens(carried);
+    assert_eq!(lines, [1, 1]);
+    assert_eq!(
+        last.pointer("/messages/3/content"),
+        Some(&json!([
+            {"type": "thinking", "thinking": "Look.", "signature": "sig-Look."},
+            {"type": "tool_use", "id": "toolu_a", "name": "ls", "input": {}},
+        ]))
+    );
+    assert_eq!(opens(opening()).0, [0, 0]);
+}
+
 /// The probe doesn't ask a model that declined again.
 #[test]
 fn the_probe_takes_a_decline_as_final() {
