@@ -9,8 +9,9 @@
 #   installs. Their server sometimes answers 403, which fails the whole
 #   update (#761), so each list that names it is set aside, by a name apt
 #   passes over.
-# - A try is stopped after 150 s, and one that failed is tried again, three
-#   in all: less than the 10 minutes some jobs give the step.
+# - A try is stopped after 240 s, and one that failed is tried again, once:
+#   just over 8 minutes at most. A step with a limit of its own has 15, so the
+#   install after it has time left.
 # - A download that fails, in an install after it too, is tried again by apt.
 set -euo pipefail
 case "$*" in
@@ -33,13 +34,13 @@ Acquire::http::Timeout "30";
 Acquire::https::Timeout "30";
 CONF
 
-for attempt in 1 2 3; do
+for attempt in 1 2; do
     # The limit is inside sudo: outside it, it's the runner's, which can't
     # stop a program of root's.
-    if sudo timeout -k 10 150 apt-get update; then
+    if sudo timeout -k 10 240 apt-get update; then
         exit 0
     fi
-    echo "apt-get update failed, or took too long (try $attempt of 3)" >&2
-    [ "$attempt" = 3 ] || sleep 5
+    echo "apt-get update failed, or took too long (try $attempt of 2)" >&2
+    [ "$attempt" = 2 ] || sleep 5
 done
 exit 1

@@ -63,7 +63,7 @@ class UpdateTests(unittest.TestCase):
                          ['azure-cli.sources.disabled', 'microsoft-prod.list.disabled', 'ubuntu.sources'])
         # One update did it, stopped by root's own `timeout` if it hangs.
         self.assertEqual([call for call in calls if 'apt-get' in call],
-                         ['sudo timeout -k 10 150 apt-get update', 'apt-get update'])
+                         ['sudo timeout -k 10 240 apt-get update', 'apt-get update'])
         self.assertIn('Acquire::Retries "3";', (self.apt / 'apt.conf.d' / '90hatchling-ci').read_text(encoding='utf-8'))
 
     def test_a_runner_without_microsofts_list_is_updated_as_it_is(self):
@@ -71,8 +71,8 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([path.name for path in self.lists.iterdir()], ['ubuntu.sources'])
 
-    def test_an_update_that_fails_is_tried_three_times_and_no_more(self):
-        for fails, tries, status in ((1, 2, 0), (2, 3, 0), (3, 3, 1)):
+    def test_an_update_that_fails_is_tried_twice_and_no_more(self):
+        for fails, tries, status in ((1, 2, 0), (2, 2, 1)):
             with self.subTest(fails=fails):
                 self.calls.unlink(missing_ok=True)
                 result, calls = self.update(fails)

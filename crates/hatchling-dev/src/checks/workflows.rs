@@ -65,13 +65,17 @@ fn add_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), crate::Error> {
 }
 
 /// The lines of `text`, a line that goes on in the next counted as one, that
-/// update apt's lists. A comment isn't a command.
+/// update apt's lists. A comment isn't a command, and nor is a step's name.
 fn plain_updates(text: &str) -> Vec<String> {
     let whole = text.replace("\\\r\n", " ").replace("\\\n", " ");
     whole
         .lines()
         .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
+        .map(|line| line.split_once(" #").map_or(line, |(before, _)| before))
+        .filter(|line| {
+            let line = line.trim_start_matches("- ");
+            !line.starts_with('#') && !line.starts_with("name:")
+        })
         .filter(|line| line.split(['&', '|', ';']).any(updates))
         .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect()
@@ -176,11 +180,14 @@ mod tests {
             "sudo apt-get \\\n  update",
             "true; /usr/bin/apt-get update; true",
             "if ! (sudo apt update); then",
+            "sudo apt-get update # the lists",
         ] {
             assert_eq!(plain_updates(plain).len(), 1, "{plain}");
         }
         for other in [
             "# sudo apt-get update",
+            "- name: Bring apt up to date (apt-get update)",
+            "echo x # never a plain apt-get update",
             "sudo apt-get install -y update-manager",
             "sudo apt-get install -y curl && npm update",
             "bash scripts/ci-apt-update.sh",

@@ -205,7 +205,8 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("memory", check_memory(crate::model_window::memory())),
     ];
     // The settings are its runner's own, or root's: who runs this runs it.
-    let app = app_said(&lookup, hatchling_sys::uid()).map(|found| ("the app", found));
+    let by_hand = source == Source::Environment;
+    let app = app_said(&lookup, hatchling_sys::uid(), by_hand).map(|found| ("the app", found));
     let checks: Vec<_> = checks.into_iter().chain(app).collect();
     report(&label, &checks)
 }
@@ -398,12 +399,48 @@ pub(crate) fn service_cell_cgroup() -> Option<String> {
 /// ([`hatchling_sys::cgroup::delegation_problem`]). The service's cgroup
 /// isn't there before the service's first start, nor between the starts
 /// of one that keeps stopping, so one that isn't there is judged by the
-/// tree it will be made in.
+/// tree it will be made in. One that holds another distro's Hatchling is
+/// that one's, and nothing done here gives it back.
 pub(crate) fn cell_limits_problem(parent: Option<&str>) -> Option<(String, &'static str)> {
     let parent = parent?;
+    if another_here(Path::new(parent)) {
+        return Some((String::from(ANOTHER_HERE), ANOTHER_HERE_FIX));
+    }
     hatchling_sys::cgroup::delegation_problem(Path::new(parent))
         .map(|problem| cell_limits_said(parent, &problem))
 }
+
+/// Whether the service's cgroup at `parent` holds a process of another
+/// distro's (#1099): every WSL distro shares one cgroup tree, so their
+/// services have the same cgroup, and the kernel shows this distro a
+/// process it has no number for as 0. The root of the tree is everyone's,
+/// and has no `cgroup.events`.
+fn another_here(parent: &Path) -> bool {
+    if !parent.join("cgroup.events").is_file() {
+        return false;
+    }
+    let mut left = vec![parent.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        let held = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
+        if held.lines().any(|pid| pid == "0") {
+            return true;
+        }
+        left.extend(
+            std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
+    false
+}
+
+/// What's wrong where [`another_here`], and what to do.
+const ANOTHER_HERE: &str = "another Hatchling is running on this machine, most likely in another WSL distro, and two can't run at once: this one won't start, or its cells won't";
+const ANOTHER_HERE_FIX: &str =
+    "Stop that one, then run `sudo systemctl restart hatchling` here. Or use that one.";
 
 /// What became of the delegated cgroup, looked at by something that may
 /// put it right ([`cell_limits_restored`]).
@@ -440,11 +477,15 @@ const REAPPLIED_PAUSE: Duration = Duration::from_millis(100);
 /// its settings again gives them back, and nothing is restarted.
 ///
 /// Only `unlock` calls this, as root, at its owner's word. `doctor` only
-/// looks.
+/// looks. A cgroup that another Hatchling holds isn't touched: systemd here
+/// would take that one's controllers.
 pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let Some(parent) = parent else {
         return CellLimits::Fine;
     };
+    if another_here(Path::new(parent)) {
+        return CellLimits::Problem(String::from(ANOTHER_HERE), ANOTHER_HERE_FIX);
+    }
     let look = || hatchling_sys::cgroup::delegation_problem(Path::new(parent));
     let (left, back) = restored(
         look(),
@@ -623,7 +664,7 @@ fn room_image_said(missing: Option<RoomMissing>) -> Finding {
     missing.map_or_else(
         || {
             Finding::Fine(String::from(
-                "its image is installed: it starts when a run asks for it",
+                "its image is installed: it starts when a run asks for it. If the app says it isn't on, restart Hatchling: it looks as it starts",
             ))
         },
         |missing| Finding::Note {
@@ -830,12 +871,13 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
 }
 
 /// What doctor says of the app, or `None` where none is set up: what of its
-/// settings the broker, run by `uid`, won't start with, its owner being the
+/// settings the broker, run by `uid` as a service or `by_hand` from this
+/// shell, won't start with, its owner being the
 /// agent's own user among it (#1333), or the owner's grants it hasn't been
 /// given (#1295). The app acts as the owner only with every grant the owner
 /// holds, so one left out takes nearly all of it away. That can be meant, so
 /// it's no problem.
-fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32) -> Option<Finding> {
+fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, by_hand: bool) -> Option<Finding> {
     let Ok(config) = Config::parse(lookup) else {
         let any = [env::HATCHLING_API_SOCKET, env::HATCHLING_UI_SOCKET]
             .iter()
@@ -848,8 +890,12 @@ fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32) -> Option<Finding
     let app = crate::api_auth::ApiConfig::parse(&config, lookup).and_then(|app| {
         app.check_sockets()?;
         if app.socket.is_some() {
-            let owner = PeerUid::from_kernel(crate::owner::of_service(lookup, uid)?);
-            crate::api::refuse_the_agents(&config, owner)?;
+            let owner = if by_hand {
+                crate::owner::of_shell(lookup, uid)?
+            } else {
+                crate::owner::of_service(lookup, uid)?
+            };
+            crate::api::refuse_the_agents(&config, PeerUid::from_kernel(owner))?;
         }
         Ok(app)
     });
@@ -2449,6 +2495,15 @@ mod tests {
 
     /// [`app_told`], for a service `uid` runs.
     fn app_told_for(uid: u32, extra: &[(&str, &str)]) -> Option<(&'static str, String)> {
+        app_told_of(uid, false, extra)
+    }
+
+    /// [`app_told`], for a broker `uid` runs, `by_hand` or as a service.
+    fn app_told_of(
+        uid: u32,
+        by_hand: bool,
+        extra: &[(&str, &str)],
+    ) -> Option<(&'static str, String)> {
         let all: BTreeMap<&str, &str> = [
             (
                 "HATCHLING_BROKER_SOCKET",
@@ -2466,6 +2521,7 @@ mod tests {
         let found = app_said(
             &|key: &str| all.get(key).map(|value| (*value).to_owned()),
             uid,
+            by_hand,
         );
         found.map(|found| said(&found))
     }
@@ -2559,6 +2615,12 @@ mod tests {
         ] {
             assert_eq!(app_told_for(uid, set).unwrap().0, "note", "{uid} {set:?}");
         }
+        // Started by hand from a `sudo` shell, whoever ran sudo owns it.
+        let by_hand = |set: &[(&str, &str)]| app_told_of(0, true, set).unwrap().0;
+        assert_eq!(by_hand(&[api, sudo("2001")]), "problem");
+        assert_eq!(by_hand(&[api, owner("2001"), sudo("1000")]), "problem");
+        assert_eq!(by_hand(&[api, sudo("1000")]), "note");
+        assert_eq!(by_hand(&[api, owner("1000"), sudo("2001")]), "note");
         // One who can't be worked out stops the start too; with no app,
         // nothing here is served.
         let (kind, words) = app_told(&[api, owner("no-such-account-here")]).unwrap();
@@ -2578,7 +2640,7 @@ mod tests {
             .replace("@MODEL_ENDPOINT@", "http://localhost:11434/v1")
             .replace("@MODEL_NAME@", "m");
         let settings = parse_settings(&packaged);
-        let found = app_said(&|key: &str| settings.get(key).cloned(), 0).unwrap();
+        let found = app_said(&|key: &str| settings.get(key).cloned(), 0, false).unwrap();
         assert_eq!(said(&found).0, "fine", "{found:?}");
     }
 
@@ -2823,6 +2885,34 @@ mod tests {
                 Finding::Fine(String::from(said))
             );
         }
+    }
+
+    /// A service's cgroup with a process this distro has no number for is
+    /// another Hatchling's: that's said, with what helps, and nothing is run
+    /// to put it right (#1099). The whole tree's root holds everyone's.
+    #[test]
+    fn a_cgroup_another_hatchling_holds_is_said_and_left_alone() {
+        let dir = scratch("another-here");
+        let cells = dir.join("cells").join("one");
+        std::fs::create_dir_all(&cells).unwrap();
+        let parent = dir.to_string_lossy().into_owned();
+        let holds = |own: &str, cell: &str| {
+            std::fs::write(dir.join("cgroup.procs"), own).unwrap();
+            std::fs::write(cells.join("cgroup.procs"), cell).unwrap();
+            another_here(&dir)
+        };
+        assert!(!holds("0\n", "0\n"), "a tree's root");
+        std::fs::write(dir.join("cgroup.events"), "populated 1\n").unwrap();
+        assert!(!holds("", ""), "empty");
+        assert!(!holds("100\n20\n", "10\n"), "this distro's own");
+        assert!(holds("100\n0\n", "10\n"), "in the service's own");
+        assert!(holds("100\n", "10\n0\n"), "in a cell's");
+        let told = cell_limits_problem(Some(&*parent)).unwrap();
+        assert_eq!(told, (String::from(ANOTHER_HERE), ANOTHER_HERE_FIX));
+        assert_eq!(
+            cell_limits_restored(Some(&*parent)),
+            CellLimits::Problem(told.0, told.1)
+        );
     }
 
     /// The installer's own doctor said cells each had a cgroup on a machine
