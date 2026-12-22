@@ -24,6 +24,7 @@ import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
 import { ChatPlaces } from './chat-place.js';
+import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
@@ -319,7 +320,7 @@ export class App implements AppContext {
         if (stream && streamKey) {
             // Given its height first: the chat's own depends on it.
             fitComposer(this.root);
-            this.showChatPlace(this.chatPlaces.draw(streamKey, stream, this.said()));
+            this.showChatPlace(this.chatPlaces.draw(streamKey, chatBox(stream), this.said()));
             stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
             this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => { this.chatPlaces.go(streamKey); }, { capture: true });
@@ -579,7 +580,7 @@ export class App implements AppContext {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const key = stream?.dataset['scroll'];
         if (stream && key)
-            this.showChatPlace(this.chatPlaces.look(key, stream));
+            this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
     };
     /** Tells the words of the chat in sight from any it had before. */
     private said(): string {

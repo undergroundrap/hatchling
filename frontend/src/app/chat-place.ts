@@ -1,13 +1,28 @@
-/** A chat's box, as far as its place needs it: an element, or a test's. */
+/** A character of a chat, which the chat drawn anew has too: the message it's in, and how many come before it there. */
+export interface Words {
+    readonly message: string;
+    readonly character: number;
+}
+/** A chat's box, as far as its place needs it: the page's, or a test's. */
 export interface ChatBox {
     scrollTop: number;
     readonly scrollHeight: number;
     readonly clientHeight: number;
     readonly clientWidth: number;
+    /** The first words in sight and where they are, from the top of all there is to scroll. */
+    first(): Words & {
+        readonly top: number;
+    } | null;
+    /** Where those are now, or nowhere. */
+    find(words: Words): number | null;
 }
 interface Place {
     /** Where the owner left it. */
     top: number;
+    /** Left higher up than near its end: the words at the top of what was in sight, and how far above that top they began. */
+    held: Words & {
+        readonly above: number;
+    } | null;
     /** Left at its end, where every size keeps it. */
     atEnd: boolean;
     /** Left near enough its end to be taken along by new words. */
@@ -30,8 +45,9 @@ const left = (box: ChatBox): number => box.scrollHeight - box.scrollTop - box.cl
 const measured = (box: ChatBox): Place['seen'] => ({ top: box.scrollTop, height: box.scrollHeight, view: box.clientHeight, width: box.clientWidth });
 /**
  * Where each chat was left. Only the owner moves one: another size, for a document beside it, a notice or a longer
- * draft, may show it elsewhere for as long as it lasts, and what the owner chose is kept. The browser would move it too,
- * to keep the words in sight where they are, and couldn't be told from the owner: `overflow-anchor` stops that.
+ * draft, may show it elsewhere for as long as it lasts, and what the owner chose is kept: its end, or, left further up,
+ * the words they had at the top, wherever another width or older messages put them (#1375). The browser would keep those
+ * in sight too, and couldn't be told from the owner: `overflow-anchor` stops that.
  */
 export class ChatPlaces {
     private readonly places = new Map<string, Place>();
@@ -59,7 +75,7 @@ export class ChatPlaces {
      * {@link look} does.
      */
     draw(key: string, box: ChatBox, said: string): boolean {
-        const place = this.places.get(key) ?? { top: 0, atEnd: true, near: true, seen: measured(box), going: false, said };
+        const place = this.places.get(key) ?? { top: 0, held: null, atEnd: true, near: true, seen: measured(box), going: false, said };
         this.places.set(key, place);
         const { seen } = place;
         // Something else than words may be new in it too, and shows by its height. At another width that tells nothing: the same words are wrapped anew.
@@ -82,12 +98,17 @@ export class ChatPlaces {
         return place.near || left(box) < NEAR;
     }
     private put(place: Place, box: ChatBox): void {
-        box.scrollTop = place.atEnd ? box.scrollHeight : place.top;
+        const { held } = place;
+        const now = held && box.find(held);
+        // With those words gone from the chat, it's as far down as it was.
+        box.scrollTop = place.atEnd ? box.scrollHeight : held && now !== null ? now + held.above : place.top;
     }
     /** Where the owner left it. */
     private leave(key: string, box: ChatBox): boolean {
         const near = left(box) < NEAR;
-        this.places.set(key, { top: box.scrollTop, atEnd: left(box) < 2, near, seen: measured(box), going: false, said: this.places.get(key)?.said ?? '' });
+        const first = near ? null : box.first();
+        const held = first && { message: first.message, character: first.character, above: box.scrollTop - first.top };
+        this.places.set(key, { top: box.scrollTop, held, atEnd: left(box) < 2, near, seen: measured(box), going: false, said: this.places.get(key)?.said ?? '' });
         return near;
     }
 }
