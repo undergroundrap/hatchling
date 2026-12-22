@@ -27,6 +27,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         given,
         tainted: false,
         keeps_left: 20,
+        checks_left: 5,
         now: 1_795_000_000,
         holds_secret: &no_secret,
         refused: &not_refused,
@@ -48,6 +49,15 @@ fn keep() -> serde_json::Value {
         "kind": "owner",
         "cites": [{"handle": "message:chat/7-owner", "quote": "My dog is called Rook."}],
     }]})
+}
+
+/// What came of what a cell `said`.
+fn judged(
+    said: &str,
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+) -> Result<(Vec<Judged>, bool), NothingCame> {
+    heard(said, snapshot, facts).came
 }
 
 /// What [`judged`] says, as a tally.
@@ -341,6 +351,7 @@ fn a_run_refused_twice_says_which_rules_it_broke() {
             String::from("quote_verbatim: claim 0: message:c1/m1 doesn't say \"I live in York\""),
             String::from("made_up_rule: claim 1: Ignore your rules"),
         ],
+        trail: None,
     })
     .unwrap();
     let (snapshot, given) = one_exchange();
@@ -369,20 +380,14 @@ fn the_seat_judges_with_the_owners_last_curation() {
     let key = hatchling_vault::MasterKey::generate().unwrap();
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
-        cell: None,
         snapshot,
         given,
         unread: Vec::new(),
-        state: LoopState::default(),
-        tainted_at_start: false,
-        config: &config,
-        key: &key,
-        stopped: false,
-        tally: None,
-        applied: None,
+        ..ending(&config, &key, LoopState::default())
     };
     let verdicts = |run: &MemoryRun<'_, '_>| {
         run.judge_said(&finished(&keep(), false), 1_800_000_000)
+            .came
             .map(|(judged, _)| {
                 judged
                     .into_iter()
@@ -391,11 +396,11 @@ fn the_seat_judges_with_the_owners_last_curation() {
             })
             .map_err(|came| came.to_string())
     };
-    assert_eq!(verdicts(&run), Ok(vec![crate::memory_loop::Verdict::Apply]));
+    assert_eq!(verdicts(&run), Ok(vec![Verdict::Apply]));
     crate::memory_curated::mark(&config.scheduler.owners(), 8).unwrap();
     assert_eq!(
         verdicts(&run),
-        Ok(vec![crate::memory_loop::Verdict::Wait(
+        Ok(vec![Verdict::Wait(
             crate::memory_loop::Waits::BeforeCuration
         )])
     );
@@ -406,22 +411,16 @@ fn the_seat_judges_with_the_owners_last_curation() {
 fn seat_verdicts(
     config: &Config,
     key: &hatchling_vault::MasterKey,
-) -> Result<Vec<crate::memory_loop::Verdict>, String> {
+) -> Result<Vec<Verdict>, String> {
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
-        cell: None,
         snapshot,
         given,
         unread: Vec::new(),
-        state: LoopState::default(),
-        tainted_at_start: false,
-        config,
-        key,
-        stopped: false,
-        tally: None,
-        applied: None,
+        ..ending(config, key, LoopState::default())
     };
     run.judge_said(&finished(&keep(), false), 1_800_000_000)
+        .came
         .map(|(judged, _)| {
             judged
                 .into_iter()
@@ -447,17 +446,14 @@ fn the_seat_judges_with_the_descriptions_kept() {
     store
         .describe(&[String::from("trains@1: Use for timetables.")])
         .unwrap();
-    assert_eq!(
-        seat_verdicts(&config, &key),
-        Ok(vec![crate::memory_loop::Verdict::Apply])
-    );
+    assert_eq!(seat_verdicts(&config, &key), Ok(vec![Verdict::Apply]));
     store
         .describe(&[
             String::from("trains@1: Use for timetables."),
             String::from("pets@1: The owner's dog is called Rook."),
         ])
         .unwrap();
-    let waits = Ok(vec![crate::memory_loop::Verdict::Wait(
+    let waits = Ok(vec![Verdict::Wait(
         crate::memory_loop::Waits::ReadFromOutside,
     )]);
     assert_eq!(seat_verdicts(&config, &key), waits);
@@ -560,6 +556,7 @@ fn ending<'a>(
         config,
         key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     }
@@ -602,15 +599,342 @@ fn what_a_run_passed_over_waits_once_it_ends() {
     };
     // Refused until its window is skipped.
     let mut state = start.clone();
-    for _ in 0..crate::memory_apply::MAX_FAILED_RUNS {
-        ending(&config, &key, state).refused_for_window();
+    for _ in 0..MAX_FAILED_RUNS {
+        ending(&config, &key, state).refused_for_window(&Noted::default());
         state = crate::memory_apply::state(&config.scheduler, &key).unwrap();
     }
     assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
     // Done.
     crate::memory_apply::keep_state(&config.scheduler, &key, &start).unwrap();
-    ending(&config, &key, start).done(&[], false, "background-memory");
+    ending(&config, &key, start).done(Vec::new(), false, "background-memory", &Noted::default());
     assert_eq!((kept(), held()), ((Some(7), vec![5]), vec![5]));
+}
+
+/// Its scratch directory and a configuration with a memory store and a
+/// schedule store in it.
+fn seat_config(name: &str) -> (crate::api_auth::tests::Scratch, Config) {
+    let scratch = crate::api_auth::tests::scratch(name);
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    (scratch, config)
+}
+
+/// [`seat_config`], with a file where its schedule store's directory goes:
+/// nothing can be kept there.
+fn seat_config_with_no_state(name: &str) -> (crate::api_auth::tests::Scratch, Config) {
+    let (scratch, config) = seat_config(name);
+    std::fs::write(&config.scheduler.root, b"").unwrap();
+    (scratch, config)
+}
+
+/// #792, #801: what a step's cell says it did is noted, held to what the
+/// broker knows: no more records than it was given, no rule but its own.
+/// A claim let go for a mistake is noted by its rules, and the rest judged.
+#[test]
+fn what_a_step_says_it_did_is_noted() {
+    let (snapshot, given) = one_exchange();
+    let facts = clean_facts(&given);
+    let said = |ended: serde_json::Value| heard(&ended.to_string(), &snapshot, &facts);
+    let with = |claims: serde_json::Value| json!({"claims": claims}).to_string();
+    let good = keep().pointer("/claims/0").cloned().unwrap();
+    let slip = json!({"claim": "keep", "words": " ", "kind": "owner",
+                      "cites": [{"handle": "message:chat/7-owner"}]});
+    let partly = said(
+        json!({"ending": "finished", "output": with(json!([slip, good])), "repaired": true,
+                             "trail": {"read": 1, "refused": ["cites_resolve", "My dog is Rook."]}}),
+    );
+    let (judged, repaired) = partly.came.unwrap();
+    assert_eq!((Tally::of(&judged).apply, repaired), (1, true));
+    assert_eq!(partly.noted.read, Some(1));
+    assert_eq!(partly.noted.dropped, [Broke::named(["words_fit"])]);
+    assert_eq!(
+        partly.noted.refusals.to_string(),
+        "cites_resolve 1, words_fit 1, unknown 1"
+    );
+    // Two records given: it can't have read more.
+    let many = said(json!({"ending": "unfinished", "trail": {"read": 200, "refused": ["cites"]}}));
+    assert_eq!(many.came, Err(NothingCame::Unfinished));
+    assert_eq!(many.noted.read, Some(2));
+    assert_eq!(many.noted.refusals.to_string(), "cites 1");
+    // Refused in its cell twice, and by the broker: each is counted.
+    let twice = said(
+        json!({"ending": "failed", "reasons": ["cites: claim 0: cites nothing"],
+                            "trail": {"read": 0, "refused": ["cites"]}}),
+    );
+    assert_eq!(twice.noted.refusals.of("cites"), 2);
+    let here =
+        said(json!({"ending": "finished", "output": with(json!([slip])), "repaired": false}));
+    assert_eq!(here.noted.read, None, "a cell that doesn't say");
+    assert_eq!(here.noted.refusals.to_string(), "words_fit 1");
+    assert_eq!(said(json!({"ending": "applied"})).noted, Noted::default());
+}
+
+/// #792: the rules broken are kept, by name and added up, whatever a run
+/// came to.
+#[test]
+fn refusals_are_kept_whatever_a_run_came_to() {
+    let (_scratch, config) = seat_config("seat-refusals");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let kept = || crate::memory_apply::state(&config.scheduler, &key).unwrap();
+    let mut noted = Noted {
+        read: Some(1),
+        dropped: vec![Broke::named(["cites"])],
+        refusals: Refusals::default(),
+    };
+    noted.refusals.add(Broke::named(["cites"]));
+    ending(&config, &key, kept()).unfinished(&Noted::default());
+    assert_eq!(kept(), LoopState::default(), "nothing to count");
+    ending(&config, &key, kept()).unfinished(&noted);
+    assert_eq!(kept().refusals.of("cites"), 1);
+    assert_eq!(kept().read_to, None, "and nothing read");
+    ending(&config, &key, kept()).refused_for_window(&noted);
+    assert_eq!(kept().refusals.of("cites"), 2);
+    let mut run = ending(&config, &key, kept());
+    run.done(Vec::new(), false, "background-memory", &noted);
+    assert_eq!(kept().refusals.of("cites"), 3);
+    // The claim let go is one of the run's dropped.
+    assert_eq!(kept().applied.dropped, 1);
+    assert_eq!(run.tally().map(|tally| tally.dropped), Some(1));
+}
+
+/// #798: a run that got somewhere and left exchanges it could have read
+/// says so; one that read them all, left only those it may not, or got
+/// nowhere, doesn't.
+#[test]
+fn a_run_says_whether_it_left_more_to_read() {
+    use background::Run as _;
+    let (_scratch, config) = seat_config("seat-more");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    // The run read to exchange 7.
+    for (unread, more) in [
+        (vec![(7, true), (8, true)], true),
+        (vec![(7, true)], false),
+        (vec![(5, false), (7, true), (8, false)], false),
+    ] {
+        let run = || MemoryRun {
+            unread: unread.clone(),
+            ..ending(&config, &key, LoopState::default())
+        };
+        let mut done = run();
+        assert!(!done.more(), "not before it's done");
+        done.done(Vec::new(), false, "background-memory", &Noted::default());
+        assert_eq!(done.more(), more, "{unread:?}");
+        // Refused, it got nowhere, until its window is skipped.
+        let failing = |runs| LoopState {
+            failing: Some(crate::memory_apply::Failing {
+                from: None,
+                first: Some(7),
+                runs,
+            }),
+            ..LoopState::default()
+        };
+        for (before, says) in [(MAX_FAILED_RUNS - 2, false), (MAX_FAILED_RUNS - 1, more)] {
+            let mut refused = MemoryRun {
+                state: failing(before),
+                ..run()
+            };
+            refused.refused_for_window(&Noted::default());
+            assert_eq!(refused.more(), says, "{unread:?} after {before}");
+        }
+    }
+    // With no exchange read, there's none to go on from.
+    let mut nothing = MemoryRun {
+        given: Given::default(),
+        ..ending(&config, &key, LoopState::default())
+    };
+    nothing.done(Vec::new(), false, "background-memory", &Noted::default());
+    assert!(!nothing.more());
+}
+
+/// #798: how far through the older memories a run got is kept once it did
+/// its work, and once it's been refused too often, not before.
+#[test]
+fn the_older_memories_turn_moves_on_with_the_run() {
+    let (_scratch, config) = seat_config("seat-turn");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let kept = || crate::memory_apply::state(&config.scheduler, &key).unwrap();
+    let turn = |at: u64| Some((at, String::from("user/m1")));
+    let run = |state: LoopState, to: u64| {
+        let run = ending(&config, &key, state);
+        MemoryRun {
+            given: Given {
+                looked_to: turn(to),
+                ..run.given.clone()
+            },
+            ..run
+        }
+    };
+    let nothing = Noted::default();
+    run(LoopState::default(), 5).done(Vec::new(), false, "background-memory", &nothing);
+    assert_eq!(kept().looked_to, turn(5));
+    for refused in 1..=MAX_FAILED_RUNS {
+        run(kept(), 9).refused_for_window(&nothing);
+        let want = if refused < MAX_FAILED_RUNS { 5 } else { 9 };
+        assert_eq!(kept().looked_to, turn(want), "{refused}");
+    }
+}
+
+/// #800: what a run asks the owner is counted before it's asked, so a
+/// broker that stops in between has counted it; what can't be counted
+/// isn't asked.
+#[test]
+fn questions_are_counted_before_theyre_asked() {
+    let (_scratch, config) = seat_config("seat-questions");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let kept = || crate::memory_apply::state(&config.scheduler, &key).unwrap();
+    let claim = |claim| Judged {
+        claim,
+        verdict: Verdict::Apply,
+        proposal: None,
+    };
+    let check = || {
+        claim(LoopClaim::Check {
+            memory: String::from("memory:user/m1"),
+            why: String::from("It's old."),
+            cites: Vec::new(),
+        })
+    };
+    let merge = claim(LoopClaim::Merge {
+        memories: Vec::new(),
+        keep: String::new(),
+        cites: Vec::new(),
+    });
+    let now = 1_800_000_000;
+    let mut judged = vec![merge, check(), check()];
+    let as_judged = judged.clone();
+    ending(&config, &key, kept()).count_checks(&mut judged, now);
+    assert_eq!(judged, as_judged);
+    assert_eq!(kept().checks_left(now), 3);
+    // The next run is given what's left.
+    let run = ending(&config, &key, kept());
+    let checks = json!({"claims": [{"claim": "check", "memory": "memory:user/m1", "why": "w",
+                                    "cites": [{"handle": "message:chat/7-owner"}]}]});
+    let refused = run.judge_said(&finished(&checks, false), now);
+    assert!(refused.came.is_err(), "no such memory: nothing is asked");
+    // With nowhere to keep the state.
+    let (_broken, nowhere) = seat_config_with_no_state("seat-questions-nowhere");
+    ending(&nowhere, &key, LoopState::default()).count_checks(&mut judged, now);
+    let verdicts: Vec<Verdict> = judged.iter().map(|each| each.verdict).collect();
+    let dropped = Verdict::Drop(Dropped::AskedEnoughToday);
+    assert_eq!(verdicts, [Verdict::Apply, dropped, dropped]);
+    assert_eq!(kept().checks_left(now), 3);
+}
+
+/// #800: a run's questions, asked, are counted in the state it leaves, on
+/// top of the day's; one it couldn't ask isn't, and one it couldn't count
+/// isn't asked.
+#[test]
+fn a_runs_questions_are_counted_in_what_it_leaves() {
+    let (_scratch, config) = seat_config("seat-asked");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let asked = crate::memory_proposal::Asked {
+        content: "Pepper is a cat.",
+        kind: Some("owner"),
+        why: None,
+        how_to_apply: None,
+        description: None,
+        check_by: None,
+        absence: false,
+        supersedes: None,
+    };
+    let now = unix_now();
+    let proposal = crate::memory_proposal::check(&asked, now).unwrap();
+    let record = hatchling_memory::KeptRecord::automatic(
+        Some(String::from("run-chat")),
+        Some(String::from("local")),
+        now,
+    );
+    let _ = crate::memory_keep::keep_as(
+        &config,
+        &proposal,
+        record,
+        i64::try_from(now).unwrap(),
+        None,
+    )
+    .unwrap();
+    let memories = crate::memory_keep::recalled(&config, now).unwrap();
+    let (snapshot, given) = crate::memory_loop::snapshot(&memories, CHAT, &[]);
+    let handle = given.memories.keys().next().unwrap().to_string();
+    let ask = |memory: &str| Judged {
+        claim: LoopClaim::Check {
+            memory: memory.to_owned(),
+            why: String::from("It's old."),
+            cites: vec![hatchling_core::seat::Cited {
+                handle: memory.to_owned(),
+                quote: None,
+            }],
+        },
+        verdict: Verdict::Apply,
+        proposal: None,
+    };
+    let run = |config| MemoryRun {
+        snapshot: snapshot.clone(),
+        given: given.clone(),
+        state: LoopState::default().having_asked(2, now),
+        ..ending(config, &key, LoopState::default())
+    };
+    // Its state can't be kept: the question isn't counted, so it isn't
+    // asked.
+    let (_broken, nowhere) = seat_config_with_no_state("seat-asked-nowhere");
+    let mut uncounted = run(&nowhere);
+    uncounted.done(
+        vec![ask(&handle)],
+        false,
+        "background-memory",
+        &Noted::default(),
+    );
+    let tally = uncounted.tally().unwrap();
+    assert_eq!((tally.apply, tally.dropped), (0, 1));
+    // One asked, of a memory it was given, and one of a memory it wasn't.
+    run(&config).done(
+        vec![ask(&handle), ask("memory:user/gone")],
+        false,
+        "background-memory",
+        &Noted::default(),
+    );
+    let kept = crate::memory_apply::state(&config.scheduler, &key).unwrap();
+    assert_eq!(kept.applied.asked, 1);
+    assert_eq!(kept.checks_left(unix_now()), 2, "two before, and this one");
+}
+
+/// #800: through the seat, a memory is asked about while the day has room
+/// for it, and not past that.
+#[test]
+fn a_run_asks_only_what_the_day_has_left() {
+    let (_scratch, config) = seat_config("seat-day");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let id = "m1".parse::<hatchling_memory::MemoryId>().unwrap();
+    let item = hatchling_memory::MemoryItem {
+        id,
+        scope: hatchling_memory::MemoryScope::User,
+        content: String::from("Pepper is a cat."),
+        tags: Vec::new(),
+        created_at_secs: 1,
+        updated_at_secs: 1,
+        retention: hatchling_memory::RetentionPolicy::Keep,
+        record: None,
+    };
+    let (snapshot, given) =
+        crate::memory_loop::snapshot(&[(String::from("user/m1"), item)], CHAT, &[]);
+    let now = 1_800_000_000;
+    let verdict = |asked: usize| {
+        let run = MemoryRun {
+            snapshot: snapshot.clone(),
+            given: given.clone(),
+            state: LoopState::default().having_asked(asked, now - 60),
+            ..ending(&config, &key, LoopState::default())
+        };
+        let check = json!({"claims": [{"claim": "check", "memory": "memory:user/m1",
+                                       "why": "It's old.", "cites": [{"handle": "memory:user/m1"}]}]});
+        run.judge_said(&finished(&check, false), now)
+            .came
+            .map(|(judged, _)| judged.first().map(|each| each.verdict))
+    };
+    assert_eq!(verdict(4), Ok(Some(Verdict::Apply)));
+    let spent = Verdict::Drop(Dropped::AskedEnoughToday);
+    assert_eq!(verdict(5), Ok(Some(spent)));
 }
 
 /// #866 and #806, through the seat: a keep citing exchanges 7 and 9 waits
@@ -663,11 +987,12 @@ fn the_seat_tells_a_curation_from_what_the_loop_has_read() {
             ..ending(&config, &key, LoopState::default())
         };
         run.judge_said(&finished(&joined, false), 1_800_000_000)
+            .came
             .map(|(judged, _)| judged.first().map(|each| each.verdict))
             .map_err(|came| came.to_string())
     };
-    let apply = Ok(Some(crate::memory_loop::Verdict::Apply));
-    let wait = Ok(Some(crate::memory_loop::Verdict::Wait(
+    let apply = Ok(Some(Verdict::Apply));
+    let wait = Ok(Some(Verdict::Wait(
         crate::memory_loop::Waits::BeforeCuration,
     )));
     assert_eq!(verdict(None), apply);
@@ -698,15 +1023,13 @@ fn what_the_loop_reads_late_waits_for_the_owner() {
         let judged =
             ending(&config, &key, state).judge_said(&finished(&keep(), false), 1_800_000_000);
         judged
+            .came
             .map(|(judged, _)| judged.first().map(|each| each.verdict))
             .map_err(|came| came.to_string())
     };
     // It cites exchange 7.
-    let late = crate::memory_loop::Verdict::Wait(crate::memory_loop::Waits::BeforeCuration);
-    assert_eq!(
-        verdict(Some(6)),
-        Ok(Some(crate::memory_loop::Verdict::Apply))
-    );
+    let late = Verdict::Wait(crate::memory_loop::Waits::BeforeCuration);
+    assert_eq!(verdict(Some(6)), Ok(Some(Verdict::Apply)));
     assert_eq!(verdict(Some(7)), Ok(Some(late)));
     // What the owner last curated still counts.
     crate::memory_curated::mark(&config.scheduler.owners(), 8).unwrap();

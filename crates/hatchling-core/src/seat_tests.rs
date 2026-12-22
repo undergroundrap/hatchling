@@ -160,22 +160,162 @@ fn no_change_is_a_result_said_as_such() {
 
 #[test]
 fn an_output_that_isnt_the_steps_schema_is_refused() {
-    for output in [
-        "not json",
-        r#"{"claims": [], "no_change": true, "extra": 1}"#,
-        r#"{"claims": [{"text": "t", "cites": [], "apply": true}]}"#,
-        r#"{"claims": [{"cites": [{"handle": "memory:k1"}]}]}"#,
-        r#"{"claims": [{"text": 7, "cites": [{"handle": "memory:k1"}]}]}"#,
-        r#"{"claims": [{"text": "t", "cites": [{"handle": "memory:k1", "trust": true}]}]}"#,
-        r#"{"no_change": "yes"}"#,
+    let whole = "the output isn't the step's schema: ";
+    let claim = "claim 0: isn't the step's schema: ";
+    for (output, start) in [
+        ("not json", whole),
+        (r#"{"claims": [], "no_change": true, "extra": 1}"#, whole),
+        (r#"{"no_change": "yes"}"#, whole),
+        (r#"{"claims": {"text": "t"}}"#, whole),
+        // A key twice, wherever it is: which one was meant isn't known.
+        (
+            r#"{"claims": [{"text": "t", "text": "u", "cites": [{"handle": "memory:k1"}]}]}"#,
+            whole,
+        ),
+        (
+            r#"{"claims": [{"text": "t", "cites": [], "apply": true}]}"#,
+            claim,
+        ),
+        (
+            r#"{"claims": [{"cites": [{"handle": "memory:k1"}]}]}"#,
+            claim,
+        ),
+        (
+            r#"{"claims": [{"text": 7, "cites": [{"handle": "memory:k1"}]}]}"#,
+            claim,
+        ),
+        (
+            r#"{"claims": [{"text": "t", "cites": [{"handle": "memory:k1", "trust": true}]}]}"#,
+            claim,
+        ),
     ] {
         let said = reasons(output);
-        assert_eq!(said.len(), 1, "{output}");
+        assert_eq!(said.len(), 1, "{output}: {said:?}");
         assert!(
-            said.first()
-                .is_some_and(|said| said.starts_with("the output isn't the step's schema: ")),
+            said.first().is_some_and(|said| said.starts_with(start)),
             "{said:?}"
         );
+    }
+}
+
+/// #792: a claim with only a mistake in it is let go, by the rules it
+/// broke, and the good ones pass.
+#[test]
+fn a_mistake_in_one_claim_costs_that_claim_only() {
+    let good = r#"{"text": "good", "cites": [{"handle": "memory:k1"}]}"#;
+    let with = |bad: &str| format!(r#"{{"claims": [{bad}, {good}]}}"#);
+    let nine = [r#"{"handle": "memory:k1"}"#; MAX_CITATIONS + 1].join(",");
+    for (bad, rule) in [
+        (r#"{"text": 7, "cites": [{"handle": "memory:k1"}]}"#, SCHEMA),
+        (r#""just words""#, SCHEMA),
+        (r#"{"text": "t", "cites": [{"quote": "tea"}]}"#, SCHEMA),
+        (r#"{"text": "t", "cites": []}"#, CITES),
+        (&format!(r#"{{"text": "t", "cites": [{nine}]}}"#), CITES),
+    ] {
+        let checked = checked(&with(bad)).unwrap();
+        assert_eq!(
+            checked
+                .grounded
+                .iter()
+                .map(|claim| claim.text.as_str())
+                .collect::<Vec<_>>(),
+            ["good"],
+            "{bad}"
+        );
+        assert_eq!(checked.dropped, [Broke::named([rule])], "{bad}");
+        // By itself, it's a refusal: nothing is left to go on with.
+        let alone = format!(r#"{{"claims": [{bad}]}}"#);
+        let Refused(reasons) = check::<Note>(&alone, &snapshot()).unwrap_err();
+        assert_eq!(Broke::of(&reasons), Broke::named([rule]), "{bad}");
+    }
+    // One left with only an outside source is still a claim.
+    let outside = r#"{"claims": [{"text": 7, "cites": []}, {"text": "o", "cites": [{"handle": "message:c1/m2"}]}]}"#;
+    let kept = checked(outside).unwrap();
+    assert_eq!((kept.outside_only.len(), kept.dropped.len()), (1, 1));
+}
+
+/// #792: an invented record or quote refuses everything, also in a claim
+/// that has a mistake too, and is said before the mistakes.
+#[test]
+fn a_mistake_doesnt_hide_a_forged_citation() {
+    let good = r#"{"text": "good", "cites": [{"handle": "memory:k1"}]}"#;
+    for (bad, rule) in [
+        (
+            r#"{"text": 7, "cites": [{"handle": "memory:k9"}]}"#,
+            CITES_RESOLVE,
+        ),
+        (
+            r#"{"cites": [{"handle": "memory:k1", "quote": "green tea"}]}"#,
+            QUOTE_VERBATIM,
+        ),
+        (r#"{"text": "t", "cites": ["memory:k9"]}"#, CITES_RESOLVE),
+        (
+            r#"{"text": 7, "cites": [{"handle": "memory:k1"}, {"handle": "k1"}]}"#,
+            CITES_RESOLVE,
+        ),
+    ] {
+        let output = format!(r#"{{"claims": [{good}, {bad}]}}"#);
+        let Refused(reasons) = check::<Note>(&output, &snapshot()).unwrap_err();
+        assert_eq!(
+            Broke::of(reasons.get(..1).unwrap()),
+            Broke::named([rule]),
+            "{reasons:?}"
+        );
+        assert_eq!(Broke::of(&reasons), Broke::named([SCHEMA, rule]));
+    }
+}
+
+/// #792: spacing, and curly or plain quotes and dashes, may differ from
+/// the record's; a word never may.
+#[test]
+fn a_quote_is_compared_but_for_spacing_and_curly_punctuation() {
+    let says = |text: &str, quote: &str| {
+        let snapshot = Snapshot::new([record("memory:k1", Origin::Owner, text)]).unwrap();
+        let output = serde_json::json!({"claims": [
+            {"text": "t", "cites": [{"handle": "memory:k1", "quote": quote}]}
+        ]});
+        check::<Note>(&output.to_string(), &snapshot).is_ok()
+    };
+    let text =
+        "It\u{2019}s \u{201C}Rook\u{201D},\r\n\tnot\u{A0}Pepper \u{2014} the well-known dog.";
+    for quote in [
+        text,
+        "It's \"Rook\", not Pepper - the well-known dog.",
+        "It\u{2018}s \u{201E}Rook\u{201F}",
+        "not   Pepper\n\u{2013}",
+        "well\u{2011}known",
+        " the ",
+    ] {
+        assert!(says(text, quote), "{quote:?}");
+    }
+    for quote in [
+        "It's Rook",
+        "its \"Rook\"",
+        "\"Rook\" not Pepper",
+        "notPepper",
+        "it's \"rook\"",
+        "wellknown",
+        "the well-known cat",
+        "\u{A0}\n",
+        "",
+    ] {
+        assert!(!says(text, quote), "{quote:?}");
+    }
+    // The other way round: a plain record, a curly quote.
+    assert!(says("It's a dog.", "It\u{2019}s  a dog."));
+    // Each form, by itself.
+    for (curly, plain) in [
+        ("\u{2018}\u{2019}\u{201A}\u{201B}", "''''"),
+        ("\u{201C}\u{201D}\u{201E}\u{201F}", "\"\"\"\""),
+        (
+            "\u{2010}\u{2011}\u{2012}\u{2013}\u{2014}\u{2015}\u{2212}",
+            "-------",
+        ),
+    ] {
+        assert!(says(curly, plain) && says(plain, curly), "{plain}");
+    }
+    for other in ["\u{2017}", "\u{2016}", "\u{2020}", "`", "\u{2032}"] {
+        assert!(!says(other, "'") && !says(other, "-") && !says(other, "\""));
     }
 }
 
@@ -234,9 +374,9 @@ fn the_bounds_hold() {
     );
     assert_eq!(
         reasons(&output(1, MAX_CITATIONS + 1)),
-        [format!("claim 0 cites more than {MAX_CITATIONS}")]
+        [format!("claim 0: cites more than {MAX_CITATIONS}")]
     );
-    assert_eq!(reasons(&output(1, 0)), ["claim 0 cites nothing"]);
+    assert_eq!(reasons(&output(1, 0)), ["claim 0: cites nothing"]);
     let said = reasons(&output(MAX_CLAIMS, 0));
     assert_eq!(said.len(), MAX_REASONS, "reasons are capped");
     let quote = |bytes: usize| {
@@ -245,17 +385,64 @@ fn the_bounds_hold() {
             "c".repeat(bytes)
         )
     };
+    let long = Snapshot::new([record("memory:k1", Origin::Owner, &"c".repeat(4096))]).unwrap();
+    assert!(check::<Note>(&quote(MAX_QUOTE_BYTES), &long).is_ok());
     assert_eq!(
-        reasons(&quote(MAX_QUOTE_BYTES + 1)),
+        bare(
+            check::<Note>(&quote(MAX_QUOTE_BYTES + 1), &long)
+                .unwrap_err()
+                .0
+        ),
         [format!(
             "claim 0: the quote from memory:k1 is over {MAX_QUOTE_BYTES} bytes"
         )]
     );
+    // Too long and not in the record: forged, whatever its length.
+    for bytes in [MAX_QUOTE_BYTES, MAX_QUOTE_BYTES + 1] {
+        assert_eq!(
+            reasons(&quote(bytes)),
+            ["claim 0: memory:k1 doesn't say what's quoted from it"]
+        );
+    }
+}
+
+/// The count of one of each of `rules`.
+fn counted(rules: &[&'static str]) -> Refusals {
+    let mut refusals = Refusals::default();
+    refusals.add(Broke::named(rules.iter().copied()));
+    refusals
+}
+
+/// #792: refusals are counted by the rule broken, kept as names and
+/// numbers, and a name that isn't a rule's is never said.
+#[test]
+fn refusals_are_counted_by_rule() {
+    let mut refusals = Refusals::default();
+    assert!(refusals.is_empty());
+    refusals.add(Broke::named([]));
+    assert!(refusals.is_empty());
+    refusals.add(Broke::named([CITES, SCHEMA, CITES]));
+    refusals.add(Broke::named([CITES, "Pepper"]));
+    assert!(!refusals.is_empty());
     assert_eq!(
-        reasons(&quote(MAX_QUOTE_BYTES)),
-        ["claim 0: memory:k1 doesn't say what's quoted from it"],
-        "a quote at the bound is checked against the record"
+        [CITES, SCHEMA, "unknown", QUOTE_VERBATIM, "Pepper"].map(|name| refusals.of(name)),
+        [2, 1, 1, 0, 0]
     );
+    assert_eq!(refusals.to_string(), "schema 1, cites 2, unknown 1");
+    let kept = serde_json::json!({"schema": 1, "cites": 2, "unknown": 1});
+    assert_eq!(serde_json::to_value(&refusals).unwrap(), kept);
+    assert_eq!(serde_json::from_value::<Refusals>(kept).unwrap(), refusals);
+    let mut full: Refusals =
+        serde_json::from_value(serde_json::json!({"cites": u64::MAX, "Pepper": 3})).unwrap();
+    full.add(Broke::named([CITES]));
+    assert_eq!(full.of(CITES), u64::MAX, "never past its most");
+    assert!(!full.to_string().contains("Pepper"));
+    // Two counts together.
+    let mut both = counted(&[CITES]);
+    both.add_all(&refusals);
+    assert_eq!(both.to_string(), "schema 1, cites 3, unknown 1");
+    full.add_all(&counted(&[CITES]));
+    assert_eq!(full.of(CITES), u64::MAX);
 }
 
 /// One repair, with every reason, then nothing.
@@ -289,7 +476,8 @@ fn a_step_takes_one_repair_then_ends_with_nothing() {
             repaired: true,
             grounded: 0,
             outside_only: 0,
-            refused_for: 1,
+            dropped: 0,
+            refusals: counted(&[CITES_RESOLVE]),
         })
     );
     assert!(
@@ -307,7 +495,27 @@ fn a_step_takes_one_repair_then_ends_with_nothing() {
             repaired: true,
             grounded: 1,
             outside_only: 0,
-            refused_for: 0,
+            dropped: 0,
+            refusals: Refusals::default(),
+        })
+    );
+
+    // A claim dropped is counted, by its rule (#792).
+    let one_dropped = r#"{"claims": [
+        {"text": "t", "cites": [{"handle": "memory:k1"}]},
+        {"text": "u", "cites": []}
+    ]}"#;
+    let mut partly = Step::new();
+    let done = partly.take::<Note>(one_dropped, &kept);
+    assert_eq!(
+        GateRecord::of(&done, partly.attempt()),
+        Some(GateRecord {
+            outcome: GateOutcome::Proposed,
+            repaired: false,
+            grounded: 1,
+            outside_only: 0,
+            dropped: 1,
+            refusals: counted(&[CITES]),
         })
     );
 
@@ -320,7 +528,8 @@ fn a_step_takes_one_repair_then_ends_with_nothing() {
             repaired: false,
             grounded: 0,
             outside_only: 0,
-            refused_for: 0,
+            dropped: 0,
+            refusals: Refusals::default(),
         })
     );
     let outside = r#"{"claims": [{"text": "t", "cites": [{"handle": "message:c1/m2"}]}]}"#;
@@ -584,23 +793,62 @@ fn a_seats_ending_is_said_in_one_fixed_form() {
             Ended::Finished {
                 output: String::from("{}"),
                 repaired: true,
+                trail: None,
             },
             json!({"ending": "finished", "output": "{}", "repaired": true}),
         ),
         (
+            Ended::Finished {
+                output: String::from("{}"),
+                repaired: true,
+                trail: Some(Trail {
+                    read: 3,
+                    refused: vec![String::from("cites")],
+                }),
+            },
+            json!({"ending": "finished", "output": "{}", "repaired": true,
+                   "trail": {"read": 3, "refused": ["cites"]}}),
+        ),
+        (
             Ended::Failed {
                 reasons: vec![String::from("r")],
+                trail: None,
             },
             json!({"ending": "failed", "reasons": ["r"]}),
         ),
-        (Ended::Unfinished, json!({"ending": "unfinished"})),
+        (
+            Ended::Failed {
+                reasons: vec![String::from("r")],
+                trail: Some(Trail::default()),
+            },
+            json!({"ending": "failed", "reasons": ["r"], "trail": {"read": 0}}),
+        ),
+        (
+            Ended::Unfinished { trail: None },
+            json!({"ending": "unfinished"}),
+        ),
+        (
+            Ended::Unfinished {
+                trail: Some(Trail {
+                    read: 1,
+                    refused: Vec::new(),
+                }),
+            },
+            json!({"ending": "unfinished", "trail": {"read": 1}}),
+        ),
     ];
     for (ended, said) in cases {
+        let read = ended.trail().map(|trail| trail.read);
+        let kept = said
+            .pointer("/trail/read")
+            .and_then(serde_json::Value::as_u64);
+        assert_eq!(read.map(|read| u64::try_from(read).unwrap()), kept);
         assert_eq!(serde_json::to_value(&ended).unwrap(), said);
         assert_eq!(serde_json::from_value::<Ended>(said).unwrap(), ended);
     }
     for off in [
         json!({"ending": "finished", "output": "{}", "repaired": false, "applied": true}),
+        json!({"ending": "finished", "output": "{}", "repaired": false, "trail": {"said": "x"}}),
         json!({"ending": "applied"}),
         json!({"output": "{}", "repaired": false}),
     ] {
@@ -641,7 +889,30 @@ fn an_output_is_held_to_what_its_cell_can_print() {
     let broken = format!("not json{}", " ".repeat(MAX_OUTPUT_BYTES));
     let Refused(reasons) = check::<Note>(&broken, &snapshot()).unwrap_err();
     assert_eq!(reasons.len(), 2, "{reasons:?}");
-    assert_eq!((MAX_ENDED_BYTES, MAX_OUTPUT_BYTES), (16 * 1024, 8128));
+    assert_eq!((MAX_ENDED_BYTES, MAX_OUTPUT_BYTES), (16 * 1024, 8064));
+}
+
+/// The most a step can say of what it did: every record read, and every
+/// rule broken.
+fn full_trail() -> Trail {
+    Trail {
+        read: MAX_RECORDS,
+        refused: RULES
+            .into_iter()
+            .chain(["unknown"])
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+#[test]
+fn a_trails_rules_are_only_those_known() {
+    let trail = Trail {
+        read: 0,
+        refused: vec![String::from(CITES), String::from("My dog is Rook.")],
+    };
+    assert_eq!(trail.broke().to_string(), "cites, unknown");
+    assert_eq!(Trail::default().broke(), Broke::default());
 }
 
 /// #804: any output the budget allows prints within the bound, even one
@@ -658,6 +929,7 @@ fn an_output_at_its_budget_prints_within_the_bound() {
         let ended = Ended::Finished {
             output,
             repaired: true,
+            trail: Some(full_trail()),
         };
         assert!(
             ended.printed_bytes() <= MAX_ENDED_BYTES,
@@ -669,15 +941,20 @@ fn an_output_at_its_budget_prints_within_the_bound() {
     let empty = Ended::Finished {
         output: String::new(),
         repaired: false,
+        trail: Some(full_trail()),
     };
     assert!(empty.printed_bytes() <= FINISHED_WRAPPING_BYTES);
+}
+
+const fn refused(reasons: Vec<String>, trail: Option<Trail>) -> Ended {
+    Ended::Failed { reasons, trail }
 }
 
 /// A refused step's reasons: none for any other ending.
 fn reasons_of(ended: &Ended) -> Vec<String> {
     match ended {
-        Ended::Failed { reasons } => reasons.clone(),
-        Ended::Finished { .. } | Ended::Unfinished => Vec::new(),
+        Ended::Failed { reasons, .. } => reasons.clone(),
+        Ended::Finished { .. } | Ended::Unfinished { .. } => Vec::new(),
     }
 }
 
@@ -687,7 +964,7 @@ fn reasons_of(ended: &Ended) -> Vec<String> {
 fn a_refused_steps_reasons_fit_the_bound() {
     // Reasons of control characters, each printed in six bytes.
     let wide = "\u{1}".repeat(MAX_REASON_BYTES * 2);
-    let fitted = Ended::failed(vec![wide; MAX_REASONS + 4]);
+    let fitted = Ended::failed(vec![wide; MAX_REASONS + 4], None);
     assert!(
         fitted.printed_bytes() <= MAX_ENDED_BYTES,
         "{}",
@@ -703,39 +980,37 @@ fn a_refused_steps_reasons_fit_the_bound() {
     // One more would be past the bound.
     let mut more = reasons;
     more.push("\u{1}".repeat(MAX_REASON_BYTES));
-    assert!(Ended::Failed { reasons: more }.printed_bytes() > MAX_ENDED_BYTES);
+    assert!(refused(more, None).printed_bytes() > MAX_ENDED_BYTES);
     // Cut at a character, never inside one.
     let crabs = "\u{1F980}".repeat(MAX_REASON_BYTES);
-    let reasons = reasons_of(&Ended::failed(vec![crabs]));
+    let reasons = reasons_of(&Ended::failed(vec![crabs], None));
     assert_eq!(reasons.first().map(String::len), Some(MAX_REASON_BYTES));
     let odd = format!("a{}", "\u{1F980}".repeat(MAX_REASON_BYTES));
-    let reasons = reasons_of(&Ended::failed(vec![odd]));
+    let reasons = reasons_of(&Ended::failed(vec![odd], None));
     assert_eq!(reasons.first().map(String::len), Some(MAX_REASON_BYTES - 3));
     // Reasons that print at exactly the bound are kept whole.
     let mut exact = vec!["\u{1}".repeat(MAX_REASON_BYTES); 5];
     loop {
         let mut with = exact.clone();
         with.push(String::new());
-        let gap = MAX_ENDED_BYTES - Ended::Failed { reasons: with }.printed_bytes();
+        let gap = MAX_ENDED_BYTES - refused(with, None).printed_bytes();
         if gap <= MAX_REASON_BYTES {
             exact.push("a".repeat(gap));
             break;
         }
         exact.push("a".repeat(MAX_REASON_BYTES));
     }
-    let whole = Ended::Failed {
-        reasons: exact.clone(),
-    };
+    let whole = refused(exact.clone(), None);
     assert_eq!(whole.printed_bytes(), MAX_ENDED_BYTES);
-    assert_eq!(Ended::failed(exact), whole);
+    assert_eq!(Ended::failed(exact.clone(), None), whole);
+    // What it did is part of the line, and never what's let go.
+    let with = Ended::failed(exact.clone(), Some(full_trail()));
+    assert!(with.printed_bytes() <= MAX_ENDED_BYTES);
+    assert_eq!(reasons_of(&with).len(), exact.len() - 1);
+    assert!(matches!(&with, Ended::Failed { trail: Some(trail), .. } if *trail == full_trail()));
     // Short reasons are kept as they are, up to how many are said.
-    let short = Ended::failed(vec![String::from("r"); MAX_REASONS + 1]);
-    assert_eq!(
-        short,
-        Ended::Failed {
-            reasons: vec![String::from("r"); MAX_REASONS]
-        }
-    );
+    let short = Ended::failed(vec![String::from("r"); MAX_REASONS + 1], None);
+    assert_eq!(short, refused(vec![String::from("r"); MAX_REASONS], None));
     assert_eq!(MAX_REASON_BYTES, 512);
 }
 

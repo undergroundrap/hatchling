@@ -124,11 +124,12 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         // Refused twice by its own check, or handed nothing back (#799).
         Some(said @ ("refuse" | "unfinished")) => {
             let ended = if said == "refuse" {
-                hatchling_core::seat::Ended::Failed {
-                    reasons: vec![String::from("refused"), String::from("again")],
-                }
+                hatchling_core::seat::Ended::failed(
+                    vec![String::from("refused"), String::from("again")],
+                    None,
+                )
             } else {
-                hatchling_core::seat::Ended::Unfinished
+                hatchling_core::seat::Ended::Unfinished { trail: None }
             };
             return printed(out, &ended);
         }
@@ -150,9 +151,10 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
             hatchling_core::seat::Ended::Finished {
                 output: serde_json::json!({"no_change": true}).to_string(),
                 repaired: false,
+                trail: None,
             }
         } else {
-            hatchling_core::seat::Ended::Unfinished
+            hatchling_core::seat::Ended::Unfinished { trail: None }
         };
         return printed(out, &ended);
     }
@@ -182,6 +184,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
         let ended = hatchling_core::seat::Ended::Finished {
             output,
             repaired: false,
+            trail: None,
         };
         return printed(out, &ended);
     }
@@ -199,6 +202,7 @@ fn seat(out: &mut impl std::io::Write) -> ExitCode {
     let ended = hatchling_core::seat::Ended::Finished {
         output: output.to_string(),
         repaired: false,
+        trail: None,
     };
     printed(out, &ended)
 }

@@ -746,6 +746,22 @@ pub(crate) fn waiting_corrections(
     waiting
 }
 
+/// What's answered when nothing more can wait for the owner.
+const QUEUE_FULL: &str =
+    "too many things already wait on the owner's Memory page: ask again once they've looked";
+
+/// How many things may wait for the owner before the memory loop adds none.
+///
+/// The places left of [`crate::review_queue::MAX_ITEMS`] are for what the
+/// agent is asked to keep in a chat, and by a scheduled run (#800).
+pub const LOOP_WAITING_ROOM: usize = 192;
+
+/// Whether what `run` proposes has a place, `waiting` things waiting
+/// already: the memory loop's doesn't past [`LOOP_WAITING_ROOM`].
+fn has_a_place(run: Option<&str>, waiting: usize) -> bool {
+    waiting < LOOP_WAITING_ROOM || !run.is_some_and(|run| run.starts_with(LOOP_RUN))
+}
+
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
 /// from words `heard` so, in a conversation given no paste when
 /// `unpasted`, with the store `key` opens: what the agent is told, or none
@@ -767,6 +783,13 @@ pub(crate) fn wait_for_review(
             && same_words(&item.change, &proposal.content)
     }) {
         return Some(MemoryResult::Proposed);
+    }
+    let still = waiting
+        .iter()
+        .filter(|item| item.state == hatchling_core::ui::ReviewState::Waiting)
+        .count();
+    if !has_a_place(from.run.as_deref(), still) {
+        return Some(unasked(QUEUE_FULL));
     }
     let evidence: Vec<String> = [
         from.run.as_ref().map(|run| format!("run:{run}")),
@@ -841,9 +864,7 @@ pub(crate) fn wait_for_review(
             }
             Some(MemoryResult::Proposed)
         }
-        Ok(crate::review_queue::Proposed::Full) => Some(unasked(
-            "too many things already wait on the owner's Memory page: ask again once they've looked",
-        )),
+        Ok(crate::review_queue::Proposed::Full) => Some(unasked(QUEUE_FULL)),
         Ok(crate::review_queue::Proposed::Refused(why)) => {
             tracing::warn!(
                 why,
@@ -1999,6 +2020,77 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// #800: past so many things waiting, the memory loop's own proposals
+    /// have no place, and a run's or a chat's still do; decided ones don't
+    /// count.
+    #[test]
+    fn the_loops_proposals_leave_places_for_the_agents_own() {
+        use crate::review_queue::{MAX_ITEMS, Proposal, Proposed, decide, propose};
+        let looped = by_loop("run-1");
+        for (run, waiting, place) in [
+            (Some(looped.as_str()), LOOP_WAITING_ROOM - 1, true),
+            (Some(looped.as_str()), LOOP_WAITING_ROOM, false),
+            (Some("run-1"), LOOP_WAITING_ROOM, true),
+            (None, LOOP_WAITING_ROOM, true),
+        ] {
+            assert_eq!(has_a_place(run, waiting), place, "{run:?} {waiting}");
+        }
+        assert_eq!((LOOP_WAITING_ROOM, MAX_ITEMS), (192, 256));
+
+        let (mut config, dir) = config("loop-places", &[]);
+        config.scheduler.root = dir.join("schedules");
+        let key = hatchling_vault::MasterKey::generate().unwrap();
+        let owners = config.scheduler.owners();
+        let now = hatchling_scheduler::Timestamp::now();
+        let cited = [String::from("run:run-1")];
+        let mut last = None;
+        for at in 0..LOOP_WAITING_ROOM {
+            let queued = propose(
+                &owners,
+                &key,
+                &Proposal {
+                    proposed_by: ASKED_BY_RUN,
+                    kind: hatchling_core::ui::ReviewKind::Remember,
+                    target: None,
+                    change: &format!("fact {at}"),
+                    why: "Asked.",
+                    evidence: &cited,
+                },
+                now,
+            )
+            .unwrap();
+            if let Proposed::Queued(id) = queued {
+                last = Some(id);
+            }
+        }
+        let ask = |run: &str, words: &str| {
+            let from = ProposedIn {
+                run: Some(run.to_owned()),
+                chat: None,
+            };
+            let proposal = crate::memory_proposal::Checked::owner(words);
+            matches!(
+                wait_for_review(&config, &key, &proposal, &from, Heard::Outside, false),
+                Some(MemoryResult::Proposed)
+            )
+        };
+        let full = ask(&looped, "Pepper is a cat.");
+        let runs = ask("run-1", "Rook is a dog.");
+        // Two decided: one place is the loop's again.
+        let newest = crate::review_queue::list(&owners, &key).unwrap();
+        for id in [
+            last.as_deref(),
+            newest.first().map(|item| item.item_id.as_str()),
+        ] {
+            let _ = decide(&owners, &key, id.unwrap(), false, now).unwrap();
+        }
+        let again = ask(&looped, "Pepper is a cat.");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!full);
+        assert!(runs);
+        assert!(again);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::seat::Record;
+use crate::seat::{Finish, Record};
 
 fn record(handle: &str, origin: Origin, text: &str) -> Record {
     Record {
@@ -252,8 +252,8 @@ fn the_seats_reasons_and_the_claims_are_said_together() {
         bare(check(&output, &snapshot()).unwrap_err().0),
         [
             "claim 0: message:c9/1-owner isn't among the records you were given",
-            "claim 1: message:c1/4-owner doesn't say what's quoted from it",
             "claim 0: memory:user/m9 isn't among the records you were given",
+            "claim 1: message:c1/4-owner doesn't say what's quoted from it",
             "claim 1: its words are empty",
         ]
     );
@@ -264,6 +264,74 @@ fn the_seats_reasons_and_the_claims_are_said_together() {
         check(&output, &snapshot()).unwrap_err().0.len(),
         seat::MAX_REASONS
     );
+}
+
+/// #792: a claim of the wrong shape is let go by its rule, and the good
+/// ones go on; one that names a record it wasn't given refuses them all,
+/// also when it doesn't read as a claim.
+#[test]
+fn a_slip_costs_its_claim_and_an_invented_target_costs_them_all() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let with = |bad: &serde_json::Value| json!({"claims": [bad, good]}).to_string();
+    let cites = json!([owner_quote()]);
+    for (bad, rule) in [
+        (
+            json!({"claim": "merge", "memories": ["memory:user/m1"], "keep": "memory:user/m1", "cites": cites}),
+            Rule::MergeShape,
+        ),
+        (
+            json!({"claim": "correct", "memory": "message:c1/4-owner", "words": "w", "cites": cites}),
+            Rule::TargetsMemories,
+        ),
+        (
+            json!({"claim": "check", "memory": "memory:user/m3", "why": " ", "cites": cites}),
+            Rule::WordsFit,
+        ),
+        (
+            json!({"claim": "remove", "memory": "memory:user/m3", "cites": cites}),
+            Rule::Shape,
+        ),
+    ] {
+        let checked = check(&with(&bad), &snapshot()).unwrap();
+        assert_eq!(checked.grounded.len(), 1, "{bad}");
+        assert_eq!(
+            checked.dropped,
+            [seat::Broke::named([rule.name()])],
+            "{bad}"
+        );
+    }
+    for bad in [
+        // A merge that's too short, too: the invented one still counts.
+        json!({"claim": "merge", "memories": ["memory:user/m9"], "keep": "memory:user/m9", "cites": cites}),
+        json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": "memory:user/m9", "cites": cites}),
+        json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m1", "m2"], "keep": "memory:user/m1", "cites": cites}),
+        json!({"claim": "correct", "memory": "memory:user/m9", "words": "", "cites": cites}),
+        // Not claims as they're written.
+        json!({"claim": "remove", "memory": "memory:user/m9", "cites": cites}),
+        json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m9"], "cites": cites}),
+        json!({"claim": "merge", "memories": [], "keep": "memory:user/m9", "words": "w", "cites": cites}),
+    ] {
+        let Refused(reasons) = check(&with(&bad), &snapshot()).unwrap_err();
+        assert!(
+            reasons
+                .first()
+                .is_some_and(|reason| reason.starts_with("targets_memories: claim 0: ")),
+            "{bad}: {reasons:?}"
+        );
+    }
+}
+
+/// #792: the seat is told what a slip costs, and what an invention does.
+#[test]
+fn the_assignment_says_what_a_mistake_costs() {
+    let said = assignment();
+    assert!(said.contains("A mistake in one claim drops only that claim when others are good, but a handle you weren't given, or a quote its record doesn't say, refuses them all."));
+    assert!(
+        Rule::QuoteVerbatim
+            .said()
+            .contains("Only spacing, and curly or plain quotes and dashes, may differ.")
+    );
+    assert!(said.contains("many in one call"));
 }
 
 #[test]
@@ -423,23 +491,23 @@ fn every_rule_a_check_holds_is_one_the_assignment_says() {
         "keep": "memory:user/m1", "cites": [{"handle": "memory:user/m1"}]}))
         .unwrap();
     assert_eq!(
-        merge.shape(&snapshot()).map_err(|(rule, _)| rule),
-        Err(Rule::MergeShape)
+        merge.shaped(&snapshot()).map_err(|fault| fault.rule),
+        Err(Rule::MergeShape.name())
     );
     let correct: LoopClaim =
         serde_json::from_value(json!({"claim": "correct", "memory": "message:c1/4-owner",
         "words": "x", "cites": []}))
         .unwrap();
     assert_eq!(
-        correct.shape(&snapshot()).map_err(|(rule, _)| rule),
-        Err(Rule::TargetsMemories)
+        correct.shaped(&snapshot()).map_err(|fault| fault.rule),
+        Err(Rule::TargetsMemories.name())
     );
     let keep: LoopClaim =
         serde_json::from_value(json!({"claim": "keep", "words": "", "kind": "owner", "cites": []}))
             .unwrap();
     assert_eq!(
-        keep.shape(&snapshot()).map_err(|(rule, _)| rule),
-        Err(Rule::WordsFit)
+        keep.shaped(&snapshot()).map_err(|fault| fault.rule),
+        Err(Rule::WordsFit.name())
     );
     // Every rule is said once, in its order.
     let rules = said.split("The rules").nth(1).unwrap_or_default();

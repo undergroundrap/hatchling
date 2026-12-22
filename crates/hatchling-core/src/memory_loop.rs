@@ -15,14 +15,16 @@
 //! [`check`] holds an output to [`seat::check`] and then to the claims'
 //! own shape: every memory a claim targets must be one the seat was
 //! given, and a merge must name at least two, the one kept among them.
-//! A claim's words are bounded and never empty.
+//! A claim's words are bounded and never empty. A target it wasn't given
+//! refuses the whole output, as an invented citation does; any other
+//! mistake drops its claim, and the rest go on (#792).
 //!
 //! What applies is the broker's rule, not this module's: this only says
 //! an output is well formed and grounded in the snapshot.
 
 use serde::Deserialize;
 
-use crate::seat::{self, Checked, Cited, Claim, Finish, Handle, Origin, Refused, Snapshot};
+use crate::seat::{self, Checked, Cited, Claim, Fault, Handle, Origin, Refused, Snapshot};
 
 /// The longest a claim's words, or a check's reason, is.
 pub const MAX_WORDS_BYTES: usize = 2048;
@@ -52,8 +54,8 @@ pub enum Rule {
     Cites,
     /// Each cited handle is a record the seat was given.
     CitesResolve,
-    /// A quote is its record's own words, exactly, at most
-    /// [`seat::MAX_QUOTE_BYTES`].
+    /// A quote is its record's own words, spacing and the form of quotes
+    /// and dashes aside, at most [`seat::MAX_QUOTE_BYTES`].
     QuoteVerbatim,
     /// A merge names 2 to [`MAX_MERGED`] distinct memories, the one kept
     /// among them.
@@ -103,7 +105,7 @@ impl Rule {
     pub fn said(self) -> String {
         match self {
             Self::Shape => String::from(
-                "Hand back exactly the shapes above: a field or a claim they don't have is refused.",
+                "Hand back exactly the shapes above: a field or a kind of claim they don't have is refused.",
             ),
             Self::ClaimsOrNoChange => String::from(
                 "Hand back claims, or no_change: true when nothing needs changing, never both or neither.",
@@ -121,7 +123,7 @@ impl Rule {
                 String::from("Each handle you cite is one of the records you were given.")
             }
             Self::QuoteVerbatim => format!(
-                "A quote is its record's own words, exactly as written, at most {} bytes.",
+                "A quote is its record's own words, as written, at most {} bytes. Only spacing, and curly or plain quotes and dashes, may differ.",
                 seat::MAX_QUOTE_BYTES
             ),
             Self::MergeShape => format!(
@@ -143,7 +145,7 @@ impl Rule {
 pub fn assignment() -> String {
     Rule::ALL
         .iter()
-        .fold(format!("{TASK}\nThe rules, each checked: an output that breaks one is refused, and you're told which.\n"), |mut said, rule| {
+        .fold(format!("{TASK}\nThe rules, each checked: an output that breaks one is refused, and you're told which. A mistake in one claim drops only that claim when others are good, but a handle you weren't given, or a quote its record doesn't say, refuses them all.\n"), |mut said, rule| {
             said.push_str("- ");
             said.push_str(&rule.said());
             said.push('\n');
@@ -295,7 +297,70 @@ pub enum LoopClaim {
     },
 }
 
+/// What a merge, a correct or a check names, by its rule.
+const TARGET: &str = Rule::TargetsMemories.name();
+
+/// `said`, a memory `snapshot` holds.
+fn memory_in<'s>(said: &str, snapshot: &'s Snapshot) -> Result<&'s Handle, Fault> {
+    let handle = &snapshot.named(said, TARGET)?.handle;
+    if matches!(handle, Handle::Memory(_)) {
+        Ok(handle)
+    } else {
+        Err(Fault::mistake(TARGET, format!("{handle} isn't a memory")))
+    }
+}
+
+/// Whether `words` are words a claim may carry: `what` names them.
+fn words_fit(words: &str, what: &str) -> Result<(), Fault> {
+    let broken = |how: String| Fault::mistake(Rule::WordsFit.name(), how);
+    if words.trim().is_empty() {
+        return Err(broken(format!("its {what} are empty")));
+    }
+    if words.len() > MAX_WORDS_BYTES {
+        return Err(broken(format!(
+            "its {what} are over {MAX_WORDS_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a merge of `memories` into `keep` is one.
+fn merge_fits(memories: &[String], keep: &str, snapshot: &Snapshot) -> Result<(), Fault> {
+    let broken = |how: String| Fault::mistake(Rule::MergeShape.name(), how);
+    // An invented one first: it refuses more than this claim, whatever
+    // else is wrong with it.
+    for said in memories.iter().map(String::as_str).chain([keep]) {
+        snapshot.named(said, TARGET)?;
+    }
+    if memories.len() < 2 {
+        return Err(broken(String::from("a merge names at least two memories")));
+    }
+    if memories.len() > MAX_MERGED {
+        return Err(broken(format!(
+            "a merge names at most {MAX_MERGED} memories"
+        )));
+    }
+    let mut seen = Vec::with_capacity(memories.len());
+    for said in memories {
+        let handle = memory_in(said, snapshot)?;
+        if seen.contains(&handle) {
+            return Err(broken(format!("{handle} is named twice")));
+        }
+        seen.push(handle);
+    }
+    let kept = memory_in(keep, snapshot)?;
+    if !seen.contains(&kept) {
+        return Err(broken(format!(
+            "{kept}, the one kept, isn't among its memories"
+        )));
+    }
+    Ok(())
+}
+
 impl Claim for LoopClaim {
+    const TARGETS: &'static [(&'static str, &'static str)] =
+        &[("memories", TARGET), ("keep", TARGET), ("memory", TARGET)];
+
     fn cites(&self) -> &[Cited] {
         match self {
             Self::Merge { cites, .. }
@@ -304,73 +369,10 @@ impl Claim for LoopClaim {
             | Self::Keep { cites, .. } => cites,
         }
     }
-}
 
-/// Why a claim's shape is refused: the rule it breaks, and how.
-type Broken = (Rule, String);
-
-/// Whether `said` is a memory `snapshot` holds.
-fn memory_in(said: &str, snapshot: &Snapshot) -> Result<Handle, Broken> {
-    let broken = |how: String| (Rule::TargetsMemories, how);
-    let handle: Handle = said
-        .parse()
-        .map_err(|error| broken(format!("{said:?} isn't a handle: {error}")))?;
-    if !matches!(handle, Handle::Memory(_)) {
-        return Err(broken(format!("{handle} isn't a memory")));
-    }
-    if snapshot.get(&handle).is_none() {
-        return Err(broken(format!(
-            "{handle} isn't among the records you were given"
-        )));
-    }
-    Ok(handle)
-}
-
-/// Whether `words` are words a claim may carry: `what` names them.
-fn words_fit(words: &str, what: &str) -> Result<(), Broken> {
-    if words.trim().is_empty() {
-        return Err((Rule::WordsFit, format!("its {what} are empty")));
-    }
-    if words.len() > MAX_WORDS_BYTES {
-        return Err((
-            Rule::WordsFit,
-            format!("its {what} are over {MAX_WORDS_BYTES} bytes"),
-        ));
-    }
-    Ok(())
-}
-
-impl LoopClaim {
-    /// Why its targets and words aren't what its kind needs, if they
-    /// aren't.
-    fn shape(&self, snapshot: &Snapshot) -> Result<(), Broken> {
+    fn shaped(&self, snapshot: &Snapshot) -> Result<(), Fault> {
         match self {
-            Self::Merge { memories, keep, .. } => {
-                let broken = |how: String| (Rule::MergeShape, how);
-                if memories.len() < 2 {
-                    return Err(broken(String::from("a merge names at least two memories")));
-                }
-                if memories.len() > MAX_MERGED {
-                    return Err(broken(format!(
-                        "a merge names at most {MAX_MERGED} memories"
-                    )));
-                }
-                let mut seen = Vec::with_capacity(memories.len());
-                for said in memories {
-                    let handle = memory_in(said, snapshot)?;
-                    if seen.contains(&handle) {
-                        return Err(broken(format!("{handle} is named twice")));
-                    }
-                    seen.push(handle);
-                }
-                let kept = memory_in(keep, snapshot)?;
-                if !seen.contains(&kept) {
-                    return Err(broken(format!(
-                        "{kept}, the one kept, isn't among its memories"
-                    )));
-                }
-                Ok(())
-            }
+            Self::Merge { memories, keep, .. } => merge_fits(memories, keep, snapshot),
             Self::Correct { memory, words, .. } => {
                 memory_in(memory, snapshot)?;
                 words_fit(words, "words")
@@ -402,30 +404,13 @@ pub fn quotes_the_owner(cites: &[Cited], snapshot: &Snapshot) -> bool {
 }
 
 /// Checks `output`, the memory seat's `finish` JSON, against `snapshot`:
-/// [`seat::check`], then each claim's own shape.
+/// [`seat::check`], each claim's own shape with it.
 ///
 /// # Errors
 ///
-/// [`Refused`], with every reason from both, when either refuses it.
+/// [`Refused`], with every reason.
 pub fn check(output: &str, snapshot: &Snapshot) -> Result<Checked<LoopClaim>, Refused> {
-    let checked = seat::check::<LoopClaim>(output, snapshot);
-    let mut reasons = match &checked {
-        Ok(_) => Vec::new(),
-        Err(Refused(reasons)) => reasons.clone(),
-    };
-    if let Ok(finish) = serde_json::from_str::<Finish<LoopClaim>>(output) {
-        for (at, claim) in finish.claims.iter().enumerate().take(seat::MAX_CLAIMS) {
-            if let Err((rule, reason)) = claim.shape(snapshot) {
-                reasons.push(seat::named(rule.name(), &format!("claim {at}: {reason}")));
-            }
-        }
-    }
-    if reasons.is_empty() {
-        checked
-    } else {
-        reasons.truncate(seat::MAX_REASONS);
-        Err(Refused(reasons))
-    }
+    seat::check(output, snapshot)
 }
 
 #[cfg(test)]

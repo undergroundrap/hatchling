@@ -36,6 +36,7 @@ impl Store for Mem {
 struct Controls {
     outcome: Cell<Option<Outcome>>,
     stops: Cell<u32>,
+    more: Cell<bool>,
 }
 
 struct Fake(Rc<Controls>);
@@ -47,6 +48,10 @@ impl Run for Fake {
 
     fn stop(&mut self) {
         self.0.stops.set(self.0.stops.get() + 1);
+    }
+
+    fn more(&self) -> bool {
+        self.0.more.get()
     }
 }
 
@@ -525,6 +530,228 @@ fn a_loop_after_activity_waits_for_quiet_and_runs_once() {
         );
     }
     assert_eq!(rig.kept("goals").due, None);
+}
+
+const QUIET: i64 = 3600;
+
+/// The memory loop, as the broker has it: an hour after activity, and only
+/// with some.
+fn quiet_loop() -> Vec<Loop> {
+    vec![Loop {
+        name: "memory",
+        cadence: Cadence::AfterActivity { quiet_secs: QUIET },
+        needs_activity: true,
+    }]
+}
+
+/// [`quiet_loop`]'s first run, started an hour after activity at [`T0`]:
+/// the rig, and when.
+fn after_a_chat() -> (Rig, i64) {
+    let mut rig = Rig::new(quiet_loop());
+    rig.clock.activity(at(T0), &*rig.store).unwrap();
+    let start = T0 + QUIET;
+    assert!(rig.tick(start, open()).started.is_some());
+    (rig, start)
+}
+
+impl Rig {
+    /// Ends the run in flight at `second`, leaving `more` or not.
+    fn end(&mut self, second: i64, outcome: Outcome, more: bool) {
+        self.starts.last().more.set(more);
+        self.finish(outcome);
+        let report = self.tick(second, open());
+        assert_eq!(report.ended, Some((String::from("memory"), outcome)));
+    }
+
+    /// Ticks each minute from `from` until `to`: when a run started, each
+    /// ended at once with `more` left.
+    fn minutes(&mut self, from: i64, to: i64, more: bool) -> Vec<i64> {
+        let mut starts = Vec::new();
+        let mut now = from;
+        while now < to {
+            if self.tick(now, open()).started.is_some() {
+                starts.push(now);
+                self.starts.last().more.set(more);
+                self.finish(Outcome::Done);
+            }
+            now += 60;
+        }
+        starts
+    }
+}
+
+/// #798: a run that left more is carried on without new activity, a pause
+/// after it ended, until one leaves none.
+#[test]
+fn a_run_that_left_more_is_carried_on_until_none_is_left() {
+    let (mut rig, start) = after_a_chat();
+    let ended = start + 60;
+    rig.end(ended, Outcome::Done, true);
+    let next = ended + 60 + CARRY_ON_SECS;
+    assert!(rig.kept("memory").more);
+    assert_eq!(rig.tick(ended + 60, open()).started, None);
+    assert_eq!(rig.kept("memory").due, Some(next));
+    assert_eq!(rig.tick(next - 1, open()).started, None, "a pause first");
+    let report = rig.tick(next, open());
+    assert!(report.started.is_some());
+    let kept = rig.kept("memory");
+    assert!(!kept.more, "until this one says so too");
+    assert_eq!(kept.carried.left(MAX_CARRIED_A_DAY, next), 7);
+    // This one leaves none: the loop waits for activity again.
+    rig.end(next + 60, Outcome::Done, false);
+    assert!(
+        rig.minutes(next + 120, next + 3 * HOUR, false).is_empty(),
+        "nothing left"
+    );
+    assert_eq!(rig.kept("memory").due, None);
+    assert_eq!(CARRY_ON_SECS, 600);
+}
+
+/// #798: runs without new activity are so many a day, the next once a day
+/// has passed since the first of them; ones activity starts aren't counted.
+#[test]
+fn a_backlog_is_carried_on_only_so_many_times_a_day() {
+    let (mut rig, start) = after_a_chat();
+    rig.end(start + 60, Outcome::Done, true);
+    let day = crate::spent::DAY_SECS;
+    let starts = rig.minutes(start + 120, start + day - 3 * HOUR, true);
+    assert_eq!(starts.len(), MAX_CARRIED_A_DAY);
+    assert_eq!(MAX_CARRIED_A_DAY, 8);
+    let first = starts.first().copied().unwrap();
+    let kept = rig.kept("memory");
+    assert_eq!((kept.due, kept.more), (Some(first + day), true));
+    assert_eq!(kept.outcome, Some(Outcome::Done), "not nothing new");
+    // A chat meanwhile still has its run, an hour after it.
+    let chat = start + day - 2 * HOUR;
+    rig.clock.activity(at(chat), &*rig.store).unwrap();
+    assert!(rig.tick(chat + QUIET, open()).started.is_some());
+    assert_eq!(rig.kept("memory").carried, kept.carried, "not one of them");
+    rig.end(chat + QUIET + 60, Outcome::Done, true);
+    // And none past the bound till the first is a day old.
+    let again = rig.minutes(chat + QUIET + 120, first + day + 60, true);
+    assert_eq!(again, [first + day]);
+}
+
+/// #798: a clock set back gives no more runs without activity.
+#[test]
+fn a_clock_set_back_gives_no_more_runs_on_a_backlog() {
+    let (mut rig, start) = after_a_chat();
+    rig.end(start + 60, Outcome::Done, true);
+    let starts = rig.minutes(start + 120, start + 6 * HOUR, true);
+    assert_eq!(starts.len(), MAX_CARRIED_A_DAY);
+    let day = crate::spent::DAY_SECS;
+    let back = start - 10 * day;
+    if let Some(kept) = rig.store.state.borrow_mut().loops.get_mut("memory") {
+        kept.due = Some(back);
+        kept.activity = Some(back - 1);
+        kept.started = Some(back);
+    }
+    assert_eq!(rig.tick(back, open()).started, None);
+    assert_eq!(rig.kept("memory").due, Some(back + day));
+}
+
+/// #798: what's left waits while the owner chats or has paused, and new
+/// activity pushes it back to an hour after.
+#[test]
+fn a_backlog_waits_for_the_owner() {
+    let (mut rig, start) = after_a_chat();
+    rig.end(start + 60, Outcome::Done, true);
+    let _ = rig.tick(start + 120, open());
+    let due = rig.kept("memory").due.unwrap();
+    let paused = Gate {
+        paused: true,
+        ..Gate::default()
+    };
+    let chatting = Gate {
+        chat_active: true,
+        ..Gate::default()
+    };
+    for held in [paused, chatting] {
+        assert_eq!(rig.tick(due, held).started, None);
+        assert_eq!(rig.tick(due + HOUR, held).started, None);
+    }
+    let chat = due + HOUR;
+    rig.clock.activity(at(chat), &*rig.store).unwrap();
+    let starts = rig.minutes(chat, chat + QUIET + 60, false);
+    assert_eq!(starts, [chat + QUIET]);
+    assert!(rig.kept("memory").carried.is_empty(), "the chat's own run");
+}
+
+/// #798: a run cut short left what it was reading. Stopped by the pause,
+/// it runs again as soon as that ends; left by an earlier broker, after a
+/// pause. Each is one of the day's.
+#[test]
+fn a_run_cut_short_is_carried_on() {
+    let (mut rig, start) = after_a_chat();
+    let paused = Gate {
+        paused: true,
+        ..Gate::default()
+    };
+    let _ = rig.tick(start + 60, paused);
+    rig.finish(Outcome::Stopped);
+    let _ = rig.tick(start + 120, paused);
+    assert_eq!(rig.tick(start + HOUR, paused).started, None);
+    let resumed = start + HOUR + 60;
+    assert!(rig.tick(resumed, open()).started.is_some());
+    let left = rig.kept("memory").carried.left(MAX_CARRIED_A_DAY, resumed);
+    assert_eq!(left, 7);
+    // The broker stops, and a new one starts with the same store.
+    let restart = resumed + 60;
+    rig.clock = Clock::new(quiet_loop());
+    let report = rig.tick(restart, open());
+    assert_eq!(report.interrupted, Some(String::from("memory")));
+    assert_eq!(report.started, None);
+    let starts = rig.minutes(restart + 60, restart + 2 * HOUR, false);
+    assert_eq!(starts, [restart + CARRY_ON_SECS]);
+}
+
+/// #798: a run that failed is carried on only when it says it got
+/// somewhere; one that couldn't start isn't. Both wait for activity.
+#[test]
+fn a_run_that_got_nowhere_waits_for_activity() {
+    for more in [false, true] {
+        let (mut rig, start) = after_a_chat();
+        rig.end(start + 60, Outcome::Failed, more);
+        let later = rig.minutes(start + 120, start + 6 * HOUR, false);
+        assert_eq!(later.len(), usize::from(more), "{more}");
+    }
+    let (mut rig, start) = after_a_chat();
+    rig.end(start + 60, Outcome::Done, true);
+    let _ = rig.tick(start + 120, open());
+    let due = rig.kept("memory").due.unwrap();
+    rig.starts.refuse.set(true);
+    assert_eq!(
+        rig.tick(due, open()).ended,
+        Some((String::from("memory"), Outcome::Failed))
+    );
+    rig.starts.refuse.set(false);
+    assert!(rig.minutes(due + 60, due + 6 * HOUR, false).is_empty());
+}
+
+/// #798: turned off, a backlog isn't carried on; turned back on, it is,
+/// and not there and then.
+#[test]
+fn a_backlog_isnt_carried_on_while_the_loop_is_off() {
+    let (mut rig, start) = after_a_chat();
+    rig.end(start + 60, Outcome::Done, true);
+    rig.store.state.borrow_mut().off = true;
+    let on = start + 3 * HOUR;
+    assert!(rig.minutes(start + 120, on, false).is_empty());
+    rig.store.state.borrow_mut().off = false;
+    assert_eq!(rig.minutes(on, on + HOUR, false), [on + CARRY_ON_SECS]);
+}
+
+/// #798: a loop that doesn't need activity keeps its own cadence, whatever
+/// its run says it left.
+#[test]
+fn a_loop_on_its_own_cadence_isnt_carried_on() {
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let _ = rig.tick(T0 + HOUR, open());
+    rig.end(T0 + HOUR + 60, Outcome::Done, true);
+    let starts = rig.minutes(T0 + HOUR + 120, T0 + 2 * HOUR + 60, true);
+    assert_eq!(starts, [T0 + 2 * HOUR]);
+    assert!(rig.kept("memory").carried.is_empty());
 }
 
 /// A loop an earlier broker left running is of unknown outcome: noted as

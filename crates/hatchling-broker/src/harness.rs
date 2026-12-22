@@ -4125,6 +4125,7 @@ mod tests {
                 ("harness-claude-code", Outcome::Allowed),
                 ("harness-codex-cli", Outcome::NotFound),
                 ("harness-codex-cli", Outcome::Allowed),
+                ("harness-codex-cli", Outcome::Allowed),
                 ("harness-claude-code", Outcome::Failed),
             ]
             .map(|(name, outcome)| (

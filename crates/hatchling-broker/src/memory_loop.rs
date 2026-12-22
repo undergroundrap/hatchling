@@ -5,8 +5,10 @@
 //! - **The snapshot.** Each memory the agent recalls, under
 //!   `memory:<scope>/<id>`, with a [`fingerprint`] apply rechecks: the
 //!   owner's words when they approved it, the agent's when it was kept
-//!   automatically. Then the conversation the loop hasn't read yet, each
-//!   exchange as the owner's message and the agent's answer.
+//!   automatically. When they don't all fit, the newest, and the older ones
+//!   in turn across runs ([`crate::memory_turns`], #798). Then the
+//!   conversation the loop hasn't read yet, each exchange as the owner's
+//!   message and the agent's answer.
 //! - **The rule** ([`judge`]), for each claim the seat check passed:
 //!   - a claim whose every source is outside content is dropped;
 //!   - a merge of memories of different kinds is dropped; one of a kind
@@ -19,7 +21,9 @@
 //!     want the agent to work, waits for them;
 //!   - a keep from a conversation that read from outside waits, as does
 //!     one past the day's automatic keeps;
-//!   - a check applies: it only sets the day to ask.
+//!   - a check applies: it only sets the day to ask. At most
+//!     [`MAX_CHECKS_PER_RUN`] a run and [`MAX_CHECKS_PER_DAY`] a day do
+//!     (#800), so a confused model can't bury the owner in questions.
 //!
 //! Nothing here writes. Apply is slice 2's.
 
@@ -34,6 +38,7 @@ use hatchling_memory::{MemoryItem, MemoryKind};
 use sha2::{Digest as _, Sha256};
 
 use crate::memory_proposal::{Asked, Replaced, Unfit};
+use crate::memory_turns::{One, Turn, shown};
 
 /// The loop's name, on the background clock and in the owner's settings.
 pub const LOOP: &str = "memory";
@@ -140,55 +145,52 @@ pub struct Given {
     pub memories: BTreeMap<Handle, (String, MemoryItem)>,
     /// The slot of the last exchange read, if any was.
     pub read_to: Option<u64>,
+    /// How far through the older memories it got (#798): none when all of
+    /// them fit.
+    pub looked_to: Option<Turn>,
 }
 
 /// The snapshot of `memories` and of `exchanges` in `conversation`.
 ///
 /// Each memory comes with its listed id, `<scope>/<id>`, and each exchange
 /// with its slot, the oldest first, all after the last the loop read.
-/// Within the seat's bounds: at most [`MAX_MEMORIES`] memories, the
-/// newest kept, within half of [`MAX_SNAPSHOT_BYTES`], and as many of the
-/// oldest exchanges as the rest allows, so those left are read next time.
+/// Within the seat's bounds: at most [`MAX_MEMORIES`] memories, within half
+/// of [`MAX_SNAPSHOT_BYTES`], and as many of the oldest exchanges as the
+/// rest allows, so those left are read next time.
 #[must_use]
 pub fn snapshot(
     memories: &[(String, MemoryItem)],
     conversation: &str,
     exchanges: &[(u64, ChatExchange)],
 ) -> (Snapshot, Given) {
-    snapshot_within(memories, conversation, exchanges, MAX_SNAPSHOT_BYTES)
+    snapshot_within(memories, None, conversation, exchanges, MAX_SNAPSHOT_BYTES)
 }
 
-/// [`snapshot`], within `budget` bytes rather than [`MAX_SNAPSHOT_BYTES`].
-///
-/// Memories take at most half of it, and each record's text a quarter, so
-/// a small window still reads a few exchanges at a time (#807).
-#[must_use]
-pub fn snapshot_within(
-    memories: &[(String, MemoryItem)],
-    conversation: &str,
-    exchanges: &[(u64, ChatExchange)],
-    budget: usize,
-) -> (Snapshot, Given) {
-    let budget = budget.min(MAX_SNAPSHOT_BYTES);
-    let text_bytes = MAX_RECORD_BYTES.min(budget / 4);
+/// A memory a run may be shown: its record, what that costs, its listed id
+/// and itself.
+type Shown<'m> = (Record, usize, &'m (String, MemoryItem));
+
+/// Each of `memories` as a record of at most `text_bytes` of text, the
+/// newest first, each handle once.
+fn memory_records(memories: &[(String, MemoryItem)], text_bytes: usize) -> Vec<Shown<'_>> {
     let mut newest: Vec<&(String, MemoryItem)> = memories.iter().collect();
     newest.sort_by(|a, b| {
         b.1.updated_at_secs
             .cmp(&a.1.updated_at_secs)
             .then_with(|| a.0.cmp(&b.0))
     });
-    let mut records = Vec::new();
-    let mut given = Given::default();
-    let mut spent = 0_usize;
-    for (id, item) in newest.into_iter().take(MAX_MEMORIES) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut records = Vec::with_capacity(newest.len());
+    for memory in newest {
+        let (id, item) = memory;
         let Ok(handle) = format!("memory:{id}").parse::<Handle>() else {
             continue;
         };
-        if given.memories.contains_key(&handle) {
+        if !seen.insert(handle.clone()) {
             continue;
         }
         let record = Record {
-            handle: handle.clone(),
+            handle,
             fingerprint: fingerprint(item),
             origin: if item.approved_by_owner() {
                 Origin::Owner
@@ -201,54 +203,102 @@ pub fn snapshot_within(
                 text_bytes,
             ),
         };
-        let costs = spent.saturating_add(cost(&record));
-        if costs > budget / 2 {
-            break;
-        }
-        spent = costs;
-        records.push(record);
-        given.memories.insert(handle, (id.clone(), item.clone()));
+        let costs = cost(&record);
+        records.push((record, costs, memory));
     }
-    for (slot, exchange) in exchanges {
+    records
+}
+
+/// The exchange numbered `slot` of `conversation`, as the owner's message
+/// and the agent's answer, each of at most `text_bytes` of text, and what
+/// the two cost: none when it can't be named.
+fn exchange_records(
+    conversation: &str,
+    (slot, exchange): &(u64, ChatExchange),
+    text_bytes: usize,
+) -> Option<([Record; 2], usize)> {
+    // A message shaped like a paste isn't the owner's words (#794).
+    let owners = if crate::conversation_taint::pasted(&exchange.user) {
+        Origin::Outside
+    } else {
+        Origin::Owner
+    };
+    let record = |side: &str, origin: Origin, text: &str| {
+        Some(Record {
+            handle: format!("message:{conversation}/{slot}-{side}")
+                .parse()
+                .ok()?,
+            fingerprint: said_fingerprint(text),
+            origin,
+            text: bounded(text, text_bytes),
+        })
+    };
+    let owner = record("owner", owners, &exchange.user)?;
+    let agent = record("agent", Origin::Agent, &exchange.assistant)?;
+    let costs = cost(&owner).saturating_add(cost(&agent));
+    Some(([owner, agent], costs))
+}
+
+/// [`snapshot`], within `budget` bytes rather than [`MAX_SNAPSHOT_BYTES`],
+/// the older memories' `turn` being where the last run got to (#798).
+///
+/// Memories take at most half of it, and each record's text a quarter, so
+/// a small window still reads a few exchanges at a time (#807). They take
+/// less when the first exchange needs more: left out, it would be left out
+/// of every run, and all those after it with it.
+#[must_use]
+pub fn snapshot_within(
+    memories: &[(String, MemoryItem)],
+    turn: Option<&Turn>,
+    conversation: &str,
+    exchanges: &[(u64, ChatExchange)],
+    budget: usize,
+) -> (Snapshot, Given) {
+    let budget = budget.min(MAX_SNAPSHOT_BYTES);
+    let text_bytes = MAX_RECORD_BYTES.min(budget / 4);
+    let first = exchanges
+        .first()
+        .and_then(|first| exchange_records(conversation, first, text_bytes))
+        .map(|(_, costs)| costs)
+        .filter(|costs| *costs <= budget)
+        .unwrap_or_default();
+    let room = (budget / 2).min(budget.saturating_sub(first));
+    let candidates = memory_records(memories, text_bytes);
+    let ones: Vec<One<'_>> = candidates
+        .iter()
+        .map(|(_, bytes, (id, item))| One {
+            changed: item.updated_at_secs,
+            id,
+            bytes: *bytes,
+        })
+        .collect();
+    let (chosen, looked_to) = shown(&ones, turn, MAX_MEMORIES, room);
+    let mut given = Given {
+        looked_to,
+        ..Given::default()
+    };
+    let mut records = Vec::new();
+    let mut spent = 0_usize;
+    for (record, costs, (id, item)) in chosen.into_iter().filter_map(|at| candidates.get(at)) {
+        spent = spent.saturating_add(*costs);
+        records.push(record.clone());
+        given
+            .memories
+            .insert(record.handle.clone(), (id.clone(), item.clone()));
+    }
+    for exchange in exchanges {
         if records.len() + 2 > MAX_RECORDS {
             break;
         }
-        // A message shaped like a paste isn't the owner's words (#794).
-        let owners = if crate::conversation_taint::pasted(&exchange.user) {
-            Origin::Outside
-        } else {
-            Origin::Owner
+        let Some((pair, costs)) = exchange_records(conversation, exchange, text_bytes) else {
+            break;
         };
-        let said = [
-            ("owner", owners, &exchange.user),
-            ("agent", Origin::Agent, &exchange.assistant),
-        ];
-        let handles: Vec<_> = said
-            .iter()
-            .map(|(side, _, _)| format!("message:{conversation}/{slot}-{side}").parse::<Handle>())
-            .collect();
-        if handles.iter().any(Result::is_err) {
+        if spent.saturating_add(costs) > budget {
             break;
         }
-        let pair: Vec<Record> = said
-            .into_iter()
-            .zip(handles.into_iter().flatten())
-            .map(|((_, origin, text), handle)| Record {
-                handle,
-                fingerprint: said_fingerprint(text),
-                origin,
-                text: bounded(text, text_bytes),
-            })
-            .collect();
-        let costs = pair
-            .iter()
-            .fold(spent, |sum, record| sum.saturating_add(cost(record)));
-        if costs > budget {
-            break;
-        }
-        spent = costs;
+        spent = spent.saturating_add(costs);
         records.extend(pair);
-        given.read_to = Some(*slot);
+        given.read_to = Some(exchange.0);
     }
     // Every handle is unique by construction: memories by their listed id,
     // messages by slot and side.
@@ -264,6 +314,9 @@ pub struct Facts<'a> {
     pub tainted: bool,
     /// How many more may be kept automatically today.
     pub keeps_left: usize,
+    /// How many more memories may be put to the owner today, of
+    /// [`MAX_CHECKS_PER_DAY`] (#800).
+    pub checks_left: usize,
     /// Today, in Unix seconds, for the proposal check.
     pub now: u64,
     /// Whether words hold a secret the vault holds.
@@ -334,6 +387,8 @@ pub enum Dropped {
     LosesWords,
     /// Past what one run may do of its kind.
     TooMany,
+    /// Past what a day may ask the owner (#800).
+    AskedEnoughToday,
     /// The owner's words it quotes don't say what it keeps (#805).
     Unsupported,
 }
@@ -652,6 +707,10 @@ pub const MAX_MERGES_PER_RUN: usize = 4;
 
 /// The most memories one run puts to the owner to confirm.
 pub const MAX_CHECKS_PER_RUN: usize = 3;
+
+/// The most memories the loop puts to the owner to confirm in 24 hours
+/// (#800).
+pub const MAX_CHECKS_PER_DAY: usize = 5;
 
 /// The words that say what a memory is about: lowercase, letters and digits,
 /// without the words every memory shares ("the", "owner", ...).
@@ -990,15 +1049,19 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
             }
             if verdict == Verdict::Apply {
                 let spent = match claim {
-                    LoopClaim::Merge { .. } => Some((&mut merges, MAX_MERGES_PER_RUN)),
-                    LoopClaim::Check { .. } => Some((&mut checks, MAX_CHECKS_PER_RUN)),
+                    LoopClaim::Merge { .. } => Some((&mut merges, MAX_MERGES_PER_RUN, usize::MAX)),
+                    LoopClaim::Check { .. } => {
+                        Some((&mut checks, MAX_CHECKS_PER_RUN, facts.checks_left))
+                    }
                     LoopClaim::Correct { .. } | LoopClaim::Keep { .. } => None,
                 };
-                if let Some((spent, most)) = spent {
-                    if *spent < most {
-                        *spent += 1;
-                    } else {
+                if let Some((spent, a_run, today)) = spent {
+                    if *spent >= a_run {
                         verdict = Verdict::Drop(Dropped::TooMany);
+                    } else if *spent >= today {
+                        verdict = Verdict::Drop(Dropped::AskedEnoughToday);
+                    } else {
+                        *spent += 1;
                     }
                 }
             }

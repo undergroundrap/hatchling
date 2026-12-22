@@ -157,6 +157,7 @@ pub mod memory_refused;
 pub mod memory_sealed;
 pub mod memory_seat;
 pub mod memory_tidy;
+pub mod memory_turns;
 pub mod memory_usage;
 pub mod metered;
 pub mod model_add;

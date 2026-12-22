@@ -362,6 +362,7 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
             })
             .collect(),
         read_to: None,
+        looked_to: None,
     };
     let handle = |listed: &str| format!("memory:{}", listed.trim_start_matches("user/"));
     let merge = |verdict, keep: &str| Judged {

@@ -139,6 +139,7 @@ fn judging_curated(
             given: &given,
             tainted,
             keeps_left: 20,
+            checks_left: MAX_CHECKS_PER_DAY,
             now: now(),
             holds_secret: &|_: &str| false,
             refused: &|_: &crate::memory_proposal::Checked| false,
@@ -696,6 +697,66 @@ fn what_the_loop_may_not_read_waits() {
     assert_eq!((refused.read_to, refused.waiting), (Some(6), vec![1, 5]));
 }
 
+/// The count of one of each of `rules`.
+fn counted(rules: &[&'static str]) -> Refusals {
+    let mut refusals = Refusals::default();
+    refusals.add(hatchling_core::seat::Broke::named(rules.iter().copied()));
+    refusals
+}
+
+/// What an older broker kept, without what's counted since, is still read;
+/// and what this one keeps before it has any is what that one kept.
+#[test]
+fn an_older_brokers_state_is_read() {
+    let (config, dir, key) = broker("older-state");
+    let applied = json!({"merged": 1, "corrected": 0, "kept": 2, "asked": 1, "waiting": 0,
+                         "held": 0, "dropped": 3, "stale": 0, "failed": 0});
+    let older =
+        json!({"read_to": 7, "waiting": [2], "last_run": 1_795_000_000_u64, "applied": applied});
+    let store = vault(&config.scheduler, &key).unwrap();
+    write_json(&store, STATE, &older).unwrap();
+    let read = state(&config.scheduler, &key);
+    // A damaged one is an error, as before: the loop starts over on it.
+    write_json(&store, STATE, &json!({"asked": "often"})).unwrap();
+    let damaged = state(&config.scheduler, &key);
+    let _ = std::fs::remove_dir_all(&dir);
+    let read = read.unwrap();
+    assert_eq!((read.read_to, read.applied.kept), (Some(7), 2));
+    assert_eq!(read.checks_left(1_795_000_000), MAX_CHECKS_PER_DAY);
+    assert_eq!((&read.looked_to, read.refusals.is_empty()), (&None, true));
+    assert_eq!(serde_json::to_value(&read).unwrap(), older);
+    assert!(matches!(damaged, Err(Error::ScheduleStore { .. })));
+}
+
+/// #800: so many memories are put to the owner a day, counted from each,
+/// and a clock set back gives no more.
+#[test]
+fn a_day_asks_about_only_so_many_memories() {
+    let at = 1_795_000_000;
+    let start = LoopState::default();
+    assert_eq!(start.checks_left(at), MAX_CHECKS_PER_DAY);
+    let once = start.having_asked(3, at);
+    assert_eq!(once.checks_left(at + 60), 2);
+    let full = once.having_asked(2, at + 60);
+    assert_eq!(full.checks_left(at + 60), 0, "at the bound");
+    let day = crate::memory_keep::DAY_SECS;
+    assert_eq!(full.checks_left(at + day - 1), 0);
+    assert_eq!(
+        full.checks_left(at + day),
+        3,
+        "the first three's day is over"
+    );
+    assert_eq!(full.checks_left(at + day + 60), MAX_CHECKS_PER_DAY);
+    assert_eq!(full.checks_left(at - 30 * day), 0, "set back a month");
+    // What's kept of it is times, and survives being kept.
+    let kept = serde_json::to_value(&full).unwrap();
+    assert_eq!(
+        kept.get("asked"),
+        Some(&json!([at, at, at, at + 60, at + 60]))
+    );
+    assert_eq!(serde_json::from_value::<LoopState>(kept).unwrap(), full);
+}
+
 #[test]
 fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
     let (config, dir, key) = broker("state");
@@ -719,7 +780,11 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
             from: None,
             to: 3,
         }],
-    };
+        looked_to: Some((1_793_000_000, String::from("user/m1"))),
+        refusals: counted(&["schema", "cites"]),
+        ..LoopState::default()
+    }
+    .having_asked(2, 1_795_000_000);
     keep_state(&config.scheduler, &key, &kept).unwrap();
     let read = state(&config.scheduler, &key).unwrap();
     let other = state(&config.scheduler, &MasterKey::generate().unwrap());

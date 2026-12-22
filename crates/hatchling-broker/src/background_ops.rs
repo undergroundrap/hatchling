@@ -414,6 +414,40 @@ mod tests {
         assert_eq!(*starts.0.lock().unwrap(), ["memory"]);
     }
 
+    /// #798: what the clock counts of a backlog is kept, and an older
+    /// broker's state, without it, is read as it was.
+    #[test]
+    fn a_backlogs_runs_are_kept_and_an_older_state_is_read() {
+        let root = root("backlog");
+        let key = MasterKey::generate().unwrap();
+        let store = SealedBackgroundStore::new(&root, &key);
+        let older = serde_json::json!({
+            "off": false, "off_loops": [], "running": null, "seen": T0, "gaps": [],
+            "loops": {"memory": {"due": null, "started": T0, "ended": T0, "outcome": "done", "activity": T0}},
+        });
+        write_json(&store.vault().unwrap(), BACKGROUND, &older).unwrap();
+        let read = store.read().unwrap();
+        let written = store
+            .update(&mut |state| {
+                let kept = state.loops.entry(String::from("memory")).or_default();
+                kept.more = true;
+                kept.carried.spend(T0, 2);
+            })
+            .unwrap();
+        let after = store.read().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let kept = read.loops.get("memory").unwrap();
+        assert!(!kept.more && kept.carried.is_empty());
+        assert_eq!(serde_json::to_value(&read).unwrap(), older);
+        assert_eq!(after, written);
+        let kept = after.loops.get("memory").unwrap();
+        assert!(kept.more);
+        assert_eq!(
+            serde_json::to_value(&kept.carried).unwrap(),
+            serde_json::json!([T0, T0])
+        );
+    }
+
     /// With no schedule store, a chat tells no clock.
     #[test]
     fn no_store_no_activity() {

@@ -7,12 +7,15 @@
 //! [`Finish`], holding claims of the step's own type. Code does the rest:
 //!
 //! - **The schema.** The output must be exactly the step's type: an unknown
-//!   field, a missing one or a wrong type refuses it.
+//!   field, a missing one or a wrong type is refused.
 //! - **Every handle resolves.** Each claim cites where it came from, and each
 //!   citation must name a record in the snapshot, its quoted words, if any,
 //!   in that record's text. One that doesn't refuses the whole output: an
 //!   invented id is a confused or steered model, and none of its output is
 //!   applied (the threat model's rule).
+//! - **A mistake costs its own claim** (#792). A claim of the wrong shape is
+//!   dropped, and the rest go on, so a slip doesn't cost a model turn. With
+//!   none left, the output is refused.
 //! - **One repair.** A refused output is answered once with every reason
 //!   ([`Step`]); a second refusal ends the step with nothing.
 //! - **No change is a result**, said as such, never as an empty list.
@@ -62,7 +65,7 @@ pub const MAX_ENDED_BYTES: usize = 16 * 1024;
 
 /// The most an [`Ended::Finished`] line adds to its output: its tag, its
 /// fields' names and values, and its newline.
-const FINISHED_WRAPPING_BYTES: usize = 128;
+const FINISHED_WRAPPING_BYTES: usize = 256;
 
 /// The longest an output is (#804).
 ///
@@ -223,37 +226,65 @@ impl Snapshot {
         self.records.get(handle)
     }
 
-    /// Where `cited` came from, or why it can't be said to: the rule it
-    /// breaks, by name, and how.
-    fn origin_of(&self, cited: &Cited) -> Result<Origin, (&'static str, String)> {
-        let handle: Handle = cited.handle.parse().map_err(|error| {
-            (
-                CITES_RESOLVE,
-                format!("{:?} isn't a handle: {error}", cited.handle),
-            )
-        })?;
-        let record = self.get(&handle).ok_or_else(|| {
-            (
-                CITES_RESOLVE,
+    /// The record `said` names.
+    ///
+    /// # Errors
+    ///
+    /// A [`Fault`] of `rule` that refuses the whole output: it isn't a
+    /// handle, or the step wasn't given it.
+    pub fn named(&self, said: &str, rule: &'static str) -> Result<&Record, Fault> {
+        let handle: Handle = said
+            .parse()
+            .map_err(|error| Fault::forged(rule, format!("{said:?} isn't a handle: {error}")))?;
+        self.get(&handle).ok_or_else(|| {
+            Fault::forged(
+                rule,
                 format!("{handle} isn't among the records you were given"),
             )
-        })?;
+        })
+    }
+
+    /// Where `cited` came from, or why it can't be said to.
+    fn origin_of(&self, cited: &Cited) -> Result<Origin, Fault> {
+        let record = self.named(&cited.handle, CITES_RESOLVE)?;
         if let Some(quote) = &cited.quote {
-            if quote.len() > MAX_QUOTE_BYTES {
-                return Err((
-                    QUOTE_VERBATIM,
-                    format!("the quote from {handle} is over {MAX_QUOTE_BYTES} bytes"),
-                ));
-            }
-            if quote.trim().is_empty() || !record.text.contains(quote.as_str()) {
-                return Err((
+            let handle = &record.handle;
+            if quote.trim().is_empty() || !plain_text(&record.text).contains(&plain_text(quote)) {
+                return Err(Fault::forged(
                     QUOTE_VERBATIM,
                     format!("{handle} doesn't say what's quoted from it"),
+                ));
+            }
+            if quote.len() > MAX_QUOTE_BYTES {
+                return Err(Fault::mistake(
+                    QUOTE_VERBATIM,
+                    format!("the quote from {handle} is over {MAX_QUOTE_BYTES} bytes"),
                 ));
             }
         }
         Ok(record.origin)
     }
+}
+
+/// `text` as a quote is compared with its record (#792): each run of
+/// whitespace one space, and curly quotes, apostrophes and dashes plain.
+/// Small models change these as they copy, and never a word by it.
+fn plain_text(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            c if c.is_whitespace() => {
+                if !plain.ends_with(' ') {
+                    plain.push(' ');
+                }
+            }
+            '\u{2018}'..='\u{201B}' => plain.push('\''),
+            '\u{201C}'..='\u{201F}' => plain.push('"'),
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => plain.push('-'),
+            c => plain.push(c),
+        }
+    }
+    plain
 }
 
 /// What the broker hands a seat's cell: its prompt, its assignment, and
@@ -403,6 +434,28 @@ impl Packet {
     }
 }
 
+/// What a step did before it ended, as its cell says: a count and rules'
+/// names, never text. For the broker's record only: nothing is decided on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trail {
+    /// How many of its records it read, each counted once (#801).
+    #[serde(default)]
+    pub read: usize,
+    /// The rules its first output broke, by name, when it was refused
+    /// (#792).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
+}
+
+impl Trail {
+    /// The rules its first output broke, only those known here.
+    #[must_use]
+    pub fn broke(&self) -> Broke {
+        Broke::named(self.refused.iter().map(String::as_str))
+    }
+}
+
 /// How a seat's step ended, as its cell prints it on stdout: the broker
 /// checks a finished output again before anything is applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,24 +467,45 @@ pub enum Ended {
         output: String,
         /// Whether it took its one repair.
         repaired: bool,
+        /// What it did before: none when its cell doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trail: Option<Trail>,
     },
     /// Refused twice, with the second refusal's reasons: nothing.
     Failed {
         /// Why.
         reasons: Vec<String>,
+        /// What it did before: none when its cell doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trail: Option<Trail>,
     },
-    /// It never handed anything back.
-    Unfinished,
+    /// It never handed anything back that passed its check.
+    Unfinished {
+        /// What it did before: none when its cell doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trail: Option<Trail>,
+    },
 }
 
 impl Ended {
-    /// A step refused twice, for `reasons`, fitted to [`MAX_ENDED_BYTES`]
-    /// printed (#804): each reason cut to [`MAX_REASON_BYTES`], at a
-    /// character, and the last let go until the line fits. A reason may
-    /// quote what it was given, and a control character there prints in
-    /// six bytes, so the line is measured, not guessed.
+    /// What the step did before it ended, when its cell says.
     #[must_use]
-    pub fn failed(reasons: Vec<String>) -> Self {
+    pub const fn trail(&self) -> Option<&Trail> {
+        match self {
+            Self::Finished { trail, .. }
+            | Self::Failed { trail, .. }
+            | Self::Unfinished { trail } => trail.as_ref(),
+        }
+    }
+
+    /// A step refused twice, for `reasons`, having left `trail`, fitted to
+    /// [`MAX_ENDED_BYTES`] printed (#804): each reason cut to
+    /// [`MAX_REASON_BYTES`], at a character, and the last let go until the
+    /// line fits. A reason may quote what it was given, and a control
+    /// character there prints in six bytes, so the line is measured, not
+    /// guessed.
+    #[must_use]
+    pub fn failed(reasons: Vec<String>, trail: Option<Trail>) -> Self {
         let mut reasons: Vec<String> = reasons
             .into_iter()
             .take(MAX_REASONS)
@@ -446,16 +520,17 @@ impl Ended {
             })
             .collect();
         // With none it's a few bytes: this ends.
-        while Self::failed_bytes(&reasons) > MAX_ENDED_BYTES {
+        while Self::failed_bytes(&reasons, trail.as_ref()) > MAX_ENDED_BYTES {
             let _last = reasons.pop();
         }
-        Self::Failed { reasons }
+        Self::Failed { reasons, trail }
     }
 
-    /// How many bytes a step refused for `reasons` is printed.
-    fn failed_bytes(reasons: &[String]) -> usize {
+    /// How many bytes a step refused for `reasons`, with `trail`, is printed.
+    fn failed_bytes(reasons: &[String], trail: Option<&Trail>) -> usize {
         Self::Failed {
             reasons: reasons.to_vec(),
+            trail: trail.cloned(),
         }
         .printed_bytes()
     }
@@ -474,15 +549,65 @@ impl Ended {
 pub struct Cited {
     /// The record's handle.
     pub handle: String,
-    /// Words its text holds, as they're written there.
+    /// Words its text holds: compared with it but for spacing, and curly
+    /// or plain quotes and dashes.
     #[serde(default)]
     pub quote: Option<String>,
 }
 
+/// What's wrong with one claim: the rule it breaks, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fault {
+    /// The rule, one of [`RULES`].
+    pub rule: &'static str,
+    /// How, as the repair turn is told.
+    pub how: String,
+    /// It names a record the step wasn't given, or words a record doesn't
+    /// say: the whole output is refused, not this claim alone.
+    pub forged: bool,
+}
+
+impl Fault {
+    /// A mistake in one claim, which costs that claim.
+    #[must_use]
+    pub const fn mistake(rule: &'static str, how: String) -> Self {
+        Self {
+            rule,
+            how,
+            forged: false,
+        }
+    }
+
+    /// An invented record or quote, which costs the whole output.
+    #[must_use]
+    pub const fn forged(rule: &'static str, how: String) -> Self {
+        Self {
+            rule,
+            how,
+            forged: true,
+        }
+    }
+}
+
 /// A step's own kind of claim: what it proposes, and where it came from.
 pub trait Claim: DeserializeOwned {
+    /// Its fields that name records by handle, one or a list, beside what
+    /// it cites. They're looked at even in a claim that doesn't read, so
+    /// a mistake beside an invented id doesn't hide it.
+    const TARGETS: &'static [(&'static str, &'static str)] = &[];
+
     /// What it cites.
     fn cites(&self) -> &[Cited];
+
+    /// What its own kind needs of it, past its citations.
+    ///
+    /// # Errors
+    ///
+    /// The [`Fault`] in it.
+    fn shaped(&self, snapshot: &Snapshot) -> Result<(), Fault> {
+        let _ = snapshot;
+        Ok(())
+    }
 }
 
 /// What a step's `finish` hands back: its claims, or that there's nothing
@@ -507,6 +632,9 @@ pub struct Checked<C> {
     pub outside_only: Vec<C>,
     /// The step said there's nothing to change.
     pub no_change: bool,
+    /// The rules each claim let go for a mistake broke (#792): all that's
+    /// kept of it.
+    pub dropped: Vec<Broke>,
 }
 
 /// Why an output was refused: every reason, as the repair turn says them,
@@ -527,7 +655,8 @@ pub const MOST_CLAIMS: &str = "most_claims";
 pub const CITES: &str = "cites";
 /// The rule that each cited handle is a record the seat was given.
 pub const CITES_RESOLVE: &str = "cites_resolve";
-/// The rule that a quote is its record's own words, exactly.
+/// The rule that a quote is its record's own words, spacing and the form
+/// of quotes and dashes aside.
 pub const QUOTE_VERBATIM: &str = "quote_verbatim";
 
 /// Every rule a seat's output is checked against, by name (#845).
@@ -567,8 +696,17 @@ impl Broke {
     /// The rules `reasons` name, each by the name it starts with.
     #[must_use]
     pub fn of(reasons: &[String]) -> Self {
-        reasons.iter().fold(Self::default(), |mut broke, reason| {
-            let name = reason.split_once(": ").map_or("", |(name, _)| name);
+        Self::named(
+            reasons
+                .iter()
+                .map(|reason| reason.split_once(": ").map_or("", |(name, _)| name)),
+        )
+    }
+
+    /// The rules in `names`, one that isn't a rule's as unknown.
+    #[must_use]
+    pub fn named<'n>(names: impl IntoIterator<Item = &'n str>) -> Self {
+        names.into_iter().fold(Self::default(), |mut broke, name| {
             match RULES.iter().position(|rule| *rule == name) {
                 Some(at) => broke.rules |= 1_u16 << at,
                 None => broke.unknown = true,
@@ -596,14 +734,146 @@ impl fmt::Display for Broke {
     }
 }
 
-/// Checks `output`, a `finish` call's JSON, against the step's claim type
-/// and `snapshot`.
+/// How often each rule was broken, by name, across a loop's runs (#792).
+///
+/// One is added for each rule a refused output broke, and each rule a
+/// dropped claim did, so a rule that costs more than it saves shows as a
+/// number. Never text: the names are [`RULES`]' alone, and `unknown`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Refusals(BTreeMap<String, u64>);
+
+impl Refusals {
+    /// Whether none was counted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Counts one of each rule in `broke`.
+    pub fn add(&mut self, broke: Broke) {
+        for name in broke.names() {
+            let count = self.0.entry(name.to_owned()).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
+    /// Adds what `other` counted.
+    pub fn add_all(&mut self, other: &Self) {
+        for (name, more) in &other.0 {
+            let count = self.0.entry(name.clone()).or_default();
+            *count = count.saturating_add(*more);
+        }
+    }
+
+    /// How often the rule named `name` was broken.
+    #[must_use]
+    pub fn of(&self, name: &str) -> u64 {
+        self.0.get(name).copied().unwrap_or_default()
+    }
+}
+
+impl fmt::Display for Refusals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Only names known here: a kept file is read, not believed.
+        let said: Vec<String> = RULES
+            .iter()
+            .chain(&["unknown"])
+            .map(|name| (name, self.of(name)))
+            .filter(|(_, count)| *count > 0)
+            .map(|(name, count)| format!("{name} {count}"))
+            .collect();
+        f.write_str(&said.join(", "))
+    }
+}
+
+/// Every fault of a claim that doesn't read as one: `error`, and each
+/// record it invents all the same.
+fn unread<C: Claim>(
+    said: &serde_json::Value,
+    error: &serde_json::Error,
+    snapshot: &Snapshot,
+) -> Vec<Fault> {
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let mut faults = vec![Fault::mistake(
+        SCHEMA,
+        format!("isn't the step's schema: {error}"),
+    )];
+    let cites = said.get("cites").and_then(serde_json::Value::as_array);
+    for cited in cites.into_iter().flatten() {
+        // A handle by itself is a citation too, off its schema.
+        let Some(handle) = cited.get("handle").and_then(text).or_else(|| text(cited)) else {
+            continue;
+        };
+        let quote = cited.get("quote").and_then(text);
+        faults.extend(snapshot.origin_of(&Cited { handle, quote }).err());
+    }
+    for (field, rule) in C::TARGETS {
+        let named: Vec<&str> = match said.get(*field) {
+            Some(serde_json::Value::Array(many)) => {
+                many.iter().filter_map(serde_json::Value::as_str).collect()
+            }
+            one => one
+                .and_then(serde_json::Value::as_str)
+                .into_iter()
+                .collect(),
+        };
+        faults.extend(
+            named
+                .into_iter()
+                .filter_map(|said| snapshot.named(said, rule).err()),
+        );
+    }
+    faults
+}
+
+/// `said` as a claim, and whether its every source is outside content.
 ///
 /// # Errors
 ///
-/// [`Refused`], with every reason, when it isn't the step's schema, breaks a
-/// bound, says both or neither of claims and no change, or cites anything
-/// that doesn't resolve.
+/// Every [`Fault`] in it.
+fn read_claim<C: Claim>(
+    said: &serde_json::Value,
+    snapshot: &Snapshot,
+) -> Result<(C, bool), Vec<Fault>> {
+    let claim = C::deserialize(said).map_err(|error| unread::<C>(said, &error, snapshot))?;
+    let cites = claim.cites();
+    let mut faults = Vec::new();
+    if cites.is_empty() {
+        faults.push(Fault::mistake(CITES, String::from("cites nothing")));
+    }
+    if cites.len() > MAX_CITATIONS {
+        faults.push(Fault::mistake(
+            CITES,
+            format!("cites more than {MAX_CITATIONS}"),
+        ));
+    }
+    let mut outside_only = true;
+    for cited in cites {
+        match snapshot.origin_of(cited) {
+            Ok(origin) => outside_only &= origin == Origin::Outside,
+            Err(fault) => faults.push(fault),
+        }
+    }
+    faults.extend(claim.shaped(snapshot).err());
+    if faults.is_empty() {
+        Ok((claim, outside_only))
+    } else {
+        Err(faults)
+    }
+}
+
+/// Checks `output`, a `finish` call's JSON, against the step's claim type
+/// and `snapshot`.
+///
+/// A claim with only a mistake in it is dropped, and the rest pass (#792).
+///
+/// # Errors
+///
+/// [`Refused`], with every reason, what refuses the whole first: when it
+/// isn't the step's schema, breaks a bound, says both or neither of claims
+/// and no change, cites or names anything that doesn't resolve, or has no
+/// claim without a mistake.
 pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, Refused> {
     let mut reasons = Vec::new();
     // Past it, its cell couldn't print it whole (#804): said with the rest.
@@ -616,7 +886,10 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
             ),
         ));
     }
-    let finish: Finish<C> = match serde_json::from_str(output) {
+    // Strictly: a claim is read apart, and then its repeated keys are gone.
+    let read = crate::strict_json::check(output.as_bytes())
+        .and_then(|()| serde_json::from_str::<Finish<serde_json::Value>>(output));
+    let finish = match read {
         Ok(finish) => finish,
         Err(error) => {
             reasons.push(named(
@@ -644,44 +917,39 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
             &format!("more than {MAX_CLAIMS} claims"),
         ));
     }
-    let mut origins = Vec::with_capacity(finish.claims.len());
-    for (at, claim) in finish.claims.iter().enumerate() {
-        let cites = claim.cites();
-        if cites.is_empty() {
-            reasons.push(named(CITES, &format!("claim {at} cites nothing")));
-        }
-        if cites.len() > MAX_CITATIONS {
-            reasons.push(named(
-                CITES,
-                &format!("claim {at} cites more than {MAX_CITATIONS}"),
-            ));
-        }
-        let mut outside_only = true;
-        for cited in cites {
-            match snapshot.origin_of(cited) {
-                Ok(origin) => outside_only &= origin == Origin::Outside,
-                Err((rule, reason)) => reasons.push(named(rule, &format!("claim {at}: {reason}"))),
-            }
-        }
-        origins.push(outside_only);
-    }
-    if !reasons.is_empty() {
-        reasons.truncate(MAX_REASONS);
-        return Err(Refused(reasons));
-    }
     let mut checked = Checked {
         grounded: Vec::new(),
         outside_only: Vec::new(),
         no_change: finish.no_change,
+        dropped: Vec::new(),
     };
-    for (claim, outside_only) in finish.claims.into_iter().zip(origins) {
-        if outside_only {
-            checked.outside_only.push(claim);
-        } else {
-            checked.grounded.push(claim);
+    let mut mistakes = Vec::new();
+    for (at, said) in finish.claims.into_iter().enumerate() {
+        match read_claim::<C>(&said, snapshot) {
+            Ok((claim, true)) => checked.outside_only.push(claim),
+            Ok((claim, false)) => checked.grounded.push(claim),
+            Err(faults) => {
+                for fault in &faults {
+                    let reason = named(fault.rule, &format!("claim {at}: {}", fault.how));
+                    if fault.forged {
+                        reasons.push(reason);
+                    } else {
+                        mistakes.push(reason);
+                    }
+                }
+                checked
+                    .dropped
+                    .push(Broke::named(faults.iter().map(|fault| fault.rule)));
+            }
         }
     }
-    Ok(checked)
+    let none_left = checked.grounded.is_empty() && checked.outside_only.is_empty();
+    if reasons.is_empty() && (checked.no_change || !none_left) {
+        return Ok(checked);
+    }
+    reasons.append(&mut mistakes);
+    reasons.truncate(MAX_REASONS);
+    Err(Refused(reasons))
 }
 
 /// Where a step is.
@@ -752,7 +1020,7 @@ pub enum GateOutcome {
 }
 
 /// What the gate keeps of one step: counts and outcomes, never text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateRecord {
     /// How it ended.
     pub outcome: GateOutcome,
@@ -762,8 +1030,10 @@ pub struct GateRecord {
     pub grounded: usize,
     /// Its claims sourced only from outside content.
     pub outside_only: usize,
-    /// The reasons its last refusal gave.
-    pub refused_for: usize,
+    /// Its claims dropped for a mistake in them.
+    pub dropped: usize,
+    /// The rules its last refusal named, and its dropped claims broke.
+    pub refusals: Refusals,
 }
 
 impl GateRecord {
@@ -772,26 +1042,37 @@ impl GateRecord {
     #[must_use]
     pub fn of<C>(verdict: &Verdict<C>, attempt: Attempt) -> Option<Self> {
         let repaired = attempt == Attempt::Repair;
+        let mut refusals = Refusals::default();
         match verdict {
             Verdict::Repair(_) => None,
-            Verdict::Failed(reasons) => Some(Self {
-                outcome: GateOutcome::Failed,
-                repaired,
-                grounded: 0,
-                outside_only: 0,
-                refused_for: reasons.len(),
-            }),
-            Verdict::Done(checked) => Some(Self {
-                outcome: if checked.no_change {
-                    GateOutcome::NoChange
-                } else {
-                    GateOutcome::Proposed
-                },
-                repaired,
-                grounded: checked.grounded.len(),
-                outside_only: checked.outside_only.len(),
-                refused_for: 0,
-            }),
+            Verdict::Failed(reasons) => {
+                refusals.add(Broke::of(reasons));
+                Some(Self {
+                    outcome: GateOutcome::Failed,
+                    repaired,
+                    grounded: 0,
+                    outside_only: 0,
+                    dropped: 0,
+                    refusals,
+                })
+            }
+            Verdict::Done(checked) => {
+                for broke in &checked.dropped {
+                    refusals.add(*broke);
+                }
+                Some(Self {
+                    outcome: if checked.no_change {
+                        GateOutcome::NoChange
+                    } else {
+                        GateOutcome::Proposed
+                    },
+                    repaired,
+                    grounded: checked.grounded.len(),
+                    outside_only: checked.outside_only.len(),
+                    dropped: checked.dropped.len(),
+                    refusals,
+                })
+            }
         }
     }
 }

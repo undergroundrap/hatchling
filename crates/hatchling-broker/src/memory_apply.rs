@@ -34,20 +34,27 @@
 //! nothing back, or whose cell failed, never counts: a model that's down
 //! isn't the window's doing, and skipping would lose what the owner said.
 //!
+//! **What the state counts besides**, and never says in words: which rules
+//! refused what the seat handed back, how often (#792); when it asked the
+//! owner about a memory in the last day (#800); and how far through the
+//! older memories it got (#798).
+//!
 //! **What it may not read waits** (#806): an exchange that went to another
 //! model server than the loop's own ([`crate::background_reads`]) is passed
 //! over, and kept in the state's `waiting` until a run may read it.
 
 use hatchling_core::memory_loop::LoopClaim;
-use hatchling_core::seat::{Handle, Snapshot};
+use hatchling_core::seat::{Handle, Refusals, Snapshot};
 use hatchling_memory::{
     KeptRecord, MemoryId, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, Tag,
 };
+use hatchling_scheduler::spent::Spent;
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
 use crate::memory_keep::{Keeping, ProposedIn, SUPERSEDED_TAG};
-use crate::memory_loop::{Given, Judged, Verdict, Waits, fingerprint};
+use crate::memory_loop::{Given, Judged, MAX_CHECKS_PER_DAY, Verdict, Waits, fingerprint};
+use crate::memory_turns::Turn;
 use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
@@ -136,13 +143,42 @@ pub struct LoopState {
     /// The windows it skipped, oldest first, at most [`MAX_SKIPPED`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
+    /// How far through the older memories it got (#798): none when a run
+    /// is shown all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked_to: Option<Turn>,
+    /// When it put each memory to the owner, in the last day (#800).
+    #[serde(default, skip_serializing_if = "Spent::is_empty")]
+    pub asked: Spent,
+    /// How often each rule was broken, over all its runs (#792).
+    #[serde(default, skip_serializing_if = "Refusals::is_empty")]
+    pub refusals: Refusals,
 }
 
 /// An exchange the loop hadn't read as a run started: its number, and
 /// whether that run could read it (#806).
 pub type Unread = (u64, bool);
 
+/// `now` as [`Spent`] counts it.
+fn spent_at(now: u64) -> i64 {
+    i64::try_from(now).unwrap_or(i64::MAX)
+}
+
 impl LoopState {
+    /// How many more memories it may put to the owner at `now` (#800).
+    #[must_use]
+    pub fn checks_left(&self, now: u64) -> usize {
+        self.asked.left(MAX_CHECKS_PER_DAY, spent_at(now))
+    }
+
+    /// It, having put `count` memories to the owner at `now`.
+    #[must_use]
+    pub fn having_asked(&self, count: usize, now: u64) -> Self {
+        let mut next = self.clone();
+        next.asked.spend(spent_at(now), count);
+        next
+    }
+
     /// As it is for `exchanges`, all there are: from the start when their
     /// numbers start again below the last it read, as a store that was
     /// cleared does, and the newest isn't one it passed over.
@@ -285,13 +321,16 @@ fn vault<'k>(
 /// chat's, which wins.
 #[must_use]
 pub const fn counted_read(read: Option<u64>, applied: &Applied) -> Option<u64> {
-    if applied.failed > 0 && applied.wrote() == 0 {
-        return None;
-    }
-    read
+    if applied.counts() { read } else { None }
 }
 
 impl Applied {
+    /// Whether what the run was given counts as looked at.
+    #[must_use]
+    pub const fn counts(&self) -> bool {
+        self.failed == 0 || self.wrote() > 0
+    }
+
     /// How many claims it wrote, or put to the owner.
     #[must_use]
     pub const fn wrote(&self) -> usize {

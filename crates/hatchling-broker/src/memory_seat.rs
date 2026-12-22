@@ -13,17 +13,22 @@
 //! - **What it does** ([`crate::memory_apply`]): the judged claims are
 //!   applied, each target rechecked first, and the loop keeps the last
 //!   exchange it read and its run's counts. The broker's log says the
-//!   counts, never text.
+//!   counts, never text: with them how many of its records the seat read
+//!   (#801), and the rules its outputs and claims broke (#792).
+//! - **What's left** (#798). A run that left exchanges unread that it could
+//!   have read says so, and the clock carries the loop on without waiting
+//!   for a chat ([`hatchling_scheduler::background::Run::more`]).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hatchling_core::seat::{Broke, Ended, Packet, PacketRecord, Snapshot};
+use hatchling_core::memory_loop::LoopClaim;
+use hatchling_core::seat::{Broke, Ended, Packet, PacketRecord, Refusals, Snapshot};
 use hatchling_scheduler::background::{self, Cadence, Loop, Outcome};
 use hatchling_vault::OpensStores;
 
 use crate::held_check::HeldHit;
-use crate::memory_apply::{Applied, LoopState, Unread};
-use crate::memory_loop::{Facts, Given, Judged, LOOP, QUIET_SECS, Tally, judge};
+use crate::memory_apply::{Applied, LoopState, MAX_FAILED_RUNS, Unread};
+use crate::memory_loop::{Dropped, Facts, Given, Judged, LOOP, QUIET_SECS, Tally, Verdict, judge};
 use crate::run_launcher::CellRun;
 use crate::{CellLauncher, Config};
 
@@ -32,7 +37,8 @@ use crate::{CellLauncher, Config};
 pub const CHAT: &str = "chat";
 
 /// The memory loop, as the clock runs it: an hour after the owner's last
-/// chat, and only when there's been one since it last started.
+/// chat, and only when there's been one since it last started, or its last
+/// run left more to read (#798).
 #[must_use]
 pub const fn memory_loop() -> Loop {
     Loop {
@@ -103,30 +109,78 @@ impl std::fmt::Display for NothingCame {
     }
 }
 
+/// What the broker notes of a step beside its claims: counts and rules'
+/// names, never text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Noted {
+    /// How many of its records its cell says it read (#801), at most those
+    /// it was given: none when it doesn't say.
+    pub read: Option<usize>,
+    /// The rules each claim let go for a mistake broke (#792).
+    pub dropped: Vec<Broke>,
+    /// How often each rule was broken, by its outputs refused and its
+    /// claims let go.
+    pub refusals: Refusals,
+}
+
+/// What a seat's cell said, as the broker heard it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    /// What's noted of it.
+    pub noted: Noted,
+    /// Its claims as judged and whether it took its repair, or why there's
+    /// none: its cell said something else, its output was refused here,
+    /// refused twice there, or never came. Never its text.
+    pub came: Result<(Vec<Judged>, bool), NothingCame>,
+}
+
 /// What a seat's cell `said` it did, judged against the `snapshot` it was
-/// given: its claims as judged and whether it took its repair, or why
-/// there's none. The reasons never carry its text.
-///
-/// # Errors
-///
-/// Why nothing came of it: its cell said something else, its output was
-/// refused here, refused twice there, or never came.
-pub fn judged(
-    said: &str,
+/// given.
+#[must_use]
+pub fn heard(said: &str, snapshot: &Snapshot, facts: &Facts<'_>) -> Heard {
+    let mut noted = Noted::default();
+    let came = serde_json::from_str(said.trim())
+        .map_err(|_| NothingCame::Unsaid)
+        .and_then(|ended| judged(ended, snapshot, facts, &mut noted));
+    Heard { noted, came }
+}
+
+/// [`heard`], of how its step `ended`, noting what's noted of it.
+fn judged(
+    ended: Ended,
     snapshot: &Snapshot,
     facts: &Facts<'_>,
+    noted: &mut Noted,
 ) -> Result<(Vec<Judged>, bool), NothingCame> {
-    let ended: Ended = serde_json::from_str(said.trim()).map_err(|_| NothingCame::Unsaid)?;
+    // Its cell's word, for the record alone: nothing is decided on it.
+    if let Some(trail) = ended.trail() {
+        noted.read = Some(trail.read.min(snapshot.records().count()));
+        noted.refusals.add(trail.broke());
+    }
     match ended {
-        Ended::Finished { output, repaired } => {
-            let checked = hatchling_core::memory_loop::check(&output, snapshot)
-                .map_err(|refused| NothingCame::Refused(Broke::of(&refused.0)))?;
+        Ended::Finished {
+            output, repaired, ..
+        } => {
+            let checked =
+                hatchling_core::memory_loop::check(&output, snapshot).map_err(|refused| {
+                    let broke = Broke::of(&refused.0);
+                    noted.refusals.add(broke);
+                    NothingCame::Refused(broke)
+                })?;
+            noted.dropped.clone_from(&checked.dropped);
+            for broke in &checked.dropped {
+                noted.refusals.add(*broke);
+            }
             Ok((judge(checked, snapshot, facts), repaired))
         }
         // The cell's reasons are read for the rules they name, and only
         // ones the broker knows are said: never their text.
-        Ended::Failed { reasons } => Err(NothingCame::RefusedTwice(Broke::of(&reasons))),
-        Ended::Unfinished => Err(NothingCame::Unfinished),
+        Ended::Failed { reasons, .. } => {
+            let broke = Broke::of(&reasons);
+            noted.refusals.add(broke);
+            Err(NothingCame::RefusedTwice(broke))
+        }
+        Ended::Unfinished { .. } => Err(NothingCame::Unfinished),
     }
 }
 
@@ -225,8 +279,13 @@ fn reads(
         );
         return Ok((state, Reads::default()));
     };
-    let (snapshot, given) =
-        crate::memory_loop::snapshot_within(&memories, CHAT, &exchanges, budget);
+    let (snapshot, given) = crate::memory_loop::snapshot_within(
+        &memories,
+        state.looked_to.as_ref(),
+        CHAT,
+        &exchanges,
+        budget,
+    );
     let reads = Reads {
         snapshot,
         given,
@@ -326,6 +385,7 @@ impl<'scope, 'env> background::Launcher for MemoryLauncher<'scope, 'env> {
             config: self.config,
             key: self.key,
             stopped: false,
+            more: false,
             tally: None,
             applied: None,
         })
@@ -346,6 +406,8 @@ pub struct MemoryRun<'scope, 'env> {
     config: &'env Config,
     key: &'env dyn OpensStores,
     stopped: bool,
+    /// It got somewhere, and left exchanges it could have read (#798).
+    more: bool,
     tally: Option<Tally>,
     applied: Option<Applied>,
 }
@@ -374,7 +436,7 @@ impl MemoryRun<'_, '_> {
     }
 
     /// What `said` comes to, judged with what the broker knows at `now`.
-    fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), NothingCame> {
+    fn judge_said(&self, said: &str, now: u64) -> Heard {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
         let store = crate::conversation_store::ConversationStore::of(self.config, self.key);
@@ -406,6 +468,7 @@ impl MemoryRun<'_, '_> {
             given: &self.given,
             tainted,
             keeps_left: crate::memory_keep::keeps_left(self.config, now),
+            checks_left: self.state.checks_left(now),
             now,
             holds_secret: &holds_secret,
             refused: &refused,
@@ -413,42 +476,89 @@ impl MemoryRun<'_, '_> {
             read_before: late,
             described: &described,
         };
-        judged(said, &self.snapshot, &facts)
+        heard(said, &self.snapshot, &facts)
+    }
+
+    /// Whether it left exchanges it could have read, having read to `read`:
+    /// never when it read none, or the loop would run again for nothing.
+    fn left_after(&self, read: Option<u64>) -> bool {
+        read.is_some_and(|read| {
+            self.unread
+                .iter()
+                .any(|(number, could)| *could && *number > read)
+        })
+    }
+
+    /// Counts the memories `judged` puts to the owner at `now` before they
+    /// are (#800), so a broker that stops in between has counted them. When
+    /// the count can't be kept, none is asked about.
+    fn count_checks(&self, judged: &mut [Judged], now: u64) {
+        let asks = |each: &Judged| {
+            matches!(each.claim, LoopClaim::Check { .. }) && each.verdict == Verdict::Apply
+        };
+        let count = judged.iter().filter(|each| asks(each)).count();
+        if count == 0 {
+            return;
+        }
+        let counted = self.state.having_asked(count, now);
+        let kept = crate::memory_apply::keep_state(&self.config.scheduler, self.key, &counted);
+        if let Err(error) = kept {
+            tracing::warn!(%error, "the memory loop's questions couldn't be counted: none is asked");
+            for each in judged.iter_mut().filter(|each| asks(each)) {
+                each.verdict = Verdict::Drop(Dropped::AskedEnoughToday);
+            }
+        }
     }
 }
 
 impl MemoryRun<'_, '_> {
     /// Applies `judged` as the loop's run `run`, keeps what the loop read
-    /// and did, and logs the counts.
-    fn done(&mut self, judged: &[Judged], repaired: bool, run: &str) {
+    /// and did, what's `noted` of it with it, and logs the counts.
+    fn done(&mut self, mut judged: Vec<Judged>, repaired: bool, run: &str, noted: &Noted) {
         let now = unix_now();
-        let applied = crate::memory_apply::apply(
+        for broke in &noted.dropped {
+            tracing::info!(%broke, "the memory loop let go of a claim with a mistake in it");
+        }
+        self.count_checks(&mut judged, now);
+        let mut applied = crate::memory_apply::apply(
             self.config,
             self.key,
-            judged,
+            &judged,
             &self.snapshot,
             &self.given,
             run,
             now,
         );
+        applied.dropped = applied.dropped.saturating_add(noted.dropped.len());
         let read = crate::memory_apply::counted_read(self.given.read_to, &applied);
         let (read_to, waiting) = self.state.having_read(read, &self.unread);
-        let state = LoopState {
+        let mut state = LoopState {
             read_to,
             waiting,
             last_run: Some(now),
             applied,
             failing: None,
-            skipped: self.state.skipped.clone(),
+            ..self.state.having_asked(applied.asked, now)
         };
+        state.refusals.add_all(&noted.refusals);
+        if applied.counts() {
+            state.looked_to.clone_from(&self.given.looked_to);
+        }
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             // What it read, set aside, is let go once its reading is kept.
-            Ok(()) => release(self.config, self.key, &state),
+            Ok(()) => {
+                release(self.config, self.key, &state);
+                self.more = self.left_after(read);
+            }
             Err(error) => {
                 tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
             }
         }
         tracing::info!(
+            given = self.snapshot.records().count(),
+            read = ?noted.read,
+            refusals = %noted.refusals,
+            more = self.more,
             merged = applied.merged,
             corrected = applied.corrected,
             kept = applied.kept,
@@ -466,26 +576,53 @@ impl MemoryRun<'_, '_> {
         crate::memory_tidy::propose(
             self.config,
             self.key,
-            &crate::memory_tidy::duplicates(judged, &self.given),
+            &crate::memory_tidy::duplicates(&judged, &self.given),
             now,
         );
-        self.tally = Some(Tally::of(judged));
+        let mut tally = Tally::of(&judged);
+        tally.dropped = tally.dropped.saturating_add(noted.dropped.len());
+        self.tally = Some(tally);
         self.applied = Some(applied);
     }
 }
 
 impl MemoryRun<'_, '_> {
+    /// Keeps what's `noted` of a run that handed nothing back, when it has
+    /// refusals to count (#792).
+    fn unfinished(&self, noted: &Noted) {
+        if noted.refusals.is_empty() {
+            return;
+        }
+        let mut state = self.state.clone();
+        state.refusals.add_all(&noted.refusals);
+        if let Err(error) =
+            crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state)
+        {
+            tracing::warn!(%error, "the memory loop's refusals weren't counted");
+        }
+    }
+
     /// Counts a run whose output was refused for the window it read, and
     /// skips the window once that's happened too often in a row (#799).
-    fn refused_for_window(&self) {
-        let state = crate::memory_apply::after_refused(
+    fn refused_for_window(&mut self, noted: &Noted) {
+        let mut state = crate::memory_apply::after_refused(
             &self.state,
             self.given.read_to,
             &self.unread,
             unix_now(),
         );
+        state.refusals.add_all(&noted.refusals);
+        // The older memories it was shown may be what it's refused for:
+        // they've had their turn as often as a window has.
+        if state
+            .failing
+            .is_none_or(|failing| failing.runs >= MAX_FAILED_RUNS)
+        {
+            state.looked_to.clone_from(&self.given.looked_to);
+        }
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             Ok(()) => {
+                self.more = state.failing.is_none() && self.left_after(self.given.read_to);
                 // A window skipped is read: what was set aside of it goes.
                 tracing::warn!(
                     runs = ?state.failing.map(|failing| failing.runs),
@@ -520,20 +657,35 @@ impl background::Run for MemoryRun<'_, '_> {
                 tracing::warn!(?ending, "the memory loop's seat failed");
                 Outcome::Failed
             },
-            |said| match self.judge_said(&said, unix_now()) {
-                Ok((judged, repaired)) => {
-                    self.done(&judged, repaired, &run);
-                    Outcome::Done
-                }
-                Err(reason) => {
-                    tracing::warn!(%reason, "the memory loop's run came to nothing");
-                    if reason.the_windows() {
-                        self.refused_for_window();
+            |said| {
+                let Heard { noted, came } = self.judge_said(&said, unix_now());
+                match came {
+                    Ok((judged, repaired)) => {
+                        self.done(judged, repaired, &run, &noted);
+                        Outcome::Done
                     }
-                    Outcome::Failed
+                    Err(reason) => {
+                        tracing::warn!(
+                            %reason,
+                            given = self.snapshot.records().count(),
+                            read = ?noted.read,
+                            refusals = %noted.refusals,
+                            "the memory loop's run came to nothing"
+                        );
+                        if reason.the_windows() {
+                            self.refused_for_window(&noted);
+                        } else {
+                            self.unfinished(&noted);
+                        }
+                        Outcome::Failed
+                    }
                 }
             },
         ))
+    }
+
+    fn more(&self) -> bool {
+        self.more
     }
 
     fn stop(&mut self) {
