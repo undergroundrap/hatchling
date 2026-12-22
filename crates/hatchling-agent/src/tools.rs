@@ -5885,7 +5885,11 @@ pub(crate) mod tests {
         (agent, serve)
     }
 
-    fn room_text(head: &str) -> RoomText {
+    #[allow(
+        clippy::redundant_pub_crate,
+        reason = "crate-visible on purpose: another tool's tests share it"
+    )]
+    pub(crate) fn room_text(head: &str) -> RoomText {
         RoomText {
             head: head.to_owned(),
             tail: String::new(),

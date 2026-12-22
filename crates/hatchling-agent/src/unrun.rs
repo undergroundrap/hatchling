@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::unrun;
 
-use crate::weaker_tests::names_tests;
+use crate::try_breaks::is_test;
 
 /// How many files are named.
 const MOST: usize = 5;
@@ -55,7 +55,7 @@ impl Unrun {
     pub fn changed(&self, path: &str) {
         let mut left = self.lock();
         left.unrun.changed(path);
-        let tests = names_tests(path) && unrun::is_script(path);
+        let tests = is_test(path);
         if tests
             && left.untried.len() < unrun::MAX_SCRIPTS
             && !left.untried.iter().any(|one| one == path)
@@ -71,7 +71,9 @@ impl Unrun {
 
     /// Notes that the program `argv` was started.
     pub fn started(&self, argv: &[String]) {
-        self.lock().unrun.started(argv);
+        let mut left = self.lock();
+        left.unrun.started(argv);
+        left.untried.retain(|path| !unrun::undone(argv, path));
     }
 
     /// What is left, in words for the model, each file once until it is
@@ -158,6 +160,15 @@ mod tests {
         unrun.started(&[String::from("node")]);
         unrun.tried();
         assert_eq!(unrun.told(), None);
+        // One that's gone needs no try, and what only helps tests is none.
+        unrun.changed("tests/conftest.py");
+        unrun.changed("speed-test.sh");
+        unrun.changed("tests/test_b.py");
+        unrun.changed("test_c.py");
+        unrun.started(&[String::from("node")]);
+        unrun.started(&["rm", "tests/test_b.py"].map(String::from));
+        let told = unrun.told().unwrap();
+        assert!(told.contains("tests in test_c.py, and nothing"), "{told}");
         for n in 0..=unrun::MAX_SCRIPTS {
             unrun.changed(&format!("{n}.test.js"));
         }
