@@ -101,7 +101,7 @@ pub fn ask(stream: &UnixStream, op: SkillsOp) -> Result<SkillsResult, String> {
     match receive()? {
         UiResponse::Welcome { .. } => {}
         UiResponse::Incompatible { message, .. } => return Err(message),
-        UiResponse::Event(_) | UiResponse::ActionResult { .. } => {
+        UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
             return Err(String::from("the broker didn't say hello"));
         }
     }
@@ -121,7 +121,8 @@ pub fn ask(stream: &UnixStream, op: SkillsOp) -> Result<SkillsResult, String> {
             UiResponse::Welcome { .. }
             | UiResponse::Incompatible { .. }
             | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. } => {}
+            | UiResponse::ActionResult { .. }
+            | UiResponse::Call { .. } => {}
         }
     }
 }

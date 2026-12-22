@@ -88,7 +88,7 @@ class Handler(BaseHTTPRequestHandler):
             # The agent's check that the model can call tools: call the one it offers.
             message = call(tools[0]["function"]["name"], {"ready": True})
         else:
-            message = next_message(request.get("messages", []))
+            message = self.next_message(request.get("messages", []))
         body = json.dumps({"choices": [{"index": 0, "message": message,
                                         "finish_reason": "tool_calls" if message.get("tool_calls") else "stop"}]}).encode()
         self.send_response(200)
@@ -96,6 +96,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def next_message(self, messages):
+        return next_message(messages)
 
     def log_message(self, fmt, *args):
         sys.stderr.write("idea model: " + (fmt % args) + "\n")

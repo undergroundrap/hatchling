@@ -60,7 +60,7 @@ Every crate has a row below: `hatchling-dev audit` fails the gate if one doesn't
 | `hatchling-egress` | The egress proxy: the only component that touches the network for a cell. Allowlist with pinned DNS, surrogate tokens, credential substitution. A web page read by origin (`web`), resolved and checked per fetch, as text. |
 | `hatchling-adversarial` | *Not published.* Attack simulations used in testing. Proves the isolation holds. |
 
-One more program is in a workspace of its own, `speech/`, and isn't published: `hatchling-speech` (WO-049) turns a recording into words, in a cell of its own with no network. Its engine needs a newer Rust than these crates promise ([why, and what holds it](../dependency-review.md#the-speech-workspace)). It runs on the untrusted side.
+One more program is in a workspace of its own, `speech/`, and isn't published: `hatchling-speech` (WO-049) turns a recording into words, and an answer into sound, each in a cell of its own with no network. Its engines need a newer Rust than these crates promise ([why, and what holds it](../dependency-review.md#the-speech-workspace)). It runs on the untrusted side.
 
 ## Capabilities
 

@@ -26,14 +26,15 @@
 //! The same program speaks, in a cell of its own ([`crate::speaker_cell`]).
 //!
 //! It takes a while to start, so it stays up between recordings. Any cell ends
-//! after an hour: whoever holds a longer call starts the next before then.
+//! after an hour, and a call before its cells do.
 
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hatchling_core::LogLevel;
 use hatchling_core::ui::operator::CellKind;
@@ -73,16 +74,22 @@ const SPEAKER_PROCESSORS: usize = 4;
 /// own length more.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-/// The speech program `get` names, if it names one.
+/// How often it's looked whether an answer is still wanted.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// The speech program `get` names, if it names one. A setting left empty
+/// names none: it's how an owner keeps calls off.
 ///
 /// # Errors
 ///
 /// [`Error::InvalidConfig`] for a path that isn't absolute.
 pub fn speech_program(get: impl Fn(&str) -> Option<String>) -> Result<Option<PathBuf>, Error> {
     let key = env::HATCHLING_SPEECH.name;
-    let Some(program) = get(key).map(|path| PathBuf::from(path.trim())) else {
+    let named = get(key).unwrap_or_default();
+    if named.trim().is_empty() {
         return Ok(None);
-    };
+    }
+    let program = PathBuf::from(named.trim());
     if program.is_absolute() {
         Ok(Some(program))
     } else {
@@ -152,6 +159,13 @@ impl SpeechLauncher {
             ids,
             cgroup,
         }
+    }
+
+    /// Whether the models are all here, by their sizes: root's own command
+    /// checked what they hold as it put them where only root writes.
+    #[must_use]
+    pub fn has_models(&self) -> bool {
+        crate::speech_files::all_there(&self.models, &crate::speech_files::MODELS)
     }
 
     /// Starts a cell, `cell_id`, that listens. It isn't ready yet
@@ -253,15 +267,20 @@ impl Held {
         self.helper.has_ended()
     }
 
-    /// `why`, and what the cell said. It's stopped: it may still be at work on
-    /// what it was asked.
-    pub(crate) fn ended(&mut self, why: String) -> String {
+    /// `why`, for the broker's log, and what the cell said. One that `may_know`
+    /// what the owner or the agent said isn't quoted: its words could be
+    /// theirs. It's stopped: it may still be at work on what it was asked.
+    pub(crate) fn ended(&mut self, why: String, may_know: bool) -> String {
         let why = if self.kills.more() {
             format!("{why}: it ran out of memory")
         } else {
             why
         };
-        let why = self.helper.ended_saying(&why);
+        let why = if may_know {
+            why
+        } else {
+            self.helper.ended_saying(&why)
+        };
         self.helper.stop();
         why
     }
@@ -329,7 +348,18 @@ impl ListenerCell {
     /// and hears no more ([`ListenerCell::over`]): an answer that came late
     /// would be taken for the next recording's.
     pub fn hear(&mut self, sound: &[u8]) -> Result<Heard, String> {
-        let heard = self.talk.hear(sound, ANSWER_WITHIN);
+        self.hear_until(sound, &AtomicBool::new(false))
+            .and_then(whole)
+    }
+
+    /// As [`ListenerCell::hear`], unless it's `over` first: then there's no
+    /// answer, and the cell hears no more.
+    ///
+    /// # Errors
+    ///
+    /// As [`ListenerCell::hear`].
+    pub fn hear_until(&mut self, sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String> {
+        let heard = self.talk.hear_until(sound, ANSWER_WITHIN, over);
         if heard.is_ok() {
             self.held.lives();
         }
@@ -346,7 +376,7 @@ impl ListenerCell {
     /// `why`, and what the cell said if that ended it.
     fn ended(&mut self, why: String) -> String {
         if self.talk.over {
-            self.held.ended(why)
+            self.held.ended(why, self.talk.ready)
         } else {
             why
         }
@@ -400,8 +430,13 @@ impl Talk {
         Ok(self.ready)
     }
 
-    /// As [`ListenerCell::hear`], with `wait` the least time it has.
-    fn hear(&mut self, sound: &[u8], wait: Duration) -> Result<Heard, String> {
+    /// As [`ListenerCell::hear_until`], with `wait` the least time it has.
+    fn hear_until(
+        &mut self,
+        sound: &[u8],
+        wait: Duration,
+        over: &AtomicBool,
+    ) -> Result<Option<Heard>, String> {
         if !self.ready && !self.over {
             return Err(String::from("the listener isn't ready yet"));
         }
@@ -411,12 +446,26 @@ impl Talk {
         // It has gone if this fails, and the answer says so.
         let _ = self.asks.send(sound.to_vec());
         let wait = wait.saturating_add(length(sound.len()).saturating_mul(2));
-        let heard = self
-            .answer(wait)?
-            .ok_or_else(|| format!("the listener didn't answer in {} s", wait.as_secs()))
-            .and_then(|said| heard(&said));
+        let asked = Instant::now();
+        let said = loop {
+            if over.load(Ordering::Relaxed) {
+                self.over = true;
+                return Ok(None);
+            }
+            let left = wait.saturating_sub(asked.elapsed());
+            if let Some(said) = self.answer(left.min(LOOK_EVERY))? {
+                break Ok(said);
+            }
+            if left.is_zero() {
+                break Err(format!(
+                    "the listener didn't answer in {} s",
+                    wait.as_secs()
+                ));
+            }
+        };
+        let heard = said.and_then(|said| heard(&said));
         self.over = heard.is_err();
-        heard
+        heard.map(Some)
     }
 
     /// The next answer, waiting up to `wait` for it. None, if it hasn't come.
@@ -434,6 +483,11 @@ impl Talk {
         self.over = answer.is_err();
         answer
     }
+}
+
+/// The answer to a recording that nobody stopped waiting for.
+fn whole(heard: Option<Heard>) -> Result<Heard, String> {
+    heard.ok_or_else(|| String::from("the listener's answer wasn't waited for"))
 }
 
 /// The next piece the cell says, of `most` bytes at most. `who` it is, for why

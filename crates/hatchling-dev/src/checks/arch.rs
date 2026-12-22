@@ -220,6 +220,10 @@ const AUTHORIZATION_WORDS: [&str; 14] = [
     "can_access",
 ];
 
+/// A response header's name, which names authorization and decides nothing: the
+/// browser is told what the app's page may ask its owner for.
+const POLICY_HEADER: &str = "Permissions-Policy:";
+
 /// Whether `word`, one identifier, names authorization.
 fn names_authorization(word: &str) -> bool {
     let word = word.to_ascii_lowercase();
@@ -302,6 +306,7 @@ fn authorization_lines(
         if line.trim_start().starts_with("//") {
             continue;
         }
+        let line = line.replace(POLICY_HEADER, "");
         let mut words = line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
         if let Some(word) = words.find(|word| names_authorization(word)) {
             findings.push(Finding::new(
@@ -850,7 +855,7 @@ mod tests {
         host(
             &root,
             "hatchling-core = \"0.1\"\nserde = \"1\"\nserde_json = \"1\"\nthiserror = \"2\"\ntracing = \"0.1\"\nsha1 = \"0.10\"\nbase64 = \"0.22\"\n",
-            "// No authorization here: the broker decides.\npub fn relay(frame: &[u8]) -> Vec<u8> { frame.to_vec() }\npub const ORACLE: u8 = 1;\n",
+            "// No authorization here: the broker decides.\npub fn relay(frame: &[u8]) -> Vec<u8> { frame.to_vec() }\npub const ORACLE: u8 = 1;\npub const HEAD: &str = \"\\r\\nPermissions-Policy: microphone=(self)\\r\\n\";\n",
         );
         assert!(adapter_findings(&root).is_empty());
         let _ = std::fs::remove_dir_all(&root);
@@ -862,10 +867,10 @@ mod tests {
         host(
             &root,
             "hatchling-core = \"0.1\"\nhatchling-vault = \"0.1\"\n",
-            "pub fn relay() {}\npub fn authorize_frame() -> bool { true }\nconst PERMISSIONS: u8 = 1;\nfn check_acl() {}\nfn acl_for() {}\nstatic ACLS: u8 = 0;\n",
+            "pub fn relay() {}\npub fn authorize_frame() -> bool { true }\nconst PERMISSIONS: u8 = 1;\nfn check_acl() {}\nfn acl_for() {}\nstatic ACLS: u8 = 0;\nconst HEAD: &str = \"Permissions-Policy: x\"; fn permission() {}\n",
         );
         let findings = adapter_findings(&root);
-        assert_eq!(findings.len(), 6, "{findings:?}");
+        assert_eq!(findings.len(), 7, "{findings:?}");
         assert!(
             findings
                 .first()
@@ -878,6 +883,7 @@ mod tests {
             (4, "check_acl"),
             (5, "acl_for"),
             (6, "ACLS"),
+            (7, "permission"),
         ]) {
             let expected = format!("lib.rs:{line}: `{word}` in `hatchling-host`");
             assert!(finding.contains(&expected), "{finding} vs {expected}");

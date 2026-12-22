@@ -157,6 +157,18 @@ mod tests {
         );
     }
 
+    /// One that's there and can't be read isn't taken for one that's missing.
+    #[test]
+    fn a_page_or_copy_that_cant_be_read_is_an_error() {
+        let page = root("unread-page");
+        std::fs::create_dir(page.0.join(PAGE)).unwrap();
+        assert!(matches!(run(&page.0, false), Err(Error::Io(_))));
+        let copy = root("unread-copy");
+        std::fs::write(copy.0.join(PAGE), "# Your security\n\nOne.\n").unwrap();
+        std::fs::create_dir(copy.0.join(COPY)).unwrap();
+        assert!(matches!(run(&copy.0, false), Err(Error::Io(_))));
+    }
+
     #[test]
     fn the_copy_has_no_title_and_its_links_lead_to_the_repository() {
         let page = "# Your security\r\n\r\nSee [a](windows.md#b), [c](../SECURITY.md), [d](#e)\r\nand [f](https://example.com/g). It says \"no\\yes\".\r\n\r\n";

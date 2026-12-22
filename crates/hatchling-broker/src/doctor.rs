@@ -166,6 +166,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
                 cfg!(target_arch = "x86_64"),
             ),
         ),
+        ("voice", check_voice(&lookup, cgroup.is_some())),
         ("agent uid", nobody_said(&lookup)),
         ("model", {
             let endpoint = lookup(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name);
@@ -190,10 +191,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("decisions", decisions_said(&lookup)),
         ("schedules", check_held(&lookup)),
         ("room disk", check_room_disk(&lookup)),
-        (
-            "the Room",
-            room_image_said(crate::room_launch::missing_here(cgroup.is_some())),
-        ),
+        ("the Room", check_room(cgroup.is_some())),
         ("windows seal", wsl_seal::check()),
         (
             "keep running",
@@ -205,7 +203,8 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("memory", check_memory(crate::model_window::memory())),
     ];
     // The settings are its runner's own, or root's: who runs this runs it.
-    let app = app_said(&lookup, hatchling_sys::uid()).map(|found| ("the app", found));
+    let by_hand = source == Source::Environment;
+    let app = app_said(&lookup, hatchling_sys::uid(), by_hand).map(|found| ("the app", found));
     let checks: Vec<_> = checks.into_iter().chain(app).collect();
     report(&label, &checks)
 }
@@ -398,12 +397,48 @@ pub(crate) fn service_cell_cgroup() -> Option<String> {
 /// ([`hatchling_sys::cgroup::delegation_problem`]). The service's cgroup
 /// isn't there before the service's first start, nor between the starts
 /// of one that keeps stopping, so one that isn't there is judged by the
-/// tree it will be made in.
+/// tree it will be made in. One that holds another distro's Hatchling is
+/// that one's, and nothing done here gives it back.
 pub(crate) fn cell_limits_problem(parent: Option<&str>) -> Option<(String, &'static str)> {
     let parent = parent?;
+    if another_here(Path::new(parent)) {
+        return Some((String::from(ANOTHER_HERE), ANOTHER_HERE_FIX));
+    }
     hatchling_sys::cgroup::delegation_problem(Path::new(parent))
         .map(|problem| cell_limits_said(parent, &problem))
 }
+
+/// Whether the service's cgroup at `parent` holds a process of another
+/// distro's (#1099): every WSL distro shares one cgroup tree, so their
+/// services have the same cgroup, and the kernel shows this distro a
+/// process it has no number for as 0. The root of the tree is everyone's,
+/// and has no `cgroup.events`.
+fn another_here(parent: &Path) -> bool {
+    if !parent.join("cgroup.events").is_file() {
+        return false;
+    }
+    let mut left = vec![parent.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        let held = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
+        if held.lines().any(|pid| pid == "0") {
+            return true;
+        }
+        left.extend(
+            std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
+    false
+}
+
+/// What's wrong where [`another_here`], and what to do.
+const ANOTHER_HERE: &str = "another Hatchling is running on this machine, most likely in another WSL distro, and two can't run at once: this one won't start, or its cells won't";
+const ANOTHER_HERE_FIX: &str =
+    "Stop that one, then run `sudo systemctl restart hatchling` here. Or use that one.";
 
 /// What became of the delegated cgroup, looked at by something that may
 /// put it right ([`cell_limits_restored`]).
@@ -440,11 +475,15 @@ const REAPPLIED_PAUSE: Duration = Duration::from_millis(100);
 /// its settings again gives them back, and nothing is restarted.
 ///
 /// Only `unlock` calls this, as root, at its owner's word. `doctor` only
-/// looks.
+/// looks. A cgroup that another Hatchling holds isn't touched: systemd here
+/// would take that one's controllers.
 pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let Some(parent) = parent else {
         return CellLimits::Fine;
     };
+    if another_here(Path::new(parent)) {
+        return CellLimits::Problem(String::from(ANOTHER_HERE), ANOTHER_HERE_FIX);
+    }
     let look = || hatchling_sys::cgroup::delegation_problem(Path::new(parent));
     let (left, back) = restored(
         look(),
@@ -617,13 +656,18 @@ fn cell_limits_found(
     }
 }
 
+/// Whether the Room can start here, for cells with a `cgroup` or without.
+fn check_room(cgroup: bool) -> Finding {
+    room_image_said(crate::room_launch::missing_here(cgroup))
+}
+
 /// What doctor says of the agent's computer: whether it can start here, and
 /// what's `missing` if it can't. Read, never started.
 fn room_image_said(missing: Option<RoomMissing>) -> Finding {
     missing.map_or_else(
         || {
             Finding::Fine(String::from(
-                "its image is installed: it starts when a run asks for it",
+                "its image is installed: it starts when a run asks for it. If the app says it isn't on, restart Hatchling: it looks as it starts",
             ))
         },
         |missing| Finding::Note {
@@ -687,6 +731,54 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
         ),
         (true, true) => Finding::Fine(String::from(
             "in a cell of its own, reaching only the sites its session holds, through the broker's proxy",
+        )),
+    }
+}
+
+/// How calls stand here, for cells with a `cgroup` or without. The setting is
+/// read by what the broker reads it with, so it's refused here when it is there.
+fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
+    use crate::{speech_cell, speech_cell::speech_program, speech_files};
+    voice_said(
+        speech_program(lookup).map_err(|error| error.to_string()),
+        speech_files::all_there(speech_cell::models(), &speech_files::MODELS),
+        cgroup,
+    )
+}
+
+/// Whether there's a file at `path` that can be run.
+pub(crate) fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
+/// What doctor says of calls: off, for want of the `program` that hears and
+/// speaks or of its `models`; set so that the broker won't start; or on. The
+/// models go by their sizes here: `voice status` reads them whole.
+fn voice_said(program: Result<Option<PathBuf>, String>, models: bool, cgroup: bool) -> Finding {
+    match program {
+        Err(why) => Finding::problem(
+            format!("{why}: Hatchling won't start"),
+            "Set HATCHLING_SPEECH to the program's absolute path, or leave it empty: the rest works without calls",
+        ),
+        Ok(None) => Finding::Fine(String::from(
+            "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
+        )),
+        Ok(Some(_)) if !cgroup => Finding::Fine(String::from(
+            "off: a call's cells need a cgroup, and cells here are held by process limits alone",
+        )),
+        Ok(Some(program)) if !is_program(&program) => Finding::Note {
+            what: format!("off: {} isn't there, or isn't a program", program.display()),
+            fix: String::from(
+                "To talk with Hatchling, install hatchling-speech there, or set HATCHLING_SPEECH to where it is",
+            ),
+        },
+        Ok(Some(_)) if !models => Finding::Note {
+            what: String::from("off: the speech models aren't here, or not all of them"),
+            fix: String::from("To talk with Hatchling, fetch them: sudo hatchling-broker voice on"),
+        },
+        Ok(Some(_)) => Finding::Fine(String::from(
+            "on: what hears a call and what speaks run in cells of their own, which can reach nothing",
         )),
     }
 }
@@ -830,12 +922,13 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
 }
 
 /// What doctor says of the app, or `None` where none is set up: what of its
-/// settings the broker, run by `uid`, won't start with, its owner being the
+/// settings the broker, run by `uid` as a service or `by_hand` from this
+/// shell, won't start with, its owner being the
 /// agent's own user among it (#1333), or the owner's grants it hasn't been
 /// given (#1295). The app acts as the owner only with every grant the owner
 /// holds, so one left out takes nearly all of it away. That can be meant, so
 /// it's no problem.
-fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32) -> Option<Finding> {
+fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, by_hand: bool) -> Option<Finding> {
     let Ok(config) = Config::parse(lookup) else {
         let any = [env::HATCHLING_API_SOCKET, env::HATCHLING_UI_SOCKET]
             .iter()
@@ -848,8 +941,12 @@ fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32) -> Option<Finding
     let app = crate::api_auth::ApiConfig::parse(&config, lookup).and_then(|app| {
         app.check_sockets()?;
         if app.socket.is_some() {
-            let owner = PeerUid::from_kernel(crate::owner::of_service(lookup, uid)?);
-            crate::api::refuse_the_agents(&config, owner)?;
+            let owner = if by_hand {
+                crate::owner::of_shell(lookup, uid)?
+            } else {
+                crate::owner::of_service(lookup, uid)?
+            };
+            crate::api::refuse_the_agents(&config, PeerUid::from_kernel(owner))?;
         }
         Ok(app)
     });
@@ -2449,6 +2546,15 @@ mod tests {
 
     /// [`app_told`], for a service `uid` runs.
     fn app_told_for(uid: u32, extra: &[(&str, &str)]) -> Option<(&'static str, String)> {
+        app_told_of(uid, false, extra)
+    }
+
+    /// [`app_told`], for a broker `uid` runs, `by_hand` or as a service.
+    fn app_told_of(
+        uid: u32,
+        by_hand: bool,
+        extra: &[(&str, &str)],
+    ) -> Option<(&'static str, String)> {
         let all: BTreeMap<&str, &str> = [
             (
                 "HATCHLING_BROKER_SOCKET",
@@ -2466,6 +2572,7 @@ mod tests {
         let found = app_said(
             &|key: &str| all.get(key).map(|value| (*value).to_owned()),
             uid,
+            by_hand,
         );
         found.map(|found| said(&found))
     }
@@ -2559,6 +2666,12 @@ mod tests {
         ] {
             assert_eq!(app_told_for(uid, set).unwrap().0, "note", "{uid} {set:?}");
         }
+        // Started by hand from a `sudo` shell, whoever ran sudo owns it.
+        let by_hand = |set: &[(&str, &str)]| app_told_of(0, true, set).unwrap().0;
+        assert_eq!(by_hand(&[api, sudo("2001")]), "problem");
+        assert_eq!(by_hand(&[api, owner("2001"), sudo("1000")]), "problem");
+        assert_eq!(by_hand(&[api, sudo("1000")]), "note");
+        assert_eq!(by_hand(&[api, owner("1000"), sudo("2001")]), "note");
         // One who can't be worked out stops the start too; with no app,
         // nothing here is served.
         let (kind, words) = app_told(&[api, owner("no-such-account-here")]).unwrap();
@@ -2578,7 +2691,7 @@ mod tests {
             .replace("@MODEL_ENDPOINT@", "http://localhost:11434/v1")
             .replace("@MODEL_NAME@", "m");
         let settings = parse_settings(&packaged);
-        let found = app_said(&|key: &str| settings.get(key).cloned(), 0).unwrap();
+        let found = app_said(&|key: &str| settings.get(key).cloned(), 0, false).unwrap();
         assert_eq!(said(&found).0, "fine", "{found:?}");
     }
 
@@ -2652,6 +2765,66 @@ mod tests {
         assert!(
             PROCESS_LIMITS.contains("the agent's computer (the Room) and its browser can't run")
         );
+    }
+
+    /// Calls are off until the program and its models are here, and on a
+    /// machine whose cells have no cgroup (WO-049).
+    #[test]
+    fn how_calls_stand_is_said() {
+        let there = || Ok(Some(std::env::current_exe().unwrap()));
+        for cgroup in [true, false] {
+            for models in [true, false] {
+                let (kind, words) = said(&voice_said(Ok(None), models, cgroup));
+                assert!(kind == "fine" && words.starts_with("off:"), "{words}");
+                let (kind, words) = said(&voice_said(Err(String::from("bad")), models, cgroup));
+                assert!(kind == "problem" && words.contains("bad: Hatchling won't start"));
+            }
+        }
+        // Without a cgroup, nothing is offered that couldn't be used.
+        for models in [true, false] {
+            let (kind, words) = said(&voice_said(there(), models, false));
+            assert_eq!(kind, "fine");
+            assert!(
+                words.starts_with("off: a call's cells need a cgroup"),
+                "{words}"
+            );
+            assert!(!words.contains("voice on"), "{words}");
+        }
+        let (kind, words) = said(&voice_said(there(), false, true));
+        assert_eq!(kind, "note");
+        assert!(words.contains("hatchling-broker voice on"), "{words}");
+        let (kind, words) = said(&voice_said(there(), true, true));
+        assert!(kind == "fine" && words.starts_with("on:"), "{words}");
+        // A program that isn't there, and one that's a folder or can't be run.
+        let plain = std::env::temp_dir().join(format!("hatchling-plain-{}", std::process::id()));
+        std::fs::write(&plain, "x").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for program in [Path::new("/nonexistent/speech"), Path::new("/"), &plain] {
+            let (kind, words) = said(&voice_said(Ok(Some(program.to_path_buf())), true, true));
+            assert_eq!(kind, "note", "{words}");
+            assert!(words.contains("isn't a program"), "{words}");
+        }
+        std::fs::remove_file(&plain).unwrap();
+    }
+
+    /// Whatever it's set to, doctor says the broker won't start exactly when it
+    /// won't.
+    #[test]
+    fn a_speech_program_the_broker_refuses_is_said() {
+        for path in [
+            "bin/hatchling-speech",
+            "",
+            " ",
+            "/opt/speech",
+            " /opt/speech ",
+        ] {
+            let get = |key: &str| (key == "HATCHLING_SPEECH").then(|| path.to_owned());
+            let refused = crate::speech_cell::speech_program(get).is_err();
+            let (kind, words) = said(&check_voice(&get, true));
+            assert_eq!(kind == "problem", refused, "{path:?}: {words}");
+            assert_eq!(refused, path == "bin/hatchling-speech", "{path:?}");
+        }
+        assert_eq!(said(&check_voice(&|_| None, true)).0, "fine");
     }
 
     /// Nobody accepted as the agent's uid is said (WO-037).
@@ -2823,6 +2996,34 @@ mod tests {
                 Finding::Fine(String::from(said))
             );
         }
+    }
+
+    /// A service's cgroup with a process this distro has no number for is
+    /// another Hatchling's: that's said, with what helps, and nothing is run
+    /// to put it right (#1099). The whole tree's root holds everyone's.
+    #[test]
+    fn a_cgroup_another_hatchling_holds_is_said_and_left_alone() {
+        let dir = scratch("another-here");
+        let cells = dir.join("cells").join("one");
+        std::fs::create_dir_all(&cells).unwrap();
+        let parent = dir.to_string_lossy().into_owned();
+        let holds = |own: &str, cell: &str| {
+            std::fs::write(dir.join("cgroup.procs"), own).unwrap();
+            std::fs::write(cells.join("cgroup.procs"), cell).unwrap();
+            another_here(&dir)
+        };
+        assert!(!holds("0\n", "0\n"), "a tree's root");
+        std::fs::write(dir.join("cgroup.events"), "populated 1\n").unwrap();
+        assert!(!holds("", ""), "empty");
+        assert!(!holds("100\n20\n", "10\n"), "this distro's own");
+        assert!(holds("100\n0\n", "10\n"), "in the service's own");
+        assert!(holds("100\n", "10\n0\n"), "in a cell's");
+        let told = cell_limits_problem(Some(&*parent)).unwrap();
+        assert_eq!(told, (String::from(ANOTHER_HERE), ANOTHER_HERE_FIX));
+        assert_eq!(
+            cell_limits_restored(Some(&*parent)),
+            CellLimits::Problem(told.0, told.1)
+        );
     }
 
     /// The installer's own doctor said cells each had a cgroup on a machine

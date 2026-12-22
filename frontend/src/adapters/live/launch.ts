@@ -5,6 +5,7 @@
 // so it is neither routed nor kept in the history. The tab keeps it in its own
 // session storage, so a reload stays connected rather than falling back to the
 // sample workspace at the install's address.
+import type { CallSound } from '../../session/call.js';
 import { LiveAdapter } from './adapter.js';
 import { WebSocketTransport } from './websocket.js';
 /** The fragment's prefix that marks the UI token. */
@@ -74,9 +75,9 @@ export interface Place {
  * The live adapter, when the page holds a UI token, or the tab kept one in
  * `tokens` from an earlier load; `undefined` otherwise, and the app starts as
  * before. A token in the fragment is kept, and the fragment cleared through
- * `replace`.
+ * `replace`. `sound` is what a call is made with, when the page has any.
  */
-export function liveFromPlace(place: Place, replace: (address: string) => void, tokens?: TokenStore): LiveAdapter | undefined {
+export function liveFromPlace(place: Place, replace: (address: string) => void, tokens?: TokenStore, sound?: CallSound): LiveAdapter | undefined {
     const given = tokenIn(place.hash);
     if (given !== undefined) {
         replace(`${place.pathname}${place.search}`);
@@ -85,5 +86,5 @@ export function liveFromPlace(place: Place, replace: (address: string) => void, 
     const token = given ?? tokens?.get();
     if (token === undefined)
         return undefined;
-    return new LiveAdapter(new WebSocketTransport(channelUrl(place)), 'hatchling-frontend', token);
+    return new LiveAdapter(new WebSocketTransport(channelUrl(place)), 'hatchling-frontend', token, sound);
 }

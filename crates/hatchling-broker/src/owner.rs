@@ -66,6 +66,16 @@ pub(crate) fn of_service(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Resu
     Ok(named(get)?.unwrap_or(uid))
 }
 
+/// The owner of a broker that `uid` starts from the shell `get` reads the
+/// variables of: `SUDO_UID` is that broker's too.
+///
+/// # Errors
+///
+/// As [`owner`].
+pub(crate) fn of_shell(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Result<u32, Error> {
+    owner_from(&get, uid, uid)
+}
+
 /// The owner `get` names, for a process whose real uid is `uid` and
 /// effective uid `euid`.
 ///
@@ -129,6 +139,10 @@ mod tests {
         assert_eq!(of_service(&sudo, 0).unwrap(), 0);
         assert_eq!(of_service(&sudo, 1001).unwrap(), 1001);
         assert!(of_service(&with(&[("HATCHLING_OWNER_UID", "-1")]), 0).is_err());
+        // A broker started in this shell has its SUDO_UID.
+        assert_eq!(of_shell(&sudo, 0).unwrap(), 1000);
+        assert_eq!(of_shell(&sudo, 1001).unwrap(), 1001);
+        assert_eq!(of_shell(&named, 0).unwrap(), 1234);
         for (bad, key) in [
             (
                 with(&[("HATCHLING_OWNER_UID", "no-such-account-here")]),

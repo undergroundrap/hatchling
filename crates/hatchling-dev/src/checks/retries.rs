@@ -11,8 +11,9 @@
 //! It's a scan of the source, not a proof. It reads each `loop`, sees the
 //! arm or `if` that goes round again on `ErrorKind::Interrupted` or
 //! `Errno::INTR` written there, and takes any name with one of [`TIMED`] in
-//! it for the time that ends the loop. A retry spread over functions, or in
-//! a `while`, isn't seen.
+//! it for the time that ends the loop. What it doesn't see: a retry spread
+//! over functions, in a `while`, or that goes round by leaving on every
+//! other error (`if e.kind() != Interrupted { return … }`).
 
 use std::path::Path;
 
@@ -26,7 +27,7 @@ pub const ALLOWED: &str = "retry-unbounded:";
 /// The names an interrupted call's error has.
 const INTERRUPTS: [&str; 2] = ["INTR", "Interrupted"];
 /// Parts of the names a loop that ends by a time reads it by.
-const TIMED: [&str; 4] = ["deadline", "remaining", "elapsed", "until"];
+const TIMED: [&str; 3] = ["deadline", "elapsed", "until"];
 
 /// The findings for the crates under `root`, their tests aside.
 ///
@@ -206,6 +207,58 @@ impl<'ast> Visit<'ast> for Tested {
             syn::BinOp::Lt(_) | syn::BinOp::Le(_) | syn::BinOp::Gt(_) | syn::BinOp::Ge(_)
         );
     }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        if !node.path.is_ident("matches") {
+            return;
+        }
+        if let Ok((pattern, guard)) = node.parse_body_with(matched) {
+            let mut inner = Self::default();
+            inner.visit_pat(&pattern);
+            if let Some(guard) = &guard {
+                inner.visit_expr(guard);
+            }
+            self.interrupt |= inner.interrupt;
+            self.counted |= inner.counted;
+        }
+    }
+}
+
+/// The pattern and the guard of a `matches!`.
+fn matched(input: syn::parse::ParseStream<'_>) -> syn::Result<(syn::Pat, Option<syn::Expr>)> {
+    input.parse::<syn::Expr>()?;
+    input.parse::<syn::Token![,]>()?;
+    let pattern = syn::Pat::parse_multi_with_leading_vert(input)?;
+    let guard = if input.peek(syn::Token![if]) {
+        input.parse::<syn::Token![if]>()?;
+        Some(input.parse()?)
+    } else {
+        None
+    };
+    input.parse::<Option<syn::Token![,]>>()?;
+    Ok((pattern, guard))
+}
+
+/// Whether a block may end the loop, or counts.
+#[derive(Default)]
+struct Ends(bool);
+
+impl<'ast> Visit<'ast> for Ends {
+    fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
+        self.0 = true;
+    }
+
+    fn visit_expr_break(&mut self, _: &'ast syn::ExprBreak) {
+        self.0 = true;
+    }
+
+    fn visit_expr_try(&mut self, _: &'ast syn::ExprTry) {
+        self.0 = true;
+    }
+
+    fn visit_bin_op(&mut self, node: &'ast syn::BinOp) {
+        self.0 |= matches!(node, syn::BinOp::AddAssign(_) | syn::BinOp::SubAssign(_));
+    }
 }
 
 /// Whether `body`, an arm's, only goes round the loop again.
@@ -219,12 +272,16 @@ fn goes_round(body: &syn::Expr) -> bool {
     matches!(body, syn::Expr::Continue(_))
 }
 
-/// Whether `block` is one `continue`.
+/// Whether `block` ends in a `continue`, with nothing before it that may end
+/// the loop or counts.
 fn ends_round(block: &syn::Block) -> bool {
-    matches!(
-        block.stmts.as_slice(),
-        [syn::Stmt::Expr(syn::Expr::Continue(_), _)]
-    )
+    let mut ends = Ends::default();
+    ends.visit_block(block);
+    !ends.0
+        && matches!(
+            block.stmts.last(),
+            Some(syn::Stmt::Expr(syn::Expr::Continue(_), _))
+        )
 }
 
 #[cfg(test)]
@@ -248,6 +305,10 @@ mod tests {
             "loop {\nmatch read() {\nErr(Errno::AGAIN | Errno::INTR) => (),\nread => return read,\n}\n}",
             "loop {\nmatch read() {\nErr(Errno::INTR) => { continue }\nread => return read,\n}\n}",
             "loop {\nlet read = read();\nif read.is_err_and(|e| e.kind() == std::io::ErrorKind::Interrupted) { continue; }\nreturn read;\n}",
+            "loop {\nlet read = read();\nif matches!(read, Err(Errno::INTR)) { continue; }\nreturn read;\n}",
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { say(); continue; }\nread => return read,\n}\n}",
+            // Bytes still to read aren't a time.
+            "loop {\nmatch read(remaining) {\nErr(Errno::INTR) => {}\nread => return read,\n}\n}",
         ] {
             assert_eq!(found(body), [4], "{body}");
         }
@@ -269,6 +330,13 @@ mod tests {
             "loop {\nmatch read() {\nErr(Errno::INTR) if asked < tries => {}\nread => return read,\n}\n}",
             // Ended by a time.
             "loop {\nlet left = deadline.saturating_duration_since(now());\nmatch poll(left) {\nErr(Errno::INTR) => {}\n_ => return 1,\n}\n}",
+            // Counted in the arm's block, or in a `matches!`.
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { asked += 1; continue; }\nread => return read,\n}\n}",
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { if stopped() { return 0; } continue; }\nread => return read,\n}\n}",
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { if stopped() { break; } continue; }\nread => return read,\n}\n}",
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { going()?; continue; }\nread => return read,\n}\n}",
+            "loop {\nlet read = read();\nif matches!(read, Err(Errno::INTR) if asked < tries,) { continue; }\nreturn read;\n}",
+            "loop {\nlet read = read();\nif matches!(read, Outcome::Interrupted) { continue; }\nreturn read;\n}",
             // It ends there.
             "loop {\nmatch read() {\nErr(Errno::INTR) => return 0,\nread => return read,\n}\n}",
             // Another thing by that name.
@@ -298,6 +366,11 @@ mod tests {
             none
         );
         assert_eq!(unbounded(&format!("#[test]\n{retry}")), none);
+        // A module that's another system's alone is no test's.
+        assert_eq!(
+            unbounded(&format!("#[cfg(unix)]\nmod here {{\n{retry}}}")),
+            Ok(vec![6])
+        );
         assert!(unbounded("fn (").is_err());
     }
 

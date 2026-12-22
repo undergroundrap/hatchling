@@ -118,7 +118,7 @@ fn connect(path: &Path) -> Result<UnixStream, String> {
     match receive(&stream)? {
         UiResponse::Welcome { .. } => Ok(stream),
         UiResponse::Incompatible { message, .. } => Err(message),
-        UiResponse::Event(_) | UiResponse::ActionResult { .. } => {
+        UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
             Err(String::from("the broker didn't say hello"))
         }
     }
@@ -169,7 +169,8 @@ fn ask(stream: &UnixStream, action: UiAction) -> Result<UiActionResult, String> 
             UiResponse::Welcome { .. }
             | UiResponse::Incompatible { .. }
             | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. } => {}
+            | UiResponse::ActionResult { .. }
+            | UiResponse::Call { .. } => {}
         }
     }
 }

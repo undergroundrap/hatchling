@@ -35,6 +35,7 @@ jobs:
           - session_messages
           - session_frames
           - model_reply
+          - chat_stream
           - messages_reply
           - responses_reply
           - skill_manifest

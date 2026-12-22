@@ -137,7 +137,7 @@ sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin ha
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin hatchling-broker
 ```
 
-To try the speech models (`voice on`), make one more the same way, `hatchling-fetch`, which only their download runs as.
+To talk with it too, build the program that hears and speaks (`cd speech && cargo build --release`), install `speech/target/release/hatchling-speech` beside the others, and set `HATCHLING_SPEECH` to its path. Its cells need a cgroup ([Cell limits](#cell-limits)). Then make one more user the same way, `hatchling-fetch`, and fetch the models: `sudo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech hatchling-broker voice on`. Only that download runs as `hatchling-fetch`.
 
 Or install from crates.io: `cargo install hatchling-runtime` builds one `hatchling` binary that is both. Copy it where the cell's user can run it (`sudo install -m 755 ~/.cargo/bin/hatchling /usr/local/bin/`), then below use `hatchling broker` for `hatchling-broker`, and set `HATCHLING_AGENT_BIN=/usr/local/bin/hatchling`. Keep the clone either way: the examples run from it, and the app's host is built there (`cargo build --release -p hatchling-host`, then install `target/release/hatchling-host` as above).
 

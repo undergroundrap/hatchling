@@ -288,6 +288,9 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'library_file_removed':
             case 'folder':
             case 'folder_file_out_begun':
+            case 'call_started':
+            case 'call_taken':
+            case 'call_refused':
                 return unknown('Hatchling answered with something other than a decision, so the answer is not confirmed. Check its status.');
         }
     }
