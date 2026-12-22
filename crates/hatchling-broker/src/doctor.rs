@@ -1035,6 +1035,14 @@ fn held_there(
 /// What doctor says of `waiting`, how much does, or why that isn't known.
 fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
     match waiting {
+        Ok(count) if count.stuck && count.hooks_unread => Finding::Waits {
+            what: String::from(
+                "none of your schedules runs, and nothing that starts on an event does: Hatchling can't read them, or can't save to them",
+            ),
+            fix: String::from(
+                "The service's log says why, for each (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A schedule's damaged record: the log says which and the command that removes it alone, for you to run as yourself. One that starts on an event has no such command: if you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. If Hatchling doesn't start, the log says what to do first",
+            ),
+        },
         Ok(count) if count.stuck => Finding::Waits {
             what: String::from(
                 "none of your schedules runs: Hatchling can't read them, or can't save to them",
@@ -2823,7 +2831,8 @@ mod tests {
             let Finding::Waits { what, .. } = held_said(Ok(waiting)) else {
                 unreachable!("none runs");
             };
-            assert!(what.starts_with("none of your schedules runs"), "{what}");
+            let both = "none of your schedules runs, and nothing that starts on an event does: ";
+            assert!(what.starts_with(both), "{what}");
         }
     }
 

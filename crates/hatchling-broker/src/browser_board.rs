@@ -666,9 +666,11 @@ impl BrowserBoard {
     /// [`BrowserBoard::hand_back`]; [`InputRefusal::Browser`] when the
     /// browser didn't do it. One that answers out of turn, or not at all,
     /// is closed: it isn't trusted with another command. So is one that says
-    /// it's gone, as it would to every command after. One closed for want of
-    /// memory says that instead, by the kernel's count and never by what its
-    /// controller said (#1352).
+    /// it's gone, as it would to every command after. When a program of the
+    /// browser's was stopped for want of memory, any failure is told as that
+    /// instead, by the kernel's count and never by what its controller said
+    /// (#1352): the page was lost, whatever the controller made of it, and
+    /// what they did may have gone through.
     pub fn input(&self, session_id: &str, input: &OwnerInput) -> Result<(), InputRefusal> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let watched = sessions
@@ -687,7 +689,14 @@ impl BrowserBoard {
         let jpeg = match slot.as_mut().map(|browser| browser.command(&command)) {
             Some(Ok(BrowserReply::Frame { jpeg })) => jpeg,
             Some(Ok(BrowserReply::Failed { failure })) if !crate::browser_ops::ends(failure) => {
-                return Err(InputRefusal::Browser(failure));
+                let out_of_memory = slot
+                    .as_ref()
+                    .is_some_and(|browser| browser.ran_out_of_memory());
+                return Err(InputRefusal::Browser(if out_of_memory {
+                    BrowserFailure::OutOfMemory
+                } else {
+                    failure
+                }));
             }
             None => return Err(InputRefusal::Browser(BrowserFailure::BrowserGone)),
             Some(
@@ -1317,24 +1326,41 @@ mod tests {
         );
     }
 
-    /// One closed under the owner's input says it was memory when the
-    /// kernel's count does, and never because its controller says so.
+    /// The owner's input that failed says it was memory when the kernel's
+    /// count does, and never because its controller says so: of a browser
+    /// that's gone, which is closed, and of one that lives on with its page
+    /// lost, whatever its controller says of that (#1352).
     #[test]
     fn the_owners_input_is_told_of_memory_by_the_count_alone() {
         let (board, _) = watched();
         let scroll = OwnerInput::Scroll { down: true };
-        for (id, said, out_of_memory, told) in [
+        let memory = BrowserFailure::OutOfMemory;
+        let gone = BrowserFailure::BrowserGone;
+        for (id, said, out_of_memory, told, closes) in [
+            ("browser-o", gone, true, memory, true),
+            ("browser-p", memory, false, gone, true),
+            ("browser-q", BrowserFailure::Timeout, true, memory, false),
+            ("browser-r", BrowserFailure::NoPage, true, memory, false),
             (
-                "browser-o",
-                BrowserFailure::BrowserGone,
+                "browser-s",
+                BrowserFailure::NotPossible,
                 true,
-                BrowserFailure::OutOfMemory,
+                memory,
+                false,
             ),
             (
-                "browser-p",
-                BrowserFailure::OutOfMemory,
+                "browser-t",
+                BrowserFailure::UnknownElement,
+                true,
+                memory,
                 false,
-                BrowserFailure::BrowserGone,
+            ),
+            (
+                "browser-u",
+                BrowserFailure::Timeout,
+                false,
+                BrowserFailure::Timeout,
+                false,
             ),
         ] {
             let closed = Arc::new(AtomicBool::new(false));
@@ -1351,7 +1377,7 @@ mod tests {
                 Err(InputRefusal::Browser(told)),
                 "{id}"
             );
-            assert!(closed.load(Ordering::SeqCst), "{id}");
+            assert_eq!(closed.load(Ordering::SeqCst), closes, "{id}");
         }
     }
 

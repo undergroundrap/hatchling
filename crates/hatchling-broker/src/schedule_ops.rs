@@ -336,7 +336,9 @@ impl<'k> SealedScheduleStore<'k> {
     /// unknown outcome (WO-025), or one held because a run was stopped for
     /// a secret. The schedule resumes its cadence, and a one-shot is done.
     /// A hook held for a stopped run fires on its events again. Returns
-    /// whether `id` held such a fire, or was such a hook.
+    /// whether `id` held such a fire, or was such a hook. Which of the two
+    /// `id` is, its first letters say: hooks that can't be read keep no
+    /// schedule on hold, nor the other way round (#1293).
     ///
     /// # Errors
     ///
@@ -344,8 +346,8 @@ impl<'k> SealedScheduleStore<'k> {
     pub fn mark_resolved(&self, id: &str) -> Result<bool, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        if Self::release_hook(&vault, id)? {
-            return Ok(true);
+        if id.starts_with(HOOK_ID_PREFIX) {
+            return Self::release_hook(&vault, id);
         }
         let Some(due) = Self::held_fire(&vault, id)? else {
             return Ok(false);
@@ -448,7 +450,7 @@ impl<'k> SealedScheduleStore<'k> {
                 Err(error) => return Err(error),
             }
         }
-        let (hooks, unread) = Self::hooks_held(&vault)?;
+        let (hooks, unread) = Self::hooks_held(&vault);
         waiting.hooks = hooks.len();
         waiting.hooks_unread = unread;
         // The owner was told as the run that held it was stopped.
@@ -459,27 +461,26 @@ impl<'k> SealedScheduleStore<'k> {
     }
 
     /// The hooks held for the owner, in id order: each starts nothing until
-    /// they resolve it. And whether there are any that can't be read, as a
-    /// record of one or their list is damaged: no hook starts until all can
-    /// be ([`Store::hooks`]).
+    /// they resolve it. And whether there are any that can't be read, a
+    /// record of one or their list, whatever the reason: no hook starts until
+    /// all can be ([`Store::hooks`]), and every schedule still fires.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure.
     pub(crate) fn held_hooks(&self) -> Result<(Vec<Hook>, bool), Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::hooks_held(&self.vault()?)
+        Ok(Self::hooks_held(&self.vault()?))
     }
 
     /// As [`Self::held_hooks`].
-    fn hooks_held(vault: &SealedVault<'_>) -> Result<(Vec<Hook>, bool), Error> {
+    fn hooks_held(vault: &SealedVault<'_>) -> (Vec<Hook>, bool) {
         let index: Vec<String> = match read_json(vault, HOOK_INDEX) {
             Ok(index) => index.unwrap_or_default(),
-            Err(error) if damaged(&error) => {
+            Err(error) => {
                 tracing::error!(%error, "the list of hooks can't be read, so none starts");
-                return Ok((Vec::new(), true));
+                return (Vec::new(), true);
             }
-            Err(error) => return Err(error),
         };
         let mut held = Vec::new();
         let mut unread = false;
@@ -487,15 +488,14 @@ impl<'k> SealedScheduleStore<'k> {
             match read_json::<Hook>(vault, &hook_entry_name(&id)) {
                 Ok(Some(hook)) if hook.held => held.push(hook),
                 Ok(_) => {}
-                Err(error) if damaged(&error) => {
+                Err(error) => {
                     tracing::error!(%error, hook = %id, "a hook's record can't be read, so none starts");
                     unread = true;
                 }
-                Err(error) => return Err(error),
             }
         }
         held.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok((held, unread))
+        (held, unread)
     }
 
     /// The due time of the fire held for the owner on `id`, if it has one:
@@ -3577,6 +3577,24 @@ mod tests {
         );
         std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
         assert_eq!(list(None, Creator::Owner), ScheduleResult::ScheduleError);
+    }
+
+    /// Hooks that can't be read keep the owner from letting go of no
+    /// schedule on hold: its id says which it is (#1293).
+    #[test]
+    fn a_damaged_list_of_hooks_keeps_no_schedule_on_hold() {
+        let (config, _dir, master) = claimed_then_died("hooks-spoiled");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let _ = store.hold_in_flight(None).unwrap();
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let resolve = |id: &str| {
+            let op = ScheduleOp::Resolve { id: id.to_owned() };
+            handle_schedule_op(&config, &master, &op, now, Creator::Owner)
+        };
+        std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
+        assert_eq!(resolve("sch-a"), ScheduleResult::Resolved);
+        assert_eq!(resolve("sch-a"), ScheduleResult::NotFound, "let go");
+        assert_eq!(resolve("hk-a"), ScheduleResult::ScheduleError);
     }
 
     /// A schedule's damaged record keeps the schedules from being listed, and

@@ -21,6 +21,8 @@ const NOT_THE_OWNERS = 'Only you can choose what keeps running while you’re aw
 const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
 const FAILED = "Hatchling couldn't change its schedules, so nothing changed. `hatchling-broker doctor`, run as root, checks the install.";
 const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
+/** A schedule request this connection hasn't the grants for. */
+const NOT_GRANTED = 'This connection may not change schedules.';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 /** Why the broker refused a schedule, in words. */
@@ -206,7 +208,7 @@ function heldDetail(held: HeldFire): string {
 function hookDetail(hook: HeldHook, title: (id: string) => string, unlisted: boolean): string {
     const stopped = 'Hatchling stopped a run of this: it tried to send a saved secret.';
     if (unlisted)
-        return `${stopped} It starts after a schedule that isn’t in your list. If you removed that one, this won’t start again. Mark it resolved to clear it.`;
+        return `${stopped} It starts after a schedule that isn’t in your list. If it’s gone, this won’t start again. Mark it resolved to clear it.`;
     const event = hook.source.source === 'channel-message'
         ? hook.source.channel === 'local' ? 'a message in this chat' : `a message on ${hook.source.channel}`
         : `the end of a run of “${title(hook.source.schedule_id)}”`;
@@ -214,7 +216,7 @@ function hookDetail(hook: HeldHook, title: (id: string) => string, unlisted: boo
 }
 /** What's shown when Hatchling can't read some of what's scheduled: nothing to do about it here. */
 const unread = (id: string, title: string, detail: string): AttentionItem => ({ id, title, detail: `${detail} \`hatchling-broker doctor\`, run as root, says what to do.`, when: '', result: null, actions: [] });
-const SCHEDULES_UNREAD = unread('unread:schedules', 'Your schedules', 'Hatchling can’t read its schedules, so none of them runs.');
+const SCHEDULES_UNREAD = unread('unread:schedules', 'Your schedules', 'Hatchling can’t read its schedules, so none of them runs, and nothing that starts on an event does.');
 const HOOKS_UNREAD = unread('unread:hooks', 'Work that starts on an event', 'Hatchling can’t read what’s set to start on an event, so none of it runs.');
 /** The same, on the schedule's card. */
 function heldBriefly(held: HeldFire): string {
@@ -316,14 +318,20 @@ export class LiveSchedules implements AttentionPort {
                 break;
             after = outcome.next;
         }
-        const hooks: HeldHook[] = [];
+        let hooks: HeldHook[] = [];
         after = null;
         for (;;) {
-            const outcome = await this.#ask(after === null ? { op: 'list-held-hooks' } : { op: 'list-held-hooks', after });
-            // As with what was kept: the rest is shown without them. The
-            // last page of some that can be read may end this way too.
-            if (outcome?.result !== 'held-hooks') {
-                cannot.hooks = outcome?.result === 'schedule-error';
+            const outcome = await this.#change(after === null ? { op: 'list-held-hooks' } : { op: 'list-held-hooks', after });
+            if (typeof outcome === 'string') {
+                // A connection that may not list them isn't told of them. No
+                // answer says nothing of them: what was shown stays.
+                if (outcome !== NOT_GRANTED)
+                    [hooks, cannot.hooks] = [[...this.#hooks], this.#unread.hooks];
+                break;
+            }
+            // The last page of some that can be read may end this way too.
+            if (outcome.result !== 'held-hooks') {
+                cannot.hooks = outcome.result === 'schedule-error';
                 break;
             }
             hooks.push(...outcome.hooks);
@@ -363,8 +371,9 @@ export class LiveSchedules implements AttentionPort {
         if (op === undefined)
             return { ok: false, message: 'That can’t be done to this item.' };
         const goesOn = kind !== 'hook' ? 'Its schedule goes on as planned.'
-            : this.#unlisted(this.#hooks.find(hook => hook.id === target)) ? 'If the schedule it starts after was removed, it won’t start again.'
-                : 'It starts again on its next event.';
+            : this.#unread.schedules || this.#unread.hooks ? 'It won’t start until Hatchling can read everything that’s scheduled.'
+                : this.#unlisted(this.#hooks.find(hook => hook.id === target)) ? 'If the schedule it starts after is gone, it won’t start again.'
+                    : 'It starts again on its next event.';
         const outcome = await this.#change(op);
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
@@ -457,7 +466,7 @@ export class LiveSchedules implements AttentionPort {
         if (reply.kind !== 'answered')
             return reply.detail;
         if (reply.result.result === 'refused')
-            return 'This connection may not change schedules.';
+            return reply.result.reason === 'not_granted' ? NOT_GRANTED : 'Hatchling couldn’t answer that. Check the list again.';
         return reply.result.result === 'schedule' ? reply.result.outcome : UNCONFIRMED;
     }
     async #ask(op: ScheduleOp): Promise<ScheduleResult | undefined> {

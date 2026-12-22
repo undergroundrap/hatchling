@@ -239,9 +239,11 @@ impl BrowserCell {
     }
 
     /// Whether the kernel has stopped a program of the cell's for want of
-    /// memory since the browser last showed its page (#1352). For one that's
-    /// gone whole, with its group, it's whether a program of any cell was
-    /// ([`MemoryKills`]). Never of one past its lifetime: that's why it
+    /// memory since the browser last showed its page (#1352), or, while the
+    /// browser goes on, since it was last told to open one: that page
+    /// doesn't suffer from what became of the one before. For a browser
+    /// that's gone whole, with its group, it's whether a program of any cell
+    /// was ([`MemoryKills`]). Never of one past its lifetime: that's why it
     /// answers no more.
     #[must_use]
     pub fn ran_out_of_memory(&self) -> bool {
@@ -273,17 +275,23 @@ struct Commands {
     connection: UnixStream,
     deadline: Instant,
     broken: bool,
+    /// Whether the browser is gone: `broken`, or its controller said so.
+    ended: bool,
     /// The cell's programs stopped for want of memory, since it last showed
     /// its page.
     kills: MemoryKills,
+    /// The same, since it was last told to open a page if that's later.
+    page_kills: MemoryKills,
 }
 
 impl Commands {
-    const fn new(connection: UnixStream, deadline: Instant, kills: MemoryKills) -> Self {
+    fn new(connection: UnixStream, deadline: Instant, kills: MemoryKills) -> Self {
         Self {
             connection,
             deadline,
             broken: false,
+            ended: false,
+            page_kills: kills.clone(),
             kills,
         }
     }
@@ -296,7 +304,13 @@ impl Commands {
 
     /// As [`BrowserCell::ran_out_of_memory`].
     fn ran_out_of_memory(&self) -> bool {
-        !self.past_lifetime() && self.kills.more_of_its_own(self.broken)
+        if self.past_lifetime() {
+            false
+        } else if self.ended {
+            self.kills.more_of_its_own(self.broken)
+        } else {
+            self.page_kills.more_of_its_own(false)
+        }
     }
 
     /// As [`BrowserCell::command`].
@@ -304,12 +318,20 @@ impl Commands {
         if self.broken {
             return Err(String::from("the browser cell takes no more commands"));
         }
+        if matches!(command, BrowserCommand::Open { .. }) {
+            self.page_kills.again();
+        }
         let exchanged = if self.past_lifetime() {
             Err(String::from("the browser cell is past its lifetime"))
         } else {
             exchange(&self.connection, command)
         };
         self.broken = exchanged.is_err();
+        self.ended = match &exchanged {
+            Ok(BrowserReply::Failed { failure }) => crate::browser_ops::ends(*failure),
+            Ok(_) => false,
+            Err(_) => true,
+        };
         // Only the page itself says that it's still there: cookies are read
         // without it.
         if matches!(
@@ -317,6 +339,7 @@ impl Commands {
             Ok(BrowserReply::Page { .. } | BrowserReply::Frame { .. })
         ) {
             self.kills.again();
+            self.page_kills = self.kills.clone();
         }
         exchanged
     }
@@ -596,6 +619,7 @@ fn hand_over(channel: &UnixStream, end: Option<UnixStream>, what: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hatchling_core::browser::BrowserFailure;
 
     /// What the helper refuses, before it takes anything or spawns.
     fn refusal(spec: Option<&str>) -> String {
@@ -950,10 +974,52 @@ mod tests {
         count_in(&cells, 8);
         assert!(commands.ran_out_of_memory(), "one was, somewhere");
         commands.broken = false;
-        assert!(!commands.ran_out_of_memory(), "one that lives on");
+        assert!(!commands.ran_out_of_memory(), "its controller lives on");
         commands.broken = true;
         commands.deadline = Instant::now();
         assert!(!commands.ran_out_of_memory(), "its time was up");
+        drop(commands);
+        peer.join().unwrap();
+    }
+
+    /// A page being opened doesn't suffer from what became of the one before
+    /// it, so a program stopped before that isn't why it failed. One stopped
+    /// meanwhile is, and so is either if the browser itself is gone (#1352).
+    #[test]
+    fn a_program_stopped_before_a_page_was_opened_is_not_why_that_failed() {
+        let run_dir = RunDir::create().unwrap();
+        let parent = run_dir.path().to_path_buf();
+        let own = hatchling_sys::cgroup::together(&parent).join("cell-1");
+        std::fs::create_dir_all(&own).unwrap();
+        let count = {
+            let own = own.clone();
+            move |kills: u32| {
+                std::fs::write(own.join("memory.events"), format!("oom_kill {kills}\n")).unwrap();
+            }
+        };
+        count(0);
+        let failed = |failure| serde_json::to_vec(&BrowserReply::Failed { failure }).unwrap();
+        let slow = failed(BrowserFailure::Timeout);
+        let gone = failed(BrowserFailure::BrowserGone);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let peer = controller(theirs, vec![slow.clone(), slow, gone]);
+        let wait = Instant::now() + Duration::from_secs(60);
+        let kills = MemoryKills::now(Some(parent)).of_cell(Some(own));
+        let mut commands = Commands::new(ours, wait, kills);
+        let open = BrowserCommand::Open {
+            url: String::from("https://slow.example/"),
+        };
+        count(1);
+        assert!(commands.ran_out_of_memory(), "the page there was");
+        commands.send(&open).unwrap();
+        assert!(!commands.ran_out_of_memory(), "the site was slow");
+        count(2);
+        assert!(commands.ran_out_of_memory(), "stopped as it opened");
+        commands.send(&open).unwrap();
+        assert!(!commands.ran_out_of_memory());
+        // No page was shown since: the browser's own end is put down to it.
+        commands.send(&open).unwrap();
+        assert!(commands.ran_out_of_memory(), "the browser is gone");
         drop(commands);
         peer.join().unwrap();
     }

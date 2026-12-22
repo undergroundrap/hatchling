@@ -10,9 +10,9 @@
 //! the week.
 //!
 //! A hook whose run was stopped for a secret is on hold the same way, and is
-//! counted and told of with them (#1293). One whose record can't be read
-//! keeps every hook from starting, and no schedule from firing, so that's
-//! told of in its own words.
+//! counted and told of with them (#1293). When a hook's record can't be read,
+//! no hook starts, but the schedules go on. So that's told of in its own
+//! words, beside whatever is wrong with the schedules.
 //!
 //! When the schedules can't be read or written, as on a full disk or with
 //! one damaged record, none fires. A few looks in a row find that before
@@ -148,7 +148,13 @@ impl HeldNotice {
             Ok(waiting) => (waiting, true),
             Err(error) => {
                 tracing::error!(%error, "held schedules couldn't be looked at");
-                (Waiting::default(), false)
+                // The hooks are kept apart, so they may read all the same.
+                let unread = store.held_hooks().map_or(true, |(_, unread)| unread);
+                let waiting = Waiting {
+                    hooks_unread: unread,
+                    ..Waiting::default()
+                };
+                (waiting, false)
             }
         };
         let count = Count {
@@ -159,6 +165,13 @@ impl HeldNotice {
         };
         self.keep(&config.scheduler.owner_dir(), count);
         let now = now.as_second();
+        // Said whatever is wrong with the schedules. Its end needs no word: a
+        // damaged record doesn't mend itself, so whoever put it right knows.
+        if count.hooks_unread {
+            let _ = self.hooks.found(config, HOOKS_UNREAD, now);
+        } else {
+            self.hooks.looks = 0;
+        }
         if count.stuck {
             self.alarmed |= self.stuck.found(config, STUCK, now);
             return;
@@ -172,13 +185,6 @@ impl HeldNotice {
             let _ = self.left.found(config, &text, now);
         } else {
             self.left.looks = 0;
-        }
-        // Nor does this one's: a damaged record doesn't mend itself, so
-        // whoever put it right knows.
-        if count.hooks_unread {
-            let _ = self.hooks.found(config, HOOKS_UNREAD, now);
-        } else {
-            self.hooks.looks = 0;
         }
         self.tell_held(config, waiting, now);
     }

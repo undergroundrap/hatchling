@@ -300,6 +300,61 @@ fn a_damaged_hook_is_said_and_stops_no_schedule() {
     assert_eq!(said(), 2, "it may pass");
 }
 
+/// Hooks that can't be read for a reason that isn't one record's own stop no
+/// schedule either, and nobody is told that they do (#1293).
+#[test]
+fn a_hook_that_cannot_be_read_for_now_stops_no_schedule() {
+    let config = config("hook-blocked");
+    let root = &config.scheduler.root;
+    let key = MasterKey::generate().unwrap();
+    hook(&config, &key, "hk-a", true);
+    hook(&config, &key, "hk-b", true);
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    for (name, held) in [("hook-hk-a", 1), ("hook-index", 0)] {
+        // Not a file at all: as a disk that fails, it says nothing of a record.
+        std::fs::remove_file(root.join(name)).unwrap();
+        std::fs::create_dir(root.join(name)).unwrap();
+        let mut notice = HeldNotice::default();
+        looks(&mut notice, &config, &key, Some(&[]), T0);
+        let count = Count {
+            held,
+            stuck: false,
+            left: 0,
+            hooks_unread: true,
+        };
+        let kept = kept_in(&config.scheduler.owner_dir()).unwrap();
+        assert_eq!(kept, count, "{name}");
+        let said = told(&bus);
+        assert_eq!(said.last().unwrap(), HOOKS_UNREAD, "{name}");
+        assert!(!said.iter().any(|text| text == STUCK), "{name}: {said:?}");
+    }
+}
+
+/// Neither the schedules nor the hooks can be read: both are said, whichever
+/// broke first, and whether it's one record or the list of them (#1293).
+#[test]
+fn schedules_and_hooks_that_cannot_be_read_are_both_told_of() {
+    for name in ["schedule-sch-a", "schedule-index"] {
+        let config = config(&format!("both-{name}"));
+        let root = &config.scheduler.root;
+        let key = MasterKey::generate().unwrap();
+        cut_short(&config, &key, &["sch-a"]);
+        hook(&config, &key, "hk-a", true);
+        let bus = Arc::new(Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+        let mut notice = HeldNotice::default();
+        std::fs::write(root.join(name), "never sealed").unwrap();
+        looks(&mut notice, &config, &key, Some(&[]), T0);
+        assert_eq!(told(&bus), [STUCK], "{name}");
+        std::fs::write(root.join("hook-hk-a"), "never sealed").unwrap();
+        looks(&mut notice, &config, &key, Some(&[]), T0 + 3600);
+        assert_eq!(told(&bus), [STUCK, HOOKS_UNREAD], "{name}");
+        let count = kept_in(&config.scheduler.owner_dir()).unwrap();
+        assert!(count.stuck && count.hooks_unread, "{name}: {count:?}");
+    }
+}
+
 /// Looks as often as tells of being stuck, a minute apart, from `from`.
 fn looks(
     notice: &mut HeldNotice,
@@ -369,18 +424,23 @@ fn schedules_that_cannot_fire_are_told_of() {
     let kept = || kept_in(&config.scheduler.owner_dir()).unwrap();
     notice.look(&config, &key, Some(&[]), at(T0));
     assert_eq!(kept(), Count::default());
-    let stuck = Count {
+    // A store that doesn't open at all is both.
+    let shut = Count {
         held: 0,
         stuck: true,
         left: 0,
+        hooks_unread: true,
+    };
+    let stuck = Count {
         hooks_unread: false,
+        ..shut
     };
     let other = MasterKey::generate().unwrap();
     for minute in 1..20 {
         let passing = if minute % 2 == 0 { &key } else { &other };
         notice.look(&config, passing, Some(&[]), at(T0 + minute * 60));
     }
-    assert_eq!(kept(), stuck);
+    assert_eq!(kept(), shut);
     assert!(told(&bus).is_empty(), "each passed");
     notice.look(&config, &key, Some(&[]), at(T0 + 1200));
     assert_eq!(kept(), Count::default());
@@ -390,9 +450,11 @@ fn schedules_that_cannot_fire_are_told_of() {
     notice.look(&config, &key, Some(&[]), at(T0 + 2400));
     looks(&mut notice, &config, &other, Some(&[]), T0 + 3000);
     notice.look(&config, &key, Some(&[]), at(T0 + 3600));
-    assert_eq!(told(&bus), [STUCK, RUNS_AGAIN], "once a day");
+    let first = [STUCK, HOOKS_UNREAD, RUNS_AGAIN];
+    assert_eq!(told(&bus), first, "each once a day");
     looks(&mut notice, &config, &other, Some(&[]), T0 + 3600 + DAY);
-    assert_eq!(told(&bus), [STUCK, RUNS_AGAIN, STUCK]);
+    let next = [STUCK, HOOKS_UNREAD, RUNS_AGAIN, HOOKS_UNREAD, STUCK];
+    assert_eq!(told(&bus), next, "a day on");
     assert_eq!(
         crate::run_launcher::hold_in_flight(&config, &other, None),
         None,

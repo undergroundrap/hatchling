@@ -7,13 +7,14 @@
 //! then is taken for it: nothing is decided by it but what's said.
 //!
 //! A speech cell and a browser each have a count of their own as well
-//! ([`MemoryKills::of_cell`]). A browser is many programs, and any of them may be the one stopped, with
-//! its controller living on (#1352). So for one that failed the count alone
-//! is read, and not how it exited. It's the count of the browser's own group,
-//! so another cell's program stopped meanwhile isn't taken for the browser's,
-//! and no cell learns that another ran out. That group goes with its cell:
-//! only for a browser that's gone whole, its controller too, is the count for
-//! every cell read, as for any other cell, and it's a guess as it is there.
+//! ([`MemoryKills::of_cell`]). A browser is many programs, and any of them
+//! may be the one stopped, with its controller living on (#1352). So for one
+//! that failed the count alone is read, and not how it exited. It's the count
+//! of the browser's own group, so another cell's program stopped meanwhile
+//! isn't taken for the browser's, and no cell learns that another ran out.
+//! That group goes with its cell: only for a browser that's gone whole, its
+//! controller too, is the count for every cell read, as for any other cell,
+//! and it's a guess as it is there.
 
 use std::path::PathBuf;
 
@@ -22,7 +23,7 @@ const KILLED: i32 = 128 + 9;
 
 /// The kernel's count of the programs it stopped in cells for want of
 /// memory, as it was found.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct MemoryKills {
     /// The delegated group the cells' own is in; with none, nothing counts.
     parent: Option<PathBuf>,
