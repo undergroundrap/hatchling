@@ -239,6 +239,10 @@ export class LiveAgentFiles implements AgentFilesPort {
     readonly #digest: Digest | null;
     readonly #wait: number;
     #state: AgentFilesState = { kind: 'unread' };
+    /** The last list that was read. One that couldn't be read since says nothing of what's kept, so what's shown and held to it stays. */
+    #list: Extract<AgentFilesState, {
+        kind: 'read';
+    }> | null = null;
     readonly #offered = new Map<string, Offered>();
     readonly #offeredFolders = new Map<string, OfferedDir>();
     readonly #runs: ChatRuns;
@@ -306,8 +310,7 @@ export class LiveAgentFiles implements AgentFilesPort {
         const folder = this.#offeredFolders.get(messageId);
         if (folder === undefined)
             return undefined;
-        const state = this.#state;
-        const gone = state.kind === 'read' && this.#listed > folder.after && !state.folders.some(listed => listed.id === folder.id);
+        const gone = this.#list !== null && this.#listed > folder.after && !this.#list.folders.some(listed => listed.id === folder.id);
         const { after: _after, ...shown } = folder;
         return { ...shown, removed: folder.removed || gone };
     }
@@ -315,10 +318,24 @@ export class LiveAgentFiles implements AgentFilesPort {
     #noticed(): ReadonlySet<string> {
         return new Set([...[...this.#offered.values()].map(file => file.id), ...[...this.#offeredFolders.values()].map(folder => folder.id)]);
     }
+    /** The item `id` is removed: the last list says so at once, should the next one not come. As the broker's, it says so of what the open conversation gave. */
+    #strike(id: string): void {
+        // A list asked for before now may still have it: its answer isn't taken.
+        this.#taken = this.#reads + 1;
+        const list = this.#list;
+        if (list === null)
+            return;
+        const kept = (item: {
+            readonly id: string;
+        }): boolean => item.id !== id;
+        const gone = [...list.folders.map(folder => ({ ...folder, folder: true })), ...list.files.map(file => ({ ...file, files: 1, folder: false }))]
+            .flatMap(({ name, folder, files, bytes, reply, ...item }) => kept(item) || reply === null || item.conversation !== list.standing.conversation ? [] : [{ id, name, folder, files, bytes, reply }]);
+        this.#list = { ...list, files: list.files.filter(kept), folders: list.folders.filter(kept), removed: [...list.removed, ...gone] };
+    }
     /** What the list says the reply `run` gave, unless a message of the stream showed it. */
     #cards(keep: (reply: string) => boolean): GivenCard[] {
-        const state = this.#state;
-        if (state.kind !== 'read')
+        const list = this.#list;
+        if (list === null)
             return [];
         const noticed = this.#noticed();
         const fresh = (item: {
@@ -327,9 +344,9 @@ export class LiveAgentFiles implements AgentFilesPort {
             readonly conversation: number;
         }): boolean => item.reply !== null && keep(item.reply) && !noticed.has(item.id);
         return [
-            ...state.folders.filter(fresh).map((folder): GivenCard => ({ kind: 'folder', folder })),
-            ...state.files.filter(fresh).map((file): GivenCard => ({ kind: 'file', file })),
-            ...state.removed.filter(gone => keep(gone.reply) && !noticed.has(gone.id)).map((removed): GivenCard => ({ kind: 'removed', removed })),
+            ...list.folders.filter(fresh).map((folder): GivenCard => ({ kind: 'folder', folder })),
+            ...list.files.filter(fresh).map((file): GivenCard => ({ kind: 'file', file })),
+            ...list.removed.filter(gone => keep(gone.reply) && !noticed.has(gone.id)).map((removed): GivenCard => ({ kind: 'removed', removed })),
         ];
     }
     givenIn(messageId: string): readonly GivenCard[] {
@@ -338,11 +355,11 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     givenElsewhere(): readonly GivenCard[] {
         const shown = this.#runs.shown();
-        const state = this.#state;
-        if (state.kind !== 'read')
+        const list = this.#list;
+        if (list === null)
             return [];
-        const open = state.standing.conversation;
-        const ours = new Set([...state.files, ...state.folders].filter(item => item.conversation === open).map(item => item.id));
+        const open = list.standing.conversation;
+        const ours = new Set([...list.files, ...list.folders].filter(item => item.conversation === open).map(item => item.id));
         return this.#cards(reply => !shown.has(reply)).filter(card => card.kind === 'removed' || ours.has(card.kind === 'file' ? card.file.id : card.folder.id));
     }
     /**
@@ -353,8 +370,7 @@ export class LiveAgentFiles implements AgentFilesPort {
         const file = this.#offered.get(messageId);
         if (file === undefined)
             return undefined;
-        const state = this.#state;
-        const gone = state.kind === 'read' && this.#listed > file.after && !state.files.some(listed => listed.id === file.id);
+        const gone = this.#list !== null && this.#listed > file.after && !this.#list.files.some(listed => listed.id === file.id);
         const { after: _after, ...shown } = file;
         return { ...shown, removed: file.removed || gone };
     }
@@ -404,7 +420,7 @@ export class LiveAgentFiles implements AgentFilesPort {
             // nothing the Library counts is out of the owner's sight.
             const unnamed = [...files.filter(file => !isShownFile(file)), ...folders.filter(folder => !isShownFolder(folder))]
                 .map(item => ({ id: item.id, bytes: item.bytes, removable: ITEM_ID.test(item.id) }));
-            this.#state = {
+            this.#list = {
                 kind: 'read',
                 files: files.filter(isShownFile).map(kept),
                 folders: folders.filter(isShownFolder).map(keptFolder),
@@ -412,6 +428,7 @@ export class LiveAgentFiles implements AgentFilesPort {
                 removed: removed.filter(gone => isGivenName(gone.name) && ITEM_ID.test(gone.id)).map(gone => ({ id: gone.id, name: gone.name, folder: gone.folder, files: gone.files, bytes: gone.bytes, reply: gone.reply })),
                 standing: { files: standing.files, fileLimit: standing.file_limit, bytes: standing.bytes, byteLimit: standing.byte_limit, given: standing.given, givenLimit: standing.given_limit, off: standing.off, filesInAll: standing.files_in_all, filesInAllLimit: standing.files_in_all_limit, read: standing.read, readLimit: standing.read_limit, conversation: standing.conversation },
             };
+            this.#state = this.#list;
             this.#listed = read;
             // What the Library no longer keeps isn't kept here either.
             for (const { id } of [...this.#looks.values()])
@@ -526,19 +543,18 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     /** The file `id`, as the list or a message of the stream said it, while the Library keeps it. */
     #file(id: string): AgentFile | undefined {
-        const state = this.#state;
-        return (state.kind === 'read' ? state.files.find(file => file.id === id) : undefined)
+        return this.#list?.files.find(file => file.id === id)
             ?? [...this.#offered.keys()].map(messageId => this.offered(messageId)).find(file => file?.id === id && !file.removed);
     }
     /** The folder `id`, as the list or a message of the stream said it. */
     #folder(id: string): AgentFolder | undefined {
-        const state = this.#state;
-        return (state.kind === 'read' ? state.folders.find(folder => folder.id === id) : undefined)
+        return this.#list?.folders.find(folder => folder.id === id)
             ?? [...this.#offeredFolders.values()].find(folder => folder.id === id);
     }
     /** Reads the file `id`, checked, and gives the browser it to save. */
     async #saveOne(id: string, digest: Digest): Promise<CommandResult> {
-        const read = await this.#read(id, digest);
+        // Its hash as it's asked for: the list may be gone by the time the broker answers.
+        const read = await this.#read(id, digest, { sha256: this.#known(id) });
         if (!('bytes' in read))
             return read;
         this.#save([read.bytes], read.name);
@@ -610,7 +626,7 @@ export class LiveAgentFiles implements AgentFilesPort {
         const leftOut: string[] = [];
         for (const { item, name: top } of named(items, itemName)) {
             if (item.kind === 'file') {
-                const read = await this.#read(item.file.id, digest);
+                const read = await this.#read(item.file.id, digest, { sha256: item.file.sha256 });
                 if (!('bytes' in read))
                     return { ok: false, message: `${item.file.name}: ${read.message}` };
                 entries.push({ name: top, bytes: read.bytes, at: item.file.keptAt });
@@ -686,32 +702,31 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     /** The hash this app was told for the file `id`, by its list or a message. */
     #known(id: string): string | undefined {
-        const state = this.#state;
-        const listed = state.kind === 'read' ? state.files.find(file => file.id === id) : undefined;
+        const listed = this.#list?.files.find(file => file.id === id);
         return listed?.sha256 ?? [...this.#offered.values()].find(file => file.id === id)?.sha256;
     }
     /**
      * Reads the file `id` out of the Library: its name and bytes, held to
      * `most` bytes and every bound the broker said, and checked against its
-     * hash, `sha256` where it's told; or how it ended without them. No part
-     * more is asked for once `signal` says so.
+     * hash; or how it ended without them. `sha256` is the hash this app was
+     * told as the file was asked for: with none, it's held to the broker's
+     * word now. No part more is asked for once `signal` says so.
      */
-    async #read(id: string, digest: Digest, { most = FILE_OUT_BYTES, sha256, signal }: {
+    async #read(id: string, digest: Digest, { sha256, most = FILE_OUT_BYTES, signal }: {
+        readonly sha256: string | undefined;
         readonly most?: number;
-        readonly sha256?: string;
         readonly signal?: AbortSignal;
-    } = {}): Promise<Read | CommandResult> {
+    }): Promise<Read | CommandResult> {
         const begun = await this.#step({ action: 'begin_file_out', id });
         if (typeof begun === 'string')
             return { ok: false, message: begun };
         if (begun.result !== 'file_out_begun')
             return this.#refused(begun);
         const { download_id: downloadId, file, parts } = begun;
-        const known = sha256 ?? this.#known(id);
         // The broker is held to every bound before a byte is kept; that a
         // length is a whole number of bytes, the wire's checks already hold.
         const bounded = file.id === id && isGivenName(file.name) && file.bytes <= most
-            && parts === Math.ceil(file.bytes / PART_BYTES) && (known === undefined || known === file.sha256);
+            && parts === Math.ceil(file.bytes / PART_BYTES) && (sha256 === undefined || sha256 === file.sha256);
         if (!bounded)
             return { ok: false, message: UNEXPECTED };
         const bytes = await this.#parts(downloadId, file.bytes, file.sha256, parts, digest, signal);
@@ -772,6 +787,8 @@ export class LiveAgentFiles implements AgentFilesPort {
             this.#chosen.delete(id);
         if (removed)
             this.#letLooksGo(id);
+        if (removed)
+            this.#strike(id);
         if (removed)
             for (const [messageId, folder] of this.#offeredFolders)
                 if (folder.id === id)

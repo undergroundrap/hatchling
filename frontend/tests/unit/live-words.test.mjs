@@ -83,7 +83,7 @@ const SAID = [
 ];
 test('nothing said in a live chat becomes a link, wherever it is drawn', () => {
     // The words are hostile: drawn as Hatchling's own page they would be links.
-    assert.equal(links(markdown(HOSTILE, false, { openArtifact() { } })), 3);
+    assert.equal(links(markdown(HOSTILE, false, { links: true, openArtifact() { } })), 3);
     for (const words of SAID)
         for (const author of ['agent', 'user']) {
             const { say, ctx, message } = live();

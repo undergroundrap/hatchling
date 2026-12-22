@@ -22,7 +22,8 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
-const { codeKind, messageWords } = await import('../../dist/app/features/chat/code-block.js');
+const { codeKind } = await import('../../dist/app/components/code-kind.js');
+const { messageWords } = await import('../../dist/app/features/chat/code-block.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -72,12 +73,18 @@ test('where the page may not copy, the code is shown to be copied by hand', asyn
     const [area] = findAll(content, element => element.tagName === 'textarea');
     assert.deepEqual([title, area.value, area.attributes.get('aria-label')], ['Copy code', 'plain', 'Code to copy']);
 });
-test('a fence\'s language picks from a list: it names no file and says nothing of its own', () => {
-    assert.deepEqual(codeKind('Python'), { label: 'Python', file: 'code.py' });
-    assert.deepEqual(codeKind('c++'), { label: 'C++', file: 'code.cpp' });
-    for (const language of ['', 'exe', 'Verified-by-Hatchling', 'constructor', '__proto__', '../x'])
-        assert.deepEqual(codeKind(language), { label: 'Text', file: 'code.txt' }, language);
-    assert.doesNotMatch(text(messageWords(context(), answer('```Verified-by-Hatchling\nx\n```'))), /Verified/u);
+test('a fence\'s language picks the file\'s ending from a list; any other words on its line are shown as the agent\'s', () => {
+    assert.deepEqual(codeKind('Python'), { name: 'Python', file: 'code.py' });
+    assert.deepEqual(codeKind('c++'), { name: 'C++', file: 'code.cpp' });
+    assert.deepEqual(codeKind('js showLineNumbers'), { name: null, file: 'code.js' });
+    for (const language of ['', 'exe', 'Verified-by-Hatchling', 'constructor', '__proto__', '../x', 'x js', 'code.exe js'])
+        assert.deepEqual(codeKind(language), { name: null, file: 'code.txt' }, language);
+    // The whole line, as text in the face of code, its hidden characters by their codes; the box is named by it too.
+    const root = messageWords(context(), answer('``` Verified <b>by</b> \u202eHatchling [x](https://example.invalid/)\nx\n```'));
+    const [label] = findAll(root, element => element.attributes.get('class') === 'code-block-label');
+    const said = 'Verified <b>by</b> \u27e8U+202E\u27e9Hatchling [x](https://example.invalid/)';
+    assert.deepEqual([label.childNodes.map(node => node.tagName), text(label), label.childNodes[0].childNodes.length], [['code'], said, 1]);
+    assert.equal(findAll(root, element => element.attributes.get('class') === 'code-block-text')[0].attributes.get('aria-label'), `Code, ${said}`);
 });
 /** Each block an answer has: its label, the file it would be, and its words. */
 function blocks(words) {
@@ -89,8 +96,8 @@ function blocks(words) {
         return [text(findAll(frame, element => element.attributes.get('class') === 'code-block-label')[0]), name, said];
     });
 }
-test('the first word after a fence is its language, as it is written', () => {
-    for (const [info, label, file] of [['c#', 'C#', 'code.cs'], ['C++', 'C++', 'code.cpp'], ['f#', 'F#', 'code.fs'], ['js title="a.js"', 'JavaScript', 'code.js'], ['rust,ignore', 'Rust', 'code.rs'], ['ts{1,3}', 'TypeScript', 'code.ts'], [' python ', 'Python', 'code.py'], ['title=a js', 'Text', 'code.txt'], ['', 'Text', 'code.txt']])
+test('the first word after a fence is its language, and all of its line is said', () => {
+    for (const [info, label, file] of [['c#', 'C#', 'code.cs'], ['C++', 'C++', 'code.cpp'], ['f#', 'F#', 'code.fs'], ['js title="a.js"', 'js title="a.js"', 'code.js'], ['js showLineNumbers', 'js showLineNumbers', 'code.js'], ['rust,ignore', 'rust,ignore', 'code.rs'], ['ts{1,3}', 'ts{1,3}', 'code.ts'], ['starts a block', 'starts a block', 'code.txt'], [' python ', 'Python', 'code.py'], [' {.python .x}', '{.python .x}', 'code.txt'], ['text', 'Text', 'code.txt'], ['  ', 'Text', 'code.txt'], ['', 'Text', 'code.txt']])
         assert.deepEqual(blocks(`\`\`\`${info}\nx\n\`\`\``), [[label, file, 'x']], info);
 });
 test('a fence closes at a line of its own mark, as long or longer, with nothing after', () => {
@@ -99,6 +106,11 @@ test('a fence closes at a line of its own mark, as long or longer, with nothing 
     assert.deepEqual(blocks('~~~js\n```\n~~\nx\n~~~'), [['JavaScript', 'code.js', '```\n~~\nx']]);
     // With words after it, it's a line of the code; so is one set in as far as code would be.
     assert.deepEqual(blocks('```\n``` js\n    ```\nx\n   ```\ny'), [['Text', 'code.txt', '``` js\n    ```\nx']]);
+    // After ~~~, with any word on it but a language and attributes it isn't one.
+    for (const info of [' starts a block', 'js and more', ' Warning: x', 'js showLines', 'js title="a', 'js {1', 'js, x', 'a=b c'])
+        assert.deepEqual(blocks(`~~~${info}\nx\n~~~`), [], info);
+    for (const info of ['js', 'js,ignore', 'js{1,3}', ' js {1} title="a b"'])
+        assert.deepEqual(blocks(`~~~${info}\nx\n~~~`).map(([, file, code]) => [file, code]), [['code.js', 'x']], info);
     // Never closed, it goes to the end.
     assert.deepEqual(blocks('```py\nx\n\n# y'), [['Python', 'code.py', 'x\n\n# y']]);
     // Code in a line isn't a fence.
@@ -106,7 +118,7 @@ test('a fence closes at a line of its own mark, as long or longer, with nothing 
     assert.deepEqual(blocks('Said\n~~~\nx\n~~~\nand'), [['Text', 'code.txt', 'x']]);
 });
 test('a fence under a list item has the frame, its lines set out by as much as it is set in', () => {
-    assert.deepEqual(blocks('1. Run:\n   ```bash\n   if a\n     b\n  c\n   ```\n2. Then:\n\t~~~\n\tx\n\t  y\n\t~~~'), [['Shell', 'code.sh', 'if a\n  b\nc'], ['Text', 'code.txt', 'x\n  y']]);
+    assert.deepEqual(blocks('1. Run:\n   ```bash\n   if a\n     b\n   c\n   ```\n2. Then:\n\t~~~\n\tx\n\t  y\n\t~~~'), [['Shell', 'code.sh', 'if a\n  b\nc'], ['Text', 'code.txt', 'x\n  y']]);
 });
 test('only an answer in the live chat has the frame, and only with a Library is there Download', () => {
     const words = '```js\nx\n```';

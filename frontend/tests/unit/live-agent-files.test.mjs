@@ -1155,13 +1155,13 @@ test('a file has a look of its own on each page: one opened, closed or failed th
     await files.remove('f1');
     assert.deepEqual([files.look('f1', 'library'), files.look('f1', 'chat')], [undefined, undefined]);
 });
-test('a look is held to the hash its card said, though the list fails while it\'s read', async () => {
+test('a look is held to the hash its card said, though the list says another while it\'s read', async () => {
     const [one, other] = [note('f1', 'one'), words('two')];
     let listing = true;
     const kept = keeping([one]);
     const hold = holding(action => {
         if (action.action === 'list_library' && !listing)
-            return { result: 'refused', reason: 'unavailable' };
+            return { ...kept(action), files: [{ ...one.file, sha256: sha(other) }] };
         if (action.action === 'begin_file_out')
             return { result: 'file_out_begun', download_id: 'out-1', parts: 1, file: { ...one.file, sha256: sha(other) } };
         return action.action === 'file_out_part' ? { result: 'file_out_part_read', download_id: 'out-1', seq: 0, data: Buffer.from(other).toString('base64') } : kept(action);
@@ -1173,10 +1173,51 @@ test('a look is held to the hash its card said, though the list fails while it\'
     await settle();
     listing = false;
     await files.refresh();
-    assert.equal(files.current().kind, 'failed');
+    assert.equal(files.current().files[0].sha256, sha(other));
     hold.held[0].go();
     await look;
     assert.deepEqual(files.look('f1', 'chat'), { kind: 'failed', detail: 'Hatchling answered with something else.' });
+});
+test('a download is held to the hash each item had as it was asked for, though the list says another, or nothing, while it\'s read', async () => {
+    const other = words('two');
+    const entries = [{ path: 'a.md', bytes: words('a') }];
+    const folder = folderWire(entries);
+    const files = [note('f1', 'one'), note('f2', 'one')];
+    // Each way to download, what the list holds, and which of its answers is the one that isn't right: a file's, or a folder's list.
+    const ways = [
+        ['one file', files, 'begin_file_out', 1, library => library.download('f1')],
+        ['several', files, 'begin_file_out', 2, library => library.downloadMany(['f1', 'f2'], 'some.zip')],
+        ['every item', files, 'begin_file_out', 2, library => library.downloadAll()],
+        ['a folder', null, 'list_folder', 1, library => library.download(folder.id)],
+        ['a folder among several', null, 'list_folder', 1, library => library.downloadMany([folder.id], 'some.zip')],
+    ];
+    for (const [lies, then] of [[false, 'another'], [true, 'another'], [false, 'none'], [true, 'none'], [true, 'failed']])
+        for (const [what, kept, action, wrong, ask] of ways) {
+            const right = kept === null ? keepingFolder(folder, entries) : keeping(kept);
+            // What it says instead agrees with itself: only what the list said tells it from the item asked for.
+            const lying = kept === null ? keepingFolder(folder, [{ path: 'a.md', bytes: words('b') }]) : keeping(kept.map(entry => ({ file: { ...entry.file, sha256: sha(other) }, bytes: other })));
+            let [asks, listing] = [0, true];
+            const hold = holding(asked => {
+                if (asked.action === 'list_library' && !listing)
+                    return then === 'failed' ? { result: 'refused', reason: 'unavailable' } : then === 'none' ? { ...right(asked), files: [], folders: [] } : { ...lying(asked), folders: kept === null ? [folderWire([{ path: 'a.md', bytes: words('b') }])] : [] };
+                if (asked.action === action)
+                    asks++;
+                return (lies && asks === wrong ? lying : right)(asked);
+            }, action);
+            const { transport, files: library_, saved } = library(hold.respond);
+            hold.with(transport);
+            await settle();
+            const going = ask(library_);
+            await settle();
+            listing = false;
+            await library_.refresh();
+            assert.equal(library_.current().kind, then === 'failed' ? 'failed' : 'read');
+            for (let at = 0; at < wrong; at++) {
+                hold.held[at].go();
+                await settle();
+            }
+            assert.deepEqual([(await going).ok, saved.length, hold.held.length], lies ? [false, 0, wrong] : [true, 1, wrong], `${what}, ${lies ? 'another' : 'its own'}, list: ${then}`);
+        }
 });
 test('a look and a download never read at once: the later one is told to wait', async () => {
     const hold = holding(keeping([note('f1', 'one'), note('f2', 'two')]));
@@ -1245,4 +1286,82 @@ test('words of the page are saved as bytes by the name given, with what opening 
 test('an ending that is a word of the language\'s own objects runs nothing', () => {
     for (const name of ['x.constructor', 'x.toString', 'x.__proto__'])
         assert.equal(runs(name), null, name);
+});
+test('a list that can\'t be read says nothing of what\'s kept: the cards and the look stay as they are, and a look can be opened', async () => {
+    const [one, two] = [note('f1', 'one', { reply: runId(1) }), note('f2', 'two', { reply: runId(1) })];
+    const gone = { id: 'e'.repeat(64), name: 'gone.txt', folder: false, files: 1, bytes: 2, reply: runId(1) };
+    const folder = folderWire([{ path: 'a.md', bytes: words('a') }]);
+    let answers = 'read';
+    let respond = keeping([one, two]);
+    const { files } = library(action => action.action !== 'list_library' ? respond(action) : answers === 'read' ? { ...respond(action), folders: [folder], removed: [gone] } : { result: 'refused', reason: 'unavailable' }, { runs: chatRuns([['m1', runId(1)]]) });
+    files.observe({ kind: 'file_offered', chat_id: 'local', message_id: 'file-3', file: note('f3', 'three', { reply: runId(1) }).file });
+    await settle();
+    await files.openLook('f1', 'chat');
+    const page = () => ({ under: files.givenIn('m1'), said: files.offered('file-3'), look: files.look('f1', 'chat') });
+    const before = page();
+    assert.deepEqual([before.under.map(card => card.kind), before.said.removed, before.look.text], [['folder', 'file', 'file', 'removed'], true, 'one']);
+    answers = 'refused';
+    await files.refresh();
+    assert.equal(files.current().kind, 'failed', 'the Library page says it could not be read');
+    assert.deepEqual(page(), before);
+    await files.openLook('f2', 'chat');
+    assert.equal(files.look('f2', 'chat').text, 'two');
+    // Come back, it's as it was; and what it then says is gone, is.
+    answers = 'read';
+    await files.refresh();
+    assert.deepEqual(page(), before);
+    respond = keeping([two]);
+    await files.refresh();
+    assert.deepEqual([files.givenIn('m1').map(card => card.kind), files.look('f1', 'chat'), files.look('f2', 'chat').text], [['folder', 'file', 'removed'], undefined, 'two']);
+});
+test('an item removed while the list can\'t be read is shown as removed under its reply, and no other', async () => {
+    const folder = folderWire([{ path: 'a.md', bytes: words('a') }]);
+    const kept = keeping([note('f1', 'one', { reply: runId(1) }), note('f2', 'two', { reply: runId(1) }), note('f3', 'before'), note('f4', 'older', { reply: runId(4), conversation: 0 })]);
+    let listing = true;
+    const { files } = library(action => action.action === 'list_library' ? listing ? { ...kept(action), folders: [folder] } : { result: 'refused', reason: 'unavailable' } : action.action === 'remove_library_file' ? { result: 'library_file_removed', id: action.id } : kept(action), { runs: chatRuns([['m1', runId(1)]]) });
+    await settle();
+    listing = false;
+    for (const id of ['f1', folder.id, 'f3', 'f4'])
+        await files.remove(id);
+    assert.equal(files.current().kind, 'failed');
+    assert.deepEqual(files.givenIn('m1').map(card => card.kind === 'removed' ? card.removed : card.file.id), ['f2', { id: 'f1', name: 'f1.md', folder: false, files: 1, bytes: 3, reply: runId(1) }, { id: folder.id, name: 'site', folder: true, files: 1, bytes: 1, reply: runId(1) }]);
+    // Another conversation's is only gone, as the list has it.
+    assert.deepEqual(files.givenElsewhere(), []);
+    // No list was ever read: there's none to say it.
+    const unread = library(action => action.action === 'remove_library_file' ? { result: 'library_file_removed', id: action.id } : { result: 'refused', reason: 'unavailable' }, { runs: chatRuns([['m1', runId(1)]]) });
+    await settle();
+    assert.equal((await unread.files.remove('f1')).ok, true);
+    assert.deepEqual(unread.files.givenIn('m1'), []);
+});
+test('a list asked for before a file was removed doesn\'t bring it back, though the next one can\'t be read', async () => {
+    const kept = keeping([note('f1', 'one', { reply: runId(1) }), note('f2', 'two', { reply: runId(1) })]);
+    const listed = kept({ action: 'list_library' });
+    let [hold, asked] = [false, []];
+    const { transport, files } = library((action, requestId) => {
+        if (action.action !== 'list_library' || !hold)
+            return kept(action);
+        asked.push(requestId);
+        return undefined;
+    }, { runs: chatRuns([['m1', runId(1)]]) });
+    await settle();
+    await files.openLook('f1', 'chat');
+    hold = true;
+    const older = files.refresh();
+    const removing = files.remove('f1');
+    await settle();
+    const page = () => [files.givenIn('m1').map(card => card.kind === 'removed' ? `${card.removed.id} removed` : card.file.id), files.look('f1', 'chat')];
+    assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
+    const deliver = (at, result) => transport.deliver({ type: 'action_result', request_id: asked[at], result });
+    deliver(0, listed);
+    await older;
+    assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
+    deliver(1, { result: 'refused', reason: 'unavailable' });
+    await removing;
+    assert.equal(files.current().kind, 'failed');
+    assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
+    // A list asked for since says what there is.
+    const newer = files.refresh();
+    deliver(2, { ...listed, files: listed.files.slice(1) });
+    await newer;
+    assert.deepEqual([files.current().files.map(file => file.id), page()[0]], [['f2'], ['f2']]);
 });

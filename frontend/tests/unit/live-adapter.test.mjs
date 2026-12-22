@@ -11,7 +11,7 @@ import { HOSTILE_TEXT, SAMPLE_EVENTS, SAMPLE_RUN, SAMPLE_WELCOME, sampleActivity
 import { conforms } from '../../dist/app/adapters/live/protocol/conform.js';
 import { decodeResponse, encodeRequest, isUiRequest, isUiResponse } from '../../dist/app/adapters/live/protocol/decode.js';
 import { UI_SCHEMA_VERSION } from '../../dist/app/adapters/live/protocol/generated.js';
-import { between, clockTime, count, inertLinks, quoted } from '../../dist/app/adapters/live/text.js';
+import { between, clockTime, count, quoted } from '../../dist/app/adapters/live/text.js';
 import { stepOutcome, timelineGroups } from '../../dist/app/features/activity/timeline.js';
 import { ApprovalReview } from '../../dist/app/features/approvals/review.js';
 import { markdown } from '../../dist/app/components/markdown.js';
@@ -1160,8 +1160,8 @@ test('an answer from a run is followed by what the run used, opening its record;
     assert.deepEqual(adapter.usage.context('main'), { tokens: 5000, window: 16384, onCpu: null, memoryLow: false, model: null, parts: null });
 });
 test('markup and script in tool output and agent text render as inert text (negative test)', () => {
-    // Control: without the adapter, the renderer makes these links real.
-    const raw = walk(markdown(HOSTILE_TEXT, false));
+    // Control: asked for links, the renderer makes these real.
+    const raw = walk(markdown(HOSTILE_TEXT, false, { links: true }));
     assert.ok(raw.tags.includes('a'), 'the hostile text would otherwise carry live links');
     const { transport, adapter } = connected();
     replay(transport);
@@ -1178,9 +1178,9 @@ test('markup and script in tool output and agent text render as inert text (nega
         assert.ok(out.text.includes('<script>alert("x")</script>'), 'markup is shown as the text it is');
         assert.ok(out.text.includes('<img src=x onerror="alert(1)">'));
     }
-    for (const [at, form] of [[0, ''], [1, ' ']]) {
-        assert.ok(rendered[at].text.includes(`[Approve]${form}(https://example.invalid/approve)`), 'a link shows its real target as text');
-        assert.ok(rendered[at].text.includes(`[Open the file]${form}(artifact:sample-file)`));
+    for (const { text } of rendered) {
+        assert.ok(text.includes('[Approve](https://example.invalid/approve)'), 'a link shows its real target as text');
+        assert.ok(text.includes('[Open the file](artifact:sample-file)'));
     }
     assert.ok(rendered[0].tags.includes('strong') && rendered[0].tags.includes('code'), 'allowed formatting survives');
     // In a report, untrusted text is a quotation: no headings, tables or code blocks of its own.
@@ -1961,8 +1961,7 @@ test('the runtime check interprets each keyword exactly', () => {
     assert.equal(conforms({ a: 1, b: 'x' }, { properties: { a: { type: 'integer' } }, additionalProperties: { type: 'string' } }, none), true);
     assert.equal(conforms({ a: 1, b: 'x' }, { properties: { a: { type: 'integer' } } }, none), true, 'unknown fields are allowed, as serde allows them');
 });
-test('wording helpers: inert links, quotations, counts and times', () => {
-    assert.equal(inertLinks('[a](b) and [c](d)'), '[a] (b) and [c] (d)');
+test('wording helpers: quotations, counts and times', () => {
     assert.equal(quoted('one\r\ntwo\n'), '> one\n> two\n> ');
     assert.deepEqual([count(1, 'step', 'steps'), count(0, 'step', 'steps')], ['1 step', '0 steps']);
     // In the person's own time zone, not UTC.

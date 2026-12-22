@@ -42,7 +42,7 @@ export function openViewer(ctx: AppContext, id: string, onClose?: () => void): v
         if (item.kind === 'document' || item.kind === 'media')
             toolbar.append(button('Download', () => { void ctx.run({ type: 'artifact.download', id }); }, { icon: 'download', variant: 'primary' }));
         if (item.format === 'archive') {
-            content.append(h('article', { class: 'archive-preview' }, icon('file', 48), h('h2', {}, item.title), h('p', { class: 'muted' }, item.description), markdown(item.content), button('Download archive', () => { void ctx.run({ type: 'artifact.download', id }, true); }, { icon: 'download', variant: 'primary' })));
+            content.append(h('article', { class: 'archive-preview' }, icon('file', 48), h('h2', {}, item.title), h('p', { class: 'muted' }, item.description), markdown(item.content, true, { links: ctx.state.mode === 'scripted' }), button('Download archive', () => { void ctx.run({ type: 'artifact.download', id }, true); }, { icon: 'download', variant: 'primary' })));
         }
         else if (item.format === 'slides') {
             const slide = item.slides[slideIndex] ?? [];
@@ -87,7 +87,7 @@ export function openViewer(ctx: AppContext, id: string, onClose?: () => void): v
         }
         else {
             const isCode = item.format === 'code' || item.format === 'text';
-            const documentView = isCode ? h('pre', { class: 'code-document', tabindex: 0, 'aria-label': `${item.title} source code` }, h('code', {}, ...item.content.split('\n').map((line, index) => h('span', { class: 'code-line', 'data-line': index + 1 }, line || ' ')))) : markdown(item.content);
+            const documentView = isCode ? h('pre', { class: 'code-document', tabindex: 0, 'aria-label': `${item.title} source code` }, h('code', {}, ...item.content.split('\n').map((line, index) => h('span', { class: 'code-line', 'data-line': index + 1 }, line || ' ')))) : markdown(item.content, true, { links: ctx.state.mode === 'scripted' });
             const search = h('input', { type: 'search', placeholder: 'Find in document', 'aria-label': 'Find in document' });
             const count = h('span', { class: 'muted tiny', role: 'status' });
             search.addEventListener('input', () => {
