@@ -1004,6 +1004,38 @@ fn a_room_that_cant_start_is_never_offered() {
     assert!(!asked.get(), "the spawner is asked nothing");
 }
 
+/// The Room is open where its disk is and it could start: asked of this
+/// broker's own spawner and its own start, in a process of its own, as each
+/// is kept once.
+#[test]
+fn the_room_is_open_where_its_disk_is_and_it_could_start() {
+    const CHILD: &str = "HATCHLING_TEST_ROOM_OPEN";
+    if std::env::var_os(CHILD).is_some() {
+        assert!(!disk_open() && !open(), "with no spawner");
+        crate::spawner::install(crate::spawner::tests::with_an_open_disk()).unwrap();
+        assert!(disk_open());
+        assert!(!open(), "nothing looked whether it could start");
+        crate::room_launch::remember_start(None);
+        assert!(open());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "room_ops::tests::the_room_is_open_where_its_disk_is_and_it_could_start",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The wait a session names is never longer than the longest.
 #[test]
 fn a_wait_is_bounded() {

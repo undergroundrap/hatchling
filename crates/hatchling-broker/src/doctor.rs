@@ -202,9 +202,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ),
         ("memory", check_memory(crate::model_window::memory())),
     ];
-    // The settings are its runner's own, or root's: who runs this runs it.
-    let by_hand = source == Source::Environment;
-    let app = app_said(&lookup, hatchling_sys::uid(), by_hand).map(|found| ("the app", found));
+    let app = app_said(&lookup, hatchling_sys::uid(), &source).map(|found| ("the app", found));
     let checks: Vec<_> = checks.into_iter().chain(app).collect();
     report(&label, &checks)
 }
@@ -922,13 +920,12 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
 }
 
 /// What doctor says of the app, or `None` where none is set up: what of its
-/// settings the broker, run by `uid` as a service or `by_hand` from this
-/// shell, won't start with, its owner being the
+/// settings, from `source`, the broker that `uid` runs won't start with, its owner being the
 /// agent's own user among it (#1333), or the owner's grants it hasn't been
 /// given (#1295). The app acts as the owner only with every grant the owner
 /// holds, so one left out takes nearly all of it away. That can be meant, so
 /// it's no problem.
-fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, by_hand: bool) -> Option<Finding> {
+fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, source: &Source) -> Option<Finding> {
     let Ok(config) = Config::parse(lookup) else {
         let any = [env::HATCHLING_API_SOCKET, env::HATCHLING_UI_SOCKET]
             .iter()
@@ -941,10 +938,10 @@ fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, by_hand: bool) ->
     let app = crate::api_auth::ApiConfig::parse(&config, lookup).and_then(|app| {
         app.check_sockets()?;
         if app.socket.is_some() {
-            let owner = if by_hand {
-                crate::owner::of_shell(lookup, uid)?
-            } else {
-                crate::owner::of_service(lookup, uid)?
+            let owner = match source {
+                // Its runner's own, or root's: who runs this runs it.
+                Source::Environment => crate::owner::of_shell(lookup, uid)?,
+                Source::File(_) => crate::owner::of_service(lookup, uid)?,
             };
             crate::api::refuse_the_agents(&config, PeerUid::from_kernel(owner))?;
         }
@@ -2572,7 +2569,11 @@ mod tests {
         let found = app_said(
             &|key: &str| all.get(key).map(|value| (*value).to_owned()),
             uid,
-            by_hand,
+            &if by_hand {
+                Source::Environment
+            } else {
+                Source::File(PathBuf::from(SERVICE_SETTINGS))
+            },
         );
         found.map(|found| said(&found))
     }
@@ -2691,7 +2692,12 @@ mod tests {
             .replace("@MODEL_ENDPOINT@", "http://localhost:11434/v1")
             .replace("@MODEL_NAME@", "m");
         let settings = parse_settings(&packaged);
-        let found = app_said(&|key: &str| settings.get(key).cloned(), 0, false).unwrap();
+        let found = app_said(
+            &|key: &str| settings.get(key).cloned(),
+            0,
+            &Source::File(PathBuf::from(SERVICE_SETTINGS)),
+        )
+        .unwrap();
         assert_eq!(said(&found).0, "fine", "{found:?}");
     }
 

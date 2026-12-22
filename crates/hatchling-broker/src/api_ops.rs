@@ -6749,6 +6749,43 @@ mod tests {
         assert!(inbox.holds_secret(b"a file with held-credential-value in it"));
     }
 
+    /// The broker's own inbox is open where the disk is, and read by the
+    /// agent only where the Room could start too: in a process of its own,
+    /// as the spawner and that are each kept once.
+    #[test]
+    fn the_spawned_inbox_is_open_where_the_disk_is() {
+        const CHILD: &str = "HATCHLING_TEST_INBOX_OPEN";
+        if std::env::var_os(CHILD).is_some() {
+            let config = owner_config(None);
+            let key = MasterKey::generate().unwrap();
+            let inbox = SpawnedInbox {
+                config: &config,
+                key: &key,
+            };
+            assert!(!inbox.open() && !inbox.read_by_the_agent());
+            crate::spawner::install(crate::spawner::tests::with_an_open_disk()).unwrap();
+            assert!(inbox.open() && !inbox.read_by_the_agent());
+            crate::room_launch::remember_start(None);
+            assert!(inbox.open() && inbox.read_by_the_agent());
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "api_ops::tests::the_spawned_inbox_is_open_where_the_disk_is",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// A file sent in whole is put by the inbox's name for it, from a stem
     /// of the owner's name; the chat shows the owner's name, Activity
     /// keeps the inbox's, and the next run is noted of it, in the broker's
