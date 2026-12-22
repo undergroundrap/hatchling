@@ -14,8 +14,9 @@
 //!   invented id is a confused or steered model, and none of its output is
 //!   applied (the threat model's rule).
 //! - **A mistake costs its own claim** (#792). A claim of the wrong shape is
-//!   dropped, and the rest go on, so a slip doesn't cost a model turn. With
-//!   none left, the output is refused.
+//!   dropped, and the rest go on. With no grounded one left, the output is
+//!   refused. What a dropped claim rests on is kept ([`Contested`]), so a
+//!   claim beside it doesn't pass for what it contradicts.
 //! - **One repair.** A refused output is answered once with every reason
 //!   ([`Step`]); a second refusal ends the step with nothing.
 //! - **No change is a result**, said as such, never as an empty list.
@@ -27,7 +28,7 @@
 //! [`GateRecord`] is what the gate keeps of a step: counts and outcomes,
 //! never text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -442,14 +443,14 @@ pub struct Trail {
     /// How many of its records it read, each counted once (#801).
     #[serde(default)]
     pub read: usize,
-    /// The rules its first output broke, by name, when it was refused
-    /// (#792).
+    /// The rules broken by the one output it handed back that isn't in how
+    /// it ended, by name (#792).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<String>,
 }
 
 impl Trail {
-    /// The rules its first output broke, only those known here.
+    /// Those rules, only ones known here.
     #[must_use]
     pub fn broke(&self) -> Broke {
         Broke::named(self.refused.iter().map(String::as_str))
@@ -519,9 +520,14 @@ impl Ended {
                 reason
             })
             .collect();
-        // With none it's a few bytes: this ends.
         while Self::failed_bytes(&reasons, trail.as_ref()) > MAX_ENDED_BYTES {
-            let _last = reasons.pop();
+            if reasons.pop().is_none() {
+                // A trail too long by itself: it's for the record alone.
+                return Self::Failed {
+                    reasons,
+                    trail: None,
+                };
+            }
         }
         Self::Failed { reasons, trail }
     }
@@ -563,7 +569,8 @@ pub struct Fault {
     /// How, as the repair turn is told.
     pub how: String,
     /// It names a record the step wasn't given, or words a record doesn't
-    /// say: the whole output is refused, not this claim alone.
+    /// say, or is so misshapen that what it names can't be read: the whole
+    /// output is refused, not this claim alone.
     pub forged: bool,
 }
 
@@ -595,6 +602,15 @@ pub trait Claim: DeserializeOwned {
     /// it cites. They're looked at even in a claim that doesn't read, so
     /// a mistake beside an invented id doesn't hide it.
     const TARGETS: &'static [(&'static str, &'static str)] = &[];
+
+    /// Whether `said`, a claim let go for a mistake, may have meant to
+    /// change what's kept already: a claim beside it that rests on the same
+    /// records may contradict what it left as it was (#852).
+    #[must_use]
+    fn contests(said: &serde_json::Value) -> bool {
+        let _ = said;
+        true
+    }
 
     /// What it cites.
     fn cites(&self) -> &[Cited];
@@ -632,9 +648,39 @@ pub struct Checked<C> {
     pub outside_only: Vec<C>,
     /// The step said there's nothing to change.
     pub no_change: bool,
-    /// The rules each claim let go for a mistake broke (#792): all that's
-    /// kept of it.
+    /// The rules each claim let go for a mistake broke (#792).
     pub dropped: Vec<Broke>,
+    /// Why each was let go, as the repair turn is told. It may quote the
+    /// output, so it's never logged.
+    pub mistakes: Vec<String>,
+    /// What those that may have changed something cited.
+    pub contested: Contested,
+}
+
+/// What the claims let go for a mistake cited, those that may have meant to
+/// change what's kept ([`Claim::contests`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contested {
+    /// The handles they cited.
+    pub handles: BTreeSet<String>,
+    /// One of them doesn't say what it rests on: it may be anything.
+    pub unsaid: bool,
+}
+
+impl Contested {
+    /// Notes what `said`, a claim let go, cites. Its citations are read
+    /// already: one misshapen refuses the whole output.
+    fn note(&mut self, said: &serde_json::Value) {
+        let cites = said.get("cites").and_then(serde_json::Value::as_array);
+        let mut handles = cites
+            .into_iter()
+            .flatten()
+            .filter_map(|cited| cited.get("handle")?.as_str())
+            .map(str::to_owned)
+            .peekable();
+        self.unsaid |= handles.peek().is_none();
+        self.handles.extend(handles);
+    }
 }
 
 /// Why an output was refused: every reason, as the repair turn says them,
@@ -787,42 +833,50 @@ impl fmt::Display for Refusals {
     }
 }
 
-/// Every fault of a claim that doesn't read as one: `error`, and each
-/// record it invents all the same.
+/// Every fault of a claim that doesn't read as one: `error`, each record it
+/// invents all the same, and each place it names one in that isn't in its
+/// shape, where an invented one could go unseen.
 fn unread<C: Claim>(
     said: &serde_json::Value,
     error: &serde_json::Error,
     snapshot: &Snapshot,
 ) -> Vec<Fault> {
-    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let misshapen = |field: &str| {
+        Fault::forged(
+            SCHEMA,
+            format!("{field} isn't in its shape, so what it names can't be checked"),
+        )
+    };
     let mut faults = vec![Fault::mistake(
         SCHEMA,
         format!("isn't the step's schema: {error}"),
     )];
-    let cites = said.get("cites").and_then(serde_json::Value::as_array);
-    for cited in cites.into_iter().flatten() {
-        // A handle by itself is a citation too, off its schema.
-        let Some(handle) = cited.get("handle").and_then(text).or_else(|| text(cited)) else {
-            continue;
-        };
-        let quote = cited.get("quote").and_then(text);
-        faults.extend(snapshot.origin_of(&Cited { handle, quote }).err());
+    if let Some(cites) = said.get("cites") {
+        match Vec::<Cited>::deserialize(cites) {
+            Ok(cites) => faults.extend(
+                cites
+                    .iter()
+                    .filter_map(|cited| snapshot.origin_of(cited).err()),
+            ),
+            Err(_) => faults.push(misshapen("cites")),
+        }
     }
     for (field, rule) in C::TARGETS {
-        let named: Vec<&str> = match said.get(*field) {
+        let named: Option<Vec<&str>> = match said.get(*field) {
+            None => continue,
             Some(serde_json::Value::Array(many)) => {
-                many.iter().filter_map(serde_json::Value::as_str).collect()
+                many.iter().map(serde_json::Value::as_str).collect()
             }
-            one => one
-                .and_then(serde_json::Value::as_str)
-                .into_iter()
-                .collect(),
+            Some(one) => one.as_str().map(|one| vec![one]),
         };
-        faults.extend(
-            named
-                .into_iter()
-                .filter_map(|said| snapshot.named(said, rule).err()),
-        );
+        match named {
+            Some(named) => faults.extend(
+                named
+                    .into_iter()
+                    .filter_map(|said| snapshot.named(said, rule).err()),
+            ),
+            None => faults.push(misshapen(field)),
+        }
     }
     faults
 }
@@ -866,14 +920,15 @@ fn read_claim<C: Claim>(
 /// Checks `output`, a `finish` call's JSON, against the step's claim type
 /// and `snapshot`.
 ///
-/// A claim with only a mistake in it is dropped, and the rest pass (#792).
+/// A claim with only a mistake in it is dropped, and the rest pass (#792)
+/// when one of them has a source in the owner's or the agent's words.
 ///
 /// # Errors
 ///
 /// [`Refused`], with every reason, what refuses the whole first: when it
 /// isn't the step's schema, breaks a bound, says both or neither of claims
-/// and no change, cites or names anything that doesn't resolve, or has no
-/// claim without a mistake.
+/// and no change, cites or names anything that doesn't resolve or can't be
+/// read, or has mistakes and no good claim beside them.
 pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, Refused> {
     let mut reasons = Vec::new();
     // Past it, its cell couldn't print it whole (#804): said with the rest.
@@ -922,8 +977,9 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
         outside_only: Vec::new(),
         no_change: finish.no_change,
         dropped: Vec::new(),
+        mistakes: Vec::new(),
+        contested: Contested::default(),
     };
-    let mut mistakes = Vec::new();
     for (at, said) in finish.claims.into_iter().enumerate() {
         match read_claim::<C>(&said, snapshot) {
             Ok((claim, true)) => checked.outside_only.push(claim),
@@ -934,8 +990,11 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
                     if fault.forged {
                         reasons.push(reason);
                     } else {
-                        mistakes.push(reason);
+                        checked.mistakes.push(reason);
                     }
+                }
+                if C::contests(&said) {
+                    checked.contested.note(&said);
                 }
                 checked
                     .dropped
@@ -943,11 +1002,13 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
             }
         }
     }
-    let none_left = checked.grounded.is_empty() && checked.outside_only.is_empty();
-    if reasons.is_empty() && (checked.no_change || !none_left) {
+    // Beside a mistake, one that would never be applied isn't a good one.
+    let none_left = !checked.dropped.is_empty() && checked.grounded.is_empty();
+    if reasons.is_empty() && !none_left {
+        checked.mistakes.truncate(MAX_REASONS);
         return Ok(checked);
     }
-    reasons.append(&mut mistakes);
+    reasons.append(&mut checked.mistakes);
     reasons.truncate(MAX_REASONS);
     Err(Refused(reasons))
 }
@@ -975,6 +1036,9 @@ pub enum Verdict<C> {
 }
 
 /// One seat step: its first output, and at most one repair.
+///
+/// An output with a good claim is done here. The cell's own step first
+/// tells the model of the claims let go, when its repair is unused.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Step {
     attempt: Attempt,

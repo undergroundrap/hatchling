@@ -321,11 +321,89 @@ fn a_slip_costs_its_claim_and_an_invented_target_costs_them_all() {
     }
 }
 
+/// #792: a target in a shape no name is read from refuses them all too.
+#[test]
+fn a_misshapen_target_refuses_everything() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let cites = json!([owner_quote()]);
+    for (field, bad) in [
+        (
+            "memory",
+            json!({"claim": "correct", "memory": {"id": "memory:user/m9"}, "words": "w", "cites": cites}),
+        ),
+        (
+            "memory",
+            json!({"claim": "check", "memory": null, "why": "w", "cites": cites}),
+        ),
+        (
+            "memories",
+            json!({"claim": "merge", "memories": [{"handle": "memory:user/m9"}], "keep": "memory:user/m1", "cites": cites}),
+        ),
+        (
+            "memories",
+            json!({"claim": "merge", "memories": {"0": "memory:user/m9"}, "keep": "memory:user/m1", "cites": cites}),
+        ),
+        (
+            "keep",
+            json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": [["memory:user/m9"]], "cites": cites}),
+        ),
+    ] {
+        let output = json!({"claims": [good, bad]}).to_string();
+        let Refused(reasons) = check(&output, &snapshot()).unwrap_err();
+        let want = format!("schema: claim 1: {field} isn't in its shape");
+        assert!(
+            reasons.first().is_some_and(|why| why.starts_with(&want)),
+            "{bad}: {reasons:?}"
+        );
+    }
+}
+
+/// #852: a claim let go contests what stands beside it, unless it's plainly
+/// a keep: one that says so and names no memory.
+#[test]
+fn a_claim_let_go_contests_unless_its_plainly_a_keep() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let cites = json!([owner_quote()]);
+    for (bad, contests) in [
+        (
+            json!({"claim": "correct", "memory": "memory:user/m1", "words": "", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "correct", "memory": "memory:user/m1", "words": "w", "sure": true, "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "correction", "memory": "memory:user/m1", "words": "w", "cites": cites}),
+            true,
+        ),
+        (json!({"words": "w", "kind": "owner", "cites": cites}), true),
+        (
+            json!({"claim": "keep", "memory": "memory:user/m1", "words": "w", "kind": "owner", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "keep", "words": "", "kind": "owner", "cites": cites}),
+            false,
+        ),
+        (
+            json!({"claim": "keep", "words": "w", "kind": "pet", "cites": cites}),
+            false,
+        ),
+    ] {
+        let output = json!({"claims": [good, bad]}).to_string();
+        let checked = check(&output, &snapshot()).unwrap();
+        assert_eq!(checked.dropped.len(), 1, "{bad}");
+        assert_eq!(!checked.contested.handles.is_empty(), contests, "{bad}");
+        assert!(!checked.contested.unsaid);
+    }
+}
+
 /// #792: the seat is told what a slip costs, and what an invention does.
 #[test]
 fn the_assignment_says_what_a_mistake_costs() {
     let said = assignment();
-    assert!(said.contains("A mistake in one claim drops only that claim when others are good, but a handle you weren't given, or a quote its record doesn't say, refuses them all."));
+    assert!(said.contains("A mistake in one claim drops only that claim when others are good, but a handle you weren't given, a quote its record doesn't say, or a handle where its shape doesn't have it, refuses them all."));
     assert!(
         Rule::QuoteVerbatim
             .said()

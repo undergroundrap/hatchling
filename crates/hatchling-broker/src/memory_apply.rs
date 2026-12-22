@@ -88,10 +88,19 @@ pub struct Applied {
     /// Claims that couldn't be written: the store's failure, a full queue,
     /// a target with no record, or one outside the owner's user scope.
     pub failed: usize,
+    /// Those of `failed` that had no place among what waits for the owner.
+    #[serde(default, skip_serializing_if = "none_of")]
+    pub no_place: usize,
+}
+
+/// Whether `count` is 0, as an older state has it.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde gives a reference")]
+const fn none_of(count: &usize) -> bool {
+    *count == 0
 }
 
 /// Runs in a row whose output was refused for the window a run reads
-/// first: how many before one is skipped.
+/// first, or found no place with the owner: how many before one is skipped.
 pub const MAX_FAILED_RUNS: u32 = 3;
 
 /// The most windows skipped kept for the owner's report: the newest.
@@ -143,7 +152,7 @@ pub struct LoopState {
     /// The windows it skipped, oldest first, at most [`MAX_SKIPPED`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
-    /// How far through the older memories it got (#798): none when a run
+    /// How far through the memories their turns got (#798): none when a run
     /// is shown all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub looked_to: Option<Turn>,
@@ -331,6 +340,13 @@ impl Applied {
         self.failed == 0 || self.wrote() > 0
     }
 
+    /// Whether nothing came of the run only because what waits for the
+    /// owner has no place for more.
+    #[must_use]
+    pub const fn crowded_out(&self) -> bool {
+        self.no_place > 0 && self.no_place == self.failed && self.wrote() == 0
+    }
+
     /// How many claims it wrote, or put to the owner.
     #[must_use]
     pub const fn wrote(&self) -> usize {
@@ -409,6 +425,10 @@ pub fn apply(
             Did::Dropped => applied.dropped += 1,
             Did::Stale => applied.stale += 1,
             Did::Failed => applied.failed += 1,
+            Did::NoPlace => {
+                applied.failed += 1;
+                applied.no_place += 1;
+            }
             Did::Nothing => {}
         }
     }
@@ -427,6 +447,8 @@ enum Did {
     Dropped,
     Stale,
     Failed,
+    /// Too many things already wait for the owner.
+    NoPlace,
     /// Its words were kept already.
     Nothing,
 }
@@ -683,6 +705,7 @@ impl Writer<'_> {
             false,
         ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
+            Some(result) if crate::memory_keep::queue_full(&result) => Did::NoPlace,
             _ => Did::Failed,
         }
     }

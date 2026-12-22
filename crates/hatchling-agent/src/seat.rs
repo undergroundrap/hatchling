@@ -12,7 +12,9 @@
 //! `finish` takes any JSON object at the loop's door. All of the step's own
 //! checking is the caller's [`Check`], so every refusal counts:
 //! - the first is answered with every reason, its one repair;
-//! - a second ends the step with nothing.
+//! - a first output with some claims dropped is answered so too, and its
+//!   good ones stand if nothing better comes (#792);
+//! - a second refusal ends the step with nothing else.
 //!
 //! The broker checks the output again before it applies anything. What the
 //! cell checks here only spares a seat a wasted run.
@@ -27,9 +29,12 @@ use hatchling_core::seat::{
 use hatchling_loop::{Loop, LoopBudget, Model, Tool, ToolOutput, ToolRegistry};
 use serde_json::{Value, json};
 
-/// A step's own check of an output against its snapshot: the claim type,
-/// and everything [`hatchling_core::seat::check`] holds it to.
-pub type Check = dyn Fn(&str, &Snapshot) -> Result<(), Refused> + Sync;
+/// A step's own check of an output against its snapshot.
+///
+/// It's the claim type, and everything [`hatchling_core::seat::check`] holds
+/// it to. One that passes says why each claim it dropped was, none when none
+/// was.
+pub type Check = dyn Fn(&str, &Snapshot) -> Result<Vec<String>, Refused> + Sync;
 
 /// The most bytes of records one `seat_read` answers with, as JSON writes
 /// them (#801): a small model's whole snapshot in a call or two. A first
@@ -57,7 +62,8 @@ pub enum Ending {
 pub struct Ran {
     /// How it ended.
     pub ending: Ending,
-    /// How much it read, and what its first refusal was for.
+    /// How much it read, and what its output that isn't used was refused
+    /// for.
     pub trail: Trail,
 }
 
@@ -78,8 +84,8 @@ impl From<Ran> for hatchling_core::seat::Ended {
 }
 
 /// The memory loop's check (WO-058): its claims, their targets and words.
-fn memory(output: &str, snapshot: &Snapshot) -> Result<(), Refused> {
-    hatchling_core::memory_loop::check(output, snapshot).map(|_| ())
+fn memory(output: &str, snapshot: &Snapshot) -> Result<Vec<String>, Refused> {
+    hatchling_core::memory_loop::check(output, snapshot).map(|checked| checked.mistakes)
 }
 
 /// The check the seat named `seat` holds its output to: none for a loop
@@ -109,8 +115,11 @@ struct Progress {
     ending: Option<Ending>,
     /// The records it read.
     read: BTreeSet<Handle>,
-    /// The rules its first output broke.
+    /// The rules broken by the output it handed back that isn't used.
     refused: Broke,
+    /// Its first output, when only some claims of it were good, and the
+    /// rules the others broke: what stands if no better one comes.
+    partly: Option<(String, Broke)>,
 }
 
 /// The step's tools, over `snapshot`, with `finish` taking `schema` and
@@ -138,7 +147,7 @@ fn registry<'a>(
 pub fn offered() -> Vec<String> {
     let snapshot = Snapshot::default();
     let progress = Mutex::new(Progress::default());
-    let check: &Check = &|_: &str, _: &Snapshot| Ok(());
+    let check: &Check = &|_: &str, _: &Snapshot| Ok(Vec::new());
     let schema = json!({"type": "object"});
     let mut names: Vec<String> = registry(&snapshot, check, &schema, &progress)
         .descriptions()
@@ -174,8 +183,12 @@ pub fn run(
     let progress = progress
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
+    let partly = progress.partly.map(|(output, _)| Ending::Finished {
+        output,
+        repaired: false,
+    });
     Ran {
-        ending: progress.ending.unwrap_or(Ending::Unfinished),
+        ending: progress.ending.or(partly).unwrap_or(Ending::Unfinished),
         trail: Trail {
             read: progress.read.len(),
             refused: progress.refused.names().map(str::to_owned).collect(),
@@ -357,6 +370,57 @@ impl Tool for Read<'_> {
     }
 }
 
+impl Progress {
+    /// Takes one more `output`, as `checked`: what the model is told of it.
+    fn heard(&mut self, output: String, checked: Result<Vec<String>, Refused>) -> ToolOutput {
+        let repaired = self.attempt == Attempt::Repair;
+        self.attempt = Attempt::Repair;
+        match checked {
+            Ok(dropped) if !repaired && !dropped.is_empty() => {
+                self.partly = Some((output, Broke::of(&dropped)));
+                ToolOutput::Err(format!(
+                    "some claims were dropped, for: {}. The others are good. Fix those and call finish once more, with the good ones too: it replaces this output. Reply with one word, done, to leave it as it is.",
+                    dropped.join("; ")
+                ))
+            }
+            Ok(_) => {
+                if let Some((_, broke)) = self.partly.take() {
+                    self.refused = broke;
+                }
+                self.ending = Some(Ending::Finished { output, repaired });
+                ToolOutput::Ok(json!({
+                    "finished": true,
+                    "next": "reply with one word, done",
+                }))
+            }
+            Err(Refused(reasons)) if !repaired => {
+                self.refused = Broke::of(&reasons);
+                ToolOutput::Err(format!(
+                    "refused, for: {}. Fix each and call finish once more: a second refusal ends this step with nothing.",
+                    reasons.join("; ")
+                ))
+            }
+            Err(Refused(reasons)) => {
+                let (ending, used) = match self.partly.take() {
+                    Some((output, _)) => {
+                        self.refused = Broke::of(&reasons);
+                        let ending = Ending::Finished {
+                            output,
+                            repaired: false,
+                        };
+                        (ending, "the good claims of your first output")
+                    }
+                    None => (Ending::Failed(reasons), "nothing"),
+                };
+                self.ending = Some(ending);
+                ToolOutput::Err(format!(
+                    "refused again: this step ends with {used}. Reply with one word, done."
+                ))
+            }
+        }
+    }
+}
+
 struct Finish<'a> {
     snapshot: &'a Snapshot,
     check: &'a Check,
@@ -370,7 +434,7 @@ impl Tool for Finish<'_> {
     }
 
     fn description(&self) -> &'static str {
-        "Hand back this step's output, once: {\"claims\": [...]} in the shape your assignment gives, each citing the handles it came from, or {\"no_change\": true} when there's nothing to change. An output that's refused is answered with why, and you get one more try."
+        "Hand back this step's output, once: {\"claims\": [...]} in the shape your assignment gives, each citing the handles it came from, or {\"no_change\": true} when there's nothing to change. An output that's refused, or has claims dropped, is answered with why, and you get one more try."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -379,58 +443,14 @@ impl Tool for Finish<'_> {
 
     fn execute(&self, arguments: Value) -> Result<ToolOutput, hatchling_loop::Error> {
         let lock = || self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        let attempt = {
-            let progress = lock();
-            if progress.ending.is_some() {
-                return Ok(ToolOutput::Err(String::from(
-                    "this step has already ended: reply with one word, done",
-                )));
-            }
-            progress.attempt
-        };
+        if lock().ending.is_some() {
+            return Ok(ToolOutput::Err(String::from(
+                "this step has already ended: reply with one word, done",
+            )));
+        }
         let output = arguments.to_string();
         let checked = (self.check)(&output, self.snapshot);
-        let first_refused = match (&checked, attempt) {
-            (Err(Refused(reasons)), Attempt::First) => Some(Broke::of(reasons)),
-            (Ok(()), _) | (Err(_), Attempt::Repair) => None,
-        };
-        let (next, ending, reply) = match (checked, attempt) {
-            (Ok(()), attempt) => (
-                attempt,
-                Some(Ending::Finished {
-                    output,
-                    repaired: attempt == Attempt::Repair,
-                }),
-                ToolOutput::Ok(json!({
-                    "finished": true,
-                    "next": "reply with one word, done",
-                })),
-            ),
-            (Err(Refused(reasons)), Attempt::First) => (
-                Attempt::Repair,
-                None,
-                ToolOutput::Err(format!(
-                    "refused, for: {}. Fix each and call finish once more: a second refusal ends this step with nothing.",
-                    reasons.join("; ")
-                )),
-            ),
-            (Err(Refused(reasons)), Attempt::Repair) => (
-                Attempt::Repair,
-                Some(Ending::Failed(reasons)),
-                ToolOutput::Err(String::from(
-                    "refused again: this step ends with nothing. Reply with one word, done.",
-                )),
-            ),
-        };
-        {
-            let mut progress = lock();
-            progress.attempt = next;
-            progress.ending = ending;
-            if let Some(broke) = first_refused {
-                progress.refused = broke;
-            }
-        }
-        Ok(reply)
+        Ok(lock().heard(output, checked))
     }
 }
 

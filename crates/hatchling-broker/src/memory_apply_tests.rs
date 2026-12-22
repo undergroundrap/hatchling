@@ -919,8 +919,21 @@ fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
         dropped: 1,
         stale: 1,
         failed: 1,
+        no_place: 1,
     };
     assert_eq!(all.wrote(), 5);
+    // Crowded out: every failure is for want of a place, and nothing's
+    // written.
+    let of = |failed, no_place, waiting| Applied {
+        waiting,
+        failed,
+        no_place,
+        ..Applied::default()
+    };
+    assert!(of(2, 2, 0).crowded_out());
+    for other in [of(2, 1, 0), of(2, 0, 0), of(2, 2, 1), of(0, 0, 0), all] {
+        assert!(!other.crowded_out(), "{other:?}");
+    }
 }
 
 /// #799: a window refused run after run is counted, then skipped on the
