@@ -1,5 +1,6 @@
 """A call's note (WO-049), in a real browser over a stand-in call: while the microphone
-is open it's in sight and works, whatever lies over the page."""
+is open it's in sight and works, whatever lies over the page, and it looks like what the
+call is doing (#1376)."""
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MADE = 'const disposeAgentControl'
 CALL = """() => {
     const app = window.__app, asked = window.__asked = [];
+    window.__level = 0;
+    window.__reads = 0;
     let view = { kind: 'on', phase: 'listening', muted: false, unsent: null };
     window.__call = next => { view = next.kind === 'over' ? next : { ...view, ...next }; app.render(); };
     app.adapter.call = {
@@ -17,6 +20,7 @@ CALL = """() => {
         mute: muted => { asked.push(muted ? 'mute' : 'unmute'); window.__call({ muted }); },
         hush: () => asked.push('hush'), end: () => { asked.push('end'); window.__call({ kind: 'over', detail: 'The call is over.', asked: true }); },
         dismiss: () => { asked.push('dismiss'); view = { kind: 'none' }; app.render(); },
+        level: () => { window.__reads++; return window.__level; },
     };
     app.render();
 }"""
@@ -57,6 +61,51 @@ WORD = """word => {
                 return word === null ? found[0] : place.top - edge;
         }
     throw new Error(`no ${word}`);
+}"""
+
+# Where the call and its parts are, and the words and controls of the page it lies over.
+LOOK = """() => {
+    const note = document.querySelector('.call-note'), box = node => { const { left, top, right, bottom, width, height } = node.getBoundingClientRect(); return { left, top, right, bottom, width, height }; };
+    const mine = box(note), covered = [], meets = (one, other) => one.left < other.right - 1 && other.left < one.right - 1 && one.top < other.bottom - 1 && other.top < one.bottom - 1;
+    const look = (node, rects, what) => {
+        if (note.contains(node) || !node.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+            return;
+        // What's scrolled out of its own box is out of sight there already.
+        const boxes = [];
+        for (let around = node; around; around = around.parentElement)
+            if (getComputedStyle(around).overflow !== 'visible')
+                boxes.push(box(around));
+        if ([...rects].some(rect => rect.width > 1 && meets(rect, mine) && boxes.every(outer => meets(rect, outer))))
+            covered.push(what.trim().slice(0, 40));
+    };
+    const words = document.createTreeWalker(document.querySelector('#app'), NodeFilter.SHOW_TEXT), range = document.createRange();
+    while (words.nextNode())
+        if (words.currentNode.data.trim()) {
+            range.selectNodeContents(words.currentNode);
+            look(words.currentNode.parentElement, range.getClientRects(), words.currentNode.data);
+        }
+    for (const control of document.querySelectorAll('#app :is(button, input, textarea, a[href])'))
+        look(control, [control.getBoundingClientRect()], control.ariaLabel ?? control.id);
+    const beside = sought => { const node = document.querySelector(sought); return node && box(node); };
+    return {
+        form: note.dataset.form, note: mine, covered, ring: box(note.querySelector('.call-ring')), panel: beside('.context-panel'), document: beside('.artifact-dock'),
+        buttons: Object.fromEntries([...note.querySelectorAll('.call-control')].map(node => [node.id, box(node)])), window: { width: innerWidth, height: innerHeight },
+    };
+}"""
+# The ring as it's drawn, without its colour, and the colour.
+RING = """() => {
+    const ring = document.querySelector('.call-ring'), [outer, inner] = ['.call-ring-outer', '.call-ring-inner'].map(part => getComputedStyle(ring.querySelector(part)));
+    return { state: ring.dataset.state, shape: [outer.strokeWidth, outer.strokeDasharray, outer.strokeLinecap, inner.display].join(), colour: outer.stroke, muted: ring.querySelector('.call-muted-mark') !== null };
+}"""
+STATES = (
+    ({'phase': 'getting_ready'}, 'starting', 'ready'), ({'phase': 'listening'}, 'listening', 'Listening'), ({'phase': 'listening', 'muted': True}, 'muted', 'You’re muted'),
+    ({'phase': 'working'}, 'working', 'Working on it'), ({'phase': 'speaking'}, 'speaking', 'Speaking'), ({'phase': 'speaking', 'muted': True}, 'speaking', 'Speaking'),
+)
+PANEL = "open => { window.__app.ui.contextOpen = open; window.__app.render(); }"
+# How far the halo is from being still, and whether the ring turns.
+MOVES = """() => {
+    const halo = getComputedStyle(document.querySelector('.call-halo')), turning = document.getAnimations().filter(one => one.playState === 'running' && one.effect.target?.closest('.call-ring'));
+    return { scale: halo.transform === 'none' ? 1 : new DOMMatrix(halo.transform).a, opacity: Number(halo.opacity), turns: turning.length };
 }"""
 
 class CallTests(unittest.TestCase):
@@ -131,6 +180,153 @@ class CallTests(unittest.TestCase):
         self.page.evaluate("() => { window.__app.navigate('goals'); window.__app.ui.pageNavOpen = true; window.__app.render(); }")
         expect(self.page.locator('.navigation-panel')).to_be_visible()
         self.mutes()
+
+    def test_where_the_call_is_at_each_size(self):
+        cases = (
+            (1280, 800, None, 'card'), (1280, 800, 'panel', 'card'), (1280, 800, 'document', 'card'), (1280, 800, 'whole document', 'row'),
+            (820, 1100, None, 'card'), (820, 1100, 'panel', 'card'), (820, 1100, 'document', 'row'),
+            (390, 844, None, 'top'), (390, 844, 'panel', 'row'), (390, 844, 'document', 'row'), (667, 375, None, 'row'),
+        )
+        for width, height, over, form in cases:
+            with self.subTest(width=width, over=over):
+                self.page.set_viewport_size({'width': width, 'height': height})
+                self.page.evaluate('list => { window.__app.ui.navOpen = list; }', width > 1000)
+                self.page.evaluate(PANEL, over == 'panel')
+                if over in ('document', 'whole document'):
+                    self.page.evaluate(DOCUMENT if over == 'whole document' else DOCUMENT.replace('true', 'false'))
+                for unsent in (None, 'some words that were heard and not sent, long enough to take a few lines'):
+                    self.told(phase='speaking', muted=False, unsent=unsent)
+                    self.page.wait_for_timeout(50)
+                    look = self.page.evaluate(LOOK)
+                    self.assertEqual(look['form'], form)
+                    self.assertGreaterEqual(min(look['note']['left'], look['note']['top']), 0)
+                    self.assertLessEqual(look['note']['right'], width)
+                    self.assertLessEqual(look['note']['bottom'], height)
+                    self.assertEqual(list(look['buttons']), ['call-mute', 'call-hush', 'call-end'])
+                    for name, button in look['buttons'].items():
+                        self.assertGreaterEqual(min(button['width'], button['height']), 44, name)
+                    # Over a page that lies under something else already, or the foot of what can be scrolled clear of it.
+                    if form != 'row' and not (width == 820 and over == 'panel'):
+                        self.assertEqual(look['covered'], [])
+                    if form == 'card':
+                        self.assertGreater(look['ring']['width'], 100)
+                        self.assertGreater(look['buttons']['call-mute']['top'], look['ring']['bottom'])
+                        beside = {'panel': look['panel'], 'document': look['document']}.get(over)
+                        edge = beside['left'] if beside else width
+                        self.assertLessEqual(look['note']['right'], edge)
+                        self.assertGreater(look['note']['right'], edge - 24)
+                        self.assertLess(look['note']['top'], 24)
+                    if form == 'top':
+                        middle = (look['note']['left'] + look['note']['right']) / 2
+                        self.assertAlmostEqual((look['ring']['left'] + look['ring']['right']) / 2, middle, delta=1)
+                        self.assertGreater(look['ring']['width'], 60)
+                        self.assertLess(look['ring']['top'], 24)
+                self.told(phase='listening', unsent=None)
+                self.mutes()
+                self.page.evaluate('() => window.__app.dock.close()')
+                self.page.evaluate(PANEL, False)
+
+    def test_the_card_covers_no_words_of_any_page(self):
+        for width in (1280, 820):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.evaluate(PANEL, False)
+            for route in ('goals', 'library', 'feed', 'ideas', 'memory', 'schedule', 'notifications', 'search'):
+                self.page.evaluate('route => window.__app.navigate(route)', route)
+                self.page.wait_for_timeout(50)
+                look = self.page.evaluate(LOOK)
+                # A list beside the page can leave no room for the card.
+                room = self.page.locator('main').evaluate('node => node.clientWidth')
+                self.assertEqual((look['form'], look['covered']), ('card' if room >= 540 else 'row', []), (route, width))
+
+    def test_no_button_moves_as_another_comes_and_goes(self):
+        for width, over in ((1280, False), (390, False), (390, True)):
+            self.page.set_viewport_size({'width': width, 'height': 844})
+            self.page.evaluate(PANEL, over)
+            self.told(phase='listening')
+            before = self.page.evaluate(LOOK)['buttons']
+            self.told(phase='speaking')
+            after = self.page.evaluate(LOOK)['buttons']
+            for name in ('call-mute', 'call-end'):
+                self.assertEqual((before[name]['left'], before[name]['top']), (after[name]['left'], after[name]['top']), (width, over, name))
+
+    def test_the_ring_shows_what_the_call_is_doing(self):
+        for theme in ('dark', 'light'):
+            self.page.evaluate('theme => { window.__app.adapter.state.settings.theme = theme; window.__app.render(); }', theme)
+            shapes, colours = {}, {}
+            for view, state, words in STATES:
+                self.told(**{'muted': False, **view})
+                ring = self.page.evaluate(RING)
+                self.assertEqual((ring['state'], ring['muted']), (state, view.get('muted', False)))
+                self.assertIn(words, self.page.locator('.call-note [role=status]').evaluate('node => node.textContent'))
+                shapes[state], colours[state] = ring['shape'], ring['colour']
+            self.assertEqual(len(set(shapes.values())), 5, shapes)
+            self.assertEqual(len(set(colours.values())), 4, colours)
+
+    def test_it_moves_with_the_sound_and_with_nothing_else(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.evaluate("() => { window.__drawn = 0; new MutationObserver(all => { window.__drawn += all.length; }).observe(document.querySelector('#app'), { childList: true, subtree: true }); }")
+        for phase in ('listening', 'speaking'):
+            self.told(phase=phase)
+            self.page.wait_for_timeout(200)
+            self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 0})
+            self.page.evaluate('() => { window.__level = 1; window.__drawn = 0; }')
+            self.page.wait_for_timeout(600)
+            self.assertGreater(self.page.evaluate(MOVES)['scale'], 1.15)
+            self.assertEqual(self.page.evaluate('() => window.__drawn'), 0)
+            self.page.evaluate('() => { window.__level = 0; }')
+            self.page.wait_for_timeout(1500)
+            self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 0})
+        self.page.evaluate('() => { window.__level = 1; }')
+        self.told(phase='working')
+        self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 1})
+        for quiet in ({'phase': 'listening', 'muted': True}, {'kind': 'over', 'detail': 'The call is over.', 'asked': True}):
+            self.told(**quiet)
+            self.page.evaluate('() => { window.__reads = 0; }')
+            self.page.wait_for_timeout(200)
+            self.assertEqual(self.page.evaluate('() => window.__reads'), 0, quiet)
+
+    def test_with_less_motion_the_ring_changes_and_nothing_moves(self):
+        self.page.evaluate('() => { window.__level = 1; }')
+        for view, state, _ in STATES:
+            self.told(**{'muted': False, **view})
+            self.page.wait_for_timeout(60)
+            self.assertEqual(self.page.evaluate(RING)['state'], state)
+            self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 0}, state)
+        self.assertEqual(self.page.evaluate('() => window.__reads'), 0)
+
+    def test_the_call_button_is_where_the_call_then_shows(self):
+        self.page.evaluate("() => { window.__app.adapter.state.mode = 'live'; window.__app.ui.navOpen = false; window.__app.navigate('chat', 'main'); }")
+        for width, within in ((1280, '.conversation-toolbar'), (820, '.conversation-toolbar'), (390, '.composer')):
+            self.page.set_viewport_size({'width': width, 'height': 844})
+            self.page.evaluate(PANEL, False)
+            self.told(kind='none')
+            self.assertEqual(self.page.locator('#call-start').count(), 1)
+            self.assertEqual(self.page.locator(f'{within} > #call-start').count(), 1, width)
+            button = self.page.locator('#call-start').bounding_box()
+            self.page.locator('#call-start').click()
+            self.assertEqual(self.asked(), ['start'])
+            self.told(kind='on', phase='starting')
+            self.assertEqual(self.page.locator('#call-start').count(), 0)
+            if width > 800:
+                note, middle = self.page.locator('.call-note').bounding_box(), button['x'] + button['width'] / 2
+                self.assertTrue(note['x'] < middle < note['x'] + note['width'], width)
+                self.assertLess(button['y'], note['y'] + note['height'])
+
+    def test_the_picture_opens_the_panel_and_the_call_goes_on(self):
+        for width in (1280, 820, 390):
+            self.page.set_viewport_size({'width': width, 'height': 844})
+            self.page.evaluate(PANEL, False)
+            self.assertEqual(self.page.locator('.floating-agent-toggle').count(), 1, 'one picture, the call’s')
+            self.page.locator('#call-picture').click()
+            expect(self.page.locator('.context-panel')).to_be_visible()
+            self.assertEqual(self.page.locator('#call-picture').count(), 0)
+            self.mutes()
+            self.page.locator('.context-close button').click()
+            self.assertEqual(self.focused(), 'call-picture', width)
+            for name in ('call-mute', 'call-end'):
+                self.page.keyboard.press('Tab')
+                self.assertEqual(self.focused(), name)
 
     def test_a_chat_list_over_the_page_does_not_cover_the_note(self):
         show = '([list, kept]) => { const app = window.__app; app.state.settings.keepChatPanelVisible = kept; app.ui.navOpen = list; app.render(); }'
@@ -213,8 +409,8 @@ class CallTests(unittest.TestCase):
                 self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
             self.assertGreater(self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); return chat.scrollHeight - chat.clientHeight; }"), 500)
             self.assertLessEqual(self.page.evaluate(LEFT), 1)
-            # The note takes some of the chat's height, and a document some of its width: neither is the owner scrolling up.
-            wide = self.page.locator('.chat-scroll').evaluate('node => node.clientWidth')
+            # The note takes some of the chat's room, and a document some of its width: neither is the owner scrolling up.
+            wide = None if not slides else self.page.locator('.chat-scroll').evaluate('node => node.clientWidth')
             for change in ([] if slides else [note]) + [DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()']:
                 self.page.evaluate(change, *(['on'] if change == note else []))
                 if drawn_again:
@@ -225,6 +421,7 @@ class CallTests(unittest.TestCase):
                     self.page.wait_for_timeout(50)
                     widths.add(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'))
                     self.assertLessEqual(self.page.evaluate(LEFT), 1, (width, change))
+                wide = wide or max(widths)
                 if slides:
                     self.assertGreater(len(widths), 2, 'nothing slid')
             self.assertEqual(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'), wide)
@@ -333,6 +530,8 @@ class CallTests(unittest.TestCase):
             self.assertEqual(self.page.evaluate("() => document.querySelector('.chat-scroll').scrollTop"), 0)
 
     def test_a_taller_box_moves_nobody_and_new_words_take_along_who_is_near(self):
+        # A phone's: there the note takes some of the chat's height.
+        self.page.set_viewport_size({'width': 390, 'height': 900})
         for turn in range(12):
             self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
         place = "() => document.querySelector('.chat-scroll').scrollTop"
@@ -419,7 +618,8 @@ class CallTests(unittest.TestCase):
             self.page.evaluate(SAY, f'{turn} beside: ' + 'words, and more than the place they were left at is up ' * 30)
             self.assertLessEqual(self.page.evaluate(LEFT), 1)
         self.page.evaluate('() => { window.__app.ui.navOpen = true; window.__app.render(); }')
-        # Near its end, and new words come while a call's note takes some of the room.
+        # Near its end, and new words come while a call's note takes some of the room, as it does on a phone.
+        self.page.set_viewport_size({'width': 390, 'height': 900})
         self.told(kind='none')
         self.page.evaluate(up, 30)
         self.assertEqual(self.page.evaluate(LEFT), 30)
@@ -430,6 +630,7 @@ class CallTests(unittest.TestCase):
         self.page.evaluate(SAY, 'New words, beside the note.')
         self.assertLessEqual(self.page.evaluate(LEFT), 1)
         self.told(kind='none')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
         # The window is made lower.
         self.page.evaluate(up, 30)
         self.assertEqual(self.page.evaluate(LEFT), 30)

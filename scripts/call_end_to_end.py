@@ -139,7 +139,7 @@ class Call:
         """The owner unmutes, and says it: how long it takes."""
         self.hears(text)
         self.page.locator("#call-mute").click()
-        self.expect(self.page.locator("#call-mute")).to_have_text("Mute", timeout=STEP_TIMEOUT_MS)
+        self.expect(self.page.locator("#call-mute")).to_have_accessible_name("Mute", timeout=STEP_TIMEOUT_MS)
         self.said += self.bytes_of(text)
         return 0.5 + len(self.sounds[text]) / RATE
 
@@ -148,7 +148,7 @@ class Call:
 
     def mute(self):
         self.page.locator("#call-mute").click()
-        self.expect(self.page.locator("#call-mute")).to_have_text("Unmute", timeout=STEP_TIMEOUT_MS)
+        self.expect(self.page.locator("#call-mute")).to_have_accessible_name("Unmute", timeout=STEP_TIMEOUT_MS)
 
     def doing(self, text, timeout=STEP_TIMEOUT_MS):
         self.expect(self.status).to_contain_text(text, timeout=timeout)

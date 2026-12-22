@@ -42,6 +42,7 @@ class FakeSound {
     again = Promise.resolve('open');
     unmute() { this.log.push('unmute'); return this.again; }
     hush() { this.log.push('hush'); }
+    level(of) { return of === 'played' ? 0.7 : 0.3; }
     close() { this.log.push('close'); }
 }
 const settle = async () => {
@@ -252,6 +253,24 @@ test('stopping the answer hushes it here at once and tells the broker', async ()
     assert.deepEqual(mic.log, ['open', 'hush']);
     assert.deepEqual(transport.actions().at(-1), { action: 'stop_speaking', call_id: 'call-1' });
     assert.equal(call.current().kind, 'on');
+});
+test('the level is of what’s played while it speaks, and of the open microphone while it listens', async () => {
+    const { call, told } = await calling();
+    const levels = {};
+    const look = name => { levels[name] = call.level(); };
+    look('getting ready');
+    for (const phase of ['speaking', 'working', 'listening']) {
+        told({ told: 'state', now: { state: phase } });
+        look(phase);
+    }
+    call.mute(true);
+    look('muted');
+    told({ told: 'state', now: { state: 'speaking' } });
+    look('speaking to a muted owner');
+    call.end();
+    look('over');
+    assert.deepEqual(levels, { 'getting ready': 0, speaking: 0.7, working: 0, listening: 0.3, muted: 0, 'speaking to a muted owner': 0.7, over: 0 });
+    assert.equal(new LiveAdapter(new FakeTransport()).call.level(), 0, 'nor without a microphone to offer');
 });
 test('what was on its way when the owner stopped the answer isn’t played, and the next answer is', async () => {
     const { transport, sound: mic, call, told } = await calling(action => action.action === 'stop_speaking' ? undefined : broker(action));

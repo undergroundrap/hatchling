@@ -34,6 +34,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Approval cards, approval history, reaction alignment | `src/styles/approvals.css` |
 | Shared loading / media states | `src/styles/loading.css` |
 | Files the agent gave, the look inside one, blocks of code in a live answer | `src/styles/file-cards.css` |
+| A call that's on: its card, the phone's picture, the ring and the round buttons | `src/styles/call.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
 | Native buttons, menus, dialogs, SVGs | `src/components/ui.ts`, `dialog.ts`, `floating.ts`, `icons.ts` |
@@ -210,6 +211,16 @@ Errors should name the failed thing, say what remains safe, and offer the next a
 Use `--motion-fast` (140ms), `--motion-standard` (180ms) and `--motion-ease` for new short interactions. Existing profile / panel motion has its own approved timing and cancellation; reuse it instead of changing everything to these values. Animate a changed state, not each unrelated snapshot. Never use motion or color as the only indication.
 
 **The SOUL and MEMORY covers** are the one thing that moves all the time (#1377). Large soft shapes drift, 24 to 31 seconds a way, under a fine grain, and one sweep of light crosses a cover once its file changed. `features/context/cover-art.ts` owns the motion and `workspace.css` the shapes; the same art goes through every redraw, so a redraw never restarts it. It's still with reduced motion, while the panel is closed or the cover is scrolled away, and while the window is out of sight. Only `transform` and `opacity` are animated. A cover is 190 × 170px with words of 20, 13 and 17px and a 24px heart, all 1.12 times that at Large. Its white words keep 4.5:1 on every colour it can show, grain and light on it: `cover-contrast.test.mjs` works that out and `tests/e2e/test_covers.py` measures it, so nothing may lighten a cover, on hover either.
+
+**A call that's on** (#1376) shows the agent's picture in a ring, the round buttons (mute, stop, hang up) and the words of what it's doing. `callForm` in `features/chat/call.ts` picks one of three forms by the room there is, and `call.css` draws them:
+
+| Form | Where | What |
+| --- | --- | --- |
+| `card` | A window over 800px with at least 540px for the page | At the top right of the page, or beside the agent's panel. The page keeps clear of it, so it covers no words. |
+| `top` | The chat with less room, as on a phone | The picture at the top centre, larger than without a call, over the buttons and the words. |
+| `row` | A phone's other pages, a low window, and over a document, panel or list that covers the page | One row, at the top of the page or the foot of what covers it. |
+
+Each state's ring has a shape of its own as well as a colour: thin (starting), whole (listening), three arcs (working), double (speaking), dotted (muted). Muted also puts a mark on the picture, whatever the call is doing. Two things move, and `features/chat/call-ring.ts` owns both: the arcs turn while it works, and a halo behind the ring follows the sound really played while it speaks, or really heard while it listens. The loudness is worked out from the sound the page has already, goes no further than the halo's size, and isn't measured once the call ends, while you're muted, while the window is out of sight, or with reduced motion: then only the ring changes. Only `transform` and `opacity` are animated, and a redraw keeps the same ring. No button moves as another comes and goes. In a wide window the Call button is at the chat's top right, where the card then comes, and on a phone in the composer.
 
 Test dark and light, normal and reduced motion, all three interface sizes, keyboard-only operation, long labels and narrow containers. The existing contrast tests validate token pairs, not every possible rendered composition. DOM/browser assertions are not a screen-reader certification; manual assistive-technology review remains a separate release activity.
 

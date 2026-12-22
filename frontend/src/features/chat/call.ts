@@ -1,12 +1,14 @@
-// A call with the agent (WO-049): the composer's Call button, and the note on
-// every page that says what the call is doing, and lets the owner mute it, stop
-// what's being read out, or end it.
+// A call with the agent (WO-049): the Call button, and on every page what the
+// call is doing, the agent's picture with a ring that shows it (#1376), and the
+// buttons to mute it, stop what's being read out, or end it.
 import type { AppContext } from '../../app/context.js';
 import type { CallPhase } from '../../session/call.js';
 import { pauseOf } from '../../app/pause-note.js';
+import { avatarSource, floatingAgent, offersAgent } from '../context/presence.js';
+import { callRing, endRing } from './call-ring.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button, iconButton } from '../../components/ui.js';
+import { iconButton } from '../../components/ui.js';
 const DOING: Readonly<Record<CallPhase, string>> = {
     microphone: 'Waiting for you to allow the microphone…',
     starting: 'Starting the call…',
@@ -28,24 +30,54 @@ function leadsOn<T extends HTMLElement>(node: T, id: string): T {
     return node;
 }
 function note(kind: string, ...children: (HTMLElement | null)[]): HTMLElement {
-    return leadsOn(h('div', { class: `file-import-status call-note${kind}`, role: 'group', 'aria-label': 'Call', tabindex: -1 }, ...children), 'call-note');
+    return leadsOn(h('div', { class: `call-note ${kind}`, role: 'group', 'aria-label': 'Call', tabindex: -1 }, ...children), 'call-note');
 }
-/** The Call button, where a call can be made now and none is on. */
-export function callButton(ctx: AppContext): HTMLElement | null {
+/** How a call that's on is laid out: a card beside the page, the phone's picture at the top of the chat, or one row. */
+export type CallForm = 'card' | 'top' | 'row';
+/** The widest window that's laid out as a phone's. */
+const PHONE = 800;
+/** The narrowest page with room for the card, and for words beside it. */
+const CARD_ROOM = 540;
+/** The lowest window with room for the picture above the chat. */
+const TOP_ROOM = 500;
+/** The form for a page `room` wide, in a window of `width` by `height`. */
+export function callForm({ width, height, room, isChat }: {
+    readonly width: number;
+    readonly height: number;
+    readonly room: number;
+    readonly isChat: boolean;
+}): CallForm {
+    if (width > PHONE && room >= CARD_ROOM)
+        return 'card';
+    return isChat && height > TOP_ROOM ? 'top' : 'row';
+}
+/** The Call button, where a call can be made now and none is on: in a wide window at the chat's top right, where the card then comes, and on a phone in the composer. */
+export function callButton(ctx: AppContext, place: 'top' | 'composer'): HTMLElement | null {
     const port = ctx.call;
-    if (port === undefined || !port.takes(ctx.ui.chatId) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || pauseOf(ctx) !== null)
+    if (port === undefined || (innerWidth > PHONE) !== (place === 'top') || !port.takes(ctx.ui.chatId) || port.current().kind === 'on' || ctx.delivery.connection.kind !== 'ready' || pauseOf(ctx) !== null)
         return null;
     return leadsOn(iconButton('phone', 'Call Hatchling', () => port.start(), 'call-button'), 'call-start');
+}
+/** The agent's picture on a call: the way to its panel where the small round one is without a call, and elsewhere only a picture. */
+function picture(ctx: AppContext): HTMLElement {
+    const source = avatarSource(ctx);
+    return offersAgent(ctx) ? leadsOn(floatingAgent(ctx, source), 'call-picture') : h('img', { class: 'call-portrait', src: source, alt: '' });
 }
 /** The call that's on, or why the last one ended: on every page, as the microphone is open on all of them. */
 export function callNote(ctx: AppContext): HTMLElement | null {
     const port = ctx.call;
     const view = port?.current();
+    if (view?.kind !== 'on')
+        endRing(ctx);
     if (port === undefined || view === undefined || view.kind === 'none')
         return null;
     if (view.kind === 'over')
-        return note(view.asked ? '' : ' failed', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon(view.asked ? 'phone' : 'warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
+        return note(`file-import-status${view.asked ? '' : ' failed'}`, h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon(view.asked ? 'phone' : 'warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
     const doing = (view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase];
     const unsent = view.unsent === null ? null : h('span', { class: 'call-unsent' }, ...(view.unsent === '' ? [' That couldn’t be made out. Please say it again.'] : [' Not sent, please say it again: ', h('bdi', {}, view.unsent)]));
-    return note('', h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon('phone', 14)), h('span', { role: 'status' }, doing, unsent), view.phase === 'speaking' ? leadsOn(button('Stop speaking', () => port.hush(), { variant: 'link' }), 'call-hush') : null, view.phase === 'microphone' ? null : leadsOn(button(view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), { variant: 'link' }), 'call-mute'), leadsOn(button('End call', () => port.end(), { variant: 'link' }), 'call-end'));
+    // Each has a place of its own, so none moves under the pointer as another comes and goes.
+    const mute = view.phase === 'microphone' ? null : leadsOn(iconButton('mic', view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), `call-control${view.muted ? ' is-muted' : ''}`), 'call-mute');
+    const hush = view.phase === 'speaking' ? leadsOn(iconButton('stop', 'Stop speaking', () => port.hush(), 'call-control'), 'call-hush') : null;
+    const end = leadsOn(iconButton('phone', 'End call', () => port.end(), 'call-control'), 'call-end');
+    return note('call-on', callRing(ctx, port, view, picture(ctx)), h('div', { class: 'call-controls' }, mute, hush, end), h('span', { role: 'status' }, doing, unsent));
 }

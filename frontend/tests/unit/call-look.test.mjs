@@ -1,0 +1,283 @@
+// What a call looks like (#1376): a ring of its own for each thing the call is
+// doing, a halo that follows the sound that's really there and is still where
+// there's none, and the form the window has room for. Over stand-ins that
+// record what's moved.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+class FakeElement {
+    attributes = new Map();
+    childNodes = [];
+    style = {};
+    isConnected = true;
+    constructor(tag) { this.tagName = tag; }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    addEventListener() { }
+    append(...nodes) { this.childNodes.push(...nodes); }
+    animate(frames, options) {
+        const turn = { frames, options, playState: 'running', plays: 0, play() { this.playState = 'running'; this.plays++; }, cancel() { this.playState = 'idle'; } };
+        turns.push(turn);
+        return turn;
+    }
+    get all() { return [this, ...this.childNodes.filter(child => child instanceof FakeElement).flatMap(child => child.all)]; }
+    is(name) { return (this.attributes.get('class') ?? '').split(' ').includes(name); }
+}
+const turns = [];
+const listened = () => {
+    const listeners = new Set();
+    return { listeners, addEventListener: (_, one) => { listeners.add(one); }, removeEventListener: (_, one) => { listeners.delete(one); }, tell() { listeners.forEach(one => one()); } };
+};
+const reduced = Object.assign(listened(), { matches: false });
+const classes = new Set();
+globalThis.Node = globalThis.HTMLElement = FakeElement;
+globalThis.matchMedia = query => { assert.equal(query, '(prefers-reduced-motion: reduce)'); return reduced; };
+globalThis.document = Object.assign(listened(), { hidden: false, body: { classList: { contains: name => classes.has(name) } }, createElement: tag => new FakeElement(tag), createElementNS: (_, tag) => new FakeElement(tag), createTextNode: data => ({ data }) });
+/** The frames asked for, and a clock that gives one of them each 16 ms. */
+let frames = new Map(), clock = 0, asked = 0;
+globalThis.requestAnimationFrame = then => { frames.set(++asked, then); return asked; };
+globalThis.cancelAnimationFrame = id => { frames.delete(id); };
+function pass(count) {
+    for (let i = 0; i < count; i++) {
+        const due = [...frames.values()];
+        assert.ok(due.length <= 1, 'one loop, however often it’s redrawn');
+        frames = new Map();
+        clock += 16;
+        due.forEach(then => then(clock));
+    }
+}
+const { callButton, callForm, callNote } = await import('../../dist/app/features/chat/call.js');
+const { ringOf } = await import('../../dist/app/features/chat/call-ring.js');
+const on = fields => ({ kind: 'on', phase: 'listening', muted: false, unsent: null, ...fields });
+/** A call on the chat's page, with what's drawn of it, how often its level was asked, and the ring's own parts. */
+function call(first = {}, route = 'chat') {
+    [reduced.matches, document.hidden] = [false, false];
+    // A test that leaves its call on leaves nothing to the next one.
+    [document, reduced].forEach(told => told.listeners.clear());
+    classes.clear();
+    frames = new Map();
+    const made = { view: on(first), loud: 0, reads: 0, renders: 0 };
+    const ctx = {
+        call: { current: () => made.view, takes: () => true, level: () => { made.reads++; return made.loud; } },
+        ui: { route, chatId: 'main', contextOpen: false }, dock: { isOpen: false }, render: () => { made.renders++; },
+        state: { settings: { avatar: '', name: 'Hatchling' }, tasks: [], goals: [], threads: [], browserTasks: [], messages: [] },
+        delivery: { connection: { kind: 'ready' } }, approvals: { pending: () => [] },
+    };
+    const draw = (fields = {}) => {
+        made.view = 'kind' in fields ? fields : on({ ...made.view, ...fields });
+        made.note = callNote(ctx);
+        return made.note;
+    };
+    draw();
+    const part = name => made.note.all.find(node => node.is(name));
+    return Object.assign(made, { ctx, draw, part, turn: turns.at(-1), halo: part('call-halo'), state: () => part('call-ring').attributes.get('data-state'), moves: () => made.halo.style.transform ?? 'scale(1.000)' });
+}
+const RINGS = [
+    [{ phase: 'microphone' }, 'starting', false], [{ phase: 'starting' }, 'starting', false], [{ phase: 'getting_ready' }, 'starting', false], [{ phase: 'getting_ready', muted: true }, 'starting', true],
+    [{ phase: 'listening' }, 'listening', false], [{ phase: 'listening', muted: true }, 'muted', true],
+    [{ phase: 'working' }, 'working', false], [{ phase: 'working', muted: true }, 'working', true],
+    [{ phase: 'speaking' }, 'speaking', false], [{ phase: 'speaking', muted: true }, 'speaking', true],
+];
+test('the ring shows what the call is doing and nothing it isn’t, whatever it showed before', () => {
+    const one = call();
+    for (const [, before] of RINGS.entries())
+        for (const [fields, state, muted] of RINGS) {
+            one.draw({ muted: false, ...before[0] });
+            one.draw({ muted: false, ...fields });
+            const what = `${JSON.stringify(fields)} after ${JSON.stringify(before[0])}`;
+            assert.equal(ringOf(on(fields)), state, what);
+            assert.equal(one.state(), state, what);
+            assert.equal(one.part('call-muted-mark') !== undefined, muted, what);
+            assert.equal(one.turn.playState === 'running', state === 'working', what);
+            assert.equal(frames.size, state === 'listening' || state === 'speaking' ? 1 : 0, what);
+        }
+});
+test('what the ring says is written too, and a screen reader is told only that', () => {
+    const one = call();
+    const words = new Map();
+    for (const [fields, state] of RINGS) {
+        const note = one.draw({ muted: false, ...fields });
+        const status = note.all.find(node => node.attributes.get('role') === 'status');
+        words.set(state, [...words.get(state) ?? [], status.childNodes[0].data]);
+        for (const name of ['call-halo', 'call-ring-line', 'call-muted-mark'])
+            if (one.part(name))
+                assert.equal(one.part(name).attributes.get('aria-hidden'), 'true', name);
+        assert.ok([...note.all].filter(node => node.tagName === 'button').every(button => button.attributes.get('aria-label')), 'a button that’s only a picture has a name');
+    }
+    const all = [...words.values()].map(said => new Set(said));
+    all.forEach((said, at) => all.slice(at + 1).forEach(other => assert.ok(said.isDisjointFrom?.(other) ?? [...said].every(word => !other.has(word)))));
+});
+test('the halo follows the sound: soon up, slower down, no further than it may, and still in silence', () => {
+    for (const phase of ['listening', 'speaking']) {
+        const one = call({ phase });
+        pass(20);
+        assert.equal(one.halo.style.transform, undefined, 'nothing is heard, so nothing moves');
+        one.loud = 1;
+        pass(2);
+        const [up] = /[\d.]+/u.exec(one.moves());
+        assert.ok(up > 1.03 && up < 1.2, one.moves());
+        pass(40);
+        assert.deepEqual([one.moves(), one.halo.style.opacity], ['scale(1.200)', '0.450']);
+        one.loud = 0.5;
+        pass(60);
+        assert.equal(one.moves(), 'scale(1.100)', 'half as loud, half as far');
+        one.loud = 0;
+        pass(2);
+        assert.ok(Number(/[\d.]+/u.exec(one.moves())[0]) > 1.05);
+        pass(80);
+        assert.deepEqual([one.moves(), one.halo.style.opacity], ['scale(1.000)', '0.000']);
+        assert.deepEqual(Object.keys(one.halo.style).sort(), ['opacity', 'transform']);
+        assert.equal(one.renders, 0, 'the page isn’t redrawn for it');
+    }
+});
+test('a redraw keeps the ring’s own elements and where they are, so nothing starts again', () => {
+    const one = call({ phase: 'working' });
+    const line = one.part('call-ring-line');
+    for (let i = 0; i < 5; i++)
+        one.draw();
+    assert.equal(one.part('call-ring-line'), line);
+    assert.equal(one.turn.plays, 1);
+    assert.deepEqual(one.turn.frames, [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }]);
+    assert.equal(turns.at(-1), one.turn);
+    one.draw({ phase: 'speaking' });
+    one.loud = 1;
+    pass(40);
+    one.draw({ unsent: 'words' });
+    assert.equal(one.part('call-halo'), one.halo);
+    assert.equal(one.moves(), 'scale(1.200)');
+    assert.equal(frames.size, 1);
+});
+test('nothing is measured or moves once the call ends, out of sight, off the page or with less motion', () => {
+    const still = {
+        ended: one => one.draw({ kind: 'over', detail: 'The call is over.', asked: true }),
+        gone: one => one.draw({ kind: 'none' }),
+        muted: one => one.draw({ phase: 'listening', muted: true }),
+        hidden: () => { document.hidden = true; document.tell(); },
+        'less motion': () => { reduced.matches = true; reduced.tell(); },
+        'off the page': one => { one.halo.isConnected = false; pass(1); },
+    };
+    for (const [why, stop] of Object.entries(still)) {
+        const one = call({ phase: 'speaking' });
+        one.loud = 1;
+        pass(20);
+        assert.ok(one.reads > 0);
+        stop(one);
+        const { reads } = one;
+        pass(20);
+        assert.equal(one.reads, reads, why);
+        assert.equal(frames.size, 0, why);
+        assert.deepEqual([one.moves(), one.halo.style.opacity], ['scale(1.000)', '0.000'], why);
+    }
+    for (const [why, stop] of Object.entries(still).filter(([why]) => why !== 'off the page')) {
+        const one = call({ phase: 'working' });
+        assert.equal(one.turn.playState, 'running');
+        stop(one);
+        assert.equal(one.turn.playState, 'idle', why);
+    }
+});
+test('seen again, or with motion wanted again, it goes on; and an ended call listens to nothing', () => {
+    const one = call({ phase: 'speaking' });
+    document.hidden = true;
+    document.tell();
+    one.draw();
+    assert.equal(frames.size, 0, 'nor does a redraw start it out of sight');
+    document.hidden = false;
+    document.tell();
+    assert.equal(frames.size, 1);
+    reduced.matches = true;
+    reduced.tell();
+    one.draw({ phase: 'working' });
+    assert.deepEqual([one.state(), one.turn.playState, frames.size], ['working', 'idle', 0], 'the ring still changes');
+    reduced.matches = false;
+    reduced.tell();
+    assert.equal(one.turn.playState, 'running');
+    const before = document.listeners.size;
+    one.draw({ kind: 'none' });
+    assert.equal(document.listeners.size, before - 1);
+    assert.equal(call().halo === one.halo, false, 'the next call has its own');
+});
+test('the picture opens the agent’s panel where the small round one does, and elsewhere is only a picture', () => {
+    const one = call();
+    const picture = () => one.draw().all.find(node => node.is('floating-agent-toggle') || node.is('call-portrait'));
+    assert.deepEqual([picture().tagName, picture().attributes.get('id'), picture().attributes.get('aria-label')], ['button', 'call-picture', 'Show agent status']);
+    one.ctx.ui.contextOpen = true;
+    assert.equal(picture().tagName, 'img', 'its panel is open');
+    one.ctx.ui.contextOpen = false;
+    one.ctx.dock.isOpen = true;
+    assert.equal(picture().tagName, 'img', 'a document is open');
+    one.ctx.dock.isOpen = false;
+    one.ctx.ui.route = 'goals';
+    assert.equal(picture().tagName, 'img');
+    assert.equal(picture().attributes.get('alt'), '', 'the words beside it say it all');
+    one.ctx.ui.route = 'search';
+    assert.equal(picture().tagName, 'button');
+});
+test('the buttons keep one order, and each its own place', () => {
+    const one = call();
+    const buttons = fields => one.draw(fields).all.filter(node => node.is('call-control')).map(node => node.attributes.get('id'));
+    assert.deepEqual(buttons({ phase: 'microphone' }), ['call-end']);
+    assert.deepEqual(buttons({ phase: 'listening' }), ['call-mute', 'call-end']);
+    assert.deepEqual(buttons({ phase: 'speaking' }), ['call-mute', 'call-hush', 'call-end']);
+    const css = readFileSync('src/styles/call.css', 'utf8');
+    assert.match(css, /#call-hush \{ grid-area: 1 \/ 2; \}/u);
+    assert.match(css, /#call-end \{ grid-area: 1 \/ 3;/u);
+});
+test('the Call button is where the call then shows: at the chat’s top right in a wide window, in a phone’s composer', () => {
+    const one = call();
+    one.draw({ kind: 'none' });
+    for (const [width, place] of [[1280, 'top'], [801, 'top'], [800, 'composer'], [390, 'composer']]) {
+        globalThis.innerWidth = width;
+        for (const where of ['top', 'composer'])
+            assert.equal(callButton(one.ctx, where) !== null, where === place, `${where} at ${width}`);
+    }
+    globalThis.innerWidth = 1280;
+    one.draw({ kind: 'on' });
+    assert.equal(callButton(one.ctx, 'top'), null, 'one is on');
+});
+test('the card is where a wide window has room for it beside the words, and a phone has the picture on top', () => {
+    const forms = [
+        [1280, 800, 960, true, 'card'], [1280, 800, 600, true, 'card'], [1280, 800, 540, false, 'card'], [1280, 800, 539, true, 'top'], [1280, 800, 539, false, 'row'],
+        [820, 1100, 751, true, 'card'], [801, 390, 732, true, 'card'], [800, 1100, 731, true, 'top'], [800, 1100, 731, false, 'row'],
+        [390, 844, 334, true, 'top'], [390, 844, 334, false, 'row'], [667, 375, 611, true, 'row'], [390, 500, 334, true, 'row'], [390, 501, 334, true, 'top'],
+    ];
+    for (const [width, height, room, isChat, form] of forms)
+        assert.equal(callForm({ width, height, room, isChat }), form, `${width} by ${height}, ${room} for ${isChat ? 'the chat' : 'a page'}`);
+});
+const css = readFileSync('src/styles/call.css', 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map(([, selector, body]) => [selector.trim(), body.trim()]);
+test('each ring has a shape of its own, so its colour never says it alone', () => {
+    const shape = state => rules.filter(([selector, body]) => selector.includes(`[data-state='${state}'] > .call-ring-line`) && !body.startsWith('color')).map(rule => rule.join()).join('\n').replaceAll(state, '');
+    const shapes = ['starting', 'listening', 'working', 'speaking', 'muted'].map(shape);
+    assert.equal(new Set(shapes).size, shapes.length, shapes.join('\n--\n'));
+    assert.doesNotMatch(css, /animation|transition|@keyframes/u, 'what moves is the script’s, which stops it');
+});
+const sheets = ['tokens', 'surfaces'].map(name => readFileSync(`src/styles/${name}.css`, 'utf8').split(":root[data-theme='light']"));
+const tokens = part => Object.fromEntries(sheets.flatMap(sheet => [...(sheet[part] ?? '').split('@media')[0].matchAll(/--([a-z-]+):\s*(#[a-f0-9]{6});/gu)].map(([, name, value]) => [name, value])));
+const dark = tokens(0), light = { ...dark, ...tokens(1) };
+const luminance = hex => hex.slice(1).match(/../g).map(part => parseInt(part, 16) / 255).map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4).reduce((sum, value, at) => sum + value * [0.2126, 0.7152, 0.0722][at], 0);
+const contrast = (one, other) => { const [low, high] = [luminance(one), luminance(other)].sort((a, b) => a - b); return (high + 0.05) / (low + 0.05); };
+/** What `selector`'s last rule in call.css gives `property`, as a token's name. */
+const painted = (selector, property) => rules.filter(([names]) => names.split(',').some(name => name.trim() === selector)).map(([, body]) => new RegExp(`(?:^|[;\\s])${property}:[^;]*var\\(--([a-z-]+)\\)`, 'u').exec(body)?.[1]).filter(Boolean).at(-1);
+test('ring and buttons stand out 3 to 1 and words 4.5 to 1 from what they’re on, in both themes', () => {
+    const ring = ['.call-ring', ...['listening', 'working', 'speaking'].map(state => `.call-ring[data-state='${state}']`)].map(selector => painted(selector, 'color'));
+    assert.deepEqual(ring, ['muted', 'accent', 'attention', 'success']);
+    const pairs = [
+        ...['surface', 'bg'].flatMap(under => [
+            ...ring.map(colour => [colour, under, 3]),
+            [painted('.call-control.icon-button', 'border'), under, 3], [painted('.call-control.icon-button', 'color'), under, 3], [painted('#call-end', 'background'), under, 3], [painted('.call-control.is-muted', 'background'), under, 3],
+            [painted('.call-on', 'color'), under, 4.5], [painted('.call-unsent', 'color'), under, 4.5],
+        ]),
+        [painted('#call-end', 'color'), painted('#call-end', 'background'), 3], [painted('.call-control.is-muted', 'color'), painted('.call-control.is-muted', 'background'), 3], [painted('.call-muted-mark', 'color'), painted('.call-muted-mark', 'background'), 3],
+        [painted('.call-control.icon-button', 'color'), painted('.call-control.icon-button:hover', 'background'), 3],
+    ];
+    for (const [mode, palette] of [['dark', dark], ['light', light]])
+        for (const [one, other, least] of pairs) {
+            assert.ok(palette[one] && palette[other], `${one} on ${other}`);
+            assert.ok(contrast(palette[one], palette[other]) >= least, `${mode}: ${one} on ${other} is ${contrast(palette[one], palette[other]).toFixed(2)}`);
+        }
+});
+test('every button of a call is at least 44 pixels', () => {
+    assert.equal(/--control-touch:\s*(\d+)px/u.exec(readFileSync('src/styles/tokens.css', 'utf8'))?.[1], '44');
+    const [, body] = rules.find(([selector]) => selector === '.call-control.icon-button');
+    assert.match(body, /width: var\(--control-touch\); height: var\(--control-touch\);/u);
+    assert.match(css, /pointer: coarse\) \{ \.conversation-toolbar > \.call-button \{ width: var\(--control-touch\); height: var\(--control-touch\);/u);
+});
