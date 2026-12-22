@@ -171,8 +171,6 @@ class AccessibilityTests(unittest.TestCase):
         # The page's policy names its script by hash, and this one was changed to be reached.
         self.context = self.browser.new_context(viewport={'width': width, 'height': height}, color_scheme=theme, reduced_motion='reduce', bypass_csp=True)
         self.addCleanup(self.context.close)
-        # A machine with no network isn't what's tried here: the app would say it's offline, and take no answer.
-        self.context.add_init_script("Object.defineProperty(Navigator.prototype, 'onLine', { get: () => true })")
         self.page = self.context.new_page()
         self.page.set_default_timeout(6000)
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))

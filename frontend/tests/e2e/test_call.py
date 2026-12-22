@@ -174,6 +174,8 @@ class CallTests(unittest.TestCase):
         self.page.set_viewport_size({'width': 900, 'height': 400})
         for route in ('goals', 'library'):
             self.page.evaluate('route => window.__app.navigate(route)', route)
+            # The address changed, and it's drawn once more for that.
+            self.page.evaluate('async () => { for (let n = 0; n < 3; n += 1) await new Promise(requestAnimationFrame); }')
             self.page.locator('main').evaluate("node => { node.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); node.scrollTop = 120; }")
             self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 120)
             self.told(phase='working')
