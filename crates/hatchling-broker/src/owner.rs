@@ -45,7 +45,7 @@ pub(crate) fn recorded() -> u32 {
 
 /// The owner the setting `get` reads names, if it's set: by a uid or an
 /// account's name, so the settings file needs no `id -u`.
-fn named(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<u32>, Error> {
+fn named_by_setting(get: &impl Fn(&str) -> Option<String>) -> Result<Option<u32>, Error> {
     get(OWNER_UID)
         .map(|raw| crate::config::uid_value("HATCHLING_OWNER_UID", &raw))
         .transpose()
@@ -62,8 +62,8 @@ fn named(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<u32>, Error> {
 ///
 /// [`Error::InvalidConfig`] when `HATCHLING_OWNER_UID` is neither a uid
 /// nor a local account's name.
-pub(crate) fn of_service(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Result<u32, Error> {
-    Ok(named(get)?.unwrap_or(uid))
+pub(crate) fn of_service(get: &impl Fn(&str) -> Option<String>, uid: u32) -> Result<u32, Error> {
+    Ok(named_by_setting(get)?.unwrap_or(uid))
 }
 
 /// The owner of a broker that `uid` starts from the shell `get` reads the
@@ -72,8 +72,8 @@ pub(crate) fn of_service(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Resu
 /// # Errors
 ///
 /// As [`owner`].
-pub(crate) fn of_shell(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Result<u32, Error> {
-    owner_from(&get, uid, uid)
+pub(crate) fn of_shell(get: &impl Fn(&str) -> Option<String>, uid: u32) -> Result<u32, Error> {
+    owner_from(get, uid, uid)
 }
 
 /// The owner `get` names, for a process whose real uid is `uid` and
@@ -83,7 +83,7 @@ pub(crate) fn of_shell(get: &dyn Fn(&str) -> Option<String>, uid: u32) -> Result
 ///
 /// As [`owner`].
 fn owner_from(get: &impl Fn(&str) -> Option<String>, uid: u32, euid: u32) -> Result<u32, Error> {
-    if let Some(owner) = named(get)? {
+    if let Some(owner) = named_by_setting(get)? {
         return Ok(owner);
     }
     // sudo sets a number: SUDO_UID is never a name.
