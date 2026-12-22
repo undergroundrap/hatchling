@@ -212,6 +212,9 @@ impl Tool for TryBreaksTool<'_> {
         if self.running.started(&argv, &result) && !none {
             self.running.unrun.tried();
         }
+        if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
+            self.running.unrun.flaky.started_apart(job);
+        }
         Ok(job_answer(self.running, takes, result))
     }
 }
@@ -919,6 +922,43 @@ if __name__ == '__main__':
         assert!(said.contains("1. a.py: NOT CAUGHT."), "{said}");
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert_eq!(names(&project.0), ["app", "outside.py"]);
+    }
+
+    /// Breaks are tried on copies, so tests that came out both ways around
+    /// it did so on the same files (#1381).
+    #[test]
+    fn trying_breaks_leaves_the_files_as_they_are() {
+        use crate::tools::tests::{room_broker, room_text};
+
+        let ended = |job: &str, exit, said| RoomResult::Ended {
+            job: job.to_owned(),
+            exit: Some(exit),
+            signal: None,
+            stopped: None,
+            ran_ms: 9,
+            stdout: room_text(said),
+            stderr: room_text(""),
+        };
+        let (agent, serve) = room_broker(vec![ended("j-0", 0, "1 of 1 caught.")]);
+        let running = Running::new();
+        let check = |exit, said| {
+            let command = crate::flaky::Command {
+                argv: vec![String::from("pytest")],
+                dir: None,
+                stdin: None,
+            };
+            running.unrun.flaky.started("j-9", command);
+            running.unrun.flaky.saw(&ended("j-9", exit, said))
+        };
+        assert_eq!(check(1, "1 failed in 0.1s"), None);
+        let tried = TryBreaksTool::new(&agent, &running).execute(json!({
+            "folder": "tests",
+            "command": ["pytest"],
+            "breaks": [{ "path": "a.py", "old": "a", "new": "b" }],
+        }));
+        assert!(tried.is_ok(), "{tried:?}");
+        assert!(check(0, "1 passed in 0.1s").is_some());
+        assert_eq!(serve.join().unwrap().len(), 1);
     }
 
     /// The tool has the Room run the script on the agent's breaks, as one

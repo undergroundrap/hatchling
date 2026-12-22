@@ -5,16 +5,16 @@
 //! the order of what the run did, so it's code that says it: with the
 //! result, and once more before the answer is taken.
 //!
-//! It speaks only of a command whose output counts tests that ran, given
-//! word for word again, with nothing done between that could have changed a
-//! file. A build with no tests, or a line that also changes a file, is never
-//! judged.
+//! It speaks only of a known test runner, given word for word again, whose
+//! output counts tests that ran. Between the two there may be other such
+//! runs, and commands that only read: anything else could have changed a
+//! file ([`hatchling_core::checks`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::RoomResult;
-use hatchling_core::unrun::{reads, runs_one};
+use hatchling_core::checks::{Tests, edits, reads, shell_line, tests};
 
 use crate::no_tests;
 
@@ -43,10 +43,21 @@ struct Both {
     changed: bool,
 }
 
+/// A program started and not seen to end.
+#[derive(Debug)]
+struct Going {
+    /// `None` when it runs on copies, and changes nothing here.
+    command: Option<Command>,
+    /// Whether something may have changed a file since it was started.
+    stale: bool,
+}
+
 #[derive(Debug, Default)]
 struct Kept {
     /// The programs started and not seen to end, by job.
-    going: BTreeMap<String, Command>,
+    going: BTreeMap<String, Going>,
+    /// The last jobs seen to end: one may be asked after again.
+    over: Vec<String>,
     /// Whether each command's tests passed, on the files as they are now.
     tried: Vec<(Command, bool)>,
     /// Those that did both, and what the agent did about it isn't known.
@@ -54,11 +65,49 @@ struct Kept {
 }
 
 impl Kept {
-    fn changed(&mut self) {
+    /// Notes that a file may have been changed: what came out before, or
+    /// comes out of what is running, is of other files.
+    fn may_have_changed(&mut self) {
         self.tried.clear();
+        for one in self.going.values_mut() {
+            one.stale = true;
+        }
+    }
+
+    /// Notes that `command` ended, which may do more than test. Only what a
+    /// project's own test command said itself goes for the files as it left
+    /// them.
+    fn ended_with_more(&mut self, command: &Command, kind: Option<Tests>) {
+        let own = self.tried.iter().find(|(one, _)| one == command).cloned();
+        self.may_have_changed();
+        self.tried.extend(own.filter(|_| kind.is_some()));
+    }
+
+    /// Notes that the agent changed a file, as it does to fix something.
+    fn changed(&mut self) {
+        self.may_have_changed();
         for one in &mut self.both {
             one.changed = true;
         }
+    }
+
+    /// Takes `job`, which ended, out of what is going, with whether it was
+    /// alone at its end, but for programs that only read. One this run
+    /// didn't start may have done anything.
+    fn ended(&mut self, job: &str) -> Option<(Going, bool)> {
+        let Some(going) = self.going.remove(job) else {
+            if !self.over.iter().any(|one| one == job) {
+                self.may_have_changed();
+            }
+            return None;
+        };
+        if self.over.len() == MOST {
+            self.over.remove(0);
+        }
+        self.over.push(job.to_owned());
+        let quiet = |one: &Going| one.command.as_ref().is_none_or(|one| reads(&one.argv));
+        let alone = self.going.values().all(quiet);
+        Some((going, alone))
     }
 
     /// Notes how the tests of `command` came out, and gives back whether the
@@ -97,6 +146,7 @@ impl Flaky {
     pub const fn new() -> Self {
         Self(Mutex::new(Kept {
             going: BTreeMap::new(),
+            over: Vec::new(),
             tried: Vec::new(),
             both: Vec::new(),
         }))
@@ -113,7 +163,20 @@ impl Flaky {
 
     /// Notes that `command` was started as `job`.
     pub fn started(&self, job: &str, command: Command) {
-        self.lock().going.insert(job.to_owned(), command);
+        self.start(job, Some(command));
+    }
+
+    /// Notes that what was started as `job` runs on copies of the files.
+    pub fn started_apart(&self, job: &str) {
+        self.start(job, None);
+    }
+
+    fn start(&self, job: &str, command: Option<Command>) {
+        let going = Going {
+            command,
+            stale: false,
+        };
+        self.lock().going.insert(job.to_owned(), going);
     }
 
     /// What the model is told with `result`, when it's the end of a command
@@ -130,27 +193,27 @@ impl Flaky {
         } = result
         {
             (job, no_tests::passed(*exit, [stdout, stderr]))
-        } else if let RoomResult::Ended { job, .. } | RoomResult::Unknown { job } = result {
+        } else if let RoomResult::Ended { job, .. }
+        | RoomResult::Unknown { job }
+        | RoomResult::Failed { job: Some(job), .. } = result
+        {
             (job, None)
         } else {
             if matches!(result, RoomResult::Lost { .. }) {
                 kept.going.clear();
-                kept.changed();
+                kept.may_have_changed();
             }
             return None;
         };
-        let command = kept.going.remove(job);
-        // One running beside it could have changed a file at any time.
-        let alone = kept.going.is_empty();
-        let command = command.filter(|_| alone);
-        if command.as_ref().is_some_and(|one| reads(&one.argv)) {
-            return None;
-        }
-        let judged = command.filter(|one| runs_one(&one.argv)).zip(passed);
-        let Some((command, passed)) = judged else {
+        let (going, alone) = kept.ended(job)?;
+        let command = going.command.filter(|one| !reads(&one.argv))?;
+        let kind = tests(&command.argv);
+        if edits(&command.argv) {
             kept.changed();
-            return None;
-        };
+        } else if kind != Some(Tests::Only) {
+            kept.ended_with_more(&command, kind);
+        }
+        let passed = passed.filter(|_| kind.is_some() && alone && !going.stale)?;
         let other_way = kept.came_out(command, passed);
         drop(kept);
         let (before, now) = if passed {
@@ -177,16 +240,18 @@ impl Flaky {
 
 /// `command` as it's named to the model: a shell's own line, in one line.
 fn quoted(command: &Command) -> String {
-    let words = match command.argv.as_slice() {
-        [shell, flag, line] if shell.ends_with("sh") && flag.starts_with('-') => line.clone(),
-        argv => argv.join(" "),
-    };
+    let words = shell_line(&command.argv).map_or_else(|| command.argv.join(" "), str::to_owned);
     let line: String = words
         .chars()
         .map(|c| if c.is_control() || c == '`' { ' ' } else { c })
         .take(QUOTED)
         .collect();
-    format!("`{}`", line.trim())
+    let more = if words.chars().nth(QUOTED).is_some() {
+        "…"
+    } else {
+        ""
+    };
+    format!("`{}{more}`", line.trim())
 }
 
 #[cfg(test)]
@@ -342,6 +407,96 @@ mod tests {
         }));
     }
 
+    /// A file changed, or a program that may have changed one, while the
+    /// tests run: what comes out is of neither the old files nor the new.
+    #[test]
+    fn a_change_while_the_tests_run_counts() {
+        let during = |change: &dyn Fn(&Flaky)| {
+            let flaky = Flaky::new();
+            flaky.started("t", tests());
+            change(&flaky);
+            assert_eq!(flaky.saw(&ended("t", 1, FAIL)), None);
+            run(&flaky, &tests(), 0, PASS).is_some()
+        };
+        assert!(during(&|_| ()));
+        assert!(!during(&Flaky::changed));
+        let fix = command(&["python3", "fix.py"]);
+        assert!(!during(&|flaky| assert_eq!(run(flaky, &fix, 0, ""), None)));
+        // One that only reads, or runs on copies, is still going at its end.
+        let follow = command(&["tail", "-f", "/session/jobs/t.out"]);
+        assert!(during(&|flaky| flaky.started("k", follow.clone())));
+        assert!(during(&|flaky| flaky.started_apart("k")));
+        assert!(!during(&|flaky| flaky.started("k", fix.clone())));
+    }
+
+    /// What runs on copies changes nothing here when it ends, and a job seen
+    /// to end is asked after again.
+    #[test]
+    fn the_end_of_what_is_known_changes_nothing() {
+        assert!(told_after(|flaky| {
+            flaky.started_apart("b");
+            assert_eq!(flaky.saw(&ended("b", 1, FAIL)), None);
+        }));
+        for again in [
+            ended("j", 1, FAIL),
+            RoomResult::Unknown {
+                job: String::from("j"),
+            },
+        ] {
+            assert!(told_after(|flaky| assert_eq!(flaky.saw(&again), None)));
+        }
+        // One nothing is known of may have done anything, whatever's said.
+        for other in [
+            ended("k", 0, PASS),
+            RoomResult::Unknown {
+                job: String::from("k"),
+            },
+            RoomResult::Failed {
+                reason: String::from("it was lost"),
+                job: Some(String::from("k")),
+            },
+        ] {
+            assert!(!told_after(|flaky| assert_eq!(flaky.saw(&other), None)));
+        }
+        let refused = RoomResult::Failed {
+            reason: String::from("no"),
+            job: None,
+        };
+        assert!(told_after(|flaky| assert_eq!(flaky.saw(&refused), None)));
+        // The last jobs are remembered, and no more.
+        for (others, told) in [(MOST - 1, true), (MOST, false)] {
+            assert_eq!(
+                told_after(|flaky| {
+                    for n in 0..others {
+                        let job = format!("a{n}");
+                        flaky.started_apart(&job);
+                        assert_eq!(flaky.saw(&ended(&job, 0, "")), None);
+                    }
+                    assert_eq!(flaky.saw(&ended("j", 0, "")), None);
+                }),
+                told,
+                "{others}"
+            );
+        }
+    }
+
+    /// A project's own test command may build: it's compared with itself,
+    /// and what others said before it goes for other files.
+    #[test]
+    fn a_test_command_that_builds_is_compared_with_itself() {
+        let make = command(&["make", "test"]);
+        let flaky = Flaky::new();
+        assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
+        assert_eq!(run(&flaky, &make, 1, FAIL), None);
+        assert_eq!(run(&flaky, &tests(), 0, PASS), None);
+        assert!(run(&flaky, &make, 0, PASS).is_some());
+        // Stopped, it may have built half of it.
+        assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
+        assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
+        assert_eq!(run(&flaky, &make, 0, ""), None);
+        assert_eq!(run(&flaky, &tests(), 0, PASS), None);
+    }
+
     /// One that ran on in the background is judged when it's seen to end.
     #[test]
     fn a_program_seen_to_end_later_is_judged_then() {
@@ -354,9 +509,6 @@ mod tests {
         assert_eq!(flaky.saw(&running), None);
         assert_eq!(flaky.saw(&ended("j1", 1, FAIL)), None);
         assert!(run(&flaky, &tests(), 0, PASS).is_some());
-        // One nothing is known of may have done anything.
-        assert_eq!(flaky.saw(&ended("j9", 0, PASS)), None);
-        assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
     }
 
     /// Before the answer it's told once, by its command. One that passes
@@ -391,6 +543,18 @@ mod tests {
             flaky.changed();
             assert_eq!(run(flaky, &tests(), 1, FAIL), None);
         }));
+        let fix = command(&["sed", "-i", "s/a/b/", "a.py"]);
+        assert!(!mixed(&|flaky| {
+            assert_eq!(run(flaky, &fix, 0, ""), None);
+            passes(flaky);
+        }));
+        // A program that isn't known to change files is no fix.
+        for unknown in [&["mkdir", "-p", "x"][..], &["python3", "-c", "print(1)"]] {
+            assert!(mixed(&|flaky| {
+                assert_eq!(run(flaky, &command(unknown), 0, ""), None);
+                passes(flaky);
+            }));
+        }
         let other = command(&["python3", "-m", "unittest", "test_b"]);
         assert!(mixed(&|flaky| {
             flaky.changed();
@@ -410,8 +574,15 @@ mod tests {
             }
             assert_eq!(run(&flaky, &tests(), 0, PASS).is_some(), told, "{others}");
         }
-        let long = quoted(&command(&["é`\n".repeat(QUOTED).as_str()]));
-        assert_eq!(long.chars().filter(|c| *c == 'é').count(), QUOTED / 3);
-        assert_eq!(long.matches('`').count(), 2);
+        for (length, more) in [(QUOTED, false), (QUOTED + 1, true)] {
+            let long = quoted(&command(&["é".repeat(length).as_str()]));
+            assert_eq!(long.matches('é').count(), QUOTED);
+            assert_eq!(long.ends_with("…`"), more, "{length}");
+        }
+        assert_eq!(quoted(&command(&["a`b\nc", "d"])), "`a b c d`");
+        assert_eq!(
+            quoted(&command(&["/w/run.sh", "-c", "foo"])),
+            "`/w/run.sh -c foo`"
+        );
     }
 }
