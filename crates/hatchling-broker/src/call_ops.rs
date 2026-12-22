@@ -171,12 +171,12 @@ pub fn configure_from_env(spawner: PathBuf) -> Result<bool, Error> {
 /// started, and Hatchling does without calls there.
 fn launcher(
     spawner: PathBuf,
-    get: &dyn Fn(&str) -> Option<String>,
+    get: &impl Fn(&str) -> Option<String>,
 ) -> Result<Option<SpeechLauncher>, Error> {
     let Some(program) = speech_program(get)? else {
         return Ok(None);
     };
-    let Some(cgroup) = cgroup_parent(&get)? else {
+    let Some(cgroup) = cgroup_parent(get)? else {
         tracing::warn!("no calls: a call's cells need a cgroup (HATCHLING_CELL_CGROUP isn't set)");
         return Ok(None);
     };

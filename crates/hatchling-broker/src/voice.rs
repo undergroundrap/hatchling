@@ -102,7 +102,7 @@ fn needs_root(word: &str, user: u32) -> Result<(), String> {
 /// What's missing, and that nothing was fetched.
 fn needs_program(
     word: &str,
-    get: &dyn Fn(&str) -> Option<String>,
+    get: &impl Fn(&str) -> Option<String>,
     service: &Path,
     owner: u32,
     unit: &dyn Fn() -> Option<String>,
