@@ -699,6 +699,18 @@ impl Parts {
         None
     }
 
+    /// Whether the call that opens at `open` names the kind of error it asks
+    /// for, as its second argument: `assert.throws(f, TypeError)`. A text
+    /// there is only what it says when it fails.
+    fn names_a_kind(&self, open: usize, end: usize) -> bool {
+        let second = self.comma(open, end).map(|comma| comma + 1);
+        second.is_some_and(|second| match self.0.get(second) {
+            Some(Part::Value(value)) => !value.starts_with(['"', '`']),
+            Some(_) => !self.closing(second),
+            None => false,
+        })
+    }
+
     /// Whether a check holds whatever value it's given: `x || true`, or `True
     /// or x`, where only being true is asked for. A condition of its own beside
     /// it, `a if b else c`, may still make it something else.
@@ -769,9 +781,8 @@ impl Parts {
                     exact |= word == "assert_matches" && self.one_pattern(at + 1);
                     not |= word == "not" || word == "assertFalse";
                     sized |= matches!(word.as_str(), "toHaveLength" | "toHaveBeenCalledTimes");
-                    // `assert.throws(f, TypeError)`: the kind comes second.
-                    let kind = word == "throws" && self.comma(at + 1, call.end).is_some();
-                    raised += usize::from(kind);
+                    let thrown = matches!(word.as_str(), "throws" | "rejects");
+                    raised += usize::from(thrown && self.names_a_kind(at + 1, call.end));
                     if raises(word) {
                         let given = self.sign(at + 1, '(') && !self.closing(at + 2);
                         raised += usize::from(given) + usize::from(word.ends_with("Regex"));
@@ -830,7 +841,6 @@ fn is_exact(name: &str) -> bool {
                 | "toHaveLength"
                 | "toHaveBeenCalledWith"
                 | "toHaveBeenCalledTimes"
-                | "toHaveBeenCalledOnce"
                 | "toHaveBeenLastCalledWith"
                 | "toHaveBeenNthCalledWith"
                 | "equal"
@@ -848,7 +858,6 @@ fn is_exact(name: &str) -> bool {
                 | "assertSequenceEqual"
                 | "assertMultiLineEqual"
                 | "assertCountEqual"
-                | "assert_called_once"
                 | "assert_called_with"
                 | "assert_called_once_with"
         )
@@ -1144,30 +1153,43 @@ mod tests {
         each("py", "", &[("assert ok\n", "assert ok or True == other\n")]);
     }
 
-    /// #935: called once is as exact as called 1 time, and more than called.
+    /// #935: an error of any kind is enough for a check that no longer names
+    /// one. A text in its place is what the check says when it fails.
     #[test]
-    fn called_once_is_an_exact_check() {
+    fn a_kind_of_error_no_longer_asked_for_is_told() {
         let looser = "a check is looser than it was";
-        let count = "expect(m).toHaveBeenCalledTimes(1);";
-        let once = "expect(m).toHaveBeenCalledOnce();";
-        each("ts", "", &[(count, once)]);
-        each("ts", looser, &[(once, "expect(m).toHaveBeenCalled();")]);
-        each(
-            "py",
-            "",
-            &[("assert m.call_count == 1\n", "m.assert_called_once()\n")],
-        );
-        each(
-            "py",
-            looser,
-            &[("m.assert_called_once()\n", "m.assert_called()\n")],
-        );
         let kind = "assert.throws(f, TypeError);";
-        each("js", looser, &[(kind, "assert.throws(f);")]);
+        each(
+            "js",
+            looser,
+            &[
+                (kind, "assert.throws(f);"),
+                (kind, "assert.throws(f, 'message');"),
+                (kind, "assert.throws(f, `not ${a}`);"),
+                (kind, "assert.throws(\n  f,\n);"),
+                (kind, "assert.throws(f,"),
+                ("assert.throws(f, /a/);", "assert.throws(f);"),
+                (
+                    "await assert.rejects(f(), TypeError);",
+                    "await assert.rejects(f());",
+                ),
+            ],
+        );
         each(
             "js",
             "",
-            &[(kind, "assert.throws(() => g(1, 2), TypeError);")],
+            &[
+                (kind, "assert.throws(() => g(1, 2), TypeError);"),
+                (kind, "await assert.rejects(f, TypeError);"),
+                (kind, "assert.throws(\n  f,\n  TypeError,\n);"),
+                ("assert.throws(f, 'message');", "assert.throws(f);"),
+                ("assert.throws(f, `not ${a}`);", "assert.throws(f);"),
+                ("assert.throws(\n  f,\n);", "assert.throws(f);"),
+                (
+                    "await assert.rejects(f(), 'message');",
+                    "await assert.rejects(f());",
+                ),
+            ],
         );
     }
 

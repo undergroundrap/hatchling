@@ -65,8 +65,8 @@ pub fn note(stdout: &RoomText, stderr: &RoomText) -> Option<&'static str> {
     count.judged()
 }
 
-/// Whether the tests passed, by the closing words of unittest, pytest or
-/// Node's runner; `None` when those don't show it.
+/// Whether the tests passed, by the closing words of unittest or Node's
+/// runner; `None` when those don't show it.
 ///
 /// A failure is one that a summary counts, whatever code the program ended
 /// with: `python3 -m unittest | tail` ends with `tail`'s, and a code alone may
@@ -75,10 +75,12 @@ pub fn note(stdout: &RoomText, stderr: &RoomText) -> Option<&'static str> {
 #[must_use]
 pub fn passed(exit: Option<u8>, said: [&RoomText; 2]) -> Option<bool> {
     let mut count = Count::default();
-    let (mut ran, mut skipped, mut ok, mut in_pytest) = (0_u64, 0_u64, false, false);
+    let (mut ran, mut skipped, mut ok) = (0_u64, 0_u64, false);
     for text in said {
         for line in text.head.lines().chain(text.tail.lines()).map(str::trim) {
-            if failed(line) {
+            // `FAILED (failures=1)`
+            let counts = line.strip_prefix("FAILED (");
+            if counts.is_some_and(|counts| counts.contains('=') && counts.ends_with(')')) {
                 return Some(false);
             }
             count.line(line);
@@ -86,7 +88,6 @@ pub fn passed(exit: Option<u8>, said: [&RoomText; 2]) -> Option<bool> {
             let more = line.strip_prefix("OK (skipped=").and_then(leading);
             skipped = skipped.saturating_add(more.unwrap_or_default());
             ok |= line == "OK" || line.starts_with("OK (");
-            in_pytest |= pytest(line).is_some_and(|ran| ran > 0);
         }
     }
     let sum = |name| count.node.get(name).map(|(_, sum)| *sum);
@@ -96,23 +97,8 @@ pub fn passed(exit: Option<u8>, said: [&RoomText; 2]) -> Option<bool> {
     }
     let in_node = fail.and(cancelled).and(good) > Some(0);
     let whole = said.iter().all(|text| text.left_out == 0);
-    let passed = (ok && ran > skipped) || in_pytest || in_node;
+    let passed = (ok && ran > skipped) || in_node;
     (exit == Some(0) && whole && passed).then_some(true)
-}
-
-/// Whether `line` is a summary of unittest or pytest that counts a failure:
-/// `FAILED (failures=1)`, `1 failed, 2 passed in 0.10s`.
-fn failed(line: &str) -> bool {
-    let counts = line.strip_prefix("FAILED (");
-    if counts.is_some_and(|counts| counts.contains('=') && counts.ends_with(')')) {
-        return true;
-    }
-    let words = || line.split([' ', ',']).filter(|word| !word.is_empty());
-    pytest(line).is_some()
-        && words().zip(words().skip(1)).any(|(count, word)| {
-            matches!(word, "failed" | "error" | "errors")
-                && count.parse::<u64>().is_ok_and(|count| count > 0)
-        })
 }
 
 impl Count {
@@ -634,10 +620,7 @@ mod tests {
             "Ran 3 tests in 0.001s\n\nOK",
             "Ran 3 tests in 0.001s\n\nOK (skipped=2)",
             "Ran 3 tests in 0.001s\n\nOK (expected failures=1)",
-            "=== 3 passed, 1 xfailed, 1 warning in 0.10s ===",
-            "3 passed in 0.10s",
-            "0 failed, 3 passed in 0.10s",
-            "FAIL\nFAILED (it says\nErrors were raised by 3 workers\n3 passed in 0.10s",
+            "FAIL\nFAILED (it says\nFAILED (it says)\nFAILED (a=\nRan 3 tests in 0.001s\n\nOK",
         ];
         for line in good.map(String::from).into_iter().chain([node(3, 0, 0)]) {
             let text = whole(&line);
@@ -649,10 +632,6 @@ mod tests {
         let bad = [
             "Ran 3 tests in 0.001s\n\nFAILED (failures=1)",
             "FAILED (errors=1, skipped=1)",
-            "=== 1 failed, 2 passed in 0.10s ===",
-            "1 failed in 0.10s",
-            "=== 2 passed, 1 error in 0.10s ===",
-            "=== 2 passed, 2 errors in 0.10s ===",
         ];
         let bad = bad.map(String::from).into_iter();
         for line in bad.chain([node(2, 1, 0), node(2, 0, 1)]) {
@@ -675,9 +654,8 @@ mod tests {
             "Ran 3 tests in 0.001s",
             "OK",
             "Ran 3 tests in 0.001s\n\nOK (skipped=3)",
-            "2 skipped in 0.10s",
-            "3 failed",
-            "1 error in 2 files",
+            "3 passed in 0.10s",
+            "1 failed in 0.10s",
             "ℹ tests 3\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 3",
             "ℹ pass 3",
             "ℹ pass 3\nℹ fail 0",

@@ -943,21 +943,21 @@ if __name__ == '__main__':
         let running = Running::new();
         let check = |exit, said| {
             let command = crate::flaky::Command {
-                argv: vec![String::from("pytest")],
+                argv: ["python3", "-m", "unittest"].map(String::from).to_vec(),
                 dir: None,
                 stdin: None,
             };
             running.unrun.flaky.started("j-9", command);
             running.unrun.flaky.saw(&ended("j-9", exit, said))
         };
-        assert_eq!(check(1, "1 failed in 0.1s"), None);
+        assert_eq!(check(1, "Ran 1 test in 0.1s\n\nFAILED (failures=1)"), None);
         let tried = TryBreaksTool::new(&agent, &running).execute(json!({
             "folder": "tests",
-            "command": ["pytest"],
+            "command": ["python3", "-m", "unittest"],
             "breaks": [{ "path": "a.py", "old": "a", "new": "b" }],
         }));
         assert!(tried.is_ok(), "{tried:?}");
-        assert!(check(0, "1 passed in 0.1s").is_some());
+        assert!(check(0, "Ran 1 test in 0.1s\n\nOK").is_some());
         assert_eq!(serve.join().unwrap().len(), 1);
     }
 

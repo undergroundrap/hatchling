@@ -10,6 +10,9 @@
 //! and commands that only read. Any other may have changed a file
 //! ([`hatchling_core::checks`]), and so may one that was running at the same
 //! time. What a test writes itself isn't seen.
+//!
+//! What came out both ways is forgotten once a file may have been changed:
+//! the agent was told with the result, and may well have fixed it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -39,21 +42,14 @@ pub struct Command {
     pub stdin: Option<String>,
 }
 
-/// A command whose tests both failed and passed.
-#[derive(Debug)]
-struct Both {
-    command: Command,
-    /// Whether anything was changed since.
-    changed: bool,
-}
-
 /// A program started and not seen to end.
 #[derive(Debug)]
 struct Going {
-    /// `None` when it isn't known, or is no command of the agent's.
+    /// `None` when it isn't known, or runs tests on copies of the files.
     command: Option<Command>,
     does: Does,
-    /// Whether a file may have been changed while it ran.
+    /// Whether a file may have been changed while it ran, or something else
+    /// that doesn't only read ran beside it.
     mixed: bool,
 }
 
@@ -65,30 +61,26 @@ struct Kept {
     over: BTreeSet<String>,
     /// Whether each command's tests passed, on the files as they are now.
     tried: Vec<(Command, bool)>,
-    /// Those that did both, and what the agent did about it isn't known.
-    both: Vec<Both>,
+    /// Those that did both, on the files as they are now.
+    both: Vec<Command>,
+    /// Whether the agent was told of one: the next time it's told in short.
+    told: bool,
 }
 
 impl Kept {
     /// Notes that a file may have been changed: what came out before, or
     /// comes out of what is running, is of other files.
-    fn may_have_changed(&mut self) {
+    fn changed(&mut self) {
         self.tried.clear();
+        self.both.clear();
         for one in self.going.values_mut() {
             one.mixed = true;
         }
     }
 
-    /// Notes that the agent changed a file, as it does to fix something.
-    fn changed(&mut self) {
-        self.may_have_changed();
-        for one in &mut self.both {
-            one.changed = true;
-        }
-    }
-
     /// Notes that `job` was started. Any two that run at the same time may
-    /// each have changed what the other used, but for one that only reads.
+    /// each have changed what the other used, or slowed it down, but for one
+    /// that only reads.
     fn start(&mut self, job: &str, command: Option<Command>, does: Does) {
         let mut mixed = false;
         if does != Does::Reads {
@@ -110,19 +102,13 @@ impl Kept {
     /// Notes how the tests of `command` came out, and gives back whether the
     /// same command came out the other way on the same files.
     fn came_out(&mut self, command: Command, passed: bool) -> bool {
-        if passed {
-            self.both
-                .retain(|one| !(one.changed && one.command == command));
-        }
         if let Some((_, before)) = self.tried.iter_mut().find(|(one, _)| *one == command) {
             if std::mem::replace(before, passed) == passed {
                 return false;
             }
-            self.both.retain(|one| one.command != command);
-            self.both.push(Both {
-                command,
-                changed: false,
-            });
+            if !self.both.contains(&command) {
+                self.both.push(command);
+            }
             return true;
         }
         if self.tried.len() == MOST {
@@ -146,6 +132,7 @@ impl Flaky {
             over: BTreeSet::new(),
             tried: Vec::new(),
             both: Vec::new(),
+            told: false,
         }))
     }
 
@@ -164,10 +151,11 @@ impl Flaky {
         self.lock().start(job, Some(command), does);
     }
 
-    /// Notes that what was started as `job` runs on copies of the files, and
-    /// only reads the agent's own.
+    /// Notes that what was started as `job` runs tests on copies of the
+    /// files. It leaves the agent's own as they are, but tests that run at the
+    /// same time may come out otherwise: both may use one port.
     pub fn started_apart(&self, job: &str) {
-        self.lock().start(job, None, Does::Reads);
+        self.lock().start(job, None, Does::Tests);
     }
 
     /// What the model is told with `result`, when it's the end of a command
@@ -176,7 +164,7 @@ impl Flaky {
         let mut kept = self.lock();
         if matches!(result, RoomResult::Lost { .. }) {
             kept.going.clear();
-            kept.may_have_changed();
+            kept.changed();
         }
         if let RoomResult::Running { job, .. } | RoomResult::Failed { job: Some(job), .. } = result
         {
@@ -191,54 +179,56 @@ impl Flaky {
         let again = !kept.over.insert(job.clone());
         let Some(going) = kept.going.remove(job) else {
             if !again {
-                kept.may_have_changed();
+                kept.changed();
             }
             return None;
         };
-        let (passed, cut) = how_it_ended(result);
-        let harmless = match going.does {
-            Does::Reads => return None,
-            Does::Edits => {
-                kept.changed();
-                return None;
-            }
-            Does::Tests => passed.is_some() || cut,
-            Does::MayTest => passed.is_some() && !cut,
-            Does::Anything => false,
+        let passed = match (going.does, &going.command) {
+            // Tests on copies say nothing of the agent's own files.
+            (Does::Reads, _) | (Does::Tests, None) => return None,
+            (Does::Tests, Some(_)) => passed(result),
+            (Does::Anything, _) => None,
         };
-        if !harmless {
-            kept.may_have_changed();
+        let Some(passed) = passed else {
+            kept.changed();
+            return None;
+        };
+        let command = going.command.filter(|_| !going.mixed)?;
+        if !kept.came_out(command, passed) {
             return None;
         }
-        let command = going.command.filter(|_| !going.mixed)?;
-        let passed = passed?;
-        let other_way = kept.came_out(command, passed);
+        let in_short = std::mem::replace(&mut kept.told, true);
         drop(kept);
         let (before, now) = if passed {
             ("failed", "passes")
         } else {
             ("passed", "fails")
         };
-        other_way.then(|| format!(
+        if in_short {
+            return Some(format!(
+                "This same command {before} before and {now} now, and your commands show no change of a file between: it can't be relied on yet."
+            ));
+        }
+        Some(format!(
             "This same command {before} before and {now} now, and as far as your commands show, you changed no file between. So neither result can be relied on yet. Don't just run it again: find what differs from one run to the next, such as the order of the tests, threads, timing, a random value, or a file that an earlier run left. Then look for the same fault in other places."
         ))
     }
 
     /// What's told before the answer is taken: the commands that came out
-    /// both ways, and haven't passed since a change. Each once.
+    /// both ways, and no file was changed since. Each once.
     pub fn told(&self) -> Option<String> {
         let both = std::mem::take(&mut self.lock().both);
-        let named: Vec<String> = both.iter().map(|one| quoted(&one.command)).collect();
+        let named: Vec<String> = both.iter().map(quoted).collect();
         (!named.is_empty()).then(|| format!(
-            "{} came out both ways: the tests failed, and they passed, and as far as your commands show, you changed no file between. If you found why and fixed it, run it again. If you haven't, look for why now, or say in your answer that it fails now and then and that you don't know why. Don't say that it simply passes.",
+            "{} came out both ways: the tests failed, and they passed, and as far as your commands show, you changed no file between. If you found why and fixed it, run it again. If not, look for why now, or say in your answer that it fails now and then, and why if you know. Don't say that it simply passes.",
             named.join(", ")
         ))
     }
 }
 
-/// Whether the tests of a program that ended passed, if that's known, and
-/// whether it was stopped before its own end.
-fn how_it_ended(result: &RoomResult) -> (Option<bool>, bool) {
+/// Whether the tests of a program that ended passed, if that's known. It
+/// isn't of one that was stopped, which may also have left files behind.
+fn passed(result: &RoomResult) -> Option<bool> {
     let RoomResult::Ended {
         exit,
         stopped,
@@ -247,13 +237,12 @@ fn how_it_ended(result: &RoomResult) -> (Option<bool>, bool) {
         ..
     } = result
     else {
-        return (None, false);
+        return None;
     };
-    if stopped.is_some() {
-        return (None, true);
+    if stopped.is_some() || *exit == Some(TIMED_OUT) {
+        return None;
     }
-    let passed = no_tests::passed(*exit, [stdout, stderr]);
-    (passed, *exit == Some(TIMED_OUT))
+    no_tests::passed(*exit, [stdout, stderr])
 }
 
 /// `command` as it's named to the model: a shell's own line, in one line.
@@ -369,11 +358,14 @@ mod tests {
         let flaky = Flaky::new();
         assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
         assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
-        let told = run(&flaky, &tests(), 0, PASS).unwrap();
-        assert!(told.contains("failed before and passes now"), "{told}");
+        let first = run(&flaky, &tests(), 0, PASS).unwrap();
+        assert!(first.contains("failed before and passes now"), "{first}");
+        assert!(first.contains("find what differs"), "{first}");
         assert_eq!(run(&flaky, &tests(), 0, PASS), None);
         let told = run(&flaky, &tests(), 1, FAIL).unwrap();
         assert!(told.contains("passed before and fails now"), "{told}");
+        // What to do about it was said the first time.
+        assert!(told.len() < first.len() / 2, "{told}");
         // It came out the other way twice, and is named once.
         let held = flaky.told().unwrap();
         assert_eq!(held.matches("unittest").count(), 1, "{held}");
@@ -392,20 +384,10 @@ mod tests {
             let told = told_after(|flaky| assert_eq!(run(flaky, &line(between), 0, said), None));
             assert!(told, "{between}");
         }
-        // Tests of unittest that were stopped had nothing else to do.
-        assert!(told_after(|flaky| {
-            flaky.started("k", line("python3 -m unittest test_b"));
-            assert_eq!(flaky.saw(&stopped("k", "")), None);
-        }));
-        let limited = line("timeout 9 python3 -m unittest test_b");
-        assert!(told_after(|flaky| assert_eq!(
-            run(flaky, &limited, 124, ""),
-            None
-        )));
-        // What runs on copies does nothing to the files.
+        // What runs on copies does nothing to the files, whatever it says.
         assert!(told_after(|flaky| {
             flaky.started_apart("b");
-            assert_eq!(flaky.saw(&ended("b", 1, FAIL)), None);
+            assert_eq!(flaky.saw(&ended("b", 0, "1 of 1 caught.")), None);
         }));
     }
 
@@ -445,7 +427,9 @@ mod tests {
             "TRYBUILD=overwrite cargo test",
             "SNAPSHOTS=overwrite cargo test",
             "UPDATE_GOLDEN=1 python3 -m unittest",
-            "pytest --inline-snapshot=fix",
+            "pytest",
+            "cat a.py &> /dev/null ./x",
+            "timeout 9 node --test | tail",
             "node --test --test-update-snapshots",
             "node scripts/build.js --test",
             "node seed-test-db.js",
@@ -463,16 +447,20 @@ mod tests {
             }
         }
         // Named as one of tests, and no test is seen to have run.
-        for between in ["python3 test_setup.py", "node --test", "pytest"] {
+        for between in [
+            "python3 test_setup.py",
+            "node --test",
+            "python3 -m unittest",
+        ] {
             let told = told_after(|flaky| assert_eq!(run(flaky, &line(between), 0, ""), None));
             assert!(!told, "{between}");
         }
-        // Stopped, a script may have done half of anything.
+        // Stopped, tests may have left files they'd have taken away.
         assert!(!told_after(|flaky| {
-            flaky.started("k", line("python3 test_b.py"));
+            flaky.started("k", line("python3 -m unittest test_b"));
             assert_eq!(flaky.saw(&stopped("k", FAIL)), None);
         }));
-        let limited = line("timeout 9 python3 test_b.py");
+        let limited = line("timeout 9 python3 -m unittest test_b");
         assert!(!told_after(|flaky| assert_eq!(
             run(flaky, &limited, 124, FAIL),
             None
@@ -521,7 +509,6 @@ mod tests {
         flaky.started("j", tests());
         assert_eq!(flaky.saw(&stopped("j", FAIL)), None);
         assert_eq!(flaky.told(), None);
-        assert!(run(&flaky, &tests(), 1, FAIL).is_some());
     }
 
     /// A file changed, or another program running, while the tests run: what
@@ -547,10 +534,19 @@ mod tests {
             None
         )));
         assert!(!during(&|flaky| flaky.started("k", other.clone())));
-        // One that only reads, or runs on copies.
+        // The same tests on copies, for the same reason.
+        assert!(!during(&|flaky| flaky.started_apart("k")));
+        assert!(!during(&|flaky| {
+            flaky.started_apart("k");
+            assert_eq!(flaky.saw(&ended("k", 0, "")), None);
+        }));
+        let flaky = Flaky::new();
+        flaky.started_apart("k");
+        assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
+        assert_eq!(run(&flaky, &tests(), 0, PASS), None);
+        // One that only reads.
         let follow = command(&["tail", "-f", "/session/jobs/t.out"]);
         assert!(during(&|flaky| flaky.started("k", follow.clone())));
-        assert!(during(&|flaky| flaky.started_apart("k")));
         // One that was running before.
         for (before, told) in [(&fix, false), (&other, false), (&follow, true)] {
             let flaky = Flaky::new();
@@ -624,8 +620,8 @@ mod tests {
         }
     }
 
-    /// Before the answer it's told once, by its command. One that passes
-    /// after something was changed isn't: its cause was looked for.
+    /// Before the answer it's told once, by its command. Not once a file may
+    /// have been changed: its cause may have been found.
     #[test]
     fn it_is_told_again_before_the_answer() {
         let long = line("cd a && python3 -m unittest 2>&1 | tail -5");
@@ -638,48 +634,32 @@ mod tests {
         assert!(told.starts_with(named), "{told}");
         assert_eq!(flaky.told(), None);
 
-        let mixed = |last: &dyn Fn(&Flaky)| {
+        let held_after = |between: &dyn Fn(&Flaky)| {
             let flaky = Flaky::new();
             assert_eq!(run(&flaky, &tests(), 1, FAIL), None);
             assert!(run(&flaky, &tests(), 0, PASS).is_some());
-            last(&flaky);
+            between(&flaky);
             flaky.told().is_some()
         };
-        let passes = |flaky: &Flaky| assert_eq!(run(flaky, &tests(), 0, PASS), None);
-        assert!(mixed(&passes), "passing once more shows nothing");
-        assert!(mixed(&Flaky::changed), "changed, and not run since");
-        assert!(!mixed(&|flaky| {
-            flaky.changed();
-            passes(flaky);
-        }));
-        assert!(mixed(&|flaky| {
-            flaky.changed();
-            assert_eq!(run(flaky, &tests(), 1, FAIL), None);
-        }));
+        assert!(held_after(&|_| ()));
+        assert!(!held_after(&Flaky::changed));
         for (between, held) in [
+            ("python3 -m unittest", true),
+            ("python3 -m unittest test_b", true),
+            ("cat a.py", true),
+            // A fix by a script, and a check in another form.
+            ("python3 fix.py", false),
             ("sed -i s/a/b/ a.py", false),
-            ("cat > a.py <<'EOF'\nx = 1\nEOF", false),
-            // These aren't known to change files, so they're no fix.
-            ("mkdir -p x", true),
-            ("python3 -c 'print(a.f(3) > 2)'", true),
-            ("grep -n '=>' a.js", true),
-            ("awk '$1 > 3' a", true),
-            ("rm -rf __pycache__ .pytest_cache", true),
-            ("cp a.py /tmp/a.py", true),
-            ("git stash list", true),
-            ("python3 -m unittest > out.txt 2>&1; tail -3 out.txt", true),
-            ("for i in 1 2 3; do python3 -m unittest; done", true),
+            ("for i in 1 2 3; do python3 -m unittest; done", false),
         ] {
-            let held_then = mixed(&|flaky| {
-                assert_eq!(run(flaky, &line(between), 0, ""), None);
-                passes(flaky);
-            });
-            assert_eq!(held_then, held, "{between}");
+            let then = held_after(&|flaky| assert_eq!(run(flaky, &line(between), 0, PASS), None));
+            assert_eq!(then, held, "{between}");
         }
-        let other = command(&["python3", "-m", "unittest", "test_b"]);
-        assert!(mixed(&|flaky| {
+        // It came out both ways again after the change.
+        assert!(held_after(&|flaky| {
             flaky.changed();
-            assert_eq!(run(flaky, &other, 0, PASS), None);
+            assert_eq!(run(flaky, &tests(), 0, PASS), None);
+            assert!(run(flaky, &tests(), 1, FAIL).is_some());
         }));
     }
 

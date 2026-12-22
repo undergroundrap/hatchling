@@ -9,19 +9,6 @@
 //! It goes by words alone. It doesn't see what a test itself writes, nor a
 //! program that git's or Python's own settings start.
 
-/// The parts of git that put other files in place.
-const GIT_EDITS: [&str; 9] = [
-    "am",
-    "apply",
-    "checkout",
-    "cherry-pick",
-    "merge",
-    "pull",
-    "reset",
-    "restore",
-    "revert",
-];
-
 /// The options of git that only choose what it shows.
 const GIT_SHOWS: [&str; 12] = [
     "--",
@@ -38,49 +25,36 @@ const GIT_SHOWS: [&str; 12] = [
     "-s",
 ];
 
-/// Where a shell's line may send what's printed: nowhere, or together.
-const NOWHERE: [&str; 7] = [
+/// Where a shell's line may send what's printed: nowhere, or together. Not
+/// `&>`, which only some shells know: `cat a &> /dev/null ./x` runs `./x` in
+/// the others.
+const NOWHERE: [&str; 5] = [
     "2>&1",
     ">/dev/null",
     "> /dev/null",
     "2>/dev/null",
     "2> /dev/null",
-    "&>/dev/null",
-    "&> /dev/null",
 ];
 
-/// The options of unittest that change no file, and those that take a value.
-const UNITTEST: (&[&str], &[&str]) = (
-    &[
-        "--failfast",
-        "--verbose",
-        "-b",
-        "-f",
-        "-q",
-        "-v",
-        "discover",
-    ],
-    &["-k", "-p", "-s"],
-);
-
-/// Those of pytest.
-const PYTEST: (&[&str], &[&str]) = (
-    &["--tb=short", "-q", "-s", "-v", "-vv", "-x"],
-    &["-k", "-m"],
-);
+/// The options of unittest that change no file and take no value.
+const UNITTEST: [&str; 7] = [
+    "--failfast",
+    "--verbose",
+    "-b",
+    "-f",
+    "-q",
+    "-v",
+    "discover",
+];
 
 /// What a command does to files, as far as its words show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Does {
     /// It only reads them.
     Reads,
-    /// It runs tests with unittest or pytest, and else only reads.
+    /// It runs tests, and else only reads. Only tests counted in what it
+    /// prints show that it did.
     Tests,
-    /// It runs a script named as one of tests, or Node's runner. Only tests
-    /// counted in what it prints show that it was that.
-    MayTest,
-    /// It changes them, as one does to fix something.
-    Edits,
     /// It isn't known, and may have done anything.
     Anything,
 }
@@ -92,17 +66,21 @@ pub fn does(argv: &[String]) -> Does {
     let Some(line) = shell_line(argv) else {
         return part_does(argv);
     };
-    if here_document(line) {
-        return Does::Edits;
-    }
     let Some(parts) = parts(line) else {
         return Does::Anything;
     };
-    let each: Vec<Does> = parts.iter().map(|part| part_does(timed(part))).collect();
-    if each.contains(&Does::Edits) {
-        return Does::Edits;
-    }
-    let mut others = each.into_iter().filter(|one| *one != Does::Reads);
+    let each = parts.iter().enumerate().map(|(at, part)| {
+        let inner = timed(part);
+        // Node counts its tests even when it was stopped, and a command after
+        // it hides the code that shows it was.
+        let hidden = inner.len() < part.len() && at + 1 < parts.len();
+        if hidden && inner.first().is_some_and(|program| program == "node") {
+            Does::Anything
+        } else {
+            part_does(inner)
+        }
+    });
+    let mut others = each.filter(|one| *one != Does::Reads);
     match (others.next(), others.next()) {
         (None, _) => Does::Reads,
         (Some(one), None) => one,
@@ -145,18 +123,6 @@ fn is_number(word: &str) -> bool {
 /// Whether `word` is no option, nor a pattern that a shell may make one of.
 fn plain(word: &str) -> bool {
     !word.is_empty() && !word.starts_with(['-', '*', '?', '['])
-}
-
-/// Whether `line` writes a file from the text after it: `cat > a.py <<EOF`.
-fn here_document(line: &str) -> bool {
-    let first = line.trim_start().lines().next().unwrap_or_default();
-    let command = first.rsplit("&&").next().unwrap_or(first).trim_start();
-    let Some((before, after)) = command.split_once("<<") else {
-        return false;
-    };
-    let cat = before.starts_with("cat ") && (before.contains('>') || after.contains('>'));
-    let tee = before.strip_prefix("tee ");
-    cat || tee.is_some_and(|files| files.split_whitespace().any(plain))
 }
 
 /// The commands of a shell's `line`, each as its words without their quotes.
@@ -236,10 +202,10 @@ fn part_does(words: &[String]) -> Does {
     };
     if reads {
         Does::Reads
-    } else if edits(program, rest) {
-        Does::Edits
+    } else if tests(program, rest) {
+        Does::Tests
     } else {
-        tests(program, rest)
+        Does::Anything
     }
 }
 
@@ -266,52 +232,27 @@ fn prints(script: &str) -> bool {
     })
 }
 
-fn edits(program: &str, rest: &[&str]) -> bool {
-    match program {
-        "git" => rest.first().is_some_and(|part| GIT_EDITS.contains(part)),
-        "patch" => true,
-        "sed" => rest
-            .iter()
-            .any(|word| word.starts_with("-i") || word.starts_with("--in-place")),
+/// Whether `program` runs tests, and nothing it's given is unknown.
+fn tests(program: &str, rest: &[&str]) -> bool {
+    match (program, rest) {
+        ("python" | "python3", ["-m", "unittest", rest @ ..]) => options(rest),
+        ("python" | "python3", [script, rest @ ..]) => is_script(script) && options(rest),
+        ("node", ["--test", rest @ ..]) => rest.iter().all(|word| node_takes(word)),
+        ("node", [script]) => is_node_script(script),
         _ => false,
     }
 }
 
-/// What `program` does when it runs tests, and nothing it's given is unknown.
-fn tests(program: &str, rest: &[&str]) -> Does {
-    match (program, rest) {
-        ("python" | "python3", ["-m", "unittest", rest @ ..]) if options(rest, UNITTEST) => {
-            Does::Tests
-        }
-        ("python" | "python3", ["-m", "pytest", rest @ ..]) | ("pytest" | "py.test", rest)
-            if options(rest, PYTEST) =>
-        {
-            Does::Tests
-        }
-        ("python" | "python3", [script, rest @ ..])
-            if is_script(script) && options(rest, UNITTEST) =>
-        {
-            Does::MayTest
-        }
-        ("node", ["--test", rest @ ..]) if rest.iter().all(|word| node_takes(word)) => {
-            Does::MayTest
-        }
-        ("node", [script]) if is_node_script(script) => Does::MayTest,
-        _ => Does::Anything,
-    }
-}
-
-/// Whether `rest` holds only `alone`, those `with` a value, and names of
-/// tests.
-fn options(rest: &[&str], (alone, with): (&[&str], &[&str])) -> bool {
+/// Whether `rest` holds only options of unittest and names of tests.
+fn options(rest: &[&str]) -> bool {
     let mut words = rest.iter();
     while let Some(word) = words.next() {
-        let known = if with.contains(word) {
+        let known = if matches!(*word, "-k" | "-p" | "-s") {
             // `-p` takes a pattern of files, and each that fits is run.
             let fits = |value: &&str| plain(value) && (*word != "-p" || value.starts_with("test"));
             words.next().is_some_and(fits)
         } else {
-            alone.contains(word) || names_tests(word)
+            UNITTEST.contains(word) || names_tests(word)
         };
         if !known {
             return false;
@@ -320,11 +261,10 @@ fn options(rest: &[&str], (alone, with): (&[&str], &[&str])) -> bool {
     true
 }
 
-/// Whether `word` names tests of Python: `tests`, `a/test_b.py::test_c`, or
+/// Whether `word` names tests of Python: `tests`, `a/test_b.py`, or
 /// `a.test_b.C`.
 fn names_tests(word: &str) -> bool {
-    let path = word.split("::").next().unwrap_or(word);
-    let path = path.strip_suffix('/').unwrap_or(path);
+    let path = word.strip_suffix('/').unwrap_or(word);
     let module = || {
         !path.contains('/')
             && path.rsplit('.').next() != Some("py")
@@ -389,7 +329,8 @@ mod tests {
                 "echo \"a\\\"; ./x\"",
                 "grep -rn \"foo\\|bar\" . 2>&1",
                 "grep x a 2>/dev/null; grep x a 2> /dev/null|wc -l",
-                "ls >/dev/null; ls > /dev/null&& ls &>/dev/null || ls &> /dev/null",
+                "ls >/dev/null; ls > /dev/null&& ls || ls",
+                "grep -n '=>' a.js; grep -- -i a",
                 ">/dev/null ls",
                 "rg -n x src",
                 "set -e; set -o pipefail; set -eo pipefail; set -euo pipefail; ls",
@@ -433,6 +374,9 @@ mod tests {
                 "cat a & ./x",
                 "cat a &",
                 "cat a |& ./x",
+                // The Room's `sh` runs `./x` here, and Bash doesn't.
+                "cat a &> /dev/null ./x",
+                "cat a &>/dev/null ./x",
                 "cat a &&& ls",
                 "cat a;; ls",
                 "&& ls",
@@ -462,6 +406,9 @@ mod tests {
                 "set -x",
                 "set -o noclobber",
                 "sed s/a/b/ a.py",
+                "sed -i s/a/b/ a.py",
+                "patch -p1",
+                "cat > a.py <<'EOF'\nx = 1\nEOF",
                 "sed -n",
                 "sed -n 's/a/b/w a.py' b",
                 "sed -n '/a/w out/p' b",
@@ -520,6 +467,7 @@ mod tests {
                 "PAGER=./x git -p log",
                 "git",
                 "git commit",
+                "git checkout a.py",
                 "git -p log",
                 "git --no-pager",
                 "git -C x diff",
@@ -548,19 +496,10 @@ mod tests {
                 "python -m unittest -v -q -f -b --verbose --failfast",
                 "python3 -m unittest discover -s src -p 'test_*.py' -k 'not slow'",
                 "python3 -m unittest test_a tests.test_a.C.test_b tests/test_a.py a_test.py tests",
-                "pytest",
-                "py.test tests/ test",
-                "pytest a/tests",
-                "python3 -m pytest -q -x -s -v -vv --tb=short -k 'a and b' -m slow",
-                "pytest a/test_b.py::test_c",
+                "python3 -m unittest tests/ a/test",
                 "set -o pipefail; cd a && timeout 60 python3 -m unittest 2>&1 | tail -20",
                 "python3 -m unittest; echo \"exit $?\"",
                 "python3 -m unittest || true",
-            ],
-        );
-        each(
-            Does::MayTest,
-            &[
                 "python3 test_a.py",
                 "python tests/a_test.py -v",
                 "node --test",
@@ -569,9 +508,11 @@ mod tests {
                 "node a.test.js",
                 "node b/a.test.mjs",
                 "node a.test.ts",
+                "cd a && timeout 60 node --test",
+                "node --test 2>&1 | tail",
             ],
         );
-        let nested = argv(&["timeout", "60", "bash", "-c", "pytest"]);
+        let nested = argv(&["timeout", "60", "bash", "-c", "node --test | tail"]);
         assert_eq!(does(&nested), Does::Tests);
     }
 
@@ -583,23 +524,24 @@ mod tests {
             Does::Anything,
             &[
                 "python3 fix.py && python3 -m unittest",
-                "pytest; pytest",
-                "pytest > a.py",
-                "pytest | tee a.py",
-                "for i in 1 2 3; do pytest; done",
+                "python3 -m unittest; python3 -m unittest",
+                "python3 -m unittest > a.py",
+                "python3 -m unittest | tee a.py",
+                "for i in 1 2 3; do python3 -m unittest; done",
                 "UPDATE_GOLDEN=1 python3 -m unittest",
-                "timeout 60 bash -c 'python3 fix.py && pytest'",
-                "pytest --snapshot-update",
-                "pytest --inline-snapshot=fix",
-                "pytest -u",
-                "pytest fix.py",
-                "pytest testdata/fix.py",
-                "pytest tests/fix",
-                "pytest test_data/fix",
-                "pytest fix.test_a.py",
-                "pytest -k",
-                "pytest -k -u",
-                "pytest --lf",
+                "timeout 60 bash -c 'python3 fix.py && python3 -m unittest'",
+                // Whether it was stopped at its limit doesn't show.
+                "timeout 60 node --test | tail",
+                "timeout 60 node --test; echo done",
+                "python3 -m unittest fix.py",
+                "python3 -m unittest testdata/fix.py",
+                "python3 -m unittest tests/fix",
+                "python3 -m unittest test_data/fix",
+                "python3 -m unittest fix.test_a.py",
+                "python3 -m unittest -k",
+                "python3 -m unittest -k -u",
+                "pytest",
+                "python3 -m pytest",
                 "python3 -m unittest fix",
                 "python3 -m unittest tests.fix",
                 "python3 -m unittest a/test_b",
@@ -635,55 +577,6 @@ mod tests {
                 "npm test",
             ],
         );
-    }
-
-    #[test]
-    fn what_changes_files_is_known_by_its_words() {
-        each(
-            Does::Edits,
-            &[
-                "sed -i s/a/b/ a.py",
-                "sed -E -i.bak 's/a$/b/' a.py",
-                "sed --in-place=.bak s/a/b/ a.py",
-                "patch -p1",
-                "cd x && sed -i s/a/b/ a.py && python3 -m unittest",
-                "sed -i s/a/b/ a.py; ./x",
-                "git am a",
-                "git apply a.diff",
-                "git checkout a.py",
-                "git cherry-pick a",
-                "git merge a",
-                "git pull",
-                "git reset --hard",
-                "git restore a.py",
-                "git revert a",
-                "cat > a.py <<'EOF'\nx = 1\nEOF",
-                "\ncat <<EOF > a.py\nx\nEOF\npython3 a.py",
-                "cd a && cat >a.py << EOF\n$x\nEOF",
-                "tee a.py <<EOF\nx\nEOF",
-                "tee -a a.py <<EOF\nx\nEOF",
-            ],
-        );
-        assert_eq!(does(&argv(&["patch", "-p1"])), Does::Edits);
-        // These say nothing of a fix, though they may have changed one.
-        each(
-            Does::Anything,
-            &[
-                "echo x > a.py",
-                "python3 - <<'EOF'\nprint(1 > 0)\nEOF",
-                "cat <<EOF\nx > 1\nEOF",
-                "catx > a <<EOF\nx\nEOF",
-                "tee <<EOF\nx\nEOF",
-                "tee -a <<EOF\nx\nEOF",
-                "python3 -c 'print(a.f(3) > 2)'",
-                "awk '$1 > 3' a",
-                "rm -rf __pycache__",
-                "cp a.py b.py",
-                "git stash list",
-                "python3 -m unittest > out.txt 2>&1; tail -3 out.txt",
-            ],
-        );
-        each(Does::Reads, &["grep -n '=>' a.js", "grep -- -i a"]);
     }
 
     #[test]
