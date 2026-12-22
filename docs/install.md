@@ -134,13 +134,14 @@ To use a hosted model instead, with a far larger window, run `sudo hatchling-bro
 1. Build the programs: `cargo build --release`, in a clone, so `hatchling-broker --version` names the commit they were built from.
 2. Build the app: `cd frontend && npm ci && npm run build`.
 3. Put `hatchling-broker`, `hatchling-agent`, `hatchling-host` and `hatchling-browser` (from `target/release`) and the app's `dist`, renamed `ui`, in one directory.
-4. Pass that directory as `--from`. With no `SHA256SUMS` beside them, the files aren't checked.
+4. To talk with it too, build the speech program (`cd speech && cargo build --release`), and put `speech/target/release/hatchling-speech` in the same directory.
+5. Pass that directory as `--from`. With no `SHA256SUMS` beside them, the files aren't checked.
 
 ## What it sets up
 
 | What | Where |
 | --- | --- |
-| The programs | `/usr/local/bin/hatchling-broker`, `-agent`, `-host`, `-browser` |
+| The programs | `/usr/local/bin/hatchling-broker`, `-agent`, `-host`, `-browser`, and `-speech`, which hears and speaks in a call |
 | The app | `/usr/local/share/hatchling/ui` |
 | Hatchling's skills, signed by its maintainer, each off until you enable it in **Settings › Skills** ([skills](skills.md)), and the maintainer's public key, which an update leaves as you keep it | `/usr/local/share/hatchling/skills/`, `/etc/hatchling/skill-trust-roots` |
 | The configuration, the whole of it | `/etc/hatchling/hatchling.env`: every setting is in `hatchling-broker --help` |
@@ -149,7 +150,7 @@ To use a hosted model instead, with a far larger window, run `sudo hatchling-bro
 | Six system users: the cells', the broker's, the vault keeper's, the egress authority's, the downloads', and the Room's (the agent's computer runs as it) | `/etc/sysusers.d/hatchling.conf` |
 | `cryptsetup-bin`, with `apt-get`, when `cryptsetup` isn't there: the agent's computer keeps its files on an encrypted disk. Without it the agent's computer is off and the rest works | the system's packages |
 | The agent's computer's image and the record that admits it, from a release on x86_64 or Windows Setup, once its checksums and hash tree verify | `/usr/local/share/hatchling/room/`, `/etc/hatchling/room-image.admission` |
-| The speech models, 796 MB (about 1.9 GB must be free while they come), only if you ask for them with `sudo hatchling-broker voice on`. They hear and speak in a call. An install with no speech program (`HATCHLING_SPEECH`), or whose cells have no cgroup of their own, can't make calls, and fetches nothing. `voice off` takes them away | `/usr/local/share/hatchling/speech/` |
+| The speech models, 796 MB (about 1.9 GB must be free while they come), only if you ask for them with `sudo hatchling-broker voice on`. They hear and speak in a call. An install with no speech program (one from before 0.14.0), or whose cells can't have a cgroup of their own (below), can't make calls, and fetches nothing. `voice off` takes them away. To keep calls off for good, leave `HATCHLING_SPEECH=` empty in the configuration: an update keeps it so | `/usr/local/share/hatchling/speech/` |
 | Its state: the vault, schedules, sockets | `/var/lib/hatchling` ([what's kept](storage.md)) |
 
 With systemd 254 or later, the broker gets a cgroup of its own to give each cell, so each cell's processes, memory and CPU are bounded as a whole. All of them together, the agent's own computer and its browsers included, hold at most half the machine's memory, so your own programs keep room. When that runs out, a cell's memory moves to the machine's swap where it has some, and then something a cell was running is stopped. Hatchling itself runs on. To change it, set `HATCHLING_ALL_CELLS_MAX_MEMORY` (bytes, or `unlimited`) in `/etc/hatchling/hatchling.env` and restart the service; `sudo hatchling-broker doctor` says what it is. Work nobody is waiting for (your schedules, hooks and Hatchling's own background work) also looks at what's free before it starts: with under a tenth of the machine's memory free it waits, for about an hour at most, and tells you in the chat when a schedule or a hook waited five minutes or more. A one-time run you set yourself, or one you retry, doesn't wait. Under WSL the machine is WSL's own, which Windows gives half of the computer's memory unless `.wslconfig` says otherwise: half of that half.
@@ -191,7 +192,7 @@ With systemd 254 or later, the broker gets a cgroup of its own to give each cell
 2. Remove what was installed:
 
    ```bash
-   sudo rm -rf /usr/local/bin/hatchling-broker /usr/local/bin/hatchling-agent /usr/local/bin/hatchling-host /usr/local/bin/hatchling-browser /usr/local/share/hatchling /etc/systemd/system/hatchling.service /etc/systemd/system/hatchling.service.d /etc/systemd/system/hatchling-host@.service
+   sudo rm -rf /usr/local/bin/hatchling-broker /usr/local/bin/hatchling-agent /usr/local/bin/hatchling-host /usr/local/bin/hatchling-browser /usr/local/bin/hatchling-speech /usr/local/share/hatchling /etc/systemd/system/hatchling.service /etc/systemd/system/hatchling.service.d /etc/systemd/system/hatchling-host@.service
    ```
 
 3. **Your data is still there**, in `/var/lib/hatchling` and `/etc/hatchling`. [What Hatchling keeps on disk](storage.md#uninstall) says what each part is, how to back it up, and how to remove it with the users.
