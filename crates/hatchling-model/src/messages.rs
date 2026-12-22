@@ -25,6 +25,11 @@
 //!   taken as the text.
 //! - **Tool calls carry the API's ids**, and their results go back in the
 //!   next message, all of them, first, by those ids.
+//! - **The person speaks first.** A chat that carries on a run that
+//!   stopped, with no exchange before it, opens with the broker's record
+//!   of that run, in the agent's role. Anthropic's docs don't say whether
+//!   a conversation may start there, so a line saying what follows goes
+//!   before it.
 //! - **The system prompt and the tools are cached**, and so is the
 //!   conversation as it grows: the request marks them, and the reply's
 //!   usage says what was read from the cache.
@@ -73,6 +78,14 @@ pub const MESSAGES_MAX_TOKENS: u32 = 64_000;
 /// The API's own default is `medium` on some models, and agentic work
 /// wants `high` (the maintainer's direction on #534, 2026-11-25).
 pub const DEFAULT_EFFORT: &str = "high";
+
+/// What a conversation opens with when its first turn is the agent's.
+///
+/// It's a line of Hatchling's own, saying what follows, and nothing the
+/// person said. It's the same each time, so what follows it is still read
+/// from the prompt cache. The broker knows it by its words, to count it as
+/// Hatchling's.
+pub const EARLIER: &str = "[Earlier in this conversation]";
 
 /// The effort `reasoning` asks for: the operator's, as the API spells it
 /// (it has no `minimal`, so that is `low`), [`DEFAULT_EFFORT`] when it's
@@ -201,7 +214,12 @@ impl Turns {
         }
     }
 
-    fn into_messages(self) -> Vec<Value> {
+    /// The turns as the request's messages, the first of them the
+    /// person's ([`EARLIER`]).
+    fn into_messages(mut self) -> Vec<Value> {
+        if self.0.first().is_some_and(|(role, _)| *role != "user") {
+            self.0.insert(0, ("user", text_block(EARLIER)));
+        }
         self.0
             .into_iter()
             .map(|(role, content)| json!({"role": role, "content": content}))

@@ -2049,6 +2049,66 @@ mod tests {
         served.join().unwrap();
     }
 
+    /// A Messages call's key goes to its own destination as a bearer token,
+    /// never `x-api-key`, and to no other (WO-066): what was given for one
+    /// is refused at another the agent is granted too, before any key is
+    /// read or anything is sent there. Each then takes a call of its own,
+    /// the only one it sees.
+    #[test]
+    fn a_messages_calls_key_goes_to_its_own_destination_and_no_other() {
+        let stream = concat!(
+            "event: message_start\n",
+            r#"data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"usage":{"input_tokens":3,"output_tokens":1}}}"#,
+            "\n\nevent: message_stop\n",
+            r#"data: {"type":"message_stop"}"#,
+            "\n\n",
+        );
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{stream}",
+            stream.len()
+        );
+        // Each server answers one call, whoever makes it.
+        let (port, first) = upstream(reply.clone().into_bytes());
+        let (other_port, second) = upstream(reply.into_bytes());
+        let own = format!("localhost:{port}");
+        let other = format!("localhost:{other_port}");
+        let config = egressing(&format!("local:{own},local:{other}"), &[&own, &other]);
+        let (shared, asked) =
+            shared_with(config, &[("egress", b"cred-zq-7")], None, FETCH_DEADLINE);
+        let (authority, served) = serving(shared);
+        let link = authority.connect().unwrap().egress().unwrap();
+        let call = |to: &str, given_for: &str| {
+            let request = EgressRequest {
+                method: String::from("POST"),
+                destination: to.to_owned(),
+                path: String::from("/v1/messages"),
+                headers: vec![(
+                    String::from("anthropic-version"),
+                    String::from(hatchling_core::messages_stream::ANTHROPIC_VERSION),
+                )],
+                body: br#"{"model":"claude-x","max_tokens":9,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#.to_vec(),
+                surrogate_b64: link.mint(1000, given_for, 60).unwrap(),
+            };
+            link.forward(1000, &request)
+        };
+        let refusal = call(&other, &own).unwrap_err();
+        assert_eq!(refusal.kind, RefusalKind::BadSurrogate);
+        assert!(asked.lock().unwrap().is_empty(), "a key was read");
+        for (to, server) in [(&own, first), (&other, second)] {
+            assert_eq!(call(to, to).unwrap().body, stream.as_bytes());
+            let seen = String::from_utf8(server.join().unwrap()).unwrap();
+            let start = format!("POST /v1/messages HTTP/1.1\r\nHost: {to}\r\n");
+            assert!(seen.starts_with(&start), "{seen}");
+            assert_eq!(seen.matches("cred-zq-7").count(), 1);
+            assert!(seen.contains("\r\nAuthorization: Bearer cred-zq-7\r\n"));
+            assert!(!seen.to_ascii_lowercase().contains("x-api-key"));
+        }
+        assert_eq!(*asked.lock().unwrap(), ["egress", "egress"]);
+        drop(link);
+        drop(authority);
+        served.join().unwrap();
+    }
+
     /// A call whose answer fails after its upstream named it comes back
     /// through the authority as a failure that says its id (#1054).
     #[test]
