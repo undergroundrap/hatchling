@@ -466,13 +466,38 @@ mod tests {
         assert!(said.contains("\n0 of 2 caught, 2 not"), "{said}");
         let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
         assert!(said.contains("\n1 of 3 caught, 2 not"), "{said}");
-        // One whose code is gone isn't, nor is it kept.
-        project.put("app/a.py", &was.replace("return 2", "return 1 + 1"));
-        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
-        assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
-        project.put("app/a.py", &was);
-        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
-        assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
+    }
+
+    /// One is known by its place: it's dropped once its code is gone, also
+    /// when that code comes back, and two of the same line are two.
+    #[test]
+    fn what_is_tried_again_is_known_by_its_place() {
+        let project = Project::new("again-place");
+        let two = change("a.py", "return 2", "return 3");
+        let limit = change("a.py", "n > 3", "n > 4");
+        let (said, _) = project.again(&[two], 60, &TESTS);
+        assert!(said.contains("\n0 of 1 caught, 1 not"), "{said}");
+        let code = project.app().join("a.py");
+        let was = std::fs::read_to_string(&code).unwrap();
+        for now in [was.replace("return 2", "return 1 + 1"), was] {
+            std::fs::write(&code, now).unwrap();
+            let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+            assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
+        }
+        project.put(
+            "app/a.py",
+            "def f(n):\n    return n + 1\n\ndef g(n):\n    return n + 1\n\nONE = 1\n",
+        );
+        project.put("app/t.py", "import a\nassert a.ONE == 1\n");
+        let app = project.app();
+        let files = [String::from("a.py::f"), String::from("a.py::g")];
+        let picked = script(app.to_str().unwrap(), &[], &files, 60);
+        let (said, _) = project.run(&picked, &TESTS);
+        let missed = said.matches("NOT CAUGHT.").count();
+        assert!((2..=5).contains(&missed), "{said}");
+        let one = change("a.py", "ONE = 1", "ONE = 2");
+        let (said, _) = project.again(&[one], 60, &TESTS);
+        assert_eq!(said.matches("which got past").count(), missed, "{said}");
     }
 
     /// A break nobody can notice isn't tried for ever, no more than a few are
@@ -518,7 +543,7 @@ mod tests {
         // Where it can't be kept, that's said.
         std::fs::remove_dir_all(kept.parent().unwrap()).unwrap();
         project.put(".hatchling", "");
-        let (said, code) = project.again(&breaks[..1], 60, &TESTS);
+        let (said, code) = project.again(std::slice::from_ref(breaks.first().unwrap()), 60, &TESTS);
         assert!(
             said.contains("\nThe breaks that got past couldn't be kept"),
             "{said}"
