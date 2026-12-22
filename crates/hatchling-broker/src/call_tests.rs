@@ -255,6 +255,30 @@ fn a_listener_that_doesnt_keep_up_ends_it() {
     }
 }
 
+/// As much as may wait, to the byte, doesn't end it.
+#[test]
+fn as_much_as_may_wait_does() {
+    let mut it = Through::new();
+    let says = |it: &mut Through, tenths: usize| {
+        assert_eq!(it.talks(tenths), []);
+        let said = it.quiet(17);
+        let [Do::Hear(sound)] = said.as_slice() else {
+            unreachable!("{said:?}")
+        };
+        sound.len()
+    };
+    let one = says(&mut it, 5);
+    let mut left = WAITING - one;
+    while left >= 2 * one {
+        left -= says(&mut it, 5);
+    }
+    // One that's longer by what's left over fills it.
+    let more = (left - one) / tenth(0).len();
+    assert_eq!(says(&mut it, 5 + more), left);
+    it.talks(5);
+    assert_eq!(it.quiet(17), [Do::End]);
+}
+
 /// However much is made out of what was said, each message is one the chat takes.
 #[test]
 fn someone_who_goes_on_is_sent_as_more_than_one() {
