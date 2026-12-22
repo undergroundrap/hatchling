@@ -2703,7 +2703,7 @@ const fn browser_failure_text(failure: BrowserFailure) -> &'static str {
             "the page isn't on the site its sign-in is for: nothing was filled"
         }
         BrowserFailure::OutOfMemory => {
-            "the page wasn't reached: the computer most likely ran out of memory for the browser and stopped it, or the page in it. Opening the same page again will probably end the same way. Try web_fetch, or a page with less on it, or say there wasn't enough memory"
+            "the page was lost: the computer most likely ran out of memory for the browser and stopped it, or the page in it. If you had just clicked, typed or sent something, it may have gone through: check before doing it again. Opening the same page again will probably end the same way. Try web_fetch, or a page with less on it, or say there wasn't enough memory"
         }
     }
 }
@@ -4732,13 +4732,20 @@ pub(crate) mod tests {
             assert!(browser_failure_text(failure).contains(says), "{failure:?}");
         }
         // One that ran out of memory isn't to be tried again as it was, and
-        // one that ended any other way is, and says nothing of memory.
+        // one that ended any other way is, and says nothing of memory. What
+        // it was told to do may have been done as its page was lost, such as
+        // an order placed, so it's never told that it wasn't.
         let memory = browser_failure_text(BrowserFailure::OutOfMemory);
         assert!(
             memory.contains("will probably end the same way"),
             "{memory}"
         );
-        assert!(memory.contains("wasn't reached"), "{memory}");
+        assert!(memory.contains("the page was lost"), "{memory}");
+        assert!(
+            memory.contains("it may have gone through: check before doing it again"),
+            "{memory}"
+        );
+        assert!(!memory.contains("wasn't reached"), "{memory}");
         let gone = browser_failure_text(BrowserFailure::BrowserGone);
         assert!(!gone.contains("memory"), "{gone}");
         // A session that's gone is told as it is.

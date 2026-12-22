@@ -125,6 +125,49 @@ test('the list loads when the connection opens, every page of it, and not again 
     await failing.schedules.refresh();
     assert.deepEqual([failing.schedules.jobs(), failing.changes()], [[], 0]);
 });
+test('schedules that can\'t be read are said, stay as they were shown, and hide nothing on hold (#1293)', async () => {
+    const error = () => schedule({ result: 'schedule-error' });
+    const hook = { id: 'hk-1', source: { source: 'schedule-run-finished', schedule_id: 'sch-9' } };
+    const parked = { id: 'parked-0', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run failed', text: '' };
+    const { client, schedules, changes } = surface([
+        listed([summary('sch-1', { task: 'one' })]), kept([]), heldHooks(),
+        error(), kept([parked]), heldHooks([hook]),
+        schedule({ result: 'resolved' }), listed([]), kept([]), heldHooks(),
+    ]);
+    await schedules.refresh();
+    assert.deepEqual(schedules.items(), []);
+    await schedules.refresh();
+    assert.equal(changes(), 2);
+    assert.deepEqual(schedules.jobs().map(job => job.title), ['one']);
+    const items = schedules.items();
+    assert.deepEqual(items.map(item => [item.id, item.actions]), [['unread:schedules', []], ['hook:hk-1', ['resolve']], ['parked:parked-0', ['dismiss']]]);
+    assert.deepEqual([items[0].title, items[0].detail, items[0].when, items[0].result], ['Your schedules', 'Hatchling can’t read its schedules, so none of them runs. `hatchling-broker doctor`, run as root, says what to do.', '', null]);
+    // Its schedule may be one of those: it isn't said to be gone.
+    assert.match(items[1].detail, /starts on the end of a run of “Scheduled work”, and won’t start again until you look/u);
+    assert.deepEqual(await schedules.act('hook:hk-1', 'resolve'), { ok: true, message: 'Marked resolved. It starts again on its next event.' });
+    assert.deepEqual(client.sent[6].op, { op: 'resolve', id: 'hk-1' });
+    // Read again: nothing is said of it.
+    assert.deepEqual(schedules.items(), []);
+});
+test('what starts on an event and can\'t be read is said, beside what can, and only then (#1293)', async () => {
+    const hook = { id: 'hk-1', source: { source: 'channel-message', channel: 'local' } };
+    for (const [pages, ids] of [
+        [[schedule({ result: 'schedule-error' })], ['unread:hooks']],
+        [[heldHooks([hook], 'hk-1'), schedule({ result: 'schedule-error' })], ['unread:hooks', 'hook:hk-1']],
+        [[schedule({ result: 'denied' })], []],
+        [[{ kind: 'unsent', detail: 'offline' }], []],
+        [[heldHooks([hook])], ['hook:hk-1']],
+    ]) {
+        const { schedules } = surface([listed([]), kept([]), ...pages]);
+        await schedules.refresh();
+        const items = schedules.items();
+        assert.deepEqual(items.map(item => item.id), ids);
+        if (ids[0] === 'unread:hooks') {
+            assert.deepEqual([items[0].title, items[0].actions], ['Work that starts on an event', []]);
+            assert.match(items[0].detail, /can’t read what’s set to start on an event, so none of it runs\. `hatchling-broker doctor`/u);
+        }
+    }
+});
 test('a schedule is created with this connection\'s grants, in this chat, and the list asked again', async () => {
     const { client, schedules } = surface([schedule({ result: 'created', id: 'sch-9' }), listed([summary('sch-9', { task: 'Stretch' })]), kept([]), heldHooks()]);
     assert.deepEqual(await schedules.create('Stretch', 'weekdays 08:00'), { ok: true, message: 'Scheduled. Its results arrive in this chat.', id: 'sch-9' });
@@ -206,14 +249,14 @@ test('what needs the owner: a run cut short, a result kept; never the agent\'s o
     assert.equal(items[5].detail, 'Kept: channel-send was revoked before delivery.');
     assert.equal(items[5].result, 'x');
 });
-test('a schedule on hold says how many of its permissions this app isn\'t shown, and one shown whole says nothing of it (#1293)', async () => {
+test('a schedule on hold says how many of its permissions were taken out of the settings, and one shown whole says nothing of it (#1293)', async () => {
     const held = { due: 1790000000, started: true };
     const { schedules } = surface([listed([summary('sch-1', { held, grants_not_shown: 2 }), summary('sch-2', { held, grants: [], grants_not_shown: 1 }), summary('sch-3', { held }), summary('sch-4', { held, grants: [], grants_not_shown: 0 })]), kept([]), heldHooks()]);
     await schedules.refresh();
-    assert.deepEqual(schedules.jobs().map(job => job.limit), ['May post in this chat. Also has 2 permissions this app doesn’t have, so can’t show', 'Has 1 permission this app doesn’t have, so can’t show', 'May post in this chat', 'May do nothing beyond answering']);
+    assert.deepEqual(schedules.jobs().map(job => job.limit), ['May post in this chat. 2 of its permissions were taken out of Hatchling’s settings, so a run won’t have them.', 'May do nothing beyond answering. 1 of its permissions was taken out of Hatchling’s settings, so a run won’t have it.', 'May post in this chat', 'May do nothing beyond answering']);
     const details = schedules.items().map(item => item.detail);
-    assert.match(details[0], /run it again\. It has 2 permissions this app doesn’t have, so can’t show\.$/u);
-    assert.match(details[1], /It has 1 permission this app/u);
+    assert.match(details[0], /run it again\. 2 of its permissions were taken out of Hatchling’s settings, so a run won’t have them\.$/u);
+    assert.match(details[1], /run it again\. 1 of its permissions was taken out of Hatchling’s settings, so a run won’t have it\.$/u);
     for (const whole of details.slice(2))
         assert.match(whole, /run it again\.$/u);
 });
@@ -238,6 +281,17 @@ test('work on hold that starts on an event is listed, every page of it, without 
     assert.deepEqual(await schedules.act('hook:hk-1', 'resolve'), { ok: true, message: 'Marked resolved. It starts again on its next event.' });
     assert.deepEqual(client.sent[4], { action: 'manage_schedule', op: { op: 'resolve', id: 'hk-1' } });
     assert.deepEqual(schedules.items(), []);
+});
+test('work on hold that starts after a schedule no longer listed isn\'t said to start again (#1293)', async () => {
+    const hook = (id, schedule_id) => ({ id, source: { source: 'schedule-run-finished', schedule_id } });
+    const lists = () => [listed([summary('sch-1', { task: 'Back up' })]), kept([]), heldHooks([hook('hk-1', 'sch-1'), hook('hk-2', 'sch-gone')])];
+    const { schedules } = surface([...lists(), schedule({ result: 'resolved' }), ...lists(), schedule({ result: 'resolved' }), ...lists()]);
+    await schedules.refresh();
+    const [there, gone] = schedules.items().map(item => item.detail);
+    assert.match(there, /a run of “Back up”.* Mark it resolved to let it start again\.$/u);
+    assert.match(gone, /saved secret\. It starts after a schedule that isn’t in your list\. If you removed that one, this won’t start again\. Mark it resolved to clear it\.$/u);
+    assert.equal((await schedules.act('hook:hk-1', 'resolve')).message, 'Marked resolved. It starts again on its next event.');
+    assert.equal((await schedules.act('hook:hk-2', 'resolve')).message, 'Marked resolved. If the schedule it starts after was removed, it won’t start again.');
 });
 test('an answer kept as Hatchling was paused, or as its schedule was cancelled, is the owner\'s to read (#1267)', async () => {
     for (const reason of ['Hatchling was paused before it was delivered', 'its schedule was cancelled as its answer waited to be delivered']) {
@@ -266,7 +320,7 @@ test('the owner runs a held fire again, resolves it, or dismisses a kept result;
     }
     // An action that doesn't fit the item sends nothing.
     const { client, schedules } = surface([]);
-    for (const [id, action] of [['held:sch-1', 'dismiss'], ['parked:parked-0', 'retry'], ['parked:parked-0', 'resolve'], ['hook:hk-1', 'retry'], ['hook:hk-1', 'dismiss'], ['other:x', 'dismiss']]) {
+    for (const [id, action] of [['held:sch-1', 'dismiss'], ['parked:parked-0', 'retry'], ['parked:parked-0', 'resolve'], ['hook:hk-1', 'retry'], ['hook:hk-1', 'dismiss'], ['unread:hooks', 'resolve'], ['other:x', 'dismiss']]) {
         assert.deepEqual(await schedules.act(id, action), { ok: false, message: 'That can’t be done to this item.' });
     }
     assert.equal(client.sent.length, 0);

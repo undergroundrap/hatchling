@@ -78,8 +78,8 @@ const STOPPED_WORKING: &str = "The browser stopped working";
 const OUT_OF_MEMORY: &str =
     "There wasn't enough memory for the browser, so your computer stopped it";
 
-/// What's added to what failed in a browser that goes on, when memory ran
-/// short since its page was last seen (#1352).
+/// What's added to a step whose page was lost in a browser that goes on, when
+/// memory ran short since its page was last seen (#1352).
 const MAYBE_MEMORY: &str = "Your computer ran short of memory, which may be why";
 
 /// Whether a controller that answers `failure` has no browser any more: it
@@ -112,9 +112,10 @@ pub trait Browser: Send {
     /// commands.
     fn command(&mut self, command: &BrowserCommand) -> Result<BrowserReply, String>;
 
-    /// Whether the kernel stopped a program for want of memory since the
-    /// browser last showed its page: why it failed, if its page or all of it
-    /// is gone (#1352).
+    /// Whether the kernel stopped a program of its cell's for want of memory
+    /// since the browser last showed its page: why it failed, if its page or
+    /// all of it is gone (#1352). It counts for the cell alone, and not
+    /// another's, but for a browser that's gone whole ([`BrowserCell`]).
     fn ran_out_of_memory(&self) -> bool;
 
     /// Closes the browser and ends its cell.
@@ -831,12 +832,16 @@ impl BrowserSession {
         let id = shown.id.clone();
         let (step, confirmed) = match result {
             BrowserResult::Page { snapshot, .. } => (narration.clone(), snapshot.title.clone()),
-            // The browser goes on, and what ran short may have been another
-            // cell, so it's said as a guess.
+            // The browser goes on, and the program stopped may not have been
+            // its page's, so it's said as a guess. A click or a form may have
+            // been sent before the page was lost, so it's never said that it
+            // didn't work.
             BrowserResult::Failed {
                 failure: BrowserFailure::OutOfMemory,
             } => {
-                let step = format!("{narration}: it didn't work. {MAYBE_MEMORY}");
+                let step = format!(
+                    "{narration}: the page was lost, so it may have gone through or not. {MAYBE_MEMORY}"
+                );
                 (step, String::new())
             }
             BrowserResult::Failed { .. } => (format!("{narration}: it didn't work"), String::new()),
@@ -6154,6 +6159,9 @@ mod tests {
         let (state, said) = steps(&bus).pop().unwrap();
         assert_eq!(state, BrowserState::Running);
         assert!(said.ends_with(MAYBE_MEMORY), "{said}");
+        // A click may have been sent before its page was lost.
+        assert!(said.contains("it may have gone through or not"), "{said}");
+        assert!(!said.contains("didn't work"), "{said}");
         assert!(sessions.1.is_open());
         // What memory doesn't explain isn't put down to it.
         fake.look_fails.store(false, Ordering::SeqCst);

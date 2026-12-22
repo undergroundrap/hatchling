@@ -669,8 +669,9 @@ enum SkillsRequest {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "kebab-case", deny_unknown_fields)]
 enum Reply {
-    /// The helper started, as `pid`.
-    Started { pid: i32 },
+    /// The helper started, as `pid`, and its cell is in the cgroup `group`
+    /// when it's in one: for the broker to read what the kernel counts there.
+    Started { pid: i32, group: Option<PathBuf> },
     /// The helper ended, with this raw wait status.
     Exited { status: i32 },
     /// Refused, or failed, and why.
@@ -982,8 +983,8 @@ impl Spawner {
                 .map_err(|error| gone(error).to_string())?;
         }
         drop(stdio);
-        let pid = match receive(&stream).map_err(|error| error.to_string())? {
-            Reply::Started { pid } => pid,
+        let (pid, group) = match receive(&stream).map_err(|error| error.to_string())? {
+            Reply::Started { pid, group } => (pid, group),
             Reply::Refused { reason } => return Err(reason),
             Reply::Exited { .. }
             | Reply::Done
@@ -1004,7 +1005,7 @@ impl Spawner {
         stream
             .set_read_timeout(None)
             .map_err(|error| format!("cannot wait on the spawner: {error}"))?;
-        SpawnedProcess::watching(stream, pid)
+        SpawnedProcess::watching(stream, pid, group)
     }
 
     /// Starts `cell`, the broker's own agent cell: its `agent-run` helper
@@ -1728,6 +1729,8 @@ type HelperEnd = Arc<(Mutex<Option<Result<Exit, String>>>, Condvar)>;
 pub struct SpawnedProcess {
     /// The helper's pid, for logs.
     pid: i32,
+    /// The cgroup the spawner made for its cell.
+    group: Option<PathBuf>,
     /// Where the broker asks for a kill.
     stream: Mutex<UnixStream>,
     /// How the helper ended, once the spawner says.
@@ -1737,7 +1740,7 @@ pub struct SpawnedProcess {
 impl SpawnedProcess {
     /// Watches the helper `pid` the spawner started on `stream`: a thread
     /// of its own reads how it ended.
-    fn watching(stream: UnixStream, pid: i32) -> Result<Self, String> {
+    fn watching(stream: UnixStream, pid: i32, group: Option<PathBuf>) -> Result<Self, String> {
         let reader = stream
             .try_clone()
             .map_err(|error| format!("cannot watch helper {pid}: {error}"))?;
@@ -1775,6 +1778,7 @@ impl SpawnedProcess {
         });
         Ok(Self {
             pid,
+            group,
             stream: Mutex::new(stream),
             ended,
         })
@@ -1784,6 +1788,12 @@ impl SpawnedProcess {
     #[must_use]
     pub const fn pid(&self) -> i32 {
         self.pid
+    }
+
+    /// The cgroup its cell is in, when the spawner made it one.
+    #[must_use]
+    pub fn group(&self) -> Option<&Path> {
+        self.group.as_deref()
     }
 
     /// Waits for how the helper ended, however long it runs.
@@ -3025,7 +3035,8 @@ fn serve_helper(
         }
     };
     drop(std_child);
-    send(stream, &Reply::Started { pid })?;
+    let made = group.as_ref().map(|group| group.path().to_path_buf());
+    send(stream, &Reply::Started { pid, group: made })?;
     if let Some((relay, handoff, keeper, named)) = relay {
         std::thread::spawn(move || {
             if let Err(reason) = relay_channels(&relay, &handoff, &keeper, &named) {
@@ -3577,7 +3588,10 @@ pub(crate) mod tests {
             spawner.remove("notes"),
             Err(String::from("the disk isn't open"))
         );
-        let (spawner, _asked) = answering(Reply::Started { pid: 1 });
+        let (spawner, _asked) = answering(Reply::Started {
+            pid: 1,
+            group: None,
+        });
         assert!(spawner.held().unwrap_err().contains("out of step"));
     }
 
@@ -3798,12 +3812,14 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 stdio,
             )
             .unwrap();
+        let said = process.group().map(Path::to_path_buf);
         let exit = process.wait_deadline(Duration::from_secs(10)).unwrap();
         // At once, as its end is heard: the group, its sleeper killed, is
         // gone already.
         let read: CellConfig =
             serde_json::from_str(&std::fs::read_to_string(dir.join("spec.json")).unwrap()).unwrap();
         let group = read.cgroup.unwrap();
+        assert_eq!(said.as_deref(), Some(group.as_path()), "the broker is told");
         assert!(
             !group.exists(),
             "the cell's group outlived its helper's end"
@@ -5312,7 +5328,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         theirs
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let process = SpawnedProcess::watching(ours, 7).unwrap();
+        let process = SpawnedProcess::watching(ours, 7, None).unwrap();
         assert_eq!(process.outcome().unwrap(), None);
         assert!(!process.has_ended().unwrap(), "it runs");
         assert_eq!(
@@ -5325,7 +5341,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(process.try_wait().unwrap().map(|exit| exit.code), Some(3));
         assert!(process.has_ended().unwrap(), "and is known to have ended");
         let (ours, theirs) = UnixStream::pair().unwrap();
-        let gone_first = SpawnedProcess::watching(ours, 8).unwrap();
+        let gone_first = SpawnedProcess::watching(ours, 8, None).unwrap();
         drop(theirs);
         assert!(gone_first.ended_within(Duration::from_secs(10)).is_err());
         assert!(gone_first.outcome().is_err());
@@ -5336,7 +5352,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         theirs
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let late = SpawnedProcess::watching(ours, 9).unwrap();
+        let late = SpawnedProcess::watching(ours, 9, None).unwrap();
         assert!(late.wait_deadline(Duration::from_millis(10)).is_err());
         let asked = read_frame(&theirs).unwrap();
         assert!(matches!(serde_json::from_slice(&asked), Ok(Request::Kill)));

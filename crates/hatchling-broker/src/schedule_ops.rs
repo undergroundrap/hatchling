@@ -421,8 +421,8 @@ impl<'k> SealedScheduleStore<'k> {
     /// What waits for the owner: the schedules and the hooks held, and how
     /// many schedules' records can't be read. One damaged record stops every
     /// schedule, as the store doesn't load with it ([`missing`]), but not
-    /// this. A damaged list of hooks stops no schedule, so it isn't counted
-    /// as that: the log says it, as the next event comes in.
+    /// this. A hook's damaged record stops every hook the same way and no
+    /// schedule, so it's said apart.
     ///
     /// # Errors
     ///
@@ -448,12 +448,9 @@ impl<'k> SealedScheduleStore<'k> {
                 Err(error) => return Err(error),
             }
         }
-        let hooks = match Self::hooks_held(&vault) {
-            Ok(hooks) => hooks,
-            Err(error) if damaged(&error) => Vec::new(),
-            Err(error) => return Err(error),
-        };
+        let (hooks, unread) = Self::hooks_held(&vault)?;
         waiting.hooks = hooks.len();
+        waiting.hooks_unread = unread;
         // The owner was told as the run that held it was stopped.
         waiting
             .held
@@ -462,31 +459,43 @@ impl<'k> SealedScheduleStore<'k> {
     }
 
     /// The hooks held for the owner, in id order: each starts nothing until
-    /// they resolve it.
+    /// they resolve it. And whether there are any that can't be read, as a
+    /// record of one or their list is damaged: no hook starts until all can
+    /// be ([`Store::hooks`]).
     ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure.
-    pub(crate) fn held_hooks(&self) -> Result<Vec<Hook>, Error> {
+    pub(crate) fn held_hooks(&self) -> Result<(Vec<Hook>, bool), Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         Self::hooks_held(&self.vault()?)
     }
 
-    /// As [`Self::held_hooks`]. One whose record is damaged is passed over,
-    /// as it's not known to be held, and the others are.
-    fn hooks_held(vault: &SealedVault<'_>) -> Result<Vec<Hook>, Error> {
-        let index: Vec<String> = read_json(vault, HOOK_INDEX)?.unwrap_or_default();
+    /// As [`Self::held_hooks`].
+    fn hooks_held(vault: &SealedVault<'_>) -> Result<(Vec<Hook>, bool), Error> {
+        let index: Vec<String> = match read_json(vault, HOOK_INDEX) {
+            Ok(index) => index.unwrap_or_default(),
+            Err(error) if damaged(&error) => {
+                tracing::error!(%error, "the list of hooks can't be read, so none starts");
+                return Ok((Vec::new(), true));
+            }
+            Err(error) => return Err(error),
+        };
         let mut held = Vec::new();
+        let mut unread = false;
         for id in index {
             match read_json::<Hook>(vault, &hook_entry_name(&id)) {
                 Ok(Some(hook)) if hook.held => held.push(hook),
                 Ok(_) => {}
-                Err(error) if damaged(&error) => {}
+                Err(error) if damaged(&error) => {
+                    tracing::error!(%error, hook = %id, "a hook's record can't be read, so none starts");
+                    unread = true;
+                }
                 Err(error) => return Err(error),
             }
         }
         held.sort_by(|a, b| a.id.cmp(&b.id));
-        Ok(held)
+        Ok((held, unread))
     }
 
     /// The due time of the fire held for the owner on `id`, if it has one:
@@ -810,7 +819,9 @@ pub(crate) struct Waiting {
     pub(crate) held: Vec<(String, bool)>,
     /// How many of those are hooks.
     pub(crate) hooks: usize,
-    /// How many records can't be read.
+    /// Whether some hooks can't be read: then none starts.
+    pub(crate) hooks_unread: bool,
+    /// How many schedules' records can't be read.
     pub(crate) damaged: usize,
 }
 
@@ -1285,15 +1296,21 @@ fn list_parked(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> S
 
 /// One page of the hooks held for the owner, in id order, after `after`,
 /// bounded as every multi-item reply is ([`hatchling_memory::paging`]).
+///
+/// When there are some it can't read, those it can are listed, their last
+/// page says there's more, and asking for that is a [`ScheduleError`]: so
+/// what's listed is never taken for all.
+///
+/// [`ScheduleError`]: ScheduleResult::ScheduleError
 fn list_held_hooks(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> ScheduleResult {
-    let held = match SealedScheduleStore::new(&config.scheduler.root, key).held_hooks() {
+    let (held, unread) = match SealedScheduleStore::new(&config.scheduler.root, key).held_hooks() {
         Ok(held) => held,
         Err(error) => {
             tracing::error!(%error, "schedule store failed on the held hooks");
             return ScheduleResult::ScheduleError;
         }
     };
-    let shown = held
+    let shown: Vec<HeldHook> = held
         .into_iter()
         .filter(|hook| after.is_none_or(|after| hook.id.as_str() > after))
         .map(|hook| HeldHook {
@@ -1301,7 +1318,16 @@ fn list_held_hooks(config: &Config, key: &dyn OpensStores, after: Option<&str>) 
             source: hook.source,
         })
         .collect();
-    hooks_page_of(shown, hatchling_memory::paging::PAGE_BUDGET_BYTES)
+    let mut page = hooks_page_of(shown, hatchling_memory::paging::PAGE_BUDGET_BYTES);
+    if let ScheduleResult::HeldHooks { hooks, next } = &mut page {
+        if unread && next.is_none() {
+            *next = hooks.last().map(|last| last.id.clone());
+            if next.is_none() {
+                return ScheduleResult::ScheduleError;
+            }
+        }
+    }
+    page
 }
 
 /// The first page of `hooks` within `budget_bytes`, as [`page_of`].
@@ -3513,6 +3539,13 @@ mod tests {
         assert_eq!(list(None, Creator::Owner), page(&["hk-a", "hk-c"], None));
         assert_eq!(list(Some("hk-a"), Creator::Owner), page(&["hk-c"], None));
         assert_eq!(list(None, Creator::Agent), ScheduleResult::Denied);
+        let other = MasterKey::generate().unwrap();
+        let op = ScheduleOp::ListHeldHooks { after: None };
+        assert_eq!(
+            handle_schedule_op(&config, &other, &op, now, Creator::Owner),
+            ScheduleResult::ScheduleError,
+            "a store that doesn't open"
+        );
 
         let ScheduleResult::HeldHooks { hooks, .. } = list(None, Creator::Owner) else {
             unreachable!("listed above");
@@ -3527,8 +3560,63 @@ mod tests {
             hooks_page_of(hooks, 2 * cost - 1),
             page(&["hk-a"], Some("hk-a"))
         );
+        // One that can't be read hides none that can, and isn't left unsaid:
+        // the last page says there's more, and that can't be read.
+        std::fs::write(
+            config.scheduler.root.join(hook_entry_name("hk-b")),
+            "never sealed",
+        )
+        .unwrap();
+        assert_eq!(
+            list(None, Creator::Owner),
+            page(&["hk-a", "hk-c"], Some("hk-c"))
+        );
+        assert_eq!(
+            list(Some("hk-c"), Creator::Owner),
+            ScheduleResult::ScheduleError
+        );
         std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
         assert_eq!(list(None, Creator::Owner), ScheduleResult::ScheduleError);
+    }
+
+    /// A schedule's damaged record keeps the schedules from being listed, and
+    /// no hook on hold from being listed or let go (#1293).
+    #[test]
+    fn a_damaged_schedule_hides_no_hook_on_hold() {
+        let (config, _dir, master) = claimed_then_died("hook-beside");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let hook = Hook {
+            id: String::from("hk-a"),
+            source: HookSource::ChannelMessage {
+                channel: String::from("local"),
+            },
+            task: String::from("the task text"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            held: true,
+        };
+        assert!(store.insert_hook(&hook).unwrap());
+        let _whole = spoil_record(&config.scheduler.root, "sch-a");
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let ask = |op: &ScheduleOp| handle_schedule_op(&config, &master, op, now, Creator::Owner);
+        assert_eq!(
+            ask(&ScheduleOp::List { after: None }),
+            ScheduleResult::ScheduleError
+        );
+        let hooks = ScheduleOp::ListHeldHooks { after: None };
+        let ScheduleResult::HeldHooks { hooks: listed, .. } = ask(&hooks) else {
+            unreachable!("they read");
+        };
+        assert_eq!(listed.len(), 1);
+        let id = String::from("hk-a");
+        assert_eq!(ask(&ScheduleOp::Resolve { id }), ScheduleResult::Resolved);
+        assert_eq!(
+            ask(&hooks),
+            ScheduleResult::HeldHooks {
+                hooks: Vec::new(),
+                next: None
+            }
+        );
     }
 
     /// A scheduler config in a scratch directory with two hourly schedules,

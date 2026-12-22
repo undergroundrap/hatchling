@@ -166,22 +166,19 @@ export function grantsInWords(grants: readonly ScheduleGrant[]): string {
     }
     return `May ${phrases.map(phrase => (typeof phrase === 'string' ? phrase : phrase())).join(', ')}`;
 }
-/** How many of a schedule's permissions this connection isn't shown, in words, as it doesn't hold them; none when it's shown them all. */
-function notShown(summary: ScheduleSummary): string | null {
+/** How many of a schedule's permissions this app isn't shown, as a sentence after another: the owner took them out of the settings since, so a run won't have them. Nothing when it's shown them all. */
+function takenOut(summary: ScheduleSummary): string {
     const count = summary.grants_not_shown ?? 0;
-    return count === 0 ? null : `${count} ${count === 1 ? 'permission' : 'permissions'} this app doesn’t have, so can’t show`;
+    if (count === 0)
+        return '';
+    return count === 1
+        ? ' 1 of its permissions was taken out of Hatchling’s settings, so a run won’t have it.'
+        : ` ${count} of its permissions were taken out of Hatchling’s settings, so a run won’t have them.`;
 }
-/** The same as a sentence to follow another's; nothing when it's shown them all. */
-function alsoHas(summary: ScheduleSummary): string {
-    const hidden = notShown(summary);
-    return hidden === null ? '' : ` It has ${hidden}.`;
-}
-/** What a run of `summary` may do, in words, and how much of it isn't shown. */
+/** What a run of `summary` may do, in words, and how much of it was taken out since. */
 function limitOf(summary: ScheduleSummary): string {
-    const hidden = notShown(summary);
-    if (hidden === null)
-        return grantsInWords(summary.grants);
-    return summary.grants.length === 0 ? `Has ${hidden}` : `${grantsInWords(summary.grants)}. Also has ${hidden}`;
+    const taken = takenOut(summary);
+    return taken === '' ? grantsInWords(summary.grants) : `${grantsInWords(summary.grants)}.${taken}`;
 }
 /** What each memory action does, as a verb. */
 const MEMORY_VERBS: Readonly<Record<string, string>> = { write: 'remember', recall: 'recall', remove: 'forget', 'context-append': 'note', 'context-read': 'read notes of' };
@@ -205,13 +202,20 @@ function heldDetail(held: HeldFire): string {
         ? 'A run was cut short when Hatchling stopped: what it did isn’t known. Look, then mark it resolved, or run it again.'
         : 'A run was due when Hatchling stopped, and didn’t start. Run it now, or mark it resolved to skip it.';
 }
-/** Why work that starts on an event waits for the owner: only a run stopped for a secret holds it. `title` is the name of the schedule `id`. */
-function hookDetail(hook: HeldHook, title: (id: string) => string): string {
+/** Why work that starts on an event waits for the owner: only a run stopped for a secret holds it. `title` is the name of the schedule `id`; `unlisted` says that it starts after one that isn't listed. */
+function hookDetail(hook: HeldHook, title: (id: string) => string, unlisted: boolean): string {
+    const stopped = 'Hatchling stopped a run of this: it tried to send a saved secret.';
+    if (unlisted)
+        return `${stopped} It starts after a schedule that isn’t in your list. If you removed that one, this won’t start again. Mark it resolved to clear it.`;
     const event = hook.source.source === 'channel-message'
         ? hook.source.channel === 'local' ? 'a message in this chat' : `a message on ${hook.source.channel}`
         : `the end of a run of “${title(hook.source.schedule_id)}”`;
-    return `Hatchling stopped a run of this: it tried to send a saved secret. It starts on ${event}, and won’t start again until you look. Mark it resolved to let it start again.`;
+    return `${stopped} It starts on ${event}, and won’t start again until you look. Mark it resolved to let it start again.`;
 }
+/** What's shown when Hatchling can't read some of what's scheduled: nothing to do about it here. */
+const unread = (id: string, title: string, detail: string): AttentionItem => ({ id, title, detail: `${detail} \`hatchling-broker doctor\`, run as root, says what to do.`, when: '', result: null, actions: [] });
+const SCHEDULES_UNREAD = unread('unread:schedules', 'Your schedules', 'Hatchling can’t read its schedules, so none of them runs.');
+const HOOKS_UNREAD = unread('unread:hooks', 'Work that starts on an event', 'Hatchling can’t read what’s set to start on an event, so none of it runs.');
 /** The same, on the schedule's card. */
 function heldBriefly(held: HeldFire): string {
     if (held.stopped !== true)
@@ -260,6 +264,8 @@ export class LiveSchedules implements AttentionPort {
     #summaries: readonly ScheduleSummary[] = [];
     #parked: readonly ParkedSummary[] = [];
     #hooks: readonly HeldHook[] = [];
+    /** Whether the broker said it can't read its schedules, and what starts on an event. */
+    #unread = { schedules: false, hooks: false };
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -277,12 +283,19 @@ export class LiveSchedules implements AttentionPort {
     summaries(): readonly ScheduleSummary[] {
         return this.#summaries;
     }
-    /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. */
+    /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. One it can't read hides neither of the others. */
     async refresh(): Promise<void> {
-        const summaries: ScheduleSummary[] = [];
+        let summaries: ScheduleSummary[] = [];
+        const cannot = { schedules: false, hooks: false };
         let after: string | null = null;
         for (;;) {
             const outcome = await this.#ask(after === null ? { op: 'list' } : { op: 'list', after });
+            if (outcome?.result === 'schedule-error') {
+                // What was shown stays, and is said to be unread.
+                summaries = [...this.#summaries];
+                cannot.schedules = true;
+                break;
+            }
             if (outcome?.result !== 'listed')
                 return;
             summaries.push(...outcome.schedules);
@@ -307,9 +320,12 @@ export class LiveSchedules implements AttentionPort {
         after = null;
         for (;;) {
             const outcome = await this.#ask(after === null ? { op: 'list-held-hooks' } : { op: 'list-held-hooks', after });
-            // As with what was kept: the rest is shown without them.
-            if (outcome?.result !== 'held-hooks')
+            // As with what was kept: the rest is shown without them. The
+            // last page of some that can be read may end this way too.
+            if (outcome?.result !== 'held-hooks') {
+                cannot.hooks = outcome?.result === 'schedule-error';
                 break;
+            }
             hooks.push(...outcome.hooks);
             if (typeof outcome.next !== 'string')
                 break;
@@ -319,17 +335,23 @@ export class LiveSchedules implements AttentionPort {
         this.#jobs = summaries.map(jobOf);
         this.#parked = parked;
         this.#hooks = hooks;
+        this.#unread = cannot;
         this.#changed();
     }
-    /** Runs held for the owner, cut short by a stop or stopped for a secret, then what's on hold that starts on an event, then results kept: each with what the owner can do. */
+    /** Whether `hook` starts after a schedule that isn't listed: removed, or one this connection isn't shown. Not said while the schedules can't be read. */
+    #unlisted(hook: HeldHook | undefined): boolean {
+        const source = hook?.source;
+        return source?.source === 'schedule-run-finished' && !this.#unread.schedules && !this.#summaries.some(summary => summary.id === source.schedule_id);
+    }
+    /** What can't be read, then runs held for the owner, cut short by a stop or stopped for a secret, then what's on hold that starts on an event, then results kept: each with what the owner can do. */
     items(): readonly AttentionItem[] {
         const title = (scheduleId: string): string => this.#jobs.find(job => job.id === scheduleId)?.title ?? 'Scheduled work';
         const held = this.#summaries.flatMap(summary => summary.held
-            ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${alsoHas(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
+            ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${takenOut(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
             : []);
-        const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
+        const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title, this.#unlisted(hook)), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));
-        return [...held, ...hooks, ...kept];
+        return [...(this.#unread.schedules ? [SCHEDULES_UNREAD] : []), ...(this.#unread.hooks ? [HOOKS_UNREAD] : []), ...held, ...hooks, ...kept];
     }
     /** Do `action` about the item `id`: run a held fire again, resolve it or what starts on an event, or dismiss a kept result. */
     async act(id: string, action: AttentionAction): Promise<CommandResult> {
@@ -340,10 +362,13 @@ export class LiveSchedules implements AttentionPort {
                     : undefined;
         if (op === undefined)
             return { ok: false, message: 'That can’t be done to this item.' };
+        const goesOn = kind !== 'hook' ? 'Its schedule goes on as planned.'
+            : this.#unlisted(this.#hooks.find(hook => hook.id === target)) ? 'If the schedule it starts after was removed, it won’t start again.'
+                : 'It starts again on its next event.';
         const outcome = await this.#change(op);
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
-        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: 'Running it again now.', resolved: kind === 'hook' ? 'Marked resolved. It starts again on its next event.' : 'Marked resolved. Its schedule goes on as planned.', dismissed: 'Dismissed.' };
+        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: 'Running it again now.', resolved: `Marked resolved. ${goesOn}`, dismissed: 'Dismissed.' };
         const message = done[outcome.result];
         if (message !== undefined || outcome.result === 'not-found') {
             await this.refresh();

@@ -1043,6 +1043,15 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
                 "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If Hatchling doesn't start, the log says what to do first",
             ),
         },
+        Ok(count) if count.hooks_unread => Finding::Waits {
+            what: format!(
+                "nothing that starts on an event runs: Hatchling can't read what's set to. Besides that, {} on hold, and {} can't run yet",
+                count.held, count.left
+            ),
+            fix: String::from(
+                "The service's log says which and why (journalctl -u hatchling). A damaged record doesn't mend itself: if you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. What's on hold is on the Schedule tab in the app, and in `hatchling-broker schedule list`, run as yourself",
+            ),
+        },
         Ok(count) if count.left > 0 => Finding::Waits {
             what: format!(
                 "{} can't run yet: Hatchling was restarted during a run, and can't save that. {} on hold",
@@ -2788,6 +2797,33 @@ mod tests {
             held,
             stuck,
             left: 0,
+            hooks_unread: false,
+        }
+    }
+
+    /// Hooks that can't be read are said, whatever else waits: none starts,
+    /// and nothing else would say so (#1293).
+    #[test]
+    fn held_hooks_that_cannot_be_read_are_said() {
+        for (held, left) in [(0, 0), (2, 0), (2, 1)] {
+            let mut waiting = count(held, false);
+            waiting.left = left;
+            waiting.hooks_unread = true;
+            let Finding::Waits { what, fix } = held_said(Ok(waiting)) else {
+                unreachable!("none starts");
+            };
+            assert!(
+                what.starts_with("nothing that starts on an event runs: "),
+                "{what}"
+            );
+            let rest = format!(" {held} on hold, and {left} can't run yet");
+            assert!(what.ends_with(&rest), "{what}");
+            assert!(fix.contains("journalctl -u hatchling"), "{fix}");
+            waiting.stuck = true;
+            let Finding::Waits { what, .. } = held_said(Ok(waiting)) else {
+                unreachable!("none runs");
+            };
+            assert!(what.starts_with("none of your schedules runs"), "{what}");
         }
     }
 

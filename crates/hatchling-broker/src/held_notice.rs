@@ -10,7 +10,9 @@
 //! the week.
 //!
 //! A hook whose run was stopped for a secret is on hold the same way, and is
-//! counted and told of with them (#1293).
+//! counted and told of with them (#1293). One whose record can't be read
+//! keeps every hook from starting, and no schedule from firing, so that's
+//! told of in its own words.
 //!
 //! When the schedules can't be read or written, as on a full disk or with
 //! one damaged record, none fires. A few looks in a row find that before
@@ -58,6 +60,9 @@ const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
 /// What they're told then.
 const STUCK: &str = "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
 
+/// What they're told when the hooks can't be read.
+const HOOKS_UNREAD: &str = "Nothing that starts on an event is running: Hatchling can't read what's set to. `hatchling-broker doctor`, run as root, says what to do.";
+
 /// What they're told once nothing keeps every schedule from firing.
 const RUNS_AGAIN: &str = "What you scheduled can run again.";
 
@@ -73,6 +78,9 @@ pub(crate) struct Count {
     /// restart, can't be saved as held.
     #[serde(default)]
     pub(crate) left: usize,
+    /// Whether some hooks can't be read: then none starts.
+    #[serde(default)]
+    pub(crate) hooks_unread: bool,
 }
 
 /// Something wrong that may pass by itself: told of once a few looks in a
@@ -113,6 +121,8 @@ pub(crate) struct HeldNotice {
     alarmed: bool,
     /// That some can't, as they couldn't be held.
     left: Trouble,
+    /// That no hook starts, as they can't be read.
+    hooks: Trouble,
     /// The count last kept.
     kept: Option<Count>,
 }
@@ -145,6 +155,7 @@ impl HeldNotice {
             held: waiting.held.len(),
             stuck: left.is_none() || !read || waiting.damaged > 0,
             left: left.map_or(0, <[String]>::len),
+            hooks_unread: waiting.hooks_unread,
         };
         self.keep(&config.scheduler.owner_dir(), count);
         let now = now.as_second();
@@ -161,6 +172,13 @@ impl HeldNotice {
             let _ = self.left.found(config, &text, now);
         } else {
             self.left.looks = 0;
+        }
+        // Nor does this one's: a damaged record doesn't mend itself, so
+        // whoever put it right knows.
+        if count.hooks_unread {
+            let _ = self.hooks.found(config, HOOKS_UNREAD, now);
+        } else {
+            self.hooks.looks = 0;
         }
         self.tell_held(config, waiting, now);
     }

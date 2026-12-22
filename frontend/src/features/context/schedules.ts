@@ -66,8 +66,9 @@ export function renderContextSchedules(ctx: AppContext): HTMLElement {
         }
         root.append(section);
     }
+    // Beside something that needs the owner, it isn't said that there's none.
     if (!ctx.state.jobs.length)
-        root.append(h('p', { class: 'muted' }, 'No scheduled work yet.'), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
+        root.append(...(attention ? [] : [h('p', { class: 'muted' }, 'No scheduled work yet.')]), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
     root.append(button('Manage all scheduled work', () => ctx.navigate('schedule'), { variant: 'ghost', className: 'context-manage-link', icon: 'clock' }));
     return root;
 }

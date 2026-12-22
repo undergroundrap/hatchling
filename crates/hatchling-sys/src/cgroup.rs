@@ -227,7 +227,17 @@ pub fn held_together(parent: &Path) -> Together {
 /// stopped.
 #[must_use]
 pub fn memory_kills(parent: &Path) -> Option<u64> {
-    let events = fs::read_to_string(together(parent).join("memory.events")).ok()?;
+    memory_kills_in(&together(parent))
+}
+
+/// How many programs in the cgroup `group`, and in those made in it, the
+/// kernel has stopped for want of memory since it was made.
+///
+/// `None` when nothing says, as once the group is gone. A program is counted
+/// before it's stopped, and any user may read the count.
+#[must_use]
+pub fn memory_kills_in(group: &Path) -> Option<u64> {
+    let events = fs::read_to_string(group.join("memory.events")).ok()?;
     events
         .lines()
         .find_map(|line| line.strip_prefix("oom_kill "))?
@@ -854,6 +864,13 @@ mod tests {
             let own = read(group.path(), "memory.events.local").unwrap();
             assert!(own.contains("oom 0\n"), "a cell reached its own: {own}");
         }
+        // Each one stopped is in the count of its own cell's group too.
+        let all_told = stopped();
+        let own: u64 = cells
+            .iter()
+            .map(|(_, group)| memory_kills_in(group.path()).unwrap())
+            .sum();
+        assert!(own >= all_told, "{own} of {all_told} in their own");
         // The count outlives the cells it's of.
         drop(cells);
         assert!(stopped() > 0);

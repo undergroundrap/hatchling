@@ -433,7 +433,7 @@ test("the user's own input goes only to a browser they drive, and the broker ans
         const done = await answered(transport, adapter, command, { result: 'input_done', session_id: 'web-1' });
         assert.deepEqual([done.sent, done.outcome], [{ action: 'browser_input', session_id: 'web-1', input }, { ok: true, message: 'Done. The page after it follows.' }]);
     }
-    const failures = { no_page: /No page is open/, unknown_element: /part of the page is gone/, not_possible: /could not take that/, timeout: /did not finish in time/, load_failed: /could not be loaded/, browser_gone: /stopped working/, out_of_memory: /wasn’t enough memory/, bad_command: /did not understand/ };
+    const failures = { no_page: /No page is open/, unknown_element: /part of the page is gone/, not_possible: /could not take that/, timeout: /did not finish in time/, load_failed: /could not be loaded/, browser_gone: /stopped working/, out_of_memory: /wasn’t enough memory.* What you just did may have gone through: check before doing it again\./, bad_command: /did not understand/ };
     for (const [failure, words] of Object.entries(failures))
         assert.match((await answered(transport, adapter, click, { result: 'input_failed', session_id: 'web-1', failure })).outcome.message, words);
     assert.match((await answered(transport, adapter, click, { result: 'control_refused', session_id: 'web-1', reason: 'not_allowed' })).outcome.message, /cannot move that way/);

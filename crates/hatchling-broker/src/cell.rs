@@ -1360,6 +1360,17 @@ pub(crate) enum Process {
     Spawned(crate::spawner::SpawnedProcess),
 }
 
+impl Process {
+    /// The cgroup the spawner made for its cell. None for one the broker
+    /// started itself, which holds that group.
+    pub(crate) fn group(&self) -> Option<&Path> {
+        match self {
+            Self::Local(_) => None,
+            Self::Spawned(process) => process.group(),
+        }
+    }
+}
+
 impl hatchling_isolation::Supervised for Process {
     fn try_wait(&self) -> Result<Option<Exit>, hatchling_isolation::Error> {
         match self {

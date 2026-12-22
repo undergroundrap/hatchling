@@ -19,7 +19,8 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data) };
-const { attentionSection } = await import('../../dist/app/features/context/schedules.js');
+const { attentionSection, renderContextSchedules } = await import('../../dist/app/features/context/schedules.js');
+const { renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join(' ');
 const item = (id, when, actions) => ({ id, title: `About ${id}`, detail: 'Why it waits.', when, result: null, actions });
 const section = items => attentionSection({ attention: { items: () => items } });
@@ -33,4 +34,17 @@ test('a card on hold says when it was due, unless it starts on an event', () => 
     assert.match(event, /Mark resolved/u);
     assert.doesNotMatch(event, /Due|Run again/u);
     assert.equal(section([]), null);
+    // What can't be read is said, with nothing to press.
+    const unread = text(section([item('unread:hooks', '', [])]));
+    assert.match(unread, /About unread:hooks/u);
+    assert.doesNotMatch(unread, /Due|Run again|Mark resolved|Dismiss/u);
+});
+test('that there is no scheduled work is said only when nothing needs the owner', () => {
+    const live = items => ({ attention: { items: () => items }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
+    for (const [render, none] of [[renderContextSchedules, /No scheduled work yet/u], [renderSchedule, /No scheduled work in this view/u]]) {
+        assert.match(text(render(live([]))), none);
+        const held = text(render(live([item('hook:hk-1', '', ['resolve'])])));
+        assert.match(held, /About hook:hk-1/u);
+        assert.doesNotMatch(held, none);
+    }
 });

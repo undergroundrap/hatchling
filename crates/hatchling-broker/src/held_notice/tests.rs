@@ -240,9 +240,11 @@ fn a_held_hook_is_counted_and_told_of_each_week() {
 }
 
 /// A hook's record that can't be read, or the list of them, isn't taken for
-/// schedules that can't run, and hides no other hook.
+/// schedules that can't run, and hides no other hook. That no hook starts
+/// with it is said: to doctor at once, and to the owner after a few looks,
+/// then each day (#1293).
 #[test]
-fn a_damaged_hook_is_not_counted_and_stops_no_schedule() {
+fn a_damaged_hook_is_said_and_stops_no_schedule() {
     let config = config("hook-damaged");
     let root = &config.scheduler.root;
     let key = MasterKey::generate().unwrap();
@@ -252,10 +254,50 @@ fn a_damaged_hook_is_not_counted_and_stops_no_schedule() {
     std::fs::write(root.join("hook-hk-a"), "never sealed").unwrap();
     let waiting = store.waiting().unwrap();
     assert_eq!((waiting.hooks, waiting.damaged), (1, 0));
+    assert!(waiting.hooks_unread);
     assert_eq!(waiting.held, [(String::from("hk-b"), true)]);
+
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let mut notice = HeldNotice::default();
+    let kept = || kept_in(&config.scheduler.owner_dir()).unwrap();
+    let count = Count {
+        held: 1,
+        stuck: false,
+        left: 0,
+        hooks_unread: true,
+    };
+    notice.look(&config, &key, Some(&[]), at(T0));
+    notice.look(&config, &key, Some(&[]), at(T0 + 60));
+    assert_eq!(kept(), count);
+    assert!(!told(&bus).iter().any(|text| text == HOOKS_UNREAD));
+    notice.look(&config, &key, Some(&[]), at(T0 + 120));
+    notice.look(&config, &key, Some(&[]), at(T0 + 180));
+    let said = || {
+        told(&bus)
+            .iter()
+            .filter(|text| *text == HOOKS_UNREAD)
+            .count()
+    };
+    assert_eq!(said(), 1);
+    notice.look(&config, &key, Some(&[]), at(T0 + 120 + DAY));
+    assert_eq!(said(), 2, "a day on");
+
     std::fs::write(root.join("hook-index"), "never sealed").unwrap();
-    assert_eq!(store.waiting().unwrap(), Waiting::default());
-    assert!(store.held_hooks().is_err(), "the app is told it can't");
+    let unread = Waiting {
+        hooks_unread: true,
+        ..Waiting::default()
+    };
+    assert_eq!(store.waiting().unwrap(), unread);
+    assert!(store.held_hooks().unwrap().1, "the app is told it can't");
+
+    // Once they read, that's counted, and a few looks are needed again.
+    std::fs::remove_file(root.join("hook-index")).unwrap();
+    notice.look(&config, &key, Some(&[]), at(T0 + 180 + DAY));
+    assert_eq!(kept(), Count::default());
+    std::fs::write(root.join("hook-index"), "never sealed").unwrap();
+    notice.look(&config, &key, Some(&[]), at(T0 + 3 * DAY));
+    assert_eq!(said(), 2, "it may pass");
 }
 
 /// Looks as often as tells of being stuck, a minute apart, from `from`.
@@ -293,6 +335,7 @@ fn a_record_that_cannot_be_read_is_told_of() {
         held: 1,
         stuck: true,
         left: 0,
+        hooks_unread: false,
     };
     assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), count);
     notice.look(&config, &key, Some(&[]), at(T0 + 120));
@@ -330,6 +373,7 @@ fn schedules_that_cannot_fire_are_told_of() {
         held: 0,
         stuck: true,
         left: 0,
+        hooks_unread: false,
     };
     let other = MasterKey::generate().unwrap();
     for minute in 1..20 {
@@ -371,6 +415,7 @@ fn a_count_that_cannot_be_kept_leaves_none() {
         held: 1,
         stuck: false,
         left: 0,
+        hooks_unread: false,
     };
     notice.keep(&dir, one);
     assert!(kept_in(&dir).is_err());
@@ -416,8 +461,12 @@ fn a_count_that_does_not_read_is_unknown() {
         held: 3,
         stuck: false,
         left: 0,
+        hooks_unread: false,
     };
     keep(&dir, count).unwrap();
+    assert_eq!(kept_in(&dir).unwrap(), count);
+    // One that an earlier broker kept still reads.
+    std::fs::write(dir.join(HELD_FILE), "{\"held\":3,\"stuck\":false}").unwrap();
     assert_eq!(kept_in(&dir).unwrap(), count);
     for spoiled in ["", "{}", "{\"held\":1}", "{\"held\":-1,\"stuck\":false}"] {
         std::fs::write(dir.join(HELD_FILE), spoiled).unwrap();
@@ -572,6 +621,7 @@ fn one_that_cannot_be_held_is_told_of() {
         held: 1,
         stuck: false,
         left: 1,
+        hooks_unread: false,
     };
     assert_eq!(kept_in(&config.scheduler.owner_dir()).unwrap(), count);
     assert_eq!(told(&bus), [ONE]);

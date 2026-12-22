@@ -5,11 +5,11 @@
 // it's on hold. Like a new conversation, it's never a Command: what
 // runs again is the owner's to decide.
 import type { CommandResult } from '../protocol/models.js';
-/** What the owner can do about an item. */
 /** What a schedule is called when its task isn't the owner's own words to be shown. */
 export const HIDDEN_TASK = 'Scheduled work (its task isn’t shown: you didn’t write it here)';
 /** The same, for work that starts on an event. */
 export const HIDDEN_HOOK = 'Work that starts on an event (its task isn’t shown: you didn’t write it here)';
+/** What the owner can do about an item. */
 export type AttentionAction = 'retry' | 'resolve' | 'dismiss';
 export interface AttentionItem {
     readonly id: string;
@@ -17,10 +17,11 @@ export interface AttentionItem {
     readonly title: string;
     /** What happened, in the broker's words. */
     readonly detail: string;
-    /** When it was due, on the person's clock; empty for work that starts on an event, as it's never due. */
+    /** When it was due, on the person's clock; empty for work that starts on an event, as it's never due, and for what can't be read. */
     readonly when: string;
     /** A result that couldn't be delivered, as the run wrote it; otherwise none. */
     readonly result: string | null;
+    /** None for what can't be read: it isn't put right here. */
     readonly actions: readonly AttentionAction[];
 }
 export interface AttentionPort {
