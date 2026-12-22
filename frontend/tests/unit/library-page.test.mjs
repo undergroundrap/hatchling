@@ -32,6 +32,8 @@ const focused = [];
 const byId = new Map();
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: id => byId.get(id) ?? null };
 const { liveLibrary, liveLibraryActions, librarySummary, hasGivenItems, endChoosing } = await import('../../dist/app/features/library/live-library.js');
+const { renderLibrary } = await import('../../dist/app/features/library/library.js');
+const { openLibrary } = await import('../../dist/app/app/library-place.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -355,4 +357,22 @@ test('Settings says the Library in a few words', () => {
     assert.equal(librarySummary(stand({ current: () => read([FILE], [], [], { files: 5, given: 3 }) })), '5 of 64 items, 2 KB of 256 MB.');
     assert.equal(librarySummary(stand({ current: () => ({ kind: 'unread' }) })), 'Reading Hatchling’s Library…');
     assert.equal(librarySummary(stand({ current: () => ({ kind: 'failed', detail: 'Hatchling couldn’t read its Library.' }) })), 'Hatchling couldn’t read its Library.');
+});
+test('what the owner gave the agent is a page of its own, opened whole and read again (#526)', () => {
+    let reads = 0;
+    const inbox = { current: () => ({ kind: 'read', files: [{ name: '0001-brief.pdf', bytes: 2048 }] }), opened: () => { reads++; return Promise.resolve(); } };
+    const ctx = { ...context(stand(), { navSearch: 'budget', libraryFilter: 'all', selectedArtifacts: new Set() }), inbox };
+    openLibrary(ctx.ui, inbox, 'inbox');
+    assert.deepEqual([ctx.ui.libraryFilter, ctx.ui.navSearch, reads], ['inbox', '', 1]);
+    const root = renderLibrary(ctx), titles = findAll(root, element => element.tagName === 'h1').map(text);
+    assert.deepEqual(titles, ['Given to the agent']);
+    assert.equal(findAll(root, element => element.getAttribute('data-inbox') === '0001-brief.pdf').length, 1);
+    // Another page keeps what's searched for, and reads no inbox.
+    ctx.ui.navSearch = 'budget';
+    for (const [detail, filter] of [['documents', 'documents'], ['system/skills', 'system'], ['', 'all'], ['nonsense', 'all']]) {
+        openLibrary(ctx.ui, inbox, detail);
+        assert.deepEqual([ctx.ui.libraryFilter, ctx.ui.navSearch, reads], [filter, 'budget', 1], detail);
+    }
+    openLibrary(ctx.ui, undefined, 'inbox');
+    assert.equal(ctx.ui.libraryFilter, 'inbox', 'an install with none has no inbox to read');
 });

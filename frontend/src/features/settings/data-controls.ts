@@ -5,13 +5,15 @@
 // Numbers are changed in place while the page is open: nothing under a press
 // is ever drawn again.
 import type { AppContext } from '../../app/context.js';
+import type { DataCommand } from '../../session/data-commands.js';
 import type { IconName } from '../../protocol/models.js';
 import type { SettingsNavigation } from './settings-navigation.js';
+import { whenBackInView } from '../../app/back-in-view.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, markdown } from '../../components/ui.js';
 import { KEEP_COMMANDS, RESET_COMMANDS } from '../../session/data-commands.js';
-import { onThisMachine, whereShort } from '../../session/model.js';
+import { onThisMachine, throughOpenRouter, whereShort } from '../../session/model.js';
 import { roomDiskLines } from '../../session/room-disk.js';
 import { ago } from '../../session/setup.js';
 import { tokensShort } from '../chat/context.js';
@@ -23,7 +25,7 @@ import { commandGroup, onWindowsSetup } from './live-data.js';
 import { onThisInstall } from './security.js';
 /** The pages within Data controls, by the detail that names each. */
 export const DATA_TITLES = { 'data-backup': 'Download your agent data', 'data-reset': 'Reset Hatchling', 'data-space': 'Free up disk space' } as const;
-/** How often what sends no event of its own is read again, in seconds. */
+/** How often what's set up is read again, in seconds: a backup, a tier and a disk's use come with no event. */
 const READ_EVERY = 15;
 const GROW = 'https://github.com/undergroundrap/hatchling/blob/main/docs/storage.md#give-the-agents-room-disk-more-room';
 /** Where the model in use answers: null until it's been read, or with none set up. */
@@ -36,20 +38,24 @@ export function privacySaid(endpoint: string | null): string {
     const nobody = 'There’s no Hatchling account or server, and no telemetry.';
     if (endpoint === null)
         return `Hatchling keeps your data on this machine. What you say goes to the model you choose. ${nobody}`;
-    return onThisMachine(endpoint)
-        ? `Hatchling keeps your data on this machine, and your model runs here too. ${nobody}`
+    if (onThisMachine(endpoint))
+        return `Hatchling keeps your data on this machine, and your model runs here too. ${nobody}`;
+    // Its words are the setup's (session/data-commands.ts).
+    return throughOpenRouter(endpoint)
+        ? `Hatchling keeps your data on this machine. What you say, and what the agent reads, goes to OpenRouter and the model’s host. ${nobody}`
         : `Hatchling keeps your data on this machine. What you say, and what the agent reads, goes to your model, ${whereShort(endpoint)}. ${nobody}`;
 }
 /** The privacy note in full: `endpoint` is the model in use, and `vault` how this install's vault opens, when each is known. */
 export function privacyNote(endpoint: string | null, vault: string | null): string {
     const model = endpoint === null ? '' : `Your model is ${whereShort(endpoint)}. `;
+    const through = 'OpenRouter and the model’s host, the company that runs the model there';
     return `## What stays here
 
 Hatchling keeps your data on this machine. It has no account and no server of its own, and it sends nothing on its own: no telemetry, crash reports, update checks or analytics.
 
 ## What goes to your model
 
-${model}It gets what you say, the conversation so far, what the agent reads and what its tools answer, and what’s recalled from memory. When Hatchling tidies its memory after you’ve stopped chatting, your model gets your memories too. A model on this machine keeps all of it here. With a hosted model, it goes to that company.
+${model}It gets what you say, the conversation so far, what the agent reads and what its tools answer, and what’s recalled from memory. When Hatchling tidies its memory after you’ve stopped chatting, your model gets your memories too. ${throughOpenRouter(endpoint) ? `All of it goes to ${through}.` : `A model on this machine keeps all of it here. With a hosted model, it goes to that company${endpoint === null ? `; through OpenRouter, to ${through}` : ''}.`}
 
 ## What else can leave
 
@@ -93,6 +99,8 @@ interface Kept {
     readonly className?: string;
     /** The way to where it's managed. */
     readonly link: HTMLElement;
+    /** Whether that way leads anywhere now: always, unless said. */
+    readonly leads?: () => boolean;
 }
 /** A row's button to the page that manages it. */
 function leads(ctx: AppContext, label: string, id: string, go: () => void): HTMLElement {
@@ -122,6 +130,16 @@ function computerUse(ctx: AppContext): readonly string[] | null {
         return null;
     return roomDiskLines(setup.setup.roomDisk, setup.setup.tier, setup.setup.windowsSetup);
 }
+/**
+ * Whether the agent's computer can be given more room by the page that says
+ * how: it's on, and the page's commands are this install's. They're for a
+ * Linux terminal, and no page says them for the Windows setup's install.
+ */
+function computerGrows(ctx: AppContext): boolean {
+    const setup = ctx.setup?.current();
+    const disk = setup?.kind === 'read' ? setup.setup.roomDisk : null;
+    return disk?.state === 'open' && disk.off === null && !onWindowsSetup(ctx);
+}
 /** What Hatchling keeps, each with its use, how long it's kept, and where it's managed. */
 function stores(ctx: AppContext): readonly Kept[] {
     const { agentFiles, inbox } = ctx;
@@ -150,6 +168,7 @@ function stores(ctx: AppContext): readonly Kept[] {
             icon: 'laptop', name: 'Your agent’s computer', className: 'room-disk', use: () => computerUse(ctx),
             keep: 'The disk your agent works on. Kept until you reset the agent, which wipes it.',
             link: h('a', { class: 'button link', id: 'kept-grow', href: GROW, target: '_blank', rel: 'noopener noreferrer' }, 'Give it more room'),
+            leads: () => computerGrows(ctx),
         },
     ];
 }
@@ -165,6 +184,7 @@ function storeRow(kept: Kept): {
         root.hidden = said === null;
         if (said === null)
             return;
+        kept.link.hidden = kept.leads?.() === false;
         if (said.length !== lines.length) {
             lines = said.map(() => h('p', { class: 'setting-description' }));
             use.replaceChildren(...lines);
@@ -173,41 +193,65 @@ function storeRow(kept: Kept): {
     };
     return { root, show };
 }
-/** Shows now, then each second while `root` is on screen; and reads again, now and at times, what no event tells of. */
-function keepUp(ctx: AppContext, root: HTMLElement, show: () => void): void {
-    let reading = false;
-    const read = (): void => {
-        if (reading || document.hidden)
-            return;
-        reading = true;
-        void Promise.allSettled([ctx.setup?.refresh(), ctx.memoryDetails?.measure()]).then(() => {
-            reading = false;
-            if (root.isConnected)
-                show();
-        });
+/**
+ * Shows now, then each second while `root` is on screen. What's set up is
+ * read again now and at times, since nothing tells of a change; and `look`
+ * reads the rest, now and as the owner comes back to this window.
+ */
+function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, look?: () => readonly (Promise<void> | undefined)[]): void {
+    /** Reads what `asked` asks for, unless its last answer is still to come or nobody is looking. */
+    const reader = (asked: () => readonly (Promise<void> | undefined)[]): (() => void) => {
+        let reading = false;
+        return () => {
+            if (reading || document.hidden)
+                return;
+            reading = true;
+            void Promise.allSettled(asked()).then(() => {
+                reading = false;
+                if (root.isConnected)
+                    show();
+            });
+        };
     };
+    const readSetup = reader(() => [ctx.setup?.refresh()]);
     show();
-    read();
+    readSetup();
+    let stopSeeing = (): void => undefined;
+    if (look !== undefined) {
+        const readRest = reader(look);
+        readRest();
+        stopSeeing = whenBackInView(() => {
+            if (root.isConnected)
+                readRest();
+        });
+    }
     let seconds = 0;
     const timer = setInterval(() => {
         if (!root.isConnected) {
             clearInterval(timer);
+            stopSeeing();
             return;
         }
         show();
         seconds++;
         if (seconds % READ_EVERY === 0)
-            read();
+            readSetup();
     }, 1000);
 }
 /** Data controls, or the page within it that `nested` is at. */
 export function liveDataControls(ctx: AppContext, nested: SettingsNavigation): HTMLElement {
     const stack = (...parts: HTMLElement[]): HTMLElement => h('div', { class: 'settings-stack data-controls-stack' }, ...parts);
+    /** A page within Data controls, which keeps up as this one does. */
+    const kept = ({ parts, show }: NestedPage): HTMLElement => {
+        const page = stack(...parts);
+        keepUp(ctx, page, show);
+        return page;
+    };
     switch (nested.detail) {
         case 'data-backup':
-            return stack(...backupPage(ctx));
+            return kept(backupPage(ctx));
         case 'data-reset':
-            return stack(...resetPage(ctx));
+            return kept(resetPage(ctx));
         case 'data-space':
             return stack(...spacePage());
         default:
@@ -235,30 +279,63 @@ export function liveDataControls(ctx: AppContext, nested: SettingsNavigation): H
         const forgotten = ctx.memoryDetails?.forgotten();
         recover.hidden = forgotten?.kind !== 'read' || forgotten.entries.length === 0;
         space.hidden = !onWindowsSetup(ctx);
-    });
+    }, () => [ctx.memoryDetails?.measure(), ctx.inbox?.opened()]);
     return root;
 }
 /** How the commands are run, and why they aren't buttons. */
 function terminalNote(ctx: AppContext): string {
     return `${onWindowsSetup(ctx) ? 'To run one, open PowerShell from the Start menu yourself, paste it there and press Enter. They work from outside Hatchling' : 'These run in a terminal on this machine, with sudo'}, so no agent can reach them.`;
 }
+/** A page within Data controls: its parts, and what puts what's known now in them. */
+interface NestedPage {
+    readonly parts: readonly HTMLElement[];
+    readonly show: () => void;
+}
+/** The group of commands `title`, as they're typed on this install: made again only when that's found to be another way. */
+function commandsHere(ctx: AppContext, title: string, items: readonly DataCommand[]): NestedPage {
+    const root = h('div', {});
+    let windows: boolean | null = null;
+    return {
+        parts: [root],
+        show: () => {
+            const now = onWindowsSetup(ctx);
+            if (now === windows)
+                return;
+            windows = now;
+            root.replaceChildren(commandGroup(ctx, title, items));
+        },
+    };
+}
 /** The sealed backup: what it holds, when the last was made, and how to make one or put it back. */
-function backupPage(ctx: AppContext): HTMLElement[] {
-    const setup = ctx.setup?.current();
-    const last = setup?.kind !== 'read' ? '' : setup.setup.lastBackup === null ? ' No backup has been made yet.' : ` Your last backup was made ${ago(setup.setup.lastBackup, Math.floor(Date.now() / 1000))}.`;
-    return [
-        h('p', { class: 'data-description' }, `A backup is one sealed file with your vault and what the agent has. It’s saved in /var/lib/hatchling-backups, where the newest five are kept. It doesn’t hold the files in your agent’s computer, those you gave it too.${last}`),
-        h('p', { class: 'settings-note' }, `${onWindowsSetup(ctx) ? 'Hatchling Tools → Make a backup, in the Start menu, makes one too. ' : ''}${terminalNote(ctx)}`),
-        commandGroup(ctx, 'Keep a copy', KEEP_COMMANDS),
-    ];
+function backupPage(ctx: AppContext): NestedPage {
+    const holds = h('p', { class: 'data-description' });
+    const note = h('p', { class: 'settings-note' });
+    const commands = commandsHere(ctx, 'Keep a copy', KEEP_COMMANDS);
+    return {
+        parts: [holds, note, ...commands.parts],
+        show: () => {
+            const setup = ctx.setup?.current();
+            const last = setup?.kind !== 'read' ? '' : setup.setup.lastBackup === null ? ' No backup has been made yet.' : ` Your last backup was made ${ago(setup.setup.lastBackup, Math.floor(Date.now() / 1000))}.`;
+            say(holds, `A backup is one sealed file with your vault and what the agent has. It’s saved in /var/lib/hatchling-backups, where the newest five are kept. It doesn’t hold the files in your agent’s computer, those you gave it too.${last}`);
+            say(note, `${onWindowsSetup(ctx) ? 'Hatchling Tools → Make a backup, in the Start menu, makes one too. ' : ''}${terminalNote(ctx)}`);
+            commands.show();
+        },
+    };
 }
 /** The three resets: what each clears, and that it can't be undone. */
-function resetPage(ctx: AppContext): HTMLElement[] {
-    return [
-        h('div', { class: 'notice' }, icon('warning', 20), h('p', {}, 'A reset can’t be undone. Each one asks you to confirm and makes a backup first. That backup is the only way back, and it doesn’t hold the files in your agent’s computer.')),
-        h('p', { class: 'settings-note' }, `${terminalNote(ctx)} Resetting the agent doesn’t change who can open your vault.`),
-        commandGroup(ctx, 'Start over', RESET_COMMANDS),
-    ];
+function resetPage(ctx: AppContext): NestedPage {
+    const note = h('p', { class: 'settings-note' });
+    const commands = commandsHere(ctx, 'Start over', RESET_COMMANDS);
+    return {
+        parts: [
+            h('div', { class: 'notice' }, icon('warning', 20), h('p', {}, 'A reset can’t be undone. Each one asks you to confirm and makes a backup first. That backup is the only way back, and it doesn’t hold the files in your agent’s computer.')),
+            note, ...commands.parts,
+        ],
+        show: () => {
+            say(note, `${terminalNote(ctx)} Resetting the agent doesn’t change who can open your vault.`);
+            commands.show();
+        },
+    };
 }
 /** Giving Windows back what's free: the Start menu's own tool, on an install the Windows setup made. */
 function spacePage(): HTMLElement[] {

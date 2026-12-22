@@ -32,7 +32,12 @@ class FakeElement extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.HTMLElement = FakeElement;
 const page = { hidden: false, focused: [] };
-globalThis.document = { get hidden() { return page.hidden; }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: id => ({ focus: () => page.focused.push(id) }) };
+const seeing = new Set();
+const target = { addEventListener: (name, handler) => seeing.add(handler), removeEventListener: (name, handler) => seeing.delete(handler) };
+/** The owner comes back to this window. */
+const back = () => [...seeing].forEach(handler => handler());
+globalThis.window = target;
+globalThis.document = { ...target, get hidden() { return page.hidden; }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: id => ({ focus: () => page.focused.push(id) }) };
 const { DATA_TITLES, liveDataControls, privacyNote, privacySaid } = await import('../../dist/app/features/settings/data-controls.js');
 const { NO_SHRINK, ON_WINDOWS } = await import('../../dist/app/session/room-disk.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -60,7 +65,7 @@ function install(overrides = {}) {
             state: { mode: 'live' },
             usage: { context: chat => chat === 'main' && keeps.tokens !== null ? { parts: { system: 1, tools: 1, memory: 1, conversation: keeps.tokens } } : null },
             agentFiles: { current: () => ({ kind: 'read', standing: STANDING }) },
-            inbox: { current: () => ({ kind: 'read', files: keeps.files }) },
+            inbox: { current: () => ({ kind: 'read', files: keeps.files }), opened: () => { asked.push('inbox'); return Promise.resolve(); } },
             memoryDetails: {
                 listed: () => keeps.listed, usage: () => keeps.usage ?? { kind: 'read', items: keeps.items, size: '3.4 KB' },
                 forgotten: () => ({ kind: 'read', entries: keeps.forgotten }),
@@ -140,28 +145,80 @@ test('the numbers change in place, and a control stays the one that was pressed'
     t.mock.timers.tick(1000);
     assert.match(text(row(root, 'Your agent’s computer')), /^Your agent’s computerIt hasn’t been made yet\. Hatchling makes it when it starts\.The disk/u);
 });
-test('what tells of no change is read again as the page opens and at times, and never once it’s gone', async (t) => {
+test('what’s set up is read as the page opens and at times; memory and the inbox as it opens and as the owner comes back; none once it’s gone', async (t) => {
+    seeing.clear();
     const made = install(), root = shown(t, made);
-    assert.deepEqual(made.asked.splice(0), ['setup', 'memory']);
+    assert.deepEqual(made.asked.splice(0), ['setup', 'memory', 'inbox']);
     await flush();
     t.mock.timers.tick(14000);
     assert.deepEqual(made.asked, []);
     t.mock.timers.tick(1000);
-    assert.deepEqual(made.asked.splice(0), ['setup', 'memory']);
+    assert.deepEqual(made.asked.splice(0), ['setup'], 'measuring memory reads all of it: not every 15 seconds');
+    await flush();
+    back();
+    assert.deepEqual(made.asked.splice(0), ['memory', 'inbox']);
     await flush();
     page.hidden = true;
     t.mock.timers.tick(15000);
+    back();
     page.hidden = false;
     assert.deepEqual(made.asked, [], 'nobody is looking');
-    // An answer that hasn't come isn't asked for twice.
+    // An answer that hasn't come isn't asked for twice, and holds up nothing else.
     made.ctx.setup.refresh = () => { made.asked.push('slow'); return new Promise(() => undefined); };
     t.mock.timers.tick(45000);
-    assert.deepEqual(made.asked.splice(0), ['slow', 'memory']);
+    back();
+    back();
+    assert.deepEqual(made.asked.splice(0), ['slow', 'memory', 'inbox']);
+    await flush();
     root.isConnected = false;
     made.keeps.items = 99;
+    back();
     t.mock.timers.tick(60000);
     assert.ok(!text(root).includes('99'));
-    assert.deepEqual(made.asked, []);
+    assert.deepEqual([made.asked, seeing.size], [[], 0]);
+});
+test('a read that failed is made good as the owner comes back', async (t) => {
+    seeing.clear();
+    const made = install({ usage: { kind: 'failed' } }), root = shown(t, made);
+    await flush();
+    assert.match(text(row(root, 'Memory')), /couldn’t measure your memory/u);
+    made.ctx.memoryDetails.measure = () => { made.keeps.usage = undefined; return Promise.resolve(); };
+    back();
+    await flush();
+    assert.match(text(row(root, 'Memory')), /12 memories, 3\.4 KB\./u);
+});
+test('more room is offered only where the computer is on and the page’s commands are this install’s', (t) => {
+    const made = install(), root = shown(t, made), link = () => byId(root, 'kept-grow');
+    assert.equal(link().hidden, false);
+    for (const [keeps, why] of [[{ disk: { ...DISK, state: 'off', off: 'not_here' } }, 'off'], [{ disk: { ...DISK, off: 'not_opened' } }, 'failed to start, left open'], [{ disk: { ...DISK, state: 'absent' } }, 'not there'], [{ disk: { ...DISK, state: 'closed' } }, 'closed'], [{ disk: DISK, windows: true }, 'the Windows setup’s, whose terminal has no sudo']]) {
+        Object.assign(made.keeps, keeps);
+        t.mock.timers.tick(1000);
+        assert.deepEqual([link().hidden, row(root, 'Your agent’s computer') === undefined], [true, false], why);
+        Object.assign(made.keeps, { disk: DISK, windows: false });
+        t.mock.timers.tick(1000);
+        assert.equal(link().hidden, false);
+    }
+});
+test('the pages within keep up: a backup made in a terminal is said once what’s set up is read again', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const made = install({ disk: undefined }), root = liveDataControls(made.ctx, { ...made.nested, detail: 'data-backup' });
+    assert.deepEqual(made.asked.splice(0), ['setup'], 'it shows no memory and no inbox');
+    assert.match(text(root), /with sudo/u);
+    await flush();
+    Object.assign(made.keeps, { disk: DISK, windows: true });
+    t.mock.timers.tick(1000);
+    assert.match(text(root), /No backup has been made yet.*open PowerShell.*wsl -d hatchling-wsl -u root -- hatchling-broker backup/u);
+    const before = all(root, element => element.tagName === 'button');
+    t.mock.timers.tick(14000);
+    assert.deepEqual(made.asked, ['setup']);
+    made.keeps.lastBackup = Math.floor(Date.now() / 1000) - 120;
+    await flush();
+    assert.match(text(root), /Your last backup was made today\./u);
+    assert.deepEqual(all(root, element => element.tagName === 'button'), before, 'a control stays the one that was pressed');
+    const reset = liveDataControls(made.ctx, { ...made.nested, detail: 'data-reset' });
+    made.keeps.windows = false;
+    t.mock.timers.tick(1000);
+    assert.match(text(reset), /with sudo.*sudo hatchling-broker reset agent/u);
 });
 test('a copy, freeing space and starting over each open a page of their own', (t) => {
     const made = install({ forgotten: [{ id: 'm' }], windows: true }), root = shown(t, made);
@@ -175,8 +232,14 @@ test('a copy, freeing space and starting over each open a page of their own', (t
     assert.equal(byId(there, 'data-recover').hidden, true, 'nothing to recover');
 });
 /** The page within Data controls at `detail`. */
-const at = (made, detail) => text(liveDataControls(made.ctx, { ...made.nested, detail }));
-test('each reset says what it clears, that it can’t be undone, that it asks, and what its backup leaves out', () => {
+const at = (made, detail) => {
+    const root = liveDataControls(made.ctx, { ...made.nested, detail }), said = text(root);
+    // Its clock ends with it.
+    root.isConnected = false;
+    return said;
+};
+test('each reset says what it clears, that it can’t be undone, that it asks, and what its backup leaves out', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
     assert.equal(DATA_TITLES['data-reset'], 'Reset Hatchling');
     const said = at(install(), 'data-reset');
     assert.match(said, /A reset can’t be undone\. Each one asks you to confirm and makes a backup first\./u);
@@ -185,7 +248,8 @@ test('each reset says what it clears, that it can’t be undone, that it asks, a
         assert.ok(said.includes(words), words);
     assert.match(at(install({ windows: true }), 'data-reset'), /open PowerShell from the Start menu yourself.*wsl -d hatchling-wsl -u root -- hatchling-broker reset agent/u);
 });
-test('the backup says when the last was made, what it leaves out, and that restoring replaces what’s here', () => {
+test('the backup says when the last was made, what it leaves out, and that restoring replaces what’s here', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
     const now = Math.floor(Date.now() / 1000);
     assert.match(at(install(), 'data-backup'), /newest five are kept\. It doesn’t hold the files in your agent’s computer.*No backup has been made yet\..*sudo hatchling-broker backup.*in place of what’s here now\. That can’t be undone/u);
     assert.match(at(install({ lastBackup: now - 3 * 86400, windows: true }), 'data-backup'), /Your last backup was made 3 days ago\..*Hatchling Tools → Make a backup/u);
@@ -193,13 +257,22 @@ test('the backup says when the last was made, what it leaves out, and that resto
     assert.match(at(install({ windows: true }), 'data-space'), /Hatchling Tools → Free up disk space, in the Start menu.*never removes your data/u);
 });
 test('the privacy note is true of the model in use and the vault’s protection', (t) => {
-    const LOCAL = 'http://localhost:11434/v1', HOSTED = 'https://openrouter.ai/api/v1';
-    assert.match(privacySaid(HOSTED), /What you say, and what the agent reads, goes to your model, hosted at openrouter\.ai\./u);
+    const LOCAL = 'http://localhost:11434/v1', HOSTED = 'https://api.openai.com/v1', THROUGH = 'https://openrouter.ai/api/v1';
+    assert.match(privacySaid(HOSTED), /What you say, and what the agent reads, goes to your model, hosted at api\.openai\.com\./u);
+    assert.match(privacyNote(HOSTED, null), /With a hosted model, it goes to that company\./u);
+    // OpenRouter passes it on: both are said, and no other host is taken for it.
+    for (const endpoint of [THROUGH, 'https://eu.openrouter.ai/api/v1']) {
+        assert.match(privacySaid(endpoint), /What you say, and what the agent reads, goes to OpenRouter and the model’s host\./u);
+        assert.match(privacyNote(endpoint, null), /All of it goes to OpenRouter and the model’s host, the company that runs the model there\./u);
+        assert.doesNotMatch(privacyNote(endpoint, null), /that company|on this machine keeps/u);
+    }
+    assert.doesNotMatch(privacySaid('https://notopenrouter.ai/v1'), /OpenRouter/u);
+    assert.match(privacyNote(null, null), /it goes to that company; through OpenRouter, to OpenRouter and the model’s host/u);
     assert.match(privacySaid(LOCAL), /your model runs here too/u);
     assert.doesNotMatch(privacySaid(null), /runs here|hosted at/u);
-    for (const endpoint of [HOSTED, LOCAL, null])
+    for (const endpoint of [HOSTED, THROUGH, LOCAL, null])
         assert.match(privacySaid(endpoint), /no Hatchling account or server, and no telemetry/u);
-    assert.match(privacyNote(HOSTED, null), /Your model is hosted at openrouter\.ai\. It gets what you say/u);
+    assert.match(privacyNote(HOSTED, null), /Your model is hosted at api\.openai\.com\. It gets what you say/u);
     assert.doesNotMatch(privacyNote(null, null), /Your model is/u);
     // Neither that secrets are taken out of what the model gets, nor that all of it is encrypted.
     assert.doesNotMatch(privacyNote(HOSTED, null), /redact|everything is encrypted/iu);

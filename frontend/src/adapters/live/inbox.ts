@@ -221,6 +221,9 @@ export class LiveInbox implements InboxPort {
         });
         return this.#reading;
     }
+    opened(): Promise<void> {
+        return this.#ready ? this.refresh() : Promise.resolve();
+    }
     async #read(): Promise<void> {
         const read = ++this.#reads;
         const reply = await this.#client.request(this.#nextId(), { action: 'list_inbox' });

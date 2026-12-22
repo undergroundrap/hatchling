@@ -342,17 +342,47 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     assert.equal(live.usage().kind, 'off');
     assert.equal(live.forgotten().kind, 'off');
 });
-test('how much is kept, and what was forgotten, are read again for a page that stays open (#526)', async () => {
-    const { client, live } = surface([listed(), moded('ask'), looped(), used(), forgot()]);
-    // Not connected, nothing is asked.
+test('how much is kept, and what was forgotten, are read for a page that shows them, once connected (#526)', async () => {
+    const { client, live } = surface([listed(), moded('ask'), looped(), used(), forgot(), used(), forgot()]);
+    const asked = from => client.sent.slice(from).map(action => action.op.op);
+    // Not connected, nothing is asked until it is.
     await live.measure();
     assert.deepEqual([client.sent.length, live.usage().kind], [0, 'unread']);
     client.set('ready');
     await flush();
-    const before = client.sent.length;
+    assert.deepEqual(asked(3), ['usage', 'recently_forgotten']);
     await live.measure();
-    assert.deepEqual(client.sent.slice(before).map(action => action.op.op), ['usage', 'recently_forgotten']);
+    assert.deepEqual(asked(5), ['usage', 'recently_forgotten']);
     assert.deepEqual([live.usage().kind, live.forgotten().kind], ['read', 'read']);
+});
+test('how much is kept is measured again once the app changes a memory, where a page has shown it, and on connecting again (#526)', async () => {
+    const done = result => memory({ result });
+    const ops = (client, from) => client.sent.slice(from).map(action => action.op.op);
+    const { client, live } = surface([listed(), moded('ask'), looped(), used(), forgot()]);
+    client.set('ready');
+    await flush();
+    await live.measure();
+    for (const [change, answers, asked] of [
+        [() => live.forget('user/a'), [done('forgotten'), listed(), used({ items: 3 })], ['forget', 'list', 'usage']],
+        [() => live.confirm('user/a'), [done('confirmed'), listed(), used()], ['confirm', 'list', 'usage']],
+        [() => live.restore('user/a'), [done('restored'), listed(), used(), forgot()], ['restore', 'list', 'usage', 'recently_forgotten']],
+        [() => live.saveDocument('# Memory', 'v1', true), [memory({ result: 'saved', kept: 1, changed: 0, forgotten: 0, text: '', version: 'v2' }), listed(), used()], ['save_document', 'list', 'usage']],
+        [async () => { live.observe({ body: { kind: 'confirmation_decided' } }); await flush(); }, [listed(), used(), forgot()], ['list', 'usage', 'recently_forgotten']],
+        // What was asked for while the connection was lost is read as it opens again.
+        [async () => { client.set('reconnecting'); await live.measure(); client.set('ready'); await flush(); }, [listed(), moded('ask'), looped(), used({ items: 7 }), forgot()], ['list', 'mode', 'loop', 'usage', 'recently_forgotten']],
+    ]) {
+        const from = client.sent.length;
+        client.answers.push(...answers);
+        await change();
+        assert.deepEqual(ops(client, from), asked);
+    }
+    assert.equal(live.usage().items, 7);
+    // Never shown, it isn't measured.
+    const quiet = surface([listed(), moded('ask'), looped(), done('forgotten'), listed()]);
+    quiet.client.set('ready');
+    await flush();
+    await quiet.live.forget('user/a');
+    assert.deepEqual([ops(quiet.client, 3), quiet.live.usage().kind], [['forget', 'list'], 'unread']);
 });
 test('what the agent forgot reads in the page\'s words, and restoring reads both lists again (WO-068)', async () => {
     const day = 86400;
