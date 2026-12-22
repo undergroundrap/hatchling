@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_tool_says_what_it_is_and_what_it_takes() {
-        let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (stream, _other) = UnixStream::pair().unwrap();
         let running = Running::new();
         let tool = TryBreaksTool::new(&stream, &running);
         assert_eq!(tool.name(), "try_breaks");
