@@ -99,8 +99,33 @@ RING = """() => {
 }"""
 STATES = (
     ({'phase': 'getting_ready'}, 'starting', 'ready'), ({'phase': 'listening'}, 'listening', 'Listening'), ({'phase': 'listening', 'muted': True}, 'muted', 'You’re muted'),
-    ({'phase': 'working'}, 'working', 'Working on it'), ({'phase': 'speaking'}, 'speaking', 'Speaking'), ({'phase': 'speaking', 'muted': True}, 'speaking', 'Speaking'),
+    ({'phase': 'working'}, 'working', 'Working on it'), ({'phase': 'speaking'}, 'speaking', 'Speaking'), ({'phase': 'speaking', 'muted': True}, 'speaking', 'Speaking. You’re muted.'),
 )
+# As long as what the broker can say wasn't sent: 16 KiB.
+LONGEST = ('could you move the meeting with the design people to Thursday afternoon ' * 300)[:16 * 1024]
+# The page, the window, and what's beside or over the page.
+PLACES = (
+    ('chat', 1160, 400, 'list panel'), ('chat', 1101, 400, 'document'), ('chat', 820, 400, 'list'), ('goals', 1020, 800, 'document'),
+    ('chat', 1280, 800, ''), ('chat', 1280, 360, ''), ('chat', 1280, 250, ''), ('chat', 820, 1100, 'panel'), ('goals', 900, 300, ''), ('chat', 1280, 800, 'whole document'), ('chat', 640, 400, ''),
+    ('chat', 390, 844, ''), ('chat', 390, 510, ''), ('chat', 390, 844, 'panel'), ('chat', 390, 844, 'document'), ('goals', 390, 844, ''), ('chat', 320, 400, ''),
+)
+# What of the call's ring and buttons isn't wholly in the window and in the note, or lies under something; and what the words' own place is like.
+REACH = """() => {
+    const note = document.querySelector('.call-note'), words = note.querySelector('.call-words'), wrong = [], outer = note.getBoundingClientRect();
+    for (const sought of ['.call-ring', '#call-mute', '#call-hush', '#call-end']) {
+        const node = note.querySelector(sought);
+        if (!node)
+            continue;
+        const { left, top, right, bottom } = node.getBoundingClientRect();
+        if (left < Math.max(0, outer.left) || top < Math.max(0, outer.top) || right > Math.min(innerWidth, outer.right) || bottom > Math.min(innerHeight, outer.bottom))
+            wrong.push(`${sought} is cut off: ${[left, top, right, bottom].map(Math.round)}`);
+        if (!node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)))
+            wrong.push(`${sought} is under something`);
+    }
+    if (note.scrollHeight > note.clientHeight + 1)
+        wrong.push('the note itself scrolls');
+    return { wrong, form: note.dataset.form, words: words.clientHeight, share: words.clientWidth / (note.clientWidth - 32), scrolls: words.scrollHeight > words.clientHeight, end: ['left', 'top'].map(side => Math.round(note.querySelector('#call-end').getBoundingClientRect()[side])) };
+}"""
 PANEL = "open => { window.__app.ui.contextOpen = open; window.__app.render(); }"
 # How far the halo is from being still, and whether the ring turns.
 MOVES = """() => {
@@ -328,6 +353,69 @@ class CallTests(unittest.TestCase):
                 self.page.keyboard.press('Tab')
                 self.assertEqual(self.focused(), name)
 
+    def go(self, route, width, height, beside):
+        self.page.evaluate('() => window.__app.dock.close()')
+        self.page.set_viewport_size({'width': width, 'height': height})
+        self.page.evaluate("""([route, list, panel]) => {
+            const app = window.__app;
+            app.state.settings.keepChatPanelVisible = list;
+            Object.assign(app.ui, { navOpen: list, contextOpen: panel });
+            app.navigate(route, route === 'chat' ? 'main' : undefined);
+            app.render();
+        }""", [route, 'list' in beside, 'panel' in beside])
+        if 'document' in beside:
+            self.page.evaluate(DOCUMENT if 'whole' in beside else DOCUMENT.replace('true', 'false'))
+        self.page.wait_for_timeout(60)
+
+    def test_the_buttons_are_in_sight_however_much_is_said(self):
+        for place in PLACES:
+            self.go(*place)
+            for words in (LONGEST[:110], LONGEST[:400], LONGEST):
+                for muted in (False, True):
+                    self.told(phase='speaking', muted=muted, unsent=words)
+                    reach = self.page.evaluate(REACH)
+                    self.assertEqual(reach['wrong'], [], (place, len(words)))
+                    self.assertGreaterEqual(reach['words'], 20, (place, len(words)))
+                    self.assertGreaterEqual(reach['share'], .5, (place, 'the words are squeezed beside the buttons'))
+            self.assertTrue(reach['scrolls'], place)
+            self.told(phase='listening', muted=False, unsent=None)
+            self.mutes()
+
+    def test_hang_up_is_in_one_place_all_through_a_call(self):
+        for place in PLACES:
+            self.go(*place)
+            ends = {}
+            for phase in ('microphone', 'starting', 'getting_ready', 'listening', 'working', 'speaking'):
+                for words in (None, LONGEST[:110]):
+                    self.told(phase=phase, muted=False, unsent=words)
+                    ends[f'{phase} {words is not None}'] = tuple(self.page.evaluate(REACH)['end'])
+            self.assertEqual(len(set(ends.values())), 1, (place, ends))
+
+    def test_the_words_stay_where_they_were_scrolled_to(self):
+        top = '() => document.querySelector(".call-words").scrollTop'
+        for place in PLACES:
+            self.go(*place)
+            self.told(phase='working', unsent=LONGEST)
+            self.page.locator('.call-words').evaluate('node => { node.scrollTop = 60; }')
+            for again in (lambda: self.page.evaluate(SAY, 'More.') if place[0] == 'chat' else None, lambda: self.told(phase='speaking'), lambda: self.told(muted=True), lambda: self.page.evaluate('() => window.__app.render()')):
+                again()
+                self.assertEqual(self.page.evaluate(top), 60, place)
+            self.told(unsent='others ' * 300, muted=False)
+            self.assertEqual(self.page.evaluate(top), 0, 'other words start at their top')
+
+    def test_the_keyboard_reaches_words_that_scroll_and_passes_others(self):
+        self.go('chat', 1160, 400, 'list panel')
+        self.told(phase='speaking', unsent=LONGEST)
+        self.page.locator('#call-end').focus()
+        self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'call-words')
+        self.told(phase='listening')
+        self.assertEqual(self.focused(), 'call-words')
+        self.told(unsent=None)
+        self.page.locator('#call-end').focus()
+        self.page.keyboard.press('Tab')
+        self.assertNotEqual(self.focused(), 'call-words')
+
     def test_a_chat_list_over_the_page_does_not_cover_the_note(self):
         show = '([list, kept]) => { const app = window.__app; app.state.settings.keepChatPanelVisible = kept; app.ui.navOpen = list; app.render(); }'
         for width in (1024, 1184, 1384, 1624):
@@ -375,7 +463,7 @@ class CallTests(unittest.TestCase):
             self.page.locator('main').evaluate("node => { node.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); node.scrollTop = 120; }")
             self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 120)
             self.told(phase='working')
-            self.assertGreater(self.page.locator('main').evaluate('node => node.scrollTop'), 0, route)
+            self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 120, route)
 
     def test_another_list_starts_at_its_top(self):
         self.page.set_viewport_size({'width': 900, 'height': 400})

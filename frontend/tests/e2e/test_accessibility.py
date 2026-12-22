@@ -189,6 +189,7 @@ STATES = {
     'a call': CALL + "call({ kind: 'on', phase: 'speaking', muted: false, unsent: 'words not sent' });",
     'a call, listening': CALL + "call({ kind: 'on', phase: 'listening', muted: false, unsent: null });",
     'a call, muted': CALL + "call({ kind: 'on', phase: 'working', muted: true, unsent: '' });",
+    'a call with much to read': CALL + "call({ kind: 'on', phase: 'speaking', muted: true, unsent: 'words not sent '.repeat(400) });",
     'a call beside the side panel': CALL + "app.ui.contextOpen = true; call({ kind: 'on', phase: 'speaking', muted: false, unsent: null });",
     'a call beside a document': CALL + "app.dock.open('A document', Object.assign(document.createElement('p'), { textContent: 'Its words.' })); call({ kind: 'on', phase: 'listening', muted: true, unsent: null });",
     'a call on another page': CALL + "app.navigate('goals'); call({ kind: 'on', phase: 'working', muted: false, unsent: null });",

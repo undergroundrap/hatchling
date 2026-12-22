@@ -1,17 +1,24 @@
 /* A call that's on (#1376): the agent's picture in its ring, the round buttons, and the words. Three forms, which
    features/chat/call.ts picks by the room there is: a card beside the page, the phone's picture over the chat, a row. */
 :root { --call-card: 184px; --call-side: calc(var(--call-card) + var(--space-3) + var(--space-4)); }
-.call-on { --call-ring: 56px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); max-height: 60dvh; overflow: hidden auto; border-radius: var(--radius-lg); background: var(--surface); color: var(--muted); font-size: var(--text-sm); line-height: 1.45; }
-.call-on > [role='status'] { grid-area: 1 / 2; min-width: 0; overflow-wrap: anywhere; }
+.call-on { --call-ring: 56px; display: grid; grid-template: auto minmax(0, 1fr) / auto minmax(0, 1fr) auto; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-4); max-height: 60dvh; container: call / inline-size; border-radius: var(--radius-lg); background: var(--surface); color: var(--muted); font-size: var(--text-sm); line-height: 1.45; }
+/* Only the words scroll: the picture and the buttons are always in sight. */
+.call-on > * { grid-row: 1 / 3; }
+.call-words { grid-column: 2; align-self: center; min-width: 0; min-height: 0; max-height: 100%; overflow: hidden auto; overflow-wrap: anywhere; }
+.call-words:focus-visible { outline-offset: -2px; }
+.call-words > [role='status'] { display: block; }
 .call-unsent { display: block; margin-top: var(--space-1); color: var(--text); }
 /* Mute, stop and hang up each keep their place, whichever of them are there. */
-.call-controls { display: grid; grid-template-columns: repeat(3, var(--control-touch)); gap: var(--space-3); }
+.call-controls { margin-block: calc((var(--call-ring) - var(--control-touch)) / 2); display: grid; grid-template-columns: repeat(3, var(--control-touch)); gap: var(--space-3); }
+.call-on > :is(.call-ring, .call-controls) { align-self: start; }
+/* At the foot of what it lies over it grows upwards. */
+#call-root > .call-on { grid-template-rows: minmax(0, 1fr) auto; }
+#call-root > .call-on > :is(.call-ring, .call-controls) { align-self: end; }
 .call-control.icon-button { position: relative; width: var(--control-touch); height: var(--control-touch); border: 1px solid var(--muted); color: var(--text); }
 .call-control.icon-button:hover { background: var(--surface-control); }
 #call-hush { grid-area: 1 / 2; }
 #call-hush > svg { fill: currentColor; }
 #call-end { grid-area: 1 / 3; border-color: transparent; background: var(--danger); color: var(--bg); }
-#call-end:only-child { grid-column: 2; }
 #call-end > svg { transform: rotate(135deg); }
 #call-end:hover { background: color-mix(in srgb, var(--danger) 88%, var(--text)); }
 .call-control.is-muted, .call-control.is-muted:hover { background: var(--text); color: var(--bg); }
@@ -37,11 +44,13 @@
 .main-region.has-pause-notice > .call-on { margin: var(--space-3) var(--space-4) 0; }
 /* The phone's: the picture where the small round one is without a call, a little larger. */
 .call-on[data-form='top'] { --call-ring: 84px; }
-.call-on:is([data-form='top'], [data-form='card']) { display: flex; flex-direction: column; text-align: center; text-wrap: balance; }
+.call-on:is([data-form='top'], [data-form='card']) { display: flex; flex-direction: column; align-items: center; text-align: center; text-wrap: balance; }
+.call-on:is([data-form='top'], [data-form='card']) > :is(.call-ring, .call-controls) { align-self: auto; flex: 0 0 auto; margin-block: 0; }
+.call-on:is([data-form='top'], [data-form='card']) > .call-words { align-self: auto; max-height: none; }
 .main-region.has-pause-notice > .call-on[data-form='top'] { top: 0; margin: 0; padding: var(--space-3) var(--space-4); background: var(--bg); border-radius: 0; }
 [data-form='top'] .call-muted-mark { border-color: var(--bg); }
 /* The card: the page keeps clear of it, and the chat moves over no more than it must. */
-.call-on[data-form='card'] { --call-ring: 120px; width: var(--call-card); max-height: calc(100dvh - 2 * var(--space-4)); padding: var(--space-4) var(--space-3); gap: var(--space-4); }
+.call-on[data-form='card'] { --call-ring: clamp(56px, 100dvh - 232px, 120px); width: var(--call-card); max-height: calc(100dvh - 2 * var(--space-4)); padding: var(--space-4) var(--space-3); gap: var(--space-4); }
 .main-region[data-call='card'] { display: grid; grid-template: auto auto 1fr / minmax(0, 1fr) var(--call-side); }
 .main-region[data-call='card'] > * { grid-column: 1; min-width: 0; }
 .main-region[data-call='card'] > .mobile-page-toolbar { grid-row: 1; }
@@ -55,7 +64,15 @@
 .conversation-toolbar > .call-button { margin-left: auto; background: var(--composer-bg); color: var(--text); }
 .conversation-toolbar > .call-button:hover { background: var(--surface-control); }
 @media (min-width: 801px) and (pointer: coarse) { .conversation-toolbar > .call-button { width: var(--control-touch); height: var(--control-touch); } }
-@media (max-width: 600px) {
-  .call-on:not([data-form='top']) > .call-ring { grid-row: 1 / 3; }
-  .call-on:not([data-form='top']) > .call-controls { grid-area: 2 / 2; }
+/* A row too narrow for its words beside the buttons has them under these, or over them at the foot of the window. */
+@container call (max-width: 480px) {
+  .call-on > .call-controls { grid-area: 1 / 2; }
+  .call-on > .call-words { grid-row: 2; }
+  #call-root > .call-on > .call-controls { grid-row: 2; }
+  #call-root > .call-on > .call-words { grid-row: 1; }
+}
+/* The narrowest phone's: 44px buttons still, closer together. */
+@container call (max-width: 230px) {
+  .call-on:not([data-form='top'], [data-form='card']) > * { --call-ring: 40px; }
+  .call-on:not([data-form='top'], [data-form='card']) > .call-controls { gap: var(--space-1); }
 }

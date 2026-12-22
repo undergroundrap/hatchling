@@ -1,5 +1,6 @@
 import { pauseNote } from './pause-note.js';
-import { callForm, callNote } from '../features/chat/call.js';
+import { callForm, callNote, reachWords } from '../features/chat/call.js';
+import { endRing } from '../features/chat/call-ring.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { whenBackInView } from './back-in-view.js';
@@ -259,7 +260,7 @@ export class App implements AppContext {
             // As it was, until this page's width is known: what was scrolled is put back before that.
             const form = this.root.querySelector<HTMLElement>('.main-region')?.dataset['call'];
             if (isOnCall && form !== undefined)
-                main.dataset['call'] = form;
+                main.dataset['call'] = onCall.dataset['form'] = form;
         }
         switch (this.ui.route) {
             case 'chat':
@@ -339,6 +340,8 @@ export class App implements AppContext {
         replacePreservingFocus(this.callRoot, ...(isCovered ? [onCall] : []));
         // What the note lies over keeps that much room at its end, so nothing stays under it.
         document.documentElement.style.setProperty('--call-room', `${isCovered && !isBeside ? onCall.offsetHeight : 0}px`);
+        if (onCall !== null)
+            reachWords(onCall);
         this.callSize?.disconnect();
         if (isOnCall)
             this.callSize?.observe(main);
@@ -625,6 +628,7 @@ export class App implements AppContext {
         const form = callForm({ width: innerWidth, height: innerHeight, room: main.clientWidth, isChat: main.querySelector(':scope > .chat-view') !== null });
         main.dataset['call'] = form;
         note.dataset['form'] = form;
+        reachWords(note);
     }
     /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
     private readonly lookAtChat = (): void => {
@@ -760,6 +764,7 @@ export class App implements AppContext {
         window.removeEventListener('offline', this.networkChanged);
         this.chatSize?.disconnect();
         this.callSize?.disconnect();
+        endRing(this);
         this.disposeTooltips();
         this.disposeMenus();
         this.dock.dispose();

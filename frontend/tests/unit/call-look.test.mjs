@@ -46,22 +46,23 @@ function pass(count) {
     }
 }
 const { callButton, callForm, callNote } = await import('../../dist/app/features/chat/call.js');
+const { App } = await import('../../dist/app/app/controller.js');
 const { ringOf } = await import('../../dist/app/features/chat/call-ring.js');
 const on = fields => ({ kind: 'on', phase: 'listening', muted: false, unsent: null, ...fields });
 /** A call on the chat's page, with what's drawn of it, how often its level was asked, and the ring's own parts. */
-function call(first = {}, route = 'chat') {
+function call(first = {}, route = 'chat', app = ctx => ctx) {
     [reduced.matches, document.hidden] = [false, false];
     // A test that leaves its call on leaves nothing to the next one.
     [document, reduced].forEach(told => told.listeners.clear());
     classes.clear();
     frames = new Map();
     const made = { view: on(first), loud: 0, reads: 0, renders: 0 };
-    const ctx = {
+    const ctx = app({
         call: { current: () => made.view, takes: () => true, level: () => { made.reads++; return made.loud; } },
         ui: { route, chatId: 'main', contextOpen: false }, dock: { isOpen: false }, render: () => { made.renders++; },
         state: { settings: { avatar: '', name: 'Hatchling' }, tasks: [], goals: [], threads: [], browserTasks: [], messages: [] },
         delivery: { connection: { kind: 'ready' } }, approvals: { pending: () => [] },
-    };
+    });
     const draw = (fields = {}) => {
         made.view = 'kind' in fields ? fields : on({ ...made.view, ...fields });
         made.note = callNote(ctx);
@@ -194,6 +195,31 @@ test('seen again, or with motion wanted again, it goes on; and an ended call lis
     one.draw({ kind: 'none' });
     assert.equal(document.listeners.size, before - 1);
     assert.equal(call().halo === one.halo, false, 'the next call has its own');
+});
+test('the app that goes away takes the ring’s frames and listeners with it', () => {
+    // Everything else of an app's, for its own `dispose` to put away.
+    const rest = new Proxy(function () { }, { get: () => rest, apply: () => rest });
+    globalThis.window = rest;
+    for (const phase of ['speaking', 'working']) {
+        let leaving = false;
+        const one = call({ phase }, 'chat', ctx => new Proxy(ctx, { get: (known, name) => ['call', 'ui', 'state', 'dock', 'delivery', 'approvals'].includes(name) && !leaving ? known[name] : rest }));
+        one.loud = 1;
+        pass(5);
+        assert.deepEqual([document.listeners.size, reduced.listeners.size], [1, 1]);
+        leaving = true;
+        App.prototype.dispose.call(one.ctx);
+        assert.equal(one.halo.isConnected, true, 'the page may be left as it was');
+        const { reads } = one;
+        pass(20);
+        assert.deepEqual([one.reads, frames.size, one.turn.playState, document.listeners.size, reduced.listeners.size], [reads, 0, 'idle', 0, 0]);
+    }
+    delete globalThis.window;
+});
+test('muted while it speaks, it says so, and not that it will listen again', () => {
+    const one = call();
+    const said = fields => one.draw(fields).all.find(node => node.attributes.get('role') === 'status').childNodes[0].data;
+    assert.equal(said({ phase: 'speaking', muted: true }), 'Speaking. You’re muted.');
+    assert.equal(said({ phase: 'speaking', muted: false }), 'Speaking. It isn’t listening until it’s done.');
 });
 test('the picture opens the agent’s panel where the small round one does, and elsewhere is only a picture', () => {
     const one = call();

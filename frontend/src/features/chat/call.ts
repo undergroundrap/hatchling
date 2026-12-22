@@ -21,6 +21,7 @@ const DOING: Readonly<Record<CallPhase, string>> = {
 const MUTED: Readonly<Partial<Record<CallPhase, string>>> = {
     listening: 'You’re muted.',
     working: 'Working on it. You’re muted.',
+    speaking: 'Speaking. You’re muted.',
 };
 /** Where the keyboard goes from what goes away as it's used: never to a button, or the next press of the same key would use that. */
 const NEXT = 'call-note main artifact-dock-title';
@@ -63,6 +64,12 @@ function picture(ctx: AppContext): HTMLElement {
     const source = avatarSource(ctx);
     return offersAgent(ctx) ? leadsOn(floatingAgent(ctx, source), 'call-picture') : h('img', { class: 'call-portrait', src: source, alt: '' });
 }
+/** Words too long for their place can be scrolled with the keyboard too, and others aren't a stop on its way. */
+export function reachWords(note: HTMLElement): void {
+    const words = note.querySelector<HTMLElement>('.call-words');
+    if (words !== null)
+        words.tabIndex = words.scrollHeight > words.clientHeight ? 0 : -1;
+}
 /** The call that's on, or why the last one ended: on every page, as the microphone is open on all of them. */
 export function callNote(ctx: AppContext): HTMLElement | null {
     const port = ctx.call;
@@ -79,5 +86,7 @@ export function callNote(ctx: AppContext): HTMLElement | null {
     const mute = view.phase === 'microphone' ? null : leadsOn(iconButton('mic', view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), `call-control${view.muted ? ' is-muted' : ''}`), 'call-mute');
     const hush = view.phase === 'speaking' ? leadsOn(iconButton('stop', 'Stop speaking', () => port.hush(), 'call-control'), 'call-hush') : null;
     const end = leadsOn(iconButton('phone', 'End call', () => port.end(), 'call-control'), 'call-end');
-    return note('call-on', callRing(ctx, port, view, picture(ctx)), h('div', { class: 'call-controls' }, mute, hush, end), h('span', { role: 'status' }, doing, unsent));
+    // Only the words scroll. Other words not sent start at their top again.
+    const words = leadsOn(h('div', { class: 'call-words', role: 'group', 'aria-label': 'What the call is doing', tabindex: -1, 'data-scroll': `call-words ${view.unsent ?? ''}` }, h('span', { role: 'status' }, doing, unsent)), 'call-words');
+    return note('call-on', callRing(ctx, port, view, picture(ctx)), h('div', { class: 'call-controls' }, mute, hush, end), words);
 }
