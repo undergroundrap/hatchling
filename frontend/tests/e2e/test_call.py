@@ -341,7 +341,7 @@ class CallTests(unittest.TestCase):
         self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
         self.assertLessEqual(self.page.evaluate(LEFT), 1)
         for turn in range(4):
-            self.page.evaluate(SAY, f'{turn} beside: ' + 'words to fill a line or two of the chat ' * 4)
+            self.page.evaluate(SAY, f'{turn} beside: ' + 'words, and more than the place they were left at is up ' * 30)
             self.assertLessEqual(self.page.evaluate(LEFT), 1)
         self.page.evaluate('() => { window.__app.ui.navOpen = true; window.__app.render(); }')
         # Near its end, and new words come while a call's note takes some of the room.
