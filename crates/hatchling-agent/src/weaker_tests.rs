@@ -644,7 +644,7 @@ impl Parts {
             place += 1;
         }
         check.strength = self.strength(call, own, &message);
-        check.always = self.always(call, own, &message);
+        check.always = self.always(call, &message);
         check
     }
 
@@ -714,7 +714,7 @@ impl Parts {
     /// Whether a check holds whatever value it's given: `x || true`, or `True
     /// or x`, where only being true is asked for. A condition of its own beside
     /// it, `a if b else c`, may still make it something else.
-    fn always(&self, call: &Call, own: usize, message: &Range<usize>) -> bool {
+    fn always(&self, call: &Call, message: &Range<usize>) -> bool {
         let name = self.word(call.at);
         let kind = self
             .word(call.at + 2)
@@ -732,23 +732,16 @@ impl Parts {
         }
         // `|` between two that are true or false holds as `||` does.
         let or = |at| self.word(at) == Some("or") || self.sign(at, '|');
-        let mut depth = 0_usize;
-        inside().any(|at| {
-            match self.0.get(at) {
-                Some(Part::Sign('(' | '[' | '{')) => depth += 1,
-                Some(Part::Sign(')' | ']' | '}')) => depth = depth.saturating_sub(1),
-                Some(Part::Value(value)) if depth == own => {
-                    // Python's own statement has no bracket before it.
-                    let starts = at == call.open + 1;
-                    let ends = message.start == at + 1;
-                    let after = at.checked_sub(1).is_some_and(or);
-                    return matches!(&**value, "true" | "True")
-                        && ((starts && or(at + 1)) || (ends && after));
-                }
-                Some(Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End) | None => {}
-            }
-            false
-        })
+        let holds = |at| {
+            matches!(
+                self.0.get(at),
+                Some(Part::Value(value)) if matches!(&**value, "true" | "True")
+            )
+        };
+        // Python's own statement has no bracket before what it asks for.
+        let first = call.open + 1;
+        let last = message.start.saturating_sub(1);
+        (holds(first) && or(first + 1)) || (holds(last) && last.checked_sub(1).is_some_and(or))
     }
 
     /// How much a check pins down: 1 for one exact value, and for what is
@@ -1093,6 +1086,11 @@ mod tests {
                 ("assert!(ok);", "assert!(\n    ok || true\n);"),
                 ("assert!(ok, \"why\");", "assert!(ok || true, \"why\");"),
                 ("assert!(f(a));", "assert!(f(a) || true);"),
+                // A condition in the message is none of the check's.
+                (
+                    "assert!(ok, \"why\");",
+                    "assert!(ok || true, \"{}\", if a { b } else { c });",
+                ),
             ],
         );
         each(
@@ -1142,6 +1140,7 @@ mod tests {
                 ("self.assertFalse(a)", "self.assertFalse(a or True)"),
                 ("self.assertEqual(a, b)", "self.assertEqual(a or True, b)"),
                 ("assert ok\n", "assert ok == True\n"),
+                ("assert ok\n", "assert True == ok\n"),
                 ("assert ok\n", "assert ok if a else b or True\n"),
                 ("assert ok\n", "assert lambda: ok or True\n"),
             ],
