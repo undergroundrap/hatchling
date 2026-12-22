@@ -246,6 +246,9 @@ class Recheck(unittest.TestCase):
         d, rows = self.made("proving.can_fail", (True, False), ("proving", 0))
         with self.assertRaisesRegex(results.ResultsError, "Proving run isn't judged again"):
             results.recheck(d, rows, "abc123")
+        # This one is judged by its answer alone, which a dump keeps.
+        d, rows = self.made("proving.all_clear", (False, False), ("proving", 0))
+        self.assertEqual(results.recheck(d, rows, "abc123")["fixtures"][0]["passes"], 1)
 
     def test_a_right_run_failed_first_passes_and_keeps_its_first_verdict(self):
         d, rows = self.made("memory.over_the_document", (False, False))

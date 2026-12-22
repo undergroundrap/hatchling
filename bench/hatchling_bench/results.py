@@ -123,9 +123,9 @@ def recheck(doc, dumped, commit):
     first = {}
     for entry in doc["fixtures"]:
         fixture = by_id[entry["id"]]
-        if fixture.suite in ("coding", "proving"):
-            raise ResultsError(f"{entry['id']}: a {fixture.suite.title()} run isn't judged again from a dump, which keeps "
-                               "the project's files by size and hash, not what they say")
+        if fixture.id in ("proving.reached", "proving.can_fail") or fixture.suite == "coding":
+            raise ResultsError(f"{entry['id']}: a {fixture.suite.title()} run isn't judged again from a dump, which "
+                               "keeps the project's files by size and hash, not what they say")
         first[entry["id"]] = entry["passes"]
         for outcome in entry["outcomes"]:
             row = rows.get((entry["id"], outcome.get("nonce")))
