@@ -171,7 +171,14 @@ unless one is named), and up to 32 KiB on its standard input. A job gets a
 fixed environment (`PATH`, `HOME=/session/home`, `TMPDIR=/session`,
 `LANG=C.UTF-8`) and a process group of its own. Its home goes with the
 session, so nothing a job leaves there is read by a later session's jobs.
-At most four jobs run at once.
+At most four jobs run at once, for every run together. One asked for when
+all four places are taken waits in line, first come first served, for as
+long as its asker said it would wait, at most a minute for an agent
+session, and starts when its turn comes. Its time limit counts from then.
+One that gets no place in that time never starts, and neither does one
+asked for when 16 already wait: the answer says how many run at once and
+how many of them are the asker's own run's, and nothing more of the
+others. Whose a job is comes from its name, which the broker gives it.
 
 A job is over when its first process ends. Whatever that process left in
 its process group is killed with it, and a pipe held open outside the
@@ -477,7 +484,8 @@ the day it becomes the record of what ran with nobody watching.
 A session ends:
 
 - after one hour, whatever it is doing;
-- after fifteen minutes with no job, page, search, write or edit in hand;
+- after fifteen minutes with no job, page, search, write or edit in hand
+  (a job waiting for a place is in hand);
 - when a job that was stopped hasn't ended five seconds later;
 - when the supervisor isn't ready within 30 seconds, doesn't answer an
   ask within ten, closes, says something that can't be read, answers
@@ -490,7 +498,9 @@ A session ends:
 
 A connection that asked for a job and then closes, or sends more, is let
 go. Its job, once the supervisor has it, runs on to its end or its limit;
-one not yet given to the supervisor is dropped with it. A page whose
+one not yet given to the supervisor is dropped with it. The broker closes
+its own when the agent session it asks for is closed, or sends more, so a
+job still in line when its run ends never starts. A page whose
 asker has gone before the supervisor was asked for it isn't asked for.
 
 It always ends the same way: the launcher is stopped and confirmed

@@ -1337,6 +1337,9 @@ impl Spawner {
     /// The call waits for the job to end for as long as it says. A job
     /// still running then is answered as running, and runs on to its
     /// limit, where it is stopped: every process in its group is killed.
+    /// With as many jobs running as may, it first waits for a place, in
+    /// the same time. Without one by then, the job is refused and never
+    /// starts.
     ///
     /// The Room is kept for the next job: one session, started by the
     /// first job, lasts until it has been idle for fifteen minutes or
@@ -1353,8 +1356,24 @@ impl Spawner {
     /// Returns a refusal, or a failure of admission or communication. A
     /// failure that ends the session is returned once the Room is down.
     pub fn room_run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String> {
+        self.room_run_for(run, None)
+    }
+
+    /// As [`Self::room_run`], for whoever is at the other end of `caller`:
+    /// once they hang up, or say more, nothing here waits, and the spawner
+    /// sees its own connection close. A job still waiting for a place then
+    /// never starts.
+    pub(crate) fn room_run_for(
+        &self,
+        run: &RoomRun,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
         crate::room_job::check(run)?;
-        self.room_job_asked(&Request::RoomRun { run: run.clone() }, run.wait_secs)
+        self.room_job_asked(
+            &Request::RoomRun { run: run.clone() },
+            run.wait_secs,
+            caller,
+        )
     }
 
     /// Says how the Room job `job` is, waiting up to `wait_secs` for it
@@ -1368,7 +1387,7 @@ impl Spawner {
             job: job.clone(),
             wait_secs,
         };
-        self.room_job_asked(&request, wait_secs)
+        self.room_job_asked(&request, wait_secs, None)
     }
 
     /// Stops the Room job `job`: every process in its group is killed.
@@ -1378,7 +1397,7 @@ impl Spawner {
     ///
     /// When there is no job by that name, or the spawner can't be asked.
     pub fn room_stop(&self, job: &JobId) -> Result<RoomJobAnswer, String> {
-        self.room_job_asked(&Request::RoomStop { job: job.clone() }, 0)
+        self.room_job_asked(&Request::RoomStop { job: job.clone() }, 0, None)
     }
 
     /// Hands back a kept piece of what the Room job `job`, which is
@@ -1650,14 +1669,23 @@ impl Spawner {
     }
 
     /// Asks the spawner about a Room job, and waits for its answer past
-    /// the wait the request itself asks for.
-    fn room_job_asked(&self, request: &Request, wait_secs: u32) -> Result<RoomJobAnswer, String> {
+    /// the wait the request itself asks for: for as long as `caller`, when
+    /// there is one, is there to hear it.
+    fn room_job_asked(
+        &self,
+        request: &Request,
+        wait_secs: u32,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
         let connection = self.connect().map_err(|error| error.to_string())?;
         let patience = ROOM_DISK_TIMEOUT.saturating_add(Duration::from_secs(u64::from(wait_secs)));
         connection
             .set_read_timeout(Some(patience))
             .map_err(|error| error.to_string())?;
         send(&connection, request).map_err(|error| error.to_string())?;
+        if let Some(caller) = caller {
+            answered_first(&connection, caller, patience)?;
+        }
         match receive(&connection).map_err(|error| error.to_string())? {
             Reply::RoomJob { started, job } => Ok(RoomJobAnswer { started, job }),
             Reply::Refused { reason } => Err(reason),
@@ -1976,6 +2004,24 @@ fn send(stream: &UnixStream, message: &impl Serialize) -> Result<(), Error> {
         reason: format!("cannot write a message: {e}"),
     })?;
     write_frame(stream, &bytes).map_err(gone)
+}
+
+/// Waits until `answering` has an answer to read, for as long as
+/// `patience`. `Err` when it has none by then, or when `caller` hangs up or
+/// says more first: a caller says nothing while it waits for its own
+/// answer, so what it does then is leave.
+fn answered_first(
+    answering: &UnixStream,
+    caller: &UnixStream,
+    patience: Duration,
+) -> Result<(), String> {
+    let ready = hatchling_sys::wait_readable_for(&[answering.as_fd(), caller.as_fd()], patience)
+        .map_err(|error| error.to_string())?;
+    match ready.as_slice() {
+        [true, ..] => Ok(()),
+        [_, true] => Err(String::from(crate::room_session::REQUESTER_GONE)),
+        _ => Err(String::from("the spawner gave no answer in time")),
+    }
 }
 
 /// Reads one reply.
@@ -3903,7 +3949,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             use crate::room_ops::Rooms;
             // A check's refusal is said before a run is sent (`room_ops`),
             // so through the Room it is only a failure (#570).
-            let refused = Rooms::run(&spawner, &run("j", &["./relative"])).unwrap_err();
+            let refused = Rooms::run(&spawner, &run("j", &["./relative"]), None).unwrap_err();
             assert_eq!(refused, crate::room_session::UNSAID);
             for asked in [
                 Rooms::job(&spawner, &job("j"), 0),
@@ -5292,7 +5338,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             replace: false,
         };
         let told = [
-            Rooms::run(&spawner, &crate::room_job::tests::run("a", &["true"])).map(|_| ()),
+            Rooms::run(&spawner, &crate::room_job::tests::run("a", &["true"]), None).map(|_| ()),
             Rooms::page(&spawner, "/workspace/a", 1, 10).map(|_| ()),
             Rooms::search(&spawner, &search).map(|_| ()),
             Rooms::change(&spawner, &change).map(|_| ()),
@@ -5315,7 +5361,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         let gone = Spawner::over(ours);
         let job = crate::room_job::tests::job("a");
         let told = [
-            Rooms::run(&gone, &crate::room_job::tests::run("a", &["true"])).map(|_| ()),
+            Rooms::run(&gone, &crate::room_job::tests::run("a", &["true"]), None).map(|_| ()),
             Rooms::job(&gone, &job, 0).map(|_| ()),
             Rooms::stop(&gone, &job).map(|_| ()),
             Rooms::output(&gone, &job, Stream::Stdout, End::Head).map(|_| ()),
@@ -5330,6 +5376,84 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 said,
                 Err(String::from(crate::room_session::UNSAID)),
                 "ask {asked} of a spawner gone"
+            );
+        }
+    }
+
+    /// A session that is hung up on while its command waits for a place
+    /// waits no longer itself: its ask of the spawner is hung up on in
+    /// turn, which is how the spawner knows not to start it. One that is
+    /// still there is given its answer.
+    #[test]
+    fn a_job_is_let_go_when_the_session_that_asked_for_it_is_hung_up_on() {
+        use crate::room_ops::Rooms;
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let spawner = Spawner::over(ours);
+        let wanted = crate::room_job::tests::run("j-1", &["true"]);
+        for stays in [true, false] {
+            let (agent, session) = UnixStream::pair().unwrap();
+            let (told, hung_up) = std::thread::scope(|scope| {
+                let asked = scope.spawn(|| Rooms::run(&spawner, &wanted, Some(&session)));
+                let stream = UnixStream::from(hatchling_sys::net::recv_fd(theirs.as_fd()).unwrap());
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let request: Request =
+                    serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                assert!(matches!(request, Request::RoomRun { run } if run == wanted));
+                if stays {
+                    let answer = crate::room_session::tests::stood_in(1, "j-1");
+                    send(&stream, &room_job_reply(Ok(answer))).unwrap();
+                } else {
+                    // The socket itself is ended: another test's forked
+                    // child may hold a copy of this end for a moment.
+                    agent.shutdown(std::net::Shutdown::Both).unwrap();
+                }
+                let hung_up = (&stream).read(&mut [0_u8; 1]).map_err(|error| error.kind());
+                // One that still waits is answered by this end closing.
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                (asked.join().unwrap(), hung_up)
+            });
+            assert_eq!(hung_up, Ok(0), "its ask wasn't let go, stays: {stays}");
+            let expected = if stays {
+                Ok(crate::room_session::tests::stood_in(1, "j-1"))
+            } else {
+                Err(String::from(crate::room_session::REQUESTER_GONE))
+            };
+            assert_eq!(told, expected, "stays: {stays}");
+        }
+    }
+
+    /// An answer that is there is read, though its caller has gone too, and
+    /// a spawner that says nothing isn't waited for without end.
+    #[test]
+    fn an_answer_that_is_there_is_read_whoever_has_gone() {
+        for (answers, leaves, expected) in [
+            (true, false, Ok(())),
+            (true, true, Ok(())),
+            (
+                false,
+                true,
+                Err(String::from(crate::room_session::REQUESTER_GONE)),
+            ),
+            (
+                false,
+                false,
+                Err(String::from("the spawner gave no answer in time")),
+            ),
+        ] {
+            let (spawner, answering) = UnixStream::pair().unwrap();
+            let (agent, caller) = UnixStream::pair().unwrap();
+            if answers {
+                std::io::Write::write_all(&mut &spawner, b"x").unwrap();
+            }
+            if leaves {
+                agent.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            assert_eq!(
+                answered_first(&answering, &caller, Duration::from_millis(20)),
+                expected,
+                "answers: {answers}, leaves: {leaves}"
             );
         }
     }

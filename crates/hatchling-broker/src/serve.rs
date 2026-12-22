@@ -1022,7 +1022,7 @@ fn serve_session(
     let earlier = (run_cell.is_some() && crate::room_ops::attended(config))
         .then(|| crate::conversation_store::ConversationStore::of(config, key))
         .flatten();
-    let mut room = crate::room_ops::RoomSession::new(config)
+    let mut room = crate::room_ops::RoomSession::new(config, stream)
         .handing(crate::hand_over::Handing::new(
             config,
             key,

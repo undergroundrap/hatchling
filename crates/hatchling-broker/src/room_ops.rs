@@ -18,6 +18,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::net::UnixStream;
 
 use hatchling_core::room::{
     Captured, End, Ended, Found, JobId, Page, Stream, WORKSPACE, check_page, check_search,
@@ -44,8 +45,8 @@ pub(crate) const NO_ROOM: &str = "there is no computer on this install";
 
 /// What runs a command in the Room: the spawner, or a stand-in for it.
 pub(crate) trait Rooms {
-    /// As [`crate::spawner::Spawner::room_run`].
-    fn run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String>;
+    /// As [`crate::spawner::Spawner::room_run_for`].
+    fn run(&self, run: &RoomRun, caller: Option<&UnixStream>) -> Result<RoomJobAnswer, String>;
     /// As [`crate::spawner::Spawner::room_job`].
     fn job(&self, job: &JobId, wait_secs: u32) -> Result<RoomJobAnswer, String>;
     /// As [`crate::spawner::Spawner::room_stop`].
@@ -67,8 +68,8 @@ pub(crate) trait Rooms {
 /// The real Room's answers, each failure in words the agent may be told
 /// ([`for_the_agent`], #570).
 impl Rooms for crate::spawner::Spawner {
-    fn run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String> {
-        self.room_run(run).map_err(for_the_agent)
+    fn run(&self, run: &RoomRun, caller: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
+        self.room_run_for(run, caller).map_err(for_the_agent)
     }
 
     fn job(&self, job: &JobId, wait_secs: u32) -> Result<RoomJobAnswer, String> {
@@ -155,6 +156,9 @@ pub(crate) struct RoomSession<'r> {
     attended: bool,
     /// What runs its commands, where there is something to.
     rooms: Option<&'r dyn Rooms>,
+    /// The session's own connection: once it is hung up on, a command it
+    /// asked for and that has no place in the Room yet is let go.
+    caller: Option<&'r UnixStream>,
     /// What every name this session gives a command starts with.
     stem: String,
     /// How many commands it has named.
@@ -195,9 +199,13 @@ impl<'r> RoomSession<'r> {
     /// The Room for a session under `config`, asked through the broker's
     /// spawner. A session's person is there in a chat, as for its web
     /// and its activity.
-    pub(crate) fn new(config: &Config) -> Self {
+    ///
+    /// The session is asked on `caller`. A command that waits for a place
+    /// in the Room is let go once that is hung up on: nothing would hear
+    /// how it came out, so it must not start.
+    pub(crate) fn new(config: &Config, caller: &'r UnixStream) -> Self {
         let rooms = crate::spawner::spawner().map(|spawner| -> &dyn Rooms { spawner });
-        Self::over_rooms(
+        let mut session = Self::over_rooms(
             attended(config),
             rooms,
             // A name's stem is short for a model to say again, and unlike
@@ -206,7 +214,9 @@ impl<'r> RoomSession<'r> {
             crate::approval::random_hex("j")
                 .ok()
                 .and_then(|hex| hex.get(..9).map(str::to_owned)),
-        )
+        );
+        session.caller = Some(caller);
+        session
     }
 
     /// The Room `rooms` for a session that is `attended`, naming its
@@ -215,6 +225,7 @@ impl<'r> RoomSession<'r> {
         Self {
             attended,
             rooms: rooms.filter(|_| stem.is_some()),
+            caller: None,
             stem: stem.unwrap_or_default(),
             named: 0,
             ran: BTreeSet::new(),
@@ -277,7 +288,7 @@ impl<'r> RoomSession<'r> {
                     "a session runs a command in the Room"
                 );
                 self.ran.insert(job.clone());
-                match rooms.run(&run) {
+                match rooms.run(&run, self.caller) {
                     Ok(answer) => self.told(rooms, answer.job),
                     Err(reason) => self.unanswered(rooms, &job, reason),
                 }

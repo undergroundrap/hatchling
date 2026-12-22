@@ -22,6 +22,8 @@ enum Asked {
 #[derive(Default)]
 struct Fake {
     asked: RefCell<Vec<Asked>>,
+    /// The connection each run was asked on, by its descriptor.
+    callers: RefCell<Vec<Option<i32>>>,
     /// What a run is answered: a job's state, or a refusal.
     runs: RefCell<Vec<Result<RoomJobState, String>>>,
     /// How each job is when asked after, or stopped.
@@ -84,7 +86,10 @@ impl Fake {
 }
 
 impl Rooms for Fake {
-    fn run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String> {
+    fn run(&self, run: &RoomRun, caller: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
+        self.callers
+            .borrow_mut()
+            .push(caller.map(std::os::fd::AsRawFd::as_raw_fd));
         self.asked.borrow_mut().push(Asked::Run(run.clone()));
         let state = self.runs.borrow_mut().remove(0)?;
         Ok(RoomJobAnswer {
@@ -724,6 +729,41 @@ fn a_run_with_no_answer_is_asked_after_before_it_is_told() {
             .as_slice()
         )
     );
+}
+
+/// A command is asked for with the connection its session is asked on, so
+/// one still waiting for a place goes when that is hung up on, and a real
+/// session always has one.
+#[test]
+fn a_command_is_asked_for_with_the_connection_its_session_is_on() {
+    use std::os::fd::AsRawFd as _;
+    let (_agent, stream) = UnixStream::pair().unwrap();
+    let fake = Fake::default();
+    let mut room = session(&fake);
+    room.caller = Some(&stream);
+    fake.answers_run(Err(String::from("the Room couldn't start that program")));
+    let _ = room.handle(&run(&["true"]));
+    assert_eq!(*fake.callers.borrow(), [Some(stream.as_raw_fd())]);
+
+    let config = crate::api_auth::tests::owner_config(None);
+    let made = RoomSession::new(&config, &stream);
+    assert_eq!(
+        made.caller.map(std::os::fd::AsRawFd::as_raw_fd),
+        Some(stream.as_raw_fd())
+    );
+}
+
+/// The names a session gives its commands say they are of one run, which
+/// is how the spawner counts its own among those running.
+#[test]
+fn a_sessions_commands_are_named_as_of_one_run() {
+    let fake = Fake::default();
+    let mut room = session(&fake);
+    let names: Vec<JobId> = (0..12).filter_map(|_| room.name()).collect();
+    assert_eq!(names.len(), 12);
+    for name in &names {
+        assert_eq!(crate::room_job::of_run(name), "jabc");
+    }
 }
 
 /// A command lost with its Room is told so, and is over.
