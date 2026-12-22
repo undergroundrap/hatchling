@@ -2643,29 +2643,33 @@ mod tests {
         let owner = |uid| ("HATCHLING_OWNER_UID", uid);
         let sudo = |uid| ("SUDO_UID", uid);
         // The agent is 2001: named, or the user the service runs as.
-        for (uid, set) in [
-            (0, &[api, owner("2001")][..]),
-            (0, &[api, owner("2001"), sudo("1000")]),
-            (2001, &[api]),
-            (2001, &[api, sudo("1000")]),
+        for (case, uid, set) in [
+            ("named", 0, &[api, owner("2001")][..]),
+            ("named, by sudo", 0, &[api, owner("2001"), sudo("1000")]),
+            ("the service's", 2001, &[api]),
+            ("the service's, by sudo", 2001, &[api, sudo("1000")]),
         ] {
             let (kind, words) = app_told_for(uid, set).unwrap();
-            assert_eq!(kind, "problem", "{uid} {set:?}: {words}");
+            assert_eq!(kind, "problem", "{case}");
             assert!(
                 words.contains("won't start: ")
                     && words.contains("the API serves uid 2001")
                     && words.contains("which is also the agent's")
                     && words.contains("give cells a uid of their own"),
-                "{words}"
+                "{case}"
             );
         }
-        for (uid, set) in [
-            (0, &[api][..]),
-            (0, &[api, sudo("2001")]),
-            (0, &[api, owner("1000"), sudo("2001")]),
-            (2001, &[api, owner("1000")]),
+        for (case, uid, set) in [
+            ("root's", 0, &[api][..]),
+            ("the agent ran sudo", 0, &[api, sudo("2001")]),
+            (
+                "named, the agent ran sudo",
+                0,
+                &[api, owner("1000"), sudo("2001")],
+            ),
+            ("named, not the service's", 2001, &[api, owner("1000")]),
         ] {
-            assert_eq!(app_told_for(uid, set).unwrap().0, "note", "{uid} {set:?}");
+            assert_eq!(app_told_for(uid, set).unwrap().0, "note", "{case}");
         }
         // Started by hand from a `sudo` shell, whoever ran sudo owns it.
         let by_hand = |set: &[(&str, &str)]| app_told_of(0, true, set).unwrap().0;
@@ -2677,7 +2681,7 @@ mod tests {
         // nothing here is served.
         let (kind, words) = app_told(&[api, owner("no-such-account-here")]).unwrap();
         assert_eq!(kind, "problem");
-        assert!(words.contains("HATCHLING_OWNER_UID"), "{words}");
+        assert!(words.contains("HATCHLING_OWNER_UID"));
         assert_eq!(app_told(&[owner("2001")]), None);
     }
 

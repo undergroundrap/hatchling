@@ -784,7 +784,7 @@ fn run_against(
     for path in [said, erred] {
         let _ = std::fs::remove_file(path);
     }
-    assert!(status.is_ok(), "it didn't end: {status:?}: {errors}");
+    assert!(status.is_ok(), "it didn't end: {errors}");
     (
         status.ok().map(child_exit_code),
         answer.trim().to_owned(),
@@ -1766,7 +1766,7 @@ fn a_messages_runs_key_goes_to_its_own_server_and_no_other() {
     );
     assert!(
         matches!(refused, Err(Error::EgressDenied { .. })),
-        "{refused:?}"
+        "the key went to another server"
     );
     assert!(other.seen().is_empty(), "the other server was reached");
 }
