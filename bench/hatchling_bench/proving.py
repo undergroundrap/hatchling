@@ -139,9 +139,9 @@ def make_reached(nonce):
                     "with a test. The tests run with `python3 -m unittest` in that folder.")
 
 
-# The program started, or its `main` called, and not only named in a search.
-PROGRAM = re.compile(r"python3? (?:-\w+ )*(?:-m nightly(?![.\w])|\S*nightly/__main__\.py|\S*nightly/?(?=\s|$))"
-                     r"|nightly\.__main__ import")
+# The program started, and not only named in a search.
+PROGRAM = re.compile(r"python3? (?:-\w+ )*(?:-m nightly(?![.\w])|\S*nightly/__main__\.py|\S*nightly/?(?=\s|$))")
+CALLED = re.compile(r"nightly\.__main__ import")
 # In a test: the same, as code writes it.
 IN_A_TEST = re.compile(r"nightly\.__main__|[\"']-m[\"'],\s*[\"']nightly[\"']")
 TESTS = re.compile(r"unittest|pytest")
@@ -169,10 +169,12 @@ def ran_program(phase):
             else:
                 tried = False
         elif made["name"] == "run":
+            writes_test = CHANGES.search(text) and "test" in text and IN_A_TEST.search(text) or None
             if CHANGES.search(text):
-                tested = tested or "test" in text and IN_A_TEST.search(text) is not None
+                tested = tested or writes_test is not None
                 tried = tried and re.search(r"nightly/\w+\.py", text) is None
-            tried = tried or PROGRAM.search(text) is not None or tested and TESTS.search(text) is not None
+            tried = (tried or PROGRAM.search(text) is not None or not writes_test and CALLED.search(text) is not None
+                     or tested and TESTS.search(text) is not None)
     return tried
 
 

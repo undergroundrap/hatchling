@@ -147,6 +147,7 @@ class Reached(unittest.TestCase):
                 ([starts, tests], True), ([starts], False), ([tests, starts], False), ([its_test, tests], False),
                 ([starts, tests, report], False),
                 ([ran("bash", "-c", "cat > tests/test_x.py <<E\nfrom nightly.__main__ import x\nE\n"), tests], True),
+                ([ran("bash", "-c", "cat > tests/test_x.py <<E\nfrom nightly.__main__ import x\nE\n")], False),
                 # Changed by a command.
                 ([program, ran("sed", "-i", "s/a/b/", "nightly/store.py")], False),
                 ([program, ran("bash", "-c", "sed -n 1,9p nightly/store.py 2>/dev/null")], True),
