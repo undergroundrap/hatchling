@@ -174,7 +174,7 @@ Each slice's record, as it lands. The acceptance criteria are ticked against the
 
 ## Notes
 
-- **Left out at the close:** slice 4's scope has `prompt_parts::measure` learn the Messages body, and it didn't, so on Anthropic's own API the context panel's split leaves out the system prompt ([what the close doesn't do](../evidence/wo066-close.md#what-it-doesnt-do)).
+- **Built at the close:** the last of slice 4's readers, `prompt_parts::measure`, learned the Messages body, and the Responses body with it, so the context panel's split is right on both vendors' own APIs ([evidence](../evidence/wo066-close.md#what-fills-a-prompt-on-the-vendors-own-apis)).
 - **The maintainer's direction:** 2026-11-19 (presets, a native Anthropic adapter, spend limits, measured on arrival, the installer). What the native provider needs is recorded on #534 (2026-11-25), checked against Anthropic's documentation then.
 - **The key's header (2026-12-03):** Anthropic's migration guide to API version `2026-10-21` says the API takes a key in `Authorization: Bearer` or `x-api-key`, and its SDKs now send Bearer. So the proxy's swap is unchanged, and no per-destination header setting is needed. The same version refuses `temperature`, `top_p` and `top_k` (slice 2 sends none).
 - **The default spend limit (2026-12-03):** the maintainer set it at $100 a month for both paid presets, with the owner free to set it anywhere from $0 up. Limits counted only tokens until now, and a token can't stand for dollars when input, output and cache reads are priced apart. So slice 4 adds a limit in dollars.

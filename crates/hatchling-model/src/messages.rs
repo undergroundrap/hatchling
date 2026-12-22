@@ -79,11 +79,13 @@ pub const MESSAGES_MAX_TOKENS: u32 = 64_000;
 /// wants `high` (the maintainer's direction on #534, 2026-11-25).
 pub const DEFAULT_EFFORT: &str = "high";
 
-/// What a conversation opens with when its first turn is the agent's: a
-/// line of Hatchling's own, saying what follows, and nothing the person
-/// said. It's the same each time, so what follows it is still read from
-/// the prompt cache.
-const EARLIER: &str = "[Earlier in this conversation]";
+/// What a conversation opens with when its first turn is the agent's.
+///
+/// It's a line of Hatchling's own, saying what follows, and nothing the
+/// person said. It's the same each time, so what follows it is still read
+/// from the prompt cache. The broker knows it by its words, to count it as
+/// Hatchling's.
+pub const EARLIER: &str = "[Earlier in this conversation]";
 
 /// The effort `reasoning` asks for: the operator's, as the API spells it
 /// (it has no `minimal`, so that is `low`), [`DEFAULT_EFFORT`] when it's
