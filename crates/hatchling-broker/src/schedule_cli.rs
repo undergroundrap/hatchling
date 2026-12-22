@@ -927,7 +927,10 @@ mod tests {
             report(&remove, ScheduleResult::Cancelled),
             Ok(vec![String::from("Removed sch-1: it won't run again.")])
         );
-        assert!(report(&remove, ScheduleResult::NotFound).is_err());
+        assert_eq!(
+            report(&remove, ScheduleResult::NotFound),
+            Err(String::from("there's no schedule sch-1"))
+        );
         let listed = |schedules| ScheduleResult::Listed {
             schedules,
             next: None,

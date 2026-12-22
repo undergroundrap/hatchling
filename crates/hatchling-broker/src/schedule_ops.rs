@@ -4226,6 +4226,32 @@ mod tests {
         assert_eq!(shown("sch-again"), None);
     }
 
+    /// A page goes on after the schedule the last one ended with.
+    #[test]
+    fn a_page_of_schedules_starts_after_the_one_named() {
+        let (config, _dir, master) = claimed_then_died("page-after");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        for id in ["sch-x", "sch-y", "sch-z"] {
+            an_agents(
+                &store,
+                id,
+                failed_as(Some(Ending::Stopped(SentTo::Website))),
+            );
+        }
+        let after = |id: &str| {
+            let all = BTreeSet::new();
+            let ScheduleResult::Listed { schedules, .. } =
+                list_for_the_owner(&config, &master, &all, Some(id))
+            else {
+                return Vec::new();
+            };
+            schedules.into_iter().map(|shown| shown.id).collect()
+        };
+        assert_eq!(after("sch-x"), ["sch-y", "sch-z"]);
+        assert_eq!(after("sch-y"), ["sch-z"]);
+        assert_eq!(after("sch-z"), Vec::<String>::new());
+    }
+
     /// The owner removes what starts on an event as they remove a schedule,
     /// on hold or not, and also when its record is damaged or gone. A cell's
     /// cancel of a schedule reaches none.

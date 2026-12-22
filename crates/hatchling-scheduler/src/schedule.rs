@@ -632,6 +632,8 @@ pub fn effective_grants(
 
 #[cfg(test)]
 mod tests {
+    use crate::dispatcher::{Ending, SentTo};
+
     #[test]
     fn an_instant_is_read_on_a_zones_clock() {
         // 1_790_000_000 is 2026-09-21 14:13:20 UTC.
@@ -645,6 +647,29 @@ mod tests {
         );
         assert_eq!(local_time(1_790_000_000, "Mars/Olympus"), None);
         assert_eq!(local_time(i64::MAX, "UTC"), None);
+    }
+
+    /// What waits for the owner holds its schedule, and nothing else does:
+    /// one that's going on, or that ended on its own, well or not.
+    #[test]
+    fn only_what_waits_for_the_owner_holds_its_schedule() {
+        let ended = |ending| OccurrenceState::Finished {
+            outcome: Outcome::Failed {
+                reason: String::from("it ended"),
+                ending,
+            },
+        };
+        let secret = Ending::Stopped(SentTo::Website);
+        for (state, held) in [
+            (OccurrenceState::Claimed, false),
+            (OccurrenceState::Running, false),
+            (ended(None), false),
+            (ended(Some(Ending::TimedOut)), false),
+            (ended(Some(secret)), true),
+            (OccurrenceState::Stopped { started: false }, true),
+        ] {
+            assert_eq!(state.is_held(), held, "{state:?}");
+        }
     }
 
     /// Today and tomorrow are days on the zone's own calendar: the date
