@@ -30,6 +30,16 @@ const LOOKS: [&str; 45] = [
     "touch", "tr", "tree", "true", "uniq", "wc", "which",
 ];
 
+/// Those of them that leave every file as it was.
+const READS: [&str; 27] = [
+    "[", "[[", "cat", "cd", "cmp", "cut", "date", "diff", "du", "echo", "exit", "export", "false",
+    "file", "grep", "head", "jq", "ls", "nl", "printf", "pwd", "rg", "stat", "tail", "true", "wc",
+    "which",
+];
+
+/// The parts of git that only show.
+const GIT_READS: [&str; 7] = ["blame", "diff", "grep", "log", "ls-files", "show", "status"];
+
 /// The scripts a run changed since it last started a program that could have
 /// used them, in the order they were changed.
 #[derive(Debug, Clone, Default)]
@@ -156,6 +166,59 @@ fn looks(argv: &[String]) -> Option<Vec<Vec<String>>> {
         !LOOKS.contains(&program) || command.iter().any(|word| names_one(program, word))
     };
     (!commands.iter().any(runs)).then_some(commands)
+}
+
+/// Whether the program `argv` only reads files, as far as its words say:
+/// what it leaves behind is as it was.
+#[must_use]
+pub fn reads(argv: &[String]) -> bool {
+    looks(argv).is_some_and(|commands| commands.iter().all(|one| only_reads(one)))
+}
+
+/// Whether at most one command of the program `argv` does more than read:
+/// a shell's line that builds or changes something, and then tests it, has
+/// two.
+#[must_use]
+pub fn runs_one(argv: &[String]) -> bool {
+    let commands = match argv {
+        [shell, flag, line, ..]
+            if matches!(name(shell), "sh" | "bash")
+                && flag.starts_with('-')
+                && flag.ends_with('c') =>
+        {
+            commands(line)
+        }
+        _ => Some(vec![argv.to_vec()]),
+    };
+    let more = |one: &&Vec<String>| !only_reads(one);
+    commands.is_some_and(|commands| commands.iter().filter(more).count() < 2)
+}
+
+/// Whether `command` is a program that only reads, and writes nothing to a
+/// file: a `>` in its words may do so, wherever it is.
+fn only_reads(command: &[String]) -> bool {
+    let nowhere =
+        |word: &str| matches!(word, "2>&1" | "2>/dev/null" | ">/dev/null" | "&>/dev/null");
+    let mut words = command.iter().map(String::as_str);
+    // Between the two signs of `&&` there is none.
+    let Some(program) = words.next().map(name) else {
+        return true;
+    };
+    let rest: Vec<&str> = words.collect();
+    let has = |flags: &[&str]| {
+        rest.iter()
+            .any(|word| flags.iter().any(|flag| word.starts_with(flag)))
+    };
+    if rest.iter().any(|word| word.contains('>') && !nowhere(word)) {
+        return false;
+    }
+    match program {
+        "git" => rest.first().is_some_and(|word| GIT_READS.contains(word)),
+        "sed" => rest.first() == Some(&"-n") && !has(&["-i", "--in-place"]),
+        "sort" => !has(&["-o", "--output"]),
+        "find" => !has(&["-delete", "-exec", "-ok", "-fprint", "-fls"]),
+        _ => READS.contains(&program),
+    }
 }
 
 /// Whether `word` has `program`, which only looks by itself, run another.
@@ -409,5 +472,73 @@ mod tests {
         ] {
             assert_eq!(after(&["x/a.py"], keeps), ["x/a.py"], "{keeps:?}");
         }
+    }
+
+    /// What only reads is told from what may change a file, by its words.
+    #[test]
+    fn reading_leaves_files_as_they_were() {
+        for line in [
+            "cat a.py",
+            "/usr/bin/cat a.py",
+            "cd a && git diff | head -5",
+            "git status 2>&1",
+            "sed -n 1,9p a.py",
+            "find . -name a.py 2>/dev/null",
+            "sort a | wc -l >/dev/null",
+            "git log &>/dev/null",
+        ] {
+            assert!(reads(&argv(&["bash", "-c", line])), "{line}");
+        }
+        for line in [
+            "cat a.py > b.py",
+            "cat a >b",
+            "grep x a 2>errors",
+            "git checkout a.py",
+            "git",
+            "sed -i s/a/b/ a.py",
+            "sed -n -i 1p a.py",
+            "sed -n --in-place 1p a.py",
+            "sed s/a/b/w a.py",
+            "find . -delete",
+            "find . -fprint a.py",
+            "sort -o a.py a.py",
+            "sort --output=a.py a.py",
+            "rm a.py",
+            "cat a.py; python3 a.py",
+            "tee a.py",
+            "echo $(python3 a.py)",
+        ] {
+            assert!(!reads(&argv(&["bash", "-c", line])), "{line}");
+        }
+        assert!(reads(&argv(&["ls", "a"])));
+        assert!(!reads(&argv(&["python3", "a.py"])));
+    }
+
+    /// A line with one program that does more than read has its result to
+    /// itself. One with two hasn't.
+    #[test]
+    fn a_line_that_runs_two_is_told_from_one() {
+        for line in [
+            "python3 -m unittest",
+            "cd a && python3 -m unittest 2>&1 | tail -5",
+            "CI=1 npm test; echo $?",
+            "cat a.py",
+        ] {
+            for flag in ["-c", "-lc"] {
+                assert!(runs_one(&argv(&["bash", flag, line])), "{line}");
+            }
+        }
+        for line in [
+            "npm run build && npm test",
+            "sed -i s/a/b/ a.py; python3 -m unittest",
+            "echo 1 > a; python3 -m unittest",
+            "python3 -m unittest $(ls)",
+        ] {
+            assert!(!runs_one(&argv(&["bash", "-c", line])), "{line}");
+            assert!(!runs_one(&argv(&["/bin/sh", "-c", line])), "{line}");
+        }
+        assert!(runs_one(&argv(&["python3", "-m", "unittest", "a && b"])));
+        assert!(runs_one(&argv(&["python3", "-c", "a; b"])));
+        assert!(runs_one(&argv(&["bash", "a.sh", "b && c; d"])));
     }
 }

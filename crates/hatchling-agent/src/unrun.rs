@@ -1,13 +1,14 @@
 //! What the agent is told before its answer is taken.
 //!
 //! The scripts it changed and hasn't run since (#917), and the tests it
-//! wrote and never saw fail (#922): an answer given with one left is held
-//! once. What counts as run is [`hatchling_core::unrun`]'s.
+//! wrote and never saw fail (#922), and the checks that came out both ways
+//! ([`crate::flaky`]): an answer given with one left is held once. What counts as run is [`hatchling_core::unrun`]'s.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::unrun;
 
+use crate::flaky::Flaky;
 use crate::try_breaks::is_test;
 
 /// How many files are named.
@@ -16,7 +17,11 @@ const MOST: usize = 5;
 /// The scripts a run changed since it last started a program that could have
 /// used them, and the tests among them since it last tried any.
 #[derive(Debug, Default)]
-pub struct Unrun(Mutex<Left>);
+pub struct Unrun {
+    left: Mutex<Left>,
+    /// The checks that failed and passed on the same files (#1381).
+    pub flaky: Flaky,
+}
 
 /// What is left to do before an answer.
 #[derive(Debug, Default)]
@@ -41,18 +46,22 @@ impl Unrun {
     /// None changed.
     #[must_use]
     pub const fn new() -> Self {
-        Self(Mutex::new(Left {
-            unrun: unrun::Unrun::new(),
-            untried: Vec::new(),
-        }))
+        Self {
+            left: Mutex::new(Left {
+                unrun: unrun::Unrun::new(),
+                untried: Vec::new(),
+            }),
+            flaky: Flaky::new(),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Left> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.left.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Notes that the file at `path` was changed.
     pub fn changed(&self, path: &str) {
+        self.flaky.changed();
         let mut left = self.lock();
         left.unrun.changed(path);
         let tests = is_test(path);
@@ -86,7 +95,11 @@ impl Unrun {
         let untried = named(&left.untried, false).map(|files| format!(
             "You wrote or changed tests in {files}, and nothing shows yet that they fail when the code is wrong. Try a few small breaks of the code they are for with try_breaks, which picks them itself for Python. Fix a test that a break gets past, and try that break again. If it can't be done here, say in your answer that the tests weren't tried on broken code."
         ));
-        let told: Vec<String> = unrun.into_iter().chain(untried).collect();
+        let told: Vec<String> = unrun
+            .into_iter()
+            .chain(untried)
+            .chain(self.flaky.told())
+            .collect();
         (!told.is_empty()).then(|| told.join(" "))
     }
 

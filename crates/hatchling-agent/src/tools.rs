@@ -19,6 +19,7 @@ use hatchling_core::{
 use hatchling_loop::{Error as LoopError, StepLedger, Tool, ToolOutput};
 use serde_json::{Value, json};
 
+use crate::flaky::Command;
 use crate::no_tests;
 use crate::room::{Running, Took};
 use crate::subagent::Children;
@@ -1582,16 +1583,23 @@ impl Tool for RunTool<'_> {
         let quoted = quoted_argument(&argv);
         let takes = optional_seconds(self.name(), &arguments, "takes_seconds")?;
         let limit = optional_seconds(self.name(), &arguments, "limit_seconds")?;
-        let started = argv.clone();
-        let op = RoomOp::Run {
-            argv,
+        let started = Command {
+            argv: argv.clone(),
             dir: optional_string(self.name(), &arguments, "dir")?,
             stdin: optional_string(self.name(), &arguments, "stdin")?,
+        };
+        let op = RoomOp::Run {
+            argv,
+            dir: started.dir.clone(),
+            stdin: started.stdin.clone(),
             wait_secs: optional_seconds(self.name(), &arguments, "wait_seconds")?,
             limit_secs: limit.or_else(|| takes.map(limit_for)),
         };
         let result = crate::room::ask(self.stream, op);
-        self.running.started(&started, &result);
+        self.running.started(&started.argv, &result);
+        if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
+            self.running.unrun.flaky.started(job, started);
+        }
         Ok(with_quoted_note(
             job_answer(self.running, takes, result),
             quoted,
@@ -1921,17 +1929,25 @@ pub(crate) fn job_answer(
     takes: Option<u32>,
     result: Result<RoomResult, crate::Error>,
 ) -> ToolOutput {
-    let note = result
-        .as_ref()
-        .ok()
-        .and_then(|result| time_note(result, running.saw(result, takes)));
-    match (room_answer(result), note) {
-        (ToolOutput::Ok(Value::Object(mut told)), Some(note)) => {
-            told.insert(String::from("note"), json!(note));
-            ToolOutput::Ok(Value::Object(told))
-        }
-        (answer, _) => answer,
+    let seen = result.as_ref().ok();
+    let late = seen.and_then(|result| time_note(result, running.saw(result, takes)));
+    let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
+    let mut told = match room_answer(result) {
+        ToolOutput::Ok(Value::Object(told)) => told,
+        answer => return answer,
+    };
+    if let Some(note) = late {
+        told.insert(String::from("note"), json!(note));
     }
+    if let Some(other_way) = other_way {
+        // Beside what the result says already, such as that it was killed.
+        let note = match told.get("note").and_then(Value::as_str) {
+            Some(note) => format!("{note} {other_way}"),
+            None => other_way,
+        };
+        told.insert(String::from("note"), json!(note));
+    }
+    ToolOutput::Ok(Value::Object(told))
 }
 
 /// What the model is told of a program that goes on, or went on, for longer
@@ -6590,6 +6606,51 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(asked.get(1..), Some(&checks[..]));
+    }
+
+    /// #1381: the same command that fails and then passes is told so with
+    /// its result, beside what else is said of it. In another folder it's
+    /// another command, and a program seen to end later is the one started.
+    #[test]
+    fn a_check_that_fails_and_then_passes_is_told_with_its_result() {
+        let pass = "Ran 2 tests in 0.1s\n\nOK\n";
+        let fail = "Ran 2 tests in 0.1s\n\nFAILED (errors=1)\n";
+        let going = RoomResult::Running {
+            job: String::from("j-1"),
+            ran_ms: 10_000,
+        };
+        let (agent, serve) = room_broker(vec![
+            room_ended(1, "", fail),
+            room_ended(0, "", pass),
+            going,
+            room_ended(0, "", pass),
+            room_ended(137, "", fail),
+        ]);
+        let running = Running::new();
+        let note = |answer: Result<ToolOutput, LoopError>| match answer {
+            Ok(ToolOutput::Ok(told)) => {
+                let note = told.get("note").and_then(Value::as_str);
+                note.unwrap_or_default().to_owned()
+            }
+            other => unreachable!("{other:?}"),
+        };
+        let run = |dir: &str| {
+            let command = json!({ "command": ["python3", "-m", "unittest"], "dir": dir });
+            note(RunTool::new(&agent, &running).execute(command))
+        };
+        assert_eq!(run("a"), "");
+        assert_eq!(run("b"), "", "another folder");
+        assert_eq!(run("a"), STILL_RUNNING);
+        let told = note(RunCheckTool::new(&agent, &running).execute(json!({ "job": "j-1" })));
+        let words = "This same command failed before and passes now";
+        assert!(told.starts_with(words), "{told}");
+        let told = run("a");
+        assert!(told.starts_with(KILLED), "{told}");
+        assert!(told.contains("passed before and fails now"), "{told}");
+        assert_eq!(serve.join().unwrap().len(), 5);
+        let held = running.unrun.note().unwrap();
+        let words = "`python3 -m unittest` both failed and passed";
+        assert!(held.contains(words), "{held}");
     }
 
     /// #1380: nothing is said of the time of a program that ended by itself,
