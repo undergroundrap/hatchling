@@ -42,6 +42,7 @@ pub mod subagent;
 mod test_socket;
 pub mod types;
 pub mod ui;
+pub mod unrun;
 
 pub use error::Error;
 pub use framing::{MAX_FRAME_BYTES, PROTOCOL_VERSION, fits_one_frame};
