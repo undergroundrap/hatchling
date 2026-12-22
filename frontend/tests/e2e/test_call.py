@@ -321,10 +321,10 @@ class CallTests(unittest.TestCase):
                 chat.style.maxWidth = '420px';
                 chat.scrollTop += by;
             }""", by)
-            self.page.wait_for_timeout(100)
+            self.page.evaluate(LEFT)
             self.assertAlmostEqual(self.page.evaluate(WORD, word), place - by, delta=30, msg=str(by))
             self.page.evaluate("() => { document.querySelector('.chat-scroll').style.maxWidth = ''; }")
-            self.page.wait_for_timeout(100)
+            self.page.evaluate(LEFT)
         self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop = 0; }")
         self.page.evaluate(LEFT)
         for width in (390, 1400):

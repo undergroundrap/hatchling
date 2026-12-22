@@ -129,7 +129,7 @@ STATES = {
     **{f'demo, {scenario}': f"return app.run({{ type: 'demo.scenario', scenario: '{scenario}' }}, true).then(() => {{ app.navigate('chat', 'main'); {then} }});" for scenario, then in (
         ('purchase', ''), ('interrupted', ''), ('stalled', ''), ('fix-ci', "app.ui.contextOpen = true; app.ui.contextTab = 'activity'; app.render();"),
         ('browser-watch', "app.openBrowser(app.state.messages.findLast(message => message.kind === 'browser').taskId);"))},
-    'a message not sent': "app.adapter.chatSession.preview('send-failed', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send', []); app.render(); return new Promise(done => setTimeout(done, 1500));",
+    'a message not sent': "app.adapter.chatSession.preview('send-failed', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send', []); app.render(); return (async () => { while (!document.querySelector('main').textContent.includes('Not sent')) await new Promise(requestAnimationFrame); })();",
     'a message waiting': "app.adapter.chatSession.preview('offline', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send later', []); app.render();",
 }
 # The answer to a card is held, as a broker's is on its way, until the test gives it.
