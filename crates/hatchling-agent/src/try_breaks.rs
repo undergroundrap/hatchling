@@ -14,13 +14,15 @@ use serde_json::{Value, json};
 
 use crate::room::Running;
 use crate::tools::{command_of, job_answer, optional_seconds, optional_string};
-use crate::weaker_tests::names_tests;
 
 /// The script the Room's Python runs.
 const SCRIPT: &str = include_str!("try_breaks.py");
 
 /// The most breaks tried at once.
 const MOST: usize = 10;
+
+/// The words that name tests, in the name of a file or a folder.
+const TESTS: [&str; 5] = ["test", "tests", "spec", "specs", "__tests__"];
 
 /// How long all of it may take, in seconds: the longest the Room runs a
 /// command.
@@ -55,13 +57,15 @@ fn script(folder: &str, breaks: &[Value], seconds: u32) -> String {
 }
 
 /// Whether the file at `path` holds tests by its own name, as `test_a.py`,
-/// `a_test.py` and `a.spec.ts` do. What else is in a folder of tests may only
-/// help them.
+/// `a_test.py` and `a.spec.ts` do, or, of JavaScript, by its folder's, as
+/// Node has it. What else is in a folder of tests may only help them.
 pub(crate) fn is_test(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let ending = name.rsplit('.').next();
-    let shell = matches!(ending, Some("sh" | "bash"));
-    !shell && hatchling_core::unrun::is_script(path) && names_tests(name)
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let ending = name.rsplit('.').next().unwrap_or_default();
+    let script = hatchling_core::unrun::is_script(name) && !matches!(ending, "sh" | "bash");
+    let of_node = matches!(ending, "js" | "cjs" | "mjs" | "ts" | "cts" | "mts");
+    let named = |text: &str, at: char| text.split([at, '.']).any(|word| TESTS.contains(&word));
+    script && (named(name, '_') || of_node && named(folder, '/'))
 }
 
 /// The breaks in `arguments`, each with a file, what to take out and what to
@@ -82,7 +86,7 @@ impl Tool for TryBreaksTool<'_> {
     }
 
     fn description(&self) -> &'static str {
-        "Find out whether your tests can fail. A test that passes whatever the code does shows nothing. Name the command that runs the tests you wrote, and a few small breaks of the code they are for: take out the line a test is about, turn a comparison round, move a limit by one, return early. Each break is put into a copy of the folder, and the tests are run there; your files are not changed. You are told for each whether the tests caught it, and what they said last. The command must end with another code than 0 when a test fails: one that hides it makes every break look missed. If a break is not caught though the tests were run, no test checks that line: fix the test and try the same break again. A break counts only if they failed for what it broke, not for a missing name or a wrong import."
+        "Find out whether your tests can fail. A test that passes whatever the code does shows nothing. Name the command that runs the tests you wrote, and a few small breaks of the code they are for: take out the line a test is about, turn a comparison round, move a limit by one, return early. Each break is put into a copy of the folder, and the tests are run there; your files are not changed. You are told for each whether the tests caught it, and what they said last. The command must end with another code than 0 when a test fails: one that hides it makes every break look missed. If a break is not caught though the tests use that file, no test checks that line: fix the test and try the same break again. A break counts only if they failed for what it broke, not for a missing name or a wrong import."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -163,7 +167,7 @@ impl Tool for TryBreaksTool<'_> {
             limit_secs: Some(LIMIT),
         };
         let result = crate::room::ask(self.stream, op);
-        // It ends with another code when no break was tried.
+        // It ends with another code when it showed nothing.
         let none = matches!(&result, Ok(RoomResult::Ended { exit, .. }) if *exit != Some(0));
         if self.running.started(&argv, &result) && !none {
             self.running.unrun.tried();
@@ -358,13 +362,25 @@ mod tests {
                 &["sleep", "0.9"],
                 3,
                 "0 of 1 caught, 0 not caught, 0 showing nothing, 1 not tried",
-                0,
+                2,
             ),
             // One that takes longer with a break in it, and has no time to.
             (
                 &["sh", "-c", "grep -q 'n > 3' a.py || sleep 9"],
-                4,
+                8,
                 "0 of 1 caught, 0 not caught, 0 showing nothing, 1 not tried",
+                2,
+            ),
+            // One caught, and no time to see that they pass without it: the
+            // second time they pass, they take longer.
+            (
+                &[
+                    "sh",
+                    "-c",
+                    "grep -q 'n > 3' a.py || exit 1; ls ../../../ran && sleep 9; touch ../../../ran",
+                ],
+                8,
+                "There was no time to see that the tests still pass without a break.\n1 of 1 caught",
                 0,
             ),
             // What it leaves behind makes it fail, and not the break.
@@ -372,11 +388,18 @@ mod tests {
                 &["sh", "-c", "mkdir ../../../left"],
                 60,
                 "NONE OF THIS COUNTS: without any break the tests now fail too",
-                0,
+                2,
             ),
             // What it leaves in the folder for passing things goes with it.
             (
                 &["sh", "-c", "mkdir $TMPDIR/left"],
+                60,
+                "0 of 1 caught, 1 not caught",
+                0,
+            ),
+            // Nor does what they made unwritable stay.
+            (
+                &["sh", "-c", "mkdir -p b/c && chmod 500 b"],
                 60,
                 "0 of 1 caught, 1 not caught",
                 0,
@@ -387,6 +410,8 @@ mod tests {
             assert_eq!(code, ended, "{told}");
         }
         std::fs::remove_dir(project.0.join("left")).unwrap();
+        std::fs::remove_file(project.0.join("ran")).unwrap();
+        assert_eq!(names(&project.0), ["app", "outside.py"]);
         for (name, text, broken) in [("a.sh", "true\n", "if"), ("a.json", "[true]\n", "[")] {
             project.put(&format!("app/{name}"), text);
             let script = [change(name, "true", broken)];
@@ -409,15 +434,18 @@ mod tests {
     fn a_command_that_hides_a_failure_is_no_pass() {
         let project = Project::new("hides");
         let one = [change("a.py", "n > 3", "n > 4")];
-        let (said, _) = project.tried(&one, 60, &["bash", "-c", "python3 t.py 2>&1 | tail -20"]);
-        assert!(said.contains("1. a.py: caught. "), "{said}");
+        for shell in [["bash", "-c"], ["sh", "-c"], ["bash", "-lc"]] {
+            let line = [shell[0], shell[1], "python3 t.py 2>&1 | tail -20"];
+            let (said, _) = project.tried(&one, 60, &line);
+            assert!(said.contains("1. a.py: caught. "), "{shell:?}: {said}");
+        }
         let (said, _) = project.tried(&one, 60, &["bash", "-c", "python3 t.py 2>&1; true"]);
         assert!(
             said.contains("1. a.py: NOT CAUGHT. The tests pass with it. They said last:\n"),
             "{said}"
         );
         assert!(
-            said.contains("AssertionError: four is big\nIf what the tests said shows a failure,"),
+            said.contains("AssertionError: four is big\nThey pass with the whole file taken away too. So the command ends with 0"),
             "{said}"
         );
     }
@@ -442,8 +470,68 @@ mod tests {
         let (said, _) = project.tried(&breaks, 60, &["python3", &format!("{at}/t.py")]);
         assert!(said.contains("\n1. a.py: caught. "), "{said}");
         assert!(said.contains("\n2 of 2 caught, "), "{said}");
+        // A break may name it too, and leads nowhere else.
+        let named = [change(
+            "t.py",
+            &format!("'{at}/made'"),
+            &format!("'{at}/no/made'"),
+        )];
+        let (said, _) = project.tried(&named, 60, &["python3", "t.py"]);
+        assert!(said.contains("/work/app/no/made"), "{said}");
         assert_eq!(names(&app), before);
         assert_eq!(names(&project.0), ["app", "app-2", "outside.py"]);
+    }
+
+    /// Tests that get to the project's own files another way are said to,
+    /// once for a file, and those that use the copy's aren't.
+    #[test]
+    fn tests_that_never_use_the_file_are_told() {
+        let project = Project::new("round");
+        let line = format!("cd {} && python3 app/t.py", project.0.display());
+        let breaks = [
+            change("a.py", "n > 3", "n > 4"),
+            change("a.py", "return 2", "return 3"),
+        ];
+        let away = "They pass with the whole file taken away too.";
+        let (said, code) = project.tried(&breaks, 60, &["sh", "-c", &line]);
+        assert_eq!(said.matches("NOT CAUGHT").count(), 2, "{said}");
+        assert_eq!(said.matches(away).count(), 2, "{said}");
+        assert_eq!(code, 0);
+        let (said, _) = project.tried(&breaks[1..], 60, &TESTS);
+        assert!(
+            said.contains("NOT CAUGHT") && !said.contains(away),
+            "{said}"
+        );
+        let (said, _) = project.tried(&breaks[1..], 9, &TESTS);
+        assert!(
+            said.contains("NOT CAUGHT") && !said.contains(away),
+            "{said}"
+        );
+    }
+
+    /// What is a test by its name, and what isn't.
+    #[test]
+    fn a_test_is_known_by_its_name() {
+        for path in [
+            "test_a.py",
+            "tests/a_test.py",
+            "src/a.spec.ts",
+            "test/limits.js",
+            "src/__tests__/a.mjs",
+        ] {
+            assert!(is_test(path), "{path}");
+        }
+        for path in [
+            "a.py",
+            "tests/conftest.py",
+            "openapi-spec.js",
+            "test_all.sh",
+            "tests/test_a.md",
+            "latest/a.js",
+            "contest.py",
+        ] {
+            assert!(!is_test(path), "{path}");
+        }
     }
 
     /// The copies of a script that was stopped are taken away by the next

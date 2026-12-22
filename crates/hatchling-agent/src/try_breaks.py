@@ -4,8 +4,8 @@ It runs in the agent's computer, on copies: the project's own files are read
 and never written. The tests' command is in its arguments, and the breaks are
 handed to `main` by the line the agent's tool adds at the end.
 
-It ends with 0 when breaks were tried, whatever came of it, and with 2 when
-none was.
+It ends with 0 when it was seen whether the tests notice a break, and with 2
+when nothing was shown.
 """
 
 import json
@@ -44,6 +44,17 @@ def size(folder):
     return total
 
 
+def take_away(folder):
+    """Takes `folder` away, with what the tests made unwritable in it."""
+    shutil.rmtree(folder, ignore_errors=True)
+    if os.path.isdir(folder):
+        for at, folders, _ in os.walk(folder):
+            for name in folders:
+                if not os.path.islink(os.path.join(at, name)):
+                    os.chmod(os.path.join(at, name), 0o700)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def clear_old(place):
     """Takes away what a script that was stopped midway left there."""
     for name in os.listdir(place):
@@ -56,7 +67,7 @@ def clear_old(place):
         except OSError:
             going = False
         if not going:
-            shutil.rmtree(os.path.join(place, name), ignore_errors=True)
+            take_away(os.path.join(place, name))
 
 
 def inside(folder, path):
@@ -146,15 +157,16 @@ class Project:
         shutil.copytree(folder, self.clean, symlinks=True)
         lead_here(self.clean, folder, self.work)
         whole = re.compile(re.escape(folder) + r"(?![\w.-])")
-        self.command = [whole.sub(lambda _: self.work, word) for word in command]
+        self.here = lambda text: whole.sub(lambda _: self.work, text)
+        self.command = [self.here(word) for word in command]
         # A line whose last program is `tail` ends well whatever the tests do.
-        if self.command[:2] == ["bash", "-c"]:
-            self.command[1:1] = ["-o", "pipefail"]
+        if self.command[0] in ("sh", "bash") and re.fullmatch("-[a-z]*c", "".join(self.command[1:2])):
+            self.command[:1] = ["bash", "-o", "pipefail"]
 
     def fresh(self):
         """Puts the project as it is where the tests run."""
         for folder in (self.work, self.own):
-            shutil.rmtree(folder, ignore_errors=True)
+            take_away(folder)
         shutil.copytree(self.clean, self.work, symlinks=True)
         os.mkdir(self.own)
 
@@ -233,6 +245,9 @@ def main(folder, breaks, seconds):
     try:
         project = Project(folder, scratch, sys.argv[2:])
         project.fresh()
+        # The copy's files name the copy already, so the breaks do too.
+        for change in breaks:
+            change.update(old=project.here(change["old"]), new=project.here(change["new"]))
         wrong = unusable(project, breaks)
         if wrong:
             stop("Nothing was tried. These can't be used:\n" + "\n".join(wrong))
@@ -240,19 +255,22 @@ def main(folder, breaks, seconds):
     except (OSError, shutil.Error) as error:
         stop(f"It stopped: the copy couldn't be made or changed. {str(error)[:SAID]}")
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        take_away(scratch)
 
 
 def try_all(project, breaks, until):
     began = time.monotonic()
     code, said = project.run(until - began)
     took = time.monotonic() - began
+    # How long the tests are given to pass again, a copy made for them too.
+    again = 2 * took + 5
     if code != 0:
         how = "didn't end in time" if code is None else f"ended with {code}"
         stop(f"Without any break, on a copy of the folder, the tests don't pass: they {how}. No break was tried.\n{said}")
     print(f"Without a break the tests pass, in {took:.1f} s. They said last:\n{said}")
     enough = 3 * took + 5
     caught = missed = unread = 0
+    used = {}
     for number, change in enumerate(breaks, 1):
         project.fresh()
         file = inside(project.work, change["path"])
@@ -264,7 +282,7 @@ def try_all(project, breaks, until):
             print(f"{where}: SHOWS NOTHING. The file can't be read with it, so any test would fail.")
             continue
         # The tests run once more after the last break.
-        left = until - time.monotonic() - took - 1
+        left = until - time.monotonic() - again
         if left < took:
             break
         code, said = project.run(min(enough, left))
@@ -273,6 +291,11 @@ def try_all(project, breaks, until):
         if code == 0:
             missed += 1
             print(f"{where}: NOT CAUGHT. The tests pass with it. They said last:\n{said}")
+            if file not in used and until - time.monotonic() > again + enough:
+                os.unlink(file)
+                used[file] = project.run(enough)[0] != 0
+            if not used.get(file, True):
+                print("They pass with the whole file taken away too. So the command ends with 0 though a test failed, or the tests don't use this file, or they use the one in your own folder: have them, and the command, find it by its path in the project's folder.")
         elif code is None:
             caught += 1
             print(f"{where}: caught, as the tests didn't end in {enough:.0f} s.")
@@ -282,10 +305,10 @@ def try_all(project, breaks, until):
     if caught:
         project.fresh()
         code, said = project.run(until - time.monotonic())
-        if code != 0:
-            print(f"NONE OF THIS COUNTS: without any break the tests now fail too, so something they leave behind, or chance, makes them fail. They said last:\n{said}")
-            return
-    if missed and not caught:
-        print("If what the tests said shows a failure, the command hides it: it has to end with another code than 0 when a test fails.")
+        if code is None:
+            print("There was no time to see that the tests still pass without a break.")
+        elif code != 0:
+            stop(f"NONE OF THIS COUNTS: without any break the tests now fail too, so something they leave behind, or chance, makes them fail. They said last:\n{said}")
     untried = len(breaks) - caught - missed - unread
     print(f"{caught} of {len(breaks)} caught, {missed} not caught, {unread} showing nothing, {untried} not tried for want of time.")
+    sys.exit(0 if caught + missed else 2)

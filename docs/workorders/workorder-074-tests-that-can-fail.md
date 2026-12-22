@@ -16,7 +16,7 @@ A test can look right and pass whatever the code does. Its setup never reaches t
 - **Copies only.** A script copies the folder within the Room, to the session's scratch, and breaks the copy. The project is never changed, so a run that's stopped halfway leaves no broken file behind.
 - **What proves nothing is told as nothing.** Not counted as caught: any break when the tests fail without one, before or after; a break after which a file of Python, JavaScript, JSON or shell can't be read; and one there was no time for.
 - **The copy stands in for the project.** Where its files, its links or the command name the project's folder by its whole path, the copy's is put there, or the tests would try the code that isn't broken.
-- **A failure that's hidden is looked for.** A `bash` line with a pipe fails when any part does. What the tests said is shown for a break they missed too.
+- **A failure that's hidden is looked for.** A `bash` line with a pipe fails when any part does. What the tests said is shown for a break they missed too, and they are run once with the whole file gone: if they still pass, the command hides failures, or the tests don't use the copy's file, and the agent is told so.
 - **Everything that can't be used is told at once,** before any break is tried.
 - **A reminder.** A chat's answer is held once when the run wrote or changed a file of tests, by its name, and hasn't tried breaks since, in the same note as what it changed and didn't run (#917).
 
@@ -31,7 +31,7 @@ A test can look right and pass whatever the code does. Its setup never reaches t
 - [ ] Of a break the tests notice, one they don't, one that can't be read and one that hangs them, each is told as what it is.
 - [ ] Tests that fail only because of what an earlier run left behind catch nothing.
 - [ ] The project's files are the same after, and no copy is left. What a script that was stopped midway left is taken away by the next one. What the tests left running in their own group is ended before the next break.
-- [ ] Tests that name the project by its whole path try the copy.
+- [ ] Tests that name the project by its whole path try the copy. Of those that get to the project's own files another way, the agent is told that they pass without the file.
 - [ ] A path that leads out of the folder, by `..` or by a link, isn't broken.
 - [ ] A Python file broken by a text of the same length is seen as changed, though Python kept what it had compiled.
 - [ ] The answer of a run that wrote tests and tried none is held once. It isn't after `try_breaks` tried some.

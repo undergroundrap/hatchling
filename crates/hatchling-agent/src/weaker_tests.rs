@@ -96,7 +96,7 @@ impl Language {
 
 /// Whether a file's path says it holds tests: `tests/a.py`, `a_test.py`,
 /// `a.spec.ts`.
-pub(crate) fn names_tests(path: &str) -> bool {
+fn names_tests(path: &str) -> bool {
     path.split(|c: char| !c.is_alphanumeric())
         .any(|word| matches!(word, "test" | "tests" | "spec" | "specs"))
 }
