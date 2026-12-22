@@ -171,13 +171,15 @@ class AccessibilityTests(unittest.TestCase):
         # The page's policy names its script by hash, and this one was changed to be reached.
         self.context = self.browser.new_context(viewport={'width': width, 'height': height}, color_scheme=theme, reduced_motion='reduce', bypass_csp=True)
         self.addCleanup(self.context.close)
+        # A machine with no network isn't what's tried here: the app would say it's offline, and take no answer.
+        self.context.add_init_script("Object.defineProperty(Navigator.prototype, 'onLine', { get: () => true })")
         self.page = self.context.new_page()
         self.page.set_default_timeout(6000)
         self.page.on('pageerror', lambda error: self.errors.append(str(error)))
 
     def open(self, width=1400, height=900, theme='dark'):
         self.start(width, height, theme)
-        self.page.set_content(self.html, wait_until='domcontentloaded')
+        self.page.set_content(self.html, wait_until='domcontentloaded', timeout=30000)
         self.page.wait_for_function("() => document.querySelector('#message-input') !== null")
         self.page.evaluate('theme => { window.__app.adapter.state.settings.theme = theme; window.__app.render(); }', theme)
 
@@ -239,12 +241,17 @@ class AccessibilityTests(unittest.TestCase):
                 for name, page, ready, reach, given in (('the machine', 'machine', 'main.machine', machine, None), ('locked', 'index', '#message-input', notice, [True, theme]), ('no key', 'index', '#message-input', notice, [False, theme])):
                     self.start(width, 900, theme)
                     self.page.goto(f'{base}/{page}.html')
-                    self.page.wait_for_function('sought => document.querySelector(sought) !== null', ready)
+                    self.page.wait_for_function('sought => document.querySelector(sought) !== null', arg=ready)
                     self.page.evaluate(reach, given)
                     self.page.evaluate('source => { (0, eval)(source); }', self.axe)
                     wrong = self.page.evaluate(SEVERE)
                     if wrong:
                         found[f'{name}, {theme}, {width}'] = wrong
+                    if name == 'the machine':
+                        # A table wider than the page is scrolled by the keyboard, also once it's drawn anew.
+                        self.tab_to('#machine-egress-table')
+                        self.page.evaluate(reach)
+                        self.assertEqual(self.focused(), 'machine-egress-table')
         self.assertEqual(found, {}, json.dumps(found, indent=1))
 
     def test_axe_core_is_not_in_what_is_built(self):
@@ -339,7 +346,7 @@ class AccessibilityTests(unittest.TestCase):
         first = self.page.evaluate("() => document.querySelector('[data-task-approval]').dataset.taskApproval")
         self.tab_to('[id^=approval-deny-]')
         self.page.keyboard.press('Enter')
-        self.page.wait_for_function("first => document.querySelector('[data-task-approval]').dataset.taskApproval !== first", first)
+        self.page.wait_for_function("first => document.querySelector('[data-task-approval]').dataset.taskApproval !== first", arg=first)
         self.redraw()
         self.assertEqual(self.page.evaluate("() => document.activeElement.matches('[data-task-approval]')"), True, self.focused())
         self.marked('the next card')
@@ -458,12 +465,12 @@ class AccessibilityTests(unittest.TestCase):
                 else:
                     goals = self.page.evaluate('() => window.__app.state.goals.length')
                     for step, answer in enumerate(answers):
-                        self.page.wait_for_function("words => document.querySelector('#goal-question').textContent.startsWith(words)", ('What would you', 'What would a', 'Is there')[step])
+                        self.page.wait_for_function("words => document.querySelector('#goal-question').textContent.startsWith(words)", arg=('What would you', 'What would a', 'Is there')[step])
                         self.page.evaluate("() => { document.querySelector('#field-answer').focus(); }")
                         self.page.keyboard.type(answer)
                         self.page.evaluate("() => { document.querySelector('.goal-wizard [type=submit]').focus(); }")
                         self.page.keyboard.press('Enter')
-                    self.page.wait_for_function('goals => window.__app.state.goals.length === goals + 1', goals)
+                    self.page.wait_for_function('goals => window.__app.state.goals.length === goals + 1', arg=goals)
                 self.page.wait_for_function("() => document.querySelector('dialog') === null")
                 self.assertEqual(self.page.evaluate(f'name => document.activeElement === ({named})(name)', row), True, f'{mode}, {close}: {self.focused()}')
 

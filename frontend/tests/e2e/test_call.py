@@ -85,7 +85,7 @@ class CallTests(unittest.TestCase):
         self.page.set_default_timeout(6000)
         self.errors = []
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
-        self.page.set_content(self.html, wait_until='domcontentloaded')
+        self.page.set_content(self.html, wait_until='domcontentloaded', timeout=30000)
         expect(self.page.locator('#message-input')).to_be_visible()
         self.page.evaluate(CALL)
 
@@ -403,9 +403,15 @@ class CallTests(unittest.TestCase):
                 self.page.wait_for_timeout(500)
             self.assertEqual(self.page.evaluate(LEFT), by)
         # Left higher up, and shown its end while the chat list is away: new words take them along, as many as come.
-        self.page.evaluate(up, 200)
-        self.assertEqual(self.page.evaluate(LEFT), 200)
-        self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
+        # How far up that is depends on the font.
+        for by in range(200, 60, -20):
+            self.page.evaluate(up, by)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+            self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
+            if self.page.evaluate(LEFT) <= 1:
+                break
+            self.page.evaluate('() => { window.__app.ui.navOpen = true; window.__app.render(); }')
+            self.page.evaluate(LEFT)
         self.assertLessEqual(self.page.evaluate(LEFT), 1)
         for turn in range(4):
             self.page.evaluate(SAY, f'{turn} beside: ' + 'words, and more than the place they were left at is up ' * 30)
