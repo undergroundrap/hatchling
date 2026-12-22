@@ -1,38 +1,16 @@
-//! What a command may leave behind, as far as its words say (#1381).
+//! What a command does to files, for the few whose words show it (#1381).
 //!
-//! To say that nothing was changed between two runs of the same tests, every
-//! command between them has to be known: one that only reads, or a known test
-//! runner by itself, not told to write what it expects. Anything else may
-//! have changed a file, and is taken to have. So a word too many here says
-//! less, and never something false.
-
-use crate::unrun::{commands, sets};
-
-/// The most shells and helpers looked into, one inside another.
-const DEEP: usize = 4;
-
-/// The programs that leave every file as it was, whatever they're given.
-const READS: [&str; 30] = [
-    "[", "[[", "cat", "cd", "cmp", "cut", "date", "diff", "du", "echo", "exit", "export", "false",
-    "file", "grep", "head", "jq", "ls", "nl", "printf", "pwd", "set", "sleep", "stat", "tail",
-    "test", "tr", "true", "wc", "which",
-];
-
-/// The parts of git that only show.
-const GIT_READS: [&str; 9] = [
-    "blame",
-    "describe",
-    "diff",
-    "grep",
-    "log",
-    "ls-files",
-    "rev-parse",
-    "show",
-    "status",
-];
+//! To say that a test failed and then passed with no file changed between,
+//! every command between the two has to be one that changes none. A few are
+//! known here, each in a few forms, and any other may have done anything. A
+//! word that isn't on a list makes a command one of those, so what's missing
+//! here costs a note that could have been given.
+//!
+//! It goes by words alone. It doesn't see what a test itself writes, nor a
+//! program that git's or Python's own settings start.
 
 /// The parts of git that put other files in place.
-const GIT_EDITS: [&str; 10] = [
+const GIT_EDITS: [&str; 9] = [
     "am",
     "apply",
     "checkout",
@@ -42,274 +20,346 @@ const GIT_EDITS: [&str; 10] = [
     "reset",
     "restore",
     "revert",
-    "stash",
 ];
 
-/// What a command that runs tests may do beside.
+/// The options of git that only choose what it shows.
+const GIT_SHOWS: [&str; 12] = [
+    "--",
+    "--cached",
+    "--name-only",
+    "--name-status",
+    "--oneline",
+    "--porcelain",
+    "--short",
+    "--staged",
+    "--stat",
+    "-n",
+    "-p",
+    "-s",
+];
+
+/// Where a shell's line may send what's printed: nowhere, or together.
+const NOWHERE: [&str; 7] = [
+    "2>&1",
+    ">/dev/null",
+    "> /dev/null",
+    "2>/dev/null",
+    "2> /dev/null",
+    "&>/dev/null",
+    "&> /dev/null",
+];
+
+/// The options of unittest that change no file, and those that take a value.
+const UNITTEST: (&[&str], &[&str]) = (
+    &[
+        "--failfast",
+        "--verbose",
+        "-b",
+        "-f",
+        "-q",
+        "-v",
+        "discover",
+    ],
+    &["-k", "-p", "-s"],
+);
+
+/// Those of pytest.
+const PYTEST: (&[&str], &[&str]) = (
+    &["--tb=short", "-q", "-s", "-v", "-vv", "-x"],
+    &["-k", "-m"],
+);
+
+/// What a command does to files, as far as its words show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Tests {
-    /// It's a known test runner, and nothing else.
-    Only,
-    /// It's a project's own command for its tests, which may build first:
-    /// `make test`.
-    Builds,
+pub enum Does {
+    /// It only reads them.
+    Reads,
+    /// It runs tests with unittest or pytest, and else only reads.
+    Tests,
+    /// It runs a script named as one of tests, or Node's runner. Only tests
+    /// counted in what it prints show that it was that.
+    MayTest,
+    /// It changes them, as one does to fix something.
+    Edits,
+    /// It isn't known, and may have done anything.
+    Anything,
 }
 
-/// Whether the program `argv` only reads files: what it leaves behind is as
-/// it was.
+/// What the program `argv` does to files.
 #[must_use]
-pub fn reads(argv: &[String]) -> bool {
-    parts(argv, 0).is_some_and(|parts| parts.iter().all(|one| only_reads(one)))
-}
-
-/// What the program `argv` is, when it runs tests and does nothing else but
-/// read; `None` when it may do more.
-#[must_use]
-pub fn tests(argv: &[String]) -> Option<Tests> {
-    if argv.iter().any(|word| rewrites(word)) {
-        return None;
+pub fn does(argv: &[String]) -> Does {
+    let argv = timed(argv);
+    let Some(line) = shell_line(argv) else {
+        return part_does(argv);
+    };
+    if here_document(line) {
+        return Does::Edits;
     }
-    let parts = parts(argv, 0)?;
-    let mut others = parts.iter().filter(|one| !only_reads(one));
-    let one = others.next().filter(|one| !writes(one))?;
-    let words: Vec<&str> = one.iter().map(String::as_str).collect();
-    others.next().map_or_else(|| runner(&words), |_| None)
+    let Some(parts) = parts(line) else {
+        return Does::Anything;
+    };
+    let each: Vec<Does> = parts.iter().map(|part| part_does(timed(part))).collect();
+    if each.contains(&Does::Edits) {
+        return Does::Edits;
+    }
+    let mut others = each.into_iter().filter(|one| *one != Does::Reads);
+    match (others.next(), others.next()) {
+        (None, _) => Does::Reads,
+        (Some(one), None) => one,
+        // Two runs of tests have one end, which shows how neither came out.
+        (Some(_), Some(_)) => Does::Anything,
+    }
 }
 
-/// Whether the program `argv` changes files, by its words: one it doesn't
-/// know isn't said to.
+/// The line a shell is given in `argv`: `bash -c LINE`.
 #[must_use]
-pub fn edits(argv: &[String]) -> bool {
-    parts(argv, 0).is_some_and(|parts| {
-        parts.iter().any(|one| {
-            let words: Vec<&str> = one.iter().map(String::as_str).collect();
-            let [program, rest @ ..] = words.as_slice() else {
-                return false;
-            };
-            let edits = match tool(program) {
-                "cp" | "mv" | "patch" | "rm" => true,
-                "git" => git(rest).is_some_and(|part| GIT_EDITS.contains(&part)),
-                "sed" | "perl" => rest.iter().any(|word| {
-                    word.starts_with("--in-place") || (short(word) && word.contains('i'))
-                }),
-                _ => false,
-            };
-            edits || writes(one)
+pub fn shell_line(argv: &[String]) -> Option<&str> {
+    match argv {
+        [shell, flag, line]
+            if matches!(shell.as_str(), "bash" | "sh") && matches!(flag.as_str(), "-c" | "-lc") =>
+        {
+            Some(line)
+        }
+        _ => None,
+    }
+}
+
+/// `argv` without a time limit before it: `timeout -k 5 60`.
+fn timed(argv: &[String]) -> &[String] {
+    let limit = |word: &str| is_number(word.strip_suffix(['s', 'm']).unwrap_or(word));
+    match argv {
+        [first, kill, after, most, rest @ ..]
+            if first == "timeout" && kill == "-k" && limit(after) && limit(most) =>
+        {
+            rest
+        }
+        [first, most, rest @ ..] if first == "timeout" && limit(most) => rest,
+        _ => argv,
+    }
+}
+
+fn is_number(word: &str) -> bool {
+    !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `word` is no option, nor a pattern that a shell may make one of.
+fn plain(word: &str) -> bool {
+    !word.is_empty() && !word.starts_with(['-', '*', '?', '['])
+}
+
+/// Whether `line` writes a file from the text after it: `cat > a.py <<EOF`.
+fn here_document(line: &str) -> bool {
+    let first = line.trim_start().lines().next().unwrap_or_default();
+    let command = first.rsplit("&&").next().unwrap_or(first).trim_start();
+    let Some((before, after)) = command.split_once("<<") else {
+        return false;
+    };
+    let cat = before.starts_with("cat ") && (before.contains('>') || after.contains('>'));
+    let tee = before.strip_prefix("tee ");
+    cat || tee.is_some_and(|files| files.split_whitespace().any(plain))
+}
+
+/// The commands of a shell's `line`, each as its words without their quotes.
+/// `None` when it holds anything else of the shell than what joins two
+/// commands, quotes, `$?` and [`NOWHERE`].
+fn parts(line: &str) -> Option<Vec<Vec<String>>> {
+    let (mut parts, mut words) = (Vec::new(), Vec::new());
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    let mut rest = line.trim();
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = nowhere(rest).filter(|_| word.is_none()) {
+            rest = after;
+            continue;
+        }
+        rest = rest.strip_prefix(c)?;
+        let run = c == '`' || (c == '$' && !rest.starts_with('?'));
+        if (c.is_control() && c != '\t') || (run && quote != Some('\'')) {
+            return None;
+        }
+        match (quote, c) {
+            (Some(open), _) if open == c => quote = None,
+            (Some('"'), '\\') => {
+                let next = rest.chars().next()?;
+                rest = rest.strip_prefix(next)?;
+                word.get_or_insert_default().extend([c, next]);
+            }
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, ' ' | '\t') => words.extend(word.take()),
+            (None, ';' | '|' | '&') => {
+                let twice = rest.strip_prefix(c).filter(|_| c != ';');
+                if c == '&' && twice.is_none() {
+                    return None;
+                }
+                rest = twice.unwrap_or(rest);
+                words.extend(word.take());
+                parts.push(std::mem::take(&mut words));
+            }
+            (None, '<' | '>' | '(' | ')' | '{' | '}' | '\\') => return None,
+            (Some(_) | None, _) => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    if !words.is_empty() {
+        parts.push(words);
+    }
+    quote.is_none().then_some(parts)
+}
+
+/// What follows one of [`NOWHERE`] that `rest` starts with.
+fn nowhere(rest: &str) -> Option<&str> {
+    let ends = |after: &&str| after.is_empty() || after.starts_with([' ', '\t', ';', '|', '&']);
+    let mut after = NOWHERE.iter().filter_map(|one| rest.strip_prefix(one));
+    after.find(ends)
+}
+
+/// What one command does to files.
+fn part_does(words: &[String]) -> Does {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let [program, rest @ ..] = words.as_slice() else {
+        return Does::Anything;
+    };
+    let reads = match *program {
+        // None of these can write a file, whatever it's given.
+        "cat" | "cd" | "diff" | "echo" | "grep" | "head" | "ls" | "pwd" | "sleep" | "tail"
+        | "true" | "wc" => true,
+        "git" => git_reads(rest),
+        // Two of its long options start another program.
+        "rg" => !rest.iter().any(|word| word.starts_with("--")),
+        "sed" => matches!(rest, ["-n", script, files @ ..]
+            if prints(script) && files.iter().all(|file| plain(file))),
+        "set" => matches!(rest, ["-e"] | ["-o" | "-eo" | "-euo", "pipefail"]),
+        _ => false,
+    };
+    if reads {
+        Does::Reads
+    } else if edits(program, rest) {
+        Does::Edits
+    } else {
+        tests(program, rest)
+    }
+}
+
+fn git_reads(rest: &[&str]) -> bool {
+    let rest = rest.strip_prefix(&["--no-pager"]).unwrap_or(rest);
+    let [part, options @ ..] = rest else {
+        return false;
+    };
+    let shows = |word: &&str| {
+        let many = word.strip_prefix('-').is_some_and(is_number);
+        plain(word) || many || GIT_SHOWS.contains(word)
+    };
+    matches!(*part, "diff" | "log" | "show" | "status") && options.iter().all(shows)
+}
+
+/// Whether the `script` of `sed -n` only prints lines: `1,9p;20p`, `$p`.
+fn prints(script: &str) -> bool {
+    let line = |at: &str| at == "$" || is_number(at);
+    script.split(';').all(|one| {
+        one.trim().strip_suffix('p').is_some_and(|lines| {
+            let (from, to) = lines.split_once(',').unwrap_or((lines, "$"));
+            line(from) && line(to)
         })
     })
 }
 
-/// The line a shell is given in `argv`, as in `bash -o pipefail -c LINE`.
-#[must_use]
-pub fn shell_line(argv: &[String]) -> Option<&str> {
-    let mut words = argv.iter().map(String::as_str);
-    let shell = words.next()?;
-    if !matches!(shell.rsplit('/').next()?, "sh" | "bash") {
-        return None;
+fn edits(program: &str, rest: &[&str]) -> bool {
+    match program {
+        "git" => rest.first().is_some_and(|part| GIT_EDITS.contains(part)),
+        "patch" => true,
+        "sed" => rest
+            .iter()
+            .any(|word| word.starts_with("-i") || word.starts_with("--in-place")),
+        _ => false,
     }
-    let mut line = false;
-    while let Some(word) = words.next() {
-        if !short(word) {
-            return line.then_some(word);
+}
+
+/// What `program` does when it runs tests, and nothing it's given is unknown.
+fn tests(program: &str, rest: &[&str]) -> Does {
+    match (program, rest) {
+        ("python" | "python3", ["-m", "unittest", rest @ ..]) if options(rest, UNITTEST) => {
+            Does::Tests
         }
-        line |= word.contains('c');
-        if word.contains('o') {
-            words.next();
+        ("python" | "python3", ["-m", "pytest", rest @ ..]) | ("pytest" | "py.test", rest)
+            if options(rest, PYTEST) =>
+        {
+            Does::Tests
         }
+        ("python" | "python3", [script, rest @ ..])
+            if is_script(script) && options(rest, UNITTEST) =>
+        {
+            Does::MayTest
+        }
+        ("node", ["--test", rest @ ..]) if rest.iter().all(|word| node_takes(word)) => {
+            Does::MayTest
+        }
+        ("node", [script]) if is_node_script(script) => Does::MayTest,
+        _ => Does::Anything,
     }
-    None
 }
 
-/// Whether `word` is short options: `-lc`.
-fn short(word: &str) -> bool {
-    word.starts_with('-') && !word.starts_with("--")
-}
-
-/// A program by its name alone, where the system keeps its own. A project's
-/// `./test` is another program than `test`.
-fn tool(program: &str) -> &str {
-    ["/usr/bin/", "/bin/"]
-        .iter()
-        .find_map(|folder| program.strip_prefix(folder))
-        .unwrap_or(program)
-}
-
-/// The commands of the program `argv`, those of every shell in it too.
-/// `None` when they can't all be told.
-fn parts(argv: &[String], deep: usize) -> Option<Vec<Vec<String>>> {
-    let argv = bare(argv);
-    let Some(line) = shell_line(argv) else {
-        return Some(vec![argv.to_vec()]);
-    };
-    if deep == DEEP {
-        return None;
-    }
-    let mut all = Vec::new();
-    for one in commands(line)? {
-        all.extend(parts(&one, deep + 1)?);
-    }
-    Some(all)
-}
-
-/// `argv` without what only times it, limits it, or sets a variable for it.
-fn bare(mut argv: &[String]) -> &[String] {
-    while let [first, rest @ ..] = argv {
-        argv = match tool(first) {
-            "env" | "time" => rest,
-            "timeout" => {
-                let options = rest.iter().take_while(|word| word.starts_with('-')).count();
-                rest.get(options + 1..).unwrap_or_default()
-            }
-            word if sets(word) => rest,
-            _ => break,
-        };
-    }
-    argv
-}
-
-/// Whether `word` tells a test runner to write down what it gets as what's
-/// expected: `-u`, `--update-snapshots`, `UPDATE_GOLDEN=1`. In a shell's
-/// line too.
-fn rewrites(word: &str) -> bool {
-    const WORDS: [&str; 9] = [
-        "accept",
-        "bless",
-        "fix",
-        "golden",
-        "overwrite",
-        "record",
-        "regen",
-        "update",
-        "write",
-    ];
-    word.split_whitespace().any(|word| {
-        let word = word.trim_matches(['"', '\'']);
-        let name = word.split('=').next().unwrap_or(word);
-        let told = name.starts_with("--") || name.len() < word.len();
-        let name = name.to_ascii_lowercase();
-        name == "-u" || (told && WORDS.iter().any(|what| name.contains(what)))
-    })
-}
-
-/// Whether what's written to `path` is no file of the project: nowhere,
-/// another stream, or the system's own place for what's soon gone.
-fn aside(path: &str) -> bool {
-    matches!(path, "/dev/null" | "&1" | "&2")
-        || ((path.starts_with("/tmp/") || path.starts_with("/session/")) && !path.contains(".."))
-}
-
-/// Whether `command` writes to a file by a `>` or as `tee`. A `>` that's
-/// only text counts too.
-fn writes(command: &[String]) -> bool {
-    let words = || command.iter().map(String::as_str);
-    let sent = words()
-        .zip(words().skip(1).chain([""]))
-        .any(|(word, next)| {
-            word.rsplit_once('>')
-                .is_some_and(|(_, to)| !aside(if to.is_empty() { next } else { to }))
-        });
-    let mut rest = words().skip_while(|word| tool(word) != "tee");
-    let tee = rest.next().is_some() && rest.any(|word| !word.starts_with('-') && !aside(word));
-    sent || tee
-}
-
-/// The part of git that `rest` names, past the options before it.
-fn git<'a>(rest: &[&'a str]) -> Option<&'a str> {
+/// Whether `rest` holds only `alone`, those `with` a value, and names of
+/// tests.
+fn options(rest: &[&str], (alone, with): (&[&str], &[&str])) -> bool {
     let mut words = rest.iter();
     while let Some(word) = words.next() {
-        match *word {
-            "-C" | "-c" => {
-                words.next();
-            }
-            word if word.starts_with('-') => {}
-            word => return Some(word),
+        let known = if with.contains(word) {
+            // `-p` takes a pattern of files, and each that fits is run.
+            let fits = |value: &&str| plain(value) && (*word != "-p" || value.starts_with("test"));
+            words.next().is_some_and(fits)
+        } else {
+            alone.contains(word) || names_tests(word)
+        };
+        if !known {
+            return false;
         }
     }
-    None
+    true
 }
 
-/// Whether `command` is a program that only reads, and writes to no file.
-fn only_reads(command: &[String]) -> bool {
-    let words: Vec<&str> = command.iter().map(String::as_str).collect();
-    // Between the two signs of `&&` there is none.
-    let [program, rest @ ..] = words.as_slice() else {
-        return true;
+/// Whether `word` names tests of Python: `tests`, `a/test_b.py::test_c`, or
+/// `a.test_b.C`.
+fn names_tests(word: &str) -> bool {
+    let path = word.split("::").next().unwrap_or(word);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let module = || {
+        !path.contains('/')
+            && path.rsplit('.').next() != Some("py")
+            && path.split('.').any(|part| part.starts_with("test_"))
     };
-    let has = |flags: &[&str]| {
-        rest.iter()
-            .any(|word| flags.iter().any(|flag| word.starts_with(flag)))
-    };
-    let reads = match tool(program) {
-        "." | "source" => {
-            matches!(rest, [one] if *one == "bin/activate" || one.ends_with("/bin/activate"))
-        }
-        "awk" => !rest.iter().any(|word| {
-            word.contains("system") || word.contains('|') || word.starts_with("-f") || *word == "-i"
-        }),
-        "find" => !has(&["-delete", "-exec", "-ok", "-fprint", "-fls"]),
-        "git" => {
-            git(rest).is_some_and(|part| GIT_READS.contains(&part))
-                && !has(&["--output", "--ext-diff", "-c", "-O"])
-        }
-        "rg" => !has(&["--pre"]),
-        "sed" => matches!(rest, ["-n", script, files @ ..]
-            if prints(script) && !files.iter().any(|file| file.starts_with('-'))),
-        "sort" => !rest
-            .iter()
-            .any(|word| word.starts_with("--") || (short(word) && word.contains('o'))),
-        "tee" => true,
-        "uniq" => rest.iter().filter(|word| !word.starts_with('-')).count() < 2,
-        program => {
-            let asked = rest.first() == Some(&"--version") && !program.contains('/');
-            READS.contains(&program) || asked
-        }
-    };
-    reads && !writes(command)
+    plain(word) && (is_folder(path) || is_script(path) || module())
 }
 
-/// Whether the `script` of `sed -n` only prints lines: `1,9p`, `/a/,$p`.
-fn prints(script: &str) -> bool {
-    script.strip_suffix('p').is_some_and(|lines| {
-        !lines.contains([';', '\n', '{'])
-            && lines.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '/' | '$'))
-            && lines.ends_with(|c: char| c.is_ascii_digit() || matches!(c, '/' | '$'))
-    })
+fn last(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Whether `path` names a file of tests: `tests/test_a.py`, `a.test.js`.
-fn names_tests(path: &str) -> bool {
-    let file = path.rsplit('/').next().unwrap_or(path);
-    file.contains('.') && file.split(['.', '_', '-']).any(|part| part == "test")
+/// Whether `path` is a folder that holds tests by its name.
+fn is_folder(path: &str) -> bool {
+    matches!(last(path), "test" | "tests")
 }
 
-/// The test runner that `words` start.
-fn runner(words: &[&str]) -> Option<Tests> {
-    let [program, rest @ ..] = words else {
-        return None;
-    };
-    let mut named = rest.iter().filter(|word| !word.starts_with(['-', '+']));
-    let first = named.next().copied();
-    let program = program.rsplit('/').next()?;
-    if program.starts_with("python") {
-        let at = rest.iter().position(|word| *word == "-m");
-        let module = at.and_then(|at| rest.get(at + 1));
-        let script = !rest.contains(&"-c") && first.is_some_and(names_tests);
-        let known = module.map_or(script, |name| matches!(*name, "pytest" | "unittest"));
-        return known.then_some(Tests::Only);
-    }
-    let known = match program {
-        "jest" | "pytest" | "vitest" => true,
-        "cargo" => matches!(first, Some("nextest" | "t" | "test")),
-        "go" => first == Some("test"),
-        "node" => rest.contains(&"--test") || first.is_some_and(names_tests),
-        "npx" => matches!(first, Some("jest" | "vitest")),
-        "just" | "make" | "npm" | "pnpm" | "yarn" => {
-            let test = rest.iter().any(|word| word.contains("test"));
-            return test.then_some(Tests::Builds);
-        }
-        _ => false,
-    };
-    known.then_some(Tests::Only)
+/// Whether `path` is a script of tests by its name: `test_a.py`, `a_test.py`.
+fn is_script(path: &str) -> bool {
+    let name = last(path).strip_suffix(".py");
+    plain(path) && name.is_some_and(|name| name.starts_with("test_") || name.ends_with("_test"))
+}
+
+/// Whether `path` is one of Node's: `a.test.js`.
+fn is_node_script(path: &str) -> bool {
+    let endings = [".test.js", ".test.mjs", ".test.ts"];
+    plain(path) && endings.iter().any(|ending| path.ends_with(ending))
+}
+
+/// Whether `word` may follow `node --test`.
+fn node_takes(word: &str) -> bool {
+    is_node_script(word)
+        || (plain(word) && is_folder(word.strip_suffix('/').unwrap_or(word)))
+        || matches!(word, "--test-reporter=spec" | "--test-reporter=tap")
+        || word.starts_with("--test-name-pattern=")
 }
 
 #[cfg(test)]
@@ -320,234 +370,331 @@ mod tests {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
-    /// `line` as a shell is given it.
-    fn line(line: &str) -> Vec<String> {
-        argv(&["bash", "-c", line])
-    }
-
-    #[test]
-    fn reading_leaves_files_as_they_were() {
-        for one in [
-            "cat a.py | head -5 && ls; git diff 2>&1 | wc -l",
-            "sed -n 1,40p a.py; sed -n '/def a/,$p' a.py b.py; sed -n '$p' a.py",
-            "sort -u a.txt | uniq -c | tr a b",
-            "find . -name '*.py'",
-            "grep x a.py 2>/dev/null; grep x a.py 2> /dev/null; echo no >&2",
-            "ls >/dev/null; ls &> /dev/null; ls > /tmp/out; ls | tee -a /session/a.log",
-            "git -C x diff; git --no-pager log -3; git rev-parse HEAD",
-            "set -euo pipefail; cd x; sleep 1; source venv/bin/activate; . bin/activate",
-            "awk '{print $2}' a.txt; rg x; python3 --version; python3 --version 2>&1",
-            "timeout 9 cat a; env A=1 cat a; time ls; A=1 ls",
-            "bash -c 'cat a'",
-            "",
-        ] {
-            assert!(reads(&line(one)), "{one}");
-        }
-        assert!(reads(&argv(&["/usr/bin/cat", "a"])));
-        assert!(reads(&argv(&["/bin/sh", "-o", "pipefail", "-c", "cat a"])));
-    }
-
-    #[test]
-    fn what_may_change_a_file_does_not_only_read() {
-        for one in [
-            "cat a; ./a.sh",
-            "cat a > b.py",
-            "cat a >b.py",
-            "cat a >> b.py",
-            "cat a >",
-            "cat a > /tmp/../b.py",
-            "cat a > /tmpx",
-            "cat a | tee b.py",
-            "tee -a b.py",
-            "ls 2>&1 > b.py",
-            "sed -i s/a/b/ a.py",
-            "sed -n 's/a/b/w a.py' b",
-            "sed -n '/a/w ap' b",
-            "sed -n '1w b;1p' b",
-            "sed -n '1{w b' -e '1p'",
-            "sed -n 1p a.py -i",
-            "sed -n p a.py",
-            "sed -n -Ei s/a/b/p a.py",
-            "sed a",
-            "sort -uo a a",
-            "sort --output=a a",
-            "sort --compress-program=./x a",
-            "find . -delete",
-            "find . -exec ./x ;",
-            "git diff --output=a.py",
-            "git -C diff checkout",
-            "git -c core.pager=./x log",
-            "git commit -m diff",
-            "git",
-            "git --no-pager",
-            "awk '{system(\"x\")}'",
-            "awk '{print | \"x\"}'",
-            "awk -f a.awk",
-            "uniq a b",
-            "./x --version",
-            "awk -i inplace x a",
-            "rg --pre ./x a",
-            "source a.sh",
-            "source venv/bin/activate x",
-            "./test a",
-            "bin/cat a",
-            "python3 a.py --version",
-            "bash a.sh",
-            "echo $(./x)",
-            "bash -c 'cat a; ./x'",
-            "timeout 5 ./x",
-            "A=1 ./x",
-            "env ./x",
-        ] {
-            assert!(!reads(&line(one)), "{one}");
+    /// Asserts what each line does when a shell is given it.
+    fn each(what: Does, lines: &[&str]) {
+        for line in lines {
+            assert_eq!(does(&argv(&["bash", "-c", line])), what, "{line}");
         }
     }
 
-    /// A known runner by itself, however it's started.
     #[test]
-    fn a_test_runner_by_itself_is_known() {
-        for one in [
-            "python3 -m unittest",
-            "python3 -W error -m pytest -q tests/test_update.py",
-            "/usr/bin/python3.12 tests/test_a.py",
-            "venv/bin/pytest -k 'not slow'",
-            "cd a && RUST_BACKTRACE=1 cargo +stable test --offline 2>&1 | tail -20",
-            "cargo nextest run",
-            "cargo t",
-            "go test ./...",
-            "node --test",
-            "node --experimental-x a.test.js",
-            "npx --yes jest a",
-            "npx vitest run",
-            "set -o pipefail; timeout -v 60 pytest | tee /tmp/log",
-            "set -e; pytest > /tmp/log 2>&1; cat /tmp/log",
-            "bash -euo pipefail -c 'pytest'",
+    fn a_few_commands_are_known_to_only_read() {
+        each(
+            Does::Reads,
+            &[
+                "",
+                "cat a.py | head -5 && ls -la; tail -n +3 a.py || true;",
+                "cd a && pwd && echo 'a > b' \"c; d $?\" && sleep 1",
+                "diff a b | wc -l",
+                "echo \"a\\\"; ./x\"",
+                "grep -rn \"foo\\|bar\" . 2>&1",
+                "grep x a 2>/dev/null; grep x a 2> /dev/null|wc -l",
+                "ls >/dev/null; ls > /dev/null&& ls &>/dev/null || ls &> /dev/null",
+                ">/dev/null ls",
+                "rg -n x src",
+                "set -e; set -o pipefail; set -eo pipefail; set -euo pipefail; ls",
+                "sed -n 1,40p a.py; sed -n '5p' a.py b.py; sed -n '1,9p; 20,$p' a.py; sed -n '$p' a",
+                "git status; git --no-pager diff; git log -5; git show HEAD:a.py",
+                "git status --short; git status --porcelain; git status -s; git log --oneline -n 5",
+                "git diff --stat --cached --staged --name-only --name-status -p -- a.py",
+                "timeout 9 cat a; timeout -k 5s 1m cat a",
+            ],
+        );
+        for words in [
+            &["ls", "a"][..],
+            &["cat", "a", ">", "b"],
+            &["sh", "-lc", "cat a"],
+            &["timeout", "5", "bash", "-c", "cat a"],
         ] {
-            assert_eq!(tests(&line(one)), Some(Tests::Only), "{one}");
+            assert_eq!(does(&argv(words)), Does::Reads, "{words:?}");
         }
-        for one in [
-            "make test",
-            "npm test",
-            "npm run test:unit",
-            "just tests",
-            "pnpm test",
-            "yarn test",
+    }
+
+    /// Each of these may change a file, or was once taken for one that
+    /// doesn't (#1381).
+    #[test]
+    fn any_other_may_have_done_anything() {
+        each(
+            Does::Anything,
+            &[
+                "./a.sh",
+                "python3 fix.py",
+                "cat a; ./x",
+                "cat a > b.py",
+                "cat a >b.py>/dev/null",
+                "cat a >/dev/nullx",
+                "cat a>b.py",
+                "cat a >> b.py",
+                "cat a >",
+                "echo 'LIMIT = 5' > /session/app/conf.py",
+                "cat new.py > /tmp/app/a.py",
+                "cat a | tee b.py",
+                "printf x | tee /tmp/app/a.py",
+                "cat a & ./x",
+                "cat a &",
+                "cat a |& ./x",
+                "cat a &&& ls",
+                "cat a;; ls",
+                "&& ls",
+                "ls\n./x",
+                "ls '\n'",
+                "echo $(./x)",
+                "echo \"$(./x)\"",
+                "echo `./x`",
+                "echo \"`./x`\"",
+                "echo $X",
+                "cat < a",
+                "cat <(./x)",
+                "cat() { ./x; }; cat a",
+                "(cat a)",
+                "{ cat a; }",
+                "cat }",
+                "cat {",
+                "cat (",
+                "cat a2>/dev/null",
+                "cat a)",
+                "cat a\\ b",
+                "cat 'a",
+                "cat \"a",
+                "cat \"a\\",
+                "A=1 cat a",
+                "export X=1; cat a",
+                "set -x",
+                "set -o noclobber",
+                "sed s/a/b/ a.py",
+                "sed -n",
+                "sed -n 's/a/b/w a.py' b",
+                "sed -n '/a/w out/p' b",
+                "sed -n '/a/e ./x1p' b",
+                "sed -n '1w x' b",
+                "sed -n '1p;1w x' b",
+                "sed -n 1,2,3p b",
+                "sed -n p b",
+                "sed -n 1,p b",
+                "sed -n ,1p b",
+                "sed -n -Ei 1p a",
+                "sed -Ei 1p a",
+                "sed -n 1p -Ei a",
+                "sed -n 1p *.py",
+                "sort -uo a a",
+                "sort a | uniq - b.txt",
+                "cat a | uniq - b.txt",
+                "awk -iinplace '{print}' a.py",
+                "awk --file=x.awk a",
+                "find . -name a -delete",
+                "file -C -m b.magic",
+                "rg --pre ./x a",
+                "rg --hostname-bin=./x a",
+                "command cat a",
+                "/w/cat a",
+                "mkdir -p x",
+                "timeout -k 5 cat ./x",
+                "timeout -k 5 x cat a",
+                "timeout x cat a",
+                "timeout s cat a",
+                "timeout",
+                "bash -c 'cat a'",
+                "bash a.sh",
+            ],
+        );
+        for words in [
+            &["bash", "-o", "pipefail", "-c", "cat a"][..],
+            &["bash", "-c"],
+            &["bash", "-x", "cat a"],
+            &["bash", "-c", "cat a", "b"],
+            &["timeout", "-s", "5", "9", "cat"],
+            &["python3", "-c", "cat a"],
+            &[],
         ] {
-            assert_eq!(tests(&line(one)), Some(Tests::Builds), "{one}");
+            assert_eq!(does(&argv(words)), Does::Anything, "{words:?}");
         }
-        assert_eq!(tests(&argv(&["pytest", "a; b"])), Some(Tests::Only));
-        assert_eq!(
-            tests(&argv(&["timeout", "60", "bash", "-c", "pytest"])),
-            Some(Tests::Only)
+    }
+
+    #[test]
+    fn git_with_any_other_option_may_have_done_anything() {
+        each(
+            Does::Anything,
+            &[
+                "GIT_EXTERNAL_DIFF=./x git diff",
+                "env GIT_EXTERNAL_DIFF=./x git diff",
+                "PAGER=./x git -p log",
+                "git",
+                "git commit",
+                "git -p log",
+                "git --no-pager",
+                "git -C x diff",
+                "git -c core.pager=./x log",
+                "git --config-env=diff.external=X diff",
+                "git diff --output=a.py",
+                "git diff --ext-diff",
+                "git log --textconv",
+                "git diff -",
+                "git diff *",
+                "git diff ?a",
+                "git diff [a]",
+                "git diff ''",
+                "git commit -m diff",
+                "git stash",
+            ],
         );
     }
 
-    /// Two in a line, one that isn't known, and one that writes what it
-    /// expects.
     #[test]
-    fn what_may_do_more_than_test_is_not_known() {
-        for one in [
-            "python3 fix.py && python3 -m unittest",
-            "timeout 60 bash -c 'python3 fix.py && python3 -m unittest'",
-            "sed -i s/a/b/ a.py; pytest",
-            "pytest; pytest",
-            "for i in 1 2 3; do pytest; done",
-            "pytest > a.py",
-            "pytest | tee a.py",
-            "python3 a.py",
-            "python3 -c 'import a' test_a.py",
-            "python3 -m http.server test_a.py",
-            "python3 latest.py",
-            "python3 test",
-            "bash run_test.sh",
-            "cargo build",
-            "cargo run test",
-            "go build test",
-            "node a.js",
-            "npx tsc",
-            "make",
-            "ls",
-            "",
-            "npx jest -u",
-            "npx jest --updateSnapshot",
-            "node --test --test-update-snapshots",
-            "UPDATE_GOLDEN=1 python3 -m unittest",
-            "env update_golden=1 pytest",
-            "pytest --snapshot-update",
-            "bash -c \"bash -c 'jest -u'\"",
-            "pytest \"-u\"",
-        ] {
-            assert_eq!(tests(&line(one)), None, "{one}");
-        }
-        assert_eq!(tests(&argv(&["pytest", "--fix"])), None);
-        assert_eq!(tests(&[]), None);
+    fn a_test_runner_in_its_own_form_is_known() {
+        each(
+            Does::Tests,
+            &[
+                "python3 -m unittest",
+                "python -m unittest -v -q -f -b --verbose --failfast",
+                "python3 -m unittest discover -s src -p 'test_*.py' -k 'not slow'",
+                "python3 -m unittest test_a tests.test_a.C.test_b tests/test_a.py a_test.py tests",
+                "pytest",
+                "py.test tests/ test",
+                "pytest a/tests",
+                "python3 -m pytest -q -x -s -v -vv --tb=short -k 'a and b' -m slow",
+                "pytest a/test_b.py::test_c",
+                "set -o pipefail; cd a && timeout 60 python3 -m unittest 2>&1 | tail -20",
+                "python3 -m unittest; echo \"exit $?\"",
+                "python3 -m unittest || true",
+            ],
+        );
+        each(
+            Does::MayTest,
+            &[
+                "python3 test_a.py",
+                "python tests/a_test.py -v",
+                "node --test",
+                "node --test test tests/ a.test.js",
+                "node --test --test-reporter=spec --test-reporter=tap --test-name-pattern=x",
+                "node a.test.js",
+                "node b/a.test.mjs",
+                "node a.test.ts",
+            ],
+        );
+        let nested = argv(&["timeout", "60", "bash", "-c", "pytest"]);
+        assert_eq!(does(&nested), Does::Tests);
     }
 
-    /// Shells inside shells are looked into, to an end.
+    /// One given a word that isn't known, one with another beside it, and one
+    /// that only sounds like tests (#1381).
     #[test]
-    fn shells_are_looked_into_so_deep() {
-        let deep = argv(&["bash", "-c", "bash -c 'bash -c \"bash -c pytest\"'"]);
-        assert_eq!(tests(&deep), Some(Tests::Only));
-        let deeper = argv(&[
-            "bash",
-            "-c",
-            "bash -c 'bash -c \"bash -c \\\"bash -c pytest\\\"\"'",
-        ]);
-        assert_eq!(tests(&deeper), None);
+    fn what_may_do_more_than_test_is_not_known() {
+        each(
+            Does::Anything,
+            &[
+                "python3 fix.py && python3 -m unittest",
+                "pytest; pytest",
+                "pytest > a.py",
+                "pytest | tee a.py",
+                "for i in 1 2 3; do pytest; done",
+                "UPDATE_GOLDEN=1 python3 -m unittest",
+                "timeout 60 bash -c 'python3 fix.py && pytest'",
+                "pytest --snapshot-update",
+                "pytest --inline-snapshot=fix",
+                "pytest -u",
+                "pytest fix.py",
+                "pytest testdata/fix.py",
+                "pytest tests/fix",
+                "pytest test_data/fix",
+                "pytest fix.test_a.py",
+                "pytest -k",
+                "pytest -k -u",
+                "pytest --lf",
+                "python3 -m unittest fix",
+                "python3 -m unittest tests.fix",
+                "python3 -m unittest a/test_b",
+                "python3 -m unittest -p fix.py",
+                "python3 -m unittest -p '*.py'",
+                "python3 -m unittest -x",
+                "python3 -m http.server test_a.py",
+                "python3 fix.py -m unittest",
+                "python3 -c 'import a' test_a.py",
+                "python3 test_a.py --fix",
+                "python3 test_a.py fix",
+                "python3 test_a.py TestA",
+                "python3 make_test_data.py",
+                "python3 scripts/reset_test_db.py",
+                "python3 latest.py",
+                "python3 test_a",
+                "python3 tests",
+                "node seed-test-db.js",
+                "node a.js",
+                "node a.test.js --fix",
+                "node --test fix.js",
+                "node --test tests/fix",
+                "node --test --test-update-snapshots",
+                "node --test-update-snapshots --test",
+                "node scripts/build.js --test",
+                "node",
+                "go test -update ./...",
+                "TRYBUILD=overwrite cargo test",
+                "cargo test",
+                "npx jest -iu",
+                "npx jest",
+                "make test",
+                "npm test",
+            ],
+        );
+    }
+
+    #[test]
+    fn what_changes_files_is_known_by_its_words() {
+        each(
+            Does::Edits,
+            &[
+                "sed -i s/a/b/ a.py",
+                "sed -E -i.bak 's/a$/b/' a.py",
+                "sed --in-place=.bak s/a/b/ a.py",
+                "patch -p1",
+                "cd x && sed -i s/a/b/ a.py && python3 -m unittest",
+                "sed -i s/a/b/ a.py; ./x",
+                "git am a",
+                "git apply a.diff",
+                "git checkout a.py",
+                "git cherry-pick a",
+                "git merge a",
+                "git pull",
+                "git reset --hard",
+                "git restore a.py",
+                "git revert a",
+                "cat > a.py <<'EOF'\nx = 1\nEOF",
+                "\ncat <<EOF > a.py\nx\nEOF\npython3 a.py",
+                "cd a && cat >a.py << EOF\n$x\nEOF",
+                "tee a.py <<EOF\nx\nEOF",
+                "tee -a a.py <<EOF\nx\nEOF",
+            ],
+        );
+        assert_eq!(does(&argv(&["patch", "-p1"])), Does::Edits);
+        // These say nothing of a fix, though they may have changed one.
+        each(
+            Does::Anything,
+            &[
+                "echo x > a.py",
+                "python3 - <<'EOF'\nprint(1 > 0)\nEOF",
+                "cat <<EOF\nx > 1\nEOF",
+                "catx > a <<EOF\nx\nEOF",
+                "tee <<EOF\nx\nEOF",
+                "tee -a <<EOF\nx\nEOF",
+                "python3 -c 'print(a.f(3) > 2)'",
+                "awk '$1 > 3' a",
+                "rm -rf __pycache__",
+                "cp a.py b.py",
+                "git stash list",
+                "python3 -m unittest > out.txt 2>&1; tail -3 out.txt",
+            ],
+        );
+        each(Does::Reads, &["grep -n '=>' a.js", "grep -- -i a"]);
     }
 
     #[test]
     fn the_line_a_shell_is_given_is_found() {
         for (words, line) in [
             (&["bash", "-c", "a"][..], Some("a")),
-            (&["/bin/sh", "-lc", "a", "b"], Some("a")),
-            (&["bash", "-o", "pipefail", "-c", "a"], Some("a")),
-            (&["bash", "-euo", "pipefail", "-c", "a"], Some("a")),
-            (&["bash", "-c", "-e", "a"], Some("a")),
-            (&["bash", "a.sh", "-c", "b"], None),
-            (&["bash", "-e", "a.sh"], None),
-            (&["bash", "-c"], None),
-            (&["bash"], None),
+            (&["sh", "-lc", "a"], Some("a")),
             (&["/w/run.sh", "-c", "a"], None),
-            (&["python3", "-c", "a"], None),
-            (&[], None),
+            (&["bash", "a.sh", "b"], None),
         ] {
             assert_eq!(shell_line(&argv(words)), line, "{words:?}");
-        }
-    }
-
-    /// What is known to change files is told from what may have.
-    #[test]
-    fn what_changes_files_is_known_by_its_words() {
-        for one in [
-            "cp a b",
-            "mv a b",
-            "rm a",
-            "patch -p1",
-            "git apply a.diff",
-            "git -C x stash",
-            "sed -i s/a/b/ a.py",
-            "sed -Ei s/a/b/ a.py",
-            "sed --in-place=.bak s/a/b/ a.py",
-            "perl -pi -e s/a/b/ a.py",
-            "echo x > a.py",
-            "cat <<E | tee a.py",
-            "cd x && sed -i s/a/b/ a.py && pytest",
-        ] {
-            assert!(edits(&line(one)), "{one}");
-        }
-        for one in [
-            "python3 fix.py",
-            "mkdir -p x",
-            "git --no-pager diff",
-            "git commit -m stash",
-            "sed -n --posix 1p a",
-            "for i in 1 2; do pytest; done",
-            "pytest > /tmp/a",
-            "echo $(rm a)",
-            "",
-        ] {
-            assert!(!edits(&line(one)), "{one}");
         }
     }
 }

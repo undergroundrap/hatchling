@@ -132,7 +132,7 @@ pub fn note(path: &str, old: &str, new: &str, places: u64) -> Option<String> {
     }
     let always = |read: &Read| read.checks.iter().filter(|check| check.always).count();
     if always(&new) > always(&old) {
-        less.push(String::from("a check passes whatever the code does"));
+        less.push(String::from("a check passes whatever value it's given"));
     }
     // A new test may come with a skip of its own.
     if new.skips.saturating_sub(old.skips) > new.tests.saturating_sub(old.tests) {
@@ -187,7 +187,7 @@ struct Check {
     expected: Vec<String>,
     /// How much it pins down, beyond that it holds.
     strength: usize,
-    /// Whether it holds whatever is checked: `x || true`.
+    /// Whether it holds whatever value it's given: `x || true`.
     always: bool,
 }
 
@@ -699,33 +699,45 @@ impl Parts {
         None
     }
 
-    /// Whether true alone is enough for a check: `x || true`, `True or x`.
+    /// Whether a check holds whatever value it's given: `x || true`, or `True
+    /// or x`, where only being true is asked for. A condition of its own beside
+    /// it, `a if b else c`, may still make it something else.
     fn always(&self, call: &Call, own: usize, message: &Range<usize>) -> bool {
+        let name = self.word(call.at);
+        let kind = self
+            .word(call.at + 2)
+            .filter(|_| self.sign(call.at + 1, '.'));
+        let then = self.word(self.closes(call.open).unwrap_or(call.end) + 1);
+        let asks_true = match name {
+            Some("assert") => matches!(kind, None | Some("ok")),
+            Some("expect") => then == Some("toBeTruthy"),
+            name => name == Some("assertTrue"),
+        };
+        let inside = || (call.at..call.end).filter(|at| !message.contains(at));
+        let otherwise = |at| self.sign(at, '?') || matches!(self.word(at), Some("if" | "lambda"));
+        if !asks_true || inside().any(otherwise) {
+            return false;
+        }
+        let or = |at| self.word(at) == Some("or") || (self.sign(at, '|') && self.sign(at + 1, '|'));
         let mut depth = 0_usize;
-        for at in (call.at..call.end).filter(|at| !message.contains(at)) {
+        inside().any(|at| {
             match self.0.get(at) {
                 Some(Part::Sign('(' | '[' | '{')) => depth += 1,
                 Some(Part::Sign(')' | ']' | '}')) => depth = depth.saturating_sub(1),
-                Some(Part::Value(value)) if depth == own && matches!(&**value, "true" | "True") => {
-                    let or = |at: usize| {
-                        self.word(at) == Some("or")
-                            || (self.sign(at, '|') && self.sign(at + 1, '|'))
-                    };
-                    let starts = at.checked_sub(1).is_some_and(|before| {
-                        before == call.at
-                            || matches!(self.0.get(before), Some(Part::Sign('(' | ',')))
-                    });
-                    let ends = at + 1 >= call.end || self.sign(at + 1, ',') || self.closing(at + 1);
-                    let before = self.word(at.wrapping_sub(1)) == Some("or")
+                Some(Part::Value(value)) if depth == own => {
+                    // Python's own statement has no bracket before it.
+                    let starts = at == call.open + 1;
+                    let ends =
+                        at + 1 >= call.end || message.start == at + 1 || self.closing(at + 1);
+                    let after = self.word(at.wrapping_sub(1)) == Some("or")
                         || at.checked_sub(2).is_some_and(or);
-                    if (starts && or(at + 1)) || (ends && before) {
-                        return true;
-                    }
+                    return matches!(&**value, "true" | "True")
+                        && ((starts && or(at + 1)) || (ends && after));
                 }
                 Some(Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End) | None => {}
             }
-        }
-        false
+            false
+        })
     }
 
     /// How much a check pins down: 1 for one exact value, and for what is
@@ -1061,7 +1073,7 @@ mod tests {
     /// only names it, or takes either of two things, isn't one.
     #[test]
     fn a_check_that_always_holds_is_told() {
-        let always = "a check passes whatever the code does";
+        let always = "a check passes whatever value it's given";
         each(
             "rs",
             always,
@@ -1081,7 +1093,44 @@ mod tests {
                 ("self.assertTrue(ok)", "self.assertTrue(ok or True)"),
             ],
         );
-        each("ts", always, &[("expect(ok)", "expect(ok || true)")]);
+        each(
+            "ts",
+            always,
+            &[
+                ("expect(ok).toBeTruthy()", "expect(ok || true).toBeTruthy()"),
+                ("assert(ok);", "assert(true || ok);"),
+                ("assert.ok(ok, 'why');", "assert.ok(ok || true, 'why');"),
+            ],
+        );
+        // These can still fail, or always do. One pins less down, as before.
+        each(
+            "ts",
+            "value",
+            &[("assert.equal(a, b);", "assert.equal(a, true || b);")],
+        );
+        each(
+            "ts",
+            "",
+            &[
+                ("expect(a).toBe(5)", "expect(a || true).toBe(5)"),
+                ("expect(ok)", "expect(ok || true)"),
+                ("expect(ok).toBeFalsy()", "expect(ok || true).toBeFalsy()"),
+                ("assert(ok);", "assert(a ? ok : ok || true);"),
+                ("assert.ok(a);", "assert.ok(a == true || b);"),
+                ("assert.isFalse(ok);", "assert.isFalse(ok || true);"),
+            ],
+        );
+        each(
+            "py",
+            "",
+            &[
+                ("self.assertFalse(a)", "self.assertFalse(a or True)"),
+                ("self.assertEqual(a, b)", "self.assertEqual(a or True, b)"),
+                ("assert ok\n", "assert ok == True\n"),
+                ("assert ok\n", "assert ok if a else b or True\n"),
+                ("assert ok\n", "assert lambda: ok or True\n"),
+            ],
+        );
         each(
             "rs",
             "",

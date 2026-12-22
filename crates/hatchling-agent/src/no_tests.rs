@@ -38,10 +38,6 @@ struct Count {
     seen: bool,
     /// Tests that ran, whatever came of them, but for Node's.
     ran: u64,
-    /// Tests unittest skipped, and parts of tests. Only [`passed`] asks.
-    skipped: u64,
-    /// Whether a summary counts one that failed. Only [`passed`] asks.
-    bad: bool,
     /// Tests libtest said it was starting.
     started: u64,
     /// Tests libtest's results account for.
@@ -69,59 +65,53 @@ pub fn note(stdout: &RoomText, stderr: &RoomText) -> Option<&'static str> {
     count.judged()
 }
 
-/// Whether the tests that ran passed, by the runners' own closing words and
-/// the code the program ended with.
+/// Whether the tests passed, by the closing words of unittest, pytest or
+/// Node's runner; `None` when those don't show it.
 ///
-/// `None` when no test is seen to have run, or the two don't agree: a code
-/// alone may be a time limit's.
-///
-/// A line such as `npm test | tail` ends with `tail`'s code, so a summary
-/// that names a failure says so whatever the code. One whose middle was left
-/// out could have named one there: only a failure is sure then.
+/// A failure is one that a summary counts, whatever code the program ended
+/// with: `python3 -m unittest | tail` ends with `tail`'s, and a code alone may
+/// be a time limit's. A pass also needs exit 0, a test that ran, and all of
+/// the output: a part left out may have named a failure.
 #[must_use]
 pub fn passed(exit: Option<u8>, said: [&RoomText; 2]) -> Option<bool> {
     let mut count = Count::default();
+    let (mut ran, mut skipped, mut ok, mut in_pytest) = (0_u64, 0_u64, false, false);
     for text in said {
-        for line in text.head.lines().chain(text.tail.lines()) {
+        for line in text.head.lines().chain(text.tail.lines()).map(str::trim) {
+            if failed(line) {
+                return Some(false);
+            }
             count.line(line);
-            count.bad |= failed(line.trim());
-            let skipped = line.strip_prefix("OK (skipped=").and_then(leading);
-            count.skipped = count.skipped.saturating_add(skipped.unwrap_or_default());
+            ran = ran.saturating_add(unittest(line).unwrap_or_default());
+            let more = line.strip_prefix("OK (skipped=").and_then(leading);
+            skipped = skipped.saturating_add(more.unwrap_or_default());
+            ok |= line == "OK" || line.starts_with("OK (");
+            in_pytest |= pytest(line).is_some_and(|ran| ran > 0);
         }
     }
-    let node = |name| count.node.get(name).is_some_and(|(_, sum)| *sum > 0);
-    if count.bad || node("fail") || node("cancelled") {
-        return exit.map(|_| false);
+    let sum = |name| count.node.get(name).map(|(_, sum)| *sum);
+    let (good, fail, cancelled) = (sum("pass"), sum("fail"), sum("cancelled"));
+    if fail.max(cancelled) > Some(0) {
+        return Some(false);
     }
+    let in_node = fail.and(cancelled).and(good) > Some(0);
     let whole = said.iter().all(|text| text.left_out == 0);
-    let ran = count.ran > count.skipped || node("pass");
-    (exit == Some(0) && whole && ran).then_some(true)
+    let passed = (ok && ran > skipped) || in_pytest || in_node;
+    (exit == Some(0) && whole && passed).then_some(true)
 }
 
-/// Whether `line` is a runner's summary that counts a test that failed.
+/// Whether `line` is a summary of unittest or pytest that counts a failure:
+/// `FAILED (failures=1)`, `1 failed, 2 passed in 0.10s`.
 fn failed(line: &str) -> bool {
-    if line == "FAIL"
-        || line.starts_with("FAILED (")
-        || line.starts_with("FAIL\t")
-        || (line.starts_with("Errors ") && line.ends_with(['r', 's']))
-    {
+    let counts = line.strip_prefix("FAILED (");
+    if counts.is_some_and(|counts| counts.contains('=') && counts.ends_with(')')) {
         return true;
     }
-    let summary = libtest(line).is_some()
-        || nextest(line).is_some()
-        || pytest(line).is_some()
-        || jest(line).is_some()
-        || vitest(line).is_some();
-    let words = || {
-        line.split([' ', ',', ';', '|'])
-            .filter(|word| !word.is_empty())
-    };
-    summary
+    let words = || line.split([' ', ',']).filter(|word| !word.is_empty());
+    pytest(line).is_some()
         && words().zip(words().skip(1)).any(|(count, word)| {
-            count.parse::<u64>().is_ok_and(|count| count > 0)
-                && ["fail", "error", "timed", "exec"]
-                    .iter()
-                    .any(|bad| word.starts_with(bad))
+            matches!(word, "failed" | "error" | "errors")
+                && count.parse::<u64>().is_ok_and(|count| count > 0)
         })
 }
 
@@ -638,89 +628,75 @@ mod tests {
     #[test]
     fn a_summary_says_whether_its_tests_passed() {
         let node = |pass: u8, fail: u8, cancelled: u8| {
-            let tests = pass + fail + cancelled;
-            format!(
-                "ℹ tests {tests}\nℹ suites 0\nℹ pass {pass}\nℹ fail {fail}\nℹ cancelled {cancelled}\nℹ todo 0\n"
-            )
+            format!("ℹ tests 9\nℹ pass {pass}\nℹ fail {fail}\nℹ cancelled {cancelled}\nℹ todo 0\n")
         };
         let good = [
-            "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s",
-            "     Summary [   0.010s] 3 tests run: 3 passed, 2 skipped",
             "Ran 3 tests in 0.001s\n\nOK",
+            "Ran 3 tests in 0.001s\n\nOK (skipped=2)",
+            "Ran 3 tests in 0.001s\n\nOK (expected failures=1)",
             "=== 3 passed, 1 xfailed, 1 warning in 0.10s ===",
-            "ok  \tpkg\t0.002s",
-            "Tests:       3 passed, 3 total",
-            "      Tests  3 passed | 1 expected fail (4)",
+            "3 passed in 0.10s",
+            "0 failed, 3 passed in 0.10s",
+            "FAIL\nFAILED (it says\nErrors were raised by 3 workers\n3 passed in 0.10s",
         ];
         for line in good.map(String::from).into_iter().chain([node(3, 0, 0)]) {
             let text = whole(&line);
             assert_eq!(passed(Some(0), [&text, &whole("")]), Some(true), "{line}");
             // Another code may be a time limit's, or that of what came after.
             assert_eq!(passed(Some(124), [&whole(""), &text]), None, "{line}");
+            assert_eq!(passed(None, [&text, &whole("")]), None, "{line}");
         }
         let bad = [
-            "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
-            "     Summary [   0.010s] 3 tests run: 2 passed, 1 failed, 0 skipped",
-            "     Summary [   0.010s] 3 tests run: 2 passed, 1 timed out, 0 skipped",
             "Ran 3 tests in 0.001s\n\nFAILED (failures=1)",
+            "FAILED (errors=1, skipped=1)",
             "=== 1 failed, 2 passed in 0.10s ===",
+            "1 failed in 0.10s",
             "=== 2 passed, 1 error in 0.10s ===",
-            "FAIL\tpkg\t0.002s",
-            "ok  \tpkg\t0.002s\nFAIL",
-            "      Tests  3 passed (3)\n     Errors  1 error",
-            "     Summary [   0.010s] 3 tests run: 2 passed, 1 exec failed, 0 skipped",
-            "Tests:       1 failed, 2 passed, 3 total",
-            "      Tests  1 failed | 2 passed (3)",
+            "=== 2 passed, 2 errors in 0.10s ===",
         ];
-        for line in bad
-            .map(String::from)
-            .into_iter()
-            .chain([node(2, 1, 0), node(2, 0, 1)])
-        {
-            assert_eq!(
-                passed(Some(0), [&whole(&line), &whole("")]),
-                Some(false),
-                "{line}"
-            );
+        let bad = bad.map(String::from).into_iter();
+        for line in bad.chain([node(2, 1, 0), node(2, 0, 1)]) {
+            for exit in [Some(0), Some(1), None] {
+                let said = [&whole(""), &whole(&line)];
+                assert_eq!(passed(exit, said), Some(false), "{line}");
+            }
         }
     }
 
-    /// No test, no code or a summary with a part left out says nothing,
-    /// but for a failure that is seen.
+    /// No test that ran, half a summary, or one with a part left out says
+    /// nothing, but for a failure that is seen.
     #[test]
     fn what_shows_no_result_is_none() {
         let good = "Ran 3 tests in 0.001s\n\nOK";
         for said in [
             "",
-            "Ran 0 tests in 0.000s",
+            "FAIL",
+            "Ran 0 tests in 0.000s\n\nOK",
+            "Ran 3 tests in 0.001s",
+            "OK",
+            "Ran 3 tests in 0.001s\n\nOK (skipped=3)",
+            "2 skipped in 0.10s",
             "3 failed",
             "1 error in 2 files",
-            "Ran 3 tests in 0.001s\n\nOK (skipped=3)",
-            "ℹ tests 3\nℹ pass 0\nℹ fail 0\nℹ skipped 3",
+            "ℹ tests 3\nℹ pass 0\nℹ fail 0\nℹ cancelled 0\nℹ skipped 3",
+            "ℹ pass 3",
+            "ℹ pass 3\nℹ fail 0",
+            "ℹ pass 3\nℹ cancelled 0",
+            "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out",
         ] {
             for exit in [0, 1] {
-                assert_eq!(
-                    passed(Some(exit), [&whole(said), &whole("")]),
-                    None,
-                    "{said}"
-                );
+                let said = [&whole(said), &whole("")];
+                assert_eq!(passed(Some(exit), said), None, "{said:?}");
             }
         }
-        let one = "Ran 3 tests in 0.001s\n\nOK (skipped=2)";
-        assert_eq!(passed(Some(0), [&whole(one), &whole("")]), Some(true));
-        assert_eq!(passed(None, [&whole(good), &whole("")]), None);
-        let cut = RoomText {
-            tail: good.to_owned(),
+        let cut = |tail: &str| RoomText {
+            tail: tail.to_owned(),
             left_out: 9,
             ..whole("a\n")
         };
-        assert_eq!(passed(Some(0), [&cut, &whole("")]), None);
-        assert_eq!(passed(Some(0), [&whole(""), &cut]), None);
-        assert_eq!(passed(Some(1), [&cut, &whole("")]), None);
-        let bad = RoomText {
-            tail: String::from("Ran 3 tests in 0.001s\n\nFAILED (failures=1)"),
-            ..cut
-        };
+        assert_eq!(passed(Some(0), [&cut(good), &whole("")]), None);
+        assert_eq!(passed(Some(0), [&whole(""), &cut(good)]), None);
+        let bad = cut("Ran 3 tests in 0.001s\n\nFAILED (failures=1)");
         assert_eq!(passed(Some(1), [&bad, &whole("")]), Some(false));
     }
 }

@@ -1,8 +1,9 @@
 //! What the agent is told before its answer is taken.
 //!
-//! The scripts it changed and hasn't run since (#917), and the tests it
-//! wrote and never saw fail (#922), and the checks that came out both ways
-//! ([`crate::flaky`]): an answer given with one left is held once. What counts as run is [`hatchling_core::unrun`]'s.
+//! The scripts it changed and hasn't run since (#917), the tests it wrote and
+//! never saw fail (#922), and the tests that came out both ways
+//! ([`crate::flaky`]): an answer given with one left is held once. What counts
+//! as run is [`hatchling_core::unrun`]'s.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -19,7 +20,7 @@ const MOST: usize = 5;
 #[derive(Debug, Default)]
 pub struct Unrun {
     left: Mutex<Left>,
-    /// The checks that failed and passed on the same files (#1381).
+    /// The tests that came out both ways with no change between (#1381).
     pub flaky: Flaky,
 }
 
@@ -61,7 +62,6 @@ impl Unrun {
 
     /// Notes that the file at `path` was changed.
     pub fn changed(&self, path: &str) {
-        self.flaky.changed();
         let mut left = self.lock();
         left.unrun.changed(path);
         let tests = is_test(path);
@@ -136,45 +136,6 @@ mod tests {
             told.contains("changed a.py, b.sh, c.d/e.mjs, and"),
             "{told}"
         );
-        // What came out before a change is of other files (#1381).
-        let checks = |between: &dyn Fn(&Unrun)| {
-            let unrun = Unrun::new();
-            let check = crate::flaky::Command {
-                argv: vec![String::from("pytest")],
-                dir: None,
-                stdin: None,
-            };
-            let ended = |exit, said: &str| hatchling_core::RoomResult::Ended {
-                job: String::from("j"),
-                exit: Some(exit),
-                signal: None,
-                stopped: None,
-                ran_ms: 1,
-                stdout: hatchling_core::RoomText {
-                    head: said.to_owned(),
-                    tail: String::new(),
-                    left_out: 0,
-                    total: 0,
-                    file: String::new(),
-                    file_cut: false,
-                },
-                stderr: hatchling_core::RoomText {
-                    head: String::new(),
-                    tail: String::new(),
-                    left_out: 0,
-                    total: 0,
-                    file: String::new(),
-                    file_cut: false,
-                },
-            };
-            unrun.flaky.started("j", check.clone());
-            assert_eq!(unrun.flaky.saw(&ended(1, "1 failed in 0.1s")), None);
-            between(&unrun);
-            unrun.flaky.started("j", check);
-            unrun.flaky.saw(&ended(0, "1 passed in 0.1s")).is_some()
-        };
-        assert!(checks(&|_| ()));
-        assert!(!checks(&|unrun| unrun.changed("notes.md")));
         let many = ["1.js", "2.js", "3.js", "4.js", "5.js", "6.js", "7.js"];
         for (files, named) in [(5, ", 5.js, and"), (7, ", 5.js and 2 more, and")] {
             for path in many.iter().take(files) {

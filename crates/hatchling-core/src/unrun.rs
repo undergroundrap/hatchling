@@ -173,7 +173,7 @@ fn names_one(program: &str, word: &str) -> bool {
 /// The commands of a shell's `line`, each as its words, without its quotes,
 /// its comments and what's set for it alone. `None` when one is run inside
 /// another, as in `echo "$(./a.sh)"`, or a quote never ends.
-pub(crate) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
+fn commands(line: &str) -> Option<Vec<Vec<String>>> {
     let mut commands = vec![vec![String::new()]];
     let mut quote = None;
     let mut before = ' ';
@@ -217,7 +217,7 @@ pub(crate) fn commands(line: &str) -> Option<Vec<Vec<String>>> {
 }
 
 /// Whether `word` sets a variable, as in `CI=1 git diff`.
-pub(crate) fn sets(word: &str) -> bool {
+fn sets(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
