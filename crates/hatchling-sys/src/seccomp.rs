@@ -1941,6 +1941,10 @@ mod tests {
             faccessat => SYS_faccessat,
             madvise => SYS_madvise,
             uname => SYS_uname,
+            sched_yield => SYS_sched_yield,
+            clone => SYS_clone,
+            clone3 => SYS_clone3,
+            prctl => SYS_prctl,
             unshare => SYS_unshare,
             bind => SYS_bind,
     ];
