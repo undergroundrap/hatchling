@@ -288,7 +288,7 @@ class CallTests(unittest.TestCase):
         for width in (900, 1400):
             self.page.set_viewport_size({'width': width, 'height': 800})
             self.page.wait_for_timeout(400)
-        for up in (300, 900, 2300):
+        for up in (30, 300, 900, 2300):
             self.page.evaluate("up => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= up; }", up)
             self.page.evaluate(LEFT)
             word = self.page.evaluate(WORD, None)

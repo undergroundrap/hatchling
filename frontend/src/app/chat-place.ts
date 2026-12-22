@@ -19,7 +19,7 @@ export interface ChatBox {
 interface Place {
     /** Where the owner left it. */
     top: number;
-    /** Left higher up than near its end: the words at the top of what was in sight, and how far above that top they began. */
+    /** Left anywhere but at its end: the words at the top of what was in sight, and how far above that top they began. */
     held: Words & {
         readonly above: number;
     } | null;
@@ -105,10 +105,11 @@ export class ChatPlaces {
     }
     /** Where the owner left it. */
     private leave(key: string, box: ChatBox): boolean {
+        const atEnd = left(box) < 2;
         const near = left(box) < NEAR;
-        const first = near ? null : box.first();
+        const first = atEnd ? null : box.first();
         const held = first && { message: first.message, character: first.character, above: box.scrollTop - first.top };
-        this.places.set(key, { top: box.scrollTop, held, atEnd: left(box) < 2, near, seen: measured(box), going: false, said: this.places.get(key)?.said ?? '' });
+        this.places.set(key, { top: box.scrollTop, held, atEnd, near, seen: measured(box), going: false, said: this.places.get(key)?.said ?? '' });
         return near;
     }
 }

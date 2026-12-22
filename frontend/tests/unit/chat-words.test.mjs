@@ -174,15 +174,31 @@ test('with its words gone, or no longer shown, it is as far down as it was', () 
         assert.equal(drawn(at, 20, change(at.stream.rows)).stream.scrollTop, 900);
     }
 });
-test('near its end nothing is held, and at its end it stays there', () => {
-    const rows = chat();
-    const end = left(0, rows).stream.scrollHeight - 200;
-    const near = left(end - 30, rows);
-    sized(near, 20);
-    assert.equal(near.stream.scrollTop, end - 30);
-    const at = left(end, rows);
-    sized(at, 20);
-    assert.equal(at.stream.scrollTop, at.stream.scrollHeight - 200);
+test('near its end the words are held too, and new ones still take it along', () => {
+    for (const up of [2, 30, 59]) {
+        const rows = chat();
+        const end = left(0, rows).stream.scrollHeight - 200;
+        const at = left(end - up, rows);
+        const was = at.stream.atTop;
+        sized(at, 20);
+        assert.ok(has(at.stream, was), `${up} above`);
+        assert.ok(at.stream.scrollHeight - 200 - at.stream.scrollTop >= 60, 'its end is further off now');
+        const more = drawn(at, 20, [...rows, new Row('m7', words(30))], 'more');
+        assert.equal(more.stream.scrollTop, more.stream.scrollHeight - 200);
+    }
+});
+test('at its end nothing is held, or measured for it: it stays there', () => {
+    for (const up of [0, 1]) {
+        const rows = chat();
+        const end = left(0, rows).stream.scrollHeight - 200;
+        const at = left(end - 100, rows);
+        measured = 0;
+        at.stream.scrollTop = end - up;
+        at.places.look('one', chatBox(at.stream));
+        assert.equal(measured, 0);
+        sized(at, 20);
+        assert.equal(at.stream.scrollTop, at.stream.scrollHeight - 200);
+    }
 });
 test('only the owner says which words: those shown at another width are not held in their place', () => {
     const at = left(700);
