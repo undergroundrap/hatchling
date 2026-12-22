@@ -63,8 +63,10 @@ export class DialogManager {
         danger?: boolean;
         /** Closed without its action, by Cancel, Escape or another way (WO-059). */
         cancelled?: () => void;
+        /** What the owner is asked about, shown whole under the description (#526). */
+        detail?: HTMLElement;
     } = {}): void {
-        const content = h('div', { class: 'confirm-content' }, h('p', {}, description));
+        const content = h('div', { class: 'confirm-content' }, h('p', {}, description), options.detail);
         const ref = this.open(title, content, 'confirm-dialog');
         let acted = false;
         const cancelled = options.cancelled;

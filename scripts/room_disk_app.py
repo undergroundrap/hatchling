@@ -60,6 +60,20 @@ SIZE_LINE = re.compile(r'It holds up to ([0-9.]+) (GB|MB), ([0-9.]+) (GB|MB) of 
 FILE_WARNING = 'It’s encrypted, but what opens it is on this same disk until you protect your vault.'
 
 
+def says_counters(disk, text):
+    """Whether the size line in `text` is there, and rounds the counters of `disk`."""
+    match = SIZE_LINE.search(text)
+    if match is None or any(type(disk.get(name)) is not int for name in ['cap', 'used', 'on_disk']):
+        return False
+    for name, offset in [('cap', 1), ('used', 3), ('on_disk', 5)]:
+        shown, unit = float(match[offset]), match[offset + 1]
+        scale = 1e9 if unit == 'GB' else 1e6
+        tolerance = scale * (0.05 if unit == 'GB' else 0.5)
+        if not math.isfinite(shown) or abs(shown * scale - disk[name]) > tolerance + 1:
+            return False
+    return True
+
+
 def validate_view(physical, setup, text, after=None):
     """Reject off/demo/stale values as well as missing or overstated copy."""
     after = physical if after is None else after
@@ -88,15 +102,10 @@ def validate_view(physical, setup, text, after=None):
     for wire, field in [('on_disk', 'allocated'), ('used', 'used'), ('free', 'free')]:
         if not min(physical[field], after[field]) <= disk[wire] <= max(physical[field], after[field]):
             raise ProofError('The broker counters are outside the independent filesystem observations')
-    match = SIZE_LINE.search(text)
-    if match is None:
+    if SIZE_LINE.search(text) is None:
         raise ProofError('Settings omitted the open disk size line')
-    for name, offset in [('cap', 1), ('used', 3), ('on_disk', 5)]:
-        shown, unit = float(match[offset]), match[offset + 1]
-        scale = 1e9 if unit == 'GB' else 1e6
-        tolerance = scale * (0.05 if unit == 'GB' else 0.5)
-        if not math.isfinite(shown) or abs(shown * scale - disk[name]) > tolerance + 1:
-            raise ProofError('Settings differs from the broker disk counters')
+    if not says_counters(disk, text):
+        raise ProofError('Settings differs from the broker disk counters')
     if FILE_WARNING not in text or 'Deleting files inside it doesn’t make it smaller' not in text:
         raise ProofError('Settings omitted the encryption or allocation limit')
     if any(phrase in text for phrase in ['still unlocked', 'failed to start', 'It’s off', 'couldn’t read', 'stolen disk can’t open']):
@@ -138,12 +147,26 @@ def check(address, physical, output, read_after=snapshot_as_owner):
             if not setups:
                 raise ProofError('The connected broker gave no setup answer')
             page.keyboard.press('Control+,')
+            before = len(setups)
             page.get_by_role('navigation', name='Settings sections').get_by_role('button', name='Data controls', exact=True).click()
             block = page.locator('.room-disk')
             expect(block.get_by_role('heading', name='Your agent’s computer', exact=True)).to_be_visible()
-            after = read_after()
+            # Data controls asks the broker again as it opens, and at times
+            # while it's open. Take one answer and the words that show it,
+            # then the second snapshot, so both snapshots hold that answer.
+            deadline = time.monotonic() + 30
+            while len(setups) == before and time.monotonic() < deadline:
+                page.wait_for_timeout(50)
+            if len(setups) == before:
+                raise ProofError('Data controls did not ask the broker how the disk is')
             socket, setup = setups[-1]
-            counters = validate_view(physical, setup, block.inner_text(), after)
+            text = block.inner_text()
+            while not says_counters(setup.get('room_disk', {}), text) and time.monotonic() < deadline:
+                page.wait_for_timeout(50)
+                socket, setup = setups[-1]
+                text = block.inner_text()
+            after = read_after()
+            counters = validate_view(physical, setup, text, after)
             # The Settings pane scrolls independently of the page. DOM
             # visibility alone can pass for a block below its viewport.
             block.scroll_into_view_if_needed()

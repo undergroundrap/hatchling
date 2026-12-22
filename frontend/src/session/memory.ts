@@ -135,6 +135,8 @@ export function saveSaid(save: {
 }
 /** A bullet's reference to its memory, as the document ends each bullet with it. */
 const REFERENCE = / ?<!-- m:[a-z]+\/[A-Za-z0-9_-]{1,128} -->(?=\n|$)/gu;
+/** What the document says, read or downloaded, while nothing is kept. */
+export const NOTHING_KEPT = 'Nothing kept yet.';
 /**
  * The document as the owner reads it and downloads it: without the
  * references that say which memory each bullet is (WO-059). Nothing kept,
@@ -142,28 +144,52 @@ const REFERENCE = / ?<!-- m:[a-z]+\/[A-Za-z0-9_-]{1,128} -->(?=\n|$)/gu;
  */
 export function readable(text: string): string {
     const shown = text.replace(REFERENCE, '');
-    return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\nNothing kept yet.\n` : shown;
+    return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\n${NOTHING_KEPT}\n` : shown;
+}
+/** `text` as the broker trims it: Rust's `trim`, which takes every White_Space character and no other. */
+export function trimmed(text: string): string {
+    return text.replace(/^\p{White_Space}+/u, '').replace(/(?<!\p{White_Space})\p{White_Space}+$/u, '');
 }
 /**
- * The memory each bullet of the document is, in order, by its id: null for
- * one that names none. A bullet's lines after its first are indented, and
- * its reference is the last thing in it: whatever a memory's own words say
- * is before it, and names nothing.
+ * What two memories of the same words have in common, however they're
+ * spaced, case and all: the broker keeps one of them (`same_words` in
+ * memory_keep.rs, Rust's `split_whitespace`).
  */
-export function bulletIds(text: string): readonly (string | null)[] {
+export function sameWordsKey(words: string): string {
+    return trimmed(words).split(/\p{White_Space}+/u).join(' ');
+}
+/** One memory of the document: its whole words, and its id, null where its bullet names none. */
+export interface DocumentBullet {
+    readonly id: string | null;
+    readonly words: string;
+}
+/**
+ * The document's bullets, in order. A bullet's lines after its first are
+ * indented two spaces, which aren't its words, and its reference is the last
+ * thing in it: whatever a memory's own words say is before it, and names
+ * nothing.
+ */
+export function documentBullets(text: string): readonly DocumentBullet[] {
     const bullets: string[] = [];
     let open = false;
     for (const line of text.split('\n')) {
         if (/^[-*•] /u.test(line)) {
-            bullets.push(line);
+            bullets.push(line.slice(2));
             open = true;
         }
         else if (open && line.startsWith('  '))
-            bullets.push(`${bullets.pop() ?? ''}\n${line}`);
+            bullets.push(`${bullets.pop() ?? ''}\n${line.slice(2)}`);
         else
             open = false;
     }
-    return bullets.map((bullet) => /<!-- m:([a-z]+\/[A-Za-z0-9_-]{1,128}) -->$/u.exec(bullet)?.[1] ?? null);
+    return bullets.map((bullet) => {
+        const reference = /<!-- m:([a-z]+\/[A-Za-z0-9_-]{1,128}) -->$/u.exec(bullet);
+        return { id: reference?.[1] ?? null, words: trimmed(bullet.slice(0, reference?.index)) };
+    });
+}
+/** The memory each bullet of the document is, in order, by its id: null for one that names none. */
+export function bulletIds(text: string): readonly (string | null)[] {
+    return documentBullets(text).map(bullet => bullet.id);
 }
 /** One source's share of the owner's memory, as the map shows it (WO-062). */
 export interface MemorySourceShare {
@@ -232,6 +258,13 @@ export interface MemoryDetailsPort {
      * not. Background work keeps memories without the app being told.
      */
     opened(): Promise<void>;
+    /**
+     * Reads again how much is kept, and what the agent forgot: for a page that
+     * shows them, as it opens, as the owner comes back to it, and now and
+     * then while it stays. From then on both are read again once the app
+     * changes a memory, or connects again.
+     */
+    measure(): Promise<void>;
     /** The owner asked to try again: read what's kept, the mode and the memory loop, now. */
     retry(): Promise<void>;
     /** What the memory loop last did, and whether it runs. */

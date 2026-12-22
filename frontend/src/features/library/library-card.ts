@@ -1,9 +1,15 @@
 // One card of the Library page, as the demo draws it (WO-043, #523): shared
 // by the demo's artifacts and the files and folders the agent gave.
+import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { menu } from '../../components/ui.js';
+import { iconButton, menu } from '../../components/ui.js';
+/** The page's switch between cards and a list. */
+export function layoutButton(ctx: AppContext): HTMLElement {
+    const grid = ctx.ui.libraryLayout === 'grid';
+    return iconButton(grid ? 'list' : 'grid', grid ? 'Switch to list view' : 'Switch to grid view', () => { ctx.ui.libraryLayout = grid ? 'list' : 'grid'; ctx.render(); });
+}
 /** What a Library card shows and does: the demo's artifacts and the files the agent gave share it. */
 export interface CardParts {
     /** Its name, shown whole where the card says it must be (`given`). */

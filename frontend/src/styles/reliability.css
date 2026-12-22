@@ -140,6 +140,21 @@ body.has-browser-session .has-chat-notice .chat-scroll { padding-top: 20px; }
 .given-progress-count { font-variant-numeric: tabular-nums; }
 .given-selection-bar { flex-wrap: wrap; margin-top: 14px; }
 .given-details > .dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.given-provenance + .given-cards { margin-top: 18px; }
+/* What Hatchling keeps (#526): a row for each store, its use changed in place. */
+.kept-store { align-items: flex-start; padding: 12px 0; }
+.kept-store h4 { margin: 0; font: inherit; font-weight: 500; }
+.kept-store .kept-use > .setting-description { color: var(--text); }
+.kept-store > .button { margin-top: -5px; }
+@media (max-width: 600px) {
+  .kept-store { flex-wrap: wrap; }
+  .kept-store > .setting-row-copy { flex-basis: calc(100% - 40px); }
+  .kept-store > .button { margin: 0 0 0 30px; }
+}
+.import-review { max-height: 50dvh; margin-top: var(--space-3); padding: 0 var(--space-3) var(--space-3); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.import-review h3 { margin: var(--space-3) 0 var(--space-2); font: inherit; font-weight: 600; }
+.import-review ul { margin: 0; padding-left: 20px; }
+.import-review li { margin-top: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .main-region.has-pause-notice { display: flex; flex-direction: column; }
 .main-region.has-pause-notice > * { flex: 0 0 auto; }
 .main-region.has-pause-notice > :last-child { flex: 1 0 auto; }

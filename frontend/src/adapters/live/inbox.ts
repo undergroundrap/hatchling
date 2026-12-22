@@ -28,7 +28,7 @@ const NOTHING_PUT = 'Nothing was put.';
 const TOO_LARGE = 'This file is larger than Hatchling takes: 8 MB at most.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 const NOT_ARRIVED = `It didn’t arrive whole. ${NOTHING_PUT}`;
-const NOT_CONFIRMED = 'Not confirmed: Hatchling didn’t say whether it was put. The agent’s inbox, in Settings, lists what it holds.';
+const NOT_CONFIRMED = 'Not confirmed: Hatchling didn’t say whether it was put. The agent’s inbox, in the Library under Given to the agent, lists what it holds.';
 const NO_ROOM = 'The agent’s computer isn’t on, so it can’t take a file.';
 /** A sentence of the broker's, ended once. */
 function sentence(said: string): string {
@@ -220,6 +220,9 @@ export class LiveInbox implements InboxPort {
             }
         });
         return this.#reading;
+    }
+    opened(): Promise<void> {
+        return this.#ready ? this.refresh() : Promise.resolve();
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;

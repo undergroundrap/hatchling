@@ -1,6 +1,4 @@
-import { liveData, liveRoomDisk } from './live-data.js';
-import { liveInbox } from './live-inbox.js';
-import { libraryOverview } from '../library/live-library.js';
+import { DATA_TITLES, liveDataControls } from './data-controls.js';
 import { openAgentControls } from '../../automation/bridge.js';
 import { clearDocumentDrafts } from '../library/markdown-editor.js';
 import { icon } from '../../components/icons.js';
@@ -31,7 +29,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         top: number;
     }[] = [];
     const rootScroll = new Map<string, number>();
-    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets' };
+    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', ...DATA_TITLES };
     const selectSection = (id: string): void => {
         if (!detail)
             rootScroll.set(active, layout.querySelector('.settings-pane')?.scrollTop ?? 0);
@@ -126,7 +124,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
                 pane.append(devicesTab(ctx, () => refresh()));
                 break;
             case 'data':
-                pane.append(dataTab(ctx, () => refresh()));
+                pane.append(ctx.state.mode === 'live' ? liveDataControls(ctx, nested) : dataTab(ctx, () => refresh()));
                 break;
             case 'security':
                 pane.append(securityTab(ctx));
@@ -199,8 +197,6 @@ function dataTab(ctx: AppContext, refresh: () => void): HTMLElement {
         control.append(icon('chevron', 16));
         return control;
     };
-    if (ctx.state.mode === 'live')
-        return h('div', { class: 'settings-stack data-controls-stack' }, ...liveData(ctx), ...liveRoomDisk(ctx), ...liveInbox(ctx, refresh), ...libraryOverview(ctx), h('div', { class: 'settings-group data-links-card' }, row('Memory & preferences', () => { ctx.dialogs.closeAll(); ctx.navigate('memory'); })));
     return h('div', { class: 'settings-stack data-controls-stack' }, privacy, h('section', {}, h('div', { class: 'settings-group data-toggle-card' }, toggle('Help improve our AI models', ctx.state.settings.telemetry, (value) => { void ctx.run({ type: 'settings.telemetry', value }).then(refresh); })), h('p', { class: 'data-description' }, 'Preference preview only. This frontend does not send interactions or train models.')), h('div', { class: 'settings-group data-links-card' }, row('Import memory', importMemory), row('Download your agent data', () => { void ctx.run({ type: 'data.export' }); })), h('section', {}, h('div', { class: 'settings-group data-reset-card' }, button('Reset hatchling', () => resetDemo(ctx), { variant: 'danger' })), h('p', { class: 'data-description' }, 'Removes local demo edits, chat history and saved tasks, then restores the original examples.')), h('details', { class: 'data-advanced' }, h('summary', {}, 'More data options'), row('Memory & preferences', () => { ctx.dialogs.closeAll(); ctx.navigate('memory'); }), row('Recover deleted artifacts', () => { ctx.dialogs.closeAll(); ctx.navigate('library', 'trash'); })));
 }
 function liveHelpTab(ctx: AppContext): HTMLElement {

@@ -50,6 +50,9 @@ CLEAR = """([wide]) => {
     app.adapter.call = undefined;
     app.adapter.setup = undefined;
     app.adapter.memoryDetails = undefined;
+    app.adapter.inbox = undefined;
+    app.adapter.agentFiles = undefined;
+    app.ui.navSearch = '';
     app.adapter.state.mode = 'scripted';
     app.adapter.state.turn = 'idle';
     app.adapter.chatSession.preview('ready', 'reference');
@@ -69,6 +72,26 @@ MEMORY = CONNECTED + """
     app.adapter.memoryDetails = { newest: () => 'Dec 20, 2026', listed: () => 'read', of: () => ({ origin: 'Approved by you', kind: 'About you' }), retry: async () => {}, readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n- Has a cat. <!-- m:user/m2 -->\\n' }) };
     app.ui.contextOpen = true;
     app.render();
+"""
+# An install that keeps some of everything (#526): `keeps` is the stand-in's, for a test to change.
+KEEPS = CONNECTED + """
+    const GB = 1e9, keeps = window.__keeps = { files: [{ name: '0001-brief.pdf', bytes: 48200 }, { name: '0002-a_much_longer_name_than_a_card_is_wide_for_the_budget_2026.xlsx', bytes: 1048576 }], failed: null, items: 12, forgotten: 1, used: 1.2 * GB, asked: [], looked: [] };
+    const read = app.adapter.setup.current;
+    app.adapter.setup.current = () => ({ kind: 'read', setup: { ...read().setup, windowsSetup: true, lastBackup: 1760000000, roomDisk: { state: 'open', off: null, cap: 10 * GB, used: keeps.used, free: 10 * GB - keeps.used, onDisk: 10 * GB, hostFree: 90 * GB } } });
+    app.adapter.inbox = { takes: chatId => chatId === 'main', give() {}, sends: () => [], retry() {}, dismiss() {}, given: () => undefined, refresh: async () => {}, opened: async () => { keeps.looked.push('inbox'); }, current: () => keeps.failed === null ? { kind: 'read', files: keeps.files } : { kind: 'failed', detail: keeps.failed },
+        remove: async name => { keeps.asked.push(name); keeps.files = keeps.files.filter(file => file.name !== name); app.render(); return { ok: true, message: 'Removed from the agent\u2019s inbox.' }; } };
+    app.adapter.agentFiles = { current: () => ({ kind: 'read', files: [], folders: [], unnamed: [], standing: { conversation: 1, given: 0, givenLimit: 16, read: 0, readLimit: 134217728, files: 5, fileLimit: 64, filesInAll: 5, filesInAllLimit: 4096, bytes: 2048, byteLimit: 268435456, off: false } }), refresh: async () => {}, chosen: () => new Set(), clearChosen() {}, downloading: () => false, downloadProgress: () => null, givenIn: () => [], givenElsewhere: () => [] };
+    app.adapter.memoryDetails = { newest: () => null, listed: () => 'read', of: () => undefined, mode: () => 'ask', loop: () => ({ kind: 'off' }), retry: async () => {}, opened: async () => {}, measure: async () => { keeps.looked.push('memory'); },
+        usage: () => ({ kind: 'read', items: keeps.items, size: '3.4 KB', sources: [], scopes: [], health: 'The agent can be shown all of it at once.', file: 'The MEMORY file is within its limits.' }),
+        forgotten: () => ({ kind: 'read', entries: Array.from({ length: keeps.forgotten }, (_, place) => ({ id: `user/f${place}`, body: 'Their cat is Biscuit.', date: 'Forgotten Dec 20, 2026.' })) }),
+        readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n' }), saveDocument: async (text, version, confirm) => { keeps.asked.push([text, confirm]); const counts = { kept: text.split('\\n').filter(line => line.startsWith('- ')).length - 1, changed: 0, forgotten: 0 }; return confirm ? { kind: 'saved', ...counts, text, version: 'v2' } : { kind: 'would', ...counts }; } };
+"""
+# A long import, seen before it's added: many memories, one of many paragraphs, one kept already.
+LONG_IMPORT = """
+    app.openSettings('data'); document.querySelector('#data-import').click();
+    document.querySelector('#field-body').value = `## About your work\\n${Array.from({ length: 60 }, (_, place) => `- Fact ${place}, which goes on for a while so that it takes more than one line in a narrow window.`).join('\\n')}\\n## About you\\n- Has two cats.\\n\\n  The black one is old.\\n- Lives in York.`;
+    document.querySelector('.memory-import-dialog [type=submit]').click();
+    return (async () => { while (!document.querySelector('.import-review')) await new Promise(requestAnimationFrame); })();
 """
 OPEN = "document.querySelector('.cover-memory').click(); return (async () => { while (!document.querySelector('.memory-file-dock')) await new Promise(requestAnimationFrame);"
 CALL = """
@@ -138,6 +161,17 @@ STATES = {
         ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    'connected, data controls': KEEPS + "app.openSettings('data');",
+    'connected, data controls, the end': KEEPS + "app.openSettings('data'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
+    'connected, your privacy': KEEPS + "app.openSettings('data'); document.querySelector('.privacy-card .button').click();",
+    'connected, import memory': KEEPS + "app.openSettings('data'); document.querySelector('#data-import').click();",
+    'connected, import memory, what is added': KEEPS + LONG_IMPORT,
+    **{f'connected, data controls, {name}': KEEPS + f"app.openSettings('data'); document.querySelector('#data-{name}').click();" for name in ('backup', 'reset', 'space')},
+    'connected, given to the agent': KEEPS + "app.navigate('library', 'inbox');",
+    'connected, given to the agent, as a list': KEEPS + "app.ui.libraryLayout = 'list'; app.navigate('library', 'inbox');",
+    'connected, given to the agent, a file\u2019s menu': KEEPS + "app.navigate('library', 'inbox'); document.querySelector('.artifact-card .menu > summary').click();",
+    'connected, given to the agent, nothing yet': KEEPS + "keeps.files = []; app.navigate('library', 'inbox');",
+    'connected, given to the agent, not read': KEEPS + "keeps.failed = 'Hatchling couldn\u2019t read the agent\u2019s inbox.'; app.navigate('library', 'inbox');",
     **{f'demo, {scenario}': f"return app.run({{ type: 'demo.scenario', scenario: '{scenario}' }}, true).then(() => {{ app.navigate('chat', 'main'); {then} }});" for scenario, then in (
         ('purchase', ''), ('interrupted', ''), ('stalled', ''), ('fix-ci', "app.ui.contextOpen = true; app.ui.contextTab = 'activity'; app.render();"),
         ('browser-watch', "app.openBrowser(app.state.messages.findLast(message => message.kind === 'browser').taskId);"))},
@@ -503,6 +537,100 @@ class AccessibilityTests(unittest.TestCase):
         self.tab_to('.settings-pane')
         self.page.keyboard.press('End')
         self.page.wait_for_function("() => document.querySelector('.settings-pane').scrollTop > 0")
+
+    def test_what_is_kept_changes_under_a_button_held_down(self):
+        self.open()
+        self.reach('connected, data controls')
+        self.page.locator('#data-reset').scroll_into_view_if_needed()
+        box = self.page.locator('#data-reset').bounding_box()
+        self.page.evaluate("() => { window.__held = [...document.querySelectorAll('.data-controls-stack :is(button, a)')]; }")
+        self.page.mouse.move(box['x'] + 20, box['y'] + box['height'] / 2)
+        self.page.mouse.down()
+        self.page.evaluate("() => { Object.assign(window.__keeps, { items: 13, used: 2.5e9, files: [] }); }")
+        self.page.wait_for_function("() => ['13 memories, 3.4 KB.', '2.5 GB of it in use', 'No files.'].every(words => document.querySelector('.data-controls-stack').textContent.includes(words))")
+        self.assertTrue(self.page.evaluate("() => { const now = [...document.querySelectorAll('.data-controls-stack :is(button, a)')]; return now.length === window.__held.length && now.every((node, place) => node === window.__held[place]); }"))
+        self.page.mouse.up()
+        self.page.wait_for_function("() => document.querySelector('.settings-pane').dataset.detail === 'data-reset'")
+
+    def test_a_file_given_to_the_agent_is_removed_with_the_keyboard(self):
+        self.open()
+        self.reach('connected, given to the agent')
+        self.page.evaluate("() => document.querySelector('.artifact-card .menu > summary').focus()")
+        self.page.keyboard.press('Enter')
+        # The arrow keys walk a menu; Tab closes it.
+        self.page.keyboard.press('ArrowDown')
+        self.assertEqual(self.page.evaluate("() => [document.activeElement.closest('.menu') !== null, document.activeElement.textContent]"), [True, 'Remove'])
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('dialog') !== null")
+        self.assertIn('This can\u2019t be undone.', self.page.evaluate("() => document.querySelector('dialog').textContent"))
+        self.assertEqual(self.page.evaluate('() => window.__keeps.asked'), [])
+        self.tab_to('dialog .button.danger')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelectorAll('.artifact-card').length === 1")
+        self.assertEqual(self.page.evaluate('() => window.__keeps.asked.map(name => name.slice(0, 4))'), ['0002'])
+        # The card went with its menu: the keyboard goes on from the page.
+        self.assertEqual(self.focused(), 'main')
+
+    def test_memories_are_imported_once_they_have_been_seen(self):
+        self.open()
+        self.reach('connected, import memory')
+        self.page.evaluate("() => document.querySelector('#field-body').focus()")
+        self.page.keyboard.insert_text('# Notes\n- Has a cat.\n- Likes tea.')
+        self.page.evaluate("() => document.querySelector('.memory-import-dialog [type=submit]').focus()")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => [...document.querySelectorAll('dialog button')].some(node => node.textContent === 'Add 2 memories')")
+        self.assertEqual(self.page.evaluate('() => window.__keeps.asked.map(([, confirm]) => confirm)'), [False])
+        # A no gives the keyboard back to the button, and so does a refusal.
+        self.tab_to('.confirm-dialog .dialog-actions .button')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('.confirm-dialog') === null && !document.querySelector('.memory-import-dialog [type=submit]').hasAttribute('aria-disabled')")
+        self.assertEqual(self.on_review(), [True, None])
+        self.page.evaluate("() => { const port = window.__app.adapter.memoryDetails, save = port.saveDocument; port.saveDocument = async () => { port.saveDocument = save; return { kind: 'failed', message: 'Not connected.' }; }; }")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => [...document.querySelectorAll('.toast')].some(node => node.textContent.includes('Not connected.'))")
+        self.assertEqual(self.on_review(), [True, None])
+        self.page.evaluate("() => { window.__keeps.asked.length = 0; }")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => [...document.querySelectorAll('dialog button')].some(node => node.textContent === 'Add 2 memories')")
+        self.page.evaluate("() => [...document.querySelectorAll('dialog button')].find(node => node.textContent === 'Add 2 memories').focus()")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('.memory-import-dialog') === null")
+        self.assertEqual(self.page.evaluate('() => window.__keeps.asked.at(-1)'), ['# Memory\n\n## About you\n\n- Lives in York. <!-- m:user/m1 -->\n\n## About you\n\n- Has a cat.\n- Likes tea.\n', True])
+
+    def on_review(self):
+        """Whether the import's button has the keyboard, and what it says of being busy."""
+        return self.page.evaluate("() => { const button = document.querySelector('.memory-import-dialog [type=submit]'); return [document.activeElement === button, button.getAttribute('aria-disabled')]; }")
+
+    def test_every_memory_of_a_long_import_is_reached_with_the_keyboard(self):
+        self.open()
+        self.reach('connected, import memory, what is added')
+        self.assertEqual(self.page.evaluate("() => document.querySelectorAll('.import-review li').length"), 62)
+        self.tab_to('.import-review')
+        self.page.keyboard.press('End')
+        # The last of them, the one left out as kept already, is in sight.
+        self.page.wait_for_function("""() => {
+            const list = document.querySelector('.import-review').getBoundingClientRect(), last = [...document.querySelectorAll('.import-review li')].at(-1), box = last.getBoundingClientRect();
+            return last.textContent === 'Lives in York.' && box.top >= list.top && box.bottom <= list.bottom + 1;
+        }""")
+        # Closed without a yes, nothing is saved and what was typed stays.
+        self.page.keyboard.press('Escape')
+        self.page.wait_for_function("() => document.querySelector('.import-review') === null && !document.querySelector('.memory-import-dialog [type=submit]').hasAttribute('aria-disabled')")
+        self.assertEqual(self.on_review(), [True, None])
+        self.assertEqual(self.page.evaluate('() => window.__keeps.asked.map(([, confirm]) => confirm)'), [False])
+        self.assertIn('Has two cats.', self.page.evaluate("() => document.querySelector('.memory-import-dialog #field-body').value"))
+
+    def test_the_inbox_opens_whole_and_is_read_again_as_the_owner_comes_to_it(self):
+        self.open()
+        self.reach('connected, given to the agent')
+        self.assertEqual(self.page.evaluate("() => window.__keeps.looked.splice(0)"), ['inbox'])
+        for leave, link in (("window.__app.openSettings('data')", '#kept-open-inbox'), ("window.__app.navigate('library')", '.navigation-panel .nav-item:has-text("Given to the agent")')):
+            self.page.evaluate("() => { window.__app.ui.navSearch = 'budget'; %s; window.__keeps.looked.length = 0; }" % leave)
+            self.page.locator(link).click()
+            self.page.wait_for_function("() => document.querySelectorAll('.given-cards .artifact-card').length === 2")
+            self.assertEqual(self.page.evaluate("() => [window.__app.ui.navSearch, window.__keeps.looked.includes('inbox')]"), ['', True])
+        # Back at the window, it's read again.
+        self.page.evaluate("() => { window.__keeps.looked.length = 0; window.dispatchEvent(new Event('focus')); }")
+        self.assertEqual(self.page.evaluate("() => window.__keeps.looked"), ['inbox'])
 
     # A card that waits is said.
 

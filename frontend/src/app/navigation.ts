@@ -6,7 +6,7 @@ import type { IconName } from '../protocol/models.js';
 import { h, valueOf } from '../components/dom.js';
 import { bindIconMotion } from '../components/motion.js';
 import { icon } from '../components/icons.js';
-import { offersFilter } from '../features/library/library.js';
+import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
 export const primaryAreas: readonly {
     route: Route;
@@ -74,11 +74,12 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
         }[] = [
             { title: 'Artifacts', items: [{ id: 'all', name: 'All artifacts', icon: 'library' }, { id: 'documents', name: 'Documents', icon: 'file' }, { id: 'web', name: 'Web artifacts', icon: 'globe' }] },
             { title: 'Media', items: [{ id: 'images', name: 'Images', icon: 'image' }, { id: 'videos', name: 'Videos', icon: 'video' }, { id: 'audio', name: 'Podcasts', icon: 'audio' }] },
+            { title: 'From you', items: [{ id: 'inbox', name: libraryNames.inbox, icon: 'paperclip' }] },
         ];
         const live = ctx.state.mode === 'live';
-        const filter = offersFilter(live, ctx.ui.libraryFilter) ? ctx.ui.libraryFilter : 'all';
-        for (const group of groups)
-            sidebar.append(h('div', { class: 'sidebar-group' }, h('h2', {}, group.title), ...group.items.filter(item => offersFilter(live, item.id)).map((item) => button(item.name, () => ctx.navigate('library', item.id), { icon: item.icon, variant: 'ghost', className: `nav-item ${filter === item.id ? 'active' : ''}` }))));
+        const filter = libraryView(ctx);
+        for (const group of groups.map(each => ({ title: each.title, items: each.items.filter(item => offersView(ctx, item.id)) })).filter(each => each.items.length > 0))
+            sidebar.append(h('div', { class: 'sidebar-group' }, h('h2', {}, group.title), ...group.items.map((item) => button(item.name, () => ctx.navigate('library', item.id), { icon: item.icon, variant: 'ghost', className: `nav-item ${filter === item.id ? 'active' : ''}` }))));
         const files = button('System files', () => ctx.navigate('library', 'system'), { icon: 'folder', variant: 'ghost', className: `nav-item system-nav ${ctx.ui.libraryFilter === 'system' ? 'active' : ''}` });
         sidebar.append(h('div', { class: 'library-nav-bottom' }, live ? null : files, menu('Library options', [...(live ? [] : [{ label: 'Trash', icon: 'trash' as const, action: () => ctx.navigate('library', 'trash') }]), { label: 'Hide navigation', icon: 'panel', action: () => { ctx.ui.navOpen = false; ctx.render(); } }])));
     }

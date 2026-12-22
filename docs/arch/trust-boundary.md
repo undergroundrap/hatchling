@@ -703,7 +703,7 @@ The broker records when it gives each memory to a run, and how often, for the ow
 
 Everything a run's model was sent and answered is kept by the broker, for the owner to read back ([WO-060](../workorders/workorder-060-the-model-trace.md), [reading a trace](../model-trace.md)). It holds as much as the conversation and every tool result, so it's kept the same way (`crates/hatchling-broker/src/trace_store.rs`).
 
-- **What already left.** Only request bodies the broker forwarded, after the agent's redaction, and replies after the egress proxy's scrub. No headers are kept, so the credential the proxy swaps in at the boundary never is.
+- **What already left.** Only request bodies the broker forwarded, and replies after the egress proxy's scrub. No headers are kept, so the credential the proxy swaps in at the boundary never is.
 - **A cell can't read it.** No session op reaches the store. It's read only by the owner's `manage_runs`, refused to any caller holding less than every grant the owner holds. A test checks that no other module names the store.
 - **Sealed.** `Store::TRACE`, under the vault's key, bound to its store and name. Without the key its files are noise.
 - **Bounded, and forgotten.** At most 8 MiB a run and the last 7 days or 200 runs. A new conversation forgets its chat's earlier runs, every reset clears them, and backups leave them out. `HATCHLING_TRACE=off` keeps none.

@@ -105,6 +105,12 @@ class RoomDiskAppTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             proof.validate_view({**PHYSICAL, 'mounted': False}, SETUP, TEXT)
 
+    def test_words_that_show_another_answer_are_told_from_those_that_show_this_one(self):
+        self.assertTrue(proof.says_counters(SETUP['room_disk'], TEXT))
+        for disk, text in [({**SETUP['room_disk'], 'used': 1_300_000_000}, TEXT), ({**SETUP['room_disk'], 'used': None}, TEXT), ({}, TEXT), (SETUP['room_disk'], 'It’s off')]:
+            with self.subTest(disk=disk, text=text):
+                self.assertFalse(proof.says_counters(disk, text))
+
     def test_missing_limits_wrong_tier_or_failure_copy_fail(self):
         for text in [TEXT.replace(proof.FILE_WARNING, ''), TEXT.replace('Deleting files inside it doesn’t make it smaller.', ''), TEXT.replace('of it in use,', ''), TEXT + '\nIts storage is still unlocked', TEXT + '\nIt’s off']:
             with self.subTest(text=text), self.assertRaises(ValueError):
