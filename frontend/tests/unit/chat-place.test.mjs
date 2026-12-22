@@ -16,17 +16,17 @@ class Box {
 /** A chat its owner left `up` above its end. */
 function left(up) {
     const [places, box] = [new ChatPlaces(), new Box()];
-    assert.equal(places.draw('one', box), true);
+    assert.equal(places.draw('one', box, 'said'), true);
     assert.equal(box.left, 0);
     box.scrollTop -= up;
     assert.equal(places.look('one', box), up < 60);
     return { places, box, look: () => places.look('one', box) };
 }
 /** The same chat drawn anew: another box. */
-function drawn(places, box, size = {}) {
+function drawn(places, box, size = {}, said = 'said') {
     const next = new Box(size.scrollHeight ?? box.scrollHeight, size.clientHeight ?? box.clientHeight);
     next.clientWidth = size.clientWidth ?? box.clientWidth;
-    return { box: next, near: places.draw('one', next) };
+    return { box: next, near: places.draw('one', next, said) };
 }
 test('a chat starts at its end, and goes on with each new word', () => {
     const { places, box } = left(0);
@@ -42,7 +42,7 @@ test('one at its end is kept there by every size', () => {
 });
 test('one just drawn is, too, before anybody has looked at it', () => {
     const [places, box] = [new ChatPlaces(), new Box()];
-    places.draw('one', box);
+    places.draw('one', box, 'said');
     box.size({ clientHeight: 250 });
     assert.equal(places.look('one', box), true);
     assert.equal(box.left, 0);
@@ -67,6 +67,41 @@ test('the same words at another width are not new ones', () => {
     assert.equal(narrow.box.scrollTop, box.scrollTop);
     assert.equal(narrow.near, true);
     assert.equal(drawn(places, narrow.box, { scrollHeight: 1300 }).box.left, 0);
+});
+test('and new ones at another width take along who was near, and nobody else', () => {
+    for (const [up, taken] of [[30, true], [300, false]]) {
+        const { places, box } = left(up);
+        const { box: narrow, near } = drawn(places, box, { scrollHeight: 1500, clientWidth: 500 }, 'more said');
+        assert.deepEqual([narrow.left, near], [taken ? 0 : up + 500, taken]);
+        // Said once, they are not new again.
+        narrow.scrollTop = narrow.end - 30;
+        places.look('one', narrow);
+        assert.equal(drawn(places, narrow, { scrollHeight: 1900, clientWidth: 400 }, 'more said').box.left, 430);
+    }
+});
+test('another size may round its place to the pixels of the screen', () => {
+    for (const up of [0, 30, 300]) {
+        const { box, look } = left(up);
+        const near = up < 60;
+        box.size({ clientHeight: 360 });
+        box.scrollTop += 0.09;
+        assert.equal(look(), near);
+        assert.equal(box.left, up === 0 ? 0 : up + 40);
+        // With no other size the owner may move it by as little.
+        box.scrollTop -= 0.5;
+        look();
+        box.size({ clientHeight: 350 });
+        look();
+        assert.equal(box.left, up === 0 ? 0 : up + 50.5);
+    }
+});
+test('who was left higher up and is shown the end is taken along by new words', () => {
+    const { places, box, look } = left(300);
+    box.size({ scrollHeight: 600, clientWidth: 1200 });
+    look();
+    const more = drawn(places, box, { scrollHeight: 700 }, 'more said').box;
+    assert.equal(more.left, 0);
+    assert.equal(drawn(places, more, { scrollHeight: 1500 }, 'and more').box.left, 0);
 });
 test('who was near its end still is with less of it in sight, however often it is looked at', () => {
     const { places, box, look } = left(30);

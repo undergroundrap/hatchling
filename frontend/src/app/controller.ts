@@ -169,6 +169,7 @@ export class App implements AppContext {
         window.addEventListener('hashchange', this.readLocation);
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
+        root.addEventListener('input', this.lookAtChat);
         window.addEventListener('keydown', this.onKeyboard);
         window.addEventListener('keydown', this.onStopSpeaking, true);
         window.addEventListener('focus', this.onFocus);
@@ -318,8 +319,8 @@ export class App implements AppContext {
         if (stream && streamKey) {
             // Given its height first: the chat's own depends on it.
             fitComposer(this.root);
-            this.showChatPlace(this.chatPlaces.draw(streamKey, stream));
-            stream.addEventListener('scroll', () => { this.lookAtChat(); }, { passive: true });
+            this.showChatPlace(this.chatPlaces.draw(streamKey, stream, this.said()));
+            stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
             this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => { this.chatPlaces.go(streamKey); }, { capture: true });
             this.chatSize?.disconnect();
@@ -573,12 +574,18 @@ export class App implements AppContext {
         }
         this.render();
     };
-    /** The chat in sight was scrolled, or given another size. */
-    private lookAtChat(): void {
+    /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
+    private readonly lookAtChat = (): void => {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const key = stream?.dataset['scroll'];
         if (stream && key)
             this.showChatPlace(this.chatPlaces.look(key, stream));
+    };
+    /** Tells the words of the chat in sight from any it had before. */
+    private said(): string {
+        const all = this.state.messages.filter(message => message.chatId === this.ui.chatId);
+        const last = all.at(-1);
+        return `${all.length} ${last?.id ?? ''} ${last && 'text' in last ? last.text.length : 0}`;
     }
     private showChatPlace(isNear: boolean): void {
         const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
@@ -712,6 +719,7 @@ export class App implements AppContext {
         window.removeEventListener('hashchange', this.readLocation);
         window.removeEventListener('popstate', this.readLocation);
         window.removeEventListener('resize', this.onResize);
+        this.root.removeEventListener('input', this.lookAtChat);
         window.removeEventListener('keydown', this.onKeyboard);
         window.removeEventListener('keydown', this.onStopSpeaking, true);
         this.callRoot.remove();

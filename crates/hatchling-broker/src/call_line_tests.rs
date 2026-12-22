@@ -176,6 +176,21 @@ fn answer(text: &str) -> Vec<Came> {
     vec![Came::Answer(text.to_owned())]
 }
 
+/// Neither an answer nor what the owner said is in what a log would have.
+#[test]
+fn the_words_arent_in_what_a_log_would_have() {
+    let shown = [Came::Answer(String::from("secret")), Came::Notice];
+    assert_eq!(
+        shown.map(|came| format!("{came:?}")),
+        ["Answer(6 bytes)", "Notice"]
+    );
+    let call = Through::on();
+    assert_eq!(
+        format!("{:?}", call.line),
+        "Line { ready: (true, true), state: Some(Listening), .. }"
+    );
+}
+
 /// The cells these tests make up do as real ones do, where a call rests on it:
 /// nothing is taken before they're ready, and an answer nobody wants isn't
 /// waited for.
@@ -450,19 +465,15 @@ fn a_long_silence_ends_the_call() {
 /// it can be.
 #[test]
 fn a_call_is_over_before_its_hour() {
-    let mut it = Through::new();
-    let began = it.now;
-    it.ready.send(Ok(true)).unwrap();
-    it.until(2);
+    let mut it = Through::on();
+    let began = it.line.began;
     it.now = began + Duration::from_secs(3_299);
     it.step(20, answer("A long one."));
     it.now = began + Duration::from_secs(3_400);
     it.step(20, Vec::new());
     assert!(!it.line.over(), "an answer is being read out");
-    let mut other = Through::new();
+    let mut other = Through::on();
     std::mem::swap(&mut it, &mut other);
-    it.ready.send(Ok(true)).unwrap();
-    it.until(2);
     let began = it.line.began;
     it.line.said = began + Duration::from_secs(3_299);
     it.now = began + Duration::from_millis(3_299_800);
@@ -478,14 +489,9 @@ fn a_call_is_over_before_its_hour() {
 fn a_cell_that_stops_ends_the_call() {
     let no = || String::from("no");
     let mut it = Through::new();
+    assert_eq!(it.until(1), [state(CallState::GettingReady)]);
     it.ready.send(Err(no())).unwrap();
-    assert_eq!(
-        it.until(2),
-        [
-            state(CallState::GettingReady),
-            over(CallOver::ListenerStopped)
-        ]
-    );
+    assert_eq!(it.until(1), [over(CallOver::ListenerStopped)]);
     let mut it = Through::on();
     it.words.send(Err(no())).unwrap();
     it.sounds(10, 3000);

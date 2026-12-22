@@ -682,6 +682,7 @@ mod tests {
     #[test]
     fn a_name_that_was_left_behind_is_passed_over() {
         let parent = std::env::temp_dir().join(format!("hatchling-left-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&parent);
         fs::create_dir(&parent).unwrap();
         let next = NEXT_CELL.load(Ordering::Relaxed);
         // Other tests here take names too.
