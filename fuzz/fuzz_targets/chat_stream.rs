@@ -5,6 +5,8 @@
 //! Checked: no panic; put together the same way twice; a comment between
 //! events and lines that end in a carriage return change nothing; no more
 //! calls than the bound; and the reply, sent as one event, is the same reply.
+//! A reply with a decimal number in it is left out of the last: `serde_json`
+//! may read one it wrote as its neighbour, one bit away.
 #![no_main]
 
 use hatchling_core::chat_stream::{MAX_STREAMED_TOOL_CALLS, assemble};
@@ -28,6 +30,16 @@ fn as_one_event(reply: &Value) -> Vec<u8> {
     format!("data: {chunk}\n\ndata: [DONE]\n\n").into_bytes()
 }
 
+/// Whether a number in `value` isn't a whole one.
+fn has_decimals(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.is_f64(),
+        Value::Array(values) => values.iter().any(has_decimals),
+        Value::Object(fields) => fields.values().any(has_decimals),
+        Value::Null | Value::Bool(_) | Value::String(_) => false,
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let read = assemble(data);
     assert_eq!(read, assemble(data), "it's put together the same way twice");
@@ -45,6 +57,9 @@ fuzz_target!(|data: &[u8]| {
         .as_array()
         .map_or(0, Vec::len);
     assert!(calls <= MAX_STREAMED_TOOL_CALLS, "{calls} calls");
+    if has_decimals(reply) {
+        return;
+    }
     assert_eq!(
         read,
         assemble(&as_one_event(reply)),
