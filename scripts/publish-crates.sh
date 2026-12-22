@@ -27,6 +27,7 @@ for arg in "$@"; do
   case "$arg" in
     --existing-only) EXISTING_ONLY=true ;;
     --no-verify) VERIFY=(--no-verify) ;;
+    -h | --help) sed -n '2,/^set -u/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
     *) echo "usage: scripts/publish-crates.sh [--existing-only] [--no-verify]" >&2; exit 64 ;;
   esac
 done

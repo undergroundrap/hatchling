@@ -19,6 +19,7 @@ a live SIGSYS (the lesson that produced the portable seccomp_startup
 test). Regenerate from headers, always.
 """
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -36,6 +37,8 @@ DEFINE_RE = re.compile(r"^#define\s+__NR_([A-Za-z0-9_]+)\s+([0-9]+)\s*$")
 
 
 def main() -> None:
+    # Takes no argument: --help says this, and any other is refused (#1274).
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     header = Path(HEADER)
     if not header.is_file():
         sys.exit(f"error: kernel header not found: {HEADER}")

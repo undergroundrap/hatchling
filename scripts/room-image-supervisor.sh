@@ -3,10 +3,14 @@
 # with this machine's own C toolchain: a development build, for CI's tests
 # and local proofs. A release's supervisor is built by
 # room-supervisor-build.sh, in the image snapshot's build root (#517).
+#
+#   bash scripts/room-image-supervisor.sh BUILD_DIRECTORY
 set -euo pipefail
 export LC_ALL=C
 
-[[ $# == 1 && $EUID != 0 ]] || { echo 'usage: room-image-supervisor.sh BUILD_DIRECTORY (unprivileged)' >&2; exit 64; }
+case ${1:-} in -h | --help) sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac
+# An option is no directory to make (#1274).
+[[ $# == 1 && $1 != -* && $EUID != 0 ]] || { echo 'usage: room-image-supervisor.sh BUILD_DIRECTORY (unprivileged)' >&2; exit 64; }
 output=$(realpath -m -- "$1")
 cd "$(dirname -- "$0")/.."
 mkdir -p -- "$output"

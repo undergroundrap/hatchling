@@ -1219,6 +1219,7 @@ fn stream_raw(
         let read = match body.read(&mut piece) {
             Ok(0) => break,
             Ok(read) => read,
+            // retry-unbounded: an answer goes on for as long as the vendor sends it.
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };

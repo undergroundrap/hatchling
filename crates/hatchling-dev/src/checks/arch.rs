@@ -472,7 +472,10 @@ fn check_prompt_placement(root: &Path) -> Result<Vec<Finding>, crate::Error> {
 }
 
 /// Collect every `.rs` file under `dir`, recursively.
-fn collect_rs(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<(), crate::Error> {
+pub(super) fn collect_rs(
+    dir: &Path,
+    out: &mut Vec<std::path::PathBuf>,
+) -> Result<(), crate::Error> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(());
     };

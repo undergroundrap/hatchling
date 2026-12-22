@@ -21,7 +21,7 @@ Fuzzing runs a parser on millions of generated inputs, keeps the ones that reach
 - A target for each parser that reads what comes from outside, each checking properties, not only that nothing panics:
   - **The egress request policy** (`hatchling-egress/src/policy.rs`, `check` and `check_body`): no panic; a request it allows parses as the API it's meant for, the same way twice; duplicate keys and oversize bodies refused.
   - **Session frames and messages** (`hatchling-core/src/framing.rs`, and `SessionRequest`, `AgentMessage` from JSON): no panic; a frame over the bound refused before it's read whole; a message that parses serializes back to the same value.
-  - **Model replies** (`hatchling-model`, the chat-completions reply parser): no panic; tool calls and content as one reading, never both.
+  - **Model replies** (`hatchling-model`, the reply parsers of the chat-completions API and, since, of the Messages and Responses APIs, streamed or not): no panic; tool calls and content as one reading, never both.
   - **The skill manifest** (`hatchling-skill`, `SignedManifest::from_json`): no panic; what parses validates or is refused, never half-read; canonical bytes stable across a round trip.
   - **The trust-roots file** (`hatchling-broker/src/trust_roots.rs`, `TrustRoots::parse`): no panic; only the strict format parses.
   - **Web pages read as text** (`hatchling-egress/src/web.rs`): no panic, and no hang, within the time and size bounds.

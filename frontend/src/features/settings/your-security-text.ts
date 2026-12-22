@@ -1,4 +1,4 @@
-// docs/your-security.md, as the app shows it. tests/unit/your-security.test.mjs holds them together.
+// Generated from docs/your-security.md by `hatchling-dev your-security --write`. Edit the page, not this file.
 export const YOUR_SECURITY = [
     "Hatchling runs an AI agent on your own computer. This page says who does what, in plain words, and what none of them can do. [The scorecard](https://github.com/undergroundrap/hatchling/blob/main/docs/scorecard.md) and the [known limitations](https://github.com/undergroundrap/hatchling/blob/main/docs/arch/trust-boundary.md#known-limitations) have the detail.",
     "",

@@ -13,7 +13,7 @@ An owner asks the agent to build something, and it writes code in the Room. Toda
 
 Tests are the sharpest case. A test can run every line and check nothing, and an owner who can't read it would never know. An owner who can't judge code can't tell when quality slipped. An experienced owner gets it only by setting up that environment by hand.
 
-The Room has git, Python 3.13, Node 24 and gcc. It has no formatter, linter, type checker, coverage tool or mutation tester. Nothing says what "done" means for code, and an answer that says the work is done is taken at its word.
+The Room has git, Python 3.13 and Node 24. It has no compiler and no npm, and no formatter, linter, type checker, coverage tool or mutation tester. Nothing says what "done" means for code, and an answer that says the work is done is taken at its word.
 
 Instructions in a prompt don't close this. They're followed most of the time, and less often on the small local models Hatchling is meant to run well on. A check that refuses, run by something other than the model, holds every time.
 
@@ -116,7 +116,7 @@ All must pass before the WO closes:
 | Attack | What stops it |
 |---|---|
 | A new tool, or one of its dependencies, is malicious or becomes so | Each is pinned by hash and built into the image offline, listed in the SBOM, and scanned for advisories at every release. The Room gives it no network. |
-| The agent fakes a passing check, by editing the project's check script to succeed or writing a result file | The broker runs the skill's fixed commands, not the project's scripts, as its own Room job after the run, and reads their exit status itself. Nothing the cell writes is read as a result. |
+| The agent fakes a passing check, by editing the project's check script to succeed or writing a result file | The broker runs the skill's fixed commands, not the project's scripts, as its own Room job after the run. Their exit status and output still come from the Room, where a program the agent left running has the same user as the tools, so this needs more before the mark can be trusted: see "Found before building". |
 | The agent weakens the checks instead of meeting them: a rule turned off, strictness lowered, a limit raised, the hook removed, a test deleted or skipped | The broker compares the project's check configuration and its tests before and after the run, and the answer says what was loosened. |
 | The agent writes tests that pass without testing anything | Mutation of the changed lines: a test that asserts nothing catches no mutant, and the answer is marked. |
 | The project's own files steer the reviewing agent, for example a comment that tells it to approve | The review's findings inform and never pass a check, and the broker's check runs either way. The reviewer reads the project as untrusted data, as every run does. |
@@ -126,6 +126,18 @@ All must pass before the WO closes:
 ## Evidence
 
 Filled in at close.
+
+## Found before building
+
+The Room and the tools were looked at on 2026-12-22, against this text. What has to change before it's built:
+
+- **What a check in the Room can show.** The broker's own word is which command it asked for, that it came after the run's last operation, how long it ran and whether it was stopped. The exit status and the output are the Room's word. Until the check has a fresh Room, a read-only copy and a user of its own for the tools, the mark says "Hatchling ran its check; its computer reported ...", and never "verified".
+- **Mutation:** mutmut starts process pools, which don't work in the Room. StrykerJS is too large for what it gives.
+- **A server over loopback** can't be started in the Room: it refuses `bind` and `listen`.
+- **A project's own git hooks** don't run in the Room, whose workspace is `noexec`. Only a hook on the image's own path does.
+- **A limit on a file's length** isn't a rule ruff has.
+- **On by default:** the checks can be. The skill can't, as a skill is off until the owner turns it on.
+- **The SBOM and npm:** npm packages are listed in it as `generic`, and the release scan passes over those without a word. That has to be fixed before the first npm tool.
 
 ## Notes
 
