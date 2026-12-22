@@ -4,6 +4,7 @@
 // click. The fence's language only picks from a list here, so it can't name
 // the file or put words in the frame.
 import type { AppContext } from '../../app/context.js';
+import type { MarkdownOptions } from '../../components/markdown.js';
 import type { DeepReadonly, Message } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { button, markdown } from '../../components/ui.js';
@@ -18,10 +19,11 @@ const LANGUAGES: readonly {
     { names: ['powershell', 'ps1', 'pwsh'], label: 'PowerShell', ending: 'ps1' },
     { names: ['c', 'h'], label: 'C', ending: 'c' },
     { names: ['cpp', 'c++', 'cc'], label: 'C++', ending: 'cpp' },
-    { names: ['cs', 'csharp'], label: 'C#', ending: 'cs' },
+    { names: ['cs', 'csharp', 'c#'], label: 'C#', ending: 'cs' },
     { names: ['css'], label: 'CSS', ending: 'css' },
     { names: ['csv'], label: 'CSV', ending: 'csv' },
     { names: ['diff', 'patch'], label: 'Diff', ending: 'diff' },
+    { names: ['fs', 'fsharp', 'f#'], label: 'F#', ending: 'fs' },
     { names: ['go', 'golang'], label: 'Go', ending: 'go' },
     { names: ['html'], label: 'HTML', ending: 'html' },
     { names: ['java'], label: 'Java', ending: 'java' },
@@ -64,12 +66,19 @@ export function codeBlock(ctx: AppContext, messageId: string, place: number, lan
     download?.setAttribute('aria-label', `Download code as ${file}`);
     return h('div', { class: 'code-block' }, h('div', { class: 'code-block-bar' }, h('span', { class: 'code-block-label' }, label), copy, download), h('div', { class: 'code-block-text', id: `${id}-text`, role: 'group', tabindex: 0, 'aria-label': `Code, ${label}`, 'data-scroll': `${id}-text` }, h('pre', {}, h('code', {}, text))));
 }
+/**
+ * Words said in a chat, sent or not yet: the only way the chat draws any as Markdown. Connected to Hatchling they're the
+ * agent's, or may quote it, so no part of them is a link: `[label](target)` is shown as it's written.
+ */
+export function chatWords(ctx: AppContext, text: string, options: Pick<MarkdownOptions, 'codeBlock'> = {}): HTMLElement {
+    return markdown(text, false, { ...options, links: ctx.state.mode === 'scripted' });
+}
 /** A text message's words. Connected to Hatchling, each block of code in an answer has its frame. */
 export function messageWords(ctx: AppContext, message: DeepReadonly<Extract<Message, {
     kind: 'text';
 }>>): HTMLElement {
     if (ctx.state.mode !== 'live' || message.role !== 'agent')
-        return markdown(message.text, false);
+        return chatWords(ctx, message.text);
     let place = 0;
-    return markdown(message.text, false, { codeBlock: (language, text) => codeBlock(ctx, message.id, place++, language, text) });
+    return chatWords(ctx, message.text, { codeBlock: (language, text) => codeBlock(ctx, message.id, place++, language, text) });
 }

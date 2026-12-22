@@ -46,7 +46,7 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}` }, renderChatHeader(ctx, chat), h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
     if ((!ctx.ui.contextOpen && !ctx.dock.isOpen) || document.body.classList.contains('has-browser-session'))
         view.append(floatingAgent(ctx));
-    const jump = iconButton('arrow', 'Jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');
+    const jump = iconButton('arrow', 'See more: jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');
     jump.replaceChildren(h('span', {}, 'See more'), icon('chevron', 13));
     jump.removeAttribute('data-tooltip');
     jump.hidden = true;
@@ -192,6 +192,8 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
                 return;
             }
             ctx.completeQueuedDraft(chatId, text, attachments);
+            if (ctx.ui.chatId === chatId)
+                ctx.endOfChat();
             ctx.render();
             if (ctx.ui.chatId === chatId) {
                 document.getElementById('message-input')?.focus({ preventScroll: true });

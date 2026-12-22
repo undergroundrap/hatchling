@@ -9,8 +9,39 @@ export interface MarkdownOptions {
      * With it, a bullet has its indented lines in it.
      */
     underBullet?: (index: number) => Node | null;
-    /** How a fenced block is shown, when not as itself: an answer's has a frame of its own. */
+    /** How a fenced block is shown, when not as itself: an answer's has a frame of its own. Its text is every byte between the fences. */
     codeBlock?: (language: string, text: string) => Node;
+    /** Whether `[label](target)` is a link, or an artifact's button. Off, it's the text it is: a live chat's words are the agent's. */
+    links?: boolean;
+}
+/** The line that opened a fenced block. */
+interface Fence {
+    /** The columns it's set in by, under a list item. */
+    readonly indent: number;
+    readonly mark: string;
+    /** The first word after the mark, as written: a language, or nothing. */
+    readonly language: string;
+}
+/** A line's own space at its start, in columns: a tab is four. */
+const columns = (space: string): number => space.replaceAll('\t', '    ').length;
+/** The fence `line` opens; none for any other line. Three or more ` or ~, and no ` after ones: that's code in a line. */
+function opensFence(line: string): Fence | null {
+    const [, space = '', mark = '', info = ''] = /^([ \t]*)(`{3,}|~{3,})(.*)$/su.exec(line) ?? [];
+    if (mark === '' || (mark.startsWith('`') && info.includes('`')))
+        return null;
+    return { indent: columns(space), mark, language: /^[^\s,{]*/u.exec(info.trim())?.[0] ?? '' };
+}
+/** Whether `line` closes `fence`: at least as many of the same mark with nothing after, and not set in further than code would be. */
+function closesFence(line: string, fence: Fence): boolean {
+    const [, space = '', mark = ''] = /^([ \t]*)(`{3,}|~{3,})[ \t]*$/u.exec(line) ?? [];
+    return mark.startsWith(fence.mark) && columns(space) < fence.indent + 4;
+}
+/** A line of a block, without as much of the space at its start as its fence is set in by. */
+function setOut(line: string, indent: number): string {
+    let at = 0;
+    for (let gone = 0; gone < indent && (line[at] === ' ' || line[at] === '\t'); at++)
+        gone += columns(line[at] ?? '');
+    return line.slice(at);
 }
 /** Only explicit http(s)/mailto links are navigable. HTML and embedded images are always plain text. */
 export function safeLink(value: string): string | null {
@@ -27,7 +58,9 @@ export function safeLink(value: string): string | null {
 export function inlineText(text: string, options: MarkdownOptions = {}): DocumentFragment {
     const fragment = document.createDocumentFragment();
     const shown = (run: string): Node => options.reveal ? options.reveal(run) : document.createTextNode(run);
-    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^\s)]+\))/gu;
+    const pattern = options.links === false
+        ? /`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*/gu
+        : /`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\([^\s)]+\)/gu;
     let offset = 0;
     for (const match of text.matchAll(pattern)) {
         const part = match[0];
@@ -61,33 +94,38 @@ export function inlineText(text: string, options: MarkdownOptions = {}): Documen
 /** Line-state parser keeps fenced commands intact across empty lines. No raw HTML, eval or DOM injection. */
 export function markdown(text: string, allowHeadings = true, options: MarkdownOptions = {}): HTMLElement {
     const root = h('div', { class: 'markdown' });
+    // As they are in the text, for a block of code; without a \r\n's \r, for all else.
+    const written = text.split('\n');
     const lines = text.replaceAll('\r\n', '\n').split('\n');
     let index = 0;
     let bullets = 0;
     // JavaScript's whitespace takes in U+FEFF, which draws as nothing: a line or cell of it isn't blank, so it can be shown.
     const blank = (line: string): boolean => !line.replace(/[^\S\uFEFF]+/gu, '');
-    const special = (line: string): boolean => /^(?:```|#{1,6} |[-*•] |\d+\. |> ?|\|)/u.test(line);
+    const special = (line: string): boolean => opensFence(line) !== null || /^(?:#{1,6} |[-*•] |\d+\. |> ?|\|)/u.test(line);
     while (index < lines.length) {
         const line = lines[index] ?? '';
         if (blank(line)) {
             index++;
             continue;
         }
-        if (line.startsWith('```')) {
-            const language = line.slice(3).trim().replace(/[^\w+-]/gu, '');
+        const fence = opensFence(line);
+        if (fence) {
             const content: string[] = [];
             index++;
-            while (index < lines.length && !(lines[index] ?? '').startsWith('```')) {
-                content.push(lines[index] ?? '');
+            while (index < lines.length && !closesFence(lines[index] ?? '', fence)) {
+                content.push(setOut(written[index] ?? '', fence.indent));
                 index++;
             }
-            if (index < lines.length)
-                index++;
+            const isClosed = index < lines.length;
+            index++;
+            // The last line's end is the closing fence's.
+            const code = isClosed ? content.join('\n').replace(/\r$/u, '') : content.join('\n');
             if (options.codeBlock) {
-                root.append(options.codeBlock(language, content.join('\n')));
+                root.append(options.codeBlock(fence.language, code));
                 continue;
             }
-            root.append(h('pre', { 'data-language': language || 'text' }, h('code', {}, options.reveal ? options.reveal(content.join('\n')) : content.join('\n'))));
+            const shown = code.replaceAll('\r\n', '\n');
+            root.append(h('pre', { 'data-language': fence.language || 'text' }, h('code', {}, options.reveal ? options.reveal(shown) : shown)));
             continue;
         }
         const heading = /^(#{1,6}) (.*)$/u.exec(line);

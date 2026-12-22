@@ -15,6 +15,7 @@ import { between, clockTime, count, inertLinks, quoted } from '../../dist/app/ad
 import { stepOutcome, timelineGroups } from '../../dist/app/features/activity/timeline.js';
 import { ApprovalReview } from '../../dist/app/features/approvals/review.js';
 import { markdown } from '../../dist/app/components/markdown.js';
+import { chatWords } from '../../dist/app/features/chat/code-block.js';
 import { validThreadCopy } from '../../dist/app/protocol/rules.js';
 import { SAID, WITHHELD } from '../../dist/app/adapters/live/chat.js';
 import { isLibraryName } from '../../dist/app/session/inbox.js';
@@ -1167,15 +1168,19 @@ test('markup and script in tool output and agent text render as inert text (nega
     const message = adapter.getSnapshot().messages.find(item => item.id === 'message-3');
     const stopped = lane(adapter, 'child-b').rows[0];
     const opened = [];
-    const rendered = [walk(markdown(message.text, false)), walk(markdown(stopped.report, true, { openArtifact: id => opened.push(id) }))];
+    // A chat's words are kept as they were written, and drawn with no link: live-words.test.mjs has every way they're drawn.
+    assert.equal(message.text, HOSTILE_TEXT);
+    const rendered = [walk(chatWords({ state: adapter.getSnapshot() }, message.text)), walk(markdown(stopped.report, true, { openArtifact: id => opened.push(id) }))];
     for (const out of rendered) {
         for (const tag of out.tags)
             assert.ok(FORMATTING.has(tag), `only formatting is built, not <${tag}>`);
         assert.deepEqual(out.hrefs, [], 'no link at all from untrusted text');
         assert.ok(out.text.includes('<script>alert("x")</script>'), 'markup is shown as the text it is');
         assert.ok(out.text.includes('<img src=x onerror="alert(1)">'));
-        assert.ok(out.text.includes('[Approve] (https://example.invalid/approve)'), 'a link shows its real target as text');
-        assert.ok(out.text.includes('[Open the file] (artifact:sample-file)'));
+    }
+    for (const [at, form] of [[0, ''], [1, ' ']]) {
+        assert.ok(rendered[at].text.includes(`[Approve]${form}(https://example.invalid/approve)`), 'a link shows its real target as text');
+        assert.ok(rendered[at].text.includes(`[Open the file]${form}(artifact:sample-file)`));
     }
     assert.ok(rendered[0].tags.includes('strong') && rendered[0].tags.includes('code'), 'allowed formatting survives');
     // In a report, untrusted text is a quotation: no headings, tables or code blocks of its own.

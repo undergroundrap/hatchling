@@ -13,6 +13,9 @@ class Box {
     get left() { return this.end - this.#top; }
     /** It has no words to hold on to: chat-words.test.mjs has those. */
     first() { return null; }
+    /** The looks in it, by id: 'reading', 'shown', or none for one with nothing to show. */
+    looks = {};
+    look(id) { return this.looks[id] ?? null; }
     size(size) { Object.assign(this, size); this.scrollTop = this.#top; return this; }
 }
 /** A chat its owner left `up` above its end. */
@@ -171,19 +174,25 @@ test('each chat has a place of its own, and one never drawn is where it is', () 
     assert.equal(places.look('two', other), true);
     assert.equal(drawn(places, box).box.left, 300);
 });
-test('something the owner opens doesn\'t take them to the end, however it grows, and closed it goes on as before', () => {
+/** The same chat drawn anew with `looks` in it. */
+function drawnWith(places, box, looks, size = {}, said = 'said') {
+    const next = new Box(size.scrollHeight ?? box.scrollHeight, size.clientHeight ?? box.clientHeight);
+    next.looks = looks;
+    return { box: next, near: places.draw('one', next, said) };
+}
+test('a look that shows text doesn\'t take the owner to the end, however it grows, and closed it goes on as before', () => {
     for (const up of [0, 30, 300]) {
         const { places, box } = left(up);
-        places.stay('one', box, true);
-        const reading = drawn(places, box, { scrollHeight: 1020 });
+        places.stay('one', box, 'a');
+        const reading = drawnWith(places, box, { a: 'reading' }, { scrollHeight: 1020 });
         assert.equal(reading.box.scrollTop, box.scrollTop);
-        const open = drawn(places, reading.box, { scrollHeight: 1300 });
+        const open = drawnWith(places, reading.box, { a: 'shown' }, { scrollHeight: 1300 });
         assert.deepEqual([open.box.scrollTop, open.near], [box.scrollTop, false]);
         // Looked at with nothing moved, and with words that come meanwhile, it stays.
         places.look('one', open.box);
-        const more = drawn(places, open.box, { scrollHeight: 1400 }, 'more said');
+        const more = drawnWith(places, open.box, { a: 'shown' }, { scrollHeight: 1400 }, 'more said');
         assert.equal(more.box.scrollTop, box.scrollTop);
-        places.stay('one', more.box, false);
+        places.stay('one', more.box, 'a');
         const closed = drawn(places, more.box, { scrollHeight: 1100 }, 'more said');
         assert.equal(closed.box.scrollTop, box.scrollTop);
         assert.equal(drawn(places, closed.box, { scrollHeight: 1200 }, 'and more').box.left, up + 200);
@@ -191,15 +200,68 @@ test('something the owner opens doesn\'t take them to the end, however it grows,
 });
 test('closed where that leaves it at its end, new words take it along again; so does the owner\'s own scrolling there', () => {
     const { places, box } = left(0);
-    places.stay('one', box, true);
-    const open = drawn(places, box, { scrollHeight: 1300 }).box;
-    places.stay('one', open, false);
+    places.stay('one', box, 'a');
+    const open = drawnWith(places, box, { a: 'shown' }, { scrollHeight: 1300 }).box;
+    places.stay('one', open, 'a');
     const closed = drawn(places, open, { scrollHeight: 1000 });
     assert.deepEqual([closed.box.left, closed.near], [0, true]);
     assert.equal(drawn(places, closed.box, { scrollHeight: 1200 }, 'more said').box.left, 0);
-    places.stay('one', closed.box, true);
-    const again = drawn(places, closed.box, { scrollHeight: 1500 }).box;
+    places.stay('one', closed.box, 'a');
+    const again = drawnWith(places, closed.box, { a: 'shown' }, { scrollHeight: 1500 }).box;
     again.scrollTop = again.end;
     places.look('one', again);
-    assert.equal(drawn(places, again, { scrollHeight: 1700 }, 'and more').box.left, 0);
+    assert.equal(drawnWith(places, again, { a: 'shown' }, { scrollHeight: 1700 }, 'and more').box.left, 0);
+});
+test('a look with nothing to show lets go, and who was near the end is there for what comes, or came while it was read', () => {
+    for (const [up, taken] of [[0, true], [30, true], [300, false]])
+        for (const came of [false, true]) {
+            const { places, box } = left(up);
+            places.stay('one', box, 'a');
+            let next = drawnWith(places, box, { a: 'reading' }, { scrollHeight: 1020 }).box;
+            if (came)
+                next = drawnWith(places, next, { a: 'reading' }, { scrollHeight: 1220 }, 'came').box;
+            assert.equal(next.scrollTop, box.scrollTop, 'held while it is read');
+            const failed = drawn(places, next, { scrollHeight: next.scrollHeight + 90 }, came ? 'came' : 'said').box;
+            assert.equal(failed.left === 0, taken);
+            assert.equal(drawn(places, failed, { scrollHeight: failed.scrollHeight + 500 }, 'more said').box.left === 0, taken);
+        }
+});
+test('a look that goes with its file lets go where the owner is', () => {
+    const { places, box } = left(0);
+    places.stay('one', box, 'a');
+    const open = drawnWith(places, box, { a: 'shown' }, { scrollHeight: 1400 }).box;
+    const gone = drawn(places, open, { scrollHeight: 980 });
+    assert.deepEqual([gone.box.left, gone.near], [0, true]);
+    assert.equal(drawn(places, gone.box, { scrollHeight: 1300 }, 'more said').box.left, 0);
+});
+test('a second look that fails doesn\'t let go of one that is read', () => {
+    const { places, box } = left(0);
+    places.stay('one', box, 'a');
+    const open = drawnWith(places, box, { a: 'shown' }, { scrollHeight: 1300 }).box;
+    places.stay('one', open, 'b');
+    const failed = drawnWith(places, open, { a: 'shown' }, { scrollHeight: 1320 }).box;
+    assert.equal(failed.scrollTop, box.scrollTop);
+    assert.equal(drawnWith(places, failed, { a: 'shown' }, { scrollHeight: 1600 }, 'more said').box.scrollTop, box.scrollTop);
+});
+test('what the owner says takes the chat to its end from then on, a look open or not, in a chat shorter than its box too', () => {
+    for (const [height, opened] of [[250, 270], [400, 400], [1000, 1300]])
+        for (const looks of [{}, { a: 'shown' }]) {
+            const places = new ChatPlaces();
+            let box = new Box(height);
+            places.draw('one', box, '0');
+            places.stay('one', box, 'a');
+            box = drawnWith(places, box, { a: 'shown' }, { scrollHeight: opened }, '0').box;
+            if (!looks.a) {
+                places.stay('one', box, 'a');
+                box = drawn(places, box, { scrollHeight: height }, '0').box;
+            }
+            places.end('one');
+            for (let words = 1; words <= 4; words++) {
+                box = drawnWith(places, box, looks, { scrollHeight: opened + words * 150 }, String(words)).box;
+                assert.equal(places.look('one', box), true);
+                assert.equal(box.left, 0, `${height} high, ${words} said`);
+            }
+        }
+    // A chat never drawn has no place to take it to.
+    new ChatPlaces().end('one');
 });

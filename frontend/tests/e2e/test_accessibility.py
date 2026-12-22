@@ -107,12 +107,12 @@ GIVEN = CONNECTED + """
         chosen: () => new Set(), choose() {}, clearChosen() {}, downloading: () => false, downloadProgress: () => null, offered: () => undefined, offeredFolder: () => undefined, givenElsewhere: () => [],
         givenIn: id => id === 'gave' ? [...folders.map(folder => ({ kind: 'folder', folder })), ...files.map(file => ({ kind: 'file', file }))] : [],
         download: async id => { given.asked.push(['download', id]); return { ok: true, message: 'Gave your browser it, to save.' }; }, saveText: (name, text) => { given.asked.push(['save', name, text]); return { ok: true, message: `Gave your browser ${name}, to save.` }; },
-        look: id => given.looks.get(id), closeLook: id => { given.looks.delete(id); app.render(); },
-        openLook: async id => {
+        look: (id, page) => given.looks.get(page + id), closeLook: (id, page) => { given.looks.delete(page + id); app.render(); },
+        openLook: async (id, page) => {
             const look = { kind: 'reading' };
-            given.asked.push(['look', id]); given.looks.set(id, look); app.render();
+            given.asked.push(['look', id]); given.looks.set(page + id, look); app.render();
             await given.hold;
-            if (given.looks.get(id) === look) { given.looks.set(id, { kind: 'shown', text: given.texts[id], cut: id === 'f1' }); app.render(); }
+            if (given.looks.get(page + id) === look) { given.looks.set(page + id, { kind: 'shown', text: given.texts[id], cut: id === 'f1' }); app.render(); }
         } };
     app.adapter.state.messages.push({ id: 'gave', chatId: 'main', time: '9:42 am', source: null, reaction: null, kind: 'text', role: 'agent', text: 'Here is what you asked for.\\n\\n```python\\nprint("a line of code that is a good deal longer than the bubble it is in, so that it has to be scrolled sideways to be read")\\n```\\n\\nAnd the files.' });
     app.navigate('chat', 'main');
@@ -157,7 +157,7 @@ STATES = {
     'given by the agent': GIVEN,
     'given by the agent, looking inside': GIVEN + LOOKED,
     'given by the agent, not read yet': GIVEN + "given.hold = new Promise(() => {}); document.querySelector('#look-f1-open').click();",
-    'given by the agent, a look that failed': GIVEN + "given.looks.set('f1', { kind: 'failed', detail: 'The file didn\u2019t arrive whole. Try again.' }); given.looks.set('f2', { kind: 'nothing', detail: 'It isn\u2019t plain text, so there\u2019s nothing to show. You can still download it.' }); app.render();",
+    'given by the agent, a look that failed': GIVEN + "given.looks.set('chatf1', { kind: 'failed', detail: 'The file didn\u2019t arrive whole. Try again.' }); given.looks.set('chatf2', { kind: 'nothing', detail: 'It isn\u2019t plain text, so there\u2019s nothing to show. You can still download it.' }); app.render();",
     'given by the agent, a file\u2019s menu': GIVEN + "document.querySelector('#given-menu-f1 > summary').click();",
     'given by the agent, in the library': GIVEN + "app.navigate('library');",
     'given by the agent, in the library, looking inside': GIVEN + "app.navigate('library'); document.querySelector('#given-open-f1').click(); document.querySelector('#given-look-f1-open').click(); return (async () => { while (!document.querySelector('#given-look-f1-text')) await new Promise(requestAnimationFrame); })();",
@@ -701,6 +701,8 @@ class AccessibilityTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate('() => window.__given.asked'), [['look', 'f1']])
         # The box is scrolled by the keyboard, and a redraw leaves it, and the keyboard, there.
         self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'given-download-f1')
+        self.page.keyboard.press('Tab')
         self.page.keyboard.press('Tab')
         self.assertEqual(self.focused(), 'look-f1-text')
         self.page.keyboard.press('PageDown')
@@ -716,8 +718,12 @@ class AccessibilityTests(unittest.TestCase):
         self.redraw()
         self.assertEqual((self.focused(), self.inside()[:2]), ('look-f1-open', ['false', None]))
 
-    def test_a_file_is_downloaded_from_its_menu_with_the_keyboard(self):
+    def test_a_file_is_downloaded_with_one_press_and_from_its_menu_with_the_keyboard(self):
         self.given()
+        self.tab_to('#given-download-f1')
+        self.page.keyboard.press('Enter')
+        self.redraw()
+        self.assertEqual((self.focused(), self.page.evaluate('() => window.__given.asked.splice(0)')), ('given-download-f1', [['download', 'f1']]))
         self.tab_to('#given-menu-f1 > summary')
         self.page.keyboard.press('Enter')
         self.redraw()
@@ -732,6 +738,26 @@ class AccessibilityTests(unittest.TestCase):
         self.page.keyboard.press('ArrowDown')
         self.page.keyboard.press('Enter')
         self.assertEqual(self.page.evaluate('() => window.__given.asked'), [['download', 'f1']])
+
+    def test_a_look_in_the_library_is_its_dialogs_and_not_the_chats(self):
+        self.given('given by the agent, in the library, looking inside')
+        self.page.keyboard.press('Escape')
+        self.page.wait_for_function('() => window.__given.looks.size === 0')
+        self.page.evaluate("() => { document.querySelector('#given-open-f1').click(); document.querySelector('#given-look-f1-open').click(); }")
+        self.page.wait_for_selector('#given-look-f1-text')
+        self.page.evaluate("() => { window.__app.dialogs.closeAll(); window.__app.navigate('chat', 'main'); }")
+        self.assertEqual(self.inside()[:2], ['false', None])
+        self.page.wait_for_function('() => window.__given.looks.size === 0')
+
+    def test_a_message_sent_from_an_open_look_takes_the_chat_to_its_end(self):
+        self.given('given by the agent, looking inside')
+        self.page.fill('#message-input', 'Thanks for these')
+        self.page.focus('#message-input')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('.chat-column').textContent.includes('Thanks for these')")
+        self.redraw()
+        self.assertTrue(self.page.evaluate("() => document.querySelector('#look-f1-text') !== null"))
+        self.assertLess(self.page.evaluate("() => { const box = document.querySelector('.chat-scroll'); return box.scrollHeight - box.scrollTop - box.clientHeight; }"), 2)
 
     def test_a_hostile_file_draws_only_its_words(self):
         for state, box in [('given by the agent, looking inside', '#look-f1-text'), ('given by the agent, in the library, looking inside', '#given-look-f1-text')]:

@@ -29,6 +29,17 @@ test('only the start is kept: so many lines, and so many whole characters', () =
     // Every kind of line's end is one.
     assert.equal(looked(bytes('a\r\nb\rc\nd')).text, 'a\nb\nc\nd');
 });
+test('a hidden character at the very start is kept, to be shown by its code', () => {
+    assert.deepEqual(looked(bytes('\uFEFFhi')), { kind: 'shown', text: '\uFEFFhi', cut: false });
+    assert.deepEqual(looked(bytes('\uFEFF')), { kind: 'shown', text: '\uFEFF', cut: false });
+});
+test('empty lines alone are said to be that, and what comes after them isn\'t hidden', () => {
+    for (const said of ['\n', '\r\n \n\t\n', '   ', '\n'.repeat(500)])
+        assert.deepEqual(looked(bytes(said)), { kind: 'nothing', detail: 'There’s nothing to see in it but empty lines.' });
+    for (const said of [`${'\n'.repeat(500)}rm -rf`, `${' '.repeat(5000)}rm -rf`])
+        assert.deepEqual(looked(bytes(said)), { kind: 'nothing', detail: 'It starts with empty lines, so there’s nothing to see here. Download it to read the rest.' });
+    assert.equal(looked(bytes(`${'\n'.repeat(39)}x`)).kind, 'shown');
+});
 test('bytes that aren\'t all text show nothing, and an empty file says so', () => {
     const none = { kind: 'nothing', detail: 'It isn’t plain text, so there’s nothing to show. You can still download it.' };
     assert.deepEqual(looked(bytes('a\0b')), none);

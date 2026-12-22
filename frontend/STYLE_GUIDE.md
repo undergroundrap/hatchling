@@ -119,11 +119,13 @@ The menu ownership check applies even to historical stylesheets. Do not reintrod
 
 ### A file the agent gave
 
-`features/chat/file-out.ts` draws it in the chat, with the demo's `native-file-card`; `features/library/live-library.ts` on the Library page. The type is said as part of the name ("Named .md"), never as what the file is. The whole name is shown, wrapped.
+`features/chat/file-out.ts` draws it in the chat, with the demo's `native-file-card`: **Look inside**, where the file has one, and **Download** are buttons on the card, side by side, and Download is in the menu too; `features/library/live-library.ts` on the Library page. The type is said as part of the name ("Named .md"), never as what the file is. The whole name is shown, wrapped.
 
-**Look inside** is the only way anything of the file reaches the page, and only at the owner's press (#521). `features/chat/file-look.ts` owns the box: a line above it says it's a preview of a file from the agent, outside the part that scrolls; the words are one text node in the monospace face, through `revealedText`, in a dashed box of a fixed height. Don't render Markdown, links, pictures or HTML in it, don't give it a control, and don't style it as a card, a message or an approval. In the chat it is `aria-live="off"`, so opening it doesn't read the whole of it out.
+**Look inside** is the only way anything of the file reaches the page, and only at the owner's press (#521). `features/chat/file-look.ts` owns the box: a line above it says it's a preview of a file from the agent, outside the part that scrolls; the words are one text node in the monospace face, through `revealedText`, in a dashed box of a fixed height. Don't render Markdown, links, pictures or HTML in it, don't give it a control, and don't style it as a card, a message or an approval. In the chat it is `aria-live="off"`, so opening it doesn't read the whole of it out. A look belongs to the page it was opened on: the chat's and the Library dialog's don't open or close each other, and the dialog's closes with it.
 
-A block of code in a live answer (`features/chat/code-block.ts`) is framed and scrolls sideways, with Copy and Download. What its fence calls the language picks from a fixed list; it never names a file or appears as written.
+A block of code in a live answer (`features/chat/code-block.ts`) is framed and scrolls sideways, with Copy and Download. What its fence calls the language picks from a fixed list; it never names a file or appears as written. Where a fence begins and ends is decided in one place (`components/markdown.ts`), so nothing else reads fences by itself.
+
+**A live message's words are kept as the agent wrote them, and drawn with no links.** `chatWords` in `code-block.ts` is the only place the chat draws Markdown, and it turns links off outside the demo. A new place that shows a message's words uses it, or shows them as plain text; `tests/unit/live-words.test.mjs` holds each of them to that.
 
 ## 6. Loading is part of the component
 

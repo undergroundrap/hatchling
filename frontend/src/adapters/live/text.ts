@@ -2,9 +2,10 @@
 // tools and the broker are untrusted: the views render them through the
 // markdown renderer, whose allowlist (emphasis, code, lists, quotes, tables,
 // links) is safe against markup but would still turn `[label](target)` into
-// a link or an artifact button. Untrusted text therefore never forms one: the
-// adapter separates `]` from `(`, so the renderer shows the label and the
-// target as the plain text they are.
+// a link or an artifact button. Untrusted text therefore never forms one: in
+// an artifact or a report the adapter separates `]` from `(`, so the renderer
+// shows the label and the target as the plain text they are. A chat message
+// is kept as it was written, and drawn with links turned off.
 /** Untrusted text with every link form broken apart; nothing else changes. */
 export function inertLinks(text: string): string {
     return text.replaceAll('](', '] (');

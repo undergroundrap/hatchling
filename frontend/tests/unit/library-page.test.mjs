@@ -92,7 +92,7 @@ function context(agentFiles, ui = {}) {
         toast: (message, error) => shown.toasts.push([message, error === true]),
         dialogs: {
             confirm: (title, description, action, options) => shown.confirms.push({ title, description, action, options }),
-            open: (title, content) => { const ref = { title, content, closed: false, close: () => { ref.closed = true; } }; shown.dialogs.push(ref); return ref; },
+            open: (title, content) => { const element = new FakeElement('dialog'); const ref = { title, content, element, closed: false, close: () => { ref.closed = true; element.fire('close'); } }; shown.dialogs.push(ref); return ref; },
             closeAll: () => { shown.closed++; },
         },
     };
@@ -383,9 +383,9 @@ test('what the owner gave the agent is a page of its own, opened whole and read 
 /** A Library whose look inside f1 is `held.look`, read when the test lets it. */
 function looking(file = { ...FILE, name: 'notes.md' }) {
     const held = { look: undefined, done: undefined };
-    const port = stand({ current: () => read([file]), look: id => id === 'f1' ? held.look : undefined });
-    port.openLook = id => { port.asked.push(['look', id]); held.look = { kind: 'reading' }; return new Promise(resolve => { held.done = resolve; }); };
-    port.closeLook = id => { port.asked.push(['close', id]); held.look = undefined; };
+    const port = stand({ current: () => read([file]), look: (id, page) => id === 'f1' && page === 'library' ? held.look : undefined });
+    port.openLook = (id, page) => { port.asked.push(['look', id, page]); held.look = { kind: 'reading' }; return new Promise(resolve => { held.done = resolve; }); };
+    port.closeLook = (id, page) => { port.asked.push(['close', id, page]); held.look = undefined; };
     return { held, port, ctx: context(port) };
 }
 const within = (root, name) => findAll(root, element => element.attributes.get('class') === name)[0];
@@ -401,7 +401,7 @@ test('a text file\'s dialog looks inside at the owner\'s press, by the one butto
     const box = within(content, 'file-look');
     assert.deepEqual([toggle.attributes.get('aria-expanded'), toggle.attributes.get('aria-controls'), box.attributes.get('id'), text(box)], ['false', 'given-look-f1', 'given-look-f1', '']);
     toggle.fire('click');
-    assert.deepEqual([port.asked, text(box), toggle.attributes.get('aria-expanded')], [[['look', 'f1']], 'Reading and checking it…', 'true']);
+    assert.deepEqual([port.asked, text(box), toggle.attributes.get('aria-expanded')], [[['look', 'f1', 'library']], 'Reading and checking it…', 'true']);
     held.look = { kind: 'shown', text: '<b>Buy</b> \u202Emilk', cut: false };
     held.done();
     await flush();
@@ -410,16 +410,26 @@ test('a text file\'s dialog looks inside at the owner\'s press, by the one butto
     // The same button all along, so the keyboard stays on it.
     assert.equal(buttonNamed(content, 'Look inside'), toggle);
     toggle.fire('click');
-    assert.deepEqual([port.asked.at(-1), text(box), toggle.attributes.get('aria-expanded')], [['close', 'f1'], '', 'false']);
+    assert.deepEqual([port.asked.at(-1), text(box), toggle.attributes.get('aria-expanded')], [['close', 'f1', 'library'], '', 'false']);
 });
 test('a card\'s menu opens the dialog looking inside; one open already isn\'t closed by it', () => {
     const { held, port, ctx } = looking();
     buttonNamed(page(liveLibrary(ctx, port)), 'Look inside').fire('click');
-    assert.deepEqual([ctx.shown.dialogs.length, port.asked, text(within(ctx.shown.dialogs[0].content, 'file-look'))], [1, [['look', 'f1']], 'Reading and checking it…']);
+    assert.deepEqual([ctx.shown.dialogs.length, port.asked, text(within(ctx.shown.dialogs[0].content, 'file-look'))], [1, [['look', 'f1', 'library']], 'Reading and checking it…']);
     held.look = { kind: 'shown', text: 'a', cut: true };
     buttonNamed(page(liveLibrary(ctx, port)), 'Look inside').fire('click');
-    assert.deepEqual(port.asked, [['look', 'f1']]);
+    assert.deepEqual(port.asked, [['look', 'f1', 'library']]);
     assert.match(text(within(ctx.shown.dialogs[1].content, 'file-look')), /Only its start is shown\.a$/u);
+});
+test('a dialog closed, by any way, lets its look go, read or not', () => {
+    for (const look of [undefined, { kind: 'reading' }, { kind: 'shown', text: 'a', cut: false }]) {
+        const { held, port, ctx } = looking();
+        cardOpen(page(liveLibrary(ctx, port)), 'notes.md').fire('click');
+        held.look = look;
+        // As the browser says it: Escape, the cross, a press beside it, or every dialog closed at once.
+        ctx.shown.dialogs[0].element.fire('close');
+        assert.deepEqual([port.asked, held.look], [[['close', 'f1', 'library']], undefined]);
+    }
 });
 test('no other file has a look in its menu or its dialog, and one too big says so', () => {
     for (const file of [FILE, { ...FILE, name: 'notes.md', bytes: 1048577 }]) {
