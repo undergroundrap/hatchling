@@ -659,13 +659,13 @@ mod tests {
                 ending,
             },
         };
-        let secret = Ending::Stopped(SentTo::Website);
+        let sent = Ending::Stopped(SentTo::Website);
         for (state, held) in [
             (OccurrenceState::Claimed, false),
             (OccurrenceState::Running, false),
             (ended(None), false),
             (ended(Some(Ending::TimedOut)), false),
-            (ended(Some(secret)), true),
+            (ended(Some(sent)), true),
             (OccurrenceState::Stopped { started: false }, true),
         ] {
             assert_eq!(state.is_held(), held, "{state:?}");
