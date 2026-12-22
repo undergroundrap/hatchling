@@ -6,10 +6,12 @@
 //! before its answer is taken, and by the broker, which tells the owner
 //! whatever the answer says (WO-073).
 //!
-//! It says that nothing was started, never that something was tested: any
-//! program that might have used the files counts as one that did. Only what
-//! looks at them, such as `cat` or `git diff`, doesn't. A script changed by
-//! a program isn't known of, and nor are files the Room can't run.
+//! It says what was started, never that something was tested: any program
+//! that might have used the files counts as one that did. Only git and
+//! simple ones that look at files or move them, such as `cat`, don't. They
+//! are known by their words, and git may still run a hook, so what's told
+//! says that these were left out. A script changed by a program isn't known
+//! of, and nor are files the Room can't run.
 
 use crate::run_record::plain;
 
@@ -63,8 +65,7 @@ impl Unrun {
         let runs = path
             .rsplit_once('.')
             .is_some_and(|(_, ending)| SCRIPTS.contains(&ending));
-        let root = if path.starts_with('/') { "/" } else { "" };
-        let path = format!("{root}{}", plain(path));
+        let path = short(path);
         if !runs || self.files.contains(&path) {
             return;
         }
@@ -94,6 +95,12 @@ fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// `path` without what names the same file another way.
+fn short(path: &str) -> String {
+    let root = if path.starts_with('/') { "/" } else { "" };
+    format!("{root}{}", plain(path))
+}
+
 /// Whether `command` takes the file at `path` away, or puts back what it was.
 fn undoes(command: &[String], path: &str) -> bool {
     let mut words = command.iter().map(String::as_str);
@@ -103,8 +110,7 @@ fn undoes(command: &[String], path: &str) -> bool {
         _ => false,
     };
     let is_it = |word: &str| {
-        let word = word.strip_prefix("./").unwrap_or(word);
-        path.strip_suffix(word)
+        path.strip_suffix(short(word).as_str())
             .is_some_and(|folder| folder.is_empty() || folder.ends_with('/'))
     };
     // These only change what git is about to keep.
@@ -127,23 +133,29 @@ fn looks(argv: &[String]) -> Option<Vec<Vec<String>>> {
         _ => vec![argv.to_vec()],
     };
     let runs = |command: &Vec<String>| {
-        // A project's own `./test` is another program than `test`.
-        let looks = command.first().is_none_or(|program| {
-            let program = ["/usr/bin/", "/bin/"]
-                .iter()
-                .find_map(|folder| program.strip_prefix(folder))
-                .unwrap_or(program);
-            LOOKS.contains(&program)
-        });
-        // find and git run what these name.
-        let named = |word: &String| {
-            ["-exec", "--exec", "-ok"]
-                .iter()
-                .any(|flag| word.starts_with(flag))
+        let Some(program) = command.first() else {
+            return false;
         };
-        !looks || command.iter().any(named)
+        // A project's own `./test` is another program than `test`.
+        let program = ["/usr/bin/", "/bin/"]
+            .iter()
+            .find_map(|folder| program.strip_prefix(folder))
+            .unwrap_or(program);
+        !LOOKS.contains(&program) || command.iter().any(|word| names_one(program, word))
     };
     (!commands.iter().any(runs)).then_some(commands)
+}
+
+/// Whether `word` has `program`, which only looks by itself, run another.
+fn names_one(program: &str, word: &str) -> bool {
+    let flags = ["-exec", "--exec", "-ok", "--pre=", "--compress-program"];
+    let its_own = match program {
+        "awk" => word.contains("system") || word.contains('|'),
+        "git" => matches!(word, "-x" | "bisect") || word.starts_with("alias."),
+        "rg" => word == "--pre",
+        _ => false,
+    };
+    its_own || flags.iter().any(|flag| word.starts_with(flag))
 }
 
 /// The commands of a shell's `line`, each as its words, without its quotes,
@@ -290,6 +302,12 @@ mod tests {
             &["bash", "-c", "A_1=2"],
             &["bash", "-c", "grep '# a' a.py"],
             &["bash", "-c", "grep '#' a.py"],
+            &["awk", "{print $1}", "a.py"],
+            &["git", "commit", "-m", "Say what the system does"],
+            &["git", "log", "--pretty=oneline"],
+            &["grep", "-x", "--", "--pre", "a.py"],
+            &["grep", "-r", "bisect", "alias.t"],
+            &["rg", "a|b", "a.py"],
             &["sh", "-c", ""],
             &[],
         ] {
@@ -330,6 +348,14 @@ mod tests {
             &["bash", "-c", "echo \"got `python3 a.py`\""],
             &["find", "tests", "-name", "*.sh", "-exec", "bash", "{}", ";"],
             &["bash", "-c", "find . -name a.sh -ok bash {} \\;"],
+            &["awk", "BEGIN{system(\"python3 a.py\")}"],
+            &["awk", "{print | \"./a.sh\"}", "x"],
+            &["git", "rebase", "-x", "./a.sh", "main"],
+            &["git", "bisect", "run", "python3", "a.py"],
+            &["git", "-c", "alias.t=!./a.sh", "t"],
+            &["rg", "--pre", "./a.sh", "x"],
+            &["rg", "--pre=./a.sh", "x"],
+            &["sort", "--compress-program=./a.sh", "x"],
         ] {
             assert_eq!(after(&["a.py"], runs), [""; 0], "{runs:?}");
         }
@@ -346,6 +372,8 @@ mod tests {
             &["git", "checkout", "--", "a.py"],
             &["git", "restore", "a.py"],
             &["git", "rm", "-f", "a.py"],
+            &["rm", "/workspace/y/../x/a.py"],
+            &["rm", "x//a.py"],
         ] {
             assert_eq!(
                 after(&["/workspace/x/a.py", "b.py"], takes),
@@ -363,6 +391,7 @@ mod tests {
             &["mv", "x/a.py", "c.py"],
             &["rm", "aa.py"],
             &["rm", "y/a.py"],
+            &["rm", "/x/a.py"],
             &["rm", ".py"],
             &["bash", "-c", "rm b.txt; cat a.py"],
         ] {

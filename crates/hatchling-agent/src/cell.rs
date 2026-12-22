@@ -1141,6 +1141,10 @@ mod tests {
                         reason: String::from("no"),
                     },
                     Some("slow") => RoomResult::Running { job, ran_ms: 1 },
+                    Some("gone") => RoomResult::Lost {
+                        job,
+                        why: String::from("the Room ended"),
+                    },
                     Some("lost") => RoomResult::Failed {
                         job: Some(job),
                         reason: String::from("it may have started"),
@@ -1298,7 +1302,7 @@ mod tests {
             assert!(note.unwrap().contains(named), "{named}");
             assert_eq!(told(false, "Make it fast.", &calls), first, "no chat");
         }
-        for ran in [ran(&["slow"]), ran(&["lost"])] {
+        for ran in [ran(&["slow"]), ran(&["lost"]), ran(&["gone"])] {
             let calls = [write.clone(), ran, ended.clone()];
             assert_eq!(told(true, "Make it fast.", &calls), first, "it ran");
         }

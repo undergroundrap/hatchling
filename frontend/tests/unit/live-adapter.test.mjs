@@ -1149,9 +1149,9 @@ test('an answer from a run is followed by what the run used, opening its record;
         [{ handed_over: 2 }, 'Did: gave you 2 items. Used: Read your goals'],
         [{ files: 64, commands: 80, commands_failed: 3, more: true }, 'Did: wrote at least 64 files and ran 80 commands (at least 3 failed) in its computer. Used: Read your goals'],
         [{ files: 0, commands: 5000, commands_failed: 0, more: true }, 'Did: ran 5000 commands (at least 0 failed) in its computer. Used: Read your goals'],
-        // WO-073: what changed after the last command that could have used it.
-        [{ files: 3, commands: 2, unrun: 1, handed_over: 1 }, 'Did: wrote 3 files and ran 2 commands in its computer · 1 script changed, and nothing started since that could use it · gave you 1 item. Used: Read your goals'],
-        [{ files: 300, unrun: 256, more: true }, 'Did: wrote at least 300 files in its computer · at least 256 scripts changed, and nothing started since that could use them. Used: Read your goals'],
+        // WO-073: what changed after its last command.
+        [{ files: 3, commands: 2, unrun: 1, handed_over: 1 }, 'Did: wrote 3 files and ran 2 commands in its computer · changed 1 script, and after that started nothing but git and simple commands like cat · gave you 1 item. Used: Read your goals'],
+        [{ files: 300, unrun: 256, more: true }, 'Did: wrote at least 300 files in its computer · changed at least 256 scripts, and after that started nothing but git and simple commands like cat. Used: Read your goals'],
         [{}, 'Used: Read your goals'],
     ];
     cases.forEach(([counts, line], at) => {

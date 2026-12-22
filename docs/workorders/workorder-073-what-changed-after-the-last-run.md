@@ -22,10 +22,10 @@ The supervisor runs inside the Room, as the same user as the commands the agent 
 ## Scope
 
 **In scope:**
-- **The count.** A run's `did` (WO-053) gains `unrun`: how many scripts the run wrote or edited since it last started a command that could have used them. A count, never which. Left out when it's 0.
-- **What counts.** A script is a file with an ending the Room can run. A command that only looks at files (`cat`, `git diff`, a shell line of nothing else) runs nothing. Any other command may have used what was changed before it, so it clears the count. A script the run takes away or puts back, by name, isn't counted.
+- **The count.** A run's `did` (WO-053) gains `unrun`: how many scripts the run wrote or edited since it last started a command, as counted below. A count, never which. Left out when it's 0.
+- **What counts.** A script is a file with an ending the Room can run. Git, simple commands that look at files or move them (`cat`, `mv`), and a shell line of nothing else leave the count, unless their words name another program to run (`find -exec`, `git rebase -x`). Any other command may have used what was changed before it, so it clears the count. A script the run takes away or puts back, by name, isn't counted.
 - **One set of rules.** The agent's own check and the broker's count use the same code, in `hatchling-core`.
-- **The app's line** says it: "Did: wrote 3 files and ran 2 commands in its computer · 1 script changed, and nothing started since that could use it". It opens the run's record, as it does today, which has the order and the names.
+- **The app's line** says it: "Did: wrote 3 files and ran 2 commands in its computer · changed 1 script, and after that started nothing but git and simple commands like cat". It says what the broker saw, not what that means: it stays true when a git hook ran the script, when a command that was already running picked it up, and when a later run tests it.
 
 **Not in scope:**
 - **A fingerprint of the files,** for the reason above.
@@ -60,8 +60,9 @@ All must pass before the WO closes:
 |---|---|
 | The agent says that its tests pass, after a later change | The broker counts the change and the commands itself, and says so under the answer |
 | The agent sets or clears the count by its word | No request carries it. It comes from the writes, edits and commands the broker served. |
-| The agent clears it with a command that does nothing, such as `python3 -c pass` | Not stopped. Only commands known to look leave the count, so it can be missing when it should be there. It's never there when a command that could have used the change was started after it. The record shows what ran. |
-| A script's name says something to the owner | The line has a count and no names. The record shows names as untrusted text, as it did. |
+| The agent clears it with a command that does nothing, such as `python3 -c pass` | Not stopped. The count can be missing when it should be there. |
+| A git hook, a pager or a filter runs the script, and the line says otherwise | The line says that git and simple commands were left out, and the docs say why |
+| A script's name says something to the owner | The line has a count and no names |
 | A run makes thousands of changes, or a line with thousands of words, to tie up the broker | At most 256 scripts are told apart, and a request's size is bounded |
 | The owner reads the line's absence as "tested" | Nothing in the app or its docs says so, and the docs say what it leaves out |
 
@@ -71,4 +72,5 @@ Filled in at close.
 
 ## Notes
 
+- **Why git leaves the count:** an agent that edits, commits and says that its tests pass is the mistake this is for. Most commits run no hook, and the broker can't tell which do.
 - **Why the app doesn't say "not tested":** the broker knows that a command was started, not what it checked.

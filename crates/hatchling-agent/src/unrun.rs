@@ -45,6 +45,7 @@ impl Unrun {
         let more = match files.len().saturating_sub(MOST) {
             0 if files.is_empty() => return None,
             0 => String::new(),
+            more if unrun.more() => format!(" and at least {more} more"),
             more => format!(" and {more} more"),
         };
         Some(format!(
@@ -92,5 +93,10 @@ mod tests {
             }
             assert!(unrun.told().unwrap().contains(named), "{files}");
         }
+        for n in 0..=unrun::MAX_SCRIPTS {
+            unrun.changed(&format!("{n}.py"));
+        }
+        let told = unrun.told().unwrap();
+        assert!(told.contains(" and at least 252 more, and"), "{told}");
     }
 }

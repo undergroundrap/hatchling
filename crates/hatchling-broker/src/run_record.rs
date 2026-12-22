@@ -1008,8 +1008,28 @@ mod tests {
         journal.note(asked(&test), None, &failed(None), 6);
         let did = journal.did();
         assert_eq!((did.files, did.commands, did.unrun), (1, 2, 1));
-        journal.note(asked(&test), None, &failed(Some("j1-3")), 7);
-        assert_eq!(journal.did().unrun, 0);
+        let refused = room(RoomResult::Refused {
+            reason: String::from("not now"),
+        });
+        journal.note(asked(&test), None, &refused, 7);
+        assert_eq!(journal.did().unrun, 1);
+        let job = || String::from("j1-3");
+        for started in [
+            failed(Some("j1-3")),
+            room(RoomResult::Running {
+                job: job(),
+                ran_ms: 1,
+            }),
+            room(RoomResult::Lost {
+                job: job(),
+                why: String::from("the Room ended"),
+            }),
+        ] {
+            journal.note(Asked::Other, None, &wrote("/workspace/a.py"), 8);
+            assert_eq!(journal.did().unrun, 1);
+            journal.note(asked(&test), None, &started, 9);
+            assert_eq!(journal.did().unrun, 0, "{started:?}");
+        }
     }
 
     /// A command past the record's bounds is counted, not kept, and its

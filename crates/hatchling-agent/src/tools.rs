@@ -1610,6 +1610,7 @@ impl Tool for RunTool<'_> {
         if let Ok(
             RoomResult::Running { .. }
             | RoomResult::Ended { .. }
+            | RoomResult::Lost { .. }
             | RoomResult::Failed { job: Some(_), .. },
         ) = &result
         {

@@ -1621,10 +1621,10 @@ export type Did = {
      */
     readonly more?: boolean;
     /**
-     * Scripts it wrote or edited since it last started a command that could
-     * have used them (WO-073). It says nothing was started since, never
-     * that one was tested. One a command changed isn't known, and none left
-     * says nothing.
+     * Scripts it wrote or edited since it last started a command other than
+     * git and simple ones that look at files or move them (WO-073). One a
+     * command changed isn't known. None says nothing, and never that one
+     * was tested.
      */
     readonly unrun?: number;
 };

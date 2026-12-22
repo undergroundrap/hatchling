@@ -366,10 +366,10 @@ pub struct Did {
     pub commands_failed: u32,
     /// Files and folders it handed to the owner's Library.
     pub handed_over: u32,
-    /// Scripts it wrote or edited since it last started a command that could
-    /// have used them (WO-073). It says nothing was started since, never
-    /// that one was tested. One a command changed isn't known, and none left
-    /// says nothing.
+    /// Scripts it wrote or edited since it last started a command other than
+    /// git and simple ones that look at files or move them (WO-073). One a
+    /// command changed isn't known. None says nothing, and never that one
+    /// was tested.
     #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
     pub unrun: u32,
     /// Whether it did more than is told apart, 4,096 files or commands or
