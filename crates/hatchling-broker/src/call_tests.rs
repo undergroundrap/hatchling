@@ -293,6 +293,19 @@ fn a_turn_with_a_gap_is_shown_and_not_sent() {
     }
 }
 
+/// Something that couldn't be made out, with nothing waited for, is no part of
+/// what the owner is still saying.
+#[test]
+fn a_gap_nothing_waits_for_spoils_no_turn() {
+    let mut it = Through::new();
+    assert_eq!(it.talks(5), []);
+    assert!(matches!(it.quiet(7).as_slice(), [Do::Hear(_)]));
+    assert_eq!(it.words("Move it"), []);
+    assert_eq!(it.call.missed(it.now), []);
+    it.says_it();
+    assert_eq!(it.words("to Friday."), send("Move it to Friday."));
+}
+
 /// A turn nothing at all was made out of is told too: its owner waits for an
 /// answer to it.
 #[test]
