@@ -21,7 +21,6 @@ use serde_json::{Value, json};
 
 use crate::flaky::Command;
 use crate::no_tests;
-use crate::quick;
 use crate::room::{Running, Took};
 use crate::subagent::Children;
 use crate::weaker_tests::{self, Made};
@@ -1553,7 +1552,7 @@ impl Tool for RunTool<'_> {
                 },
                 "unchecked_because": {
                     "type": "string",
-                    "description": "Only when a long program wasn't started because nothing short had tried what you changed: why nothing short could show a mistake."
+                    "description": "Only when a long program wasn't started because no run of a script you changed had ended well: why nothing short could show a mistake."
                 }
             },
             "required": ["command"],
@@ -1594,13 +1593,12 @@ impl Tool for RunTool<'_> {
             stdin: optional_string(self.name(), &arguments, "stdin")?,
         };
         let why = optional_string(self.name(), &arguments, "unchecked_because")?;
-        let long = takes.or_else(|| limit.filter(|limit| *limit > quick::LONG));
-        let held = self
-            .running
-            .unrun
-            .quick
-            .hold(&started.argv, long, why.as_deref());
-        if let Some(held) = held {
+        let quick = &self.running.unrun.quick;
+        // Past what the broker allows, it's refused anyway.
+        let within = limit.is_none_or(|limit| limit <= MAX_LIMIT);
+        let dir = started.dir.as_deref();
+        let held = quick.hold(&started.argv, dir, takes, limit, why.as_deref());
+        if let Some(held) = held.filter(|_| within) {
             return Ok(ToolOutput::Err(held));
         }
         let op = RoomOp::Run {
@@ -1612,8 +1610,11 @@ impl Tool for RunTool<'_> {
         };
         let result = crate::room::ask(self.stream, op);
         self.running.started(&started.argv, &result);
+        if let Ok(RoomResult::Failed { job: Some(job), .. }) = &result {
+            quick.started(job, &started.argv, started.dir.as_deref());
+        }
         if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
-            self.running.unrun.quick.started(job, &started.argv);
+            quick.started(job, &started.argv, started.dir.as_deref());
             self.running.unrun.flaky.started(job, started);
         }
         Ok(with_quoted_note(
@@ -1929,12 +1930,15 @@ pub(crate) fn optional_seconds(
     }
 }
 
+/// The longest the broker lets a program run, in seconds.
+const MAX_LIMIT: u32 = 600;
+
 /// How long a program may run that the agent said `takes` so many seconds:
 /// three times that, which leaves room for a poor guess and ends one that is
 /// stuck. Never under what a program gets when nothing is said, so that a short
 /// guess loses no work, nor over the longest the broker allows.
 fn limit_for(takes: u32) -> u32 {
-    takes.saturating_mul(3).clamp(120, 600)
+    takes.saturating_mul(3).clamp(120, MAX_LIMIT)
 }
 
 /// What the model is told of an op on a program, with what the reply
@@ -6619,6 +6623,60 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(serve.join().unwrap(), asked);
+    }
+
+    /// #1391: a short run that comes back as running, or with no answer, has
+    /// tried the script once `run_check` shows that it ended well. So does
+    /// `try_breaks`. A limit past the longest is left to the broker.
+    #[test]
+    fn a_short_run_counts_once_it_is_seen_to_end() {
+        let job = || String::from("j-1");
+        let going = RoomResult::Running {
+            job: job(),
+            ran_ms: 10_000,
+        };
+        let failed = |job| RoomResult::Failed {
+            reason: String::from("no answer"),
+            job,
+        };
+        let program = json!({ "command": ["python3", "sim.py", "--n", "5"] });
+        let breaks = json!({
+            "folder": ".",
+            "command": ["python3", "-m", "unittest"],
+            "breaks": [{ "path": "sim.py", "old": "a", "new": "b" }],
+        });
+        for (first, tries, given) in [
+            (going.clone(), false, program.clone()),
+            (failed(Some(job())), false, program),
+            (going, true, breaks),
+        ] {
+            let replies = vec![first, room_ended(0, "", ""), room_ended(0, "", "")];
+            let (agent, serve) = room_broker(replies);
+            let running = Running::new();
+            running.unrun.changed("sim.py");
+            let run = RunTool::new(&agent, &running);
+            let long = json!({ "command": ["python3", "sim.py"], "takes_seconds": 300 });
+            let held = || match run.execute(long.clone()).unwrap() {
+                ToolOutput::Err(said) => said,
+                ToolOutput::Ok(_) => String::new(),
+            };
+            let breaks = crate::try_breaks::TryBreaksTool::new(&agent, &running);
+            let tool: &dyn Tool = if tries { &breaks } else { &run };
+            tool.execute(given).unwrap();
+            assert!(held().contains(", j-1, may have tried it"));
+            let check = RunCheckTool::new(&agent, &running);
+            check.execute(json!({ "job": "j-1" })).unwrap();
+            assert_eq!(held(), "");
+            assert_eq!(serve.join().unwrap().len(), 3);
+        }
+        let (agent, serve) = room_broker(vec![failed(None)]);
+        let running = Running::new();
+        running.unrun.changed("sim.py");
+        let run = RunTool::new(&agent, &running);
+        let long = json!({ "command": ["python3", "sim.py"], "limit_seconds": 601 });
+        let said = run.execute(long).unwrap();
+        assert!(matches!(said, ToolOutput::Err(said) if said.starts_with("nothing was run")));
+        serve.join().unwrap();
     }
 
     /// #1391: a long program on a script that nothing short has tried isn't

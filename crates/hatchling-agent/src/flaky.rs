@@ -29,7 +29,7 @@ const MOST: usize = 32;
 const QUOTED: usize = 120;
 
 /// The code `timeout` ends with when it stopped what it ran.
-const TIMED_OUT: u8 = 124;
+pub(crate) const TIMED_OUT: u8 = 124;
 
 /// A program as it was started: the same again is the same command.
 #[derive(Debug, Clone, PartialEq, Eq)]

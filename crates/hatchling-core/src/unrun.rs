@@ -101,6 +101,14 @@ pub fn only_looks(argv: &[String]) -> bool {
     looks(argv).is_some()
 }
 
+/// The file at `path`, as named from the folder `dir`, from the root: without
+/// `.`, `..` and a doubled `/`. A link isn't followed.
+#[must_use]
+pub fn full_path(dir: &str, path: &str) -> String {
+    let folder = if path.starts_with('/') { "" } else { dir };
+    format!("/{}", plain(&format!("{folder}/{path}")))
+}
+
 /// Whether the file at `path` is a script the Room can run, by its ending.
 #[must_use]
 pub fn is_script(path: &str) -> bool {
@@ -136,20 +144,27 @@ fn undoes(command: &[String], path: &str) -> bool {
     takes && !words.clone().any(staged) && words.any(is_it)
 }
 
-/// The commands of the program `argv`, each as its words, when it only looks
-/// at files; `None` when it may run one. A shell's line only looks when each
-/// of its commands does.
-fn looks(argv: &[String]) -> Option<Vec<Vec<String>>> {
-    let commands = match argv {
+/// The commands of the program `argv`, each as its words: more than one when
+/// a shell is given a line of them. `None` when one is run inside another.
+#[must_use]
+pub fn commands(argv: &[String]) -> Option<Vec<Vec<String>>> {
+    match argv {
         [shell, flag, line, ..]
             if matches!(name(shell), "sh" | "bash")
                 && flag.starts_with('-')
                 && flag.ends_with('c') =>
         {
-            commands(line)?
+            split(line)
         }
-        _ => vec![argv.to_vec()],
-    };
+        _ => Some(vec![argv.to_vec()]),
+    }
+}
+
+/// The commands of the program `argv`, each as its words, when it only looks
+/// at files; `None` when it may run one. A shell's line only looks when each
+/// of its commands does.
+fn looks(argv: &[String]) -> Option<Vec<Vec<String>>> {
+    let commands = commands(argv)?;
     let runs = |command: &Vec<String>| {
         let Some(program) = command.first() else {
             return false;
@@ -179,7 +194,7 @@ fn names_one(program: &str, word: &str) -> bool {
 /// The commands of a shell's `line`, each as its words, without its quotes,
 /// its comments and what's set for it alone. `None` when one is run inside
 /// another, as in `echo "$(./a.sh)"`, or a quote never ends.
-fn commands(line: &str) -> Option<Vec<Vec<String>>> {
+fn split(line: &str) -> Option<Vec<Vec<String>>> {
     let mut commands = vec![vec![String::new()]];
     let mut quote = None;
     let mut before = ' ';
@@ -235,6 +250,20 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// A path is named from the root, whichever way it was given.
+    #[test]
+    fn a_path_is_named_from_the_root() {
+        for (dir, path, full) in [
+            ("/w", "a.py", "/w/a.py"),
+            ("/w", "/a.py", "/a.py"),
+            ("/w/", "./b//a.py", "/w/b/a.py"),
+            ("/w/b", "../a.py", "/w/a.py"),
+            ("/w", ".", "/w"),
+        ] {
+            assert_eq!(full_path(dir, path), full, "{path} in {dir}");
+        }
     }
 
     /// What is left of `files`, changed one after another, once `argv` ran.
