@@ -68,6 +68,14 @@ pub(crate) fn is_test(path: &str) -> bool {
     script && (named(name, '_') || of_node && named(folder, '/'))
 }
 
+/// `path` as the project in `folder` has it: the folder's own name says
+/// nothing of the files in it.
+fn within<'p>(folder: &str, path: &'p str) -> &'p str {
+    path.strip_prefix(folder.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(path)
+}
+
 /// The breaks in `arguments`, each with a file, what to take out and what to
 /// put there.
 fn breaks_of(arguments: &Value) -> Option<Vec<Value>> {
@@ -141,7 +149,11 @@ impl Tool for TryBreaksTool<'_> {
         let breaks = breaks_of(&arguments).ok_or_else(|| {
             failed("'breaks' must be a list of 1 to 10, each with 'path', 'old' and 'new'")
         })?;
-        let test = |one: &&Value| one["path"].as_str().is_some_and(is_test);
+        let test = |one: &&Value| {
+            one["path"]
+                .as_str()
+                .is_some_and(|path| is_test(within(&folder, path)))
+        };
         if let Some(one) = breaks.iter().find(test) {
             return Err(failed(&format!(
                 "{} is a test: break the code it is for",
@@ -532,6 +544,13 @@ mod tests {
         ] {
             assert!(!is_test(path), "{path}");
         }
+        for (path, name) in [
+            ("/workspace/test/app.js", "app.js"),
+            ("/workspace/tests/app.js", "/workspace/tests/app.js"),
+            ("test/app.js", "test/app.js"),
+        ] {
+            assert_eq!(within("/workspace/test/", path), name);
+        }
     }
 
     /// The copies of a script that was stopped are taken away by the next
@@ -629,9 +648,9 @@ mod tests {
         let running = Running::new();
         let tool = TryBreaksTool::new(&agent, &running);
         let given = json!({
-            "folder": "app",
+            "folder": "tests",
             "command": ["python3", "t.py"],
-            "breaks": [{ "path": "a.py", "old": "\"a\"\n", "new": "\\" }],
+            "breaks": [{ "path": "tests/a.js", "old": "\"a\"\n", "new": "\\" }],
             "takes_seconds": 9,
         });
         running.unrun.changed("test_a.py");
@@ -685,7 +704,7 @@ mod tests {
         let stdin = stdin.as_deref().unwrap();
         assert!(stdin.starts_with("\"\"\"Shows whether tests notice"));
         assert!(
-            stdin.contains("\nmain(*json.loads(\"[\\\"app\\\",[{"),
+            stdin.contains("\nmain(*json.loads(\"[\\\"tests\\\",[{"),
             "{stdin}"
         );
         assert!(stdin.ends_with(",580]\"))\n"), "{stdin}");
