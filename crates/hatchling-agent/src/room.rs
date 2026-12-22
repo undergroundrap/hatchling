@@ -4,7 +4,7 @@
 //! everything else, and has the Room run it. The cell runs nothing: what
 //! comes back is what the Room's own programs wrote, and is data.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
 
@@ -21,7 +21,24 @@ use crate::Error;
 /// still running, I'll look in a moment" promises what can't happen.
 #[derive(Debug, Default)]
 pub struct Running {
-    jobs: Mutex<BTreeSet<String>>,
+    jobs: Mutex<BTreeMap<String, Took>>,
+}
+
+/// How long a program was to take, and how long it has (#1380).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Took {
+    /// How long the agent said it would take, in seconds, if it said.
+    pub takes: Option<u32>,
+    /// How long it had run when it was last seen, in whole seconds.
+    pub ran: u64,
+}
+
+impl Took {
+    /// Whether it has run for longer than the agent said it would take.
+    #[must_use]
+    pub fn overdue(self) -> bool {
+        self.takes.is_some_and(|takes| self.ran > u64::from(takes))
+    }
 }
 
 impl Running {
@@ -29,24 +46,45 @@ impl Running {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            jobs: Mutex::new(BTreeSet::new()),
+            jobs: Mutex::new(BTreeMap::new()),
         }
     }
 
-    /// Notes what a Room reply says of a program.
-    pub fn saw(&self, result: &RoomResult) {
+    /// Notes what a Room reply says of a program, which the agent says
+    /// `takes` so many seconds, when it says so now. Gives back what is known
+    /// of its time.
+    pub fn saw(&self, result: &RoomResult, takes: Option<u32>) -> Took {
         let mut jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        match result {
+        let took = match result {
+            RoomResult::Running { job, ran_ms } => {
+                let took = jobs.entry(job.clone()).or_default();
+                took.takes = takes.or(took.takes);
+                took.ran = ran_ms / 1000;
+                *took
+            }
             // One that may have started all the same counts as running
             // until it is asked after.
-            RoomResult::Running { job, .. } | RoomResult::Failed { job: Some(job), .. } => {
-                jobs.insert(job.clone());
+            RoomResult::Failed { job: Some(job), .. } => {
+                let took = jobs.entry(job.clone()).or_default();
+                took.takes = takes.or(took.takes);
+                *took
             }
-            RoomResult::Ended { job, .. } | RoomResult::Unknown { job } => {
+            RoomResult::Ended { job, ran_ms, .. } => {
+                let was = jobs.remove(job).unwrap_or_default();
+                Took {
+                    takes: takes.or(was.takes),
+                    ran: ran_ms / 1000,
+                }
+            }
+            RoomResult::Unknown { job } => {
                 jobs.remove(job);
+                Took::default()
             }
             // The Room closed, and every program in it.
-            RoomResult::Lost { .. } => jobs.clear(),
+            RoomResult::Lost { .. } => {
+                jobs.clear();
+                Took::default()
+            }
             RoomResult::Refused { .. }
             | RoomResult::Page { .. }
             | RoomResult::NoPage { .. }
@@ -58,8 +96,10 @@ impl Running {
             | RoomResult::HandedOver { .. }
             | RoomResult::FolderHandedOver { .. }
             | RoomResult::NotHandedOver { .. }
-            | RoomResult::Failed { job: None, .. } => {}
-        }
+            | RoomResult::Failed { job: None, .. } => Took::default(),
+        };
+        drop(jobs);
+        took
     }
 
     /// What a model that answers now is told: the programs still running,
@@ -70,7 +110,7 @@ impl Running {
             .jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .iter()
+            .keys()
             .cloned()
             .collect();
         let which = match names.len() {
@@ -238,7 +278,7 @@ mod tests {
     fn a_program_is_running_until_its_end_is_seen() {
         let seen = Running::new();
         assert_eq!(seen.unfinished(), None);
-        seen.saw(&running("j-1"));
+        seen.saw(&running("j-1"), None);
         assert_eq!(
             seen.unfinished().as_deref(),
             Some(
@@ -249,9 +289,9 @@ mod tests {
             )
         );
         // Asked after, and still going.
-        seen.saw(&running("j-1"));
+        seen.saw(&running("j-1"), None);
         assert!(seen.unfinished().is_some());
-        seen.saw(&ended("j-1"));
+        seen.saw(&ended("j-1"), None);
         assert_eq!(seen.unfinished(), None);
         assert_eq!(Running::default().unfinished(), None);
     }
@@ -261,8 +301,8 @@ mod tests {
     #[test]
     fn each_running_program_is_named() {
         let seen = Running::new();
-        seen.saw(&running("j-2"));
-        seen.saw(&running("j-1"));
+        seen.saw(&running("j-2"), None);
+        seen.saw(&running("j-1"), None);
         let both = seen.unfinished().unwrap();
         assert!(
             both.starts_with(
@@ -270,18 +310,65 @@ mod tests {
             ),
             "{both}"
         );
-        seen.saw(&ended("j-1"));
+        seen.saw(&ended("j-1"), None);
         let one = seen.unfinished().unwrap();
         assert!(
             one.starts_with("You answered while a program you started is still running: j-2. That"),
             "{one}"
         );
         // A name this run never ran: nothing is running by it.
-        seen.saw(&running("j-9"));
-        seen.saw(&RoomResult::Unknown {
-            job: String::from("j-9"),
-        });
+        seen.saw(&running("j-9"), None);
+        seen.saw(
+            &RoomResult::Unknown {
+                job: String::from("j-9"),
+            },
+            None,
+        );
         assert_eq!(seen.unfinished(), Some(one));
+    }
+
+    /// #1380: what the agent said a program takes is kept until it ends, and
+    /// it's overdue once it has run for longer.
+    #[test]
+    fn a_program_is_overdue_once_it_ran_for_longer_than_was_said() {
+        let at = |ran_ms| RoomResult::Running {
+            job: String::from("j-1"),
+            ran_ms,
+        };
+        let took = |takes, ran| Took { takes, ran };
+        let seen = Running::new();
+        assert_eq!(seen.saw(&at(1_000), Some(10)), took(Some(10), 1));
+        assert!(!took(Some(10), 1).overdue());
+        assert_eq!(seen.saw(&at(10_999), None), took(Some(10), 10));
+        assert!(
+            !took(Some(10), 10).overdue(),
+            "it has the whole of its time"
+        );
+        assert_eq!(seen.saw(&at(11_000), None), took(Some(10), 11));
+        assert!(took(Some(10), 11).overdue());
+        // Another one isn't, for this one's sake: what's said is said of one.
+        let other = RoomResult::Running {
+            job: String::from("j-2"),
+            ran_ms: 11_000,
+        };
+        assert_eq!(seen.saw(&other, None), took(None, 11));
+        assert_eq!(seen.saw(&ended("j-1"), None), took(Some(10), 0));
+        // One that ends at once was still said to take what it was.
+        assert_eq!(seen.saw(&ended("j-2"), Some(5)), took(Some(5), 0));
+        // Nothing said, nothing is late.
+        assert_eq!(seen.saw(&at(600_000), None), took(None, 600));
+        assert!(!took(None, 600).overdue());
+        // One that may have started keeps what was said of it.
+        let lost_sight = RoomResult::Failed {
+            reason: String::from("the Room didn't answer"),
+            job: Some(String::from("j-3")),
+        };
+        seen.saw(&lost_sight, Some(2));
+        let later = RoomResult::Running {
+            job: String::from("j-3"),
+            ran_ms: 3_000,
+        };
+        assert_eq!(seen.saw(&later, None), took(Some(2), 3));
     }
 
     /// A program that may have started counts until it is asked after;
@@ -311,24 +398,30 @@ mod tests {
             },
         ];
         for reply in &about_none {
-            seen.saw(reply);
+            seen.saw(reply, None);
             assert_eq!(seen.unfinished(), None, "{reply:?}");
         }
-        seen.saw(&RoomResult::Failed {
-            reason: String::from("the Room didn't answer"),
-            job: Some(String::from("j-3")),
-        });
+        seen.saw(
+            &RoomResult::Failed {
+                reason: String::from("the Room didn't answer"),
+                job: Some(String::from("j-3")),
+            },
+            None,
+        );
         let may_run = seen.unfinished().unwrap();
         assert!(may_run.contains("still running: j-3. "), "{may_run}");
         for reply in &about_none {
-            seen.saw(reply);
+            seen.saw(reply, None);
             assert_eq!(seen.unfinished().as_ref(), Some(&may_run), "{reply:?}");
         }
-        seen.saw(&running("j-4"));
-        seen.saw(&RoomResult::Lost {
-            job: String::from("j-4"),
-            why: String::from("it was closed"),
-        });
+        seen.saw(&running("j-4"), None);
+        seen.saw(
+            &RoomResult::Lost {
+                job: String::from("j-4"),
+                why: String::from("it was closed"),
+            },
+            None,
+        );
         assert_eq!(seen.unfinished(), None, "the Room took j-3 with it");
     }
 
@@ -367,12 +460,12 @@ mod tests {
         ];
         let seen = Running::new();
         for change in &changes {
-            seen.saw(change);
+            seen.saw(change, None);
             assert_eq!(seen.unfinished(), None, "{change:?}");
         }
-        seen.saw(&running("j-1"));
+        seen.saw(&running("j-1"), None);
         for change in &changes {
-            seen.saw(change);
+            seen.saw(change, None);
             assert!(seen.unfinished().is_some(), "{change:?} forgot j-1");
         }
     }
