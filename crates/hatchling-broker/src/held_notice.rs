@@ -58,7 +58,7 @@ const STUCK_LOOKS: u8 = 3;
 const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
 
 /// What they're told then.
-const STUCK: &str = "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
+const STUCK: &str = "Nothing you scheduled is running, and what starts on an event may not be either: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
 
 /// What they're told when the hooks can't be read.
 const HOOKS_UNREAD: &str = "Nothing that starts on an event is running: Hatchling can't read what's set to. `hatchling-broker doctor`, run as root, says what to do.";

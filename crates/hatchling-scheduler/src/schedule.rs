@@ -374,6 +374,21 @@ pub enum OccurrenceState {
     },
 }
 
+impl OccurrenceState {
+    /// Whether it holds its schedule until the owner resolves or retries it:
+    /// of unknown outcome, or stopped. One whose run was stopped for a secret
+    /// does from its end on: its result may wait a while to be kept, and
+    /// until then it's still [`Self::Finished`].
+    #[must_use]
+    pub const fn is_held(&self) -> bool {
+        match self {
+            Self::Unknown { .. } | Self::Stopped { .. } => true,
+            Self::Finished { outcome } => outcome.stopped_for_a_secret(),
+            Self::Claimed | Self::Running => false,
+        }
+    }
+}
+
 /// What a fire's run came to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "kebab-case")]
@@ -402,6 +417,20 @@ pub enum Outcome {
         /// Why.
         reason: String,
     },
+}
+
+impl Outcome {
+    /// Whether it's a run stopped for trying to send a secret.
+    #[must_use]
+    pub const fn stopped_for_a_secret(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                ending: Some(crate::dispatcher::Ending::Stopped(_)),
+                ..
+            }
+        )
+    }
 }
 
 /// A create, validated against the creator's grants at `now`: the

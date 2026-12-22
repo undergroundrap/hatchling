@@ -526,10 +526,11 @@ pub enum ScheduleOp {
         /// What each digest gathers.
         feed: FeedSpec,
     },
-    /// Cancel a schedule by the id `Create` returned.
+    /// Cancel a schedule by the id `Create` returned. The owner's also
+    /// removes a hook, by its id.
     #[serde(rename = "cancel")]
     Cancel {
-        /// The schedule id.
+        /// The schedule id, or the hook's.
         id: String,
     },
     /// List the schedules the caller may see, a page at a time:
@@ -747,7 +748,8 @@ pub enum HookResult {
         /// Why.
         reason: ScheduleRefusal,
     },
-    /// Hooks are not available to this session.
+    /// Hooks are not available to this session, or the one it would cancel
+    /// is on hold, which only the owner lets go.
     #[serde(rename = "denied")]
     Denied,
     /// The store backend failed. Deliberately opaque.
@@ -901,7 +903,9 @@ pub enum ScheduleResult {
         /// Why.
         reason: ScheduleRefusal,
     },
-    /// Scheduling is not enabled on this broker.
+    /// Scheduling is not enabled on this broker, the operation is the
+    /// owner's alone, or an agent would cancel a schedule that's on hold,
+    /// which only the owner lets go.
     #[serde(rename = "denied")]
     Denied,
     /// The store backend failed. Deliberately opaque.

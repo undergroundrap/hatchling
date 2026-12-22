@@ -149,6 +149,20 @@ test('schedules that can\'t be read are said, stay as they were shown, and hide 
     // Read again: nothing is said of it.
     assert.deepEqual(schedules.items(), []);
 });
+test('a schedule let go or run again while the schedules can\'t be read isn\'t said to run (#1293)', async () => {
+    const held = summary('sch-1', { task: 'one', held: { due: 1790000000, started: true, stopped: true } });
+    for (const [action, result, message] of [
+        ['resolve', 'resolved', 'Marked resolved. No schedule runs until Hatchling can read them all.'],
+        ['retry', 'retried', 'It runs again once Hatchling can read all its schedules.'],
+    ]) {
+        const rest = () => [kept([]), heldHooks()];
+        const error = schedule({ result: 'schedule-error' });
+        const { schedules } = surface([listed([held]), ...rest(), error, ...rest(), schedule({ result }), error, ...rest()]);
+        await schedules.refresh();
+        await schedules.refresh();
+        assert.deepEqual(await schedules.act('held:sch-1', action), { ok: true, message });
+    }
+});
 test('what starts on an event and can\'t be read is said, beside what can, and only then (#1293)', async () => {
     const hook = { id: 'hk-1', source: { source: 'channel-message', channel: 'local' } };
     for (const [pages, ids] of [

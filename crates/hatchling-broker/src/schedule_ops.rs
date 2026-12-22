@@ -456,9 +456,12 @@ impl<'k> SealedScheduleStore<'k> {
             match record(&vault, &id) {
                 Ok(stored) => {
                     let state = stored.ledger.occurrence.map(|fire| fire.state);
-                    if state.as_ref().is_some_and(held_state) {
-                        let said =
-                            matches!(state, Some(OccurrenceState::Stopped { started: true }));
+                    if let Some(state) = state.filter(OccurrenceState::is_held) {
+                        let said = matches!(
+                            state,
+                            OccurrenceState::Stopped { started: true }
+                                | OccurrenceState::Finished { .. }
+                        );
                         waiting.held.push((id, said));
                     }
                 }
@@ -507,7 +510,7 @@ impl<'k> SealedScheduleStore<'k> {
                 Ok(Some(hook)) if hook.held => held.push(hook),
                 Ok(_) => {}
                 Err(error) => {
-                    tracing::error!(%error, hook = %id, "a hook's record can't be read, so none starts");
+                    tracing::error!(%error, hook = %id, "a hook's record can't be read, so none starts: `hatchling-broker schedule remove` with its id removes it");
                     unread = true;
                 }
             }
@@ -521,12 +524,8 @@ impl<'k> SealedScheduleStore<'k> {
     fn held_fire(vault: &SealedVault<'_>, id: &str) -> Result<Option<i64>, Error> {
         Ok(Self::latest(vault, id)?
             .and_then(|stored| stored.ledger.occurrence)
-            .and_then(|fire| match fire.state {
-                OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. } => Some(fire.due),
-                OccurrenceState::Claimed
-                | OccurrenceState::Running
-                | OccurrenceState::Finished { .. } => None,
-            }))
+            .filter(|fire| fire.state.is_held())
+            .map(|fire| fire.due))
     }
 
     /// Releases the hook `id` held for a stopped run. Returns whether it
@@ -617,43 +616,6 @@ impl<'k> SealedScheduleStore<'k> {
         write_json(&vault, HOOK_INDEX, &index)?;
         let _ = vault.remove(&secret_name(&hook_entry_name(id))?);
         Ok(Cancel::Done)
-    }
-
-    /// Whether work with the text `task`, and `feed` if it's a feed, was
-    /// stopped and is on hold: an agent asking for the same again waits for
-    /// the owner. One whose outcome isn't known wasn't stopped, and keeps no
-    /// other back.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error`] on a backend failure.
-    pub(crate) fn stopped_before(
-        &self,
-        task: &str,
-        feed: Option<&FeedSpec>,
-    ) -> Result<bool, Error> {
-        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.vault()?;
-        let same = |stored: &str| stored.trim() == task.trim();
-        let (hooks, _) = Self::hooks_held(&vault);
-        if hooks.iter().any(|hook| same(&hook.task)) {
-            return Ok(true);
-        }
-        let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
-        for id in &index {
-            let Some(stored) = whole(&vault, id)? else {
-                continue;
-            };
-            let stopped = stored
-                .ledger
-                .occurrence
-                .as_ref()
-                .is_some_and(|fire| matches!(fire.state, OccurrenceState::Stopped { .. }));
-            if stopped && same(&stored.task) && stored.feed.as_ref() == feed {
-                return Ok(true);
-            }
-        }
-        Ok(false)
     }
 
     /// The parked results, oldest first.
@@ -1024,9 +986,10 @@ impl Store for SealedScheduleStore<'_> {
         let vault = self.vault()?;
         // A held fire stays held: only the owner's resolve or retry frees it.
         // A claim settled late, say, would otherwise run what a hit held.
+        // The same end told again isn't another: its write may have failed.
         let held = Self::latest(&vault, id)?
             .and_then(|stored| stored.ledger.occurrence)
-            .is_some_and(|fire| fire.due == due && held_state(&fire.state));
+            .is_some_and(|fire| fire.due == due && fire.state.is_held() && fire.state != state);
         if held && !matches!(state, OccurrenceState::Stopped { .. }) {
             return Ok(false);
         }
@@ -1294,6 +1257,15 @@ pub fn handle_schedule_op(
             grants,
             channel,
         } => create_schedule(config, key, when, task, grants, channel, now, caller),
+        // What starts on an event is the owner's to remove as a schedule is,
+        // also one whose record can't be read.
+        ScheduleOp::Cancel { id } if caller == Creator::Owner && id.starts_with(HOOK_ID_PREFIX) => {
+            owned(
+                SealedScheduleStore::new(&config.scheduler.root, key).remove_hook(id),
+                ScheduleResult::Cancelled,
+                "cancel",
+            )
+        }
         ScheduleOp::Cancel { id } => {
             match SealedScheduleStore::new(&config.scheduler.root, key).cancel_as(id, caller) {
                 Ok(Cancel::Done) => ScheduleResult::Cancelled,
@@ -1553,6 +1525,7 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
             .ledger
             .occurrence
             .as_ref()
+            .filter(|fire| fire.state.is_held())
             .and_then(|fire| match fire.state {
                 OccurrenceState::Unknown { started } => Some(HeldFire {
                     due: fire.due,
@@ -1564,30 +1537,14 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
                     started,
                     stopped: true,
                 }),
-                OccurrenceState::Claimed
-                | OccurrenceState::Running
-                | OccurrenceState::Finished { .. } => None,
+                // Stopped, and its result not kept yet.
+                OccurrenceState::Finished { .. } => Some(HeldFire {
+                    due: fire.due,
+                    started: true,
+                    stopped: true,
+                }),
+                OccurrenceState::Claimed | OccurrenceState::Running => None,
             }),
-    }
-}
-
-/// The answer to an agent asking for work that was stopped and is on hold
-/// ([`SealedScheduleStore::stopped_before`]), or none when it isn't.
-fn waits_for_the_owner(
-    store: &SealedScheduleStore<'_>,
-    task: &str,
-    feed: Option<&FeedSpec>,
-) -> Option<ScheduleResult> {
-    match store.stopped_before(task, feed) {
-        Ok(false) => None,
-        Ok(true) => {
-            tracing::warn!("an agent asked for work that's on hold: refused");
-            Some(ScheduleResult::Denied)
-        }
-        Err(error) => {
-            tracing::error!(%error, "schedule store failed on what's on hold");
-            Some(ScheduleResult::ScheduleError)
-        }
     }
 }
 
@@ -1625,13 +1582,7 @@ fn create_schedule(
     schedule.creator = creator;
     // The owner's own words, shown back to them in a listing.
     schedule.task_shown = creator == Creator::Owner;
-    let store = SealedScheduleStore::new(&config.scheduler.root, key);
-    if creator != Creator::Owner {
-        if let Some(waits) = waits_for_the_owner(&store, task, None) {
-            return waits;
-        }
-    }
-    match store.insert(&schedule) {
+    match SealedScheduleStore::new(&config.scheduler.root, key).insert(&schedule) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {
             reason: ScheduleRefusal::Full,
@@ -1683,13 +1634,7 @@ fn create_feed(
     };
     schedule.feed = Some(feed.clone());
     schedule.creator = creator;
-    let store = SealedScheduleStore::new(&config.scheduler.root, key);
-    if creator != Creator::Owner {
-        if let Some(waits) = waits_for_the_owner(&store, &schedule.task, Some(feed)) {
-            return waits;
-        }
-    }
-    match store.insert(&schedule) {
+    match SealedScheduleStore::new(&config.scheduler.root, key).insert(&schedule) {
         Ok(true) => ScheduleResult::Created { id: schedule.id },
         Ok(false) => ScheduleResult::Refused {
             reason: ScheduleRefusal::Full,
@@ -1737,16 +1682,12 @@ fn request_followup(
     };
     // Held with the run that asked for it, if that run is stopped.
     schedule.asked_by = Some(scope.run.clone());
-    let store = SealedScheduleStore::new(&scope.root, key);
-    if let Some(waits) = waits_for_the_owner(&store, task, None) {
-        return waits;
-    }
     if !claim_followup(&scope.run) {
         return ScheduleResult::Refused {
             reason: ScheduleRefusal::FollowupTaken,
         };
     }
-    let stored = store.insert(&schedule);
+    let stored = SealedScheduleStore::new(&scope.root, key).insert(&schedule);
     if !matches!(stored, Ok(true)) {
         release_followup(&scope.run);
     }
@@ -1811,11 +1752,6 @@ pub fn handle_hook_op(config: &Config, key: &dyn OpensStores, op: &HookOp) -> Ho
                 Ok(hook) => hook,
                 Err(reason) => return HookResult::Refused { reason },
             };
-            match waits_for_the_owner(&store, task, None) {
-                None => {}
-                Some(ScheduleResult::Denied) => return HookResult::Denied,
-                Some(_) => return HookResult::HookError,
-            }
             match store.insert_hook(&hook) {
                 Ok(true) => HookResult::Created { id: hook.id },
                 Ok(false) => HookResult::Refused {
@@ -2333,16 +2269,7 @@ fn with_services<L: Launcher, T>(
 /// Whether `schedule` is on hold for the owner.
 fn on_hold(schedule: &Schedule) -> bool {
     let fire = schedule.ledger.occurrence.as_ref();
-    fire.is_some_and(|fire| held_state(&fire.state))
-}
-
-/// Whether a fire in `state` is held for the owner: of unknown outcome, or
-/// held for a run that was stopped.
-const fn held_state(state: &OccurrenceState) -> bool {
-    matches!(
-        state,
-        OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. }
-    )
+    fire.is_some_and(|fire| fire.state.is_held())
 }
 
 /// A record as it was before [`spoil_record`].
@@ -2377,6 +2304,7 @@ pub(crate) fn spoil_record(root: &Path, id: &str) -> Spoiled {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hatchling_scheduler::SentTo;
     use hatchling_vault::MasterKey;
     use std::path::PathBuf;
 
@@ -2756,7 +2684,6 @@ mod tests {
     /// from, and not on a page the owner may not be reading.
     #[test]
     fn a_stopped_run_is_told_in_the_chat_without_its_task() {
-        use hatchling_scheduler::SentTo;
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let sink_seen = std::sync::Arc::clone(&seen);
@@ -4204,37 +4131,126 @@ mod tests {
         }
     }
 
-    /// The schedule `id`, an agent's, with `task`, whose run was stopped
-    /// when `stopped`, and otherwise is of unknown outcome: on hold.
-    fn agents_on_hold(store: &SealedScheduleStore<'_>, id: &str, task: &str, stopped: bool) {
+    /// The schedule `id`, an agent's, whose last fire is in `state`.
+    fn an_agents(store: &SealedScheduleStore<'_>, id: &str, state: OccurrenceState) {
         let mut schedule = store.load().unwrap().into_iter().next().unwrap();
         schedule.id = id.to_owned();
-        schedule.task = task.to_owned();
         schedule.creator = Creator::Agent;
         schedule.ledger.occurrence = Some(Occurrence {
             due: 1_790_002_800,
             missed: false,
-            state: if stopped {
-                OccurrenceState::Stopped { started: true }
-            } else {
-                OccurrenceState::Unknown { started: true }
-            },
+            state,
         });
         assert!(store.insert(&schedule).unwrap());
     }
 
-    /// The hook `id` with `task`, on hold.
-    fn hook_on_hold(id: &str, task: &str) -> Hook {
+    /// A fire whose run failed, ended as `ending` says, its result not kept
+    /// yet.
+    fn failed_as(ending: Option<Ending>) -> OccurrenceState {
+        OccurrenceState::Finished {
+            outcome: hatchling_scheduler::Outcome::Failed {
+                reason: String::from("the run was stopped"),
+                ending,
+            },
+        }
+    }
+
+    /// The hook `id`, on hold.
+    fn hook_on_hold(id: &str) -> Hook {
         Hook {
             id: id.to_owned(),
             source: HookSource::ScheduleRunFinished {
                 schedule_id: String::from("sch-b"),
             },
-            task: task.to_owned(),
+            task: String::from("tell me"),
             grants: Vec::new(),
             channel: String::from("local"),
             held: true,
         }
+    }
+
+    /// A run stopped for a secret holds its schedule from its end on, while
+    /// its result can't be kept yet too: it's counted and listed, the owner
+    /// lets it go, and nothing else writes over it. One that only failed
+    /// holds nothing.
+    #[test]
+    fn a_run_stopped_for_a_secret_is_on_hold_before_its_result_is_kept() {
+        let (config, _dir, master) = claimed_then_died("held-early");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let due = 1_790_002_800;
+        let stopped = || failed_as(Some(Ending::Stopped(SentTo::Website)));
+        an_agents(&store, "sch-stopped", stopped());
+        an_agents(&store, "sch-failed", failed_as(Some(Ending::TimedOut)));
+        let held = vec![(String::from("sch-stopped"), true)];
+        assert_eq!(store.waiting().unwrap().held, held);
+        let shown = |id: &str| {
+            let vault = store.vault().unwrap();
+            summary(&SealedScheduleStore::latest(&vault, id).unwrap().unwrap()).held
+        };
+        let as_held = HeldFire {
+            due,
+            started: true,
+            stopped: true,
+        };
+        assert_eq!(shown("sch-stopped"), Some(as_held));
+        assert_eq!(shown("sch-failed"), None);
+        // The same end is written again when its write wasn't sure.
+        assert!(store.record("sch-stopped", due, stopped()).unwrap());
+        let claimed = OccurrenceState::Claimed;
+        assert!(!store.record("sch-stopped", due, claimed).unwrap());
+        let ask = |op: &ScheduleOp| handle_schedule_op(&config, &master, op, now, Creator::Owner);
+        let retry = |id: &str| ScheduleOp::Retry { id: id.to_owned() };
+        assert_eq!(ask(&retry("sch-failed")), ScheduleResult::NotFound);
+        assert_eq!(ask(&retry("sch-stopped")), ScheduleResult::Retried);
+        assert!(store.waiting().unwrap().held.is_empty());
+        an_agents(&store, "sch-again", stopped());
+        let id = String::from("sch-again");
+        assert_eq!(ask(&ScheduleOp::Resolve { id }), ScheduleResult::Resolved);
+        assert_eq!(shown("sch-again"), None);
+    }
+
+    /// The owner removes what starts on an event as they remove a schedule,
+    /// on hold or not, and also when its record is damaged or gone. A cell's
+    /// cancel of a schedule reaches none.
+    #[test]
+    fn the_owner_removes_what_starts_on_an_event() {
+        let (config, _dir, master) = claimed_then_died("remove-hook");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let cancel = |id: &str, by| {
+            let op = ScheduleOp::Cancel { id: id.to_owned() };
+            handle_schedule_op(&config, &master, &op, now, by)
+        };
+        for (id, held, record) in [
+            ("hk-held", true, None),
+            ("hk-free", false, None),
+            ("hk-damaged", true, Some(true)),
+            ("hk-gone", true, Some(false)),
+        ] {
+            let hook = Hook {
+                held,
+                ..hook_on_hold(id)
+            };
+            assert!(store.insert_hook(&hook).unwrap());
+            let path = config.scheduler.root.join(hook_entry_name(id));
+            match record {
+                Some(true) => std::fs::write(&path, "never sealed").unwrap(),
+                Some(false) => std::fs::remove_file(&path).unwrap(),
+                None => {}
+            }
+            let agents = cancel(id, Creator::Agent);
+            assert_eq!(agents, ScheduleResult::NotFound, "{id}");
+            let owners = cancel(id, Creator::Owner);
+            assert_eq!(owners, ScheduleResult::Cancelled, "{id}");
+            let again = cancel(id, Creator::Owner);
+            assert_eq!(again, ScheduleResult::NotFound, "{id}");
+            assert!(store.hooks().unwrap().is_empty(), "{id}");
+        }
+        assert_eq!(store.load().unwrap().len(), 2, "the schedules stay");
+        std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
+        let unread = cancel("hk-any", Creator::Owner);
+        assert_eq!(unread, ScheduleResult::ScheduleError);
     }
 
     /// An agent cancels no schedule and no hook of its own while it's on
@@ -4245,8 +4261,13 @@ mod tests {
         let store = SealedScheduleStore::new(&config.scheduler.root, &master);
         let now = Timestamp::from_second(1_790_010_000).unwrap();
         let ask = |op: &ScheduleOp, by| handle_schedule_op(&config, &master, op, now, by);
-        for (id, stopped) in [("sch-lost", false), ("sch-stopped", true)] {
-            agents_on_hold(&store, id, "send the report", stopped);
+        let secret = Some(Ending::Stopped(SentTo::Website));
+        for (id, state) in [
+            ("sch-lost", OccurrenceState::Unknown { started: true }),
+            ("sch-stopped", OccurrenceState::Stopped { started: true }),
+            ("sch-ended", failed_as(secret)),
+        ] {
+            an_agents(&store, id, state);
             let cancel = ScheduleOp::Cancel { id: id.to_owned() };
             assert_eq!(ask(&cancel, Creator::Agent), ScheduleResult::Denied, "{id}");
             assert!(!store.cancel(id, Creator::Agent).unwrap(), "{id}");
@@ -4261,7 +4282,8 @@ mod tests {
             );
         }
         // Let go by the owner, it's the agent's again.
-        agents_on_hold(&store, "sch-again", "send the report", true);
+        let stopped = OccurrenceState::Stopped { started: true };
+        an_agents(&store, "sch-again", stopped);
         let id = String::from("sch-again");
         assert_eq!(
             ask(&ScheduleOp::Resolve { id: id.clone() }, Creator::Owner),
@@ -4272,7 +4294,7 @@ mod tests {
             ScheduleResult::Cancelled
         );
 
-        assert!(store.insert_hook(&hook_on_hold("hk-a", "tell me")).unwrap());
+        assert!(store.insert_hook(&hook_on_hold("hk-a")).unwrap());
         let cancel = HookOp::Cancel {
             id: String::from("hk-a"),
         };
@@ -4289,124 +4311,6 @@ mod tests {
         std::fs::write(&record, was).unwrap();
         assert!(store.mark_resolved("hk-a").unwrap());
         assert_eq!(ask_hook(), HookResult::Cancelled);
-        assert!(store.insert_hook(&hook_on_hold("hk-b", "tell me")).unwrap());
-        assert!(store.remove_hook("hk-b").unwrap(), "not the owner's");
-    }
-
-    /// Work that was stopped and is on hold isn't an agent's to ask for
-    /// again in the same words, as a schedule, a hook, a follow-up or a
-    /// feed. The owner may, and so may anyone when it was let go.
-    #[test]
-    fn stopped_work_is_not_asked_for_again_by_an_agent() {
-        let (config, _dir, master) = claimed_then_died("asked-again");
-        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
-        let _ = store.hold_in_flight(None).unwrap();
-        agents_on_hold(&store, "sch-stopped", "send the report", true);
-        assert!(store.insert_hook(&hook_on_hold("hk-a", "tell me")).unwrap());
-        let now = Timestamp::from_second(1_790_010_000).unwrap();
-        let send = vec![ScheduleGrant::ChannelSend {
-            channel: String::from("local"),
-        }];
-        let cron = || ScheduleSpec::Cron {
-            expr: String::from("0 8 * * *"),
-            tz: String::from("UTC"),
-        };
-        let schedule = |task: &str, by| {
-            let op = ScheduleOp::Create {
-                when: cron(),
-                task: task.to_owned(),
-                grants: send.clone(),
-                channel: String::from("local"),
-            };
-            handle_schedule_op(&config, &master, &op, now, by)
-        };
-        let hook = |task: &str| {
-            let op = HookOp::Create {
-                source: HookSource::ScheduleRunFinished {
-                    schedule_id: String::from("sch-a"),
-                },
-                task: task.to_owned(),
-                grants: send.clone(),
-                channel: String::from("local"),
-            };
-            handle_hook_op(&config, &master, &op)
-        };
-        let scope = FollowupScope {
-            root: config.scheduler.root.clone(),
-            run: format!("run-asked-again-{}", std::process::id()),
-            grants: send.clone(),
-            channel: String::from("local"),
-            depth: 0,
-            ask: String::new(),
-        };
-        let followup = |task: &str| request_followup(&scope, &master, task, 60, &send, now);
-        for task in ["send the report", " tell me\n"] {
-            assert_eq!(schedule(task, Creator::Agent), ScheduleResult::Denied);
-            assert_eq!(hook(task), HookResult::Denied);
-            assert_eq!(followup(task), ScheduleResult::Denied);
-        }
-        // Other work isn't kept back, nor what only has an unknown outcome,
-        // and a refused follow-up doesn't use up the run's one.
-        let made = |result: &ScheduleResult| matches!(result, ScheduleResult::Created { .. });
-        assert!(made(&schedule("tidy the inbox", Creator::Agent)));
-        assert!(matches!(hook("tidy the inbox"), HookResult::Created { .. }));
-        assert!(made(&followup("tidy the inbox")));
-        release_followup(&scope.run);
-        // The owner asks for what they like.
-        assert!(made(&schedule("send the report", Creator::Owner)));
-        assert!(store.mark_resolved("sch-stopped").unwrap());
-        assert!(store.mark_resolved("hk-a").unwrap());
-        assert!(made(&schedule("send the report", Creator::Agent)));
-        assert!(matches!(hook("tell me"), HookResult::Created { .. }));
-    }
-
-    /// A feed that was stopped isn't an agent's to ask for again either,
-    /// and one with other sections is another feed.
-    #[test]
-    fn a_stopped_feed_is_not_asked_for_again_by_an_agent() {
-        let (mut config, _dir, master) = claimed_then_died("feed-again");
-        config.goals.grants = vec![crate::GoalsAction::QueryTracking];
-        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
-        let spec = |max_items: u32| FeedSpec {
-            goals: None,
-            tracking: true,
-            tracking_source: None,
-            memory_tags: Vec::new(),
-            lookback_hours: 24,
-            max_items,
-        };
-        let mut feed = store.load().unwrap().into_iter().next().unwrap();
-        feed.id = String::from("sch-feed");
-        feed.task = String::from(crate::feed_run::FEED_TASK);
-        feed.feed = Some(spec(20));
-        feed.ledger.occurrence = Some(Occurrence {
-            due: 1_790_002_800,
-            missed: false,
-            state: OccurrenceState::Stopped { started: true },
-        });
-        assert!(store.insert(&feed).unwrap());
-        let waits = |spec: &FeedSpec| {
-            waits_for_the_owner(&store, crate::feed_run::FEED_TASK, Some(spec)).is_some()
-        };
-        assert!(waits(&spec(20)));
-        assert!(!waits(&spec(10)));
-        let ask = |by| {
-            let op = ScheduleOp::CreateFeed {
-                when: ScheduleSpec::Cron {
-                    expr: String::from("0 8 * * *"),
-                    tz: String::from("UTC"),
-                },
-                channel: String::from("local"),
-                feed: spec(20),
-            };
-            let now = Timestamp::from_second(1_790_010_000).unwrap();
-            handle_schedule_op(&config, &master, &op, now, by)
-        };
-        assert_eq!(ask(Creator::Agent), ScheduleResult::Denied);
-        assert!(matches!(
-            ask(Creator::Owner),
-            ScheduleResult::Created { .. }
-        ));
     }
 
     /// The owner marks a schedule whose task they wrote to keep running

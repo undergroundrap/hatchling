@@ -32,7 +32,8 @@ pub const USAGE: &str = "\
 Usage:
   hatchling-broker schedule list
   hatchling-broker schedule add <task> <when> [--tz <zone>]
-  hatchling-broker schedule remove <id>
+  hatchling-broker schedule remove <id>    a schedule, or one that starts on
+                                           an event (hk-..., the whole id)
   hatchling-broker schedule retry <id>     run one on hold again
   hatchling-broker schedule resolve <id>   let one on hold go, without that:
                                            one that runs once is removed,
@@ -372,6 +373,9 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
         (Command::Remove { id }, ScheduleResult::Cancelled) => {
             Ok(vec![format!("Removed {}: it won't run again.", short(id))])
         }
+        (Command::Remove { id }, ScheduleResult::NotFound) if is_hook(id) => Err(format!(
+            "there's no {id}: what starts on an event goes by its whole id"
+        )),
         (Command::Remove { id }, ScheduleResult::NotFound) => {
             Err(format!("there's no schedule {}", short(id)))
         }
@@ -703,6 +707,10 @@ fn run(command: &Command, path: &Path) -> Result<Vec<String>, String> {
                 grants: grants.to_vec(),
                 channel: String::from("local"),
             })?,
+        ),
+        Command::Remove { id } if is_hook(id) => report(
+            command,
+            ask_at(path, |_| ScheduleOp::Cancel { id: id.clone() })?,
         ),
         Command::Remove { id } => {
             let listed = list_all(path)?;
@@ -1255,6 +1263,20 @@ mod tests {
         assert!(why.contains(&format!("schedule resolve {first}")), "{why}");
         assert_eq!(op, None);
         assert!(USAGE.contains("one that starts on an event"));
+    }
+
+    /// What starts on an event is removed by its whole id, at once: it's in
+    /// no list of schedules, and those may be what can't be listed (#1293).
+    #[test]
+    fn what_starts_on_an_event_is_removed_from_a_shell() {
+        let id = "hk-0123456789abcdef";
+        let remove = parse(&args(&["remove", id]), None).unwrap();
+        let (said, op) = asked(&remove, vec![ScheduleResult::Cancelled]);
+        let done = "Removed hk-012345678: it won't run again.";
+        assert_eq!(said.unwrap(), [done]);
+        assert_eq!(op, Some(ScheduleOp::Cancel { id: id.to_owned() }));
+        let (said, _) = asked(&remove, vec![ScheduleResult::NotFound]);
+        assert!(said.unwrap_err().contains("goes by its whole id"));
     }
 
     /// The hooks on hold that a connection may not list aren't spoken of.

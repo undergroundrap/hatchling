@@ -807,15 +807,7 @@ impl Spaces<'_> {
         let schedule = record
             .schedule_task(&task, Self::mint(SCHEDULE_ID_PREFIX)?, self.now)
             .map_err(refused)?;
-        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
-        // Work that was stopped waits for the owner: a cell doesn't start it
-        // again beside the one on hold.
-        match store.stopped_before(&schedule.task, None) {
-            Ok(false) => {}
-            Ok(true) => return Err(refused(SpaceRefusal::NotAllowed)),
-            Err(error) => return Err(store_failed(&error, "reading what's on hold")),
-        }
-        match store.insert(&schedule) {
+        match SealedScheduleStore::new(&self.config.scheduler.root, self.key).insert(&schedule) {
             Ok(true) => Ok(SpaceResult::TaskQueued {
                 schedule: schedule.id,
             }),

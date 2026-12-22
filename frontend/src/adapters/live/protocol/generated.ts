@@ -4215,7 +4215,7 @@ export type ScheduleOp = {
     readonly when: ScheduleSpec;
 } | {
     /**
-     * The schedule id.
+     * The schedule id, or the hook's.
      */
     readonly id: string;
     readonly op: 'cancel';
@@ -4891,7 +4891,7 @@ export type SessionRequest = {
     readonly when: ScheduleSpec;
 } | {
     /**
-     * The schedule id.
+     * The schedule id, or the hook's.
      */
     readonly id: string;
     readonly op: 'cancel';

@@ -450,10 +450,11 @@ fn schedules_that_cannot_fire_are_told_of() {
     notice.look(&config, &key, Some(&[]), at(T0 + 2400));
     looks(&mut notice, &config, &other, Some(&[]), T0 + 3000);
     notice.look(&config, &key, Some(&[]), at(T0 + 3600));
-    let first = [STUCK, HOOKS_UNREAD, RUNS_AGAIN];
+    // The second end is of a trouble not told again, so it's not said.
+    let first = [STUCK, RUNS_AGAIN, HOOKS_UNREAD];
     assert_eq!(told(&bus), first, "each once a day");
     looks(&mut notice, &config, &other, Some(&[]), T0 + 3600 + DAY);
-    let next = [STUCK, HOOKS_UNREAD, RUNS_AGAIN, HOOKS_UNREAD, STUCK];
+    let next = [STUCK, RUNS_AGAIN, HOOKS_UNREAD, HOOKS_UNREAD, STUCK];
     assert_eq!(told(&bus), next, "a day on");
     assert_eq!(
         crate::run_launcher::hold_in_flight(&config, &other, None),

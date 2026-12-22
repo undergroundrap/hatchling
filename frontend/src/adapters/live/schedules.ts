@@ -370,14 +370,14 @@ export class LiveSchedules implements AttentionPort {
                     : undefined;
         if (op === undefined)
             return { ok: false, message: 'That can’t be done to this item.' };
-        const goesOn = kind !== 'hook' ? 'Its schedule goes on as planned.'
+        const goesOn = kind !== 'hook' ? this.#unread.schedules ? 'No schedule runs until Hatchling can read them all.' : 'Its schedule goes on as planned.'
             : this.#unread.schedules || this.#unread.hooks ? 'It won’t start until Hatchling can read everything that’s scheduled.'
                 : this.#unlisted(this.#hooks.find(hook => hook.id === target)) ? 'If the schedule it starts after is gone, it won’t start again.'
                     : 'It starts again on its next event.';
         const outcome = await this.#change(op);
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
-        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: 'Running it again now.', resolved: `Marked resolved. ${goesOn}`, dismissed: 'Dismissed.' };
+        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: this.#unread.schedules ? 'It runs again once Hatchling can read all its schedules.' : 'Running it again now.', resolved: `Marked resolved. ${goesOn}`, dismissed: 'Dismissed.' };
         const message = done[outcome.result];
         if (message !== undefined || outcome.result === 'not-found') {
             await this.refresh();

@@ -5581,7 +5581,7 @@
           "type": "object"
         },
         {
-          "description": "Hooks are not available to this session.",
+          "description": "Hooks are not available to this session, or the one it would cancel\nis on hold, which only the owner lets go.",
           "properties": {
             "result": {
               "const": "denied",
@@ -10131,10 +10131,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Cancel a schedule by the id `Create` returned.",
+          "description": "Cancel a schedule by the id `Create` returned. The owner's also\nremoves a hook, by its id.",
           "properties": {
             "id": {
-              "description": "The schedule id.",
+              "description": "The schedule id, or the hook's.",
               "type": "string"
             },
             "op": {
@@ -10521,7 +10521,7 @@
           "type": "object"
         },
         {
-          "description": "Scheduling is not enabled on this broker.",
+          "description": "Scheduling is not enabled on this broker, the operation is the\nowner's alone, or an agent would cancel a schedule that's on hold,\nwhich only the owner lets go.",
           "properties": {
             "result": {
               "const": "denied",
@@ -11739,10 +11739,10 @@
               "type": "object"
             },
             {
-              "description": "Cancel a schedule by the id `Create` returned.",
+              "description": "Cancel a schedule by the id `Create` returned. The owner's also\nremoves a hook, by its id.",
               "properties": {
                 "id": {
-                  "description": "The schedule id.",
+                  "description": "The schedule id, or the hook's.",
                   "type": "string"
                 },
                 "op": {
