@@ -301,6 +301,16 @@ mod tests {
         of(request, [])
     }
 
+    #[test]
+    fn an_item_has_a_mark_or_a_number_and_its_dot() {
+        for line in ["- a", "* a", "+ a", "\u{2022} a", "1. a", "12) a"] {
+            assert!(is_item(line), "{line}");
+        }
+        for line in ["a", "-a", ". a", ") a", "5 apples", "3.14 is pi", ""] {
+            assert!(!is_item(line), "{line}");
+        }
+    }
+
     /// The sentence that sets a condition is taken as the owner wrote it,
     /// and what sets none isn't.
     #[test]
