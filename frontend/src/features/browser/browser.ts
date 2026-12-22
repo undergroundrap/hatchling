@@ -43,7 +43,7 @@ function simulatedViewport(ctx: AppContext, task: DeepReadonly<BrowserTask>): HT
         if (purchase)
             viewport.append(h('div', { class: 'browser-purchase' }, purchaseCard(ctx, purchase)));
         else
-            viewport.append(h('div', { class: 'sample-product' }, h('div', { class: 'bag-illustration', 'aria-label': 'Abstract illustration of a canvas bag' }, h('span', { class: 'bag-handle' }), h('span', { class: 'bag-body' }, 'S / S')), h('div', {}, h('span', { class: 'eyebrow' }, 'THE WEEKEND TOTE'), h('h3', {}, 'A good companion.'), h('p', {}, 'Natural canvas. One thoughtfully sized carry-all.'), h('p', { class: 'product-price' }, '$68.00'), button('Open sample checkout review', () => { void ctx.run({ type: 'demo.scenario', scenario: 'purchase' }); }, { variant: 'primary', icon: 'cart' }))));
+            viewport.append(h('div', { class: 'sample-product' }, h('div', { class: 'bag-illustration', role: 'img', 'aria-label': 'Abstract illustration of a canvas bag' }, h('span', { class: 'bag-handle' }), h('span', { class: 'bag-body' }, 'S / S')), h('div', {}, h('span', { class: 'eyebrow' }, 'THE WEEKEND TOTE'), h('h3', {}, 'A good companion.'), h('p', {}, 'Natural canvas. One thoughtfully sized carry-all.'), h('p', { class: 'product-price' }, '$68.00'), button('Open sample checkout review', () => { void ctx.run({ type: 'demo.scenario', scenario: 'purchase' }); }, { variant: 'primary', icon: 'cart' }))));
         if (task.controller === 'user')
             viewport.append(h('div', { class: 'takeover-hint' }, icon('device', 18), 'You control this sample session. Check the visible state before handing it back.'));
     }

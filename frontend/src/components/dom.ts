@@ -22,10 +22,42 @@ export function overlap(one: Element, other: Element): boolean {
     const [a, b] = [one.getBoundingClientRect(), other.getBoundingClientRect()];
     return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
+/** Lets the keyboard have `region`, which scrolls, when nothing in it can: it couldn't be scrolled without. */
+export function scrolledByKeyboard(region: HTMLElement): boolean {
+    const alone = region.querySelector('button, a[href], input, select, textarea, summary, [tabindex="0"]') === null;
+    if (alone)
+        region.setAttribute('tabindex', '0');
+    return alone;
+}
+/** What a place on the page is known by, when it's drawn again. */
+const KEYS = ['id', 'data-message-id', 'data-artifact', 'data-goal'];
+/** Those like `node` in the nearest place around it that's known by a key, or in `root`. */
+function alike(root: HTMLElement, place: Element | null, node: HTMLElement): HTMLElement[] {
+    const said = (each: HTMLElement): string => each.getAttribute('aria-label') ?? each.textContent ?? '';
+    return [...(place ?? root).querySelectorAll<HTMLElement>(node.localName)].filter(each => said(each) === said(node));
+}
+/** Finds `active`, which has no id, once `root` is drawn again: by its place and its name, among as many as there were. */
+function placeIn(root: HTMLElement, active: HTMLElement): () => HTMLElement | null {
+    const place = active.parentElement?.closest(KEYS.map(key => `[${key}]`).join()) ?? null;
+    const known = place !== null && place !== root && root.contains(place) ? place : null;
+    const key = KEYS.find(each => known?.hasAttribute(each)) ?? '';
+    const were = alike(root, known, active);
+    return () => {
+        const now = known === null ? null : [...root.querySelectorAll(`[${key}]`)].find(each => each.getAttribute(key) === known.getAttribute(key));
+        // Another number of them: which of those is the one can't be told, and a key pressed next would use it.
+        const are = now === undefined ? [] : alike(root, now, active);
+        return are.length === were.length ? are[were.indexOf(active)] ?? null : null;
+    };
+}
+/** Finds `active` once `root` is drawn again, by its id or its place. */
+export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLElement | null {
+    return active.id === '' ? placeIn(root, active) : () => document.getElementById(active.id);
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const isMoved = content.some(node => node.contains(active));
-    const activeId = active instanceof HTMLElement && (isMoved || root.contains(active)) ? active.id : '';
+    const held = active instanceof HTMLElement && active !== root && (isMoved || root.contains(active)) ? active : null;
+    const find = held === null ? null : isMoved ? () => held : findAgain(root, held);
     // A control that goes as it's used names those to go on from: the first that's there.
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
@@ -38,9 +70,9 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
             target.scrollLeft = saved.left;
         }
     }
-    if (activeId) {
+    if (find !== null) {
         // One that's out of reach doesn't take it.
-        const target = [activeId, ...next].map(id => id === '' ? null : document.getElementById(id)).find((found) => {
+        const target = [find(), ...next.map(id => id === '' ? null : document.getElementById(id))].find((found) => {
             found?.focus({ preventScroll: true });
             return found !== null && document.activeElement === found;
         });

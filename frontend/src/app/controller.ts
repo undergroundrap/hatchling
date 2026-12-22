@@ -2,6 +2,8 @@ import { pauseNote } from './pause-note.js';
 import { callNote } from '../features/chat/call.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
+import { whenBackInView } from './back-in-view.js';
+import { openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
 import { ApprovalReview } from '../features/approvals/review.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
@@ -24,6 +26,7 @@ import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
 import { ChatPlaces } from './chat-place.js';
+import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
@@ -37,10 +40,11 @@ import { installTooltips, installFloatingMenus, keepOpenMenu } from '../componen
 import { openMemoryViewer } from '../features/library/memory-viewer.js';
 import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
-import type { AppContext, LibraryFilter, Route, UiState } from './context.js';
+import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
 import { h, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
+import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
@@ -59,7 +63,6 @@ import { openSearch } from '../features/search/search.js';
 import { openSettings } from '../features/settings/settings.js';
 function isRoute(value: string): value is Route { return ['chat', 'search', 'feed', 'ideas', 'goals', 'library', 'browser', 'memory', 'schedule', 'notifications', 'published', 'setup'].includes(value); }
 const routeTitles: Readonly<Record<Route, string>> = { chat: 'Chat', search: 'Search', feed: 'Feed', ideas: 'Ideas', goals: 'Goals', library: 'Library', browser: 'Browser', memory: 'Memory', schedule: 'Schedule', notifications: 'Notifications', published: 'Published', setup: 'Set up' };
-function isLibraryFilter(value: string): value is LibraryFilter { return ['all', 'documents', 'web', 'images', 'videos', 'audio', 'system', 'trash'].includes(value); }
 /** Composition/controller: UI view state is local; product mutations cross the adapter only. */
 export class App implements AppContext {
     readonly ui: UiState = { sideChatsOpen: true, connectorChatsOpen: true, fileImports: new Map(), preparingChats: new Set(), navigationWidth: 240, route: 'chat', chatId: 'reference', libraryFilter: 'all', search: '', navSearch: '', draft: '', navOpen: window.innerWidth > 800, pageNavOpen: false, lastMotionRoute: null, contextOpen: window.innerWidth > 1100, contextTab: 'identity', contextScroll: new Map(), recentChatIds: ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], libraryLayout: 'grid', librarySort: 'opened', selectionMode: false, selectedArtifacts: new Set<string>(), goalFilter: 'active', goalExamples: false, ideaExamples: false, feedPromptOpen: false, systemSort: 'asc', ideaFilter: 'suggested', memoryFilter: 'profile', keptFilter: 'all', scheduleFilter: 'all', showArchived: false, attachmentNames: [], systemFolder: '', systemExpanded: new Set<string>(), systemSelected: '', publicationId: '' };
@@ -129,6 +132,7 @@ export class App implements AppContext {
     private lastViewportWidth = window.innerWidth;
     /** Where a call's note is while something covers the page it's on. */
     private readonly callRoot = h('div', { id: 'call-root' });
+    private readonly waiting = new WaitingCards();
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
         readonly chatSession?: ChatSessionPort;
@@ -149,9 +153,9 @@ export class App implements AppContext {
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
-        this.dialogs = new DialogManager(dialogRoot, this.acknowledgeVisible);
+        this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
-        dialogRoot.after(this.callRoot);
+        dialogRoot.after(this.callRoot, this.waiting.root);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
@@ -181,12 +185,15 @@ export class App implements AppContext {
         this.colorScheme.addEventListener('change', this.render);
         document.addEventListener('visibilitychange', this.acknowledgeVisible);
         window.addEventListener('focus', this.acknowledgeVisible);
+        // The inbox may have changed, or be readable again, without the app being told (#526).
+        this.stopSeeing = whenBackInView(() => { void this.adapter.inbox?.opened(); });
         this.readLocation();
         this.startFocus();
         if (!navigator.onLine)
             this.networkChanged();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
+    private readonly stopSeeing: () => void;
     private pressTimer = 0;
     /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
     private readonly pressed = (): void => {
@@ -200,6 +207,7 @@ export class App implements AppContext {
         void this.adapter.setup?.refresh();
     };
     render = (): void => {
+        const active = document.activeElement;
         this.frame.cancel();
         this.saveComposer();
         this.delivery.sync();
@@ -303,6 +311,9 @@ export class App implements AppContext {
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
+        // The agent's profile is the same one, moved to the new page, and loses the keyboard on the way.
+        if (active instanceof HTMLElement && document.activeElement === document.body && this.root.contains(active))
+            active.focus({ preventScroll: true });
         // So that the keyboard isn't left on what a document is about to put out of reach.
         this.dock.syncAccessibility();
         // What lies over the page doesn't cover the note, or stop it being used.
@@ -313,13 +324,14 @@ export class App implements AppContext {
         // What the note lies over keeps that much room at its end, so nothing stays under it.
         document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall.offsetHeight : 0}px`);
         reopenMenu();
+        this.waiting.say(this);
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const streamKey = stream?.dataset['scroll'];
         if (stream && streamKey) {
             // Given its height first: the chat's own depends on it.
             fitComposer(this.root);
-            this.showChatPlace(this.chatPlaces.draw(streamKey, stream, this.said()));
+            this.showChatPlace(this.chatPlaces.draw(streamKey, chatBox(stream), this.said()));
             stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
             this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => { this.chatPlaces.go(streamKey); }, { capture: true });
@@ -349,7 +361,7 @@ export class App implements AppContext {
         this.ui.route = route;
         this.ui.pageNavOpen = false;
         if (route === 'library')
-            this.ui.libraryFilter = detail?.startsWith('system') ? 'system' : detail && isLibraryFilter(detail) ? detail : 'all';
+            openLibrary(this.ui, this.adapter.inbox, detail ?? '');
         if (route === 'library' && detail?.startsWith('system')) {
             this.ui.systemFolder = detail.slice(7);
             this.ui.navSearch = '';
@@ -542,7 +554,7 @@ export class App implements AppContext {
                     writeRouteHash(`#chat/${encodeURIComponent(this.ui.chatId)}`, true);
             }
             if (segment === 'library') {
-                this.ui.libraryFilter = detail.startsWith('system') ? 'system' : isLibraryFilter(detail) ? detail : 'all';
+                openLibrary(this.ui, this.adapter.inbox, detail);
                 if (detail.startsWith('system'))
                     this.ui.systemFolder = detail.slice(7);
                 if (window.innerWidth > 800)
@@ -579,7 +591,7 @@ export class App implements AppContext {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const key = stream?.dataset['scroll'];
         if (stream && key)
-            this.showChatPlace(this.chatPlaces.look(key, stream));
+            this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
     };
     /** Tells the words of the chat in sight from any it had before. */
     private said(): string {
@@ -714,6 +726,7 @@ export class App implements AppContext {
         this.colorScheme.removeEventListener('change', this.render);
         document.removeEventListener('visibilitychange', this.acknowledgeVisible);
         window.removeEventListener('focus', this.acknowledgeVisible);
+        this.stopSeeing();
         this.unsubscribe();
         this.adapter.dispose();
         window.removeEventListener('hashchange', this.readLocation);
@@ -723,6 +736,7 @@ export class App implements AppContext {
         window.removeEventListener('keydown', this.onKeyboard);
         window.removeEventListener('keydown', this.onStopSpeaking, true);
         this.callRoot.remove();
+        this.waiting.root.remove();
         document.removeEventListener('click', this.closeMenus);
         this.dialogs.closeAll();
     }

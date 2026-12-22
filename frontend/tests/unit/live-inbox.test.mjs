@@ -336,6 +336,20 @@ test('the inbox is read when the connection opens, and said as the broker answer
     again.transport.deliver({ type: 'event', seq: 1, ts: '2026-11-16T00:00:00Z', body: { kind: 'agent_status', state: 'idle', detail: '' } });
     assert.equal(reads(), before, 'read again without the connection opening again');
 });
+test('a page that shows the inbox reads it again once connected, and what failed is made good (#526)', async () => {
+    let answer = { result: 'file_in_refused', reason: { refusal: 'no_room' } };
+    const { adapter, transport } = connected(action => action.action === 'list_inbox' ? answer : taking()(action));
+    await settle();
+    const { inbox } = adapter, reads = () => transport.actions('list_inbox').length;
+    assert.deepEqual([inbox.current().kind, reads()], ['failed', 1]);
+    answer = { result: 'inbox', files: [{ name: '0001-notes.txt', bytes: 3 }] };
+    await inbox.opened();
+    assert.deepEqual([inbox.current().kind, reads()], ['read', 2]);
+    // Not connected, what was read stays: connecting reads it.
+    transport.drop();
+    await inbox.opened();
+    assert.deepEqual([inbox.current().kind, reads()], ['read', 2]);
+});
 test('a file is removed by the inbox\'s name alone, and the chat says it was', async () => {
     const removing = async (answer) => {
         const { transport, inbox } = connected((action) => action.action === 'remove_inbox_file' ? answer : taking()(action));

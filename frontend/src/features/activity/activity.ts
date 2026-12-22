@@ -40,7 +40,7 @@ function files(ctx: AppContext, ids: readonly string[]): HTMLElement {
             continue;
         }
         const ext = artifact.title.includes('.') ? artifact.title.split('.').at(-1)?.toUpperCase() ?? 'FILE' : artifact.format.toUpperCase();
-        const preview = h('button', { type: 'button', class: `activity-file-preview preview-${artifact.format}`, 'aria-label': `Open ${artifact.title}` });
+        const preview = h('button', { type: 'button', class: `activity-file-preview preview-${artifact.format}`, 'aria-label': `Open ${artifact.title}`, 'aria-description': artifact.content ? null : artifact.description });
         if (artifact.format === 'image' && artifact.asset)
             preview.append(h('img', { src: artifact.asset, alt: artifact.title }));
         else if (artifact.content)
@@ -177,7 +177,7 @@ export function openActivity(ctx: AppContext, id: string): void {
                 lane.append(entry(row.id, row.title, row));
             appendPending(lane, group.lane.id);
             if (thread.state === 'running' && thread.pendingSteps?.some(step => step.laneId === group.lane.id))
-                lane.querySelector('h3')?.append(h('span', { class: 'activity-spinner', 'aria-label': 'Subagent working' }, icon('run', 14)));
+                lane.querySelector('h3')?.append(h('span', { class: 'activity-spinner', role: 'img', 'aria-label': 'Subagent working' }, icon('run', 14)));
             nav.append(lane);
         }
         if (thread.state === 'running')

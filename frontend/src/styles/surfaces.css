@@ -1,6 +1,6 @@
 /* Revision 3: the four additional screenshot surfaces. Chat geometry remains in workspace.css.
    Full-frame goals: 1569×931; files: 1894×935. Ideas/feed references are content crops. */
-:root { --editorial-muted: #96979b; --tracking-green: #0ec528; --feed-link: #249dff; }
+:root { --editorial-muted: #96979b; --tracking-green: #0ec528; --feed-link: #54b3ff; }
 :root[data-theme='light'] { --editorial-muted: #64676d; --tracking-green: #15752a; --feed-link: #0064b9; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme='dark']):not([data-theme='light']) { --editorial-muted: #64676d; --tracking-green: #15752a; --feed-link: #0064b9; }

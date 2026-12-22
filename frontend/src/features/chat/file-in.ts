@@ -61,7 +61,7 @@ function sendRow(ctx: AppContext, port: InboxPort, send: FileSend): HTMLElement 
     if (send.state === 'refused' && send.retry)
         actions.push(button('Try again', () => port.retry(send.id), { variant: 'link' }));
     if (send.state === 'unknown')
-        actions.push(button('Check status', () => { void port.refresh().then(() => ctx.openSettings('data')); }, { variant: 'link' }));
+        actions.push(button('Check status', () => { void port.refresh().then(() => ctx.navigate('library', 'inbox')); }, { variant: 'link' }));
     if (!working)
         actions.push(iconButton('close', 'Dismiss', () => port.dismiss(send.id)));
     return h('div', { class: `file-import-status given-file-send ${working ? '' : 'failed'}`, role: 'status' }, glyph, h('span', { class: 'given-file-words' }, named(send.name), ` · ${sizeWords(send.bytes)}. ${sendWords(send)}`), count, ...actions);
@@ -88,10 +88,10 @@ function givenBy(port: InboxPort, message: DeepReadonly<Message>): readonly [
     }
     return undefined;
 }
-/** Asks before taking `file` out of the agent's inbox, then does. */
-function removeFile(ctx: AppContext, port: InboxPort, file: GivenFile): void {
-    ctx.dialogs.confirm(`Remove ${file.placedAs} from the agent’s inbox?`, 'Hatchling can’t read it after this. Anything it already read or copied from it stays where it is.', () => {
-        void port.remove(file.placedAs).then(result => ctx.toast(result.message, !result.ok));
+/** Asks before taking the file `placedAs` out of the agent's inbox, then does. */
+export function removeFile(ctx: AppContext, port: InboxPort, placedAs: string): void {
+    ctx.dialogs.confirm(`Remove ${placedAs} from the agent’s inbox?`, 'Hatchling can’t read it after this. Anything it already read or copied from it stays where it is. This can’t be undone.', () => {
+        void port.remove(placedAs).then(result => ctx.toast(result.message, !result.ok));
     }, { label: 'Remove file', danger: true });
 }
 /**
@@ -112,7 +112,7 @@ export function givenFileDetail(ctx: AppContext, message: DeepReadonly<Message>)
     // A name the inbox never gives is no file to remove.
     if (!isInboxName(file.placedAs))
         return warning ? null : h('p', { class: 'given-file-detail' }, 'Your name for it: ', named(file.name));
-    const remove = button(warning ? 'Remove it now' : 'Remove', () => removeFile(ctx, port, file), { variant: 'link' });
+    const remove = button(warning ? 'Remove it now' : 'Remove', () => removeFile(ctx, port, file.placedAs), { variant: 'link' });
     if (warning)
         return h('p', { class: 'given-file-detail' }, remove);
     return h('p', { class: 'given-file-detail' }, 'Your name for it: ', named(file.name), ' ', remove);

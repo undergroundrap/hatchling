@@ -32,7 +32,7 @@ globalThis.innerWidth = 1200;
 globalThis.window = { innerWidth: 1200, addEventListener() { } };
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], querySelector: () => null, activeElement: null, body: null, getElementById: () => null };
 const { renderSidebar } = await import('../../dist/app/app/navigation.js');
-const { offersFilter, libraryNames } = await import('../../dist/app/features/library/library.js');
+const { offersFilter, libraryNames, libraryView } = await import('../../dist/app/features/library/library.js');
 const { permissionsTab } = await import('../../dist/app/features/settings/permissions.js');
 const { answered } = await import('../../dist/app/features/chat/chat.js');
 /** Everything a node says: its text, and what its elements are labelled. */
@@ -63,9 +63,20 @@ test('a real install’s Library lists only what it can hold', () => {
     for (const shown of ['Web artifacts', 'Videos', 'Podcasts', 'System files', 'Trash'])
         assert.ok(demo.includes(shown), shown);
 });
+test('the Library leads to what was given to the agent only where there’s an inbox', () => {
+    const inbox = {}, shown = (mode, more) => said(renderSidebar({ ...context(mode, 'library'), ...more }));
+    assert.ok(shown('live', { inbox }).includes('Given to the agent'));
+    assert.ok(shown('live', { inbox }).includes('From you'));
+    for (const [mode, more] of [['live', {}], ['scripted', { inbox }]])
+        assert.deepEqual(shown(mode, more).filter(words => /Given to the agent|From you/u.test(words)), [], mode);
+    const at = (mode, more) => { const ctx = { ...context(mode, 'library'), ...more }; ctx.ui.libraryFilter = 'inbox'; return libraryView(ctx); };
+    assert.equal(at('live', { inbox }), 'inbox');
+    assert.deepEqual([at('live', {}), at('scripted', { inbox })], ['all', 'all'], 'a kept link opens everything instead');
+});
 test('a kept link to a list a real install lacks isn’t offered, so it opens everything', () => {
-    assert.deepEqual(Object.keys(libraryNames).filter(filter => offersFilter(true, filter)), ['all', 'documents', 'images']);
-    assert.ok(Object.keys(libraryNames).every(filter => offersFilter(false, filter)));
+    assert.deepEqual(Object.keys(libraryNames).filter(filter => offersFilter(true, filter)), ['all', 'documents', 'images', 'inbox']);
+    // The demo keeps no inbox.
+    assert.deepEqual(Object.keys(libraryNames).filter(filter => !offersFilter(false, filter)), ['inbox']);
 });
 test('a real install’s Permissions has no Connectors row, and the demo’s does', () => {
     const nav = { detail: null, open() { }, refresh() { } };

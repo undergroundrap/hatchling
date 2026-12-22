@@ -87,7 +87,7 @@ export function generalTab(ctx: AppContext, refresh: () => void): HTMLElement {
     ];
     for (const size of sizes) {
         const selected = size.value === ctx.state.settings.interfaceSize;
-        const control = h('button', { class: 'interface-size-option', id: `size-${size.value}`, type: 'button', role: 'radio', 'aria-checked': String(selected), 'aria-label': size.label, tabindex: selected ? 0 : -1 }, h('strong', {}, size.label), h('small', {}, size.detail));
+        const control = h('button', { class: 'interface-size-option', id: `size-${size.value}`, type: 'button', role: 'radio', 'aria-checked': String(selected), 'aria-label': size.label, 'aria-description': size.detail, tabindex: selected ? 0 : -1 }, h('strong', {}, size.label), h('small', {}, size.detail));
         control.addEventListener('click', () => { void ctx.run({ type: 'settings.interface-size', value: size.value }, true).then(refresh); });
         control.addEventListener('keydown', event => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key))

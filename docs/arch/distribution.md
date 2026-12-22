@@ -6,7 +6,7 @@ What ships, where, and what each part promises.
 
 | Way | What you get | State |
 | --- | --- | --- |
-| Release binaries ([releases](https://github.com/undergroundrap/hatchling/releases)) | `hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser` and `hatchling` for x86_64 and aarch64 Linux (glibc 2.34+). Each comes with an SBOM and a provenance attestation, and can be rebuilt to the same bytes. | From 0.5.0 ([Verifying a release](../releasing.md#verifying-a-release)) |
+| Release binaries ([releases](https://github.com/undergroundrap/hatchling/releases)) | `hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser`, `hatchling-speech` (from 0.14.0) and `hatchling` for x86_64 and aarch64 Linux (glibc 2.34+). Each comes with an SBOM and a provenance attestation, and can be rebuilt to the same bytes. | From 0.5.0 ([Verifying a release](../releasing.md#verifying-a-release)) |
 | `cargo install --locked hatchling-runtime` | One `hatchling` binary that is both the broker and the agent | From 0.1.1 |
 | From source | Every program, and the app | Always ([README](../../README.md#quickstart)) |
 | Native packages (.deb, .rpm), a systemd unit, a one-command setup | | Planned |
