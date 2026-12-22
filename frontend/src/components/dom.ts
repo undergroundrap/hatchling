@@ -49,11 +49,15 @@ function placeIn(root: HTMLElement, active: HTMLElement): () => HTMLElement | nu
         return are.length === were.length ? are[were.indexOf(active)] ?? null : null;
     };
 }
+/** Finds `active` once `root` is drawn again, by its id or its place. */
+export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLElement | null {
+    return active.id === '' ? placeIn(root, active) : () => document.getElementById(active.id);
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const isMoved = content.some(node => node.contains(active));
     const held = active instanceof HTMLElement && active !== root && (isMoved || root.contains(active)) ? active : null;
-    const find = held === null ? null : isMoved ? () => held : held.id === '' ? placeIn(root, held) : () => document.getElementById(held.id);
+    const find = held === null ? null : isMoved ? () => held : findAgain(root, held);
     // A control that goes as it's used names those to go on from: the first that's there.
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;

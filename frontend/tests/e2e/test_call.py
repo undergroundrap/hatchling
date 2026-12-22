@@ -306,6 +306,29 @@ class CallTests(unittest.TestCase):
                 self.page.wait_for_timeout(450)
                 self.page.evaluate('() => window.__app.render()')
                 self.assertAlmostEqual(self.page.evaluate(WORD, word), place, delta=delta, msg=str((up, change)))
+        # Scrolled in the frame its width changes in, a longer chat goes on from those words.
+        for turn in range(20, 60):
+            self.page.evaluate(SAY, ' '.join(f'n{turn}0{word}n' for word in range(70)))
+        for by in (20, -20):
+            self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight * .8; }")
+            self.page.evaluate(LEFT)
+            word = self.page.evaluate(WORD, None)
+            place = self.page.evaluate(WORD, word)
+            self.page.evaluate("""by => {
+                const chat = document.querySelector('.chat-scroll');
+                chat.style.maxWidth = '420px';
+                chat.scrollTop += by;
+            }""", by)
+            self.page.wait_for_timeout(100)
+            self.assertAlmostEqual(self.page.evaluate(WORD, word), place - by, delta=30, msg=str(by))
+            self.page.evaluate("() => { document.querySelector('.chat-scroll').style.maxWidth = ''; }")
+            self.page.wait_for_timeout(100)
+        self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop = 0; }")
+        self.page.evaluate(LEFT)
+        for width in (390, 1400):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.wait_for_timeout(400)
+            self.assertEqual(self.page.evaluate("() => document.querySelector('.chat-scroll').scrollTop"), 0)
 
     def test_a_taller_box_moves_nobody_and_new_words_take_along_who_is_near(self):
         for turn in range(12):

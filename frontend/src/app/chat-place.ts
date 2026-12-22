@@ -19,7 +19,7 @@ export interface ChatBox {
 interface Place {
     /** Where the owner left it. */
     top: number;
-    /** Left anywhere but at its end: the words at the top of what was in sight, and how far above that top they began. */
+    /** Left anywhere but at its end or its very top: the words at the top of what was in sight, and how far above that top they began. */
     held: Words & {
         readonly above: number;
     } | null;
@@ -45,8 +45,8 @@ const left = (box: ChatBox): number => box.scrollHeight - box.scrollTop - box.cl
 const measured = (box: ChatBox): Place['seen'] => ({ top: box.scrollTop, height: box.scrollHeight, view: box.clientHeight, width: box.clientWidth });
 /**
  * Where each chat was left. Only the owner moves one: another size, for a document beside it, a notice or a longer
- * draft, may show it elsewhere for as long as it lasts, and what the owner chose is kept: its end, or, left further up,
- * the words they had at the top, wherever another width or older messages put them (#1375). The browser would keep those
+ * draft, may show it elsewhere for as long as it lasts, and what the owner chose is kept: its end, its very top, or
+ * else the words they had at the top, wherever another width or older messages put them (#1375). The browser would keep those
  * in sight too, and couldn't be told from the owner: `overflow-anchor` stops that.
  */
 export class ChatPlaces {
@@ -63,8 +63,17 @@ export class ChatPlaces {
         // Zoomed, the page's places are rounded to the screen's own pixels.
         const by = Math.abs(box.scrollTop - seen.top);
         const isMoved = (isResized ? by >= 1 : by > 0) && !isCut;
-        if (isMoved && !(place.going && box.scrollTop > seen.top))
+        if (isMoved && !(place.going && box.scrollTop > seen.top)) {
+            // Scrolled as its width changes: back to the words first, which are elsewhere now, then on by as much as the owner went.
+            // Not from where it was, if the browser had to put it at a nearer end. Further than what's in sight is no step but a jump.
+            const step = box.scrollTop - Math.min(seen.top, box.scrollHeight - box.clientHeight);
+            const isStep = Math.abs(step) < box.clientHeight && box.scrollTop > 0 && left(box) >= 2;
+            if (seen.width !== box.clientWidth && isStep && !place.going) {
+                this.put(place, box);
+                box.scrollTop += step;
+            }
             return this.leave(key, box);
+        }
         if (isResized)
             this.put(place, box);
         place.seen = measured(box);
@@ -107,7 +116,7 @@ export class ChatPlaces {
     private leave(key: string, box: ChatBox): boolean {
         const atEnd = left(box) < 2;
         const near = left(box) < NEAR;
-        const first = atEnd ? null : box.first();
+        const first = atEnd || box.scrollTop <= 0 ? null : box.first();
         const held = first && { message: first.message, character: first.character, above: box.scrollTop - first.top };
         this.places.set(key, { top: box.scrollTop, held, atEnd, near, seen: measured(box), going: false, said: this.places.get(key)?.said ?? '' });
         return near;

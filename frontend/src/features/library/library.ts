@@ -95,7 +95,9 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
     if (!items.length && ctx.state.mode === 'live') {
         // Builds don't reach the app yet (#1383): what the agent gave is on the page's "All", whatever its kind.
         const empty = emptyState('library', 'Nothing here.', 'Files and folders the agent gives you in the chat show in All artifacts.');
-        empty.append(button('Go to All artifacts', () => ctx.navigate('library', 'all'), { variant: 'ghost' }));
+        const all = button('Go to All artifacts', () => ctx.navigate('library', 'all'), { variant: 'ghost' });
+        all.setAttribute('data-focus-next', 'main');
+        empty.append(all);
         page.append(empty);
     }
     else if (!items.length)

@@ -12,10 +12,11 @@ let measured = 0;
 class Text {
     constructor(textContent) { this.textContent = textContent; }
 }
-/** A message of paragraphs, or, with no id, something else in the chat. A paragraph that's a number is a picture that high. */
+/** A message of paragraphs, or something else in the chat, known by the `key` or, with no id, by nothing. A paragraph that's a number is a picture that high. */
 class Row {
+    key = 'data-message-id';
     constructor(id, ...parts) { Object.assign(this, { id, parts: parts.map(part => typeof part === 'number' ? part : new Text(part)) }); }
-    getAttribute(name) { return name === 'data-message-id' ? this.id : null; }
+    getAttribute(name) { return name === this.key ? this.id : null; }
     getBoundingClientRect() { return this.stream.rect(this.top, this.height); }
 }
 globalThis.NodeFilter = { SHOW_TEXT: 4 };
@@ -142,7 +143,7 @@ test('a message read while it is being written is not moved by its new words, at
     const again = drawn(narrow, 20, [at.stream.rows[0], new Row('m2', `${last}${words(900)}`)], 'still more');
     assert.equal(again.stream.scrollTop, narrow.stream.scrollTop);
 });
-test('under a picture, or what is no message, the next words are held', () => {
+test('under a picture, or what is known by nothing, the next words are held', () => {
     const rows = [new Row('m1', words(30)), new Row('picture', 300), new Row(null, words(40)), new Row('m2', words(60)), new Row('m3', words(100))];
     const at = left(200, rows);
     const place = ({ stream }) => { void stream.scrollHeight; return stream.lines(rows[3].parts[0], 0, 1).top; };
@@ -150,6 +151,114 @@ test('under a picture, or what is no message, the next words are held', () => {
     assert.ok(was > TOP + LINE);
     sized(at, 25);
     assert.equal(place(at), was);
+});
+test('what the agent gave in no reply shown, and a message not sent yet, are held by their own words', () => {
+    for (const key of ['data-chat-part', 'data-outbox-id']) {
+        const rows = [Object.assign(new Row('apart', words(100)), { key }), ...chat()];
+        const at = left(130, rows);
+        const was = at.stream.atTop;
+        assert.equal(was.id, 'apart');
+        sized(at, 18);
+        assert.ok(has(at.stream, was), JSON.stringify([key, was, at.stream.atTop]));
+        sized(at, 40);
+        assert.deepEqual([at.stream.scrollTop, at.stream.atTop], [130, was]);
+    }
+});
+test('at its very top it stays there, whatever is first in it', () => {
+    for (const first of [new Row('m0', words(9)), new Row(null, words(40)), new Row('picture', 300), Object.assign(new Row('apart', words(40)), { key: 'data-chat-part' })]) {
+        const at = left(0, [first, ...chat()]);
+        for (const width of [18, 61, 40]) {
+            sized(at, width);
+            assert.equal(at.stream.scrollTop, 0);
+            assert.equal(drawn(at, width).stream.scrollTop, 0);
+        }
+    }
+    // Moved there as its width changed too, from near or far.
+    for (const top of [100, 900]) {
+        const at = left(top);
+        at.stream.clientWidth = 25;
+        at.stream.scrollTop = 0;
+        at.places.look('one', chatBox(at.stream));
+        assert.equal(at.stream.scrollTop, 0);
+        sized(at, 40);
+        assert.equal(at.stream.scrollTop, 0);
+    }
+});
+test('scrolled as its width changes, it goes on from the words that were at the top', () => {
+    for (const step of [-20, 20, 45])
+        for (const top of [300, 500])
+            for (const widths of [[25], [61], [35, 30, 25, 20]]) {
+                const at = left(top);
+                const still = left(top);
+                for (const width of widths) {
+                    // The same, and only then scrolled.
+                    sized(still, width);
+                    still.stream.scrollTop += step;
+                    still.places.look('one', chatBox(still.stream));
+                    at.stream.clientWidth = width;
+                    // The browser's own doing: it holds no more than there is.
+                    at.stream.scrollTop += 0;
+                    at.stream.scrollTop += step;
+                    at.places.look('one', chatBox(at.stream));
+                    assert.equal(at.stream.scrollTop, still.stream.scrollTop, JSON.stringify([step, top, width]));
+                    assert.deepEqual(at.stream.atTop, still.stream.atTop);
+                }
+            }
+});
+test('scrolled up from its end as its width changes, or put at a nearer end by the browser, it is that far above it', () => {
+    const over = ({ stream }) => stream.scrollHeight - stream.clientHeight - stream.scrollTop;
+    for (const width of [25, 61]) {
+        const at = left(0);
+        at.stream.scrollTop = at.stream.scrollHeight;
+        at.places.look('one', chatBox(at.stream));
+        at.stream.clientWidth = width;
+        at.stream.scrollTop += 0;
+        at.stream.scrollTop -= 80;
+        assert.equal(at.places.look('one', chatBox(at.stream)), false);
+        assert.equal(over(at), 80, `${width} wide`);
+    }
+    // Left above its end, and put at its new one: its words first, then as far up as the owner went.
+    const [at, still] = [left(900), left(900)];
+    sized(still, 61);
+    const words = still.stream.scrollTop;
+    at.stream.clientWidth = 61;
+    at.stream.scrollTop += 0;
+    const end = at.stream.scrollTop;
+    assert.ok(words < end - 2 && end < 900, `${words}, ${end}`);
+    at.stream.scrollTop -= 30;
+    at.places.look('one', chatBox(at.stream));
+    assert.equal(at.stream.scrollTop, words - 30);
+});
+test('sent to its end, or far off, as its width changes, it is there', () => {
+    const at = left(500);
+    at.stream.clientWidth = 25;
+    at.stream.scrollTop = at.stream.scrollHeight;
+    at.places.look('one', chatBox(at.stream));
+    sized(at, 18);
+    assert.equal(at.stream.scrollTop, at.stream.scrollHeight - 200);
+    // From near it too, by less than what's in sight.
+    const near = left(700);
+    near.stream.clientWidth = 61;
+    near.stream.scrollTop = near.stream.scrollHeight;
+    assert.ok(near.stream.scrollTop - 700 < 200 && near.stream.scrollTop > 700);
+    near.places.look('one', chatBox(near.stream));
+    sized(near, 18);
+    assert.equal(near.stream.scrollTop, near.stream.scrollHeight - 200);
+    const far = left(100);
+    far.stream.clientWidth = 25;
+    far.stream.scrollTop = 1000;
+    far.places.look('one', chatBox(far.stream));
+    assert.equal(far.stream.scrollTop, 1000);
+});
+test('going to its latest while its width changes, a scroll up stops it where it is', () => {
+    const at = left(300);
+    at.places.go('one');
+    at.stream.scrollTop = 700;
+    at.places.look('one', chatBox(at.stream));
+    at.stream.clientWidth = 25;
+    at.stream.scrollTop = 660;
+    at.places.look('one', chatBox(at.stream));
+    assert.equal(at.stream.scrollTop, 660);
 });
 test('a notice over the chat moves its box in the window, and nothing in it', () => {
     const at = left(500);

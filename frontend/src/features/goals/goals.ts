@@ -52,7 +52,7 @@ export function renderGoals(ctx: AppContext): HTMLElement {
             node.append(icon('chevron', 16));
             return node;
         };
-        page.append(h('section', { class: 'goal-categories', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'goal', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
+        page.append(h('section', { class: 'goal-categories', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'plus', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
     }
     return page;
 }
@@ -139,7 +139,11 @@ function createGoal(ctx: AppContext, initialCategory?: GoalCategory): void {
             return;
         }
         const question = step === 1 ? 'What would you like to work toward?' : step === 2 ? 'What would a useful result look like?' : 'Is there a date you’re working toward?';
-        const form = h('form', { class: 'stack' }, h('h3', {}, question), step === 2 ? textareaField('Your answer', 'answer', description, 4) : field(step === 3 ? 'Optional due date' : 'Your answer', 'answer', step === 1 ? title : '', { type: step === 3 ? 'date' : 'text', required: step === 1 }), h('div', { class: 'action-row' }, step === first ? null : button('Back', () => { step--; render(); }), h('button', { class: 'button primary', type: 'submit' }, step === last ? 'Create goal' : 'Continue')));
+        const answered = step === 2 ? textareaField('Your answer', 'answer', description, 4) : field(step === 3 ? 'Optional due date' : 'Your answer', 'answer', step === 1 ? title : '', { type: step === 3 ? 'date' : 'text', required: step === 1 });
+        // Who hears the page is told the question with the field that has the keyboard.
+        answered.querySelector('span')?.setAttribute('id', 'goal-answer');
+        answered.querySelector('input,textarea')?.setAttribute('aria-labelledby', 'goal-question goal-answer');
+        const form = h('form', { class: 'stack' }, h('h3', { id: 'goal-question' }, question), answered, h('div', { class: 'action-row' }, step === first ? null : button('Back', () => { step--; render(); }), h('button', { class: 'button primary', type: 'submit' }, step === last ? 'Create goal' : 'Continue')));
         if (step === 3)
             form.append(h('p', { class: 'muted text-small' }, 'No reminder or recurring job will be created unless you approve it separately.'));
         form.addEventListener('submit', (event) => {

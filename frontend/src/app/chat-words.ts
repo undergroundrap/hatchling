@@ -1,5 +1,7 @@
 import type { ChatBox, Words } from './chat-place.js';
-const messageOf = (row: Element): string | null => row.getAttribute('data-message-id');
+/** What's known by a key in a chat: its messages, those not sent yet, and what was given in replies it doesn't show. */
+const KEYS = ['data-message-id', 'data-outbox-id', 'data-chat-part'];
+const keyOf = (row: Element): string | null => KEYS.map(key => row.getAttribute(key)).find(key => key !== null) ?? null;
 /** Every run of text in `row`, with how many characters of it come before. */
 function* texts(row: Element): Generator<{
     text: Node;
@@ -51,7 +53,7 @@ export function chatBox(stream: HTMLElement): ChatBox {
             const all = rows();
             const cut = firstOf(all.length, index => (all[index]?.getBoundingClientRect().bottom ?? 0) > edge);
             for (const row of all.slice(cut)) {
-                const message = messageOf(row);
+                const message = keyOf(row);
                 if (message === null)
                     continue;
                 // A picture has no words: the next ones are held then.
@@ -67,7 +69,7 @@ export function chatBox(stream: HTMLElement): ChatBox {
             return null;
         },
         find(words: Words) {
-            const row = rows().find(item => messageOf(item) === words.message);
+            const row = rows().find(item => keyOf(item) === words.message);
             for (const { text, before, length } of row ? texts(row) : [])
                 if (words.character < before + length)
                     return place(text, words.character - before);

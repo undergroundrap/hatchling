@@ -431,6 +431,42 @@ class AccessibilityTests(unittest.TestCase):
         self.page.evaluate('() => { window.__count = 2; window.__app.render(); }')
         self.assertEqual(self.page.evaluate("() => [...document.querySelectorAll('#main > button')].indexOf(document.activeElement)"), -1)
 
+    def test_a_button_that_goes_with_its_page_gives_the_keyboard_to_the_next(self):
+        self.open()
+        self.page.evaluate("""() => {
+            const app = window.__app;
+            Object.assign(app.adapter.state, { mode: 'live', artifacts: [] });
+            app.adapter.agentFiles = { current: () => ({ kind: 'unread' }), refresh: async () => {}, chosen: () => new Set(), downloadProgress: () => null, givenIn: () => [], givenElsewhere: () => [] };
+            app.navigate('library', 'documents');
+        }""")
+        self.page.evaluate("() => { [...document.querySelectorAll('#main button')].find(node => node.textContent === 'Go to All artifacts').focus(); }")
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate('() => [window.__app.ui.libraryFilter, document.activeElement.id]'), ['all', 'main'])
+
+    def test_a_dialog_gives_the_keyboard_back_on_a_page_drawn_anew(self):
+        named = 'name => [...document.querySelectorAll("#main button")].findLast(node => node.textContent === name)'
+        for mode, row, answers in (('live', 'New goal', ('Run a 10k', 'Under an hour')), ('scripted', 'Career', ('A new job', 'One I like', ''))):
+            self.open()
+            self.page.evaluate("mode => { window.__app.adapter.state.mode = mode; window.__app.navigate('goals'); }", mode)
+            for close in ('Escape', 'Create'):
+                self.page.evaluate(f'name => {{ ({named})(name).focus(); }}', row)
+                self.page.keyboard.press('Enter')
+                self.page.wait_for_function("() => document.activeElement.id === 'field-answer'")
+                if close == 'Escape':
+                    self.redraw()
+                    self.page.keyboard.press('Escape')
+                else:
+                    goals = self.page.evaluate('() => window.__app.state.goals.length')
+                    for step, answer in enumerate(answers):
+                        self.page.wait_for_function("words => document.querySelector('#goal-question').textContent.startsWith(words)", ('What would you', 'What would a', 'Is there')[step])
+                        self.page.evaluate("() => { document.querySelector('#field-answer').focus(); }")
+                        self.page.keyboard.type(answer)
+                        self.page.evaluate("() => { document.querySelector('.goal-wizard [type=submit]').focus(); }")
+                        self.page.keyboard.press('Enter')
+                    self.page.wait_for_function('goals => window.__app.state.goals.length === goals + 1', goals)
+                self.page.wait_for_function("() => document.querySelector('dialog') === null")
+                self.assertEqual(self.page.evaluate(f'name => document.activeElement === ({named})(name)', row), True, f'{mode}, {close}: {self.focused()}')
+
     def test_settings_keep_the_keyboard(self):
         self.open()
         self.page.evaluate("""() => {

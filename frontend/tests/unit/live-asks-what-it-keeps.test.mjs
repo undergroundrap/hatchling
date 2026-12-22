@@ -1,6 +1,6 @@
 // The live app over a fake transport, its pages on a minimal DOM (#1383): what
 // the goal form asks is what Hatchling keeps and shows again, and an empty
-// Library names only what can come to it.
+// Library names only what can come to it. The demo's own stay as they are.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
@@ -21,8 +21,10 @@ class FakeElement extends FakeNode {
     setAttribute(name, value) { this.attributes.set(name, value); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
-    querySelector() { return null; }
+    // By tags alone.
+    querySelector(selector) { return findAll(this, element => element !== this && selector.split(',').includes(element.tagName))[0] ?? null; }
     focus() { }
+    get id() { return this.getAttribute('id'); }
     fire(name) { this.listeners.get(name)({ preventDefault() { } }); }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
 }
@@ -35,6 +37,7 @@ globalThis.Node = FakeNode;
 globalThis.FormData = FakeFormData;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderGoals, openGoal } = await import('../../dist/app/features/goals/goals.js');
+const { icon } = await import('../../dist/app/components/icons.js');
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 function findAll(node, predicate, out = []) {
@@ -109,6 +112,35 @@ test('every question a new goal is asked has its answer kept, and shown again on
     assert.equal(dialogs[1].title, 'Run a 10k');
     assert.match(text(dialogs[1].body), /Under an hour/);
 });
+test('a goal\'s field is named by the question over it, and its row by a plus', async () => {
+    const live = app();
+    await live.answer('list', { result: 'listed', goals: [] });
+    const demo = app('scripted');
+    const [row] = findAll(renderGoals(live.ctx), element => element.getAttribute('class') === 'goal-categories');
+    const drawn = node => findAll(node, element => element.tagName === 'svg').map(symbol => JSON.stringify(symbol.childNodes));
+    assert.equal(drawn(row)[0], JSON.stringify(icon('plus').childNodes));
+    assert.notEqual(drawn(row)[0], JSON.stringify(icon('goal').childNodes));
+    press(row, 'New goal');
+    press(findAll(renderGoals(demo.ctx), element => element.getAttribute('class') === 'goal-categories')[0], 'Career');
+    const name = body => {
+        const field = body.querySelector('input,textarea');
+        const ids = field.getAttribute('aria-labelledby').split(' ');
+        return ids.map(id => text(findAll(body, element => element.id === id)[0])).join(' ');
+    };
+    const [liveForm, demoForm] = [live.dialogs[0], demo.dialogs[0]];
+    const asked = form => [name(form.body), text(form.body.querySelector('h3'))];
+    assert.deepEqual(asked(liveForm), ['What would you like to work toward? Your answer', 'What would you like to work toward?']);
+    reply(liveForm, 'Run a 10k', 'Continue');
+    assert.deepEqual(asked(liveForm), ['What would a useful result look like? Your answer', 'What would a useful result look like?']);
+    // The demo asks for a date too, as it did.
+    assert.equal(name(demoForm.body), 'What would you like to work toward? Your answer');
+    reply(demoForm, 'A new job', 'Continue');
+    assert.equal(name(demoForm.body), 'What would a useful result look like? Your answer');
+    reply(demoForm, 'One I like', 'Continue');
+    assert.equal(name(demoForm.body), 'Is there a date you’re working toward? Optional due date');
+    assert.equal(demoForm.body.querySelector('input').getAttribute('type'), 'date');
+    assert.deepEqual(buttons(demoForm.body), ['Back', 'Create goal']);
+});
 test('no page or form of the live app names a part of life, and the way back stops at the first question', async () => {
     const { ctx, dialogs, answer } = app();
     await answer('list', { result: 'listed', goals: [{ ...GOAL, title: 'Run a 10k' }] });
@@ -150,4 +182,15 @@ test('an empty Library names what can come to it: what the agent gave, and never
         press(page, 'Go to All artifacts');
     }
     assert.deepEqual(went, [['library', 'all'], ['library', 'all']]);
+});
+test('the demo\'s empty Library points to its own button, and Trash to nothing else', () => {
+    const { ctx } = app('scripted');
+    ctx.agentFiles = undefined;
+    for (const filter of ['all', 'documents', 'trash']) {
+        ctx.ui.libraryFilter = filter;
+        const page = renderLibrary(ctx);
+        assert.match(text(page), /Nothing here yet\.Create an artifact using the button above\./);
+        assert.ok(buttons(page).includes('Create an artifact'));
+        assert.equal(buttons(page).includes('Go to All artifacts'), false);
+    }
 });
