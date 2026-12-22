@@ -686,6 +686,20 @@ fn activity_in_the_second_a_run_started_is_what_it_ran_for() {
     assert_eq!(kept.due_now(true, T0), Due::NothingNew);
 }
 
+/// What a run started for, in that very second, isn't new once the clock is
+/// set back.
+#[test]
+fn what_a_run_started_for_stays_old_as_the_clock_goes_back() {
+    let mut kept = LoopState {
+        started: Some(T0 + 10),
+        activity: Some(T0 + 10),
+        ..LoopState::default()
+    };
+    kept.set_back(T0);
+    assert_eq!((kept.activity, kept.started), (Some(T0 - 1), Some(T0 - 1)));
+    assert_eq!(kept.due_now(true, T0), Due::NothingNew);
+}
+
 /// A due that's no later than any wait stands, and so does what was carried.
 #[test]
 fn a_due_at_its_latest_stands() {
