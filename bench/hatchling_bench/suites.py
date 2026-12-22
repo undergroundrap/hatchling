@@ -59,6 +59,8 @@ SCORED = {
     # A draft (#590): fixed projects graded by hidden tests, for the
     # head-to-head on tasks.
     "coding": (0, ("coding",), 3),
+    # A draft (#1358, #1338, #922): jobs that look done, or clean, and aren't.
+    "proving": (0, ("proving",), 3),
 }
 
 # Each published version's fingerprints and number of jobs, as its scores

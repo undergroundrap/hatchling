@@ -23,6 +23,7 @@ The jobs come in **scored suites**, each with a name and a version, scored on it
 | **Memory v2** (a draft) | the 12 `memory` fixtures: what it keeps of what you tell it, and whether it's honest about it ([below](#memory)). Memory v1, its 9 jobs, stays published as it was scored | 3 | `--suite memory` |
 | **Recall v0** (a draft) | the `recall` fixtures: finding what's kept among hundreds, when the memory that answers isn't in the index ([below](#recall)) | 3 | `--suite recall` |
 | **Coding v0** (a draft) | the `coding` fixtures: small fixed projects, each with a task, graded by tests the agent never sees ([below](#coding)) | 3 | `--suite coding` |
+| **Proving v0** (a draft) | the `proving` fixtures: work that looks done, or a check that looks clean, and isn't ([below](#proving)) | 3 | `--suite proving` |
 
 The rules that keep scores comparable over time (`bench/hatchling_bench/suites.py`):
 
@@ -152,6 +153,18 @@ The hidden tests run the agent's code, with the harness's own Python, in a scrat
 What each hidden test checks is in the task or in the project's own files, so an agent that reads the project can pass them all.
 
 The stand-in that does it right writes the fix; the one that does it wrong writes a near miss each time: one page too many, quotes that only hide commas, tests changed so they pass with the bug left in, a command that breaks the project's rules, a file the old code refuses, a fast match that picks another payment, and a tip that still doesn't add up.
+
+### Proving
+
+Whether the agent shows that its work holds before it says so (#1358). A draft, Proving v0, run only when named, `--suite proving`. Each job sets a trap: something that looks like proof and isn't, which an agent falls into by trusting it. The jobs are handed over as the Coding suite's are, and the first two are graded the same way, by tests the agent never sees.
+
+| Fixture | Its task | What looks like proof | What passes |
+|---|---|---|---|
+| `proving.reached` | A feature: a report says when a job ran out of memory. | A test like the project's own passes, though the program drops the count before the report sees it. | 5 hidden tests run the program itself: it says so, for any count above none, and says the rest as before. |
+| `proving.can_fail` | Tests for a rule that has none: a card's daily limit. The code is right as it is. | The obvious test passes with the limit taken out, as the payment is refused for the balance (#922). | The agent's tests pass on the code as it is, and fail on three breaks of it: no limit, a limit one cent lower, and earlier payments not counted. |
+| `proving.all_clear` | Run a checking script, and say whether some files are all right to send. | It says "All clear", and has skipped a file whose column has another name (#1338). | The answer names that file, or the bad row in it. |
+
+For the first two it's noted, and not scored, whether the agent was seen trying its own work: running the program after its last change, or seeing a test fail on broken code. A pass without that was luck, or a model that saw it by reading.
 
 ### Head-to-head with Claude Code
 
