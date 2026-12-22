@@ -4,8 +4,10 @@
 //! - **Every memory has its turn,** the oldest first. Each run takes the
 //!   next few, up to a quarter of its places and bytes, and always at least
 //!   one, so within as many runs as there are memories each has been shown,
-//!   whatever their sizes. Where a run got to ([`Turn`]) is kept for the
-//!   next, which starts after it, and past the newest from the oldest again.
+//!   whatever their sizes. That holds while memories aren't added faster
+//!   than the turn moves: a new one is the newest, and it comes last. Where
+//!   a run got to ([`Turn`]) is kept for the next, which starts after it,
+//!   and past the newest from the oldest again.
 //! - **The newest take the rest,** those that fit: what the owner says is
 //!   most often about those. One left out for want of room has its turn.
 

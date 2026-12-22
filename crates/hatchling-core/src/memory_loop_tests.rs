@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::seat::{Finish, Record};
+use crate::seat::{Finish, Origin, Record};
 
 fn record(handle: &str, origin: Origin, text: &str) -> Record {
     Record {
@@ -396,6 +396,47 @@ fn a_claim_let_go_contests_unless_its_plainly_a_keep() {
         assert_eq!(checked.dropped.len(), 1, "{bad}");
         assert_eq!(!checked.contested.handles.is_empty(), contests, "{bad}");
         assert!(!checked.contested.unsaid);
+    }
+}
+
+/// #852: a correction let go that cites no message of the owner's may be
+/// about any of them. A merge or a check says nothing that's now so, unless
+/// it gives words of its own.
+#[test]
+fn a_correction_let_go_that_cites_no_message_may_be_about_any() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let cites = json!([{"handle": "memory:user/m1"}]);
+    for (bad, any) in [
+        (
+            json!({"claim": "correct", "memory": "memory:user/m1", "words": "", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "fix", "memory": "memory:user/m1", "words": "w", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "merge", "memories": ["memory:user/m1"], "keep": "memory:user/m1", "cites": cites}),
+            false,
+        ),
+        (
+            json!({"claim": "check", "memory": "memory:user/m1", "why": "", "cites": cites}),
+            false,
+        ),
+        // One that cites nothing at all says nothing of what it's about.
+        (
+            json!({"claim": "check", "memory": "memory:user/m1", "why": "w", "cites": []}),
+            true,
+        ),
+        (
+            json!({"claim": "check", "memory": "memory:user/m1", "why": "w", "words": "w", "cites": cites}),
+            true,
+        ),
+    ] {
+        let output = json!({"claims": [good, bad]}).to_string();
+        let checked = check(&output, &snapshot()).unwrap();
+        assert_eq!(checked.dropped.len(), 1, "{bad}");
+        assert_eq!(checked.contested.unsaid, any, "{bad}");
     }
 }
 

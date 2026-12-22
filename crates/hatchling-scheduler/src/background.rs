@@ -220,9 +220,30 @@ impl LoopState {
         self.more = self.cut_off <= MAX_CUT_OFF;
     }
 
-    /// Brings a due later than any wait it's ever given, `latest` from now,
-    /// back to that: the clock was set back.
+    /// Notes activity at `at`: what it runs for next.
+    pub fn active_at(&mut self, at: i64) {
+        self.set_back(at);
+        self.activity = Some(at);
+    }
+
+    /// Brings a start later than `at` back to just before it: the clock was
+    /// set back, and what's new since would count as old until it reached
+    /// that start again. Activity it already ran for stays before it.
+    fn set_back(&mut self, at: i64) {
+        let Some(started) = self.started.filter(|started| *started > at) else {
+            return;
+        };
+        let before = at.saturating_sub(1);
+        self.activity = self
+            .activity
+            .map(|seen| seen.min(if seen > started { at } else { before }));
+        self.started = Some(before);
+    }
+
+    /// Brings its times back with a clock that was set back to `at`: its
+    /// start, and a due later than any wait it's ever given, `latest`.
     fn within(&mut self, latest: i64, at: i64) {
+        self.set_back(at);
         if self.due.is_some_and(|due| due > latest) {
             self.due = Some(latest);
             self.carried.settle(at);
@@ -417,7 +438,7 @@ impl<R: Run> Clock<R> {
         store.update(&mut |state| {
             for each in &self.loops {
                 let kept = state.loops.entry(each.name.to_owned()).or_default();
-                kept.activity = Some(at);
+                kept.active_at(at);
                 if let Cadence::AfterActivity { quiet_secs } = each.cadence {
                     kept.due = Some(at.saturating_add(quiet_secs));
                 }

@@ -11,14 +11,15 @@
 //! - **Every handle resolves.** Each claim cites where it came from, and each
 //!   citation must name a record in the snapshot, its quoted words, if any,
 //!   in that record's text. One that doesn't refuses the whole output: an
-//!   invented id is a confused or steered model, and none of its output is
-//!   applied (the threat model's rule).
+//!   invented id is a confused or steered model, and nothing of that output
+//!   is applied (the threat model's rule). A step's other output stands by
+//!   itself, a good first one when its repair is refused.
 //! - **A mistake costs its own claim** (#792). A claim of the wrong shape is
 //!   dropped, and the rest go on. With no grounded one left, the output is
 //!   refused. What a dropped claim rests on is kept ([`Contested`]), so a
 //!   claim beside it doesn't pass for what it contradicts.
 //! - **One repair.** A refused output is answered once with every reason
-//!   ([`Step`]); a second refusal ends the step with nothing.
+//!   ([`Step`]); a second refusal ends the step with nothing more.
 //! - **No change is a result**, said as such, never as an empty list.
 //! - **Outside content applies nothing.** A claim whose every source is
 //!   outside content (a page, tool output, someone else's words) is kept
@@ -225,6 +226,18 @@ impl Snapshot {
     #[must_use]
     pub fn get(&self, handle: &Handle) -> Option<&Record> {
         self.records.get(handle)
+    }
+
+    /// Whether `said` names a message of the owner's own words: not one
+    /// that's outside content, nor a memory they approved, which isn't
+    /// something they said since.
+    #[must_use]
+    pub fn is_owners_message(&self, said: &str) -> bool {
+        said.parse::<Handle>()
+            .ok()
+            .filter(|handle| matches!(handle, Handle::Message { .. }))
+            .and_then(|handle| self.get(&handle))
+            .is_some_and(|record| record.origin == Origin::Owner)
     }
 
     /// The record `said` names.
@@ -520,13 +533,12 @@ impl Ended {
                 reason
             })
             .collect();
+        // A trail too long by itself goes first: it's for the record alone,
+        // and no reason let go would make room for it.
+        let trail = trail.filter(|trail| Self::failed_bytes(&[], Some(trail)) <= MAX_ENDED_BYTES);
         while Self::failed_bytes(&reasons, trail.as_ref()) > MAX_ENDED_BYTES {
             if reasons.pop().is_none() {
-                // A trail too long by itself: it's for the record alone.
-                return Self::Failed {
-                    reasons,
-                    trail: None,
-                };
+                break;
             }
         }
         Self::Failed { reasons, trail }
@@ -612,6 +624,14 @@ pub trait Claim: DeserializeOwned {
         true
     }
 
+    /// Whether `said`, a claim let go that [`Self::contests`], may say that
+    /// what's kept is no longer so.
+    #[must_use]
+    fn corrects(said: &serde_json::Value) -> bool {
+        let _ = said;
+        true
+    }
+
     /// What it cites.
     fn cites(&self) -> &[Cited];
 
@@ -663,24 +683,36 @@ pub struct Checked<C> {
 pub struct Contested {
     /// The handles they cited.
     pub handles: BTreeSet<String>,
-    /// One of them doesn't say what it rests on: it may be anything.
+    /// One of them doesn't say which of the owner's messages it rests on:
+    /// it may be any.
     pub unsaid: bool,
 }
 
 impl Contested {
-    /// Notes what `said`, a claim let go, cites. Its citations are read
-    /// already: one misshapen refuses the whole output.
-    fn note(&mut self, said: &serde_json::Value) {
-        let cites = said.get("cites").and_then(serde_json::Value::as_array);
-        let mut handles = cites
-            .into_iter()
-            .flatten()
-            .filter_map(|cited| cited.get("handle")?.as_str())
-            .map(str::to_owned)
-            .peekable();
-        self.unsaid |= handles.peek().is_none();
+    /// Notes the `handles` a claim let go cited, of `snapshot`'s records.
+    ///
+    /// One that `corrects` what's kept is about something the owner said.
+    /// Citing none of their messages, as one that names only the memory it
+    /// corrects, it doesn't say which.
+    pub fn note(&mut self, handles: BTreeSet<String>, corrects: bool, snapshot: &Snapshot) {
+        let owners = handles
+            .iter()
+            .any(|handle| snapshot.is_owners_message(handle));
+        self.unsaid |= handles.is_empty() || (corrects && !owners);
         self.handles.extend(handles);
     }
+}
+
+/// The handles `said`, a claim that may not read as one, cites. One cited in
+/// another shape has refused the whole output already.
+fn cited_in(said: &serde_json::Value) -> BTreeSet<String> {
+    let cites = said.get("cites").and_then(serde_json::Value::as_array);
+    cites
+        .into_iter()
+        .flatten()
+        .filter_map(|cited| cited.get("handle")?.as_str())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Why an output was refused: every reason, as the repair turn says them,
@@ -994,7 +1026,8 @@ pub fn check<C: Claim>(output: &str, snapshot: &Snapshot) -> Result<Checked<C>, 
                     }
                 }
                 if C::contests(&said) {
-                    checked.contested.note(&said);
+                    let corrects = C::corrects(&said);
+                    checked.contested.note(cited_in(&said), corrects, snapshot);
                 }
                 checked
                     .dropped

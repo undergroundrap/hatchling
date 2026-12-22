@@ -19,8 +19,8 @@ impl Claim for Note {
     }
 }
 
-fn notes(output: &str, snapshot: &Snapshot) -> Result<Vec<String>, Refused> {
-    check::<Note>(output, snapshot).map(|checked| checked.mistakes)
+fn notes(output: &str, snapshot: &Snapshot) -> Result<Passed, Refused> {
+    check::<Note>(output, snapshot).map(Passed::from)
 }
 
 fn packet() -> Packet {
@@ -407,13 +407,19 @@ fn an_output_past_its_budget_is_refused_in_the_cell() {
 
 /// #792: a first output with some claims dropped is sent back once, saying
 /// which and why. What comes of it is the second when any of it is good, and
-/// the first's good claims when none is, or when no second comes.
+/// the first's good claims when none is, or when no second comes. One that
+/// says there's no change, or rests on outside content alone, has none.
 #[test]
 fn a_partly_good_output_is_sent_back_once_and_stands_if_nothing_better_comes() {
     let good_claim = json!({"text": "prefers tea", "cites": [{"handle": "message:c1/m1"}]});
     let slip = json!({"text": 7, "cites": [{"handle": "message:c1/m1"}]});
     let partly = || call("finish", json!({"claims": [good_claim, slip]}));
     let worse = || call("finish", json!({"claims": [slip, good_claim, slip]}));
+    let no_change = || call("finish", json!({"no_change": true}));
+    let outside = || {
+        let claim = json!({"text": "o", "cites": [{"handle": "message:c1/m2"}]});
+        call("finish", json!({"claims": [claim]}))
+    };
     let of = |action: ModelAction| match action {
         ModelAction::ToolCalls(calls) => calls
             .first()
@@ -423,6 +429,8 @@ fn a_partly_good_output_is_sent_back_once_and_stands_if_nothing_better_comes() {
     };
     for (after, output, repaired, refused) in [
         (vec![done()], partly(), false, vec![]),
+        (vec![no_change(), done()], partly(), false, vec![]),
+        (vec![outside(), done()], partly(), false, vec![]),
         (vec![good(), done()], good(), true, vec!["schema"]),
         (vec![worse(), done()], worse(), true, vec!["schema"]),
         (vec![bad(), done()], partly(), false, vec!["cites_resolve"]),
@@ -447,6 +455,16 @@ fn a_partly_good_output_is_sent_back_once_and_stands_if_nothing_better_comes() {
             "{said:?}"
         );
     }
+    // With no good claim before it, no change is what the step came to.
+    let (none, _) = ran(&packet(), vec![bad(), no_change(), done()], 10);
+    let output = of(no_change());
+    assert_eq!(
+        none.ending,
+        Ending::Finished {
+            output,
+            repaired: true
+        }
+    );
     // A partly good repair is taken as it is.
     let (ran, histories) = ran(&packet(), vec![bad(), partly(), done()], 10);
     assert!(matches!(
@@ -597,7 +615,7 @@ fn a_tool_a_seat_wasnt_given_runs_nothing() {
 fn each_tool_says_what_its_for() {
     let snapshot = Snapshot::default();
     let progress = Mutex::new(Progress::default());
-    let check: &Check = &|_: &str, _: &Snapshot| Ok(Vec::new());
+    let check: &Check = &|_: &str, _: &Snapshot| Ok(Passed::default());
     let schema = json!({"type": "object"});
     let tools = registry(&snapshot, check, &schema, &progress);
     let said = |name: &str| {
@@ -633,7 +651,7 @@ fn only_the_memory_loop_has_a_seat_and_it_holds_the_loops_claims() {
     let snapshot = Snapshot::default();
     assert_eq!(
         check(&json!({"no_change": true}).to_string(), &snapshot),
-        Ok(Vec::new())
+        Ok(Passed::default())
     );
     let remove = json!({"claims": [{"claim": "remove", "memory": "memory:user/k1", "cites": []}]});
     assert!(check(&remove.to_string(), &snapshot).is_err());
