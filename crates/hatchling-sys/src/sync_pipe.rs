@@ -205,6 +205,7 @@ impl SignalPipe {
             match rustix::io::read(rd, &mut byte) {
                 Ok(0) => return Ok(None),
                 Ok(_) => return Ok(Some(byte[0])),
+                // retry-unbounded: it waits for the other end, however long that takes.
                 Err(rustix::io::Errno::INTR) => {}
                 Err(source) => {
                     return Err(Error::Process {
@@ -352,6 +353,7 @@ impl SignalPipe {
                     let (chunk, _) = buf.split_at(n);
                     out.extend_from_slice(chunk);
                 }
+                // retry-unbounded: it waits for the other end, however long that takes.
                 Err(rustix::io::Errno::INTR) => {}
                 Err(_) => break,
             }

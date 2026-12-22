@@ -151,7 +151,7 @@ test('each refusal of a file is said in the owner\'s words, and says whether try
     assert.deepEqual(await said({ refusal: 'too_large', limit: FILE_IN_BYTES }), ['refused', 'This file is larger than Hatchling takes: 8 MB at most.', false]);
     assert.deepEqual((await said({ refusal: 'busy' })).slice(2), [true]);
     assert.match((await said({ refusal: 'busy' }))[1], /Another file/u);
-    assert.deepEqual(await said({ refusal: 'no_room' }), ['refused', 'The agent’s computer isn’t on, so it can’t take a file.', true]);
+    assert.deepEqual(await said({ refusal: 'no_room' }), ['refused', 'The agent’s computer isn’t on, so it can’t take a file. If it stays off, `sudo hatchling-broker doctor`, in a terminal, says why.', true]);
     for (const refusal of ['unknown_upload', 'out_of_step'])
         assert.deepEqual(await said({ refusal }), ['refused', 'It didn’t arrive whole. Nothing was put.', true]);
     assert.deepEqual(await said({ refusal: 'refused', said: 'the Room’s inbox is full: it holds 64 files' }), ['refused', 'The agent’s inbox didn’t take it: the Room’s inbox is full: it holds 64 files. Nothing was put.', true]);

@@ -1,0 +1,1 @@
+- When the app's owner is the same user as the agent's, `hatchling-broker doctor` says that Hatchling won't start, why, and what to change. Before, only the start itself said so (#1333).

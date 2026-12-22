@@ -172,7 +172,8 @@ pub trait Store {
     type Error: std::fmt::Display;
 
     /// Reads the state, applies `change` to it, and writes it back, as
-    /// one step no other update interleaves with; the state as written.
+    /// one step no other update interleaves with; the state as it's then
+    /// kept. A `change` that leaves it as it was needs no write.
     ///
     /// # Errors
     ///

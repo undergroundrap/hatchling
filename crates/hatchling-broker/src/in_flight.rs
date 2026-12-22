@@ -51,6 +51,10 @@ pub const STOPPED: &str = "Hatchling stopped while it ran";
 /// a record's bytes, a note and what it becomes always fit the store.
 pub const MAX_SAID_BYTES: usize = 48 * 1024;
 
+/// What one of the owner's messages that was cut to fit ends with, so it
+/// says so where it's shown (#1272).
+pub const CUT_SHORT: &str = " [cut short here: the rest couldn't be kept]";
+
 /// A chat run in flight: what's kept of it until it ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -319,7 +323,7 @@ mod unanswered_tests {
 
 #[cfg(test)]
 mod waited_tests {
-    use super::{MAX_SAID_BYTES, Waited, written};
+    use super::{CUT_SHORT, MAX_SAID_BYTES, Waited, written};
 
     /// What waited is kept within its bound: one past it is cut, the rest
     /// counted; held twice, both are, the later after.
@@ -349,6 +353,34 @@ mod waited_tests {
         let over = waited.then(Waited::of(&[String::from("b")]));
         assert_eq!((over.said.len(), over.unkept), (2, 2));
         assert_eq!(Waited::of(&[]).count(), 0);
+    }
+
+    /// A message cut to fit says so at its end, once, however often it's
+    /// kept again; one kept whole doesn't, and one with no room to say so
+    /// is counted instead (#1272).
+    #[test]
+    fn a_message_cut_short_says_so() {
+        let ends = |waited: &Waited| -> Vec<bool> {
+            let cut = |said: &String| said.ends_with(CUT_SHORT);
+            waited.said.iter().map(cut).collect()
+        };
+        let long = "x".repeat(40 * 1024);
+        let held = Waited::of(std::slice::from_ref(&long));
+        assert_eq!(held.said, [long.as_str()], "kept whole");
+        // Held beside another at the next start, there's less room for it.
+        let first = Waited::of(&["y".repeat(20 * 1024)]);
+        let again = first.then(held);
+        assert_eq!(ends(&again), [false, true]);
+        assert!(again.said.iter().map(|said| written(said)).sum::<usize>() <= MAX_SAID_BYTES);
+        let twice = Waited::of(&[String::from("before")]).then(again);
+        assert_eq!(ends(&twice), [false, false, true]);
+        let last = twice.said.last().unwrap();
+        assert_eq!(last.matches(CUT_SHORT).count(), 1);
+        assert!(last.starts_with("xxx"));
+        // Room for a few characters, and not for saying it was cut.
+        let filled = MAX_SAID_BYTES - 2 - CUT_SHORT.len();
+        let full = Waited::of(&["z".repeat(filled), long]);
+        assert_eq!((ends(&full), full.unkept), (vec![false], 1));
     }
 
     /// Further messages past the note's bound are counted, and said once
@@ -412,11 +444,13 @@ fn written(text: &str) -> usize {
 }
 
 /// `text` cut, at a character's edge, to what takes at most `max` bytes as
-/// the note writes it.
+/// the note writes it, [`CUT_SHORT`] at its end included: empty when `max`
+/// has no room for any of it and that.
 fn cut_written(text: &mut String, max: usize) {
     if written(text) <= max {
         return;
     }
+    let room = max.saturating_sub(CUT_SHORT.len());
     // The longest prefix that fits: what fits grows with the prefix.
     let edges: Vec<usize> = text
         .char_indices()
@@ -424,13 +458,16 @@ fn cut_written(text: &mut String, max: usize) {
         .chain(std::iter::once(text.len()))
         .collect();
     let fits =
-        edges.partition_point(|&end| text.get(..end).is_some_and(|head| written(head) <= max));
+        edges.partition_point(|&end| text.get(..end).is_some_and(|head| written(head) <= room));
     let end = fits
         .checked_sub(1)
         .and_then(|at| edges.get(at))
         .copied()
         .unwrap_or(0);
     text.truncate(end);
+    if end > 0 {
+        text.push_str(CUT_SHORT);
+    }
 }
 
 /// `text` cut to at most `max` bytes, at a character's edge.
@@ -573,14 +610,11 @@ mod tests {
     #[test]
     fn a_note_keeps_the_message_cut() {
         let note = Note::new("run-1", &"é".repeat(MAX_SAID_BYTES), 5);
-        assert_eq!(note.said, "é".repeat((MAX_SAID_BYTES - 2) / 2));
+        let room = MAX_SAID_BYTES - 2 - CUT_SHORT.len();
+        assert_eq!(note.said, "é".repeat(room / 2) + CUT_SHORT);
         for (one, written_as) in [("\"", 2), ("\u{1}", 6), ("a", 1)] {
             let said = Note::new("run-1", &one.repeat(MAX_SAID_BYTES), 5).said;
-            assert_eq!(
-                said,
-                one.repeat((MAX_SAID_BYTES - 2) / written_as),
-                "{one:?}"
-            );
+            assert_eq!(said, one.repeat(room / written_as) + CUT_SHORT, "{one:?}");
             assert!(written(&said) <= MAX_SAID_BYTES);
         }
         assert_eq!(Note::new("run-1", "short", 5).said, "short");

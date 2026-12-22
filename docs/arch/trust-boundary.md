@@ -332,7 +332,10 @@ told of it. Activity keeps a line for each, with the broker's name, its
 size and how it ended: a departure from naming tools alone, made so the
 owner can see what left the agent's computer. Never what it held, or its
 path. The model is offered the tool only in a chat with its computer,
-where the operator gave the broker a Library.
+where the operator gave the broker a Library. It has its computer only
+where that could start as the broker did: on x86-64, with the Room's image
+and its admission record installed and a cgroup for cells, looked at while
+the broker is still root, since root alone reads the record.
 
 The Library keeps items: a file, or a folder of files (WO-043). A folder's files are kept back to back with a list
 of each one's path, length and SHA-256, sealed, its hash in the index;

@@ -23,6 +23,7 @@ Unreleased section. See docs/releasing.md: a release gathers first, and
 scripts/release-notes.sh refuses a release while an entry is left.
 """
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -114,4 +115,6 @@ def main(root):
 
 
 if __name__ == '__main__':
+    # Takes no argument: --help says this, and any other is refused (#1274).
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     sys.exit(main(Path(__file__).resolve().parent.parent))

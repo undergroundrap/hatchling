@@ -219,6 +219,7 @@ fn read_some(file: &mut impl io::Read, buffer: &mut [u8]) -> std::result::Result
     loop {
         match file.read(buffer) {
             Ok(count) => return Ok(count),
+            // retry-unbounded: a signal doesn't cut a disk file's read short (signal(7)).
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return Err(NoPage::Failed),
         }

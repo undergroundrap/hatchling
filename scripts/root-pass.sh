@@ -24,6 +24,12 @@
 # cryptsetup (cryptsetup-bin) and dm_crypt. A test that can't apply to a
 # root run says so, and the pass lists each one at the end with its reason.
 set -euo pipefail
+# It takes no argument, and changes nothing when given one (#1274).
+case "$*" in
+    "") ;;
+    -h | --help) sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+    *) echo "usage: $0 (no arguments; --help says what it does)" >&2; exit 64 ;;
+esac
 cd "$(dirname "$0")/.."
 
 # The suites whose behavior depends on running as root: every test that

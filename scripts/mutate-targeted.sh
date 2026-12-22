@@ -28,6 +28,13 @@
 # this script runs; per-mutant timeouts fall back to the 300s default,
 # ample for this suite (the e2e watchdog is 30s).
 set -euo pipefail
+# Asked before the last run's outcomes go. Any other argument is
+# cargo-mutants' own, and it refuses one it doesn't know.
+for arg in "$@"; do
+  case "$arg" in
+    -h | --help) sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+  esac
+done
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_NET_OFFLINE=true
