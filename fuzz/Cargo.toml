@@ -63,6 +63,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "chat_stream"
+path = "fuzz_targets/chat_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "messages_reply"
 path = "fuzz_targets/messages_reply.rs"
 test = false
