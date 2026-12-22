@@ -16,26 +16,37 @@ struct Hears {
     words: Receiver<Result<Heard, String>>,
     /// Closed when it's dropped, and told when nothing let go of it.
     gone: Sender<()>,
+    /// Since when it's asked whether it's ready.
+    asked: Option<Instant>,
+}
+
+impl Hears {
+    /// A listener that's never told would hold up its test for good.
+    fn held_since(&self, began: Instant) -> Result<(), String> {
+        if began.elapsed() < Duration::from_secs(20) {
+            return Ok(());
+        }
+        let _ = self.gone.send(());
+        Err(String::from("nothing let go of it"))
+    }
 }
 
 impl Listens for Hears {
     fn ready(&mut self, _wait: Duration) -> Result<bool, String> {
+        let asked = *self.asked.get_or_insert_with(Instant::now);
+        self.held_since(asked)?;
         self.ready
             .recv_timeout(Duration::from_millis(5))
             .unwrap_or(Ok(false))
     }
 
     fn hear(&mut self, _sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String> {
-        // A listener that's never told would hold up its test for good.
         let began = Instant::now();
         while !over.load(Ordering::Relaxed) {
             if let Ok(heard) = self.words.recv_timeout(Duration::from_millis(5)) {
                 return heard.map(Some);
             }
-            if began.elapsed() > Duration::from_secs(20) {
-                let _ = self.gone.send(());
-                return Err(String::from("nothing let go of it"));
-            }
+            self.held_since(began)?;
         }
         Ok(None)
     }
@@ -117,6 +128,7 @@ impl Through {
             ready: is_ready,
             words: has_words,
             gone: left,
+            asked: None,
         };
         Self {
             line: Line::new(listener, says.clone(), now).unwrap(),
@@ -224,6 +236,7 @@ fn the_cells_here_do_as_real_ones_do() {
         ready: is_ready,
         words,
         gone,
+        asked: None,
     };
     ready.send(Ok(true)).unwrap();
     let cell = ListenerCell::shell("printf '\\0\\0\\0\\0'; exec sleep 60");
