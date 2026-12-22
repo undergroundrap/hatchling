@@ -1346,6 +1346,8 @@ mod tests {
         assert_eq!(listed.len(), 2, "{listed:?}");
         assert!(listed.concat().starts_with("hk-1  "), "{listed:?}");
         assert_eq!(listed.last().unwrap(), HELD_HOOK);
+        // Not known, so it isn't said that there's none.
+        assert_eq!(list(vec![none(), unread()]).unwrap_err(), HOOKS_UNREAD);
         // The rest of them can't be read, so none starts.
         let some = hook("hk-1", message(), Some("hk-1"));
         let why = list(vec![none(), some, unread()]).unwrap_err();
