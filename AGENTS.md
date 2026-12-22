@@ -118,6 +118,10 @@ A new crate is a decision about crates.io as well as code. Say which it is in th
   deadline. The audit flags a `loop` that goes round on
   `ErrorKind::Interrupted` with neither, unless a comment there says why it
   may, `// retry-unbounded: <why>`. It's a scan of the source, not a proof.
+- A test that needs a port nobody answers keeps it, with a socket that's bound
+  and never listens (`test_port::RefusingPort`, `local::tests::held_dead`).
+  The audit flags one that's bound and dropped to learn its number: another
+  test may get it.
 - `AGENTS.md` files (this one and `frontend/AGENTS.md`) must reference
   `STYLE_GUIDE.md` — the frontend design gate checks this.
 
