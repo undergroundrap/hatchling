@@ -547,6 +547,7 @@ fn created_id(result: ScheduleResult) -> String {
         | ScheduleResult::Resolved
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
+        | ScheduleResult::HeldHooks { .. }
         | ScheduleResult::Dismissed
         | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }

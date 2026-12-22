@@ -534,7 +534,8 @@ pub enum ScheduleOp {
     },
     /// List the schedules the caller may see, a page at a time:
     /// those whose every grant the caller holds, in id order. Read-only;
-    /// nothing says how many others exist.
+    /// nothing says how many others exist. The owner's app is also given
+    /// one on hold with a grant it lacks, without that grant (v50).
     #[serde(rename = "list")]
     List {
         /// Resume after this schedule id: a previous page's `next`.
@@ -560,7 +561,7 @@ pub enum ScheduleOp {
     },
     /// Mark a schedule's held fire resolved: the owner's word, after
     /// looking at what it did. One of unknown outcome (WO-025), or one held
-    /// because a run was stopped for a secret. The schedule resumes its
+    /// because a run was stopped. The schedule resumes its
     /// cadence; a one-shot is done. Given a hook's id, a hook held because
     /// its run was stopped fires on its events again. The owner's alone.
     #[serde(rename = "resolve")]
@@ -591,6 +592,14 @@ pub enum ScheduleOp {
     #[serde(rename = "list-parked")]
     ListParked {
         /// Resume after this parked result: a previous page's `next`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// List the hooks on hold (v50), a page at a time, in id order: each
+    /// starts nothing until `Resolve` is given its id. The owner's alone.
+    #[serde(rename = "list-held-hooks")]
+    ListHeldHooks {
+        /// Resume after this hook id: a previous page's `next`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
     },
@@ -685,9 +694,10 @@ impl fmt::Display for HookSource {
 /// A hook operation: the agent's vocabulary for the
 /// broker-owned hook registry.
 ///
-/// As for schedules, there is no list or read op: the registry is
-/// broker-private. Hooks are created and cancelled through the
-/// peer-authorized session only, never from a scheduled run's session.
+/// There is no list or read op: the registry is broker-private. Hooks are
+/// created and cancelled through the peer-authorized session only, never
+/// from a scheduled run's session. The owner's app lists those on hold
+/// ([`ScheduleOp::ListHeldHooks`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "op", deny_unknown_fields)]
@@ -913,6 +923,15 @@ pub enum ScheduleResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
+    /// One page of the hooks on hold (v50).
+    #[serde(rename = "held-hooks")]
+    HeldHooks {
+        /// The hooks, in id order.
+        hooks: Vec<HeldHook>,
+        /// The `after` that resumes the list; absent on its last page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+    },
     /// The parked result is dismissed.
     #[serde(rename = "dismissed")]
     Dismissed,
@@ -961,8 +980,8 @@ pub struct ParkedSummary {
 /// A schedule's fire held for the owner, until they resolve or retry it.
 ///
 /// It's of unknown outcome, claimed or running when a broker stopped
-/// (WO-025), or held because a run was stopped for trying to send a secret
-/// Hatchling keeps.
+/// (WO-025), or held because a run was stopped: see
+/// [`stopped`](Self::stopped).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct HeldFire {
@@ -970,11 +989,26 @@ pub struct HeldFire {
     pub due: i64,
     /// Whether its run had been started.
     pub started: bool,
-    /// Whether it's held because a run was stopped for a secret: its own,
-    /// or, for a follow-up that never started, the run that asked for it.
-    /// `false` for a fire of unknown outcome.
+    /// Whether it's held because a run was stopped. That's any stop, not
+    /// only one for a secret: a follow-up that never started is held when
+    /// the run that asked for it was stopped by the owner, by their pause
+    /// or for a secret. A fire whose own run was `started` is held for a
+    /// secret alone. `false` for a fire of unknown outcome.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
+}
+
+/// A hook on hold: a run it started was stopped for trying to send a secret
+/// Hatchling keeps, and it starts nothing until the owner resolves it (v50).
+///
+/// Its task isn't shown, as an agent may have written it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HeldHook {
+    /// Its id, for `Resolve`.
+    pub id: String,
+    /// The event it starts on.
+    pub source: HookSource,
 }
 
 /// What a schedule list shows of one schedule: enough to inspect
@@ -996,11 +1030,16 @@ pub struct ScheduleSummary {
     pub channel: String,
     /// The grants a run holds.
     pub grants: Vec<ScheduleGrant>,
+    /// How many more grants it has that aren't in `grants`, as the caller
+    /// doesn't hold them (v50). Only the owner's app is shown such a
+    /// schedule, and only while it's on hold.
+    #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+    pub grants_not_shown: u32,
     /// The next fire, in Unix seconds, broker clock.
     pub next_due: i64,
     /// Its fire held for the owner, when it has one: of unknown outcome
-    /// (WO-025), or held for a run stopped for a secret. The schedule is
-    /// held until the owner resolves or retries it.
+    /// (WO-025), or held for a run that was stopped. The schedule is held
+    /// until the owner resolves or retries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<HeldFire>,
     /// The task text, for a schedule the owner created; `None` for any
@@ -3833,6 +3872,7 @@ mod tests {
                 grants: vec![ScheduleGrant::ChannelSend {
                     channel: String::from("local"),
                 }],
+                grants_not_shown: 0,
                 next_due: 1_790_000_000,
                 held: None,
                 task: None,
@@ -3877,6 +3917,17 @@ mod tests {
             serde_json::from_value::<ScheduleSummary>(kept_json).unwrap(),
             kept
         );
+        // So does one with grants the caller isn't shown (v50).
+        kept.grants_not_shown = 2;
+        let kept_json = serde_json::to_value(&kept).unwrap();
+        assert_eq!(
+            kept_json.get("grants_not_shown"),
+            Some(&serde_json::json!(2))
+        );
+        assert_eq!(
+            serde_json::from_value::<ScheduleSummary>(kept_json).unwrap(),
+            kept
+        );
         assert_eq!(
             serde_json::to_string(&ScheduleKind::Task).unwrap(),
             r#""task""#
@@ -3902,6 +3953,33 @@ mod tests {
             answered
         );
         assert_eq!(crate::PROTOCOL_VERSION, 46);
+    }
+
+    /// v50 of the local API: the hooks on hold, listed for the owner.
+    #[test]
+    fn held_hooks_wire_forms_are_pinned() {
+        let op = ScheduleOp::ListHeldHooks { after: None };
+        let json = serde_json::to_string(&op).unwrap();
+        assert_eq!(json, r#"{"op":"list-held-hooks"}"#);
+        assert_eq!(serde_json::from_str::<ScheduleOp>(&json).unwrap(), op);
+        let answered = ScheduleResult::HeldHooks {
+            hooks: vec![HeldHook {
+                id: String::from("hk-1"),
+                source: HookSource::ChannelMessage {
+                    channel: String::from("local"),
+                },
+            }],
+            next: Some(String::from("hk-1")),
+        };
+        let json = serde_json::to_string(&answered).unwrap();
+        assert_eq!(
+            json,
+            r#"{"result":"held-hooks","hooks":[{"id":"hk-1","source":{"source":"channel-message","channel":"local"}}],"next":"hk-1"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ScheduleResult>(&json).unwrap(),
+            answered
+        );
     }
 
     #[test]

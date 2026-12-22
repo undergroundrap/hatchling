@@ -1075,6 +1075,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "other_origin",
                 "type": "string"
+            },
+            {
+                "const": "out_of_memory",
+                "type": "string"
             }
         ]
     },
@@ -2964,6 +2968,59 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "started"
         ],
         "type": "object"
+    },
+    "HeldHook": {
+        "properties": {
+            "id": {
+                "type": "string"
+            },
+            "source": {
+                "$ref": "#/$defs/HookSource"
+            }
+        },
+        "required": [
+            "id",
+            "source"
+        ],
+        "type": "object"
+    },
+    "HookSource": {
+        "oneOf": [
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "channel": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "const": "channel-message",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "source",
+                    "channel"
+                ],
+                "type": "object"
+            },
+            {
+                "additionalProperties": false,
+                "properties": {
+                    "schedule_id": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "const": "schedule-run-finished",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "source",
+                    "schedule_id"
+                ],
+                "type": "object"
+            }
+        ]
     },
     "ImageType": {
         "oneOf": [
@@ -5518,6 +5575,25 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "additionalProperties": false,
                 "properties": {
+                    "after": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "op": {
+                        "const": "list-held-hooks",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "additionalProperties": false,
+                "properties": {
                     "id": {
                         "type": "string"
                     },
@@ -5773,6 +5849,31 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "hooks": {
+                        "items": {
+                            "$ref": "#/$defs/HeldHook"
+                        },
+                        "type": "array"
+                    },
+                    "next": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
+                    "result": {
+                        "const": "held-hooks",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "hooks"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
                     "result": {
                         "const": "dismissed",
                         "type": "string"
@@ -5889,6 +5990,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "$ref": "#/$defs/ScheduleGrant"
                 },
                 "type": "array"
+            },
+            "grants_not_shown": {
+                "minimum": 0,
+                "type": "integer"
             },
             "held": {
                 "anyOf": [

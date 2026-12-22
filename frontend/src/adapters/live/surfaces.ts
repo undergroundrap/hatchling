@@ -49,6 +49,7 @@ const INPUT_FAILURES: Readonly<Record<BrowserFailure, string>> = {
     timeout: 'The page did not finish in time.',
     load_failed: 'The page could not be loaded.',
     browser_gone: 'The browser stopped working, so it was closed.',
+    out_of_memory: 'There wasn’t enough memory for the browser, so it or the page stopped. The same page will probably do that again.',
     bad_command: 'The browser did not understand that, so nothing happened.',
     other_origin: 'The page is not on the site its sign-in is for, so nothing was filled.',
 };

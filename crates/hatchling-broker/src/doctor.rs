@@ -1063,7 +1063,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
         Ok(count) => Finding::Waits {
             what: format!("{} on hold: not running until you look", count.held),
             fix: String::from(
-                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. Without the app, `hatchling-broker schedule list`, run as yourself, names them and says how",
+                "Open the Schedule tab in the app: Needs you says why, and what you can do about each. Without the app, `hatchling-broker schedule list`, run as yourself, names them and says how",
             ),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

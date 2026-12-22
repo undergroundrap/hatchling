@@ -7,10 +7,10 @@
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
 import type { AttentionAction, AttentionItem, AttentionPort } from '../../session/attention.js';
-import { HIDDEN_TASK } from '../../session/attention.js';
+import { HIDDEN_HOOK, HIDDEN_TASK } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
-import type { HeldFire, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
+import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
 const GONE = 'This schedule was already gone.';
@@ -166,6 +166,23 @@ export function grantsInWords(grants: readonly ScheduleGrant[]): string {
     }
     return `May ${phrases.map(phrase => (typeof phrase === 'string' ? phrase : phrase())).join(', ')}`;
 }
+/** How many of a schedule's permissions this connection isn't shown, in words, as it doesn't hold them; none when it's shown them all. */
+function notShown(summary: ScheduleSummary): string | null {
+    const count = summary.grants_not_shown ?? 0;
+    return count === 0 ? null : `${count} ${count === 1 ? 'permission' : 'permissions'} this app doesn’t have, so can’t show`;
+}
+/** The same as a sentence to follow another's; nothing when it's shown them all. */
+function alsoHas(summary: ScheduleSummary): string {
+    const hidden = notShown(summary);
+    return hidden === null ? '' : ` It has ${hidden}.`;
+}
+/** What a run of `summary` may do, in words, and how much of it isn't shown. */
+function limitOf(summary: ScheduleSummary): string {
+    const hidden = notShown(summary);
+    if (hidden === null)
+        return grantsInWords(summary.grants);
+    return summary.grants.length === 0 ? `Has ${hidden}` : `${grantsInWords(summary.grants)}. Also has ${hidden}`;
+}
 /** What each memory action does, as a verb. */
 const MEMORY_VERBS: Readonly<Record<string, string>> = { write: 'remember', recall: 'recall', remove: 'forget', 'context-append': 'note', 'context-read': 'read notes of' };
 /** `items` as an English list: a, b and c. */
@@ -188,6 +205,13 @@ function heldDetail(held: HeldFire): string {
         ? 'A run was cut short when Hatchling stopped: what it did isn’t known. Look, then mark it resolved, or run it again.'
         : 'A run was due when Hatchling stopped, and didn’t start. Run it now, or mark it resolved to skip it.';
 }
+/** Why work that starts on an event waits for the owner: only a run stopped for a secret holds it. `title` is the name of the schedule `id`. */
+function hookDetail(hook: HeldHook, title: (id: string) => string): string {
+    const event = hook.source.source === 'channel-message'
+        ? hook.source.channel === 'local' ? 'a message in this chat' : `a message on ${hook.source.channel}`
+        : `the end of a run of “${title(hook.source.schedule_id)}”`;
+    return `Hatchling stopped a run of this: it tried to send a saved secret. It starts on ${event}, and won’t start again until you look. Mark it resolved to let it start again.`;
+}
 /** The same, on the schedule's card. */
 function heldBriefly(held: HeldFire): string {
     if (held.stopped !== true)
@@ -204,7 +228,7 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         kind: 'time',
         schedule: describeWhen(summary.when),
         recurring: summary.when.every === 'cron',
-        limit: grantsInWords(summary.grants),
+        limit: limitOf(summary),
         source: '',
         event: '',
         goalId: null,
@@ -235,6 +259,7 @@ export class LiveSchedules implements AttentionPort {
     #jobs: readonly ScheduledJob[] = [];
     #summaries: readonly ScheduleSummary[] = [];
     #parked: readonly ParkedSummary[] = [];
+    #hooks: readonly HeldHook[] = [];
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -252,7 +277,7 @@ export class LiveSchedules implements AttentionPort {
     summaries(): readonly ScheduleSummary[] {
         return this.#summaries;
     }
-    /** Ask the broker for every page of the list, and of what it kept for the owner. */
+    /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. */
     async refresh(): Promise<void> {
         const summaries: ScheduleSummary[] = [];
         let after: string | null = null;
@@ -278,25 +303,39 @@ export class LiveSchedules implements AttentionPort {
                 break;
             after = outcome.next;
         }
+        const hooks: HeldHook[] = [];
+        after = null;
+        for (;;) {
+            const outcome = await this.#ask(after === null ? { op: 'list-held-hooks' } : { op: 'list-held-hooks', after });
+            // As with what was kept: the rest is shown without them.
+            if (outcome?.result !== 'held-hooks')
+                break;
+            hooks.push(...outcome.hooks);
+            if (typeof outcome.next !== 'string')
+                break;
+            after = outcome.next;
+        }
         this.#summaries = summaries;
         this.#jobs = summaries.map(jobOf);
         this.#parked = parked;
+        this.#hooks = hooks;
         this.#changed();
     }
-    /** Runs held for the owner, cut short by a stop or stopped for a secret, then results kept: each with what the owner can do. */
+    /** Runs held for the owner, cut short by a stop or stopped for a secret, then what's on hold that starts on an event, then results kept: each with what the owner can do. */
     items(): readonly AttentionItem[] {
         const title = (scheduleId: string): string => this.#jobs.find(job => job.id === scheduleId)?.title ?? 'Scheduled work';
         const held = this.#summaries.flatMap(summary => summary.held
-            ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: heldDetail(summary.held), when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
+            ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${alsoHas(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
             : []);
+        const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));
-        return [...held, ...kept];
+        return [...held, ...hooks, ...kept];
     }
-    /** Do `action` about the item `id`: run a held fire again, resolve it, or dismiss a kept result. */
+    /** Do `action` about the item `id`: run a held fire again, resolve it or what starts on an event, or dismiss a kept result. */
     async act(id: string, action: AttentionAction): Promise<CommandResult> {
         const [kind, target] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
         const op: ScheduleOp | undefined = kind === 'held' && action === 'retry' ? { op: 'retry', id: target }
-            : kind === 'held' && action === 'resolve' ? { op: 'resolve', id: target }
+            : (kind === 'held' || kind === 'hook') && action === 'resolve' ? { op: 'resolve', id: target }
                 : kind === 'parked' && action === 'dismiss' ? { op: 'dismiss', id: target }
                     : undefined;
         if (op === undefined)
@@ -304,7 +343,7 @@ export class LiveSchedules implements AttentionPort {
         const outcome = await this.#change(op);
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
-        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: 'Running it again now.', resolved: 'Marked resolved. Its schedule goes on as planned.', dismissed: 'Dismissed.' };
+        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: 'Running it again now.', resolved: kind === 'hook' ? 'Marked resolved. It starts again on its next event.' : 'Marked resolved. Its schedule goes on as planned.', dismissed: 'Dismissed.' };
         const message = done[outcome.result];
         if (message !== undefined || outcome.result === 'not-found') {
             await this.refresh();

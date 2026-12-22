@@ -666,7 +666,9 @@ impl BrowserBoard {
     /// [`BrowserBoard::hand_back`]; [`InputRefusal::Browser`] when the
     /// browser didn't do it. One that answers out of turn, or not at all,
     /// is closed: it isn't trusted with another command. So is one that says
-    /// it's gone, as it would to every command after.
+    /// it's gone, as it would to every command after. One closed for want of
+    /// memory says that instead, by the kernel's count and never by what its
+    /// controller said (#1352).
     pub fn input(&self, session_id: &str, input: &OwnerInput) -> Result<(), InputRefusal> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let watched = sessions
@@ -684,9 +686,7 @@ impl BrowserBoard {
         let mut slot = browser.lock().unwrap_or_else(PoisonError::into_inner);
         let jpeg = match slot.as_mut().map(|browser| browser.command(&command)) {
             Some(Ok(BrowserReply::Frame { jpeg })) => jpeg,
-            Some(Ok(BrowserReply::Failed { failure }))
-                if failure != BrowserFailure::BrowserGone =>
-            {
+            Some(Ok(BrowserReply::Failed { failure })) if !crate::browser_ops::ends(failure) => {
                 return Err(InputRefusal::Browser(failure));
             }
             None => return Err(InputRefusal::Browser(BrowserFailure::BrowserGone)),
@@ -705,13 +705,17 @@ impl BrowserBoard {
                     session = session_id,
                     "the browser took no more of the owner's input: closed"
                 );
+                let mut out_of_memory = false;
                 if let Some(broken) = slot.take() {
                     // Said before it's closed, which can take a while: the
                     // agent's next op waits on the slot, and then reads it.
-                    self.broke_under_input(session_id, broken.ran_out_of_memory());
+                    out_of_memory = broken.ran_out_of_memory();
+                    self.broke_under_input(session_id, out_of_memory);
                     broken.finish();
                 }
-                return Err(InputRefusal::Browser(BrowserFailure::BrowserGone));
+                return Err(InputRefusal::Browser(crate::browser_ops::gone(
+                    out_of_memory,
+                )));
             }
         };
         drop(slot);
@@ -1156,6 +1160,7 @@ mod tests {
         reply: Result<BrowserReply, String>,
         sent: Arc<Mutex<Vec<BrowserCommand>>>,
         closed: Arc<AtomicBool>,
+        out_of_memory: bool,
     }
 
     impl crate::browser_ops::Browser for Scripted {
@@ -1168,7 +1173,7 @@ mod tests {
         }
 
         fn ran_out_of_memory(&self) -> bool {
-            false
+            self.out_of_memory
         }
 
         fn finish(self: Box<Self>) {
@@ -1187,6 +1192,7 @@ mod tests {
             reply,
             sent: Arc::clone(&sent),
             closed: Arc::clone(&closed),
+            out_of_memory: false,
         });
         (Arc::new(Mutex::new(Some(browser))), sent, closed)
     }
@@ -1309,6 +1315,44 @@ mod tests {
             Err(InputRefusal::Browser(BrowserFailure::BrowserGone)),
             "closed, it takes nothing more"
         );
+    }
+
+    /// One closed under the owner's input says it was memory when the
+    /// kernel's count does, and never because its controller says so.
+    #[test]
+    fn the_owners_input_is_told_of_memory_by_the_count_alone() {
+        let (board, _) = watched();
+        let scroll = OwnerInput::Scroll { down: true };
+        for (id, said, out_of_memory, told) in [
+            (
+                "browser-o",
+                BrowserFailure::BrowserGone,
+                true,
+                BrowserFailure::OutOfMemory,
+            ),
+            (
+                "browser-p",
+                BrowserFailure::OutOfMemory,
+                false,
+                BrowserFailure::BrowserGone,
+            ),
+        ] {
+            let closed = Arc::new(AtomicBool::new(false));
+            let browser: Box<dyn crate::browser_ops::Browser> = Box::new(Scripted {
+                reply: Ok(BrowserReply::Failed { failure: said }),
+                sent: Arc::default(),
+                closed: Arc::clone(&closed),
+                out_of_memory,
+            });
+            let _stopped = board.begin(id, Sites::default(), Arc::new(Mutex::new(Some(browser))));
+            assert_eq!(board.take(id), Ok(()));
+            assert_eq!(
+                board.input(id, &scroll),
+                Err(InputRefusal::Browser(told)),
+                "{id}"
+            );
+            assert!(closed.load(Ordering::SeqCst), "{id}");
+        }
     }
 
     #[test]

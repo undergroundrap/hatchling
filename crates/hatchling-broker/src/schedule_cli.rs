@@ -15,7 +15,9 @@ use std::time::Duration;
 use hatchling_core::cli::EX_USAGE;
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::ui::{UI_SCHEMA_VERSION, UiAction, UiActionResult, UiRequest, UiResponse};
-use hatchling_core::{ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec};
+use hatchling_core::{
+    HeldHook, HookSource, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
+};
 
 /// Where `scripts/install.sh` has the broker put its API socket.
 pub const INSTALLED_API_SOCKET: &str = "/var/lib/hatchling/api.sock";
@@ -261,6 +263,9 @@ const fn refusal(reason: ScheduleRefusal) -> &'static str {
 /// What a listing with a schedule on hold ends with.
 const HELD: &str = "One that's held waits for you. `hatchling-broker schedule retry <id>` runs it again. `hatchling-broker schedule resolve <id>` lets it go without that: one that repeats carries on, and one that runs once is removed.";
 
+/// What a listing with a hook on hold ends with.
+const HELD_HOOK: &str = "`hatchling-broker schedule resolve <id>`, with the whole id, lets one that starts on an event start again.";
+
 /// How much of a schedule's id a listing shows, and enough to name it.
 const SHORT_ID: usize = 12;
 
@@ -355,7 +360,7 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
             short(id)
         )]),
         (Command::Resolve { id }, ScheduleResult::Resolved) => Ok(vec![format!(
-            "{} is off hold: one that repeats carries on, and one that runs once is gone.",
+            "{} is off hold: one that repeats or starts on an event carries on, and one that runs once is gone.",
             short(id)
         )]),
         (Command::Retry { id } | Command::Resolve { id }, ScheduleResult::NotFound) => {
@@ -407,6 +412,27 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
         )),
         (_, _) => Err(String::from("the broker answered with something else")),
     }
+}
+
+/// `hooks`, on hold, as lines for the person: each by its whole id, which is
+/// what names it.
+fn hook_lines(hooks: &[HeldHook]) -> Vec<String> {
+    hooks
+        .iter()
+        .map(|hook| {
+            let event = match &hook.source {
+                HookSource::ChannelMessage { channel } => format!("a message on {channel}"),
+                HookSource::ScheduleRunFinished { schedule_id } => {
+                    format!("the end of a run of {}", short(schedule_id))
+                }
+            };
+            format!(
+                "{}  On {event}  held: Hatchling stopped a run that tried to send a saved secret  (its task isn't shown: you didn't write it here)",
+                hook.id
+            )
+        })
+        .chain((!hooks.is_empty()).then(|| String::from(HELD_HOOK)))
+        .collect()
 }
 
 /// The API socket: `HATCHLING_API_SOCKET`, or the installed broker's.
@@ -483,10 +509,34 @@ fn list_all(path: &Path) -> Result<ScheduleResult, String> {
     }
 }
 
+/// Every hook on hold the broker at `path` lists, every page of it. None when
+/// it doesn't list them, as for a connection with less than the owner's
+/// grants: the schedules are listed all the same.
+fn hooks_on_hold(path: &Path) -> Vec<HeldHook> {
+    let mut all = Vec::new();
+    let mut after = None;
+    while let Ok(ScheduleResult::HeldHooks { hooks, next }) =
+        ask_at(path, |_| ScheduleOp::ListHeldHooks {
+            after: after.clone(),
+        })
+    {
+        all.extend(hooks);
+        if next.is_none() {
+            break;
+        }
+        after = next;
+    }
+    all
+}
+
 /// Connects to the API socket at `path` and carries out `command`.
 fn run(command: &Command, path: &Path) -> Result<Vec<String>, String> {
     match command {
-        Command::List => report(command, list_all(path)?),
+        Command::List => {
+            let mut lines = report(command, list_all(path)?)?;
+            lines.extend(hook_lines(&hooks_on_hold(path)));
+            Ok(lines)
+        }
         Command::Add { task, when } => report(
             command,
             ask_at(path, |grants| ScheduleOp::Create {
@@ -670,6 +720,7 @@ mod tests {
             when: cron("0 8 * * 1-5"),
             channel: String::from("local"),
             grants: Vec::new(),
+            grants_not_shown: 0,
             next_due: 1_790_000_000,
             held: stopped.map(|stopped| hatchling_core::HeldFire {
                 due: 1,
@@ -932,7 +983,11 @@ mod tests {
             assert!(said.unwrap_err().contains("doctor"));
             assert_eq!(op, Some(ScheduleOp::List { after: None }));
         }
-        let (listed, _) = asked(&Command::List, vec![held()]);
+        let none = || ScheduleResult::HeldHooks {
+            hooks: Vec::new(),
+            next: None,
+        };
+        let (listed, _) = asked(&Command::List, vec![held(), none()]);
         let listed = listed.unwrap();
         assert_eq!(listed.len(), 2, "{listed:?}");
         assert!(
@@ -943,7 +998,65 @@ mod tests {
             schedules: vec![summary(None, false)],
             next: None,
         };
-        assert_eq!(asked(&Command::List, vec![free]).0.unwrap().len(), 1);
+        assert_eq!(
+            asked(&Command::List, vec![free, none()]).0.unwrap().len(),
+            1
+        );
+    }
+
+    /// A hook on hold is listed after the schedules, every page of them, by
+    /// its whole id: what lets it go. One that isn't listed hides no
+    /// schedule (#1293).
+    #[test]
+    fn a_hook_on_hold_is_listed_and_let_go_from_a_shell() {
+        let schedules = || ScheduleResult::Listed {
+            schedules: vec![summary(None, false)],
+            next: None,
+        };
+        let page = |id: &str, source: HookSource, next: Option<&str>| ScheduleResult::HeldHooks {
+            hooks: vec![HeldHook {
+                id: id.to_owned(),
+                source,
+            }],
+            next: next.map(str::to_owned),
+        };
+        let message = HookSource::ChannelMessage {
+            channel: String::from("local"),
+        };
+        let finished = HookSource::ScheduleRunFinished {
+            schedule_id: String::from("sch-82d3c6215ca6"),
+        };
+        let first = "hk-0123456789abcdef";
+        let answers = vec![
+            schedules(),
+            page(first, message, Some(first)),
+            page("hk-2", finished, None),
+        ];
+        let (listed, last) = asked(&Command::List, answers);
+        let listed = listed.unwrap();
+        assert_eq!(listed.len(), 4, "{listed:?}");
+        let line = |at: usize| listed.get(at).unwrap().as_str();
+        assert!(line(1).starts_with("hk-0123456789abcdef  On a message on local  held: "));
+        assert!(line(2).starts_with("hk-2  On the end of a run of sch-82d3c621  held: "));
+        assert_eq!(line(3), HELD_HOOK);
+        assert_eq!(
+            last,
+            Some(ScheduleOp::ListHeldHooks {
+                after: Some(first.to_owned())
+            })
+        );
+        let answers = vec![schedules(), ScheduleResult::Denied];
+        assert_eq!(asked(&Command::List, answers).0.unwrap().len(), 1);
+
+        let resolve = parse(&args(&["resolve", first]), None).unwrap();
+        let (said, op) = asked(&resolve, vec![schedules(), ScheduleResult::Resolved]);
+        assert!(said.unwrap().concat().contains("is off hold"));
+        assert_eq!(
+            op,
+            Some(ScheduleOp::Resolve {
+                id: first.to_owned()
+            })
+        );
     }
 
     /// When the schedules can't be listed, a whole id still removes one:

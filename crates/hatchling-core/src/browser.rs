@@ -282,6 +282,10 @@ pub enum BrowserFailure {
     BadCommand,
     /// The page isn't on the origin a sign-in is for: nothing was filled.
     OtherOrigin,
+    /// The browser, or the page in it, was most likely stopped because the
+    /// computer ran out of memory. The broker's own word, from the kernel's
+    /// count of what it stopped: a controller that says it isn't believed.
+    OutOfMemory,
 }
 
 /// The field of a sign-in form a fill types into (WO-030).
@@ -972,6 +976,10 @@ mod tests {
                 failure: BrowserFailure::UnknownElement
             }),
             json!({"reply": "failed", "failure": "unknown_element"})
+        );
+        assert_eq!(
+            serde_json::to_value(BrowserFailure::OutOfMemory).unwrap(),
+            json!("out_of_memory")
         );
         assert_eq!(wire(&BrowserReply::Closed), json!({"reply": "closed"}));
         let unknown: Result<BrowserCommand, _> =

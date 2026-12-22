@@ -790,9 +790,11 @@ pub fn tool_of(request: &SessionRequest) -> Option<ToolUse> {
         SessionRequest::Goals(_) => ToolUse::GoalsWrite,
         SessionRequest::Query(_) => ToolUse::GoalsRead,
         SessionRequest::Schedule(ScheduleOp::Propose { .. }) => ToolUse::SchedulePropose,
-        SessionRequest::Schedule(ScheduleOp::List { .. } | ScheduleOp::ListParked { .. }) => {
-            ToolUse::ScheduleRead
-        }
+        SessionRequest::Schedule(
+            ScheduleOp::List { .. }
+            | ScheduleOp::ListParked { .. }
+            | ScheduleOp::ListHeldHooks { .. },
+        ) => ToolUse::ScheduleRead,
         SessionRequest::Schedule(_) => ToolUse::ScheduleWrite,
         SessionRequest::Hook(_) => ToolUse::Hook,
         SessionRequest::Artifact(_) => ToolUse::Artifact,
@@ -951,6 +953,7 @@ const fn schedule_ending(result: &ScheduleResult) -> Ending {
         | ScheduleResult::Resolved
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
+        | ScheduleResult::HeldHooks { .. }
         | ScheduleResult::Dismissed
         | ScheduleResult::KeepsRunning { .. } => Done,
     }

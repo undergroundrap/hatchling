@@ -9,6 +9,9 @@
 //! stopped for a secret is told of as it happens, so that hold waits for
 //! the week.
 //!
+//! A hook whose run was stopped for a secret is on hold the same way, and is
+//! counted and told of with them (#1293).
+//!
 //! When the schedules can't be read or written, as on a full disk or with
 //! one damaged record, none fires. A few looks in a row find that before
 //! it's told of, as one may be a passing error, and it's told of at most
@@ -62,7 +65,7 @@ const RUNS_AGAIN: &str = "What you scheduled can run again.";
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Count {
-    /// The schedules held.
+    /// The schedules and the hooks held.
     pub(crate) held: usize,
     /// Whether the schedules can't be read or written: then none fires.
     pub(crate) stuck: bool,
@@ -102,7 +105,7 @@ impl Trouble {
 pub(crate) struct HeldNotice {
     /// When they were last told, or nothing last waited, in Unix seconds.
     last: Option<i64>,
-    /// The schedules held when they were last told, and since.
+    /// What was held when they were last told, and since.
     seen: BTreeSet<String>,
     /// That none can fire.
     stuck: Trouble,
@@ -165,7 +168,7 @@ impl HeldNotice {
     /// Tells the owner of what's held in `waiting`, when it's time to.
     fn tell_held(&mut self, config: &Config, waiting: Waiting, now: i64) {
         let more = self.unseen(&waiting);
-        let told = words(waiting.held.len()).is_none_or(|text| {
+        let told = words(waiting.held.len(), waiting.hooks).is_none_or(|text| {
             let time = more || is_time(self.last, now, AGAIN_SECS);
             time && tell(config, &text)
         });
@@ -193,7 +196,7 @@ impl HeldNotice {
         };
     }
 
-    /// Whether a schedule is held that the owner doesn't know of.
+    /// Whether one is held that the owner doesn't know of.
     fn unseen(&self, waiting: &Waiting) -> bool {
         waiting
             .held
@@ -208,8 +211,23 @@ fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
     last.is_none_or(|last| now < last || now.saturating_sub(last) >= again)
 }
 
-/// What the owner is told of `held` schedules; nothing of none.
-fn words(held: usize) -> Option<String> {
+/// What the owner is told of `held` things on hold, `hooks` of them hooks,
+/// which can't be run again; nothing of none.
+fn words(held: usize, hooks: usize) -> Option<String> {
+    if hooks > 0 {
+        let which = if held == 1 {
+            String::from(
+                "One thing that starts on an event is on hold: it won't start until you look.",
+            )
+        } else {
+            format!(
+                "{held} things that run on their own are on hold: they won't run until you look."
+            )
+        };
+        return Some(format!(
+            "{which} Open the Schedule tab: Needs you says why, and what you can do."
+        ));
+    }
     let which = match held {
         0 => return None,
         1 => String::from("One thing you scheduled is on hold: it won't run until you look."),

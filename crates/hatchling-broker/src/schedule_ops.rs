@@ -46,7 +46,7 @@ use std::sync::{Mutex, PoisonError};
 use hatchling_channel::{ChannelId, LocalHub, Message, SenderId};
 use hatchling_core::ui::{MAX_MISSED_COUNTED, MissedFire};
 use hatchling_core::{
-    FeedSpec, HeldFire, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
+    FeedSpec, HeldFire, HeldHook, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
     ScheduleSummary, SecretName,
 };
@@ -418,9 +418,11 @@ impl<'k> SealedScheduleStore<'k> {
             .collect()
     }
 
-    /// What waits for the owner: the schedules held, and how many records
-    /// can't be read. One damaged record stops every schedule, as the store
-    /// doesn't load with it ([`missing`]), but not this.
+    /// What waits for the owner: the schedules and the hooks held, and how
+    /// many schedules' records can't be read. One damaged record stops every
+    /// schedule, as the store doesn't load with it ([`missing`]), but not
+    /// this. A damaged list of hooks stops no schedule, so it isn't counted
+    /// as that: the log says it, as the next event comes in.
     ///
     /// # Errors
     ///
@@ -446,7 +448,45 @@ impl<'k> SealedScheduleStore<'k> {
                 Err(error) => return Err(error),
             }
         }
+        let hooks = match Self::hooks_held(&vault) {
+            Ok(hooks) => hooks,
+            Err(error) if damaged(&error) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        waiting.hooks = hooks.len();
+        // The owner was told as the run that held it was stopped.
+        waiting
+            .held
+            .extend(hooks.into_iter().map(|hook| (hook.id, true)));
         Ok(waiting)
+    }
+
+    /// The hooks held for the owner, in id order: each starts nothing until
+    /// they resolve it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn held_hooks(&self) -> Result<Vec<Hook>, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::hooks_held(&self.vault()?)
+    }
+
+    /// As [`Self::held_hooks`]. One whose record is damaged is passed over,
+    /// as it's not known to be held, and the others are.
+    fn hooks_held(vault: &SealedVault<'_>) -> Result<Vec<Hook>, Error> {
+        let index: Vec<String> = read_json(vault, HOOK_INDEX)?.unwrap_or_default();
+        let mut held = Vec::new();
+        for id in index {
+            match read_json::<Hook>(vault, &hook_entry_name(&id)) {
+                Ok(Some(hook)) if hook.held => held.push(hook),
+                Ok(_) => {}
+                Err(error) if damaged(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        held.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(held)
     }
 
     /// The due time of the fire held for the owner on `id`, if it has one:
@@ -765,9 +805,11 @@ fn record(vault: &SealedVault<'_>, id: &str) -> Result<Schedule, Error> {
 /// What waits for the owner in the schedule store.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Waiting {
-    /// Each schedule held, by its id, and whether the owner was told as it
-    /// happened: its own run stopped for a secret is.
+    /// Each schedule and each hook held, by its id, and whether the owner
+    /// was told as it happened: its own run stopped for a secret is.
     pub(crate) held: Vec<(String, bool)>,
+    /// How many of those are hooks.
+    pub(crate) hooks: usize,
     /// How many records can't be read.
     pub(crate) damaged: usize,
 }
@@ -1124,6 +1166,7 @@ pub fn handle_schedule_op(
         ScheduleOp::Resolve { .. }
         | ScheduleOp::Retry { .. }
         | ScheduleOp::ListParked { .. }
+        | ScheduleOp::ListHeldHooks { .. }
         | ScheduleOp::Dismiss { .. }
         | ScheduleOp::KeepRunning { .. }
             if caller != Creator::Owner || !config.scheduler.enabled() =>
@@ -1151,6 +1194,7 @@ pub fn handle_schedule_op(
             "dismiss",
         ),
         ScheduleOp::ListParked { after } => list_parked(config, key, after.as_deref()),
+        ScheduleOp::ListHeldHooks { after } => list_held_hooks(config, key, after.as_deref()),
         // A proposal is put to the owner, which takes the session's task:
         // the session itself does that ([`crate::schedule_proposals`]).
         ScheduleOp::Propose { .. } => ScheduleResult::Denied,
@@ -1239,6 +1283,49 @@ fn list_parked(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> S
     }
 }
 
+/// One page of the hooks held for the owner, in id order, after `after`,
+/// bounded as every multi-item reply is ([`hatchling_memory::paging`]).
+fn list_held_hooks(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> ScheduleResult {
+    let held = match SealedScheduleStore::new(&config.scheduler.root, key).held_hooks() {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::error!(%error, "schedule store failed on the held hooks");
+            return ScheduleResult::ScheduleError;
+        }
+    };
+    let shown = held
+        .into_iter()
+        .filter(|hook| after.is_none_or(|after| hook.id.as_str() > after))
+        .map(|hook| HeldHook {
+            id: hook.id,
+            source: hook.source,
+        })
+        .collect();
+    hooks_page_of(shown, hatchling_memory::paging::PAGE_BUDGET_BYTES)
+}
+
+/// The first page of `hooks` within `budget_bytes`, as [`page_of`].
+fn hooks_page_of(mut hooks: Vec<HeldHook>, budget_bytes: usize) -> ScheduleResult {
+    let records = hooks.iter().map(|shown| {
+        serde_json::to_string(shown)
+            .map(|json| (json, shown.id.clone()))
+            .map_err(|_| hatchling_memory::Error::Corrupt)
+    });
+    match hatchling_memory::paging::page(records, budget_bytes) {
+        Ok(page) => {
+            hooks.truncate(page.items_json.len());
+            ScheduleResult::HeldHooks {
+                hooks,
+                next: page.next,
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "the held hooks could not be paged");
+            ScheduleResult::ScheduleError
+        }
+    }
+}
+
 /// One page of the schedules `caller`, holding `grants`, may see.
 ///
 /// Those are the ones it reaches ([`Creator::reaches`]) whose every
@@ -1255,6 +1342,37 @@ pub fn list_schedules(
     after: Option<&str>,
     caller: Creator,
 ) -> ScheduleResult {
+    schedules_page(config, key, grants, after, caller, |shown| {
+        shown.grants_not_shown == 0
+    })
+}
+
+/// As [`list_schedules`] for the owner's own app, holding `grants`: one on
+/// hold is listed too when it has a grant the app lacks, without that grant
+/// and saying how many aren't shown (#1293). The owner is told in their chat
+/// how many are on hold, so each has to be found. No other caller is told
+/// of one it couldn't see.
+pub(crate) fn list_for_the_owner(
+    config: &Config,
+    key: &dyn OpensStores,
+    grants: &BTreeSet<ScheduleGrant>,
+    after: Option<&str>,
+) -> ScheduleResult {
+    schedules_page(config, key, grants, after, Creator::Owner, |shown| {
+        shown.grants_not_shown == 0 || shown.held.is_some()
+    })
+}
+
+/// One page, after `after`, of the schedules `caller` reaches that `lists`
+/// wants, each with those of its grants that are in `grants`.
+fn schedules_page(
+    config: &Config,
+    key: &dyn OpensStores,
+    grants: &BTreeSet<ScheduleGrant>,
+    after: Option<&str>,
+    caller: Creator,
+    lists: impl Fn(&ScheduleSummary) -> bool,
+) -> ScheduleResult {
     if !config.scheduler.enabled() {
         return ScheduleResult::Denied;
     }
@@ -1268,12 +1386,16 @@ pub fn list_schedules(
     let mut visible: Vec<ScheduleSummary> = schedules
         .iter()
         .filter(|schedule| caller.reaches(schedule.creator))
-        .filter(|schedule| {
-            let mut asked = schedule.grants.iter().filter(|grant| !retired(grant));
-            asked.all(|grant| grants.contains(grant))
-        })
         .filter(|schedule| after.is_none_or(|after| schedule.id.as_str() > after))
-        .map(summary)
+        .map(|schedule| {
+            let mut shown = summary(schedule);
+            let all = shown.grants.len();
+            shown.grants.retain(|grant| grants.contains(grant));
+            let left_out = all.saturating_sub(shown.grants.len());
+            shown.grants_not_shown = u32::try_from(left_out).unwrap_or(u32::MAX);
+            shown
+        })
+        .filter(lists)
         .collect();
     visible.sort_by(|a, b| a.id.cmp(&b.id));
     page_of(visible, hatchling_memory::paging::PAGE_BUDGET_BYTES)
@@ -1327,6 +1449,7 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
             .filter(|grant| !retired(grant))
             .cloned()
             .collect(),
+        grants_not_shown: 0,
         next_due: schedule.next_due,
         task: schedule.task_shown.then(|| schedule.task.clone()),
         keeps_running: schedule.keeps_running,
@@ -2069,7 +2192,7 @@ fn with_services<L: Launcher, T>(
 }
 
 /// Whether a fire in `state` is held for the owner: of unknown outcome, or
-/// its run stopped for a secret.
+/// held for a run that was stopped.
 const fn held_state(state: &OccurrenceState) -> bool {
     matches!(
         state,
@@ -2622,6 +2745,7 @@ mod tests {
                 when: schedule.when.clone(),
                 channel: String::from("local"),
                 grants: schedule.grants.clone(),
+                grants_not_shown: 0,
                 next_due: 42,
                 held: None,
                 task: None,
@@ -2683,6 +2807,7 @@ mod tests {
             },
             channel: String::from("local"),
             grants: Vec::new(),
+            grants_not_shown: 0,
             next_due: 0,
             held: None,
             task: None,
@@ -3340,6 +3465,70 @@ mod tests {
         assert!(!SealedScheduleStore::drop_schedule(&vault, "sch-cadence").unwrap());
         let _ = std::fs::remove_dir_all(&root);
         assert!(missing("sch-x").to_string().contains("record is missing"));
+    }
+
+    /// The hooks on hold are listed for the owner alone, each by its id and
+    /// its event, never its task; one that isn't on hold isn't. A page says
+    /// where the next begins (#1293).
+    #[test]
+    fn the_owner_lists_the_hooks_on_hold() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("owner-hooks");
+        config.scheduler.root = dir.0.join("schedules");
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let list = |after: Option<&str>, caller: Creator| {
+            let after = after.map(str::to_owned);
+            let op = ScheduleOp::ListHeldHooks { after };
+            handle_schedule_op(&config, &master, &op, now, caller)
+        };
+        let local = HookSource::ChannelMessage {
+            channel: String::from("local"),
+        };
+        for id in ["hk-c", "hk-a", "hk-b"] {
+            let hook = Hook {
+                id: id.to_owned(),
+                source: local.clone(),
+                task: String::from("the task text"),
+                grants: Vec::new(),
+                channel: String::from("local"),
+                held: false,
+            };
+            assert!(store.insert_hook(&hook).unwrap());
+        }
+        let page = |ids: &[&str], next: Option<&str>| ScheduleResult::HeldHooks {
+            hooks: ids
+                .iter()
+                .map(|id| HeldHook {
+                    id: (*id).to_owned(),
+                    source: local.clone(),
+                })
+                .collect(),
+            next: next.map(str::to_owned),
+        };
+        assert_eq!(list(None, Creator::Owner), page(&[], None));
+        assert!(store.hold_hook("hk-c").unwrap());
+        assert!(store.hold_hook("hk-a").unwrap());
+        assert_eq!(list(None, Creator::Owner), page(&["hk-a", "hk-c"], None));
+        assert_eq!(list(Some("hk-a"), Creator::Owner), page(&["hk-c"], None));
+        assert_eq!(list(None, Creator::Agent), ScheduleResult::Denied);
+
+        let ScheduleResult::HeldHooks { hooks, .. } = list(None, Creator::Owner) else {
+            unreachable!("listed above");
+        };
+        let one = serde_json::to_string(hooks.first().unwrap()).unwrap();
+        let cost = hatchling_memory::reply_encoded_len(one.as_bytes()).unwrap() + 1;
+        assert_eq!(
+            hooks_page_of(hooks.clone(), 2 * cost),
+            page(&["hk-a", "hk-c"], None)
+        );
+        assert_eq!(
+            hooks_page_of(hooks, 2 * cost - 1),
+            page(&["hk-a"], Some("hk-a"))
+        );
+        std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
+        assert_eq!(list(None, Creator::Owner), ScheduleResult::ScheduleError);
     }
 
     /// A scheduler config in a scratch directory with two hourly schedules,

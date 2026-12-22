@@ -360,9 +360,10 @@ pub enum OccurrenceState {
         /// Whether its run had been started.
         started: bool,
     },
-    /// Held because a run was stopped for trying to send a secret Hatchling
-    /// keeps: this fire's own run, its result kept for the owner, or, for a
-    /// follow-up not yet run, the run that asked for it. A schedule fires
+    /// Held because a run was stopped: this fire's own, for trying to send a
+    /// secret Hatchling keeps, its result kept for the owner, or, for a
+    /// follow-up not yet run, the run that asked for it, whatever stopped it
+    /// (a secret, the owner, or their pause). A schedule fires
     /// again on its own, and each fire is another run of tries, so it's
     /// never run again on its own: as with [`Self::Unknown`], it holds its
     /// schedule until the owner marks it resolved or retries it.
