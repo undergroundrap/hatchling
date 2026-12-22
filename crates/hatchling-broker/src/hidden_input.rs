@@ -151,6 +151,7 @@ pub(crate) fn line(
     loop {
         let arrived = match input.fill_buf() {
             Ok(arrived) => arrived,
+            // retry-unbounded: it waits for the owner's keys, however long that takes.
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };

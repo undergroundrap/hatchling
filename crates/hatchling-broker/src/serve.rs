@@ -88,6 +88,11 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // The vault is unlocked: the room disk opens, made first if there's
     // none. One that can't turns the room off, and the agent talks.
     crate::room_disk::remember_start(crate::room_disk::open_at_start(crate::spawner::spawner()));
+    // Whether its image can start here is looked at now, while this may
+    // still read the image's admission record: the agent is offered its
+    // computer only where it can (#549).
+    let cgroup = crate::cell::env_value(std::env::var(env::HATCHLING_CELL_CGROUP.name));
+    crate::room_launch::remember_start(crate::room_launch::missing_here(cgroup.is_some()));
     // Load skills before binding, before any session can name one:
     // each is verified, pinned, and registered, or refused loudly on
     // its own. A broken skill never stops the broker; it never runs.

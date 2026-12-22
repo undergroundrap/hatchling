@@ -913,9 +913,9 @@ fn a_computer_is_offered_only_to_a_chat_with_the_room_open() {
     );
 }
 
-/// There is a Room to offer where there is a spawner and its room disk
-/// is open with nothing turning the room off; with no spawner the disk
-/// isn't asked after.
+/// The room disk is open where there is a spawner and it says so, with
+/// nothing turning the room off; with no spawner the disk isn't asked
+/// after.
 #[test]
 fn a_room_is_open_with_a_spawner_and_an_open_disk() {
     use hatchling_core::ui::RoomDiskOff;
@@ -949,6 +949,59 @@ fn a_room_is_open_with_a_spawner_and_an_open_disk() {
     assert!(!asked.get(), "with no spawner, nothing is asked of one");
     // This process has no spawner: it has no Room to offer.
     assert!(!open());
+}
+
+/// A Room that couldn't start as the broker did is never offered, whatever
+/// stopped it, nor is one nothing looked at; what the start found is kept,
+/// and a later look doesn't take its place (#549). (Each in a child: it's
+/// kept once a process.)
+#[test]
+fn a_room_that_cant_start_is_never_offered() {
+    use crate::room_launch::{RoomMissing, could_start, remember_start};
+    const CHILD: &str = "HATCHLING_TEST_ROOM_MISSING_CHILD";
+    let starts = [
+        ("arch", Some(RoomMissing::Arch)),
+        ("admission", Some(RoomMissing::Admission)),
+        ("image", Some(RoomMissing::Image)),
+        ("cgroup", Some(RoomMissing::Cgroup)),
+        ("nothing", None),
+    ];
+    if let Ok(name) = std::env::var(CHILD) {
+        assert!(!could_start(), "before anything looked");
+        let missing = starts.iter().find(|(start, _)| *start == name).unwrap().1;
+        remember_start(missing);
+        let other = missing.xor(Some(RoomMissing::Image));
+        assert_ne!(missing.is_none(), other.is_none());
+        remember_start(other);
+        assert_eq!(could_start(), missing.is_none(), "{name} missing");
+        return;
+    }
+    for (name, _) in starts {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "room_ops::tests::a_room_that_cant_start_is_never_offered",
+                "--nocapture",
+            ])
+            .env(CHILD, name)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{name}: {said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    // It has to be able to start, and its disk to be open.
+    assert!(can_open(true, || true));
+    assert!(!can_open(true, || false));
+    let asked = std::cell::Cell::new(false);
+    assert!(!can_open(false, || {
+        asked.set(true);
+        true
+    }));
+    assert!(!asked.get(), "the spawner is asked nothing");
 }
 
 /// The wait a session names is never longer than the longest.

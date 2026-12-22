@@ -17,6 +17,12 @@
 # failure stops it, and it says which. It cleans up after itself whatever
 # happens: the mount, the mapping, and its own directory.
 set -euo pipefail
+# It takes no argument, and changes nothing when given one (#1274).
+case "$*" in
+    "") ;;
+    -h | --help) sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+    *) echo "usage: $0 (no arguments; --help says what it does)" >&2; exit 64 ;;
+esac
 
 fail() { echo "room disk probe: FAILED: $*" >&2; exit 1; }
 say() { echo "== $*"; }

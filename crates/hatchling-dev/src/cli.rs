@@ -40,7 +40,7 @@ pub fn help() -> String {
     render_help(
         "hatchling-dev",
         "[command] | --help | -h",
-        "Development-only checks; never part of the shipped runtime.\nCommands:\n  audit                         fast checks (the default)\n  mutants                       mutation gate\n  mutants-cached                mutation gate with the content-hash cache\n  coverage                      coverage gate\n  seed-cache --from <file> --out <file>\n  preflight --base <commit> [--root <directory>]\n  protocol-schema [--write]      verify or generate the protocol schema\n  seed-check                    verify the fixed cache fixture",
+        "Development-only checks; never part of the shipped runtime.\nCommands:\n  audit                         fast checks (the default)\n  mutants                       mutation gate\n  mutants-cached                mutation gate with the content-hash cache\n  coverage                      coverage gate\n  seed-cache --from <file> --out <file>\n  preflight --base <commit> [--root <directory>]\n  protocol-schema [--write]      verify or generate the protocol schema\n  your-security [--write]        verify or generate the app's security page\n  seed-check                    verify the fixed cache fixture",
         crate::environment::ENVIRONMENT,
     )
 }
@@ -50,7 +50,9 @@ fn valid_args(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         None => true,
         Some("audit" | "mutants" | "mutants-cached" | "coverage" | "seed-check") => rest.is_empty(),
-        Some("protocol-schema") => rest.is_empty() || matches!(rest, [flag] if flag == "--write"),
+        Some("protocol-schema" | "your-security") => {
+            rest.is_empty() || matches!(rest, [flag] if flag == "--write")
+        }
         Some("seed-cache") => flags_valid(rest, &["--from", "--out"], &["--from", "--out"]),
         Some("preflight") => flags_valid(rest, &["--base", "--root"], &["--base"]),
         Some(_) => false,
@@ -115,6 +117,7 @@ mod tests {
             "seed-cache",
             "preflight",
             "protocol-schema",
+            "your-security",
             "seed-check",
         ] {
             assert!(text.contains(command), "{command}");
@@ -137,6 +140,8 @@ mod tests {
             args(&["seed-check"]),
             args(&["protocol-schema"]),
             args(&["protocol-schema", "--write"]),
+            args(&["your-security"]),
+            args(&["your-security", "--write"]),
             args(&["seed-cache", "--out", "out", "--from", "in"]),
             args(&["preflight", "--base", "main"]),
             args(&["preflight", "--root", "/work", "--base", "main"]),
@@ -151,6 +156,7 @@ mod tests {
             args(&["coverage", "extra"]),
             args(&["seed-check", "extra"]),
             args(&["protocol-schema", "--unknown"]),
+            args(&["your-security", "--unknown"]),
             args(&["seed-cache", "--from", "in"]),
             args(&["preflight", "--root", "/work"]),
         ] {

@@ -77,15 +77,22 @@ const SAID: Readonly<Record<Exclude<KeptResult['result'], 'listed' | 'forgotten'
 };
 const REFUSED = 'This connection may not change your memory.';
 const UNEXPECTED = 'Hatchling answered with something else, so nothing is confirmed. Check your memory again.';
-/** The words that title an entry: its first line, cut at a word near 60 characters. */
+/** The characters drawn as nothing, or that change what's around them unseen: the ones the broker's `hidden` names (`recall_index.rs`). */
+const HIDDEN = /[\u{AD}\u{34F}\u{61C}\u{115F}\u{1160}\u{17B4}\u{17B5}\u{180B}-\u{180F}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{206F}\u{3164}\u{FE00}-\u{FE0F}\u{FEFF}\u{FFA0}\u{FFF0}-\u{FFFB}\u{13430}-\u{1343F}\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/gu;
+/**
+ * The words that title an entry, cut as the broker's `title_of` cuts them
+ * (#1188): its first line, without hidden characters, at a word near 60
+ * characters. Counted in whole characters, so an emoji is never split.
+ */
 export function titleOf(content: string): string {
-    const end = content.indexOf('\n');
-    const line = (end === -1 ? content : content.slice(0, end)).trim();
-    if (line.length <= 60)
+    const end = content.search(/[\n\r\u2028\u2029]/);
+    const line = (end === -1 ? content : content.slice(0, end)).replace(HIDDEN, '').replace(/\p{Cc}/gu, ' ').trim();
+    const characters = Array.from(line);
+    if (characters.length <= 60)
         return line;
-    const cut = line.slice(0, 60);
+    const cut = characters.slice(0, 60);
     const space = cut.lastIndexOf(' ');
-    return `${(space > 20 ? cut.slice(0, space) : cut).trimEnd()}…`;
+    return `${(space > 20 ? cut.slice(0, space) : cut).join('').trimEnd()}…`;
 }
 /** What's kept, as the Memory page shows it. */
 export function entryOf(kept: Kept): MemoryEntry {

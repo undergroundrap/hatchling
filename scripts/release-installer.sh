@@ -8,6 +8,7 @@
 #
 #   scripts/release-installer.sh <out-dir> <tag>
 set -eu
+case "${1:-}" in -h|--help) sed -n '2,/^set -eu/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac
 [ $# = 2 ] || { echo "usage: scripts/release-installer.sh <out-dir> <tag>" >&2; exit 64; }
 OUT=$1 TAG=$2
 case "$TAG" in

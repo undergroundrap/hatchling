@@ -1010,8 +1010,9 @@ impl<'a> SealedVault<'a> {
 
     /// [`store`](Self::store), logged at debug: for a store that keeps one
     /// thing as many entries (the Library's chunks), whose caller logs the
-    /// thing once. Never for a store of secrets, whose every write is
-    /// logged.
+    /// thing once, or for an entry written each minute as routine (the
+    /// background clock's). Never for a store of secrets, whose every write
+    /// is logged.
     ///
     /// # Errors
     ///

@@ -1353,7 +1353,11 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
 pub(crate) trait Inbox {
     /// The turn one file in at a time is held by.
     fn turn(&self) -> &'static crate::file_in::Turns;
-    /// Whether the Room's disk is open, so a file may be put.
+    /// Whether there is a Room for the agent to read a file in, so one may
+    /// be put.
+    fn read_by_the_agent(&self) -> bool;
+    /// Whether the Room's disk is open, so the inbox can be listed, and a
+    /// file taken out, even where the Room can't start.
     fn open(&self) -> bool;
     /// Puts `bytes` in the inbox, named for `stem`: its name.
     fn put(&self, stem: &str, bytes: &[u8]) -> Result<String, String>;
@@ -1379,8 +1383,12 @@ impl Inbox for SpawnedInbox<'_> {
         &crate::file_in::SENDING
     }
 
-    fn open(&self) -> bool {
+    fn read_by_the_agent(&self) -> bool {
         crate::room_ops::open()
+    }
+
+    fn open(&self) -> bool {
+        crate::room_ops::disk_open()
     }
 
     fn put(&self, stem: &str, bytes: &[u8]) -> Result<String, String> {
@@ -1454,7 +1462,7 @@ impl<'a> Ops<'a> {
             if chat_id != LOCAL_CHAT {
                 return refused(ActionRefusal::BadRequest);
             }
-            if !inbox.open() {
+            if !inbox.read_by_the_agent() {
                 return not(FileInRefusal::NoRoom);
             }
             let Ok(upload_id) = crate::approval::random_hex("file-") else {
@@ -6475,6 +6483,7 @@ mod tests {
     /// A stand-in for the Room's inbox: what it was given, and what it
     /// says.
     struct Stand {
+        starts: bool,
         open: bool,
         held: Mutex<Vec<(String, String, Vec<u8>)>>,
         says: Option<String>,
@@ -6487,6 +6496,7 @@ mod tests {
     impl Stand {
         fn new() -> Self {
             Self {
+                starts: true,
                 open: true,
                 held: Mutex::new(Vec::new()),
                 says: None,
@@ -6510,6 +6520,10 @@ mod tests {
     impl Inbox for Stand {
         fn turn(&self) -> &'static crate::file_in::Turns {
             self.turn
+        }
+
+        fn read_by_the_agent(&self) -> bool {
+            self.starts && self.open
         }
 
         fn open(&self) -> bool {
@@ -7054,6 +7068,44 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// A Room that can't start is given no file, and what's in its inbox is
+    /// still the owner's to see and take out (#549).
+    #[test]
+    fn a_room_that_cant_start_keeps_its_inbox_and_takes_no_more() {
+        let config = owner_config(Some("/srv/hatchling/schedules"));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let mut sending = Sending::default();
+        let inbox = Stand {
+            starts: false,
+            ..Stand::new()
+        };
+        inbox.put("a.txt", b"x").unwrap();
+        let mut told = |action| ops.files(&action, &mut sending, &inbox).0;
+        assert_eq!(
+            told(begin_file("b.txt", 1)),
+            UiActionResult::FileInRefused {
+                reason: FileInRefusal::NoRoom
+            }
+        );
+        let name = String::from("0001-a.txt");
+        assert_eq!(
+            told(UiAction::ListInbox {}),
+            UiActionResult::Inbox {
+                files: vec![InboxFile {
+                    name: name.clone(),
+                    bytes: 1
+                }]
+            }
+        );
+        assert_eq!(
+            told(UiAction::RemoveInboxFile { name: name.clone() }),
+            UiActionResult::InboxFileRemoved { name }
+        );
+        assert!(inbox.names().is_empty());
     }
 
     /// A call (WO-049) is the owner's alone, in their own chat, and needs a

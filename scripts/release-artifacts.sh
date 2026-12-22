@@ -32,6 +32,7 @@
 # the same bytes. It needs Node 22 and npm; the app's only dependency is
 # TypeScript, which builds it.
 set -euo pipefail
+case "${1:-}" in -h | --help) sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac
 [ $# = 2 ] && { [ "$1" = build ] || [ "$1" = sbom ] || [ "$1" = ui ]; } \
   || { echo "usage: scripts/release-artifacts.sh build|sbom|ui <out dir>" >&2; exit 64; }
 mode=$1

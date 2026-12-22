@@ -87,7 +87,10 @@ $configured = 'p=/etc/hatchling/hatchling.env; test -f $p && ! (' +
     'grep -qx HATCHLING_SCHEDULER_MODEL_ENDPOINT= $p && grep -qx HATCHLING_SCHEDULER_MODEL_NAME= $p && ' +
     'test $(grep -cE ''^[[:space:]]*HATCHLING_SCHEDULER_MODEL_(ENDPOINT|NAME)[[:space:]]*='' $p) = 2) && echo yes'
 $updating = (Get-FromWsl $Distro @('sh', '-c', $configured)) -eq 'yes'
-if (-not $updating -and (Get-FromWsl $Distro @('sh', '-c', 'test -d /sys/fs/cgroup/system.slice/hatchling.service && echo yes')) -eq 'yes') {
+# WSL's distros share one tree of control groups, and a stopped or deleted
+# distro leaves its Hatchling's there, empty: only one with something running in
+# it is another copy (#1081).
+if (-not $updating -and (Get-FromWsl $Distro @('sh', '-c', 'grep -qsx ''populated 1'' /sys/fs/cgroup/system.slice/hatchling.service/cgroup.events && echo yes')) -eq 'yes') {
     Stop-Setup 'Another copy of Hatchling is running in a different WSL distro, and two can''t run at once. Stop that one first, then run this setup again. Nothing was installed.'
 }
 if ($updating -and $Version) {
