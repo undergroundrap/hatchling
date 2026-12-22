@@ -562,6 +562,19 @@ fn one_thats_stopped_isnt_speaking() {
     assert_eq!(cell.next(Duration::ZERO), Ok(None));
 }
 
+/// A speaking cell does for a call what it does.
+#[test]
+fn a_real_speaker_speaks_for_a_call() {
+    use crate::call_line::Speaks;
+    let mut cell = shell("printf '\\0\\0\\0\\0'; cat > /dev/null; true");
+    assert_eq!(Speaks::ready(&mut cell, SOON), Ok(true));
+    Speaks::say(&mut cell, "hi").unwrap();
+    assert!(cell.speaking());
+    assert_eq!(Speaks::next(&mut cell), Ok(None));
+    Speaks::stop(&mut cell).unwrap();
+    assert!(!cell.speaking() && !cell.over());
+}
+
 /// One that ends while nobody asks it anything: its hour was up, say.
 #[test]
 fn one_that_ends_between_answers_is_known_to_have() {

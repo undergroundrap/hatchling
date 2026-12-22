@@ -526,6 +526,44 @@ fn a_cell_that_stops_ends_the_call() {
     assert_eq!(it.step(20, Vec::new()), [over(CallOver::SpeakerStopped)]);
 }
 
+/// The listener's thread ends with what ends its cell, whatever it's still given.
+#[test]
+fn a_listener_that_stops_is_given_no_more() {
+    let (ready, is_ready) = channel();
+    let (words, has_words) = channel();
+    let (left, _gone) = channel();
+    let (give, given) = channel();
+    let (tells, told) = channel();
+    let listener = Hears {
+        ready: is_ready,
+        words: has_words,
+        gone: left,
+        asked: None,
+    };
+    ready.send(Ok(true)).unwrap();
+    words.send(Err(String::from("no"))).unwrap();
+    words.send(Ok(Heard::Words(String::from("late")))).unwrap();
+    give.send(tenth(3000)).unwrap();
+    give.send(tenth(3000)).unwrap();
+    drop(give);
+    listen(listener, &given, &tells, &AtomicBool::new(false));
+    drop(tells);
+    let told: Vec<Told> = told.iter().collect();
+    assert!(matches!(told.as_slice(), [Told::Ready, Told::Over(why)] if why == "no"));
+}
+
+/// A listening cell hears as a call has it.
+#[test]
+fn a_real_listener_hears_for_a_call() {
+    // Ready; then, given "\x02ab", the words "hi".
+    let script = "printf '\\0\\0\\0\\0'; head -c 6 > /dev/null; printf '\\3\\0\\0\\0\\0hi'; \
+                  cat > /dev/null; true";
+    let mut cell = ListenerCell::shell(script);
+    assert_eq!(Listens::ready(&mut cell, Duration::from_secs(20)), Ok(true));
+    let heard = Listens::hear(&mut cell, b"ab", &AtomicBool::new(false));
+    assert_eq!(heard, Ok(Some(Heard::Words(String::from("hi")))));
+}
+
 /// More said than the listener can keep up with ends the call.
 #[test]
 fn a_call_too_far_behind_is_over() {
