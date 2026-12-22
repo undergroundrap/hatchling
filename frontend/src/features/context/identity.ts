@@ -14,7 +14,7 @@ export function renderIdentity(ctx: AppContext): HTMLElement {
     const port = ctx.state.mode === 'live' ? ctx.memoryDetails : undefined;
     if (port) {
         // Connected (WO-059): the owner's memory, read from Hatchling when opened.
-        const cover = h('button', { class: 'identity-cover cover-memory', type: 'button', 'aria-label': 'Open MEMORY' }, h('span', { class: 'cover-heading' }, h('strong', {}, 'MEMORY'), h('span', {}, 'ACCESS WITH CARE')), h('span', { class: 'cover-footer' }, h('time', {}, port.newest() ?? ''), icon('heart', 19)));
+        const cover = h('button', { class: 'identity-cover cover-memory', type: 'button', 'aria-label': 'Open MEMORY', 'aria-description': `Access with care. ${port.newest() ?? ''}` }, h('span', { class: 'cover-heading' }, h('strong', {}, 'MEMORY'), h('span', {}, 'ACCESS WITH CARE')), h('span', { class: 'cover-footer' }, h('time', {}, port.newest() ?? ''), icon('heart', 19)));
         cover.addEventListener('click', () => { void openMemoryFile(ctx); });
         covers.append(cover);
         return h('div', { class: 'identity-panel' }, card, covers);
@@ -23,7 +23,7 @@ export function renderIdentity(ctx: AppContext): HTMLElement {
         const entry = ctx.state.memory.find((item) => item.id === `identity-${kind}`);
         if (!entry)
             continue;
-        const cover = h('button', { class: `identity-cover cover-${kind}`, type: 'button', 'aria-label': `Open ${entry.title}` }, h('span', { class: 'cover-heading' }, h('strong', {}, entry.title), h('span', {}, 'ACCESS WITH CARE')), h('span', { class: 'cover-footer' }, h('time', {}, entry.date), icon('heart', 19)));
+        const cover = h('button', { class: `identity-cover cover-${kind}`, type: 'button', 'aria-label': `Open ${entry.title}`, 'aria-description': `Access with care. ${entry.date}` }, h('span', { class: 'cover-heading' }, h('strong', {}, entry.title), h('span', {}, 'ACCESS WITH CARE')), h('span', { class: 'cover-footer' }, h('time', {}, entry.date), icon('heart', 19)));
         cover.addEventListener('click', () => ctx.openMemoryDocument(entry.id));
         covers.append(cover);
     }

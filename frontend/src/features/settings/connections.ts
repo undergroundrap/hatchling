@@ -48,7 +48,7 @@ export function connectorsTab(ctx: AppContext, nav: SettingsNavigation): HTMLEle
             for (const item of items) {
                 const copy = h('span', { class: 'setting-row-copy' }, h('span', {}, item.name), item.custom ? h('span', { class: 'setting-description' }, 'Custom') : null);
                 if (connected) {
-                    const row = h('button', { type: 'button', class: 'reference-setting-row connector-row', 'aria-label': `Manage ${item.name}`, 'data-connector': item.id }, providerMark(item.id, item.icon), copy, icon('chevron', 16));
+                    const row = h('button', { type: 'button', class: 'reference-setting-row connector-row', 'aria-label': `Manage ${item.name}`, 'aria-description': item.custom ? 'Custom' : null, 'data-connector': item.id }, providerMark(item.id, item.icon), copy, icon('chevron', 16));
                     row.addEventListener('click', () => nav.open('connector', item.id));
                     group.append(row);
                 }

@@ -43,7 +43,7 @@ button.reference-setting-row:hover { background: #ffffff08; }
 .settings-sample-options summary { cursor: pointer; }
 .settings-sample-options p { margin-top: 10px; }
 .secure-store-intro { display: flex; justify-content: space-between; align-items: center; gap: 14px; font-size: calc(14px * var(--ui-scale, 1)); line-height: calc(21px * var(--ui-scale, 1)); }
-.secure-store-intro > .button.primary { flex-shrink: 0; color: #07121c; background: var(--feed-link); border-radius: 99px; font-weight: 400; min-height: 32px; padding: 6px 14px; font-size: calc(14px * var(--ui-scale, 1)); }
+.secure-store-intro > .button.primary { flex-shrink: 0; color: var(--primary-text); background: var(--feed-link); border-radius: 99px; font-weight: 400; min-height: 32px; padding: 6px 14px; font-size: calc(14px * var(--ui-scale, 1)); }
 .credential-form { display: flex; flex-direction: column; gap: 12px; }
 .credential-fields { padding: 6px 18px; }
 .credential-row { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(0, 256px); gap: 12px; align-items: center; min-height: 52px; font-size: calc(14px * var(--ui-scale, 1)); }
@@ -56,7 +56,7 @@ button.reference-setting-row:hover { background: #ffffff08; }
 .credential-password .icon-button svg { width: 16px; height: 16px; }
 .credential-form .dialog-actions { margin-top: 0; padding: 0; }
 .credential-form .button { border-radius: 22px; font-size: calc(14px * var(--ui-scale, 1)); min-height: 36px; font-weight: 400; }
-.credential-form .primary { background: var(--feed-link); color: #081218; }
+.credential-form .primary { background: var(--feed-link); color: var(--primary-text); }
 .credential-safety { color: var(--context-muted); font-size: calc(11px * var(--ui-scale, 1)); line-height: calc(16px * var(--ui-scale, 1)); margin-top: 14px; }
 .credential-form > .button.link { align-self: flex-start; font-size: calc(12px * var(--ui-scale, 1)); padding-left: 0; color: var(--feed-link); }
 .permissions-stack { gap: 24px; }

@@ -41,6 +41,7 @@ import type { AppContext, LibraryFilter, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
 import { h, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
+import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
@@ -129,6 +130,7 @@ export class App implements AppContext {
     private lastViewportWidth = window.innerWidth;
     /** Where a call's note is while something covers the page it's on. */
     private readonly callRoot = h('div', { id: 'call-root' });
+    private readonly waiting = new WaitingCards();
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
         readonly chatSession?: ChatSessionPort;
@@ -149,9 +151,9 @@ export class App implements AppContext {
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
-        this.dialogs = new DialogManager(dialogRoot, this.acknowledgeVisible);
+        this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
-        dialogRoot.after(this.callRoot);
+        dialogRoot.after(this.callRoot, this.waiting.root);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
@@ -200,6 +202,7 @@ export class App implements AppContext {
         void this.adapter.setup?.refresh();
     };
     render = (): void => {
+        const active = document.activeElement;
         this.frame.cancel();
         this.saveComposer();
         this.delivery.sync();
@@ -303,6 +306,9 @@ export class App implements AppContext {
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
+        // The agent's profile is the same one, moved to the new page, and loses the keyboard on the way.
+        if (active instanceof HTMLElement && document.activeElement === document.body && this.root.contains(active))
+            active.focus({ preventScroll: true });
         // So that the keyboard isn't left on what a document is about to put out of reach.
         this.dock.syncAccessibility();
         // What lies over the page doesn't cover the note, or stop it being used.
@@ -313,6 +319,7 @@ export class App implements AppContext {
         // What the note lies over keeps that much room at its end, so nothing stays under it.
         document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall.offsetHeight : 0}px`);
         reopenMenu();
+        this.waiting.say(this);
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const streamKey = stream?.dataset['scroll'];
@@ -723,6 +730,7 @@ export class App implements AppContext {
         window.removeEventListener('keydown', this.onKeyboard);
         window.removeEventListener('keydown', this.onStopSpeaking, true);
         this.callRoot.remove();
+        this.waiting.root.remove();
         document.removeEventListener('click', this.closeMenus);
         this.dialogs.closeAll();
     }

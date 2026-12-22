@@ -85,7 +85,7 @@ class ConversationCases:
         self.assertAlmostEqual(self.page.locator('.navigation-panel').bounding_box()['width'],initial+64,delta=2)
         node.click()
         expect(self.page.locator('.navigation-panel')).to_have_count(0)
-        self.page.get_by_role('button',name='Toggle navigation',exact=True).click()
+        self.page.get_by_role('button',name='Toggle navigation').click()
         expect(self.page.locator('.navigation-panel')).to_be_visible()
 
     def test_108b_the_app_opens_ready_to_type(self):

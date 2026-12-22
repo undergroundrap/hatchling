@@ -19,7 +19,7 @@ import { fileSendRows, giveFile, offersFiles } from './file-in.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
 import type { AppContext } from '../../app/context.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
-import { h } from '../../components/dom.js';
+import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
 import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
@@ -37,6 +37,7 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const elsewhere = chat.id === 'main' && messages.length > 0 ? givenElsewhere(ctx) : null;
     const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), elsewhere, ...messages.map(message => renderMessage(ctx, message)), ...pending.map(item => outboxRow(ctx, item)));
     const stream = h('div', { class: `chat-scroll${messages.length === 0 ? ' has-history-state' : ''}`, 'data-scroll': `chat-${ctx.ui.chatId}`, role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite', 'aria-busy': history.phase === 'loading' }, column);
+    scrolledByKeyboard(stream);
     const connection = connectionBanner(ctx);
     const stale = historyNotice(ctx);
     const channel = chat.channelId ? connectorBanner(ctx, chat) : null;
@@ -83,6 +84,7 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
         root.append(h('div', { class: 'bubble agent-bubble choice-bubble' }, h('p', {}, message.text), h('div', { class: 'choice-options', role: 'group', 'aria-label': message.text }, ...message.options.map((option) => {
             const choice = button(option, () => { void ctx.run({ type: 'message.choose', id: message.id, option }); }, { variant: 'ghost', className: `choice-button ${message.selected === option ? 'selected' : ''}`, disabled: message.selected !== null });
             choice.setAttribute('aria-label', option);
+            choice.dataset['focusNext'] = 'message-input main';
             choice.setAttribute('aria-pressed', String(message.selected === option));
             return choice;
         }))));
@@ -133,7 +135,7 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
     }
     // Until the agent answers: the answer says it arrived.
     if (user && ctx.delivery.receipt(message.id) && !answered(chatMessages, message.id))
-        root.append(h('div', { class: 'delivery-status delivery-confirmed', 'aria-label': 'Message sent' }, icon('check', 13), h('span', {}, 'Sent')));
+        root.append(h('div', { class: 'delivery-status delivery-confirmed', role: 'group', 'aria-label': 'Message sent' }, icon('check', 13), h('span', {}, 'Sent')));
     root.append(messageActions(ctx, message));
     return root;
 }
@@ -230,7 +232,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     // While the agent works, the send button's place, left of the
     // microphone, holds Stop (#777), until the owner types: then it's Send.
     const working = turnAction(ctx.state.mode, ctx.state.turn) === 'stop';
-    const stopButton = h('button', { class: 'stop-button glyph-only', type: 'button', 'aria-label': 'Stop', title: 'Stop the agent' }, stopGlyph());
+    const stopButton = h('button', { class: 'stop-button glyph-only', id: 'stop-turn', 'data-focus-next': 'message-input main', type: 'button', 'aria-label': 'Stop', title: 'Stop the agent' }, stopGlyph());
     stopButton.addEventListener('click', () => { void ctx.run({ type: 'turn.interrupt' }); });
     const updateComposer = (): void => {
         const hasContent = input.value.trim().length > 0 || ctx.ui.attachmentNames.length > 0;

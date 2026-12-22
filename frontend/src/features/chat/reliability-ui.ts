@@ -14,6 +14,8 @@ export function connectionBanner(ctx: AppContext): HTMLElement | null {
     const busy = connection.kind === 'reconnecting' || connection.kind === 'restarting';
     const glyph: IconName = busy ? 'refresh' : connection.kind === 'sign-in-required' || connection.kind === 'locked' ? 'lock' : 'warning';
     const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', disabled: !navigator.onLine, id: 'reconnect-chat' }) : null;
+    // It goes once connected. Not on to the message box: the same key once more would send what's in it.
+    action?.setAttribute('data-focus-next', 'main');
     return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, connection.detail || 'Your draft and visible messages stay here.')), action);
 }
 export function historyNotice(ctx: AppContext): HTMLElement | null {
@@ -60,7 +62,7 @@ export function outboxRow(ctx: AppContext, item: Readonly<OutboxItem>): HTMLElem
     const row = h('article', { class: `message-row user outbox-row delivery-${item.phase}`, 'data-outbox-id': item.id, id: `outbox-${item.id}`, 'aria-label': `${item.command.type === 'chat.attach' ? 'Attachment' : 'Message'}: ${title}`, tabindex: -1 }, bubble, h('div', { class: 'delivery-status', role: 'status' }, h('span', { class: sending || item.checking ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 13)), h('span', {}, title)));
     if (item.detail && (failed || unknown))
         row.append(h('p', { class: 'delivery-detail' }, item.detail));
-    const actions = h('div', { class: 'outbox-actions', 'aria-label': 'Unsent message actions' });
+    const actions = h('div', { class: 'outbox-actions', role: 'group', 'aria-label': 'Unsent message actions' });
     if (failed)
         actions.append(button('Retry', () => ctx.delivery.retry(item.id), { icon: 'refresh', variant: 'ghost', id: `retry-${item.id}`, disabled: ctx.delivery.connection.kind !== 'ready' || ctx.delivery.history(item.command.chatId).phase !== 'ready' || !!ctx.state.chats.find(chat => chat.id === item.command.chatId)?.archived }));
     if (unknown && ctx.delivery.port)

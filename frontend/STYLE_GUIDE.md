@@ -94,6 +94,10 @@ Long file names truncate in lists but remain available on open; permission scope
 
 Use `button()`, `iconButton()`, `menu()`, the existing dialog manager and artifact dock. Do not create fake clickable divs or put a button inside another button. Icon-only actions need accessible names and visible keyboard focus. The base focus ring is 2px with an offset; do not remove it without a replacement.
 
+A control's `aria-label` starts from the words seen on it, and what else is seen on it goes in its `aria-description`. A picture's words, such as a document's in its preview, are `aria-hidden`. A `span` or `div` with an `aria-label` needs a role: `img` for a mark, `group` for a set of controls.
+
+A control keeps the keyboard when the page is drawn anew: by its `id`, or by its place and name. One that goes away as it's used names those to go on from in `data-focus-next`, and never a button or a message box with words in it: the same key pressed once more would use that. A card that waits for the owner is said by `features/approvals/waiting.ts`, outside what's drawn anew; don't add another live region for it.
+
 Icons are existing SVGs, centered with flex or grid. The reaction plus is **a 16 × 16 SVG inside a 32 × 32 circle**, not a text glyph with a font-baseline adjustment. Keep the circle geometrically centered. Touch hit areas may be larger than the glyph; new touch actions should use the `--control-touch` 44px minimum. The existing compact reaction row is a documented exception, not a model for every new action.
 
 Preserve menu viewport clamping, focus return, click-outside behavior, Escape dismissing only the top layer and safe-area spacing. Hover-revealed controls must also appear on focus and remain usable without hover. Do not introduce arbitrary large z-index values. Use the established menu/dialog/dock owners.
@@ -195,6 +199,8 @@ Errors should name the failed thing, say what remains safe, and offer the next a
 Use `--motion-fast` (140ms), `--motion-standard` (180ms) and `--motion-ease` for new short interactions. Existing profile / panel motion has its own approved timing and cancellation; reuse it instead of changing everything to these values. Animate a changed state, not each unrelated snapshot. Never use motion or color as the only indication.
 
 Test dark and light, normal and reduced motion, all three interface sizes, keyboard-only operation, long labels and narrow containers. The existing contrast tests validate token pairs, not every possible rendered composition. DOM/browser assertions are not a screen-reader certification; manual assistive-technology review remains a separate release activity.
+
+`tests/e2e/test_accessibility.py` runs axe-core over each page in both themes, wide and narrow, and does what the owner must be able to do with the keyboard alone. A new page or panel adds its state to `STATES` there.
 
 ## 9. Mobile direction, deliberately deferred
 
