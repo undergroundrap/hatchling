@@ -264,7 +264,10 @@ mod tests {
     /// and says nothing of it, well or badly.
     #[test]
     fn what_started_before_a_change_did_not_try_it() {
-        for exit in [0, 1] {
+        for (exit, named) in [
+            (0, "changed b.py, nothing"),
+            (1, "changed a.py, b.py, nothing"),
+        ] {
             let quick = Quick::new();
             quick.changed("a.py");
             quick.changed("b.py");
@@ -272,8 +275,6 @@ mod tests {
             quick.changed("b.py");
             quick.saw(&ended("j-1", exit, 40, ""));
             let held = long(&quick).unwrap();
-            let named = ["changed a.py, b.py, nothing", "changed b.py, nothing"];
-            let named = named[usize::from(exit == 0)];
             assert!(held.contains(named), "{exit}: {held}");
             assert!(!held.contains("badly"), "{exit}: {held}");
         }

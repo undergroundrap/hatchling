@@ -6665,9 +6665,11 @@ pub(crate) mod tests {
             .join()
             .unwrap()
             .iter()
-            .map(|asked| match asked {
-                SessionRequest::Room(RoomOp::Run { limit_secs, .. }) => *limit_secs,
-                _ => None,
+            .map(|asked| {
+                let SessionRequest::Room(RoomOp::Run { limit_secs, .. }) = asked else {
+                    return None;
+                };
+                *limit_secs
             })
             .collect();
         assert_eq!(asked, started);
