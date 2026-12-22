@@ -181,6 +181,22 @@ const fn state(now: CallState) -> CallUpdate {
     CallUpdate::State { now }
 }
 
+/// Of a call, a log would have whether it's on.
+#[test]
+fn a_log_would_have_whether_a_call_is_on() {
+    let calls = Calls::that_start();
+    assert_eq!(format!("{calls:?}"), "Calls { on: false, .. }");
+    assert_eq!(
+        format!("{:?}", Calling::default()),
+        "Calling { on: false, .. }"
+    );
+    let (calling, _) = on(calls, &mut Room::default(), Instant::now());
+    assert_eq!(format!("{calling:?}"), "Calling { on: true, .. }");
+    assert_eq!(format!("{calls:?}"), "Calls { on: true, .. }");
+    let pair = calls.cells.start("harper").unwrap();
+    assert_eq!(format!("{pair:?}"), "Cells { .. }");
+}
+
 /// A broker that can't speak has no calls, and nothing else is its business.
 #[test]
 fn a_broker_without_a_voice_has_no_calls() {

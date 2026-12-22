@@ -362,6 +362,10 @@ fn the_sound_isnt_in_what_a_log_would_have() {
     assert_eq!(shown, ["Part(4 bytes)", "Over"]);
     let mut call = Call::new();
     call.records(30, SPEECH);
-    let shown = format!("{:?}", call.ear);
-    assert!(shown.len() < 60, "{shown}");
+    let waiting = call.ear.turn.len();
+    assert!(waiting >= 30 * PART);
+    assert_eq!(
+        format!("{:?}", call.ear),
+        format!("Ear {{ turn: {waiting}, .. }}")
+    );
 }

@@ -176,6 +176,21 @@ fn answer(text: &str) -> Vec<Came> {
     vec![Came::Answer(text.to_owned())]
 }
 
+/// Neither an answer nor what the owner said is in what a log would have.
+#[test]
+fn the_words_arent_in_what_a_log_would_have() {
+    let shown = [Came::Answer(String::from("secret")), Came::Notice];
+    assert_eq!(
+        shown.map(|came| format!("{came:?}")),
+        ["Answer(6 bytes)", "Notice"]
+    );
+    let call = Through::on();
+    assert_eq!(
+        format!("{:?}", call.line),
+        "Line { ready: (true, true), state: Some(Listening), .. }"
+    );
+}
+
 /// The cells these tests make up do as real ones do, where a call rests on it:
 /// nothing is taken before they're ready, and an answer nobody wants isn't
 /// waited for.
