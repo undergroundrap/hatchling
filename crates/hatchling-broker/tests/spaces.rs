@@ -22,7 +22,7 @@ use hatchling_core::{
     AgentMessage, BrokerMessage, LogLevel, PROTOCOL_VERSION, PeerUid, ScheduleGrant,
     SessionRequest, SessionResponse, SpaceOp, SpaceRefusal, SpaceResult,
 };
-use hatchling_scheduler::{Store, Timestamp};
+use hatchling_scheduler::{Claim, OccurrenceState, Store, Timestamp};
 use hatchling_space::{ADMISSION_TTL_SECS, PeerPin, Principal, SessionPin};
 use hatchling_vault::MasterKey;
 
@@ -762,6 +762,26 @@ fn a_task_holds_only_its_spaces_grants_and_queues_a_run_bound_to_it() {
     assert_eq!(queued.grants, [send()]);
     assert_eq!(queued.next_due, now_secs() + 1);
     assert_eq!(queued.task, "water the plants");
+    // Stopped, its run is on hold for the owner, and isn't queued again
+    // until they let it go.
+    let store = SealedScheduleStore::new(&config.scheduler.root, key());
+    let stopped = OccurrenceState::Stopped { started: true };
+    assert_eq!(
+        store
+            .claim_due(&queued.id, 0, queued.next_due, None, false)
+            .unwrap(),
+        Claim::Claimed
+    );
+    assert!(store.record(&queued.id, queued.next_due, stopped).unwrap());
+    assert_eq!(
+        op(&config, &me, run(&task)),
+        refused(SpaceRefusal::NotAllowed)
+    );
+    assert!(store.mark_resolved(&queued.id).unwrap());
+    assert!(matches!(
+        op(&config, &me, run(&task)),
+        SpaceResult::TaskQueued { .. }
+    ));
     // Unknown tasks, and another space's task, do not run here.
     assert_eq!(
         op(&config, &me, run("tsk-nonexistent")),
