@@ -968,7 +968,7 @@ pub(crate) mod tests {
         // Every token character is a header name; a tab may sit in a value.
         let name = "Az09!#$%&'*+-.^_`|~";
         assert!(request_bytes(&request("POST", &[(name, "a\tb c")], b""), None).is_ok());
-        for credential in [
+        for (case, credential) in [
             &b"key\r\nX: y"[..],
             b"key\n",
             b"key\r",
@@ -976,17 +976,17 @@ pub(crate) mod tests {
             b"\0",
             b"k\x7fy",
             b"\xff\xfe",
-        ] {
-            assert!(
-                !is_header_credential(credential),
-                "credential {credential:?}"
-            );
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(!is_header_credential(credential), "case {case}");
             assert!(
                 matches!(
                     request_bytes(&request("POST", &[], b""), Some(credential)),
                     Err(Error::UpstreamFailed)
                 ),
-                "credential {credential:?}"
+                "case {case}"
             );
         }
         assert!(is_header_credential(b"sk-key a\tb"));
