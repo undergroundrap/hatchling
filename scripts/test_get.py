@@ -98,7 +98,7 @@ class GetTest(unittest.TestCase):
             f'echo "sudo $*" >> {self.log}\n'
             f'[ -f "$2" ] && echo "installer there" >> {self.log}\n'
             f'[ -d "$(dirname "$2")/../packaging" ] && echo "packaging there" >> {self.log}\n'
-            f'for f in {" ".join(ROOM)}; do [ -f "$4/$f" ] && echo "$f there" >> {self.log}; done\n'
+            f'for f in {" ".join(ROOM)} hatchling-speech-{TARGET}; do [ -f "$4/$f" ] && echo "$f there" >> {self.log}; done\n'
             'echo "the installer ran"\n',
         )
         self.script = self.dir / "get-hatchling.sh"
@@ -206,6 +206,34 @@ class GetTest(unittest.TestCase):
         done = self.run_get("--model-endpoint", "http://localhost:18089/v1")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("room-system-x86_64.verity isn't in SHA256SUMS", done.stderr)
+        self.assertEqual(self.recorded(), "")
+
+    def with_speech(self) -> Path:
+        """The release with what hears and speaks in a call, as 0.14.0's has it; the program."""
+        program = self.release / f"hatchling-speech-{TARGET}"
+        program.write_text("hatchling-speech\n")
+        self.sums()
+        return program
+
+    def test_what_hears_and_speaks_comes_with_a_release_that_has_it(self) -> None:
+        arguments = ("--model-endpoint", "http://localhost:18089/v1", "--model", "stand-in")
+        self.assertEqual(self.run_get(*arguments).returncode, 0)
+        self.assertNotIn("hatchling-speech", self.recorded())
+        self.with_speech()
+        done = self.run_get(*arguments)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"hatchling-speech-{TARGET} there", self.recorded())
+
+    def test_one_that_differs_or_isnt_there_stops_it(self) -> None:
+        program = self.with_speech()
+        program.write_text("something else\n")
+        done = self.run_get("--model-endpoint", "http://localhost:18089/v1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("a file differs from SHA256SUMS: nothing was installed", done.stderr)
+        program.unlink()
+        done = self.run_get("--model-endpoint", "http://localhost:18089/v1")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f"couldn't download hatchling-speech-{TARGET}", done.stderr)
         self.assertEqual(self.recorded(), "")
 
     def test_a_release_without_the_image_installs_without_it(self) -> None:

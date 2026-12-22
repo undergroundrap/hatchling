@@ -1,18 +1,31 @@
 import { h } from '../../components/dom.js';
 import { markdown, menu } from '../../components/ui.js';
-import { readable, saveSaid } from '../../session/memory.js';
+import { bulletIds, readable, saveSaid } from '../../session/memory.js';
 import type { MemoryDetailsPort, MemorySave } from '../../session/memory.js';
 import { identityDocumentId } from '../../presentation/format.js';
 import type { AppContext } from '../../app/context.js';
 import { createMarkdownEditor } from './markdown-editor.js';
 import { revealedRun, revealedText } from '../approvals/fields.js';
 /** What the MEMORY file says of itself: not part of the file. */
-const MEMORY_ABOUT = '**About this file.** Everything Hatchling gives the agent about you, by kind, as one file. Edit it to change, add, move or remove memories: Save says what will change first. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is. To approve what waits, or say whether memory is automatic, open the Memory page. This note is not part of the file.';
+const MEMORY_ABOUT = '**About this file.** This is your memory: what Hatchling keeps about you and gives the agent, by kind. Under each memory is where it came from.\n\nYou can change it here at any time: edit, add, move or remove memories, and Save says what will change first. The agent can’t edit this file. It can ask to keep or forget something, and the memory loop tidies what’s kept: the Memory page says what waits for you and whether memory is automatic. While editing, each memory ends with a note in `<!-- -->` that says which it is: leave it as it is.\n\nThis note is not part of the file.';
 /** What a save that found the memories changed says. */
 const CHANGED_SINCE = 'Your memory changed since you opened it, so nothing was saved. It’s shown as it is now: check it, then save your edit again.';
 /** Asks the owner `title`, saying `body`: whether they chose `label`. */
 function asked(ctx: AppContext, title: string, body: string, label: string, danger: boolean): Promise<boolean> {
     return new Promise((resolve) => { ctx.dialogs.confirm(title, body, () => resolve(true), { label, danger, cancelled: () => resolve(false) }); });
+}
+/** Under each memory in the file `text`, where it came from, as the Memory page says it. */
+function origins(port: MemoryDetailsPort, text: string): (index: number) => Node | null {
+    const ids = bulletIds(text);
+    return (index) => {
+        const id = ids[index];
+        return id ? h('span', { class: 'memory-origin' }, port.of(id)?.origin ?? 'Hatchling couldn’t read where this came from') : null;
+    };
+}
+/** Reads what's kept again when the file `text` has a memory the app wasn't told of: background work keeps them too. */
+async function readOrigins(port: MemoryDetailsPort, text: string): Promise<void> {
+    if (bulletIds(text).some((id) => id !== null && port.of(id) === undefined))
+        await port.retry();
 }
 /**
  * Saves `text`, made from `version`, as the owner confirms (WO-059 slice 2):
@@ -22,7 +35,7 @@ function asked(ctx: AppContext, title: string, body: string, label: string, dang
 async function saveFile(ctx: AppContext, port: MemoryDetailsPort, text: string, version: string, seen: (version: string, text: string) => void): Promise<boolean> {
     const preview = await port.saveDocument(text, version, false);
     if (preview.kind !== 'would')
-        return said(ctx, preview, seen);
+        return said(ctx, port, preview, seen);
     if (preview.kept + preview.changed + preview.forgotten === 0) {
         ctx.toast('Nothing to change.');
         return true;
@@ -34,21 +47,23 @@ async function saveFile(ctx: AppContext, port: MemoryDetailsPort, text: string, 
         return false;
     const saved = await port.saveDocument(text, version, true);
     if (saved.kind !== 'saved')
-        return said(ctx, saved, seen);
+        return said(ctx, port, saved, seen);
+    await readOrigins(port, saved.text);
     seen(saved.version, saved.text);
     ctx.toast(`Saved: ${saveSaid(saved).toLowerCase()}.`);
     return true;
 }
 /** What a save that wasn't applied says. Never saved. */
-function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: string) => void): boolean {
+async function said(ctx: AppContext, port: MemoryDetailsPort, save: MemorySave, seen: (version: string, text: string) => void): Promise<boolean> {
     switch (save.kind) {
         case 'would':
         case 'saved':
             ctx.toast('Hatchling answered with something else, so nothing is confirmed. Open MEMORY again to check.', true);
             return false;
         case 'changed_since':
+            await readOrigins(port, save.text);
             seen(save.version, save.text);
-            openNow(ctx, save.text);
+            openNow(ctx, port, save.text);
             ctx.toast(CHANGED_SINCE, true);
             return false;
         case 'not_saved':
@@ -64,14 +79,15 @@ function said(ctx: AppContext, save: MemorySave, seen: (version: string, text: s
  * The MEMORY file as it is now, over an edit made from an older one: only
  * read, in a dialog, so the edit stays open in its dock beneath it.
  */
-function openNow(ctx: AppContext, text: string): void {
-    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true, { reveal: revealedRun })), 'memory-file-now-dialog');
+function openNow(ctx: AppContext, port: MemoryDetailsPort, text: string): void {
+    ctx.dialogs.open('MEMORY.md, as it is now', h('div', { class: 'memory-file-now' }, markdown(readable(text), true, { reveal: revealedRun, underBullet: origins(port, text) })), 'memory-file-now-dialog');
 }
 /** Why the MEMORY file can't be opened, when it can't. */
-const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.', too_long: 'Your memory is too long to open as one file. The Memory page lists all of it.' } as const;
+export const UNREAD = { off: 'Hatchling keeps no memory on this install: its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).', failed: 'Hatchling couldn’t read your memory just now. Try again in a moment.', unread: 'Hatchling hasn’t read your memory yet.', too_long: 'Your memory is too long to open as one file. The Memory page lists all of it.' } as const;
 /**
  * The owner's memory as one file (WO-059), read from Hatchling each time
- * it's opened: to read, edit and save, and download.
+ * it's opened: to read, edit and save, and download. It opens over the whole
+ * page; the dock's own control puts it beside the chat.
  */
 export async function openMemoryFile(ctx: AppContext): Promise<void> {
     const port = ctx.memoryDetails;
@@ -82,17 +98,19 @@ export async function openMemoryFile(ctx: AppContext): Promise<void> {
         ctx.toast(UNREAD[read.kind], true);
         return;
     }
+    await readOrigins(port, read.text);
     // The version and text the file is now made from: a save moves them.
     let now = { version: read.version, text: read.text };
     const seen = (version: string, text: string): void => { now = { version, text }; };
     const editor = createMarkdownEditor(ctx, {
         // One key for the file: an unsaved edit is there again when it's reopened.
         key: 'memory-file', label: 'MEMORY', shown: readable, reread: true, reveal: revealedRun,
+        underBullets: (text) => origins(port, text),
         content: () => now.text,
         about: MEMORY_ABOUT,
         save: (text) => saveFile(ctx, port, text, now.version, seen),
     });
-    const ref = ctx.dock.open('MEMORY.md', editor.root, 'memory-dock memory-file-dock');
+    const ref = ctx.dock.open('MEMORY.md', editor.root, 'memory-dock memory-file-dock', undefined, { expanded: true, preserveRail: true });
     ref.element.querySelector('.dock-header-actions')?.before(editor.toolbar);
     const actions = ref.element.querySelector('.dock-header-actions');
     actions?.prepend(menu('Document options', [

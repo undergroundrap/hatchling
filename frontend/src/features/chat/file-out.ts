@@ -83,7 +83,7 @@ export function givenElsewhere(ctx: AppContext): HTMLElement | null {
     const cards = port.givenElsewhere();
     if (cards.length === 0)
         return null;
-    return h('div', { class: 'stream-event notice' }, icon('file', 16), h('div', {}, h('p', {}, 'Given in this conversation, not under a reply shown here.'), ...cards.map(card => givenCard(ctx, port, card))));
+    return h('div', { class: 'stream-event notice', 'data-chat-part': 'given-elsewhere' }, icon('file', 16), h('div', {}, h('p', {}, 'Given in this conversation, not under a reply shown here.'), ...cards.map(card => givenCard(ctx, port, card))));
 }
 /**
  * What the chat shows beside the broker's word that the agent gave a

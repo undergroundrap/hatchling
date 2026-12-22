@@ -1,0 +1,70 @@
+// The files the owner gave the agent, as its inbox holds them (WO-041), on the
+// Library page in the demo's own cards (#526): each by the inbox's own name,
+// with its size, and taken out from here. The page is drawn again on every
+// change the app publishes, so nothing here draws it.
+import type { AppContext } from '../../app/context.js';
+import type { InboxEntry, InboxPort, InboxState } from '../../session/inbox.js';
+import { h } from '../../components/dom.js';
+import { icon } from '../../components/icons.js';
+import { button, emptyState } from '../../components/ui.js';
+import { isInboxName, sizeWords } from '../../session/inbox.js';
+import { removeFile } from '../chat/file-in.js';
+import { extensionLabel } from '../chat/message-actions.js';
+import { libraryCard } from './library-card.js';
+/** The files of an inbox that was read, newest first: only those by a name the inbox gives. */
+function inboxFiles(state: Extract<InboxState, {
+    kind: 'read';
+}>): InboxEntry[] {
+    return state.files.filter(file => isInboxName(file.name)).toReversed();
+}
+/** The inbox in a few words, here and in Settings: how many files and their size, or why it can't say. */
+export function inboxSummary(port: InboxPort): string {
+    const state = port.current();
+    if (state.kind === 'unread')
+        return 'Reading the agent’s inbox…';
+    if (state.kind === 'failed')
+        return state.detail;
+    const files = inboxFiles(state);
+    if (files.length === 0)
+        return 'No files.';
+    return `${files.length === 1 ? '1 file' : `${files.length} files`}, ${sizeWords(files.reduce((all, file) => all + file.bytes, 0))}.`;
+}
+function fileCard(ctx: AppContext, port: InboxPort, file: InboxEntry): HTMLElement {
+    const badge = extensionLabel(file.name) ?? 'FILE';
+    const card = libraryCard({
+        title: file.name, sub: `${badge} · ${sizeWords(file.bytes)}`,
+        preview: [h('div', { class: 'audio-thumb given-thumb' }, icon('file', 48), h('span', {}, badge))], previewClass: 'preview-given',
+        typeIcon: 'file', typeClass: 'given', className: 'given', attributes: { 'data-inbox': file.name },
+        // Hatchling reads these for the agent alone: nothing here opens one.
+        openable: false, openLabel: '', onOpen: () => undefined, selecting: false, selected: false,
+        menuLabel: `Actions for ${file.name}`,
+        actions: [{ label: 'Remove', icon: 'trash', danger: true, action: () => removeFile(ctx, port, file.name) }],
+    });
+    // Removed, the card goes with its menu: the keyboard goes on from the page.
+    card.querySelector('summary')?.setAttribute('data-focus-next', 'main');
+    return card;
+}
+/** The inbox's files for the Library page, newest first, those the page's search finds; nothing yet, said with where they come from. */
+export function liveInbox(ctx: AppContext, port: InboxPort): HTMLElement[] {
+    const state = port.current();
+    if (state.kind === 'unread')
+        return [h('p', { class: 'data-description', role: 'status' }, inboxSummary(port))];
+    if (state.kind === 'failed')
+        return [h('p', { class: 'data-description given-failed' }, state.detail, ' ', button('Try again', () => { void port.refresh(); }, { variant: 'link', id: 'inbox-retry' }))];
+    const files = inboxFiles(state);
+    const reread = button('Refresh', () => { void port.refresh(); }, { variant: 'link', id: 'inbox-refresh' });
+    const blocks: HTMLElement[] = [
+        h('p', { class: 'muted text-small given-standing' }, inboxSummary(port), ' ', reread),
+        h('p', { class: 'muted text-small given-provenance' }, 'Hatchling reads these at /workspace/inbox and can’t change them. This list is the record of what it holds.'),
+    ];
+    if (files.length === 0) {
+        const empty = emptyState('paperclip', 'Nothing yet.', 'Files you give Hatchling in the main chat show here.');
+        empty.append(button('Go to the chat', () => ctx.navigate('chat', 'main'), { variant: 'ghost' }));
+        return [...blocks, empty];
+    }
+    const sought = ctx.ui.navSearch.trim().toLowerCase();
+    const found = files.filter(file => file.name.toLowerCase().includes(sought));
+    if (found.length === 0)
+        return [...blocks, emptyState('search', 'No file here matches your search.')];
+    return [...blocks, h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...found.map(file => fileCard(ctx, port, file)))];
+}

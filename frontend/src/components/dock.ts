@@ -1,4 +1,4 @@
-import { h } from './dom.js';
+import { h, scrolledByKeyboard } from './dom.js';
 import { iconButton } from './ui.js';
 export interface DockOptions {
     expanded?: boolean;
@@ -59,6 +59,10 @@ export class ArtifactDock {
         const label = 'artifact-dock-title';
         const dialog = h('dialog', { class: `artifact-dock ${className} ${expanded ? 'dock-expanded' : ''} ${options.preserveRail ? 'dock-keep-rail' : ''}`, 'aria-labelledby': label, 'aria-modal': 'false' });
         const body = h('div', { class: 'dock-body' }, content);
+        if (scrolledByKeyboard(body)) {
+            body.setAttribute('role', 'group');
+            body.setAttribute('aria-labelledby', label);
+        }
         const trigger = document.activeElement;
         let closed = false;
         const close = (): void => {

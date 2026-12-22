@@ -88,6 +88,10 @@ export function hostOf(endpoint: string): string {
         return endpoint;
     }
 }
+/** Whether `endpoint` is OpenRouter's: it passes what it's sent on to the company that runs the model. */
+export function throughOpenRouter(endpoint: string | null): boolean {
+    return endpoint !== null && /(^|\.)openrouter\.ai$/u.test(hostOf(endpoint));
+}
 /** Where a model at `endpoint` answers, in a few words. */
 export function whereShort(endpoint: string | null): string {
     if (endpoint === null)

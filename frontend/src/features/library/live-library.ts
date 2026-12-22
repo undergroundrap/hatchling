@@ -29,7 +29,7 @@ export function standingWords(standing: AgentFilesStanding): string {
     const given = `The agent has given ${standing.given} of the ${standing.givenLimit} files or folders it can in this conversation.`;
     return full ? `${held} The Library is full: remove something before the agent can give more. ${given}` : `${held} ${given}`;
 }
-/** The Library in a few words, for Settings: what it holds of its bounds, or why it can't say. */
+/** The Library in a few words, for Settings, Data controls: what it holds of its bounds, or why it can't say. */
 export function librarySummary(port: AgentFilesPort): string {
     const state = port.current();
     if (state.kind === 'unread')
@@ -281,32 +281,4 @@ export function liveLibrary(ctx: AppContext, port: AgentFilesPort): HTMLElement[
     if (state.unnamed.length > 0)
         blocks.push(h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...state.unnamed.map(item => unnamedCard(ctx, port, item))));
     return blocks;
-}
-/**
- * The Library in Settings, Data controls: what it holds of its bounds, kept
- * up to date while it's on screen, and the way to it. The files themselves
- * are on the Library page.
- */
-export function libraryOverview(ctx: AppContext): HTMLElement[] {
-    const port = ctx.agentFiles;
-    if (port === undefined)
-        return [];
-    const summary = h('span', { class: 'given-summary' });
-    const show = (): void => {
-        summary.textContent = librarySummary(port);
-    };
-    show();
-    const timer = setInterval(() => {
-        if (summary.isConnected)
-            show();
-        else
-            clearInterval(timer);
-    }, 1000);
-    const open = button('Open the Library', () => {
-        ctx.dialogs.closeAll();
-        ctx.ui.libraryFilter = 'all';
-        ctx.navigate('library');
-    }, { variant: 'ghost', className: 'data-navigation-row', id: 'given-open-library' });
-    open.append(icon('chevron', 16));
-    return [h('section', { class: 'given-files-section' }, h('h3', { class: 'settings-section-title' }, 'Files and folders the agent gave you'), h('div', { class: 'settings-group data-links-card' }, h('p', { class: 'data-description' }, summary), open))];
 }
