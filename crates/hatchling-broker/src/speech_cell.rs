@@ -161,6 +161,13 @@ impl SpeechLauncher {
         }
     }
 
+    /// Whether the models are all here, by their sizes: root's own command
+    /// checked what they hold as it put them where only root writes.
+    #[must_use]
+    pub fn has_models(&self) -> bool {
+        crate::speech_files::all_there(&self.models, &crate::speech_files::MODELS)
+    }
+
     /// Starts a cell, `cell_id`, that listens. It isn't ready yet
     /// ([`ListenerCell::ready`]).
     ///

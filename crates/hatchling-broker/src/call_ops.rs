@@ -21,7 +21,7 @@ use crate::cell::{CellIds, cgroup_parent, env_value};
 use crate::error::Error;
 use crate::speaker_cell::Spoken;
 use crate::speech_cell::{Heard, SpeechLauncher, models, speech_program};
-use crate::speech_files::{MODELS, voices};
+use crate::speech_files::voices;
 
 /// The voice that reads the answers when the page names none.
 pub const DEFAULT_VOICE: &str = "harper";
@@ -52,8 +52,7 @@ impl std::fmt::Debug for Cells {
 
 /// Where a call's cells come from: this computer, or a test.
 pub trait MakesCells: Send + Sync {
-    /// Whether the files of the voice are all here, by their sizes: root's own
-    /// command checked what they hold as it put them where only root writes.
+    /// Whether the files of the voice are all here.
     fn has_voice(&self) -> bool;
 
     /// The memory free for them, in bytes, if it can be told.
@@ -69,7 +68,7 @@ pub trait MakesCells: Send + Sync {
 
 impl MakesCells for SpeechLauncher {
     fn has_voice(&self) -> bool {
-        crate::speech_files::all_there(models(), &MODELS)
+        self.has_models()
     }
 
     fn free(&self) -> Option<u64> {
