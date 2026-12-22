@@ -13,7 +13,7 @@
 //! checking is the caller's [`Check`], so every refusal counts:
 //! - the first is answered with every reason, its one repair;
 //! - a first output with some claims dropped is answered so too, and its
-//!   good ones stand if nothing better comes (#792);
+//!   good ones stand unless the second has a good one (#792);
 //! - a second refusal ends the step with nothing else.
 //!
 //! The broker checks the output again before it applies anything. What the
@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::seat::{
-    Attempt, Broke, Handle, MAX_HANDLE_BYTES, MAX_RECORDS, Origin, Packet, Record, Refused,
-    Snapshot, Trail,
+    Attempt, Broke, Checked, Handle, MAX_HANDLE_BYTES, MAX_RECORDS, Origin, Packet, Record,
+    Refused, Snapshot, Trail,
 };
 use hatchling_loop::{Loop, LoopBudget, Model, Tool, ToolOutput, ToolRegistry};
 use serde_json::{Value, json};
@@ -32,9 +32,27 @@ use serde_json::{Value, json};
 /// A step's own check of an output against its snapshot.
 ///
 /// It's the claim type, and everything [`hatchling_core::seat::check`] holds
-/// it to. One that passes says why each claim it dropped was, none when none
-/// was.
-pub type Check = dyn Fn(&str, &Snapshot) -> Result<Vec<String>, Refused> + Sync;
+/// it to.
+pub type Check = dyn Fn(&str, &Snapshot) -> Result<Passed, Refused> + Sync;
+
+/// What a [`Check`] says of an output that passes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Passed {
+    /// Why each claim it dropped was, none when none was.
+    pub dropped: Vec<String>,
+    /// Whether a claim of it rests on more than outside content: without
+    /// one, nothing of it would be applied.
+    pub grounded: bool,
+}
+
+impl<C> From<Checked<C>> for Passed {
+    fn from(checked: Checked<C>) -> Self {
+        Self {
+            grounded: !checked.grounded.is_empty(),
+            dropped: checked.mistakes,
+        }
+    }
+}
 
 /// The most bytes of records one `seat_read` answers with, as JSON writes
 /// them (#801): a small model's whole snapshot in a call or two. A first
@@ -84,8 +102,8 @@ impl From<Ran> for hatchling_core::seat::Ended {
 }
 
 /// The memory loop's check (WO-058): its claims, their targets and words.
-fn memory(output: &str, snapshot: &Snapshot) -> Result<Vec<String>, Refused> {
-    hatchling_core::memory_loop::check(output, snapshot).map(|checked| checked.mistakes)
+fn memory(output: &str, snapshot: &Snapshot) -> Result<Passed, Refused> {
+    hatchling_core::memory_loop::check(output, snapshot).map(Passed::from)
 }
 
 /// The check the seat named `seat` holds its output to: none for a loop
@@ -147,7 +165,7 @@ fn registry<'a>(
 pub fn offered() -> Vec<String> {
     let snapshot = Snapshot::default();
     let progress = Mutex::new(Progress::default());
-    let check: &Check = &|_: &str, _: &Snapshot| Ok(Vec::new());
+    let check: &Check = &|_: &str, _: &Snapshot| Ok(Passed::default());
     let schema = json!({"type": "object"});
     let mut names: Vec<String> = registry(&snapshot, check, &schema, &progress)
         .descriptions()
@@ -372,22 +390,35 @@ impl Tool for Read<'_> {
 
 impl Progress {
     /// Takes one more `output`, as `checked`: what the model is told of it.
-    fn heard(&mut self, output: String, checked: Result<Vec<String>, Refused>) -> ToolOutput {
+    fn heard(&mut self, output: String, checked: Result<Passed, Refused>) -> ToolOutput {
         let repaired = self.attempt == Attempt::Repair;
         self.attempt = Attempt::Repair;
         match checked {
-            Ok(dropped) if !repaired && !dropped.is_empty() => {
+            Ok(Passed { dropped, .. }) if !repaired && !dropped.is_empty() => {
                 self.partly = Some((output, Broke::of(&dropped)));
                 ToolOutput::Err(format!(
                     "some claims were dropped, for: {}. The others are good. Fix those and call finish once more, with the good ones too: it replaces this output. Reply with one word, done, to leave it as it is.",
                     dropped.join("; ")
                 ))
             }
-            Ok(_) => {
-                if let Some((_, broke)) = self.partly.take() {
-                    self.refused = broke;
-                }
-                self.ending = Some(Ending::Finished { output, repaired });
+            Ok(Passed { dropped, grounded }) => {
+                self.ending = Some(match self.partly.take() {
+                    // Nothing in it to use, as no_change said to leave the
+                    // first as it is: the good claims of that stand.
+                    Some((first, _)) if !grounded => {
+                        self.refused = Broke::of(&dropped);
+                        Ending::Finished {
+                            output: first,
+                            repaired: false,
+                        }
+                    }
+                    first => {
+                        if let Some((_, broke)) = first {
+                            self.refused = broke;
+                        }
+                        Ending::Finished { output, repaired }
+                    }
+                });
                 ToolOutput::Ok(json!({
                     "finished": true,
                     "next": "reply with one word, done",

@@ -29,10 +29,10 @@
 
 use std::collections::BTreeMap;
 
-use hatchling_core::conversation::ChatExchange;
+use hatchling_core::conversation::{ChatExchange, escaped_char};
 use hatchling_core::memory_loop::{Kind, LoopClaim, quotes_the_owner};
 use hatchling_core::seat::{
-    Checked, Contested, Handle, MAX_RECORD_BYTES, MAX_RECORDS, Origin, Record, Snapshot,
+    Checked, Handle, MAX_RECORD_BYTES, MAX_RECORDS, Origin, Record, Snapshot,
 };
 use hatchling_memory::{MemoryItem, MemoryKind};
 use sha2::{Digest as _, Sha256};
@@ -133,14 +133,9 @@ fn said_fingerprint(text: &str) -> String {
 /// characters or quotes grew past what it was cut to, and an exchange that
 /// fits no run is one no run gets past.
 fn bounded(text: &str, most: usize) -> String {
-    let written = |c: char| match c {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        '\0'..='\u{1f}' => 6,
-        c => c.len_utf8(),
-    };
     text.chars()
         .scan(0_usize, |used, c| {
-            *used = used.saturating_add(written(c));
+            *used = used.saturating_add(escaped_char(c));
             (*used <= most).then_some(c)
         })
         .collect()
@@ -1024,23 +1019,27 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     grounded.sort_by_key(order);
     let mut keeps_left = facts.keeps_left;
     let (mut merges, mut checks) = (0_usize, 0_usize);
-    // The owner's messages a dropped correction cited (#852), one let go
-    // for a mistake before this included. Corrections are judged before
-    // keeps, so a keep of the same words is known.
-    let Contested {
-        handles: mut contested,
-        unsaid,
-    } = checked.contested;
+    // What the dropped corrections cited (#852): a keep of the same words
+    // waits, and every keep when one cites no message of the owner's. Those
+    // let go for a mistake are in it, those from outside alone are noted
+    // here, and the rest as they're judged, before the keeps.
+    let mut contested = checked.contested;
+    for claim in &checked.outside_only {
+        if let LoopClaim::Correct { cites, .. } = claim {
+            contested.note(messages(cites).collect(), true, snapshot);
+        }
+    }
     let mut judged: Vec<Judged> = grounded
         .into_iter()
         .map(|claim| {
             let (mut verdict, proposal) = judge_one(&claim, snapshot, facts, &mut keeps_left);
             match (&claim, verdict) {
                 (LoopClaim::Correct { cites, .. }, Verdict::Drop(_)) => {
-                    contested.extend(messages(cites));
+                    contested.note(messages(cites).collect(), true, snapshot);
                 }
                 (LoopClaim::Keep { cites, .. }, Verdict::Apply)
-                    if unsaid || messages(cites).any(|handle| contested.contains(&handle)) =>
+                    if contested.unsaid
+                        || messages(cites).any(|handle| contested.handles.contains(&handle)) =>
                 {
                     verdict = Verdict::Wait(Waits::Contested);
                     // It isn't kept today: its place in the day's keeps is

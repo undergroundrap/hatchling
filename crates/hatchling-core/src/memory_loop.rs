@@ -24,7 +24,7 @@
 
 use serde::Deserialize;
 
-use crate::seat::{self, Checked, Cited, Claim, Fault, Handle, Origin, Refused, Snapshot};
+use crate::seat::{self, Checked, Cited, Claim, Fault, Handle, Refused, Snapshot};
 
 /// The longest a claim's words, or a check's reason, is.
 pub const MAX_WORDS_BYTES: usize = 2048;
@@ -369,6 +369,13 @@ impl Claim for LoopClaim {
                 .any(|(field, _)| said.get(*field).is_some())
     }
 
+    /// All but a merge or a check that gives no words of its own: neither
+    /// says what's now so.
+    fn corrects(said: &serde_json::Value) -> bool {
+        let kind = said.get("claim").and_then(serde_json::Value::as_str);
+        !matches!(kind, Some("merge" | "check")) || said.get("words").is_some()
+    }
+
     fn cites(&self) -> &[Cited] {
         match self {
             Self::Merge { cites, .. }
@@ -397,18 +404,9 @@ impl Claim for LoopClaim {
 /// Whether one of `cites` is the owner's own record, quoted.
 #[must_use]
 pub fn quotes_the_owner(cites: &[Cited], snapshot: &Snapshot) -> bool {
-    cites.iter().any(|cited| {
-        cited.quote.is_some()
-            && cited
-                .handle
-                .parse::<Handle>()
-                .ok()
-                // A message: a memory the owner approved is theirs, but it
-                // isn't something they said since.
-                .filter(|handle| matches!(handle, Handle::Message { .. }))
-                .and_then(|handle| snapshot.get(&handle))
-                .is_some_and(|record| record.origin == Origin::Owner)
-    })
+    cites
+        .iter()
+        .any(|cited| cited.quote.is_some() && snapshot.is_owners_message(&cited.handle))
 }
 
 /// Checks `output`, the memory seat's `finish` JSON, against `snapshot`:

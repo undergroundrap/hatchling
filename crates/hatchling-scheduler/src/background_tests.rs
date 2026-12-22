@@ -659,6 +659,56 @@ fn a_clock_set_back_as_a_run_goes_on_gives_no_more_runs() {
     rig.end(back, Outcome::Done, true);
     let starts = rig.minutes(back + 60, back + 12 * HOUR, true);
     assert_eq!(starts.len(), MAX_CARRIED_A_DAY);
+    // Set back between a chat and the run for it, the same.
+    let mut rig = Rig::new(quiet_loop());
+    rig.clock.activity(at(T0), &*rig.store).unwrap();
+    let back = T0 - 10 * crate::spent::DAY_SECS;
+    let _ = rig.tick(back, open());
+    let start = back + crate::spent::DAY_SECS;
+    assert!(rig.tick(start, open()).started.is_some());
+    rig.end(start + 60, Outcome::Done, true);
+    let starts = rig.minutes(start + 120, start + 12 * HOUR, true);
+    assert_eq!(starts.len(), MAX_CARRIED_A_DAY);
+}
+
+/// #798: once the clock is set back, a later chat is new, though the last
+/// run started at a time still to come: in the same second as the tick that
+/// finds it, before that tick, or while the run goes on. What that run was
+/// for isn't new again.
+#[test]
+fn a_chat_after_the_clock_is_set_back_is_new() {
+    let day = crate::spent::DAY_SECS;
+    // Set back past the chat it ran for, or not.
+    for by in [10 * day, HOUR / 2] {
+        let (mut rig, start) = after_a_chat();
+        let back = start - by;
+        rig.end(back, Outcome::Done, false);
+        assert_eq!(rig.kept("memory").started, Some(back - 1));
+        assert!(rig.minutes(back + 60, back + 3 * HOUR, false).is_empty());
+        let chat = back + 3 * HOUR;
+        rig.clock.activity(at(chat), &*rig.store).unwrap();
+        assert_eq!(rig.tick(chat + QUIET - 1, open()).started, None);
+        assert!(rig.tick(chat + QUIET, open()).started.is_some());
+    }
+    for (chat, tick, ended) in [(0, 0, true), (0, 40, true), (0, 0, false)] {
+        let (mut rig, start) = after_a_chat();
+        if ended {
+            rig.end(start + 60, Outcome::Done, false);
+        }
+        let back = start - 10 * day;
+        rig.clock.activity(at(back + chat), &*rig.store).unwrap();
+        if ended {
+            let _ = rig.tick(back + tick, open());
+        } else {
+            rig.end(back + tick, Outcome::Done, false);
+        }
+        let starts = rig.minutes(back + 60, back + 6 * HOUR, false);
+        assert_eq!(starts.len(), 1, "{chat} {tick} {ended}");
+    }
+    // At the start itself the clock wasn't set back.
+    let (mut rig, start) = after_a_chat();
+    rig.end(start, Outcome::Done, false);
+    assert_eq!(rig.kept("memory").started, Some(start));
 }
 
 /// A clock set back leaves no loop waiting for a time that's now far off:

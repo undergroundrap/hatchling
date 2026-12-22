@@ -278,6 +278,16 @@ fn what_a_claim_let_go_cited_is_kept() {
         said.mistakes
     );
     assert_eq!(said.mistakes.len(), 1);
+    // One that cites none of the owner's messages doesn't say which of them
+    // it's about: here a memory, and what's outside.
+    for handle in ["memory:k1", "message:c1/m2"] {
+        let of = format!(r#"{{"text": 7, "cites": [{{"handle": "{handle}"}}]}}"#);
+        let contested = with(&of).contested;
+        assert!(
+            contested.unsaid && contested.handles.contains(handle),
+            "{handle}"
+        );
+    }
     for unsaid in [
         r#"{"text": "t"}"#,
         r#"{"text": "t", "cites": []}"#,
@@ -1045,14 +1055,15 @@ fn reasons_of(ended: &Ended) -> Vec<String> {
 /// cut at a character, and the last let go until the line fits.
 #[test]
 fn a_refused_steps_reasons_fit_the_bound() {
-    // A trail past the bound by itself is let go with them: it once had no
-    // end.
+    // A trail past the bound by itself is let go, and no reason with it: it
+    // once had no end.
     let long = Trail {
         read: 1,
         refused: vec!["x".repeat(MAX_ENDED_BYTES)],
     };
-    let bounded = Ended::failed(vec![String::from("schema: it")], Some(long));
-    assert_eq!(bounded, Ended::failed(Vec::new(), None));
+    let reasons = vec![String::from("schema: it")];
+    let bounded = Ended::failed(reasons.clone(), Some(long));
+    assert_eq!(bounded, Ended::failed(reasons, None));
     // Reasons of control characters, each printed in six bytes.
     let wide = "\u{1}".repeat(MAX_REASON_BYTES * 2);
     let fitted = Ended::failed(vec![wide; MAX_REASONS + 4], None);

@@ -1517,14 +1517,17 @@ fn a_keep_beside_a_correction_let_go_for_a_mistake_waits() {
         json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds."}),
         json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
             "cites": []}),
+        // Only the memory it corrects: which message it's about isn't said.
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "",
+            "cites": [{"handle": "memory:user/m5"}]}),
     ] {
         assert_eq!(verdicts(&json!([slip, keep])), waits, "{slip}");
         assert_eq!(verdicts(&json!([keep, slip])), waits, "{slip}");
     }
     for beside in [
         json!({"claim": "keep", "words": "", "kind": "owner", "cites": quoted(moved)}),
-        // Of something else.
-        json!({"claim": "correct", "memory": "memory:user/m5", "words": "",
+        // A merge says nothing that's now so, and cites the memories it's of.
+        json!({"claim": "merge", "memories": ["memory:user/m5"], "keep": "memory:user/m5",
             "cites": [{"handle": "memory:user/m5"}]}),
     ] {
         assert_eq!(
@@ -1533,6 +1536,68 @@ fn a_keep_beside_a_correction_let_go_for_a_mistake_waits() {
             "{beside}"
         );
     }
+}
+
+/// #852: a well-formed correction the rule drops, citing no message of the
+/// owner's, holds every keep back too: citing only its memory, only the
+/// agent's answer, or only what's outside.
+#[test]
+fn a_dropped_correction_that_cites_no_message_holds_every_keep() {
+    let moved = "We moved to Leeds on 2026-11-02.";
+    let keep = json!({"claim": "keep", "words": "The owner moved to Leeds on 2026-11-02.",
+        "kind": "owner", "cites": quoted(moved)});
+    let correct = |handle: &str| {
+        json!({"claim": "correct", "memory": "memory:user/m5",
+            "words": "The owner lives in Leeds.", "cites": [{"handle": handle}]})
+    };
+    let contested = Verdict::Wait(Waits::Contested);
+    let dropped = Verdict::Drop(Dropped::NotTheOwners);
+    let run = run();
+    let agents = run
+        .snapshot
+        .records()
+        .find(|record| {
+            record.origin == Origin::Agent && matches!(record.handle, Handle::Message { .. })
+        })
+        .unwrap()
+        .handle
+        .to_string();
+    for handle in ["memory:user/m5", agents.as_str()] {
+        assert_eq!(
+            verdicts(&json!([keep, correct(handle)])),
+            [dropped, contested],
+            "{handle}"
+        );
+    }
+    // One of the owner's messages says which: a keep of another is kept.
+    let rook = json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+        "cites": [{"handle": "memory:user/m5"}, {"handle": "message:c1/9-owner"}]});
+    let with = |origin: Origin| {
+        Snapshot::new(run.snapshot.records().cloned().chain([Record {
+            handle: handle("message:c1/9-owner"),
+            fingerprint: String::from("f"),
+            origin,
+            text: String::from("My dog is called Rook."),
+        }]))
+        .unwrap()
+    };
+    let judged = |claim: &serde_json::Value, snapshot: &Snapshot| -> Vec<Verdict> {
+        let output = json!({"claims": [keep, claim]}).to_string();
+        let checked = hatchling_core::memory_loop::check(&output, snapshot).unwrap();
+        judge(checked, snapshot, &facts(&run))
+            .into_iter()
+            .map(|judged| judged.verdict)
+            .collect()
+    };
+    assert_eq!(
+        judged(&rook, &with(Origin::Owner)),
+        [dropped, Verdict::Apply]
+    );
+    // Outside alone, it's dropped before it's judged.
+    assert_eq!(
+        judged(&correct("message:c1/9-owner"), &with(Origin::Outside)),
+        [contested, Verdict::Drop(Dropped::OutsideOnly)]
+    );
 }
 
 /// #851: a keep a memory already says, in other words, is dropped as

@@ -148,12 +148,18 @@ impl ChatExchange {
 /// writes for it.
 fn escaped(text: &str) -> usize {
     text.chars()
-        .map(|c| match c {
-            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-            '\0'..='\u{1f}' => 6,
-            _ => c.len_utf8(),
-        })
+        .map(escaped_char)
         .fold(0, usize::saturating_add)
+}
+
+/// The size of `c` in a JSON string: what `serde_json` writes for it.
+#[must_use]
+pub const fn escaped_char(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
 }
 
 /// The newest of `exchanges` (oldest first) that fit `bounds`.
