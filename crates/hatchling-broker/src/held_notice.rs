@@ -249,6 +249,7 @@ fn tell(config: &Config, text: &str) -> bool {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                spoken: false,
                 text: text.to_owned(),
             }))
         }

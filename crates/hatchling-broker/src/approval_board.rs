@@ -907,6 +907,7 @@ impl Board {
             run: None,
             out_of_steps: false,
             remembered,
+            spoken: false,
             text: text.to_owned(),
         }));
         if !told {

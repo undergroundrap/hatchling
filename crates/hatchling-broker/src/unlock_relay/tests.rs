@@ -204,7 +204,8 @@ fn a_quiet_side_of_an_unlock_is_given_up_on_at_its_wait() {
         .unwrap();
     let told: ToOperator = serde_json::from_slice(&read_frame(&quiet).unwrap()).unwrap();
     assert!(matches!(told, ToOperator::Failed { .. }), "{told:?}");
-    assert!(started.elapsed() >= Duration::from_millis(300));
+    // A socket's wait counts in the kernel's ticks, and can end a little early.
+    assert!(started.elapsed() >= Duration::from_millis(250));
     assert!(started.elapsed() < Duration::from_secs(8), "at its wait");
     let right = operator(reach(&path).unwrap(), vec!["123456"]);
     assert_eq!(right.join().unwrap().0, Ok(()));

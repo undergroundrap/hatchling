@@ -256,11 +256,12 @@ pub fn operator_negotiate(frontend: u16) -> OperatorResponse {
             message,
         },
         // `negotiate` answers only Welcome or Incompatible.
-        UiResponse::Welcome { .. } | UiResponse::Event(_) | UiResponse::ActionResult { .. } => {
-            OperatorResponse::Welcome {
-                schema_version: UI_SCHEMA_VERSION,
-            }
-        }
+        UiResponse::Welcome { .. }
+        | UiResponse::Call { .. }
+        | UiResponse::Event(_)
+        | UiResponse::ActionResult { .. } => OperatorResponse::Welcome {
+            schema_version: UI_SCHEMA_VERSION,
+        },
     }
 }
 

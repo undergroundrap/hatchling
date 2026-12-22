@@ -1,0 +1,171 @@
+// Where a chat is left: only its owner moves it, whatever size its box is given.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ChatPlaces } from '../../dist/app/app/chat-place.js';
+/** A box that scrolls as a browser's does: never past its end, and put back there by itself when there's less of it. */
+class Box {
+    #top = 0;
+    clientWidth = 800;
+    constructor(scrollHeight = 1000, clientHeight = 400) { Object.assign(this, { scrollHeight, clientHeight }); }
+    get end() { return Math.max(0, this.scrollHeight - this.clientHeight); }
+    get scrollTop() { return this.#top; }
+    set scrollTop(top) { this.#top = Math.min(Math.max(0, top), this.end); }
+    get left() { return this.end - this.#top; }
+    size(size) { Object.assign(this, size); this.scrollTop = this.#top; return this; }
+}
+/** A chat its owner left `up` above its end. */
+function left(up) {
+    const [places, box] = [new ChatPlaces(), new Box()];
+    assert.equal(places.draw('one', box, 'said'), true);
+    assert.equal(box.left, 0);
+    box.scrollTop -= up;
+    assert.equal(places.look('one', box), up < 60);
+    return { places, box, look: () => places.look('one', box) };
+}
+/** The same chat drawn anew: another box. */
+function drawn(places, box, size = {}, said = 'said') {
+    const next = new Box(size.scrollHeight ?? box.scrollHeight, size.clientHeight ?? box.clientHeight);
+    next.clientWidth = size.clientWidth ?? box.clientWidth;
+    return { box: next, near: places.draw('one', next, said) };
+}
+test('a chat starts at its end, and goes on with each new word', () => {
+    const { places, box } = left(0);
+    assert.equal(drawn(places, box, { scrollHeight: 1300 }).box.left, 0);
+});
+test('one at its end is kept there by every size', () => {
+    const { box, look } = left(0);
+    for (const size of [{ clientHeight: 250 }, { clientHeight: 500 }, { scrollHeight: 1100 }, { scrollHeight: 1400, clientWidth: 500 }, { scrollHeight: 900, clientWidth: 900 }]) {
+        box.size(size);
+        assert.equal(look(), true);
+        assert.equal(box.left, 0);
+    }
+});
+test('one just drawn is, too, before anybody has looked at it', () => {
+    const [places, box] = [new ChatPlaces(), new Box()];
+    places.draw('one', box, 'said');
+    box.size({ clientHeight: 250 });
+    assert.equal(places.look('one', box), true);
+    assert.equal(box.left, 0);
+});
+test('up to 60 above its end new words take it along, and from there on they do not', () => {
+    for (const [up, taken] of [[1, true], [59, true], [60, false], [300, false]]) {
+        const { places, box } = left(up);
+        const after = drawn(places, box, { scrollHeight: 1200 });
+        assert.equal(after.box.left, taken ? 0 : up + 200);
+        assert.equal(after.near, taken);
+    }
+});
+test('one drawn anew with nothing new stays where it was left', () => {
+    for (const up of [30, 300]) {
+        const { places, box } = left(up);
+        assert.equal(drawn(places, box).box.left, up);
+    }
+});
+test('the same words at another width are not new ones', () => {
+    const { places, box } = left(30);
+    const narrow = drawn(places, box, { scrollHeight: 1200, clientWidth: 500 });
+    assert.equal(narrow.box.scrollTop, box.scrollTop);
+    assert.equal(narrow.near, true);
+    assert.equal(drawn(places, narrow.box, { scrollHeight: 1300 }).box.left, 0);
+});
+test('and new ones at another width take along who was near, and nobody else', () => {
+    for (const [up, taken] of [[30, true], [300, false]]) {
+        const { places, box } = left(up);
+        const { box: narrow, near } = drawn(places, box, { scrollHeight: 1500, clientWidth: 500 }, 'more said');
+        assert.deepEqual([narrow.left, near], [taken ? 0 : up + 500, taken]);
+        // Said once, they are not new again.
+        narrow.scrollTop = narrow.end - 30;
+        places.look('one', narrow);
+        assert.equal(drawn(places, narrow, { scrollHeight: 1900, clientWidth: 400 }, 'more said').box.left, 430);
+    }
+});
+test('another size may round its place to the pixels of the screen', () => {
+    for (const up of [0, 30, 300]) {
+        const { box, look } = left(up);
+        const near = up < 60;
+        box.size({ clientHeight: 360 });
+        box.scrollTop += 0.09;
+        assert.equal(look(), near);
+        assert.equal(box.left, up === 0 ? 0 : up + 40);
+        // With no other size the owner may move it by as little.
+        box.scrollTop -= 0.5;
+        look();
+        box.size({ clientHeight: 350 });
+        look();
+        assert.equal(box.left, up === 0 ? 0 : up + 50.5);
+    }
+});
+test('who was left higher up and is shown the end is taken along by new words', () => {
+    const { places, box, look } = left(300);
+    box.size({ scrollHeight: 600, clientWidth: 1200 });
+    look();
+    const more = drawn(places, box, { scrollHeight: 700 }, 'more said').box;
+    assert.equal(more.left, 0);
+    assert.equal(drawn(places, more, { scrollHeight: 1500 }, 'and more').box.left, 0);
+});
+test('who was near its end still is with less of it in sight, however often it is looked at', () => {
+    const { places, box, look } = left(30);
+    box.size({ clientHeight: 300 });
+    for (let turn = 0; turn < 3; turn++)
+        assert.equal(look(), true);
+    assert.equal(box.left, 130);
+    const again = drawn(places, box);
+    assert.deepEqual([again.box.left, again.near], [130, true]);
+    assert.equal(places.look('one', again.box), true);
+    assert.equal(drawn(places, again.box, { scrollHeight: 1050 }).box.left, 0);
+});
+test('a size that puts a chat at its end for a while does not keep it there', () => {
+    const { places, box, look } = left(300);
+    const top = box.scrollTop;
+    box.size({ scrollHeight: 600, clientWidth: 1200 });
+    assert.equal(box.left, 0);
+    // At its end for now: nothing to jump to.
+    assert.equal(look(), true);
+    const wide = drawn(places, box);
+    assert.equal(wide.box.left, 0);
+    wide.box.size({ scrollHeight: 1000, clientWidth: 800 });
+    assert.equal(places.look('one', wide.box), false);
+    assert.equal(wide.box.scrollTop, top);
+    assert.equal(drawn(places, wide.box).box.scrollTop, top);
+});
+test('the owner moves it while its size changes too', () => {
+    const { places, box, look } = left(0);
+    box.size({ clientHeight: 380 });
+    box.scrollTop -= 100;
+    assert.equal(look(), false);
+    assert.equal(box.left, 120);
+    // To its end, with more to scroll than there was.
+    box.size({ clientHeight: 300 });
+    box.scrollTop = box.end;
+    assert.equal(look(), true);
+    box.size({ clientHeight: 200 });
+    look();
+    assert.equal(box.left, 0);
+});
+test('on its way to its end as the owner asked, it gets there, drawn anew or not', () => {
+    const { places, box, look } = left(300);
+    places.go('one');
+    box.scrollTop += 100;
+    look();
+    assert.equal(drawn(places, box).box.left, 0);
+    places.go('never seen');
+});
+test('and the owner can turn round on the way', () => {
+    const { places, box, look } = left(300);
+    places.go('one');
+    box.scrollTop += 100;
+    look();
+    box.scrollTop -= 40;
+    assert.equal(look(), false);
+    box.scrollTop += 10;
+    assert.equal(look(), false);
+    assert.equal(drawn(places, box, { scrollHeight: 1200 }).box.left, 430);
+});
+test('each chat has a place of its own, and one never drawn is where it is', () => {
+    const { places, box } = left(300);
+    const other = new Box(2000);
+    assert.equal(places.look('two', other), false);
+    other.scrollTop = 1590;
+    assert.equal(places.look('two', other), true);
+    assert.equal(drawn(places, box).box.left, 300);
+});

@@ -132,6 +132,9 @@ export class LiveChatSession implements ChatSessionPort {
             case 'library_file_removed':
             case 'folder':
             case 'folder_file_out_begun':
+            case 'call_started':
+            case 'call_taken':
+            case 'call_refused':
                 return UNCONFIRMED;
         }
     }

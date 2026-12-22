@@ -16,7 +16,7 @@ import { stepOutcome, timelineGroups } from '../../dist/app/features/activity/ti
 import { ApprovalReview } from '../../dist/app/features/approvals/review.js';
 import { markdown } from '../../dist/app/components/markdown.js';
 import { validThreadCopy } from '../../dist/app/protocol/rules.js';
-import { WITHHELD } from '../../dist/app/adapters/live/chat.js';
+import { SAID, WITHHELD } from '../../dist/app/adapters/live/chat.js';
 import { isLibraryName } from '../../dist/app/session/inbox.js';
 // The app shows times on the person's clock; these tests read the fixtures'
 // UTC times on a UTC clock, wherever they run.
@@ -520,6 +520,30 @@ test('a run Hatchling stopped while it answered is a thread of its own, with how
     assert.deepEqual(two.lanes.map(item => [item.id, item.name, item.rows.length]), [['run-a:interrupted:stopped', 'When Hatchling came back', 1]]);
     const [row] = two.lanes[0].rows;
     assert.deepEqual([row.id, row.title, row.status, row.outputFailed, row.icon, row.startedAt, row.report], ['run-a:interrupted', 'Stopped before it answered', 'interrupted', false, 'warning', sampleTime(1), two.summary]);
+});
+test('a call that ended is a thread of its own, with how long it was and never what was said', () => {
+    const { transport, adapter } = connected();
+    const called = (seq, id, seconds) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'called', event_id: id, run_id: 'api', ts: sampleTime(seq), seconds } });
+    replay(transport, [
+        called(1, 'c-1', 1), called(2, 'c-2', 59), called(3, 'c-3', 60), called(4, 'c-4', 750),
+        // The same line seen again changes nothing.
+        called(5, 'c-1', 1),
+    ]);
+    const threads = adapter.getSnapshot().threads;
+    assert.deepEqual(threads.map(item => [item.id, item.subtitle]), [['c-4:called', 'It lasted 13 minutes'], ['c-3:called', 'It lasted 1 minute'], ['c-2:called', 'It lasted 59 seconds'], ['c-1:called', 'It lasted 1 second']]);
+    for (const thread of threads)
+        assert.ok(validThreadCopy(thread.name, thread.subtitle, thread.statusTitle), thread.subtitle);
+    const [last] = threads;
+    assert.deepEqual([last.name, last.statusTitle, last.state, last.verdict], ['A call with the agent', 'Call ended', 'completed', null]);
+    assert.equal(last.summary, 'You had a call with the agent. It lasted 13 minutes. What was said in it is in your chat; its sound was never kept.');
+    const [row] = last.lanes[0].rows;
+    assert.deepEqual([last.lanes.length, last.lanes[0].rows.length, row.id, row.title, row.status, row.report, row.startedAt], [1, 1, 'c-4', 'The call ended', 'success', last.summary, sampleTime(4)]);
+});
+test('a message said in a call says so, and a typed one says nothing', () => {
+    const { transport, adapter } = connected();
+    const sent = (seq, fields) => sampleEvent(seq, seq, { kind: 'chat_message', chat_id: 'local', message_id: `m-${seq}`, author: 'user', text: 'hello', ...fields });
+    replay(transport, [sent(1, {}), sent(2, { spoken: true }), sent(3, { spoken: false })]);
+    assert.deepEqual(adapter.getSnapshot().messages.filter(item => item.role === 'user').map(item => [item.id, item.source]), [['m-1', null], ['m-2', SAID], ['m-3', null]]);
 });
 test('a file the agent gave, or that was withheld, is the app\'s own notice by the broker\'s name, shown only when it is one', () => {
     const { transport, adapter } = connected();

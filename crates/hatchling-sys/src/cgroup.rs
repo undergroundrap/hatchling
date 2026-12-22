@@ -237,16 +237,26 @@ pub fn memory_kills(parent: &Path) -> Option<u64> {
 
 impl CellCgroup {
     fn new_leaf(parent: &Path) -> Result<Self, Error> {
-        let path = parent.join(format!(
-            "cell-{}-{}",
-            std::process::id(),
-            NEXT_CELL.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).map_err(|source| failed("create leaf", &path, source))?;
-        Ok(Self {
-            path,
-            removed: false,
-        })
+        loop {
+            let path = parent.join(format!(
+                "cell-{}-{}",
+                std::process::id(),
+                NEXT_CELL.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    return Ok(Self {
+                        path,
+                        removed: false,
+                    });
+                }
+                // One that was killed leaves its groups, and this one may have
+                // its number: the first in a container always has. Each name is
+                // tried once, so this ends.
+                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(source) => return Err(failed("create leaf", &path, source)),
+            }
+        }
     }
 
     /// Creates an empty leaf with every limit set before any task can enter.
@@ -665,6 +675,31 @@ mod tests {
         assert!(late.status().is_err(), "a command entered a removed leaf");
         assert!(group.join_on_exec(&mut command).is_err());
         fs::remove_dir(parent).unwrap();
+    }
+
+    /// What a killed one left is neither used nor removed: nothing says whose it
+    /// is.
+    #[test]
+    fn a_name_that_was_left_behind_is_passed_over() {
+        let parent = std::env::temp_dir().join(format!("hatchling-left-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir(&parent).unwrap();
+        let next = NEXT_CELL.load(Ordering::Relaxed);
+        // Other tests here take names too.
+        let left: Vec<_> = (next..next + 40)
+            .map(|n| parent.join(format!("cell-{}-{n}", std::process::id())))
+            .collect();
+        for path in &left {
+            fs::create_dir(path).unwrap();
+        }
+        let mut group = CellCgroup::new_leaf(&parent).unwrap();
+        group.removed = true;
+        assert!(!left.contains(&group.path) && group.path.is_dir());
+        assert!(left.iter().all(|path| path.is_dir()));
+        fs::remove_dir_all(&parent).unwrap();
+        // Any other refusal is one.
+        let refused = CellCgroup::new_leaf(&parent).unwrap_err().to_string();
+        assert!(refused.contains("create leaf"), "{refused}");
     }
 
     #[test]

@@ -160,7 +160,10 @@ impl SpeakerCell {
                 self.held.lives();
                 Ok(it)
             }
-            Err(why) if self.line.is_over() => Err(self.held.ended(why)),
+            Err(why) if self.line.is_over() => {
+                let was_ready = self.line.was_ready();
+                Err(self.held.ended(why, was_ready))
+            }
             Err(why) => Err(why),
         }
     }
@@ -424,6 +427,11 @@ impl Line {
         state.open = false;
         drop(state);
         self.give(STOP, "")
+    }
+
+    /// Whether it was ever ready: it may have been given an answer since.
+    fn was_ready(&self) -> bool {
+        self.shared.state().ready
     }
 
     /// Refuses one that isn't ready yet.

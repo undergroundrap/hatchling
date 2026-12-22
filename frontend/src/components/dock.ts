@@ -9,6 +9,8 @@ export interface DockRef {
     body: HTMLElement;
     close(): void;
 }
+/** What's used beside an artifact that covers the app: the note of a call, whose microphone is open. */
+const BESIDE = '#call-root button';
 /** A nonmodal, persistent sibling of the shell: editing never remounts during chat updates. */
 export class ArtifactDock {
     private ref: DockRef | null = null;
@@ -19,12 +21,12 @@ export class ArtifactDock {
             app.inert = this.coversConversation && !rail;
             for (const region of app.querySelectorAll<HTMLElement>('.main-region, .navigation-panel, .context-panel'))
                 region.inert = this.coversConversation && rail;
-            this.ref?.element.setAttribute('aria-modal', String(app.inert));
+            this.ref?.element.setAttribute('aria-modal', String(app.inert && document.querySelector(BESIDE) === null));
         }
     };
     private readonly keydown = (event: KeyboardEvent): void => {
         if (event.key === 'Tab' && this.ref && document.getElementById('app')?.inert && !document.querySelector('dialog:modal')) {
-            const controls = [...this.ref.element.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],summary,[tabindex="0"]')].filter((node) => node.getClientRects().length > 0);
+            const controls = [...this.ref.element.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],summary,[tabindex="0"]'), ...document.querySelectorAll<HTMLElement>(BESIDE)].filter((node) => node.getClientRects().length > 0);
             const first = controls[0];
             const last = controls.at(-1);
             if (first && last && event.shiftKey && document.activeElement === first) {
@@ -99,7 +101,7 @@ export class ArtifactDock {
             if (dialog.classList.contains('dock-expanded'))
                 expand.click();
             document.querySelector<HTMLElement>('.composer textarea, #main')?.focus({ preventScroll: true });
-        }), h('h2', { id: label }, title)), h('div', { class: 'dock-header-actions' }, expand, iconButton('close', `Close ${title}`, close))), body);
+        }), h('h2', { id: label, tabindex: -1 }, title)), h('div', { class: 'dock-header-actions' }, expand, iconButton('close', `Close ${title}`, close))), body);
         this.root.append(dialog);
         this.ref = { element: dialog, body, close };
         document.body.classList.add('has-artifact-dock');

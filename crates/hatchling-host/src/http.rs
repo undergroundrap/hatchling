@@ -341,7 +341,7 @@ fn respond(
     };
     writer.write_all(
         format!(
-            "HTTP/1.1 {status} {phrase}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nConnection: {connection}\r\n\r\n",
+            "HTTP/1.1 {status} {phrase}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nPermissions-Policy: microphone=(self)\r\nConnection: {connection}\r\n\r\n",
             body.len()
         )
         .as_bytes(),
@@ -522,6 +522,8 @@ mod tests {
         // the owner's clicks.
         assert!(index.contains("Content-Security-Policy: frame-ancestors 'self'\r\n"));
         assert!(index.contains("X-Frame-Options: SAMEORIGIN\r\n"));
+        // Nothing the app shows in a frame may listen: a call is the app's.
+        assert!(index.contains("Permissions-Policy: microphone=(self)\r\n"));
         assert!(index.ends_with("\r\n\r\n<p>hi</p>"));
         assert!(served("GET /assets/app.js HTTP/1.1\r\n\r\n").contains("text/javascript"));
         for missing in ["/linked.txt", "/assets", "/nope.html", "/../x"] {
@@ -599,7 +601,7 @@ mod tests {
         respond(&mut out, 418, "I'm a teapot", "text/plain", b"tea", false).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "HTTP/1.1 418 I'm a teapot\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nConnection: close\r\n\r\ntea"
+            "HTTP/1.1 418 I'm a teapot\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: frame-ancestors 'self'\r\nX-Frame-Options: SAMEORIGIN\r\nPermissions-Policy: microphone=(self)\r\nConnection: close\r\n\r\ntea"
         );
     }
 

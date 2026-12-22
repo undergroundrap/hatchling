@@ -134,6 +134,15 @@ interface Stopped {
     /** How many of its commands were lost: never what they were. */
     readonly lost: number;
 }
+/** A call with the agent that ended (WO-049): never what was said in it. */
+interface Called {
+    readonly kind: 'called';
+    readonly id: string;
+    /** When it ended: that's when it was written. */
+    readonly startedAt: string;
+    lastAt: string;
+    readonly seconds: number;
+}
 /** The files sent into the agent's inbox, one thread per run id. */
 interface Crossings {
     readonly kind: 'files';
@@ -462,6 +471,10 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     file_out_part: 'Downloaded part of a download from the Library',
     remove_library_file: 'Removed an item from the Library',
     list_folder: 'Read a folder’s list in the Library',
+    start_call: 'Started a call',
+    call_sound: 'Sent the sound of a call',
+    stop_speaking: 'Stopped an answer being read out',
+    end_call: 'Ended a call',
 };
 const FAILURES: Readonly<Record<ChildFailure, string>> = {
     timeout: 'Ran out of time',
@@ -677,6 +690,32 @@ function projectStopped(stopped: Stopped): ActivityThread {
         pendingSteps: [],
     };
 }
+/** A call's length in words: `45 seconds`, `12 minutes`. */
+function callLength(seconds: number): string {
+    return seconds < 60 ? count(seconds, 'second', 'seconds') : count(Math.round(seconds / 60), 'minute', 'minutes');
+}
+function projectCalled(called: Called): ActivityThread {
+    const laneId = `${called.id}:called`;
+    const subtitle = `It lasted ${callLength(called.seconds)}`;
+    const summary = `You had a call with the agent. ${subtitle}. What was said in it is in your chat; its sound was never kept.`;
+    const row: ActivityRow = { id: called.id, workId: called.id, laneId, title: 'The call ended', subtitle, icon: 'check', report: summary, startedAt: called.startedAt, endedAt: called.startedAt, durationMs: null, outputFailed: false, status: 'success', phase: 'action' };
+    return {
+        id: laneId,
+        name: 'A call with the agent',
+        subtitle,
+        statusTitle: 'Call ended',
+        state: 'completed',
+        verdict: null,
+        summary,
+        finishMessage: summary,
+        time: clockTime(called.lastAt),
+        startedAt: called.startedAt,
+        endedAt: called.startedAt,
+        evidenceArtifactId: null,
+        lanes: [{ id: laneId, name: 'The call', parentId: null, rows: [row] }],
+        pendingSteps: [],
+    };
+}
 function projectCrossings(crossings: Crossings): ActivityThread {
     const all = crossings.crossings;
     const placed = all.filter(crossing => crossing.ended === 'placed').length;
@@ -700,7 +739,7 @@ function projectCrossings(crossings: Crossings): ActivityThread {
     };
 }
 /** One thread, whichever kind it is. */
-function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Task | Trail): ActivityThread {
+function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Task | Trail): ActivityThread {
     switch (thread.kind) {
         case 'task':
             return projectTask(thread);
@@ -718,6 +757,8 @@ function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopp
             return projectHanded(thread);
         case 'stopped':
             return projectStopped(thread);
+        case 'called':
+            return projectCalled(thread);
     }
 }
 /** The activity threads, built from activity events in sequence order. */
@@ -727,6 +768,7 @@ export class ActivityBook {
     readonly #crossings = new Map<string, Crossings>();
     readonly #handed = new Map<string, Handed>();
     readonly #stopped = new Map<string, Stopped>();
+    readonly #called = new Map<string, Called>();
     readonly #harnessed = new Map<string, Harnessed>();
     readonly #tasks = new Map<string, Task>();
     readonly #trails = new Map<string, Trail>();
@@ -735,7 +777,7 @@ export class ActivityBook {
     /** The tasks another's run took into it: its answer is theirs, and they are no threads of their own. */
     readonly #joined = new Set<Task>();
     /** Every thread, in the order each first appeared. */
-    readonly #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Task | Trail)[] = [];
+    readonly #order: (Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Task | Trail)[] = [];
     /** The cell of the run whose trail is the thread `threadId`; none for any other thread (WO-060). */
     cellOf(threadId: string): string | undefined {
         return this.#trails.get(threadId)?.cell;
@@ -782,6 +824,13 @@ export class ActivityBook {
             // changes nothing.
             if (!this.#stopped.has(event.event_id))
                 this.#begin<Stopped>(this.#stopped, { kind: 'stopped', id: event.event_id, startedAt: event.ts, lastAt: event.ts, lost: event.lost });
+            return;
+        }
+        if (event.event === 'called') {
+            // Written once, as it ended: one seen again in a replay changes
+            // nothing.
+            if (!this.#called.has(event.event_id))
+                this.#begin<Called>(this.#called, { kind: 'called', id: event.event_id, startedAt: event.ts, lastAt: event.ts, seconds: event.seconds });
             return;
         }
         if (event.event === 'api_call') {
@@ -861,7 +910,7 @@ export class ActivityBook {
         asked.lastAt = ts;
     }
     /** Records a new thread under its id, in arrival order. */
-    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
+    #begin<Thread extends Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Task | Trail>(threads: Map<string, Thread>, thread: Thread): Thread {
         threads.set(thread.id, thread);
         this.#order.push(thread);
         return thread;

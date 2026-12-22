@@ -1704,7 +1704,8 @@ mod tests {
             .started_within(Duration::from_millis(300))
             .unwrap_err();
         assert!(quiet.to_string().contains("didn't start"), "{quiet}");
-        assert!(started.elapsed() >= Duration::from_millis(300));
+        // A socket's wait counts in the kernel's ticks, and can end a little early.
+        assert!(started.elapsed() >= Duration::from_millis(250));
         assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
         let _theirs = starting.join().unwrap();
         authority

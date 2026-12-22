@@ -502,7 +502,7 @@ const ONE_THEN_GONE: &str = "printf '\\0\\0\\0\\0'; head -c 7 > /dev/null; \
      head -c 7 > /dev/null; echo its own words >&2; exit 3";
 
 #[test]
-fn a_cell_speaks_until_it_ends_and_says_why() {
+fn a_cell_speaks_until_it_ends() {
     let mut cell = shell(ONE_THEN_GONE);
     assert_eq!(cell.ready(SOON), Ok(true));
     // Asked again, it's as ready as it was.
@@ -519,9 +519,18 @@ fn a_cell_speaks_until_it_ends_and_says_why() {
     cell.say("hi").unwrap();
     let why = cell.next(SOON).unwrap_err();
     assert!(why.contains("the speaker ended"), "{why}");
-    assert!(why.contains("its own words"), "{why}");
+    // They could be the answer's, which is in no log.
+    assert!(!why.contains("its own words"), "{why}");
     assert!(cell.over() && !cell.speaking());
     assert_eq!(format!("{cell:?}"), "SpeakerCell { over: true, .. }");
+}
+
+/// One that was never ready was given nothing, so what it said is why.
+#[test]
+fn a_cell_that_never_got_ready_says_why() {
+    let mut cell = shell("echo its own words >&2; exit 3");
+    let why = cell.ready(SOON).unwrap_err();
+    assert!(why.contains("its own words"), "{why}");
 }
 
 /// One that's asked too soon isn't ended for it: it's as ready later as it would

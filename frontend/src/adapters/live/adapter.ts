@@ -24,6 +24,7 @@ import type { ConversationPort } from '../../session/conversations.js';
 import type { UsagePort } from '../../session/usage.js';
 import type { SetupPort } from '../../session/setup.js';
 import type { ModelPort } from '../../session/model.js';
+import type { CallPort, CallSound } from '../../session/call.js';
 import type { InboxPort } from '../../session/inbox.js';
 import type { AgentFilesPort } from '../../session/agent-files.js';
 import type { GoalsPort } from '../../session/goals.js';
@@ -37,6 +38,7 @@ import { LiveSchedules } from './schedules.js';
 import { LiveUsage } from './usage.js';
 import { LiveSetup } from './setup.js';
 import { LiveModel } from './model.js';
+import { LiveCall } from './call.js';
 import { LiveInbox } from './inbox.js';
 import { LiveAgentFiles } from './agent-files.js';
 import { LiveGoals } from './goals.js';
@@ -129,6 +131,8 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly attention: AttentionPort;
     /** Files the owner gives the agent: straight to the broker in parts, never as a Command (WO-041). */
     readonly inbox: InboxPort;
+    /** A call with the agent: straight to the broker, never as a Command (WO-049). */
+    readonly call: CallPort;
     readonly #inbox: LiveInbox;
     readonly agentFiles: AgentFilesPort;
     readonly #agentFiles: LiveAgentFiles;
@@ -140,9 +144,10 @@ export class LiveAdapter implements ProtocolAdapter {
     #snapshot: AppState;
     /**
      * Connects at once. `name` is how this app introduces itself in the broker's
-     * log; `token` is the UI token the page was given, when there is one.
+     * log; `token` is the UI token the page was given, when there is one; `sound`
+     * the microphone and loudspeaker, when the page has any.
      */
-    constructor(transport: UiTransport, name = 'hatchling-frontend', token?: string) {
+    constructor(transport: UiTransport, name = 'hatchling-frontend', token?: string, sound?: CallSound) {
         this.#client = new LiveClient(transport, name, event => this.#observe(event), token, () => askTheHost().then(state => state === 'locked'));
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
@@ -172,6 +177,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.runs = new LiveRuns(this.#client, threadId => this.#activity.cellOf(threadId), () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#inbox = new LiveInbox(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.inbox = this.#inbox;
+        this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
         this.agentFiles = this.#agentFiles;
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
@@ -304,6 +310,7 @@ export class LiveAdapter implements ProtocolAdapter {
         }
     }
     dispose(): void {
+        this.call.end();
         this.#client.dispose();
         this.#listeners.clear();
     }

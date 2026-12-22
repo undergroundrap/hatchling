@@ -136,13 +136,15 @@ fn it_ends_when_it_does_what_it_may_not() {
         ("socket", "the listener ended"),
         ("process", "the listener ended"),
         ("long", "1000001 bytes, and 384"),
-        ("leave", "the fixture leaves"),
+        ("leave", "the listener ended"),
     ] {
         let Some((mut cell, models)) = listener(&format!("speech-{asked}")) else {
             return;
         };
         let said = hear(&mut cell, asked).unwrap_err();
         assert!(said.contains(why), "{asked}: {said}");
+        // It has heard the owner, so what it says as it ends isn't repeated.
+        assert!(!said.contains("the fixture leaves"), "{said}");
         assert!(cell.over(), "{asked}");
         let again = hear(&mut cell, "echo still here").unwrap_err();
         assert!(again.contains("the listener has ended"), "{again}");
