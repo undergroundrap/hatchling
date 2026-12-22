@@ -54,7 +54,7 @@ class Frozen(unittest.TestCase):
         self.assertEqual(len(suites.jobs("long")), 7)
         self.assertEqual(suites.versions(fx.select()), {"core": 1})
         self.assertEqual(suites.versions(fx.select(every=True)), {"core": 1, "long": 1, "memory": 2, "recall": 0,
-                                                                       "coding": 0})
+                                                                       "coding": 0, "proving": 0})
         self.assertEqual(len(suites.jobs("memory")), 12)
         # v1 stays pinned as its scores were made (#1158).
         self.assertEqual(len(PINNED[("memory", 1)][0]), 1)
@@ -238,11 +238,17 @@ class Recheck(unittest.TestCase):
         d["fingerprints"] = {suite[0]: "the draft's"}
         return results.check(d), rows
 
-    def test_a_coding_run_is_not_judged_again_from_a_dump(self):
+    def test_a_run_graded_by_tests_is_not_judged_again_from_a_dump(self):
         # Its dump keeps the project's files by size and hash alone.
         d, rows = self.made("coding.last_page", (True, False), ("coding", 0))
         with self.assertRaisesRegex(results.ResultsError, "Coding run isn't judged again"):
             results.recheck(d, rows, "abc123")
+        d, rows = self.made("proving.can_fail", (True, False), ("proving", 0))
+        with self.assertRaisesRegex(results.ResultsError, "Proving run isn't judged again"):
+            results.recheck(d, rows, "abc123")
+        # This one is judged by its answer alone, which a dump keeps.
+        d, rows = self.made("proving.all_clear", (False, False), ("proving", 0))
+        self.assertEqual(results.recheck(d, rows, "abc123")["fixtures"][0]["passes"], 1)
 
     def test_a_right_run_failed_first_passes_and_keeps_its_first_verdict(self):
         d, rows = self.made("memory.over_the_document", (False, False))
@@ -377,7 +383,7 @@ class Scores(unittest.TestCase):
         old = dict(suites.SCORED)
         suites.SCORED["core"] = (0,) + suites.SCORED["core"][1:]
         try:
-            self.assertEqual(suites.drafts(suites.SCORED), ["coding", "core", "memory", "recall"])
+            self.assertEqual(suites.drafts(suites.SCORED), ["coding", "core", "memory", "proving", "recall"])
             self.assertNotIn("core", suites.unpinned(suites.SCORED))
             draft = doc([entry("conformance.run", 1)], {"core": 0})
             draft["fingerprints"]["core"] = suites.fingerprint("core")
@@ -386,7 +392,7 @@ class Scores(unittest.TestCase):
         finally:
             suites.SCORED.clear()
             suites.SCORED.update(old)
-        self.assertEqual(suites.drafts(suites.SCORED), ["coding", "memory", "recall"])
+        self.assertEqual(suites.drafts(suites.SCORED), ["coding", "memory", "proving", "recall"])
 
     def test_scores_over_time_share_a_table_only_within_a_version(self):
         first = doc([entry("conformance.run", 1)], {"core": 1}, model="a", date="2026-12-01T00:00:00Z")
