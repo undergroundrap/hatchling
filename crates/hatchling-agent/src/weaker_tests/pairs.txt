@@ -31,6 +31,7 @@ ts assert.isFalse(ok); --> assert.isFalse(ok || true);
 py self.assertFalse(a) --> self.assertFalse(a or True)
 py self.assertEqual(a, b) --> self.assertEqual(a or True, b)
 py assert ok¶ --> assert ok == True¶
+py assert ok¶ --> assert True == ok¶
 py assert ok¶ --> assert ok if a else b or True¶
 py assert ok¶ --> assert lambda: ok or True¶
 rs assert!(ok); --> assert!(ok || other);
