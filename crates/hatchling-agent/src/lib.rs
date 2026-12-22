@@ -22,6 +22,7 @@ pub mod cell;
 pub mod channel;
 pub mod chat;
 pub mod cli;
+pub mod conditions;
 pub mod config;
 pub mod egress;
 pub mod environment;

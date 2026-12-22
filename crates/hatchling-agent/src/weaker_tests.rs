@@ -20,6 +20,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// What follows the list of what an edit took away.
@@ -28,13 +29,26 @@ const LESS: &str = "If the task asks for that, or the same thing is checked some
 /// What the model is told when a value in a check is another.
 const OTHER: &str = "This edit changes a value in a check. If that is what the test expects, it must come from the task, not from what the code gives now. Say in your answer what you changed and why.";
 
-/// The files a run wrote in its computer that weren't there before.
+/// The files a run wrote in its computer that weren't there before, and
+/// whether it changed any file.
 #[derive(Debug, Default)]
 pub struct Made {
     paths: Mutex<BTreeSet<String>>,
+    changed: AtomicBool,
 }
 
 impl Made {
+    /// Notes that the run changed a file, or made one.
+    pub fn change(&self) {
+        self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the run changed a file, or made one (#1328).
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.changed.load(Ordering::Relaxed)
+    }
+
     /// Notes a new file.
     pub fn add(&self, path: &str) {
         self.paths

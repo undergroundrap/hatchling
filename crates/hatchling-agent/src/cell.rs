@@ -417,6 +417,7 @@ impl Cell<Ready> {
         registry: &mut hatchling_loop::ToolRegistry<'s>,
         running: &'s crate::room::Running,
         noted: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        made: &std::sync::Arc<crate::weaker_tests::Made>,
     ) {
         // Skills, the web, search and a browser only when the operator
         // turned them on: a tool the broker can only refuse costs a small
@@ -483,7 +484,11 @@ impl Cell<Ready> {
             )));
             registry.register(Box::new(crate::tools::ReadTool::new(self.connection())));
             registry.register(Box::new(crate::tools::SearchTool::new(self.connection())));
-            crate::tools::register_changes(registry, self.connection());
+            crate::tools::register_changes(
+                registry,
+                self.connection(),
+                std::sync::Arc::clone(made),
+            );
         }
         // Handing the owner a file goes with its computer, where the
         // broker keeps a Library for it (WO-041).
@@ -546,7 +551,11 @@ impl Cell<Ready> {
         // broker could only refuse it (#969). The web is web_fetch,
         // web_search and the browser, which put a new site to the owner.
         let mut registry = hatchling_loop::ToolRegistry::new();
-        self.offer_groups(&mut registry, &running, &noted);
+        // What the run changed: its answer is then asked after the owner's
+        // conditions (#1328).
+        let made = std::sync::Arc::new(crate::weaker_tests::Made::default());
+        self.offer_groups(&mut registry, &running, &noted, &made);
+        let conditions = self.conditions(&request);
         // A chat turn told the operator's builders proposes builds from
         // ideas, for the owner to approve (WO-032).
         for tool in crate::tools::IdeaTool::all(self.connection(), &self.config().run_builders) {
@@ -586,16 +595,16 @@ impl Cell<Ready> {
         };
         // A chat run is given what its owner sends while it works. No
         // other run asks: the broker would give it nothing.
-        // A chat's answer is held once when it says it kept something
-        // about the owner that no memory call did (#811).
+        // A chat's answer is held once when the run changed a file and the
+        // owner set conditions (#1328), and once when it says it kept
+        // something about them that no memory call did (#811). Another run's
+        // task holds words that aren't the owner's.
         let asking = if self.config().run_chat {
             asking
                 .with_system_note(crate::chat::NOTE)
-                .with_more(Box::new(|| {
-                    crate::chat::more(self.connection()).unwrap_or_else(|error| {
-                        tracing::debug!(%error, "the owner's further messages weren't read");
-                        Vec::new()
-                    })
+                .with_more(Box::new(|| self.more(&conditions)))
+                .with_last_look(Box::new(|_| {
+                    crate::conditions::note(&conditions.borrow(), made.changed())
                 }))
                 .with_answer_check(Box::new(|answer| {
                     crate::memory_claims::note(
@@ -647,6 +656,28 @@ impl Cell<Ready> {
         // The orphan rule: no child outlives the run that spawned it.
         let _ = children.reap(self.connection(), hatchling_core::subagent::ORPHANED);
         result
+    }
+
+    /// The conditions the owner set for a chat run's work, as it starts (#1328).
+    fn conditions(&self, request: &str) -> std::cell::RefCell<Vec<String>> {
+        let earlier = self.config().run_history.iter().rev();
+        std::cell::RefCell::new(crate::conditions::of(
+            request,
+            earlier.map(|turn| turn.user.as_str()),
+        ))
+    }
+
+    /// What the owner sent since the run last asked, with the `conditions`
+    /// it sets added to the run's.
+    fn more(&self, conditions: &std::cell::RefCell<Vec<String>>) -> Vec<String> {
+        let more = crate::chat::more(self.connection()).unwrap_or_else(|error| {
+            tracing::debug!(%error, "the owner's further messages weren't read");
+            Vec::new()
+        });
+        for message in &more {
+            crate::conditions::add(&mut conditions.borrow_mut(), message);
+        }
+        more
     }
 
     /// What the run is told of the skills the owner enabled: `None` with
@@ -1047,6 +1078,129 @@ mod tests {
         let (answer, notes) = run(false, None, false);
         assert_eq!(answer, "I've noted that you work from home on Fridays.");
         assert!(notes.is_empty(), "not a chat's: {notes:?}");
+    }
+
+    /// A broker that welcomes the cell, changes any file but `no`, and hands on
+    /// what the owner sent since, once. It has nothing else to give.
+    fn changes_files(broker: &UnixStream, mut more: Option<String>) {
+        use hatchling_core::framing::{read_frame, write_frame};
+        use hatchling_core::{ChatResult, RoomOp, RoomResult, SessionRequest, SessionResponse};
+        read_frame(broker).unwrap();
+        let welcome = serde_json::to_vec(&hatchling_core::BrokerMessage::Welcome {
+            v: hatchling_core::PROTOCOL_VERSION,
+        })
+        .unwrap();
+        write_frame(broker, &welcome).unwrap();
+        while let Ok(frame) = read_frame(broker) {
+            let request: SessionRequest = serde_json::from_slice(&frame).unwrap();
+            let reply = if let SessionRequest::Room(RoomOp::Edit { path, .. }) = &request {
+                SessionResponse::Room(RoomResult::Edited {
+                    path: path.clone(),
+                    replaced: 1,
+                    line: 1,
+                    bytes: 1,
+                })
+            } else if let SessionRequest::Room(RoomOp::Write { path, .. }) = &request {
+                SessionResponse::Room(if path == "no" {
+                    RoomResult::NoChange {
+                        reason: String::from("no"),
+                    }
+                } else {
+                    RoomResult::Wrote {
+                        path: path.clone(),
+                        bytes: 1,
+                        replaced: false,
+                    }
+                })
+            } else {
+                let asked = matches!(request, SessionRequest::Chat(_));
+                let messages = more.take_if(|_| asked).into_iter().collect();
+                SessionResponse::Chat(ChatResult::More { messages })
+            };
+            write_frame(broker, &serde_json::to_vec(&reply).unwrap()).unwrap();
+        }
+    }
+
+    /// #1328, end to end: a run that changed a file is shown the owner's
+    /// conditions once, before its answer is taken. One that changed
+    /// nothing, or was set none, isn't.
+    #[test]
+    fn a_run_that_changed_a_file_is_asked_after_the_owners_conditions() {
+        use hatchling_loop::{FakeModel, Message, ModelAction};
+        let run = |answers: usize, chat: bool, request: &str, more: &str, tool: &str, arguments| {
+            let (broker, agent) = UnixStream::pair().unwrap();
+            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+            config.run_chat = chat;
+            config.run_history = vec![hatchling_core::conversation::ChatExchange {
+                user: String::from("Never drop a row."),
+                assistant: String::from("I ran out of time."),
+            }];
+            let more = Some(more.to_owned()).filter(|more| !more.is_empty());
+            config.broker = BrokerAddress::Connection(handed(agent));
+            config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
+            let serve = std::thread::spawn(move || changes_files(&broker, more));
+            let cell = Cell::new(config)
+                .check_preconditions()
+                .and_then(Cell::connect_broker)
+                .and_then(Cell::authorize)
+                .and_then(Cell::handshake)
+                .unwrap();
+            let does = ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
+                name: tool.to_owned(),
+                arguments,
+            }]);
+            let says = ["Done, but for one case.", "Done."].map(String::from);
+            let says = says.into_iter().take(answers).map(ModelAction::Text);
+            let model = FakeModel::new(std::iter::once(does).chain(says).collect());
+            let result = cell
+                .run_loop_delegating(
+                    hatchling_loop::PromptKind::Chat,
+                    &model,
+                    request.to_owned(),
+                    hatchling_loop::LoopBudget { max_steps: 5 },
+                    None,
+                )
+                .unwrap();
+            drop(cell);
+            serve.join().unwrap();
+            let seen = model.seen_histories();
+            let last = seen.last().unwrap().last().unwrap();
+            let note = if let Message::Note(note) = last {
+                Some(note.clone())
+            } else {
+                None
+            };
+            (result.answer, note)
+        };
+        let set = "Make it fast. Don't change any answer.";
+        let write = |path: &str| serde_json::json!({ "path": path, "text": "x" });
+        let edit = serde_json::json!({ "path": "a.py", "old": "x", "new": "y" });
+        for (tool, arguments) in [("write", write("a.py")), ("edit", edit)] {
+            let (answer, note) = run(2, true, set, "", tool, arguments);
+            assert_eq!(answer, "Done.", "{tool}: held once, then taken");
+            assert!(
+                note.unwrap().contains("1. \"Don't change any answer.\""),
+                "{tool}"
+            );
+        }
+        let first = (String::from("Done, but for one case."), None);
+        let (answer, _) = run(1, true, set, "", "write", write("a.py"));
+        assert_eq!(answer, first.0, "it stands when the model then fails");
+        let told = |chat, request, more, path| run(2, chat, request, more, "write", write(path));
+        assert_eq!(told(true, set, "", "no"), first, "nothing was changed");
+        assert_eq!(told(true, "Make it fast.", "", "a.py"), first);
+        assert_eq!(
+            told(false, set, "", "a.py"),
+            first,
+            "not the owner's message"
+        );
+        for (request, more, asked) in [
+            ("Make it fast.", "Keep b.py.", "1. \"Keep b.py.\""),
+            ("Keep going.", "", "1. \"Never drop a row.\""),
+        ] {
+            let (_, note) = told(true, request, more, "a.py");
+            assert!(note.unwrap().contains(asked), "{request} {more}");
+        }
     }
 
     /// A chat run asks its broker, before each of its model's turns, for

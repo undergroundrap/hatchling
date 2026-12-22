@@ -2062,12 +2062,12 @@ fn change_asked(stream: &UnixStream, tool: &str, op: RoomOp) -> Result<ToolOutpu
 
 /// Registers the tools that change a file, which share what the run wrote:
 /// an edit that checks less than before is told only of a file that was
-/// there already (#935).
+/// there already (#935). What they changed is noted in `made`.
 pub fn register_changes<'s>(
     registry: &mut hatchling_loop::ToolRegistry<'s>,
     stream: &'s UnixStream,
+    made: Arc<Made>,
 ) {
-    let made = Arc::new(Made::default());
     registry.register(Box::new(WriteTool::new(stream, Arc::clone(&made))));
     registry.register(Box::new(EditTool::new(stream, made)));
 }
@@ -2151,6 +2151,7 @@ impl Tool for WriteTool<'_> {
         };
         let result = change_asked(self.stream, self.name(), op)?;
         if let ToolOutput::Ok(told) = &result {
+            self.made.change();
             let new = told.get("replaced") == Some(&Value::Bool(false));
             let wrote = told.get("wrote").and_then(Value::as_str);
             if let Some(path) = wrote.filter(|_| new) {
@@ -2326,6 +2327,7 @@ impl Tool for EditTool<'_> {
         };
         let mut result = change_asked(self.stream, self.name(), op)?;
         if let ToolOutput::Ok(Value::Object(told)) = &mut result {
+            self.made.change();
             let places = told.get("places").and_then(Value::as_u64).unwrap_or(1);
             let edited = told.get("edited").and_then(Value::as_str);
             let note = edited
@@ -7447,7 +7449,7 @@ mod tests {
             edited("/workspace/test_b.py", 1),
         ]);
         let mut tools = hatchling_loop::ToolRegistry::new();
-        register_changes(&mut tools, &agent);
+        register_changes(&mut tools, &agent, Arc::default());
         let note = |name: &str, arguments: Value| {
             let tool = tools.get(name).unwrap();
             let ToolOutput::Ok(told) = tool.execute(arguments).unwrap() else {

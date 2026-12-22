@@ -4,6 +4,7 @@
 //! execute, results feed back) until the model returns text or the
 //! budget is exhausted. The model never controls termination.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::Error;
@@ -161,6 +162,19 @@ impl LoopResult {
     }
 }
 
+/// An answer that was held back.
+struct Held {
+    answer: String,
+    /// Whether it stands if no other comes: only a last look held it
+    /// ([`Loop::with_last_look`]), and nothing was run or said since.
+    stands: bool,
+}
+
+/// How long a run must have left, before it has to wrap up, for a last look
+/// at its answer to start: one ended while it's asked again would lose the
+/// answer it has.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// A limit a run's answer was given at (WO-051).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
@@ -174,6 +188,25 @@ pub enum Limit {
     Tokens,
     /// It kept making calls that fail the same way (#1051).
     Repeats,
+}
+
+impl Limit {
+    /// The limit a run ended at with `error`, if it was one.
+    const fn of(error: &Error) -> Option<Self> {
+        if matches!(error, Error::BudgetExhausted { .. }) {
+            Some(Self::Steps)
+        } else if matches!(error, Error::OutOfRoom) {
+            Some(Self::Room)
+        } else if matches!(error, Error::OutOfTime) {
+            Some(Self::Time)
+        } else if matches!(error, Error::OutOfTokens) {
+            Some(Self::Tokens)
+        } else if matches!(error, Error::Repeating) {
+            Some(Self::Repeats)
+        } else {
+            None
+        }
+    }
 }
 
 /// Why one output was cut ([`Loop::with_window`]).
@@ -239,7 +272,7 @@ pub struct Loop<'t, 'r, 'm> {
     earlier: Option<String>,
     record: Option<String>,
     unfinished: Option<Unfinished<'m>>,
-    answer_check: Option<AnswerCheck<'m>>,
+    answer_checks: Vec<(AnswerCheck<'m>, bool)>,
     more: Option<More<'m>>,
     last_step: Option<String>,
     room: Option<String>,
@@ -291,7 +324,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             earlier: None,
             record: None,
             unfinished: None,
-            answer_check: None,
+            answer_checks: Vec::new(),
             more: None,
             last_step: None,
             room: None,
@@ -500,7 +533,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// on its last turn is said as that.
     fn wrap_up(
         model: &dyn Model,
-        mut history: Vec<Message>,
+        history: &mut Vec<Message>,
         note: &str,
         steps: u32,
         limit: Limit,
@@ -513,15 +546,15 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             Limit::Repeats => Error::Repeating,
         };
         history.push(Message::Note(note.to_owned()));
-        if !model.fits(&history, &[]) {
+        if !model.fits(history, &[]) {
             return Err(Error::OutOfRoom);
         }
-        match model.next_action(&history, &[]) {
+        match model.next_action(history, &[]) {
             Ok(ModelAction::Text(answer)) => {
                 history.push(Message::Assistant(answer.clone()));
                 Ok(LoopResult {
                     answer,
-                    history,
+                    history: std::mem::take(history),
                     steps,
                     limit: Some(limit),
                 })
@@ -559,8 +592,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// An answer given with something left isn't the run's answer yet: the
     /// model is told what is left, as a [`Message::Note`], and asked
     /// again, up to [`ANSWER_HOLDS`] times. An answer after that is taken
-    /// as it is, and so is a held one when the steps run out: this never
-    /// leaves a run that answered without an answer.
+    /// as it is, and so is a held one when the run ends at a limit, marked
+    /// for it. A run whose model fails before a limit is said as that:
+    /// something it started was left.
     #[must_use]
     pub fn with_unfinished(mut self, unfinished: Unfinished<'m>) -> Self {
         self.unfinished = Some(unfinished);
@@ -574,10 +608,26 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     ///
     /// An answer it finds wrong is held once: the model is told why, as a
     /// [`Message::Note`], and asked again. The next answer is taken as it
-    /// is, whatever it says, as is a held one when the steps run out.
+    /// is, whatever it says, as is a held one when the run ends at a limit.
+    /// With several checks set, each holds an answer once at most, the first
+    /// set first.
     #[must_use]
     pub fn with_answer_check(mut self, check: AnswerCheck<'m>) -> Self {
-        self.answer_check = Some(check);
+        self.answer_checks.push((check, false));
+        self
+    }
+
+    /// Ask `look` of an answer as [`with_answer_check`](Self::with_answer_check)
+    /// does, where the answer it holds is fit to be given as it stands: it
+    /// asks the model to look again, and finds nothing wrong itself (#1328).
+    ///
+    /// So such an answer is the run's when the turn it would be asked in is
+    /// the last, or past a limit, or fails: the work was done, and it isn't
+    /// said that it wasn't. Not once something was run or said after it. With
+    /// little time left, no look is taken.
+    #[must_use]
+    pub fn with_last_look(mut self, look: AnswerCheck<'m>) -> Self {
+        self.answer_checks.push((look, true));
         self
     }
 
@@ -686,27 +736,38 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
 
     /// Why `answer` isn't the run's answer yet, in words for its model, if
     /// it isn't: what the run left, said up to [`ANSWER_HOLDS`] times as
-    /// `holds` counts, then what's wrong with what it says, once, as
-    /// `checked` keeps (#811).
-    fn hold(&self, answer: &str, holds: &mut u32, checked: &mut bool) -> Option<String> {
+    /// `holds` counts, then what's wrong with what it says, once for each
+    /// check, as `checked` keeps by its place (#811). With it, whether the
+    /// answer stands if no other comes.
+    fn hold(
+        &self,
+        answer: &str,
+        holds: &mut u32,
+        checked: &mut BTreeSet<usize>,
+    ) -> Option<(String, bool)> {
         let left = self
             .unfinished
             .as_ref()
             .filter(|_| *holds < ANSWER_HOLDS)
             .and_then(|unfinished| unfinished());
-        if left.is_some() {
+        if let Some(left) = left {
             *holds += 1;
-            return left;
+            return Some((left, false));
         }
-        let wrong = self
-            .answer_check
+        let time = self
+            .deadline
             .as_ref()
-            .filter(|_| !*checked)
-            .and_then(|check| check(answer));
-        if wrong.is_some() {
-            *checked = true;
-        }
-        wrong
+            .is_none_or(|(at, _)| *at >= std::time::Instant::now() + LOOK);
+        // What finds an answer wrong is asked before a look, which would
+        // let it stand.
+        let mut checks: Vec<_> = self.answer_checks.iter().enumerate().collect();
+        checks.sort_by_key(|(_, (_, look))| *look);
+        let (at, told) = checks
+            .into_iter()
+            .filter(|(at, (_, look))| !checked.contains(at) && (time || !look))
+            .find_map(|(at, (check, look))| Some((at, (check(answer)?, *look))))?;
+        checked.insert(at);
+        Some(told)
     }
 
     /// Run the loop to a final answer.
@@ -830,45 +891,77 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
         // system prompt and the live task.
         history.extend(evidence.into_iter().map(Message::Evidence));
 
+        let mut held = None;
+        let mut steps = 0;
+        self.turns(model, &mut history, &mut held, &mut steps)
+            .or_else(|error| {
+                // It had answered, and nothing better came. The answer is the
+                // run's where it stands, or is marked for a limit: one that
+                // work or words came after isn't given as if it were whole.
+                let limit = Limit::of(&error);
+                let Some(held) = held.filter(|held| held.stands || limit.is_some()) else {
+                    return Err(error);
+                };
+                tracing::warn!("the run's held answer is taken, as none came after it: {error}");
+                Ok(LoopResult {
+                    answer: held.answer,
+                    history,
+                    steps,
+                    limit,
+                })
+            })
+    }
+
+    /// The run's turns, from its opening `history` to its answer. The last
+    /// answer that was held back is kept in `held`, for a run that ends
+    /// without another, and the turns it had in `step`.
+    fn turns(
+        &self,
+        model: &dyn Model,
+        history: &mut Vec<Message>,
+        held: &mut Option<Held>,
+        step: &mut u32,
+    ) -> Result<LoopResult, Error> {
         let tool_descriptions = self.tools.descriptions();
         let ledger = self
             .ledger
             .clone()
             .unwrap_or_else(|| Arc::new(StepLedger::new(self.budget.max_steps)));
 
-        let mut step = 0;
         let mut slips = Slips::default();
         let mut holds = 0;
-        let mut held = None;
-        let mut checked = false;
+        let mut checked = BTreeSet::new();
         let mut repeats = Repeats::default();
         while ledger.take_step() {
-            history.extend(self.said_since(&mut repeats));
-            let last = step > 0 && ledger.remaining() == 0;
-            if let Some((note, limit)) =
-                self.limit_reached(model, &history, &tool_descriptions, &repeats)
-            {
-                return Self::wrap_up(model, history, note, step + 1, limit);
+            let said = self.said_since(&mut repeats);
+            if let Some(held) = held.as_mut().filter(|_| !said.is_empty()) {
+                held.stands = false;
             }
-            let action = self.turn(
-                model,
-                &mut history,
-                &tool_descriptions,
-                last,
-                held.is_some(),
-            );
-            step += 1;
+            history.extend(said);
+            let last = *step > 0 && ledger.remaining() == 0;
+            let limit = self.limit_reached(model, history, &tool_descriptions, &repeats);
+            let ends = limit.is_some() || (last && self.last_step.is_some());
+            if let Some(done) = held.take_if(|held| ends && held.stands) {
+                let history = std::mem::take(history);
+                return Ok(LoopResult::of(done.answer, history, *step, false));
+            }
+            *step += 1;
+            if let Some((note, limit)) = limit {
+                return Self::wrap_up(model, history, note, *step, limit);
+            }
+            let action = self.turn(model, history, &tool_descriptions, last, held.is_some());
             let Some(action) = action? else { break };
             match action {
                 ModelAction::Text(answer) => {
                     history.push(Message::Assistant(answer.clone()));
-                    if let Some(note) = self.hold(&answer, &mut holds, &mut checked) {
+                    if let Some((note, stands)) = self.hold(&answer, &mut holds, &mut checked) {
                         history.push(Message::Note(note));
-                        held = Some(answer);
+                        *held = Some(Held { answer, stands });
                         continue;
                     }
                     let spent = last && self.last_step.is_some();
-                    return Ok(LoopResult::of(answer, history, step, spent));
+                    let history = std::mem::take(history);
+                    return Ok(LoopResult::of(answer, history, *step, spent));
                 }
                 ModelAction::ToolCalls(calls) => {
                     // The whole batch is checked before any of it runs:
@@ -897,6 +990,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                         continue;
                     }
                     slips.kept();
+                    if let Some(held) = held.as_mut() {
+                        held.stands = false;
+                    }
                     let mut outputs = Vec::with_capacity(calls.len());
                     for call in &calls {
                         // Unknown names and schema violations stop the
@@ -913,7 +1009,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                             Err(e) => return Err(e),
                         });
                     }
-                    let results = self.fitted(model, &history, &calls, &outputs);
+                    let results = self.fitted(model, history, &calls, &outputs);
                     repeats.note(&calls, &results);
                     history.push(Message::ToolUse { calls, results });
                     history.extend(self.told_of(&repeats));
@@ -921,11 +1017,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             }
         }
 
-        // The steps ran out after an answer was held back: that answer is
-        // the run's, as it would have been had nothing held it.
-        held.map_or(Err(Error::BudgetExhausted { steps: step }), |answer| {
-            Ok(LoopResult::of(answer, history, step, true))
-        })
+        Err(Error::BudgetExhausted { steps: *step })
     }
 }
 
@@ -1998,6 +2090,206 @@ mod tests {
             .run(&model, String::from("go"))
             .unwrap();
         assert_eq!((result.answer.as_str(), result.steps), ("fine", 1));
+    }
+
+    /// #1328: an answer held for a last look isn't lost when none comes after
+    /// it, and a finished run isn't told that it ran out. But what it did or
+    /// was told since isn't passed over.
+    #[test]
+    fn an_answer_held_for_a_last_look_stands_until_something_is_done() {
+        let (registry, _runs) = counting();
+        let run = |steps: u32, more: bool, turns: Vec<Result<ModelAction, Error>>| {
+            let model = Watched::doing(turns);
+            let asked = std::cell::Cell::new(0);
+            Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_budget(LoopBudget { max_steps: steps })
+                .with_last_step(String::from(LAST))
+                .with_more(Box::new(|| {
+                    asked.set(asked.get() + 1);
+                    let said = more && asked.get() == 2;
+                    said.then(|| String::from("and this")).into_iter().collect()
+                }))
+                .with_last_look(Box::new(|_: &str| Some(String::from("sure?"))))
+                .run(&model, String::from("go"))
+                .map(|result| (result.answer, result.steps, result.limit))
+        };
+        let first = |steps, limit| (String::from("first"), steps, limit);
+        let failed = || Err(Error::ModelFailed(String::from("500")));
+        // The model fails, or breaks the contract, on a turn that isn't the last.
+        assert_eq!(
+            run(9, false, vec![Ok(says("first")), failed()]).unwrap(),
+            first(2, None)
+        );
+        // Something was run, or said, after it: the run failed, and says so.
+        let busy = || Err(Error::ModelBusy(String::from("429")));
+        let ended = run(9, false, vec![Ok(says("first")), Ok(counts()), busy()]);
+        assert!(matches!(ended, Err(Error::ModelBusy(_))), "{ended:?}");
+        let ended = run(9, true, vec![Ok(says("first")), busy()]);
+        assert!(matches!(ended, Err(Error::ModelBusy(_))), "{ended:?}");
+        // The turn it would be asked in is the last: it was done, and isn't
+        // asked, nor said to have run out.
+        assert_eq!(
+            run(2, false, vec![Ok(says("first")), Ok(says("I ran out"))]).unwrap(),
+            first(1, None)
+        );
+        // But once it has done more, or was told more, the last turn is its own.
+        let worked = vec![Ok(says("first")), Ok(counts()), Ok(says("this far"))];
+        assert_eq!(
+            run(3, false, worked).unwrap(),
+            (String::from("this far"), 3, Some(Limit::Steps))
+        );
+        assert_eq!(
+            run(2, true, vec![Ok(says("first")), Ok(says("both"))]).unwrap(),
+            (String::from("both"), 2, Some(Limit::Steps))
+        );
+        // Past a limit: done, it's taken as it stands. Having done more, it's
+        // given its last turn, and if that fails the answer it gave is its own.
+        for (turns, until, steps, limit) in [
+            (vec![Ok(says("first"))], 3, 1, None),
+            (
+                vec![Ok(says("first")), Ok(counts()), failed()],
+                4,
+                3,
+                Some(Limit::Tokens),
+            ),
+        ] {
+            let model = Budgeted {
+                watched: Watched::doing(turns),
+                until,
+            };
+            let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_token_budget(String::from(TOKENS))
+                .with_last_look(Box::new(|_: &str| Some(String::from("sure?"))))
+                .run(&model, String::from("go"))
+                .unwrap();
+            assert_eq!(
+                (result.answer, result.steps, result.limit),
+                first(steps, limit)
+            );
+        }
+        // Nothing was held: the run fails as it did.
+        let registry = empty_registry();
+        let model = Watched::doing(vec![failed()]);
+        let error = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_last_look(Box::new(|_: &str| Some(String::from("sure?"))))
+            .run(&model, String::from("go"))
+            .unwrap_err();
+        assert!(matches!(error, Error::ModelFailed(_)), "{error:?}");
+    }
+
+    /// An answer a check finds wrong doesn't stand: the model gets its last
+    /// turn to put it right, and one that fails is said as that. Nor does one
+    /// given with something left. At a limit, each is the run's, marked.
+    #[test]
+    fn an_answer_found_wrong_is_not_given_as_whole() {
+        let registry = empty_registry();
+        let run = |left: bool, steps: u32, turns: Vec<Result<ModelAction, Error>>| {
+            let model = Watched::doing(turns);
+            let asked = std::cell::Cell::new(0);
+            let asking = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_budget(LoopBudget { max_steps: steps })
+                .with_last_step(String::from(LAST));
+            let asking = if left {
+                asking.with_unfinished(left_for(1, &asked))
+            } else {
+                asking.with_answer_check(Box::new(|_: &str| Some(String::from("wrong"))))
+            };
+            asking
+                .run(&model, String::from("go"))
+                .map(|result| (result.answer, result.limit))
+        };
+        let failed = || Err(Error::ModelFailed(String::from("500")));
+        for left in [false, true] {
+            let ended = run(left, 9, vec![Ok(says("first")), failed()]);
+            assert!(matches!(ended, Err(Error::ModelFailed(_))), "{ended:?}");
+            for (last, answer) in [(Ok(says("right")), "right"), (failed(), "first")] {
+                assert_eq!(
+                    run(left, 2, vec![Ok(says("first")), last]).unwrap(),
+                    (String::from(answer), Some(Limit::Steps))
+                );
+            }
+        }
+    }
+
+    /// A look set first doesn't let an answer stand that another check finds
+    /// wrong.
+    #[test]
+    fn a_wrong_answer_is_told_before_a_last_look() {
+        let registry = empty_registry();
+        let model = Watched::doing(vec![
+            Ok(says("first")),
+            Ok(says("second")),
+            Ok(says("third")),
+        ]);
+        let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_last_look(Box::new(|_: &str| Some(String::from("sure?"))))
+            .with_answer_check(Box::new(|_: &str| Some(String::from("wrong"))))
+            .run(&model, String::from("go"))
+            .unwrap();
+        let notes: Vec<_> = result
+            .history
+            .iter()
+            .filter_map(|message| {
+                if let Message::Note(note) = message {
+                    Some(note.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(notes, ["wrong", "sure?"]);
+        assert_eq!(result.answer, "third");
+    }
+
+    /// With little time left no last look is taken, and an answer that is
+    /// wrong is held all the same.
+    #[test]
+    fn a_last_look_needs_time() {
+        let registry = empty_registry();
+        for (left, look, steps) in [(60, true, 1), (3600, true, 2), (60, false, 2)] {
+            let model = Watched::doing(vec![Ok(says("first")), Ok(says("second"))]);
+            let at = std::time::Instant::now() + std::time::Duration::from_secs(left);
+            let asking = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_deadline(at, String::from(TIME));
+            let sure = Box::new(|_: &str| Some(String::from("sure?")));
+            let asking = if look {
+                asking.with_last_look(sure)
+            } else {
+                asking.with_answer_check(sure)
+            };
+            let result = asking.run(&model, String::from("go")).unwrap();
+            assert_eq!(result.steps, steps, "{left} {look}");
+        }
+    }
+
+    /// #1328: with several checks, each holds an answer once, the first set
+    /// first, and one that finds nothing leaves the others theirs.
+    #[test]
+    fn each_check_holds_an_answer_once() {
+        let registry = empty_registry();
+        let says = |words: &str| ModelAction::Text(words.to_owned());
+        let model = FakeModel::new(vec![says("one"), says("two"), says("three"), says("four")]);
+        let result = Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+            .with_answer_check(Box::new(|answer: &str| Some(format!("first of {answer}"))))
+            .with_answer_check(Box::new(|_: &str| None))
+            .with_answer_check(Box::new(|answer: &str| Some(format!("last of {answer}"))))
+            .run(&model, String::from("go"))
+            .unwrap();
+        assert_eq!((result.answer.as_str(), result.steps), ("three", 3));
+        let seen = model.seen_histories();
+        let notes: Vec<&str> = seen
+            .last()
+            .unwrap()
+            .iter()
+            .filter_map(|message| {
+                if let Message::Note(note) = message {
+                    Some(note.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(notes, ["first of one", "last of two"]);
     }
 
     /// An answer given with something the run started still going isn't
