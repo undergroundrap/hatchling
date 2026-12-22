@@ -167,6 +167,12 @@ class CallTests(unittest.TestCase):
         self.context.close()
         self.assertEqual(self.errors, [])
 
+    def drawn(self, frames):
+        self.page.evaluate('frames => new Promise(done => { const next = left => left ? requestAnimationFrame(() => next(left - 1)) : done(); next(frames); })', frames)
+
+    def moves(self, how):
+        self.page.wait_for_function(f'() => {{ const now = ({MOVES})(); return {how}; }}')
+
     def told(self, **view):
         self.page.evaluate('view => window.__call(view)', view)
 
@@ -293,22 +299,20 @@ class CallTests(unittest.TestCase):
         self.page.evaluate("() => { window.__drawn = 0; new MutationObserver(all => { window.__drawn += all.length; }).observe(document.querySelector('#app'), { childList: true, subtree: true }); }")
         for phase in ('listening', 'speaking'):
             self.told(phase=phase)
-            self.page.wait_for_timeout(200)
+            self.drawn(12)
             self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 0})
             self.page.evaluate('() => { window.__level = 1; window.__drawn = 0; }')
-            self.page.wait_for_timeout(600)
-            self.assertGreater(self.page.evaluate(MOVES)['scale'], 1.15)
+            self.moves('now.scale > 1.15')
             self.assertEqual(self.page.evaluate('() => window.__drawn'), 0)
             self.page.evaluate('() => { window.__level = 0; }')
-            self.page.wait_for_timeout(1500)
-            self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 0})
+            self.moves('now.scale === 1 && now.opacity === 0 && now.turns === 0')
         self.page.evaluate('() => { window.__level = 1; }')
         self.told(phase='working')
         self.assertEqual(self.page.evaluate(MOVES), {'scale': 1, 'opacity': 0, 'turns': 1})
         for quiet in ({'phase': 'listening', 'muted': True}, {'kind': 'over', 'detail': 'The call is over.', 'asked': True}):
             self.told(**quiet)
             self.page.evaluate('() => { window.__reads = 0; }')
-            self.page.wait_for_timeout(200)
+            self.drawn(12)
             self.assertEqual(self.page.evaluate('() => window.__reads'), 0, quiet)
 
     def test_with_less_motion_the_ring_changes_and_nothing_moves(self):
