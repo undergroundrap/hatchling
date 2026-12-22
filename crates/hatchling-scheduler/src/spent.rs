@@ -99,6 +99,11 @@ mod tests {
         assert_eq!(spent.left(1, T0 + 60), 0);
         assert_eq!(spent.next_at(1, T0 + 60), Some(T0 + 60 + DAY_SECS));
         assert_eq!(spent.next_at(0, T0), None, "a day that has none");
+        assert_eq!(
+            spent.next_at(3, T0 + DAY_SECS),
+            None,
+            "free now, though not settled yet"
+        );
         spent.spend(T0 + DAY_SECS, 0);
         assert_eq!(spent, Spent(vec![T0 + 60]), "what's a day old is let go");
     }

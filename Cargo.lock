@@ -658,6 +658,7 @@ dependencies = [
  "hatchling-core",
  "jiff",
  "serde",
+ "serde_json",
  "thiserror",
  "tracing",
 ]

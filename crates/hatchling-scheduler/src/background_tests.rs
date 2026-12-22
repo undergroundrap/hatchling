@@ -676,6 +676,63 @@ fn a_clock_set_back_as_a_run_goes_on_gives_no_more_runs() {
 /// finds it, before that tick, or while the run goes on. What that run was
 /// for isn't new again.
 #[test]
+fn activity_in_the_second_a_run_started_is_what_it_ran_for() {
+    let mut kept = LoopState {
+        started: Some(T0),
+        ..LoopState::default()
+    };
+    kept.active_at(T0);
+    assert_eq!((kept.activity, kept.started), (Some(T0), Some(T0)));
+    assert_eq!(kept.due_now(true, T0), Due::NothingNew);
+}
+
+/// A due that's no later than any wait stands, and so does what was carried.
+#[test]
+fn a_due_at_its_latest_stands() {
+    let mut kept = LoopState {
+        due: Some(T0 + HOUR),
+        ..LoopState::default()
+    };
+    kept.carried.spend(T0 + 60, 1);
+    let was = kept.clone();
+    kept.within(T0 + HOUR, T0);
+    assert_eq!(kept, was);
+}
+
+/// A run that says nothing of more has none: it isn't started again for
+/// nothing.
+#[test]
+fn a_run_says_of_itself_that_it_left_more() {
+    struct Plain;
+    impl Run for Plain {
+        fn poll(&mut self) -> Option<Outcome> {
+            None
+        }
+        fn stop(&mut self) {}
+    }
+    assert!(!Plain.more());
+}
+
+/// The state file holds how often a loop was cut off only once it was, and
+/// one written before that was kept still reads.
+#[test]
+fn how_often_a_loop_was_cut_off_is_kept_once_it_was() {
+    let never = serde_json::to_value(LoopState::default()).unwrap();
+    assert_eq!(never.get("cut_off"), None);
+    let once = LoopState {
+        cut_off: 1,
+        ..LoopState::default()
+    };
+    let kept = serde_json::to_value(&once).unwrap();
+    assert_eq!(kept.get("cut_off"), Some(&serde_json::json!(1)));
+    assert_eq!(serde_json::from_value::<LoopState>(kept).unwrap(), once);
+    assert_eq!(
+        serde_json::from_value::<LoopState>(never).unwrap(),
+        LoopState::default()
+    );
+}
+
+#[test]
 fn a_chat_after_the_clock_is_set_back_is_new() {
     let day = crate::spent::DAY_SECS;
     // Set back past the chat it ran for, or not.

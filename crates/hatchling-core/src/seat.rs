@@ -619,16 +619,14 @@ pub trait Claim: DeserializeOwned {
     /// change what's kept already: a claim beside it that rests on the same
     /// records may contradict what it left as it was (#852).
     #[must_use]
-    fn contests(said: &serde_json::Value) -> bool {
-        let _ = said;
+    fn contests(_said: &serde_json::Value) -> bool {
         true
     }
 
     /// Whether `said`, a claim let go that [`Self::contests`], may say that
     /// what's kept is no longer so.
     #[must_use]
-    fn corrects(said: &serde_json::Value) -> bool {
-        let _ = said;
+    fn corrects(_said: &serde_json::Value) -> bool {
         true
     }
 
@@ -640,8 +638,7 @@ pub trait Claim: DeserializeOwned {
     /// # Errors
     ///
     /// The [`Fault`] in it.
-    fn shaped(&self, snapshot: &Snapshot) -> Result<(), Fault> {
-        let _ = snapshot;
+    fn shaped(&self, _snapshot: &Snapshot) -> Result<(), Fault> {
         Ok(())
     }
 }
