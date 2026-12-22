@@ -385,23 +385,33 @@ fn whats_said_is_sent_in_the_chat() {
     };
     let quiet = "AAAA".repeat(1066) + "AAA=";
     let mut seq = 0;
-    let mut sounds = |calling: &mut Calling, room: &mut Room, data: &str, many: u32| {
-        for _ in 0..many {
+    // `data` a number of times, and then until the page has been told `news`:
+    // the listener has its own time.
+    let mut sounds = |room: &mut Room, data: &str, many: u32, news: Option<&CallUpdate>| {
+        let mut told = Vec::new();
+        for sent in 0..5_000 {
+            if sent >= many && news.is_none_or(|news| told.contains(news)) {
+                break;
+            }
             now += Duration::from_millis(100);
             calling.act(&piece(&id, seq, data), room, now);
             seq += 1;
-            std::thread::sleep(Duration::from_millis(5));
+            told.extend(states(&mut calling));
+            std::thread::sleep(Duration::from_millis(1));
         }
+        told
     };
-    sounds(&mut calling, &mut room, &quiet, 20);
-    sounds(&mut calling, &mut room, &loud, 10);
-    sounds(&mut calling, &mut room, &quiet, 30);
-    assert_eq!(room.sent, ["hello"]);
-    let told = states(&mut calling);
-    assert!(told.contains(&CallUpdate::Heard {
+    let listening = state(CallState::Listening);
+    sounds(&mut room, &quiet, 1, Some(&listening));
+    sounds(&mut room, &quiet, 10, None);
+    sounds(&mut room, &loud, 10, None);
+    let hello = CallUpdate::Heard {
         words: String::from("hello"),
-        became: HeardWords::Sent
-    }));
+        became: HeardWords::Sent,
+    };
+    let told = sounds(&mut room, &quiet, 1, Some(&hello));
+    assert!(told.contains(&hello));
+    assert_eq!(room.sent, ["hello"]);
     let marks = room.marks.borrow();
     assert_eq!(marks.get(..3), Some(&[Some(7), Some(8), Some(9)][..]));
 }
