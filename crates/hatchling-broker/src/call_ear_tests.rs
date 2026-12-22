@@ -230,6 +230,39 @@ fn what_wasnt_recorded_doesnt_make_the_rest_late() {
     assert_eq!(call.records(END, ROOM).len(), 2);
 }
 
+/// Sound is still steady with [`APART`] between two pieces, and with [`AHEAD`]
+/// of it early, and not with any more.
+#[test]
+fn sound_is_steady_to_the_very_limit() {
+    let nothing = Duration::ZERO;
+    let more = Duration::from_micros(125);
+    // How long each of the first ones waits, and how much is early by then.
+    for (apart, early, is_steady) in [
+        (APART, nothing, true),
+        (APART + more, nothing, false),
+        (APART, AHEAD, true),
+        (APART, AHEAD + more, false),
+    ] {
+        let mut ear = Ear::default();
+        let start = Instant::now() + Duration::from_secs(100);
+        let mut took = nothing;
+        assert_eq!(ear.steadily(start, start), None);
+        let mut said = None;
+        while took < STEADY {
+            took += apart;
+            // 32 bytes last a millisecond, so `more` is 4 of them.
+            ear.came = u64::try_from((took + early).as_micros() * 32 / 1000).unwrap();
+            let steady = ear.steadily(start, start + took);
+            said = said.or(steady);
+        }
+        assert_eq!(
+            said.is_some(),
+            is_steady,
+            "{apart:?} apart, {early:?} early"
+        );
+    }
+}
+
 /// One piece a little late doesn't make the rest later than it was, whichever
 /// it is.
 #[test]
