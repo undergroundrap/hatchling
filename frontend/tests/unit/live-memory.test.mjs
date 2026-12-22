@@ -342,6 +342,18 @@ test('whether memory is automatic is read as a page that says it opens, and set 
     assert.equal(live.usage().kind, 'off');
     assert.equal(live.forgotten().kind, 'off');
 });
+test('how much is kept, and what was forgotten, are read again for a page that stays open (#526)', async () => {
+    const { client, live } = surface([listed(), moded('ask'), looped(), used(), forgot()]);
+    // Not connected, nothing is asked.
+    await live.measure();
+    assert.deepEqual([client.sent.length, live.usage().kind], [0, 'unread']);
+    client.set('ready');
+    await flush();
+    const before = client.sent.length;
+    await live.measure();
+    assert.deepEqual(client.sent.slice(before).map(action => action.op.op), ['usage', 'recently_forgotten']);
+    assert.deepEqual([live.usage().kind, live.forgotten().kind], ['read', 'read']);
+});
 test('what the agent forgot reads in the page\'s words, and restoring reads both lists again (WO-068)', async () => {
     const day = 86400;
     assert.deepEqual(forgottenOf({ id: 'user/kept-1', content: 'Their cat is Biscuit.', forgotten_at: AT, until: AT + 30 * day }), {

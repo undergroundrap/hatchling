@@ -232,6 +232,8 @@ export interface MemoryDetailsPort {
      * not. Background work keeps memories without the app being told.
      */
     opened(): Promise<void>;
+    /** Reads again how much is kept, and what the agent forgot: for a page that shows them while it's open. */
+    measure(): Promise<void>;
     /** The owner asked to try again: read what's kept, the mode and the memory loop, now. */
     retry(): Promise<void>;
     /** What the memory loop last did, and whether it runs. */

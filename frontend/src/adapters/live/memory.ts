@@ -279,7 +279,13 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     opened(): Promise<void> {
         // The memory map (WO-062) is read only for the page that shows it.
-        return this.#ready ? this.retry().then(() => this.#readUsage()).then(() => this.#readForgotten()) : Promise.resolve();
+        return this.#ready ? this.retry().then(() => this.measure()) : Promise.resolve();
+    }
+    async measure(): Promise<void> {
+        if (!this.#ready)
+            return;
+        await this.#readUsage();
+        await this.#readForgotten();
     }
     async retry(): Promise<void> {
         await this.refresh();

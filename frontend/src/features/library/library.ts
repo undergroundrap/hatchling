@@ -7,14 +7,19 @@ import { canPublish } from '../../presentation/format.js';
 import { isFormat } from '../../presentation/format.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button, emptyState, field, iconButton, markdown, pill, selectField } from '../../components/ui.js';
-import { libraryCard, type CardParts } from './library-card.js';
+import { button, emptyState, field, markdown, pill, selectField } from '../../components/ui.js';
+import { layoutButton, libraryCard, type CardParts } from './library-card.js';
+import { liveInbox } from './live-inbox.js';
 import { endChoosing, liveLibrary, liveLibraryActions } from './live-library.js';
 /** What only the demo's Library holds. */
 const DEMO_ONLY: ReadonlySet<LibraryFilter> = new Set(['web', 'videos', 'audio', 'system', 'trash']);
 /** Whether the Library offers `filter`: a real install offers only what it can hold (#611). */
-export function offersFilter(live: boolean, filter: LibraryFilter): boolean { return !live || !DEMO_ONLY.has(filter); }
-export const libraryNames: Record<LibraryFilter, string> = { all: 'All artifacts', documents: 'Documents', web: 'Web artifacts', images: 'Images', videos: 'Videos', audio: 'Podcasts & audio', system: 'System files', trash: 'Trash' };
+export function offersFilter(live: boolean, filter: LibraryFilter): boolean { return live ? !DEMO_ONLY.has(filter) : filter !== 'inbox'; }
+/** Whether this install's Library offers `filter`: the agent's inbox only where there is one. */
+export function offersView(ctx: AppContext, filter: LibraryFilter): boolean { return offersFilter(ctx.state.mode === 'live', filter) && (filter !== 'inbox' || ctx.inbox !== undefined); }
+/** The view the Library shows: the one asked for, or everything where that isn't offered. */
+export function libraryView(ctx: AppContext): LibraryFilter { return offersView(ctx, ctx.ui.libraryFilter) ? ctx.ui.libraryFilter : 'all'; }
+export const libraryNames: Record<LibraryFilter, string> = { all: 'All artifacts', documents: 'Documents', web: 'Web artifacts', images: 'Images', videos: 'Videos', audio: 'Podcasts & audio', system: 'System files', trash: 'Trash', inbox: 'Given to the agent' };
 export function artifactIcon(format: ArtifactFormat): IconName { return format === 'image' ? 'image' : format === 'video' ? 'video' : format === 'audio' ? 'audio' : format === 'html' ? 'globe' : format === 'app' ? 'library' : 'file'; }
 function matches(item: DeepReadonly<Artifact>, filter: LibraryFilter): boolean {
     if (filter === 'trash')
@@ -31,9 +36,15 @@ function matches(item: DeepReadonly<Artifact>, filter: LibraryFilter): boolean {
     }
 }
 export function renderLibrary(ctx: AppContext): HTMLElement {
-    const filter = offersFilter(ctx.state.mode === 'live', ctx.ui.libraryFilter) ? ctx.ui.libraryFilter : 'all';
+    const filter = libraryView(ctx);
     if (filter === 'system')
         return renderSystem(ctx);
+    if (filter === 'inbox' && ctx.inbox !== undefined) {
+        // Choosing the agent's files ends where they aren't shown.
+        if (ctx.agentFiles !== undefined)
+            endChoosing(ctx, ctx.agentFiles);
+        return h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, libraryNames.inbox), h('div', { class: 'page-actions' }, layoutButton(ctx))), h('section', { class: 'given-library', 'aria-label': 'Files you gave the agent' }, ...liveInbox(ctx, ctx.inbox)));
+    }
     const items = ctx.state.artifacts.filter((item) => matches(item, filter) && item.title.toLowerCase().includes(ctx.ui.navSearch.toLowerCase())).toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || (ctx.ui.librarySort === 'title' ? a.title.localeCompare(b.title) : b[ctx.ui.librarySort].localeCompare(a[ctx.ui.librarySort])));
     const sortOptions = [
         { value: 'opened' as const, label: 'Last opened' },
@@ -70,7 +81,7 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
         endChoosing(ctx, ctx.agentFiles);
     const given = port === undefined ? [] : liveLibraryActions(ctx, port);
     const title = port === undefined ? libraryNames[filter] : 'Library';
-    const page = h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, title), h('div', { class: 'page-actions' }, sort, ...given, ctx.state.mode === 'live' ? null : button(ctx.ui.selectionMode ? 'Done' : 'Select', () => { ctx.ui.selectionMode = !ctx.ui.selectionMode; ctx.ui.selectedArtifacts.clear(); ctx.render(); }), iconButton(ctx.ui.libraryLayout === 'grid' ? 'list' : 'grid', ctx.ui.libraryLayout === 'grid' ? 'Switch to list view' : 'Switch to grid view', () => { ctx.ui.libraryLayout = ctx.ui.libraryLayout === 'grid' ? 'list' : 'grid'; ctx.render(); }), ctx.state.mode === 'live' ? null : button('Create an artifact', () => ctx.createArtifact(), { icon: 'plus', variant: 'primary' }))));
+    const page = h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, title), h('div', { class: 'page-actions' }, sort, ...given, ctx.state.mode === 'live' ? null : button(ctx.ui.selectionMode ? 'Done' : 'Select', () => { ctx.ui.selectionMode = !ctx.ui.selectionMode; ctx.ui.selectedArtifacts.clear(); ctx.render(); }), layoutButton(ctx), ctx.state.mode === 'live' ? null : button('Create an artifact', () => ctx.createArtifact(), { icon: 'plus', variant: 'primary' }))));
     if (appendContentState(ctx, page, 'library'))
         return page;
     if (port !== undefined) {
