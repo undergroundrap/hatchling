@@ -111,13 +111,11 @@ fn what_to_break(folder: &str, arguments: &Value) -> Result<(Vec<Value>, Vec<Str
     let files = files.ok_or("'files' must be a list of 1 to 10 files of Python")?;
     let paths = breaks.iter().filter_map(|one| one["path"].as_str());
     let names = files.iter().filter_map(|one| one.split("::").next());
-    match paths
+    let test = paths
         .chain(names)
         .find(|path| is_test(within(folder, path)))
-    {
-        Some(test) => Err(format!("{test} is a test: break the code it is for")),
-        None => Ok((breaks, files)),
-    }
+        .map(|test| format!("{test} is a test: break the code it is for"));
+    test.map_or(Ok((breaks, files)), Err)
 }
 
 impl Tool for TryBreaksTool<'_> {
