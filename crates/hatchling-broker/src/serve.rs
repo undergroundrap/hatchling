@@ -3768,13 +3768,9 @@ mod gate_scope_tests {
             }
         });
         // A port nothing listens on: a call there gets no answer.
-        let gone = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let gone = crate::test_port::RefusingPort::new();
         let destination = format!("localhost:{port}");
-        let nowhere = format!("localhost:{gone}");
+        let nowhere = format!("localhost:{}", gone.addr().port());
         let allowlist = format!("local-keyless:{destination},local-keyless:{nowhere}");
         let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
         let egress = EgressConfig {
@@ -4164,12 +4160,8 @@ mod gate_scope_tests {
     /// so a call forwarded fails.
     #[test]
     fn a_model_call_at_the_owners_limit_is_refused_before_it_goes() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let destination = format!("localhost:{port}");
+        let refusing = crate::test_port::RefusingPort::new();
+        let destination = format!("localhost:{}", refusing.addr().port());
         let allowlist = format!("local-keyless:{destination}");
         let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
         let egress = EgressConfig {
@@ -4267,12 +4259,8 @@ mod gate_scope_tests {
     /// listens there, so it fails.
     #[test]
     fn a_spend_limit_holds_a_call_to_a_provider_that_charges() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let local = format!("localhost:{port}");
+        let refusing = crate::test_port::RefusingPort::new();
+        let local = format!("localhost:{}", refusing.addr().port());
         let openai = String::from("api.openai.com:443");
         let allowlist = format!("local-keyless:{local}");
         let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
@@ -4873,12 +4861,8 @@ mod gate_scope_tests {
     /// held to the same, and to the owner's spend limit (WO-066).
     #[test]
     fn a_paid_call_asks_for_nothing_its_count_wont_see() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let local = format!("localhost:{port}");
+        let refusing = crate::test_port::RefusingPort::new();
+        let local = format!("localhost:{}", refusing.addr().port());
         let openai = String::from("api.openai.com:443");
         let allowlist = format!("local-keyless:{local}");
         let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
