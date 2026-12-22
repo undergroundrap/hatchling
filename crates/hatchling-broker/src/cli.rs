@@ -45,6 +45,7 @@ use crate::harness_tree::{HARNESS_TREE_SUBCOMMAND, harness_tree_main};
 use crate::keeper::{VAULT_KEEPER_SUBCOMMAND, vault_keeper_main};
 use crate::skill_run::{SKILL_CELL_SUBCOMMAND, skill_cell_main};
 use crate::spawner::{ROOM_MOUNT_SUBCOMMAND, SPAWNER_SUBCOMMAND, spawner_main};
+use crate::speech_cell::{SPEECH_CELL_SUBCOMMAND, speech_cell_main};
 use crate::speech_files::{SPEECH_FETCH_SUBCOMMAND, fetch_main};
 use crate::vault_keyring::run_keyring;
 use crate::{AGENT_RUN_SUBCOMMAND, agent_run_main, run_operator};
@@ -60,12 +61,13 @@ pub type HelperMain = fn(&[String]) -> ExitCode;
 /// The one list of them, each with what it runs. `hatchling`, which is the
 /// broker too, hands on what's here: a helper left out works in neither
 /// program, so it can't work in one and fail in the other.
-pub const HELPERS: [(&str, HelperMain); 9] = [
+pub const HELPERS: [(&str, HelperMain); 10] = [
     (SKILL_CELL_SUBCOMMAND, |rest| skill_cell_main(first(rest))),
     (AGENT_RUN_SUBCOMMAND, |rest| agent_run_main(first(rest))),
     (BROWSER_CELL_SUBCOMMAND, |rest| {
         browser_cell_main(first(rest))
     }),
+    (SPEECH_CELL_SUBCOMMAND, |rest| speech_cell_main(first(rest))),
     (HARNESS_TREE_SUBCOMMAND, harness_tree_main),
     (VAULT_KEEPER_SUBCOMMAND, |_| vault_keeper_main()),
     (EGRESS_AUTHORITY_SUBCOMMAND, |_| egress_authority_main()),
@@ -223,7 +225,7 @@ pub fn help(program: &str) -> String {
     render_help(
         program,
         "[subcommand] | --help | -h | --version | -V",
-        "Serve agents with no subcommand. Operator subcommands:\n  doctor [--env <file>]   (what stops it working here, and the fix)\n  windows-seal on | off | status   (in WSL: cut this distro off from Windows, or open it)\n  voice on | off | status   (the speech models, 728 MB, fetched or taken away,\n    with sudo; calls are still being built, and nothing uses them yet)\n  migrate-vault\n  rekey-vault [<new-key-file>]   (no file with a keyring)\n  vault-keyring <action>\n    setup   (security keys, guided; run again, it carries on)\n    lost-key   (a key that's lost or stolen, guided)\n    change-pin   (a new PIN on the key plugged in)\n    reminders-off, reminders-on   (the reminder to try a key that's gone quiet)\n    init, enroll-totp, enroll-keys, use-file-tier, backup-codes,\n    status, add-key, remove-key, label-key\n  unlock   (a vault with a security key or codes waits, locked, after a\n    start as a service: open it here, with the key or a code)\n  redactions list | stats | categories\n  redactions show <id> | raw <id> | override <id> [--any-scope]\n  vault-audit [log [count]]\n  tools list | add <path> | remove <path>   (what a CLI cell may run)\n  secret add <name> | --for <host:port> [--replace | --if-missing]   (a key, shown as *)\n  use-hosted openrouter | openai | anthropic | --endpoint <url> [--model <id>] [--window <tokens>]\n    [--thinking off|on] [--add [--name <name>]]\n  use-local --model <name> [--endpoint <url>] [--window <tokens>] [--thinking off|on]\n    [--add [--name <name>]]\n    (switch the model, its server and its egress together, and restart; with\n    --add, set one up beside the one in use instead, for the owner to switch to)\n  clean [--dry-run]   (a dead broker's leftovers; never your data)\n  lock   (the vault's key out of memory and the room disk closed, now, until it's unlocked)\n  room-disk close   (the agent's room disk closed, now: what stopping the service does)\n  room-disk grow <size>   (a closed room disk grown, keeping what's on it: 20G, or bytes)\n  backup [<file>]   (one sealed file)\n  restore <file>\n  reset conversation | agent | everything [--yes] [--no-backup]\n  schedule list | add <task> <when> | remove <id> | retry <id> | resolve <id>\n    (as yourself, not sudo)\n  skills list | enable <name> | disable <name>   (as yourself, not sudo)\n  limits | set <limit> <amount> | clear <limit>   (spend and token limits, as yourself)\n  models | use <name>   (the model servers set up, and the one in use, as yourself)\n  pause | resume | paused   (hold back all that runs without you, and lift it, as yourself)\n  browser-digest <browser>   (the digest HATCHLING_BROWSER_SHA256 pins)\n\nThe broker builds and supervises the agent's cell. Internal spawner\ncommands skill-cell <spec-file>, agent-run <spec-file>, browser-cell <spec-file>,\nharness-tree, vault-keeper, egress-authority, room-mount-helper, speech-fetch\nand spawner are broker-owned.",
+        "Serve agents with no subcommand. Operator subcommands:\n  doctor [--env <file>]   (what stops it working here, and the fix)\n  windows-seal on | off | status   (in WSL: cut this distro off from Windows, or open it)\n  voice on | off | status   (the speech models, 796 MB, fetched or taken away,\n    with sudo; calls are still being built, and nothing uses them yet)\n  migrate-vault\n  rekey-vault [<new-key-file>]   (no file with a keyring)\n  vault-keyring <action>\n    setup   (security keys, guided; run again, it carries on)\n    lost-key   (a key that's lost or stolen, guided)\n    change-pin   (a new PIN on the key plugged in)\n    reminders-off, reminders-on   (the reminder to try a key that's gone quiet)\n    init, enroll-totp, enroll-keys, use-file-tier, backup-codes,\n    status, add-key, remove-key, label-key\n  unlock   (a vault with a security key or codes waits, locked, after a\n    start as a service: open it here, with the key or a code)\n  redactions list | stats | categories\n  redactions show <id> | raw <id> | override <id> [--any-scope]\n  vault-audit [log [count]]\n  tools list | add <path> | remove <path>   (what a CLI cell may run)\n  secret add <name> | --for <host:port> [--replace | --if-missing]   (a key, shown as *)\n  use-hosted openrouter | openai | anthropic | --endpoint <url> [--model <id>] [--window <tokens>]\n    [--thinking off|on] [--add [--name <name>]]\n  use-local --model <name> [--endpoint <url>] [--window <tokens>] [--thinking off|on]\n    [--add [--name <name>]]\n    (switch the model, its server and its egress together, and restart; with\n    --add, set one up beside the one in use instead, for the owner to switch to)\n  clean [--dry-run]   (a dead broker's leftovers; never your data)\n  lock   (the vault's key out of memory and the room disk closed, now, until it's unlocked)\n  room-disk close   (the agent's room disk closed, now: what stopping the service does)\n  room-disk grow <size>   (a closed room disk grown, keeping what's on it: 20G, or bytes)\n  backup [<file>]   (one sealed file)\n  restore <file>\n  reset conversation | agent | everything [--yes] [--no-backup]\n  schedule list | add <task> <when> | remove <id> | retry <id> | resolve <id>\n    (as yourself, not sudo)\n  skills list | enable <name> | disable <name>   (as yourself, not sudo)\n  limits | set <limit> <amount> | clear <limit>   (spend and token limits, as yourself)\n  models | use <name>   (the model servers set up, and the one in use, as yourself)\n  pause | resume | paused   (hold back all that runs without you, and lift it, as yourself)\n  browser-digest <browser>   (the digest HATCHLING_BROWSER_SHA256 pins)\n\nThe broker builds and supervises the agent's cell. Internal spawner\ncommands skill-cell <spec-file>, agent-run <spec-file>, browser-cell <spec-file>,\nspeech-cell <spec-file>, harness-tree, vault-keeper, egress-authority,\nroom-mount-helper, speech-fetch and spawner are broker-owned.",
         crate::environment::ENVIRONMENT,
     )
 }
@@ -335,7 +337,10 @@ pub(crate) fn valid_args(args: &[String]) -> bool {
         ] => args.len() == 1,
         ["vault-audit", "log", count] => count.parse::<usize>().is_ok(),
         [
-            SKILL_CELL_SUBCOMMAND | AGENT_RUN_SUBCOMMAND | BROWSER_CELL_SUBCOMMAND,
+            SKILL_CELL_SUBCOMMAND
+            | AGENT_RUN_SUBCOMMAND
+            | BROWSER_CELL_SUBCOMMAND
+            | SPEECH_CELL_SUBCOMMAND,
             ..,
         ] => args.len() <= 2,
         _ => false,
@@ -396,6 +401,7 @@ mod tests {
             SKILL_CELL_SUBCOMMAND,
             AGENT_RUN_SUBCOMMAND,
             BROWSER_CELL_SUBCOMMAND,
+            SPEECH_CELL_SUBCOMMAND,
         ] {
             assert_eq!(
                 main("hatchling-broker", &args(&[helper])),
@@ -570,6 +576,7 @@ mod tests {
             args(&["voice", "off"]),
             args(&["voice", "status"]),
             args(&[SKILL_CELL_SUBCOMMAND]),
+            args(&[SPEECH_CELL_SUBCOMMAND, "/spec"]),
             args(&[ROOM_MOUNT_SUBCOMMAND]),
             args(&[AGENT_RUN_SUBCOMMAND, "/spec"]),
             args(&[BROWSER_DIGEST_SUBCOMMAND, "/opt/chrome/chrome"]),
@@ -629,6 +636,7 @@ mod tests {
             args(&["doctor", "--fix"]),
             args(&["doctor", "--env", "/a", "/b"]),
             args(&[SKILL_CELL_SUBCOMMAND, "/spec", "extra"]),
+            args(&[SPEECH_CELL_SUBCOMMAND, "/spec", "extra"]),
         ] {
             assert!(!valid_args(&given), "{given:?}");
         }

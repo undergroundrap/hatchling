@@ -116,6 +116,11 @@ pub struct CellConfig {
     /// connection: no socket, no broker uid.
     #[serde(default)]
     pub browser: Option<BrowserDirs>,
+    /// A speech cell's own part (WO-049). `None` for every other cell. A speech
+    /// cell learns nothing about the broker, and has no way to it but its input
+    /// and output.
+    #[serde(default)]
+    pub speech: Option<SpeechPart>,
     /// What the cell's program, and everything it starts, is held to.
     #[serde(default)]
     pub limits: CellLimits,
@@ -520,6 +525,17 @@ pub struct HarnessNetwork {
     pub env: Vec<(String, String)>,
 }
 
+/// A speech cell's own part (WO-049): what it sees, and whether it listens or
+/// speaks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechPart {
+    /// The host directory of the models. The cell sees its own files in it, and
+    /// neither the other's nor another voice's, read-only in `/models`.
+    pub models: PathBuf,
+    /// The voice it speaks in, by name. One without listens.
+    pub voice: Option<String>,
+}
+
 /// A browser cell's own part (WO-029): where its browser, fonts and
 /// scratch directory are, and its relay.
 ///
@@ -909,6 +925,7 @@ impl CellConfig {
             scheduled: None,
             harness: None,
             browser: None,
+            speech: None,
             limits: CellLimits::parse(&get)?,
             cgroup: cgroup_parent(&get)?,
             connected: false,
@@ -996,6 +1013,40 @@ impl CellConfig {
     #[must_use]
     pub const fn is_browser_cell(&self) -> bool {
         self.browser.is_some()
+    }
+
+    /// Whether this is a speech cell (WO-049).
+    #[must_use]
+    pub const fn is_speech_cell(&self) -> bool {
+        self.speech.is_some()
+    }
+
+    /// Whether the cell's program may speak to the broker: an agent cell's, or
+    /// a browser's controller. A skill's and the speech program may not.
+    const fn speaks_to_the_broker(&self) -> bool {
+        !self.is_skill_cell() && !self.is_speech_cell()
+    }
+
+    /// A speech cell (WO-049), `cell_id`, on the ids `ids`: `program` on its
+    /// `part`, held to [`crate::speech_cell::speech_limits`] in the delegated
+    /// group under `cgroup`, without which it isn't started.
+    ///
+    /// # Errors
+    ///
+    /// As [`CellConfig::skill`].
+    pub fn speech(
+        cell_id: &str,
+        ids: CellIds,
+        program: PathBuf,
+        part: SpeechPart,
+        cgroup: PathBuf,
+    ) -> Result<Self, Error> {
+        let mut cell = Self::skill_on(cell_id, ids)?;
+        cell.agent_bin = program;
+        cell.limits = crate::speech_cell::speech_limits(&part);
+        cell.speech = Some(part);
+        cell.cgroup = Some(cgroup);
+        Ok(cell)
     }
 
     /// A browser cell (WO-029), `cell_id`, on the ids `ids`: `controller`
@@ -1209,6 +1260,7 @@ impl CellConfig {
             scheduled: None,
             harness: None,
             browser: None,
+            speech: None,
             limits: CellLimits::parse(&get)?,
             cgroup: cgroup_parent(&get)?,
             connected: false,
@@ -1351,6 +1403,9 @@ fn cell_workdir(config: &CellConfig) -> Option<&'static str> {
 /// class, another harness cell's adds the file calls it needs to
 /// edit its work tree, and every other cell gets the agent's.
 const fn cell_filter(config: &CellConfig) -> Filter {
+    if config.is_speech_cell() {
+        return Filter::Speech;
+    }
     if config.browser.is_some() {
         return Filter::Browser;
     }
@@ -1412,6 +1467,9 @@ fn browser_env(
     env
 }
 
+/// Where a speech cell sees its models.
+const IN_CELL_MODELS: &str = "/models";
+
 /// Where a browser cell sees its browser's directory.
 const IN_CELL_BROWSER: &str = "/browser";
 
@@ -1431,6 +1489,9 @@ const BROWSER_LIBS: &str = "browser-libs";
 ///   ([`hatchling_isolation::CONNECTION_FD_VAR`]).
 /// - **A skill cell** learns nothing about the broker: it has no socket
 ///   to reach, and gets no address or uid to try.
+/// - **A speech cell** learns nothing at all: it's told what to do, where its
+///   models are, and how many processors it has. It can't see the last for
+///   itself, and works slower on more threads than that.
 /// - **A run cell** is an agent cell that adds exactly its run's
 ///   variables ([`ScheduledRun::env`]) and runs the agent's `run`
 ///   subcommand on its task.
@@ -1444,6 +1505,16 @@ fn program_env(config: &CellConfig, log_level: LogLevel) -> (Vec<String>, Vec<(S
             vec![String::from(PROGRAM)],
             browser_env(config, browser, log_level),
         );
+    }
+    if let Some(part) = &config.speech {
+        let threads = config.limits.cpu_millis.map_or(1, |millis| millis / 1000);
+        let mut argv = vec![String::from(PROGRAM)];
+        match &part.voice {
+            None => argv.extend(["listen", IN_CELL_MODELS].map(String::from)),
+            Some(voice) => argv.extend(["speak", IN_CELL_MODELS, voice].map(String::from)),
+        }
+        argv.push(threads.to_string());
+        return (argv, Vec::new());
     }
     let mut env = vec![(String::from("HATCHLING_CELL_ID"), config.cell_id.clone())];
     if !config.is_skill_cell() {
@@ -1504,9 +1575,9 @@ const fn log_level_name(level: LogLevel) -> &'static str {
 /// them.
 ///
 /// - **Identity:** the configured uid base and count.
-/// - **Endpoint:** agent cells that aren't connected only. A skill cell
-///   runs under the same uid mapping as the agent, so a reachable socket
-///   would pass the broker's peer gate and let the skill speak as the
+/// - **Endpoint:** agent cells that aren't connected only. A skill or speech
+///   cell runs under the same uid mapping as the agent, so a reachable socket
+///   would pass the broker's peer gate and let its program speak as the
 ///   agent.
 /// - **Connection:** connected agent cells only: their one way to the
 ///   broker, which no other process holds an end of.
@@ -1521,11 +1592,11 @@ fn cell_spec(config: &CellConfig, log_level: LogLevel) -> CellSpec {
         argv,
         env,
         workdir: cell_workdir(config).map(String::from),
-        endpoint: (!config.is_skill_cell() && !config.connected).then(|| Endpoint {
+        endpoint: (config.speaks_to_the_broker() && !config.connected).then(|| Endpoint {
             socket: config.socket_path.clone(),
             dir: config.socket_dir.clone(),
         }),
-        connection: !config.is_skill_cell() && config.connected,
+        connection: config.speaks_to_the_broker() && config.connected,
         vault_channel: config.has_vault_channel(),
         exposures: cell_exposures(config),
         tools: config.browser.as_ref().map_or_else(
@@ -1582,8 +1653,20 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
             source: skill_code.clone(),
             name: String::from("skill"),
             writable: false,
+            file: false,
             label: "skill code dir",
         });
+    }
+    if let Some(part) = &config.speech {
+        for file in crate::speech_files::worked_with(part.voice.as_deref()) {
+            exposures.push(Exposure {
+                source: part.models.join(file),
+                name: format!("models/{file}"),
+                writable: false,
+                file: true,
+                label: "speech model",
+            });
+        }
     }
     if let Some(harness) = &config.harness {
         for (dir, name) in [(&harness.work, "work"), (&harness.scratch, "scratch")] {
@@ -1591,6 +1674,7 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
                 source: dir.clone(),
                 name: String::from(name),
                 writable: true,
+                file: false,
                 label: "harness directory",
             });
         }
@@ -1600,6 +1684,7 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
             source: browser.browser_dir.clone(),
             name: String::from("browser"),
             writable: false,
+            file: false,
             label: "browser dir",
         });
         if let Some(fonts) = &browser.fonts {
@@ -1607,6 +1692,7 @@ fn cell_exposures(config: &CellConfig) -> Vec<Exposure> {
                 source: fonts.clone(),
                 name: String::from("fonts"),
                 writable: false,
+                file: false,
                 label: "fonts dir",
             });
         }
@@ -1647,6 +1733,119 @@ mod tests {
         .unwrap();
         assert!(cell.is_browser_cell() && !cell.is_skill_cell() && !cell.is_harness_cell());
         cell
+    }
+
+    /// The cell that listens, or that speaks in `voice`.
+    fn speech_view(voice: Option<&str>) -> CellConfig {
+        let part = SpeechPart {
+            models: PathBuf::from("/opt/models"),
+            voice: voice.map(String::from),
+        };
+        CellConfig::speech(
+            "speech-view",
+            CellIds::Own,
+            PathBuf::from("/opt/speech"),
+            part,
+            PathBuf::from("/group"),
+        )
+        .unwrap()
+    }
+
+    /// WO-049: the one that speaks differs from the one that listens in what
+    /// it's told, what it's held to and which models it sees, and in nothing
+    /// else.
+    #[test]
+    fn a_speech_cell_that_speaks_is_told_its_voice() {
+        let cell = speech_view(Some("harper"));
+        let mut spec = cell_spec(&cell, LogLevel::Error);
+        let limits = crate::speech_cell::speech_limits(cell.speech.as_ref().unwrap());
+        let processors = limits.cpu_millis.unwrap() / 1000;
+        assert_eq!(
+            spec.argv,
+            [
+                PROGRAM,
+                "speak",
+                "/models",
+                "harper",
+                &processors.to_string()
+            ]
+        );
+        assert_eq!(spec.limits, limits.into());
+        let listens = cell_spec(&speech_view(None), LogLevel::Error);
+        let seen: Vec<_> = spec.exposures.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(
+            seen,
+            [
+                "models/speaker.gguf",
+                "models/speaker-config.json",
+                "models/speaker-words.json",
+                "models/voice-harper.safetensors"
+            ]
+        );
+        spec.argv.clone_from(&listens.argv);
+        spec.limits = listens.limits;
+        spec.exposures.clone_from(&listens.exposures);
+        assert_eq!(format!("{spec:?}"), format!("{listens:?}"));
+    }
+
+    /// WO-049: its program, told to listen, with its models and nothing else.
+    #[test]
+    fn a_speech_cell_has_its_models_and_no_way_to_the_broker() {
+        let cell = speech_view(None);
+        assert!(cell.is_speech_cell() && !cell.is_skill_cell() && !cell.is_browser_cell());
+        let spec = cell_spec(&cell, LogLevel::Error);
+        assert_eq!(spec.filter, Filter::Speech);
+        assert_eq!(spec.program, Path::new("/opt/speech"));
+        let limits = crate::speech_cell::speech_limits(cell.speech.as_ref().unwrap());
+        let processors = limits.cpu_millis.unwrap() / 1000;
+        assert_eq!(
+            spec.argv,
+            [PROGRAM, "listen", "/models", &processors.to_string()]
+        );
+        let mut slower = cell.clone();
+        slower.limits.cpu_millis = Some(3000);
+        assert_eq!(
+            cell_spec(&slower, LogLevel::Error).argv.last().unwrap(),
+            "3"
+        );
+        assert_eq!(spec.env, []);
+        assert!(spec.endpoint.is_none() && !spec.connection && !spec.vault_channel);
+        assert!(spec.relay.is_none() && spec.scratch.is_none() && spec.workdir.is_none());
+        assert!(spec.tools.is_empty());
+        assert_eq!(spec.cgroup.as_deref(), Some(Path::new("/group")));
+        assert_eq!(spec.limits, limits.into());
+        let seen: Vec<_> = spec
+            .exposures
+            .iter()
+            .map(|seen| {
+                let only_read = seen.file && !seen.writable;
+                (seen.source.as_path(), seen.name.as_str(), only_read)
+            })
+            .collect();
+        let models = [
+            (
+                Path::new("/opt/models/listener-encoder.onnx"),
+                "models/listener-encoder.onnx",
+                true,
+            ),
+            (
+                Path::new("/opt/models/listener-decoder.onnx"),
+                "models/listener-decoder.onnx",
+                true,
+            ),
+            (
+                Path::new("/opt/models/listener-words.txt"),
+                "models/listener-words.txt",
+                true,
+            ),
+        ];
+        assert_eq!(seen, models);
+        // It has none if it's asked for, either.
+        let connected = CellConfig {
+            connected: true,
+            ..cell
+        };
+        assert!(!cell_spec(&connected, LogLevel::Error).connection);
     }
 
     #[test]
@@ -2687,6 +2886,7 @@ mod tests {
                 source: PathBuf::from("/tmp/code"),
                 name: String::from("skill"),
                 writable: false,
+                file: false,
                 label: "skill code dir",
             }]
         );

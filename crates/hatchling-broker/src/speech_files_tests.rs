@@ -117,7 +117,7 @@ fn not_fetched(_: &SpeechFile, _: &File) -> Result<(), String> {
 #[test]
 fn every_pinned_file_can_be_fetched_and_checked() {
     let mut seen = BTreeSet::new();
-    for file in LISTENER {
+    for file in MODELS {
         assert!(seen.insert(file.name), "{} twice", file.name);
         assert!(
             file.name
@@ -137,8 +137,41 @@ fn every_pinned_file_can_be_fetched_and_checked() {
         );
         assert!(digest(file.sha256).is_some(), "{}", file.name);
         assert!(file.size > 0);
-        assert!(file.credit.contains("CC-BY-4.0"), "{}", file.name);
+        // Either lets anyone use it for anything, and asks for credit.
+        let open = ["CC-BY-4.0", "Apache-2.0"];
+        assert!(
+            open.iter().any(|licence| file.credit.contains(licence)),
+            "{}",
+            file.name
+        );
     }
+    let listens: Vec<_> = worked_with(None).collect();
+    assert_eq!(
+        listens,
+        [
+            "listener-encoder.onnx",
+            "listener-decoder.onnx",
+            "listener-words.txt"
+        ]
+    );
+    let speaks: Vec<_> = worked_with(Some("hugh")).collect();
+    assert_eq!(
+        speaks,
+        [
+            "speaker.gguf",
+            "speaker-config.json",
+            "speaker-words.json",
+            "voice-hugh.safetensors"
+        ]
+    );
+    let voices: Vec<_> = voices().collect();
+    assert_eq!(
+        voices,
+        [
+            "everly", "harper", "hadley", "delia", "easton", "preston", "miles", "maeve", "hugh",
+            "edwin"
+        ]
+    );
 }
 
 #[test]

@@ -1,0 +1,61 @@
+# The speech programs, in a workspace of their own (WO-049): the engine asks for
+# a newer Rust than the rest of Hatchling promises, and this keeps its crates out
+# of the lock file of the programs that hold keys.
+[package]
+name = "hatchling-speech"
+version = "0.14.0"
+edition = "2024"
+rust-version = "1.95"
+license = "AGPL-3.0-or-later"
+authors = ["Ocean Bennett"]
+repository = "https://github.com/undergroundrap/hatchling"
+description = "Hatchling's speech program: it hears words in a recording and says an answer aloud, in a cell for each."
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+# The speaker's engine, without its downloads, its command or its tokenizer.
+ptts = "=0.9.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tract-linalg = { version = "=0.23.12", features = ["multithread-mm"] }
+tract-onnx = "=0.23.12"
+xn = "=0.2.16"
+
+[profile.release]
+debug = false
+
+# On ARM its assembly is built only where its functions are inlined: without
+# this, a build for tests fails there.
+[profile.dev.package.xn-gemm-f16]
+opt-level = 3
+
+# As the root workspace's (../Cargo.toml); a test holds the two the same.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+as_conversions = "deny"
+wildcard_enum_match_arm = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+exit = "deny"
+mem_forget = "deny"

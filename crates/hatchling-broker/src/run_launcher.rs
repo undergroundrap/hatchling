@@ -1844,10 +1844,7 @@ fn run_helper(spec: Option<&str>) -> Result<i32, Error> {
     let config: CellConfig = serde_json::from_str(&spec).map_err(|err| Error::Usage {
         reason: format!("agent-run spec is not a cell config: {err}"),
     })?;
-    if config.is_skill_cell()
-        || config.is_browser_cell()
-        || (config.scheduled.is_none() && !config.connected)
-    {
+    if !crate::spawner::HelperKind::AgentRun.starts(&config) {
         return Err(Error::Usage {
             reason: String::from(
                 "agent-run spawns run cells and the broker's connected agent cell only",
@@ -3806,6 +3803,15 @@ echo the answer
         });
         let err =
             run_helper(Some(&test_spec(&serde_json::to_string(&skill).unwrap()))).unwrap_err();
+        assert!(format!("{err}").contains(ONLY), "{err}");
+        let mut speech = CellConfig::skill("cell-x").unwrap();
+        speech.connected = true;
+        speech.speech = Some(crate::SpeechPart {
+            models: PathBuf::from("/opt/models"),
+            voice: None,
+        });
+        let err =
+            run_helper(Some(&test_spec(&serde_json::to_string(&speech).unwrap()))).unwrap_err();
         assert!(format!("{err}").contains(ONLY), "{err}");
         assert_eq!(AGENT_RUN_SUBCOMMAND, "agent-run");
     }

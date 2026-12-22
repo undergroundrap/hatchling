@@ -2335,6 +2335,16 @@
           "const": "browser",
           "description": "A browser the agent drives (WO-029).",
           "type": "string"
+        },
+        {
+          "const": "listening",
+          "description": "The speech program, hearing the owner in a call (WO-049).",
+          "type": "string"
+        },
+        {
+          "const": "speaking",
+          "description": "The same program, saying the agent's answer aloud in one (WO-049).",
+          "type": "string"
         }
       ]
     },

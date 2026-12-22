@@ -638,30 +638,36 @@ fn hand_out_relay(port: u16, channel: &UnixStream) -> Result<(), hatchling_sys::
     hatchling_sys::net::send_fd(channel.as_fd(), listener.as_fd())
 }
 
-/// A browser cell is bounded as a whole, or it isn't started (WO-029): a
+/// A browser or speech cell is bounded as a whole, or it isn't started: a
 /// resource group, holding its memory and its processes. A page can fill
 /// memory with files it never maps (`memfd_create`, `fallocate`), which
 /// no per-process limit counts, so the per-process limits alone aren't a
-/// bound. Every other cell may run without one.
+/// bound (WO-029). A speech cell runs all through a call, beside whatever
+/// else the machine does, so its share of the processors is bounded too
+/// (WO-049). Every other cell may run without one.
 ///
 /// # Errors
 ///
 /// [`Error::Spawn`], naming what is missing, before anything is made.
 fn bounded_as_a_whole(spec: &CellSpec) -> Result<(), Error> {
-    if spec.filter != Filter::Browser {
-        return Ok(());
-    }
+    let what = match spec.filter {
+        Filter::Browser => "browser",
+        Filter::Speech => "speech",
+        Filter::Program | Filter::WorkTree | Filter::Cli => return Ok(()),
+    };
     let missing = if spec.cgroup.is_none() {
         "a resource group (a delegated cgroup)"
     } else if spec.limits.memory.is_none() {
         "a memory limit"
     } else if spec.limits.processes.is_none() {
         "a process limit"
+    } else if spec.filter == Filter::Speech && spec.limits.cpu_millis.is_none() {
+        "a processor limit"
     } else {
         return Ok(());
     };
     Err(Error::Spawn {
-        reason: format!("a browser cell needs {missing}, and has none"),
+        reason: format!("a {what} cell needs {missing}, and has none"),
     })
 }
 
@@ -1149,6 +1155,7 @@ fn exec_cell_program(
 fn seccomp_profile(filter: Filter) -> Result<SeccompProfile, hatchling_sys::Error> {
     match filter {
         Filter::Browser => SeccompProfile::browser(),
+        Filter::Speech => SeccompProfile::speech(),
         Filter::Cli => SeccompProfile::harness_cli(),
         Filter::WorkTree => SeccompProfile::harness(),
         Filter::Program => SeccompProfile::agent(),
@@ -2524,6 +2531,7 @@ pub(super) mod tests {
             source: browser.parent().unwrap().to_owned(),
             name: String::from("browser"),
             writable: false,
+            file: false,
             label: "browser",
         });
         spec.tools.push(crate::Tool {
@@ -2610,6 +2618,7 @@ done < /proc/self/mountinfo
             source: work.clone(),
             name: String::from("work"),
             writable: true,
+            file: false,
             label: "work",
         });
         spec.filter = Filter::Cli;
@@ -2696,7 +2705,46 @@ done < /proc/self/mountinfo
         spec.cgroup = None;
         spec.limits.memory = None;
         spec.filter = Filter::Cli;
-        assert!(bounded_as_a_whole(&spec).is_ok(), "only a browser cell");
+        assert!(bounded_as_a_whole(&spec).is_ok(), "not a CLI cell");
+    }
+
+    /// A change to a spec.
+    type Change<'a> = &'a dyn Fn(&mut CellSpec);
+
+    /// WO-049: a speech cell too, and by its share of the processors.
+    #[test]
+    fn a_speech_cell_is_bounded_as_a_whole_or_not_started() {
+        let scratch = Scratch::new("speech-bounds");
+        let (_, mut spec) = specs(&scratch);
+        spec.filter = Filter::Speech;
+        spec.cgroup = Some(PathBuf::from("/sys/fs/cgroup/hatchling-test"));
+        spec.limits.memory = Some(1 << 30);
+        spec.limits.processes = Some(16);
+        spec.limits.cpu_millis = Some(4000);
+        assert!(bounded_as_a_whole(&spec).is_ok());
+        let without = |change: Change<'_>| {
+            let mut spec = spec.clone();
+            change(&mut spec);
+            match isolate(&spec) {
+                Err(Error::Spawn { reason }) => reason,
+                other => format!("not refused: {other:?}"),
+            }
+        };
+        let cases: [(Change<'_>, &str); 4] = [
+            (
+                &|spec| spec.cgroup = None,
+                "a resource group (a delegated cgroup)",
+            ),
+            (&|spec| spec.limits.memory = None, "a memory limit"),
+            (&|spec| spec.limits.processes = None, "a process limit"),
+            (&|spec| spec.limits.cpu_millis = None, "a processor limit"),
+        ];
+        for (change, missing) in cases {
+            assert_eq!(
+                without(change),
+                format!("a speech cell needs {missing}, and has none")
+            );
+        }
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -2706,6 +2754,7 @@ done < /proc/self/mountinfo
         assert!(Filter::Cli.runs_processes());
         assert!(!Filter::WorkTree.runs_processes());
         assert!(!Filter::Program.runs_processes());
+        assert!(!Filter::Speech.runs_processes());
         assert_eq!(
             seccomp_profile(Filter::Browser).unwrap().build().unwrap(),
             SeccompProfile::browser().unwrap().build().unwrap()

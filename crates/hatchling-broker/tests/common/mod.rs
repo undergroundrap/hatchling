@@ -576,6 +576,13 @@ pub(crate) fn harness_fixture_binary() -> Result<PathBuf, String> {
     find_binary("hatchling-harness-fixture", "HATCHLING_HARNESS_FIXTURE_BIN")
 }
 
+/// Path to the compiled `hatchling-speech-fixture` binary: the stand-in for
+/// the speech program (see its module docs).
+#[allow(dead_code, reason = "shared test helper: used by only one test target")]
+pub(crate) fn speech_fixture_binary() -> Result<PathBuf, String> {
+    find_binary("hatchling-speech-fixture", "HATCHLING_SPEECH_FIXTURE_BIN")
+}
+
 /// The id the fixture skill registers under.
 #[allow(
     dead_code,

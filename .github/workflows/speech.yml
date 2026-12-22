@@ -1,0 +1,189 @@
+name: speech
+
+# The speech workspace (WO-049): a workspace of its own, which the gate doesn't
+# see. Its format, lints, tests and dependencies, when any of them changes.
+on:
+  # A known hole in something it's built on is told of after it's merged too.
+  schedule:
+    - cron: '37 5 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - 'speech/**'
+      # Its copy of what the two say to each other: a test here holds them the same.
+      - 'crates/hatchling-broker/src/speech/**'
+      # The cells it runs in, and the walls they have.
+      - 'crates/hatchling-broker/src/sp*_cell.rs'
+      - 'crates/hatchling-broker/src/cell.rs'
+      - 'crates/hatchling-broker/src/run_launcher.rs'
+      - 'crates/hatchling-broker/src/spawner.rs'
+      # The command that fetches their models, which the job runs.
+      - 'crates/hatchling-broker/src/speech_files.rs'
+      - 'crates/hatchling-broker/src/voice.rs'
+      - 'crates/hatchling-egress/src/download.rs'
+      - 'crates/hatchling-broker/tests/speech_cell.rs'
+      - 'crates/hatchling-isolation/src/**'
+      - 'crates/hatchling-sys/src/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'clippy.toml'
+      - 'deny.toml'
+      - 'rustfmt.toml'
+      - '.github/workflows/speech.yml'
+  pull_request:
+    paths:
+      - 'speech/**'
+      # Its copy of what the two say to each other: a test here holds them the same.
+      - 'crates/hatchling-broker/src/speech/**'
+      # The cells it runs in, and the walls they have.
+      - 'crates/hatchling-broker/src/sp*_cell.rs'
+      - 'crates/hatchling-broker/src/cell.rs'
+      - 'crates/hatchling-broker/src/run_launcher.rs'
+      - 'crates/hatchling-broker/src/spawner.rs'
+      # The command that fetches their models, which the job runs.
+      - 'crates/hatchling-broker/src/speech_files.rs'
+      - 'crates/hatchling-broker/src/voice.rs'
+      - 'crates/hatchling-egress/src/download.rs'
+      - 'crates/hatchling-broker/tests/speech_cell.rs'
+      - 'crates/hatchling-isolation/src/**'
+      - 'crates/hatchling-sys/src/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'clippy.toml'
+      - 'deny.toml'
+      - 'rustfmt.toml'
+      - '.github/workflows/speech.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  speech:
+    name: speech (${{ matrix.on }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-26.04, ubuntu-26.04-arm]
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+    defaults:
+      run:
+        working-directory: speech
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.98.1
+          components: rustfmt, clippy
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-deny@0.20.2
+
+      - name: Format
+        run: cargo fmt --check
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Dependencies
+        run: cargo deny --locked check
+
+      # The oldest Rust its Cargo.toml says it's built with.
+      - name: Install the oldest Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.95.0
+      - name: Build with the oldest Rust
+        run: cargo +1.95.0 check --all-targets --locked
+
+  # The real program on the real models, in the cells the broker makes: what
+  # one says, the other hears. The models are got as an owner gets them.
+  cells:
+    name: said and heard (${{ matrix.on }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-26.04, ubuntu-26.04-arm]
+    env:
+      RUSTUP_TOOLCHAIN: 1.98.1
+      HATCHLING_REQUIRE_CELL: "1"
+      HATCHLING_TEST_CGROUP: /sys/fs/cgroup/hatchling-ci/cells
+      HATCHLING_TEST_SPEECH: ${{ github.workspace }}/speech/target/release/hatchling-speech
+      HATCHLING_TEST_SPEECH_MODELS: /usr/local/share/hatchling/speech
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.98.1
+
+      - name: Build the speech program
+        working-directory: speech
+        run: cargo build --release --locked
+      - name: Build the broker and the test
+        run: cargo test -p hatchling-broker --test speech_cell --locked --no-run
+
+      # As the gate's own jobs, for the same reasons.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Delegate cgroups
+        run: |
+          cg=/sys/fs/cgroup/hatchling-ci
+          sudo mkdir "$cg"
+          echo '+pids +memory +cpu' | sudo tee "$cg/cgroup.subtree_control" > /dev/null
+          sudo mkdir "$cg/runner" "$cg/cells"
+          sudo chown "$(id -u):$(id -g)" "$cg" "$cg/cgroup.procs" "$cg/cgroup.subtree_control"
+          sudo chown -R "$(id -u):$(id -g)" "$cg/runner" "$cg/cells"
+
+      # 796 MB, kept for the next run. Only main saves them. What's kept is put
+      # where the command looks, and it checks every file, so one that isn't
+      # the pinned one is fetched again.
+      - name: Restore the models
+        id: models
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/speech-models
+          key: speech-models-${{ hashFiles('crates/hatchling-broker/src/speech_files.rs') }}
+      - name: Get the models as an owner does
+        run: |
+          sudo systemd-sysusers packaging/sysusers.d/hatchling.conf
+          if [ -d "$RUNNER_TEMP/speech-models" ]; then
+            sudo install -d -m 755 "$HATCHLING_TEST_SPEECH_MODELS"
+            sudo install -m 644 "$RUNNER_TEMP"/speech-models/* "$HATCHLING_TEST_SPEECH_MODELS"
+          fi
+          sudo target/debug/hatchling-broker voice on
+          target/debug/hatchling-broker voice status
+      - name: Copy them to keep
+        if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/speech-models"
+          cp "$HATCHLING_TEST_SPEECH_MODELS"/* "$RUNNER_TEMP/speech-models"
+      - name: Keep the models
+        if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/speech-models
+          key: ${{ steps.models.outputs.cache-primary-key }}
+
+      - name: One says an answer, the other hears it
+        run: |
+          echo $$ | sudo tee /sys/fs/cgroup/hatchling-ci/runner/cgroup.procs > /dev/null
+          cargo test -p hatchling-broker --test speech_cell --locked -- --ignored --nocapture
+      - name: What a filter killed
+        if: always()
+        run: sudo dmesg | grep -o 'type=1326.*' | grep -oE 'comm="[^"]*"|syscall=[0-9]+' | paste - - | sort | uniq -c

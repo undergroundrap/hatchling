@@ -20,7 +20,8 @@
     test,
     allow(
         clippy::large_stack_arrays,
-        reason = "the test harness's own list of this crate's tests passed 16 KiB at 2,048 tests: clippy 1.85 flags that generated array, with no span"
+        clippy::large_stack_frames,
+        reason = "the test harness's own list of this crate's tests passed 16 KiB at 2,048 tests, and 512,000 bytes at 2,561: clippy 1.85 flags that generated array, with no span"
     )
 )]
 
@@ -50,7 +51,7 @@ pub mod browser_proxy;
 pub mod browser_session;
 pub use artifact_ops::{SealedArtifactStore, handle_artifact_op, held_secrets, is_workspace_name};
 pub mod cell;
-pub use cell::{CellConfig, CellHandle, CellIds, CellLimits, ScheduledRun, spawn_cell};
+pub use cell::{CellConfig, CellHandle, CellIds, CellLimits, ScheduledRun, SpeechPart, spawn_cell};
 pub mod channel;
 pub mod chat_run;
 pub mod cli;
@@ -240,7 +241,15 @@ pub mod skill_run;
 pub mod skills;
 pub mod space_ops;
 pub mod spawner;
+pub mod speaker_cell;
+pub mod speech_cell;
 pub mod speech_files;
+#[allow(
+    unreachable_pub,
+    reason = "the speech program's own file, the same in both"
+)]
+#[path = "speech/wire.rs"]
+mod speech_wire;
 pub mod subagent_ops;
 pub mod sweep;
 pub mod trace_store;

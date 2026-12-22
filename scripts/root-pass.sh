@@ -40,6 +40,7 @@ SUITES=(
     "-p hatchling-broker --test skill_cell_spawn"
     "-p hatchling-broker --test skill_envelope"
     "-p hatchling-broker --test skill_run"
+    "-p hatchling-broker --test speech_cell"
     "-p hatchling-broker --test speech_fetch"
     "-p hatchling-broker --test spend_default"
     "-p hatchling-broker --test spawner"
