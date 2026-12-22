@@ -26,6 +26,10 @@ xn = "=0.2.16"
 
 [profile.release]
 debug = false
+# Two builds of it differ in the names of its functions and in nothing else: the
+# compiler puts a number into some of tract's that changes. It's released
+# without them, and is then the same each time, and 20 MB smaller.
+strip = "symbols"
 
 # On ARM its assembly is built only where its functions are inlined: without
 # this, a build for tests fails there.

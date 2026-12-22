@@ -1,7 +1,7 @@
-// Giving the agent a file, as the chat and Settings show it (WO-041): the menu
+// Giving the agent a file, as the chat and the Library show it (WO-041): the menu
 // item, each send's row and what it offers, the owner's name beside the
 // chat's notice (inert, isolated, hidden characters shown), Remove behind a
-// confirm, and the inbox's list in Settings. Over a minimal DOM that records
+// confirm, and the inbox's list on the Library page (#526). Over a minimal DOM that records
 // listeners, so buttons can be pressed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,12 +22,15 @@ class FakeElement extends FakeNode {
     setAttribute(name, value) { this.attributes.set(name, value); }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     click() { this.clicked++; }
-    fire(name) { this.listeners.get(name)?.(); }
+    fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }
+    querySelector() { return null; }
+    focus() { }
 }
 globalThis.Node = FakeNode;
+globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
 const { fileSendRows, giveFile, givenFileDetail, offersFiles, takesFiles } = await import('../../dist/app/features/chat/file-in.js');
-const { liveInbox } = await import('../../dist/app/features/settings/live-inbox.js');
+const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const { streamEvent } = await import('../../dist/app/features/chat/stream-event.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const find = (node, predicate) => {
@@ -61,14 +64,15 @@ function stand(overrides = {}) {
 }
 /** An app context with `inbox`, recording what it was asked to show. */
 function context(inbox, mode = 'live') {
-    const shown = { toasts: [], confirms: [], settings: [] };
+    const shown = { toasts: [], confirms: [], went: [] };
     return {
         shown,
         state: { mode },
         ui: { chatId: 'main' },
         inbox,
         toast: (message, error) => shown.toasts.push([message, error === true]),
-        openSettings: tab => shown.settings.push(tab),
+        navigate: (...to) => shown.went.push(to),
+        render: () => undefined,
         dialogs: { confirm: (title, description, action, options) => shown.confirms.push({ title, description, action, options }) },
     };
 }
@@ -131,9 +135,9 @@ test('each send\'s row says how it goes, shows the name inert, and offers only w
     assert.equal(buttonNamed(never, 'Try again'), undefined, 'trying again can\'t work');
     buttonNamed(unknown, 'Check status').fire('click');
     assert.deepEqual(inbox.asked, [['retry', 's3'], ['dismiss', 's3'], ['refresh']]);
-    assert.deepEqual(ctx.shown.settings, [], 'the list was shown before it was read again');
+    assert.deepEqual(ctx.shown.went, [], 'the list was shown before it was read again');
     await flush();
-    assert.deepEqual(ctx.shown.settings, ['data']);
+    assert.deepEqual(ctx.shown.went, [['library', 'inbox']]);
     assert.match(text(unknown), /Not confirmed\./u);
     assert.deepEqual(fileSendRows(context(undefined)), []);
 });
@@ -152,7 +156,7 @@ test('beside the chat\'s notice: the owner\'s name, inert, and Remove behind a c
     buttonNamed(notice, 'Remove').fire('click');
     const [asked] = ctx.shown.confirms;
     assert.equal(asked.title, 'Remove 0003-txt.exe_b from the agent’s inbox?');
-    assert.match(asked.description, /already read or copied/u);
+    assert.match(asked.description, /already read or copied.*This can’t be undone\.$/u);
     assert.deepEqual(asked.options, { label: 'Remove file', danger: true });
     assert.deepEqual(inbox.asked, [], 'nothing removed before the confirm');
     asked.action();
@@ -177,38 +181,66 @@ test('beside the chat\'s notice: the owner\'s name, inert, and Remove behind a c
         assert.equal(givenFileDetail(ctx, message), null, JSON.stringify(message));
     assert.equal(givenFileDetail(context(undefined), { id: 'file-1', kind: 'notice', text: '' }), null);
 });
-test('Settings lists the inbox\'s files newest first, by the inbox\'s names, each removed behind a confirm', async () => {
-    const section = (state, overrides = {}) => {
-        const inbox = stand({ current: () => state, ...overrides });
-        const ctx = context(inbox);
-        let refreshed = 0;
-        const [root] = liveInbox(ctx, () => { refreshed++; });
-        return { root, inbox, ctx, refreshed: () => refreshed };
-    };
-    assert.deepEqual(liveInbox(context(undefined), () => undefined), []);
-    assert.match(text(section({ kind: 'unread' }).root), /Reading the agent’s inbox/u);
-    assert.match(text(section({ kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' }).root), /isn’t on/u);
-    assert.match(text(section({ kind: 'read', files: [] }).root), /Nothing yet/u);
-    const listed = section({ kind: 'read', files: [{ name: '0001-a.txt', bytes: 3 }, { name: '../bad', bytes: 1 }, { name: '0002-b.txt', bytes: 2048 }] });
-    const rows = [];
-    find(listed.root, element => {
-        if (element.attributes.get('class') === 'reference-setting-row given-file')
-            rows.push(text(element));
+const FILES = [{ name: '0001-a.txt', bytes: 3 }, { name: '../bad', bytes: 1 }, { name: '0002-b.exe', bytes: 2048 }];
+/** The Library's view of the inbox in `state`: its parts, what it was asked, and the app's context. */
+const view = (state, ui = {}) => {
+    const inbox = stand({ current: () => state });
+    const ctx = context(inbox);
+    Object.assign(ctx.ui, { libraryFilter: 'inbox', libraryLayout: 'grid', navSearch: '', ...ui });
+    return { root: renderLibrary(ctx), inbox, ctx };
+};
+const cards = root => {
+    const found = [];
+    find(root, element => {
+        if (element.tagName === 'article')
+            found.push(element);
         return false;
     });
-    assert.deepEqual(rows, ['0002-b.txt2 KBRemove', '0001-a.txt3 bytesRemove'], 'newest first, a name the inbox doesn\'t give left out');
-    buttonNamed(listed.root, 'Remove').fire('click');
-    const [asked] = listed.ctx.shown.confirms;
-    assert.equal(asked.title, 'Remove 0002-b.txt from the agent’s inbox?');
+    return found;
+};
+test('the Library lists the inbox\'s files newest first, by the inbox\'s names, each removed behind a confirm', async () => {
+    const { root, inbox, ctx } = view({ kind: 'read', files: FILES });
+    assert.equal(text(find(root, element => element.tagName === 'h1')), 'Given to the agent');
+    assert.match(text(root), /2 files, 2 KB\. Refresh/u, 'a name the inbox never gives is neither shown nor counted');
+    assert.match(text(root), /Hatchling reads these at \/workspace\/inbox and can’t change them/u);
+    assert.deepEqual(cards(root).map(card => text(find(card, element => element.tagName === 'strong'))), ['0002-b.exe', '0001-a.txt']);
+    assert.match(text(cards(root)[0]), /EXE · 2 KB/u);
+    const remove = find(cards(root)[0], element => element.tagName === 'button' && text(element) === 'Remove');
+    remove.fire('click');
+    const [asked] = ctx.shown.confirms;
+    assert.equal(asked.title, 'Remove 0002-b.exe from the agent’s inbox?');
+    assert.match(asked.description, /can’t read it after this\..*This can’t be undone\.$/u);
+    assert.deepEqual(asked.options, { label: 'Remove file', danger: true });
+    assert.deepEqual(inbox.asked, [], 'nothing removed before the confirm');
     asked.action();
     await flush();
-    assert.deepEqual(listed.inbox.asked, [['remove', '0002-b.txt']]);
-    assert.equal(listed.refreshed(), 1);
-    assert.deepEqual(listed.ctx.shown.toasts, [['Removed from the agent’s inbox.', false]]);
-    buttonNamed(listed.root, 'Refresh').fire('click');
+    assert.deepEqual(inbox.asked, [['remove', '0002-b.exe']]);
+    assert.deepEqual(ctx.shown.toasts, [['Removed from the agent’s inbox.', false]]);
+    find(root, element => element.attributes.get('id') === 'inbox-refresh').fire('click');
+    assert.deepEqual(inbox.asked.at(-1), ['refresh']);
+    // The page's search and its list layout are the inbox's too.
+    assert.deepEqual(cards(view({ kind: 'read', files: FILES }, { navSearch: 'A.TX', libraryLayout: 'list' }).root).length, 1);
+    assert.match(text(view({ kind: 'read', files: FILES }, { navSearch: 'none such' }).root), /No file here matches your search/u);
+});
+test('an inbox not read yet, not read, or empty says so, and offers what can be done', () => {
+    assert.match(text(view({ kind: 'unread' }).root), /Reading the agent’s inbox/u);
+    const failed = view({ kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' });
+    assert.match(text(failed.root), /isn’t on/u);
+    buttonNamed(failed.root, 'Try again').fire('click');
+    assert.deepEqual(failed.inbox.asked, [['refresh']]);
+    const empty = view({ kind: 'read', files: [] });
+    assert.match(text(empty.root), /Nothing yet\.Files you give Hatchling in the main chat show here\./u);
+    buttonNamed(empty.root, 'Go to the chat').fire('click');
+    assert.deepEqual(empty.ctx.shown.went, [['chat', 'main']]);
+});
+test('choosing the agent\'s files ends where the inbox is shown', async () => {
+    const inbox = stand({ current: () => ({ kind: 'read', files: FILES }) }), ctx = context(inbox);
+    let cleared = 0;
+    ctx.agentFiles = { clearChosen: () => { cleared++; } };
+    Object.assign(ctx.ui, { libraryFilter: 'inbox', libraryLayout: 'grid', navSearch: '', selectionMode: true });
+    renderLibrary(ctx);
     await flush();
-    assert.deepEqual(listed.inbox.asked.at(-1), ['refresh']);
-    assert.equal(listed.refreshed(), 2);
+    assert.deepEqual([ctx.ui.selectionMode, cleared], [false, 1]);
 });
 test('a chat notice shows each hidden character in it as its code point: a memory kept says its words', () => {
     const ctx = context(stand({ given: () => undefined }));

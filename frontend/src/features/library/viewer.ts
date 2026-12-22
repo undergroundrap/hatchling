@@ -47,7 +47,7 @@ export function openViewer(ctx: AppContext, id: string, onClose?: () => void): v
         else if (item.format === 'slides') {
             const slide = item.slides[slideIndex] ?? [];
             const selected = slide.find((layer) => layer.id === layerId) ?? slide[0];
-            const canvas = h('div', { class: 'slide-canvas', 'aria-label': `Slide ${slideIndex + 1}` });
+            const canvas = h('div', { class: 'slide-canvas', role: 'group', 'aria-label': `Slide ${slideIndex + 1}` });
             for (const layer of slide) {
                 const node = h('button', { class: `slide-layer ${selected?.id === layer.id ? 'selected' : ''}`, type: 'button', 'aria-label': `Edit layer: ${layer.text.replaceAll('\n', ' ')}`, style: `left:${layer.x}%;top:${layer.y}%;width:${layer.width}%;font-size:clamp(12px,${layer.size / 10}vw,${layer.size}px)` }, layer.text);
                 node.addEventListener('click', () => { layerId = layer.id; refresh(); });

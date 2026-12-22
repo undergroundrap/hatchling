@@ -20,7 +20,7 @@ import type { AppState, ArtifactFormat, Command, CommandResult, DeepReadonly, Pr
 import type { ArtifactDock } from '../components/dock.js';
 import type { DialogManager } from '../components/dialog.js';
 export type Route = 'chat' | 'search' | 'feed' | 'ideas' | 'goals' | 'library' | 'browser' | 'memory' | 'schedule' | 'notifications' | 'published' | 'setup';
-export type LibraryFilter = 'all' | 'documents' | 'web' | 'images' | 'videos' | 'audio' | 'system' | 'trash';
+export type LibraryFilter = 'all' | 'documents' | 'web' | 'images' | 'videos' | 'audio' | 'system' | 'trash' | 'inbox';
 export type ContextTab = 'activity' | 'approvals' | 'schedule' | 'identity';
 export interface UiState {
     sideChatsOpen: boolean;

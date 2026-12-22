@@ -20,7 +20,7 @@ export function statusLine(machine: Machine): string {
 function section(id: string, title: string, count: number, empty: string, head: string[], rows: HTMLElement[][]): HTMLElement {
     const body = rows.length === 0
         ? h('p', { className: 'machine-empty' }, empty)
-        : h('div', { className: 'machine-table-wrap', 'data-scroll': id }, h('table', { className: 'machine-table', 'aria-labelledby': `${id}-title` }, h('thead', {}, h('tr', {}, ...head.map(label => h('th', { scope: 'col' }, label)))), h('tbody', {}, ...rows.map(cells => h('tr', {}, ...cells)))));
+        : h('div', { id: `${id}-table`, className: 'machine-table-wrap', role: 'region', tabindex: 0, 'aria-labelledby': `${id}-title`, 'data-scroll': id }, h('table', { className: 'machine-table', 'aria-labelledby': `${id}-title` }, h('thead', {}, h('tr', {}, ...head.map(label => h('th', { scope: 'col' }, label)))), h('tbody', {}, ...rows.map(cells => h('tr', {}, ...cells)))));
     return h('section', { className: 'machine-section', 'aria-labelledby': `${id}-title` }, h('h2', { id: `${id}-title` }, title, ' ', h('span', { className: 'machine-count' }, String(count))), body);
 }
 const cell = (text: string, className?: string): HTMLElement => h('td', className === undefined ? {} : { className }, text);

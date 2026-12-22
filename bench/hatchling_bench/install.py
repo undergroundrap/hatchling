@@ -23,7 +23,7 @@ STATE = "/var/lib/hatchling"
 # where a broker keeps its data (packaging/hatchling.env).
 INSTALLED = [
     "/usr/local/bin/hatchling-broker", "/usr/local/bin/hatchling-agent", "/usr/local/bin/hatchling-host",
-    "/usr/local/bin/hatchling-browser", "/usr/local/share/hatchling",
+    "/usr/local/bin/hatchling-browser", "/usr/local/bin/hatchling-speech", "/usr/local/share/hatchling",
     "/etc/systemd/system/hatchling.service", "/etc/systemd/system/hatchling.service.d",
     "/etc/systemd/system/hatchling-host@.service", "/etc/sysusers.d/hatchling.conf",
     "/etc/tmpfiles.d/hatchling.conf", "/etc/systemd/system/ollama.service.d/zz-hatchling-context.conf",

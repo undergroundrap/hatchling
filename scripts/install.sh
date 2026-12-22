@@ -61,6 +61,10 @@
 #
 # It installs:
 #   /usr/local/bin/hatchling-{broker,agent,host,browser}
+#   /usr/local/bin/hatchling-speech                    what hears and speaks in a
+#                                                      call, when <dir> has it. Its
+#                                                      models come with
+#                                                      `hatchling-broker voice on`
 #   /usr/local/share/hatchling/ui                      the app
 #   /usr/local/share/hatchling/skills/<name>           the skills Hatchling ships,
 #                                                      each off until the owner
@@ -216,10 +220,12 @@ found() { # program
   for name in "$1-$TARGET" "$1"; do
     if [ -f "$FROM/$name" ]; then echo "$FROM/$name"; return; fi
   done
-  fail "$FROM holds no $1 (or $1-$TARGET)"
+  [ "$1" = hatchling-speech ] || fail "$FROM holds no $1 (or $1-$TARGET)"
 }
 BROKER=$(found hatchling-broker); AGENT=$(found hatchling-agent)
 HOST=$(found hatchling-host); BROWSER=$(found hatchling-browser)
+# A release from before calls has none, and a build of your own needn't.
+SPEECH=$(found hatchling-speech)
 if [ -f "$FROM/hatchling-ui.tar.gz" ]; then UI=$FROM/hatchling-ui.tar.gz
 elif [ -d "$FROM/ui" ]; then UI=$FROM/ui
 else fail "$FROM holds no app: hatchling-ui.tar.gz, or a built ui directory"
@@ -229,7 +235,7 @@ if [ -f "$FROM/SHA256SUMS" ]; then
   say "checking every file against SHA256SUMS"
   (cd "$FROM" && sha256sum --check --ignore-missing --quiet SHA256SUMS) \
     || fail "a file differs from SHA256SUMS: nothing was installed"
-  for file in "$BROKER" "$AGENT" "$HOST" "$BROWSER" "$UI"; do
+  for file in "$BROKER" "$AGENT" "$HOST" "$BROWSER" ${SPEECH:+"$SPEECH"} "$UI"; do
     [ -d "$file" ] && continue
     grep -q "  $(basename "$file")\$" "$FROM/SHA256SUMS" \
       || fail "$(basename "$file") isn't in SHA256SUMS: nothing was installed"
@@ -270,7 +276,7 @@ if [ -z "$WINDOWS_ROOM_BUNDLE" ] && [ "$TARGET" = x86_64-unknown-linux-gnu ] && 
 fi
 
 say "installing the programs and the app"
-for pair in "$BROKER:hatchling-broker" "$AGENT:hatchling-agent" "$HOST:hatchling-host" "$BROWSER:hatchling-browser"; do
+for pair in "$BROKER:hatchling-broker" "$AGENT:hatchling-agent" "$HOST:hatchling-host" "$BROWSER:hatchling-browser" ${SPEECH:+"$SPEECH:hatchling-speech"}; do
   install -m 755 "${pair%%:*}" "/usr/local/bin/${pair##*:}"
 done
 mkdir -p /usr/local/share/hatchling
@@ -368,7 +374,9 @@ if [ -n "$WINDOWS_ROOM_BUNDLE" ] && [ -z "$HOSTED$KEEP_MODEL" ] && [ -f "$ENV" ]
   && [ "$(grep -cE '^[[:space:]]*HATCHLING_SCHEDULER_MODEL_(ENDPOINT|NAME)[[:space:]]*=' "$ENV")" = 2 ]; then
   RESUME_LOCAL=1
 fi
+KEPT_CONFIG= backup=
 if [ -f "$ENV" ] && [ -z "$FORCE" ]; then
+  KEPT_CONFIG=1
   say "keeping the configuration in $ENV (--force writes it again)"
   keep_up
 else
@@ -417,6 +425,35 @@ else
 fi
 install -D -m 644 "$PACKAGING/systemd/hatchling-host@.service" /etc/systemd/system/hatchling-host@.service
 systemctl daemon-reload
+
+# Calls (WO-049). A setting that's there is the owner's: one left empty keeps
+# calls off. What hears and what speaks each need a cgroup of their own: with
+# none the broker makes no calls, and all else works.
+if [ -n "$SPEECH" ]; then
+  added=
+  if ! grep -q '^[[:space:]]*HATCHLING_SPEECH=' "$ENV"; then
+    # As keep_up does, unless it just did.
+    if [ -n "$KEPT_CONFIG" ] && [ -z "$backup" ]; then
+      backup="$ENV.before-$(date +%Y%m%d-%H%M%S)"
+      cp -p "$ENV" "$backup"
+      say "added HATCHLING_SPEECH (the old configuration is $backup)"
+    fi
+    [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
+    echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV"
+    added=1
+  fi
+  if [ ! -f /etc/systemd/system/hatchling.service.d/cgroup.conf ] && ! grep -q '^[[:space:]]*HATCHLING_CELL_CGROUP=' "$ENV"; then
+    say "no calls on this machine: what hears and speaks needs a cgroup of its own"
+  elif [ -n "$added" ] && [ -n "$WINDOWS_SETUP" ]; then
+    say "to talk with Hatchling, open Turn on voice in the Start menu (796 MB)"
+  elif [ -n "$added" ]; then
+    say "to talk with Hatchling, get its voices (796 MB): sudo hatchling-broker voice on"
+  fi
+elif [ -e /usr/local/bin/hatchling-speech ]; then
+  say "$FROM has no hatchling-speech, so the one that's here stays. It's another version's: if a call fails, install one built with these programs"
+else
+  say "no calls: $FROM has no hatchling-speech, which hears and speaks"
+fi
 
 if [ -z "$(ls -A /var/lib/hatchling/vault)" ]; then
   say "sealing the vault"

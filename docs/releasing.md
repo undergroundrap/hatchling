@@ -36,7 +36,7 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
 4. **CI releases it.** The `release` workflow (`.github/workflows/release.yml`) starts on the tag:
    - **It refuses a bad tag:** one that isn't `vX.Y.Z`, whose commit isn't on `main`, that disagrees with the workspace version, whose version has no dated, non-empty section in `CHANGELOG.md`, or while `changelog.d/` still holds an entry not gathered ([`scripts/release-notes.sh`](../scripts/release-notes.sh) takes the section).
    - **It builds:**
-     - the released programs (`hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser` and `hatchling`) for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, with [`scripts/release-build.sh`](../scripts/release-build.sh): the pinned toolchain, `--locked` and `cargo auditable`, inside a build root made from a pinned Debian 12 snapshot, so the linker, the C library and the C startup objects are the snapshot's, not the build machine's. A program linked by another linker, or that needs a glibc newer than 2.34, is refused;
+     - the released programs (`hatchling-broker`, `hatchling-agent`, `hatchling-host`, `hatchling-browser`, `hatchling-speech` and `hatchling`) for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, with [`scripts/release-build.sh`](../scripts/release-build.sh): the pinned toolchain, `--locked` and `cargo auditable`, inside a build root made from a pinned Debian 12 snapshot, so the linker, the C library and the C startup objects are the snapshot's, not the build machine's. A program linked by another linker, or that needs a glibc newer than 2.34, is refused;
      - each target twice, on two different Ubuntu releases (24.04 and 26.04), from different checkout paths and `CARGO_HOME`s; the release goes out only if the two builds are byte-identical.
    - **It builds the app** (`scripts/release-artifacts.sh ui`) twice, from different paths, into `hatchling-ui.tar.gz`, and refuses to release unless the two are byte-identical.
    - **It builds the Windows setup** from the first x86_64 build and the app, and scans it with Microsoft Defender: a build it flags goes no further.
@@ -47,7 +47,7 @@ How a Hatchling version is cut and published, and how a new crate gets onto crat
      - every crate on crates.io: each is packaged and built from its package in a job with no token, then a short-lived token through trusted publishing, and [`scripts/publish-crates.sh --existing-only --no-verify`](../scripts/publish-crates.sh), which publishes each crate in dependency order without building it, and skips any already there at this version.
 
    No crates.io token is stored anywhere, and no job that builds, or runs a dependency's build script or macro, holds a token that can write, sign or publish. Watch the run under Actions.
-5. **Check** that the release has its 32 files, including the five room image assets and `SHA256SUMS`. Verify one binary as [below](#verifying-a-release), and the [room image](#room-system-image) and its root hash the same way:
+5. **Check** that the release has its 36 files, including the five room image assets and `SHA256SUMS`. Verify one binary as [below](#verifying-a-release), and the [room image](#room-system-image) and its root hash the same way:
 
    ```bash
    for f in room-system-x86_64.squashfs room-system-x86_64.root-hash; do gh attestation verify "$f" --repo undergroundrap/hatchling --signer-workflow undergroundrap/hatchling/.github/workflows/release.yml --source-ref refs/tags/vX.Y.Z || break; done

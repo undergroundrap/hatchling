@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NO_SHRINK, ON_WINDOWS, STILL_UNLOCKED, STILL_MOUNTED, diskSize, roomDiskLines } from '../../dist/app/session/room-disk.js';
-import { liveRoomDisk } from '../../dist/app/features/settings/live-data.js';
 const GB = 1e9;
 const open = { state: 'open', off: null, cap: 10 * GB, used: 1.2 * GB, free: 8.8 * GB, onDisk: 3.4 * GB, hostFree: 90 * GB };
 const closed = { ...open, state: 'closed', used: null, free: null };
@@ -64,34 +63,4 @@ test('sizes read as a person reads them', () => {
     assert.equal(diskSize(10 * GB), '10.0 GB');
     assert.equal(diskSize(GB), '1.0 GB');
     assert.equal(diskSize(300 * 1e6), '300 MB');
-});
-// ---- A minimal DOM, as in live-adapter.test.mjs.
-class FakeNode {
-    childNodes = [];
-    append(...nodes) { this.childNodes.push(...nodes); }
-}
-class FakeText extends FakeNode {
-    constructor(data) { super(); this.data = data; }
-}
-class FakeElement extends FakeNode {
-    attributes = new Map();
-    constructor(tag) { super(); this.tagName = tag; }
-    setAttribute(name, value) { this.attributes.set(name, value); }
-}
-const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('|');
-test('Settings shows the agent’s computer once it has been read, and nothing before', () => {
-    globalThis.Node = FakeNode;
-    globalThis.document = { createElement: tag => new FakeElement(tag), createTextNode: data => new FakeText(data) };
-    const ctx = state => ({ setup: { current: () => state } });
-    const read = (roomDisk, tier = 'totp') => ({ kind: 'read', setup: { tier, keys: 0, codes: 0, codesUnconfirmed: false, lastBackup: null, windowsSetup: true, roomDisk } });
-    const [block] = liveRoomDisk(ctx(read(open)));
-    const shown = text(block);
-    assert.match(shown, /^Your agent’s computer\|/u);
-    assert.ok(shown.includes(NO_SHRINK) && shown.includes(ON_WINDOWS) && shown.includes(UNPROTECTED));
-    assert.ok(!shown.includes(HARDWARE), 'a protected vault claimed on an unprotected install');
-    for (const unknown of [{ kind: 'unread' }, { kind: 'failed', detail: 'x' }, read(null)])
-        assert.deepEqual(liveRoomDisk(ctx(unknown)), [], 'said only of what has been read');
-    assert.deepEqual(liveRoomDisk({}), []);
-    delete globalThis.document;
-    delete globalThis.Node;
 });

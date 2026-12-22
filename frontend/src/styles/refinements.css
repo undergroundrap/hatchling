@@ -57,7 +57,7 @@
 .data-navigation-row + .data-navigation-row { border-top: 1px solid var(--border-strong); }
 .data-navigation-row > svg { color: var(--context-muted); flex-shrink: 0; }
 .data-reset-card { padding: 0 18px; }
-.data-reset-card .button.danger { width: 100%; justify-content: flex-start; padding: 18px 0; color: #ff5268; background: none; font-size: calc(14px * var(--ui-scale, 1)); font-weight: 400; }
+.data-reset-card .button.danger { width: 100%; justify-content: flex-start; padding: 18px 0; color: var(--danger); background: none; font-size: calc(14px * var(--ui-scale, 1)); font-weight: 400; }
 .data-advanced { margin-top: 2px; font-size: calc(12px * var(--ui-scale, 1)); color: var(--context-muted); }
 .data-advanced summary { cursor: pointer; }
 /* Persistent right workspace; no backdrop and no nested artifact modal. */
@@ -113,6 +113,9 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 .document-workspace .markdown > * + * { margin-top: 12px; }
 .document-workspace .markdown li + li { margin-top: 0; }
 .document-workspace .markdown li { padding-left: 0; margin: 0; }
+/* The MEMORY file: each memory, all its lines, and under it where it came from. */
+.memory-origin { display: block; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; margin-bottom: var(--space-2); }
+:is(.memory-file-dock .document-workspace, .memory-file-now) li { white-space: pre-wrap; }
 .direct-markdown.markdown-editor { width: 100%; min-height: min(600px, 70dvh); padding: 12px 0; border: 0; border-radius: 0; font: calc(14px * var(--ui-scale, 1))/calc(24px * var(--ui-scale, 1)) var(--font-mono); background: transparent; resize: vertical; }
 .direct-markdown:focus { outline-offset: 8px; }
 .draft-status { font-size: calc(12px * var(--ui-scale, 1)); color: var(--context-muted); margin: 0 0 12px; }
@@ -157,6 +160,8 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 }
 @media (max-width: 1000px) {
     :root { --artifact-width: 100vw; }
+    /* Too narrow for both: there's nowhere beside the chat to put it. */
+    .memory-file-dock .dock-header-actions > [aria-pressed] { display: none; }
     body.has-artifact-dock #app { width: 100%; }
     .artifact-dock { border-left: 0; width: 100vw; }
 }

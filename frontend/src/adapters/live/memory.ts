@@ -256,6 +256,8 @@ export class LiveMemory implements MemoryDetailsPort {
     #asked = 0;
     readonly #now: () => number;
     #ready = false;
+    /** Whether a page has asked how much is kept. */
+    #shown = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
         this.#client = client;
         this.#changed = changed;
@@ -275,7 +277,7 @@ export class LiveMemory implements MemoryDetailsPort {
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
         if (outcome.result === 'confirmed' || outcome.result === 'not_found')
-            await this.refresh();
+            await this.#moved();
         return outcome.result === 'confirmed' ? { ok: true, message: CONFIRMED } : { ok: false, message: this.#says(outcome) };
     }
     mode(): MemoryModeView {
@@ -286,7 +288,14 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     opened(): Promise<void> {
         // The memory map (WO-062) is read only for the page that shows it.
-        return this.#ready ? this.retry().then(() => this.#readUsage()).then(() => this.#readForgotten()) : Promise.resolve();
+        return this.#ready ? this.retry().then(() => this.measure()) : Promise.resolve();
+    }
+    async measure(): Promise<void> {
+        this.#shown = true;
+        if (!this.#ready)
+            return;
+        await this.#readUsage();
+        await this.#readForgotten();
     }
     async retry(): Promise<void> {
         await this.refresh();
@@ -317,7 +326,7 @@ export class LiveMemory implements MemoryDetailsPort {
             return { ok: false, message: outcome };
         // Either way, what's kept and what's forgotten may have moved on.
         if (outcome.result === 'restored' || outcome.result === 'not_found') {
-            await this.refresh();
+            await this.#moved();
             await this.#readForgotten();
         }
         if (outcome.result === 'restored')
@@ -385,7 +394,7 @@ export class LiveMemory implements MemoryDetailsPort {
                 return { kind: 'would', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten };
             case 'saved':
                 this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
-                await this.refresh();
+                await this.#moved();
                 return { kind: 'saved', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten, text: outcome.text, version: outcome.version };
             case 'changed_since':
                 this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
@@ -438,7 +447,13 @@ export class LiveMemory implements MemoryDetailsPort {
         const body = event.body;
         // What the agent forgot is read again once the page has read it (WO-068).
         if (body.kind === 'confirmation_decided' || (body.kind === 'chat_message' && body.author === 'system'))
-            void this.refresh().then(() => this.#forgotten.kind === 'unread' ? undefined : this.#readForgotten());
+            void this.#moved().then(() => this.#forgotten.kind === 'unread' ? undefined : this.#readForgotten());
+    }
+    /** What's kept has changed, or may have: listed again, and measured again once a page has shown how much there is (#526). */
+    async #moved(): Promise<void> {
+        await this.refresh();
+        if (this.#usage.kind !== 'unread')
+            await this.#readUsage();
     }
     /**
      * What's kept, as the broker lists it. Not read, what was last read
@@ -489,7 +504,7 @@ export class LiveMemory implements MemoryDetailsPort {
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
         if (outcome.result === 'forgotten' || outcome.result === 'not_found')
-            await this.refresh();
+            await this.#moved();
         return outcome.result === 'forgotten' ? { ok: true, message: FORGOTTEN } : { ok: false, message: this.#says(outcome) };
     }
     /** A change's answer, or a sentence when there was none, or another. */
@@ -525,11 +540,11 @@ export class LiveMemory implements MemoryDetailsPort {
                 return UNEXPECTED;
         }
     }
-    /** Load the list, then whether memory is automatic, each time the connection opens. */
+    /** Load the list, then whether memory is automatic, each time the connection opens; and how much there is, once a page has asked. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
-            void this.retry();
+            void this.retry().then(() => this.#shown ? this.measure() : undefined);
         this.#ready = ready;
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {
