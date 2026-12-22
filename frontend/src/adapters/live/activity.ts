@@ -252,7 +252,7 @@ export function didWords(did: Did): string {
     ].join(' and ');
     const said = [
         ...(inside === '' ? [] : [`${inside} in its computer`]),
-        ...(unrun === 0 ? [] : [`changed ${least}${count(unrun, 'script', 'scripts')}, and after that started nothing but git and simple commands like cat`]),
+        ...(unrun === 0 ? [] : [`changed ${least}${count(unrun, 'script', 'scripts')}, and after that ran no command there${did.commands === 0 ? '' : ' but git and simple ones like cat'}`]),
         ...(did.handed_over === 0 ? [] : [`gave you ${count(did.handed_over, 'item', 'items')}`]),
     ];
     return said.join(' · ');

@@ -25,7 +25,7 @@ The supervisor runs inside the Room, as the same user as the commands the agent 
 - **The count.** A run's `did` (WO-053) gains `unrun`: how many scripts the run wrote or edited since it last started a command, as counted below. A count, never which. Left out when it's 0.
 - **What counts.** A script is a file with an ending the Room can run. Git, simple commands that look at files or move them (`cat`, `mv`), and a shell line of nothing else leave the count, unless their words name another program to run (`find -exec`, `git rebase -x`). Any other command may have used what was changed before it, so it clears the count. A script the run takes away or puts back, by name, isn't counted.
 - **One set of rules.** The agent's own check and the broker's count use the same code, in `hatchling-core`.
-- **The app's line** says it: "Did: wrote 3 files and ran 2 commands in its computer · changed 1 script, and after that started nothing but git and simple commands like cat". It says what the broker saw, not what that means: it stays true when a git hook ran the script, when a command that was already running picked it up, and when a later run tests it.
+- **The app's line** says it: "Did: wrote 3 files and ran 2 commands in its computer · changed 1 script, and after that ran no command there but git and simple ones like cat". It says what the broker saw, not what that means: it stays true when a git hook ran the script, when a command that was already running picked it up, and when a later run tests it.
 
 **Not in scope:**
 - **A fingerprint of the files,** for the reason above.
