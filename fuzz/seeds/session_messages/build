@@ -1,0 +1,1 @@
+{"kind":"artifact","op":"build","build_kind":"page","builder":"b@1.0.0","inputs":[{"name":"a","content":"x"}]}
