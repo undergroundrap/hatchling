@@ -413,12 +413,17 @@ pub(crate) struct RunDir {
 
 impl RunDir {
     pub(crate) fn create() -> Result<Self, String> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    /// As [`Self::create`], under `temporary`.
+    pub(crate) fn create_in(temporary: &Path) -> Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt as _;
         // A random name in the shared temp dir: no other user can make it
         // first and so block the run.
         let name = crate::approval::random_hex("hatchling-skill-run-")
             .map_err(|err| format!("cannot name a run dir: {err}"))?;
-        let dir = std::env::temp_dir().join(name);
+        let dir = temporary.join(name);
         // A fresh directory, never an existing one reused.
         // Searchable by all, listed and written by the broker alone: a
         // cell's setup opens what it binds from here inside a user namespace

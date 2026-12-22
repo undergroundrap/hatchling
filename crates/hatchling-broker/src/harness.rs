@@ -2312,11 +2312,16 @@ impl RunDirs {
     /// Fresh directories under the temp dir: the base searchable by all,
     /// each tree in it owner-only.
     fn create() -> Result<Self, String> {
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    /// As [`Self::create`], under `temporary`.
+    fn create_in(temporary: &Path) -> Result<Self, String> {
         // A name no one can guess, made exclusively below: another local
         // user can't pre-create it to block the run.
         let name = crate::approval::random_hex(crate::harness_dirs::PREFIX)
             .map_err(|err| format!("cannot name the run directory: {err}"))?;
-        let base = std::env::temp_dir().join(name);
+        let base = temporary.join(name);
         // Searchable by all, listed and written by the broker alone: a
         // cell's setup opens what it binds from here inside a user namespace
         // where the broker's user, once it isn't root (WO-017), isn't
@@ -3741,6 +3746,13 @@ mod tests {
         );
     }
 
+    /// A run's directories for a test that makes a socket in them: under
+    /// `/tmp`, wherever the temp directory is, so its path fits `SUN_LEN`
+    /// (#1298).
+    fn dirs_for_a_socket() -> RunDirs {
+        RunDirs::create_in(Path::new("/tmp")).unwrap()
+    }
+
     /// WO-019: only a networked harness's run is given tools: the copy of
     /// the pinned ones, after their check. Unpinned, it isn't run at all.
     #[test]
@@ -3770,7 +3782,7 @@ mod tests {
             [binary.path.as_path(), tool.as_path()]
         );
         // The cell's network carries the copy, never the host path.
-        let dirs = RunDirs::create().unwrap();
+        let dirs = dirs_for_a_socket();
         let vendor = harnesses.vendors.get("claude-code").unwrap();
         let keys = |_: &str| Some(Zeroizing::new(String::from("vendor-key")));
         let (network, relaying) =
@@ -4726,7 +4738,7 @@ mod tests {
         assert_eq!(std::fs::read(copy.dir().join("helper")).unwrap(), b"helper");
         // Its run's network: its key read from its own secret, its
         // surrogate its API's shape, its companion among its tools.
-        let dirs = RunDirs::create().unwrap();
+        let dirs = dirs_for_a_socket();
         let keys = |secret: &str| {
             (secret == "harness-opencode").then(|| Zeroizing::new(String::from("vendor-key")))
         };

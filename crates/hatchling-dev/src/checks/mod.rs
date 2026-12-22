@@ -21,6 +21,7 @@ pub mod skills;
 pub mod space_surface;
 pub mod vault_surface;
 pub mod verdict;
+pub mod workflows;
 
 use std::path::Path;
 
@@ -129,6 +130,7 @@ mod tests {
             ("drift", drift::run(&root).unwrap()),
             ("vault_surface", vault_surface::run(&root).unwrap()),
             ("space_surface", space_surface::run(&root).unwrap()),
+            ("workflows", workflows::run(&root).unwrap()),
         ] {
             assert!(
                 findings.is_empty(),

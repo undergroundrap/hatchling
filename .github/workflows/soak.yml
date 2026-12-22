@@ -83,7 +83,7 @@ jobs:
       - name: Install the agent's computer's tools
         timeout-minutes: 10
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends cryptsetup-bin
 
       - name: Soak

@@ -54,6 +54,7 @@ pub fn dispatch(
             all.extend(checks::arch::run(root)?);
             all.extend(checks::drift::run(root)?);
             all.extend(checks::skills::run(root)?);
+            all.extend(checks::workflows::run(root)?);
             Ok(all)
         }
         "mutants" => checks::mutants::run(root),
