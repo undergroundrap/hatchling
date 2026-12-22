@@ -52,6 +52,7 @@ CLEAR = """([wide]) => {
     app.adapter.memoryDetails = undefined;
     app.adapter.inbox = undefined;
     app.adapter.agentFiles = undefined;
+    app.adapter.state.messages = app.adapter.state.messages.filter(message => message.id !== 'gave');
     app.ui.navSearch = '';
     app.adapter.state.mode = 'scripted';
     app.adapter.state.turn = 'idle';
@@ -93,6 +94,31 @@ LONG_IMPORT = """
     document.querySelector('.memory-import-dialog [type=submit]').click();
     return (async () => { while (!document.querySelector('.import-review')) await new Promise(requestAnimationFrame); })();
 """
+# What the agent gave (#521), under an answer with a block of code: a stand-in Library, in which `given.hold` keeps a
+# look from being read until the test lets it. The real one's reading and checking is live-agent-files.test.mjs's.
+GIVEN = CONNECTED + """
+    const given = window.__given = { looks: new Map(), asked: [], hold: null, texts: {
+        f1: '# Notes\\n\\nA first line.\\n<img src=x onerror="window.__hit = 1">\\n<script>window.__hit = 1</' + 'script>\\n[a link](https://example.test) and \\u202Eback\\u202C again\\n' + Array.from({ length: 34 }, (_, place) => `Line ${place}, which goes on for long enough to need a second one in a narrow window.`).join('\\n'),
+        f2: '#!/bin/sh\\necho ready' } };
+    const base = { sha256: 'ab'.repeat(32), keptAt: '2026-12-20T09:00:00Z', reply: 'run-1', conversation: 1 };
+    const files = [{ ...base, id: 'f1', name: 'notes-from-the-long-weekend-away-with-everything-in-them.md', bytes: 48200 }, { ...base, id: 'f2', name: 'setup.sh', bytes: 21 }, { ...base, id: 'f3', name: 'report.pdf', bytes: 2048 }, { ...base, id: 'f4', name: 'readings.csv', bytes: 3145728 }];
+    const folders = [{ ...base, id: 'd1', name: 'site', files: 3, bytes: 4096, leftOut: { links: 1, mounts: 0, others: 0 } }];
+    app.adapter.agentFiles = { current: () => ({ kind: 'read', files, folders, unnamed: [], removed: [], standing: { conversation: 1, given: 5, givenLimit: 16, read: 0, readLimit: 134217728, files: 5, fileLimit: 64, filesInAll: 7, filesInAllLimit: 4096, bytes: 2048, byteLimit: 268435456, off: false } }), refresh: async () => {},
+        chosen: () => new Set(), choose() {}, clearChosen() {}, downloading: () => false, downloadProgress: () => null, offered: () => undefined, offeredFolder: () => undefined, givenElsewhere: () => [],
+        givenIn: id => id === 'gave' ? [...folders.map(folder => ({ kind: 'folder', folder })), ...files.map(file => ({ kind: 'file', file }))] : [],
+        download: async id => { given.asked.push(['download', id]); return { ok: true, message: 'Gave your browser it, to save.' }; }, saveText: (name, text) => { given.asked.push(['save', name, text]); return { ok: true, message: `Gave your browser ${name}, to save.` }; },
+        look: id => given.looks.get(id), closeLook: id => { given.looks.delete(id); app.render(); },
+        openLook: async id => {
+            const look = { kind: 'reading' };
+            given.asked.push(['look', id]); given.looks.set(id, look); app.render();
+            await given.hold;
+            if (given.looks.get(id) === look) { given.looks.set(id, { kind: 'shown', text: given.texts[id], cut: id === 'f1' }); app.render(); }
+        } };
+    app.adapter.state.messages.push({ id: 'gave', chatId: 'main', time: '9:42 am', source: null, reaction: null, kind: 'text', role: 'agent', text: 'Here is what you asked for.\\n\\n```python\\nprint("a line of code that is a good deal longer than the bubble it is in, so that it has to be scrolled sideways to be read")\\n```\\n\\nAnd the files.' });
+    app.navigate('chat', 'main');
+"""
+# The notes' card opened, and the start of them on the page.
+LOOKED = "document.querySelector('#look-f1-open').click(); return (async () => { while (!document.querySelector('#look-f1-text')) await new Promise(requestAnimationFrame); })();"
 OPEN = "document.querySelector('.cover-memory').click(); return (async () => { while (!document.querySelector('.memory-file-dock')) await new Promise(requestAnimationFrame);"
 CALL = """
     const call = view => { app.adapter.call = { takes: () => true, current: () => view, start() {}, mute() {}, hush() {}, end() {}, dismiss() {} }; app.render(); };
@@ -128,6 +154,13 @@ STATES = {
     'connected, memory file': MEMORY + OPEN + " })();",
     'connected, memory file, beside the chat': MEMORY + OPEN + " document.querySelector('.memory-file-dock [aria-pressed]').click(); })();",
     'connected, memory file, editing': MEMORY + OPEN + " document.querySelector('.memory-file-dock .document-format-toolbar > .button').click(); })();",
+    'given by the agent': GIVEN,
+    'given by the agent, looking inside': GIVEN + LOOKED,
+    'given by the agent, not read yet': GIVEN + "given.hold = new Promise(() => {}); document.querySelector('#look-f1-open').click();",
+    'given by the agent, a look that failed': GIVEN + "given.looks.set('f1', { kind: 'failed', detail: 'The file didn\u2019t arrive whole. Try again.' }); given.looks.set('f2', { kind: 'nothing', detail: 'It isn\u2019t plain text, so there\u2019s nothing to show. You can still download it.' }); app.render();",
+    'given by the agent, a file\u2019s menu': GIVEN + "document.querySelector('#given-menu-f1 > summary').click();",
+    'given by the agent, in the library': GIVEN + "app.navigate('library');",
+    'given by the agent, in the library, looking inside': GIVEN + "app.navigate('library'); document.querySelector('#given-open-f1').click(); document.querySelector('#given-look-f1-open').click(); return (async () => { while (!document.querySelector('#given-look-f1-text')) await new Promise(requestAnimationFrame); })();",
     'browser session': "app.openBrowser('browser-idle');",
     'working': "app.adapter.state.turn = 'working'; app.render();",
     'offline': "app.adapter.chatSession.preview('offline', 'reference');",
@@ -633,6 +666,99 @@ class AccessibilityTests(unittest.TestCase):
         self.assertEqual(self.page.evaluate("() => window.__keeps.looked"), ['inbox'])
 
     # A card that waits is said.
+
+    # What the agent gave (#521).
+
+    def given(self, state='given by the agent'):
+        self.open()
+        self.reach(state)
+        self.page.evaluate('() => document.activeElement.blur()')
+
+    def inside(self):
+        return self.page.evaluate("""() => {
+            const box = document.querySelector('#look-f1-text'), open = document.querySelector('#look-f1-open');
+            return [open.ariaExpanded, box && Math.round(box.scrollTop), Math.round(open.getBoundingClientRect().top)];
+        }""")
+
+    def test_the_owner_looks_inside_a_file_with_the_keyboard(self):
+        self.given()
+        self.assertEqual(self.page.evaluate('() => window.__given.asked'), [])
+        self.tab_to('#look-f1-open')
+        self.assertEqual(self.page.evaluate('() => document.activeElement.ariaLabel'), 'Look inside notes-from-the-long-weekend-away-with-everything-in-them.md')
+        # Read while the page is drawn anew, it keeps the keyboard, and what's in sight stays where it is.
+        self.page.evaluate('() => { window.__given.hold = new Promise(done => { window.__given.go = done; }); }')
+        before = self.inside()
+        self.page.keyboard.press('Enter')
+        self.redraw()
+        self.assertEqual(self.page.evaluate("() => document.querySelector('#look-f1').textContent"), 'Reading and checking it\u2026')
+        self.page.evaluate('() => window.__given.go()')
+        self.page.wait_for_selector('#look-f1-text')
+        self.redraw()
+        self.assertEqual(self.focused(), 'look-f1-open')
+        after = self.inside()
+        self.assertEqual(after[:2], ['true', 0])
+        self.assertAlmostEqual(after[2], before[2], delta=2)
+        self.assertEqual(self.page.evaluate('() => window.__given.asked'), [['look', 'f1']])
+        # The box is scrolled by the keyboard, and a redraw leaves it, and the keyboard, there.
+        self.page.keyboard.press('Tab')
+        self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'look-f1-text')
+        self.page.keyboard.press('PageDown')
+        self.page.wait_for_function("() => document.querySelector('#look-f1-text').scrollTop > 100")
+        self.page.wait_for_timeout(300)
+        scrolled = self.inside()[1]
+        for _ in range(3):
+            self.redraw()
+        self.assertEqual((self.focused(), self.inside()[1]), ('look-f1-text', scrolled))
+        # Closed again by the same button, which keeps the keyboard.
+        self.tab_to('#look-f1-open', back=True)
+        self.page.keyboard.press('Space')
+        self.redraw()
+        self.assertEqual((self.focused(), self.inside()[:2]), ('look-f1-open', ['false', None]))
+
+    def test_a_file_is_downloaded_from_its_menu_with_the_keyboard(self):
+        self.given()
+        self.tab_to('#given-menu-f1 > summary')
+        self.page.keyboard.press('Enter')
+        self.redraw()
+        is_open = "() => document.querySelector('#given-menu-f1').open"
+        self.assertTrue(self.page.evaluate(is_open))
+        self.page.keyboard.press('ArrowDown')
+        self.assertEqual(self.page.evaluate('() => document.activeElement.textContent'), 'Download')
+        self.page.keyboard.press('Tab')
+        self.assertFalse(self.page.evaluate(is_open))
+        self.tab_to('#given-menu-f1 > summary', back=True)
+        self.page.keyboard.press('Enter')
+        self.page.keyboard.press('ArrowDown')
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate('() => window.__given.asked'), [['download', 'f1']])
+
+    def test_a_hostile_file_draws_only_its_words(self):
+        for state, box in [('given by the agent, looking inside', '#look-f1-text'), ('given by the agent, in the library, looking inside', '#given-look-f1-text')]:
+            with self.subTest(state):
+                self.given(state)
+                self.page.wait_for_timeout(200)
+                drawn = self.page.evaluate("""box => {
+                    const words = document.querySelector(box), pre = words.firstElementChild;
+                    return { made: [...words.querySelectorAll('*')].map(node => node.localName), nodes: [...pre.childNodes].map(node => node.nodeType), text: pre.textContent, hit: window.__hit ?? null,
+                        label: words.previousElementSibling.textContent, held: words.contains(words.previousElementSibling) };
+                }""", box)
+                self.assertEqual((drawn['made'], drawn['nodes'], drawn['hit']), (['pre'], [3], None))
+                self.assertIn('<img src=x onerror="window.__hit = 1">\n<script>window.__hit = 1</script>\n[a link](https://example.test) and \u27e8U+202E\u27e9back\u27e8U+202C\u27e9 again', drawn['text'])
+                self.assertEqual((drawn['label'], drawn['held']), ('Preview of a file from the agent. Only its start is shown.', False))
+
+    def test_a_look_and_a_block_of_code_stay_within_a_phone(self):
+        for motion in ('no-preference', 'reduce'):
+            for theme in ('dark', 'light'):
+                with self.subTest(theme=theme, motion=motion):
+                    self.open(390, 844, theme)
+                    self.page.emulate_media(reduced_motion=motion)
+                    self.reach('given by the agent, looking inside', False)
+                    wide, code, box = self.page.evaluate("""() => {
+                        const of = sought => document.querySelector(sought), code = of('.code-block-text'), box = of('#look-f1-text');
+                        return [[document.documentElement, of('.chat-scroll')].map(node => node.scrollWidth - node.clientWidth), [code.scrollWidth > code.clientWidth, code.getBoundingClientRect().right <= innerWidth], [box.scrollWidth - box.clientWidth, box.scrollHeight > box.clientHeight, box.getBoundingClientRect().right <= innerWidth]];
+                    }""")
+                    self.assertEqual((wide, code, box), ([0, 0], [True, True], [0, True, True]))
 
     def heard(self):
         return self.page.evaluate('async () => { await new Promise(requestAnimationFrame); await new Promise(done => setTimeout(done, 30)); return window.__heard.splice(0); }')

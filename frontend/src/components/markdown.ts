@@ -9,6 +9,8 @@ export interface MarkdownOptions {
      * With it, a bullet has its indented lines in it.
      */
     underBullet?: (index: number) => Node | null;
+    /** How a fenced block is shown, when not as itself: an answer's has a frame of its own. */
+    codeBlock?: (language: string, text: string) => Node;
 }
 /** Only explicit http(s)/mailto links are navigable. HTML and embedded images are always plain text. */
 export function safeLink(value: string): string | null {
@@ -81,6 +83,10 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             }
             if (index < lines.length)
                 index++;
+            if (options.codeBlock) {
+                root.append(options.codeBlock(language, content.join('\n')));
+                continue;
+            }
             root.append(h('pre', { 'data-language': language || 'text' }, h('code', {}, options.reveal ? options.reveal(content.join('\n')) : content.join('\n'))));
             continue;
         }

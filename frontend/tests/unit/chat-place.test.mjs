@@ -171,3 +171,35 @@ test('each chat has a place of its own, and one never drawn is where it is', () 
     assert.equal(places.look('two', other), true);
     assert.equal(drawn(places, box).box.left, 300);
 });
+test('something the owner opens doesn\'t take them to the end, however it grows, and closed it goes on as before', () => {
+    for (const up of [0, 30, 300]) {
+        const { places, box } = left(up);
+        places.stay('one', box, true);
+        const reading = drawn(places, box, { scrollHeight: 1020 });
+        assert.equal(reading.box.scrollTop, box.scrollTop);
+        const open = drawn(places, reading.box, { scrollHeight: 1300 });
+        assert.deepEqual([open.box.scrollTop, open.near], [box.scrollTop, false]);
+        // Looked at with nothing moved, and with words that come meanwhile, it stays.
+        places.look('one', open.box);
+        const more = drawn(places, open.box, { scrollHeight: 1400 }, 'more said');
+        assert.equal(more.box.scrollTop, box.scrollTop);
+        places.stay('one', more.box, false);
+        const closed = drawn(places, more.box, { scrollHeight: 1100 }, 'more said');
+        assert.equal(closed.box.scrollTop, box.scrollTop);
+        assert.equal(drawn(places, closed.box, { scrollHeight: 1200 }, 'and more').box.left, up + 200);
+    }
+});
+test('closed where that leaves it at its end, new words take it along again; so does the owner\'s own scrolling there', () => {
+    const { places, box } = left(0);
+    places.stay('one', box, true);
+    const open = drawn(places, box, { scrollHeight: 1300 }).box;
+    places.stay('one', open, false);
+    const closed = drawn(places, open, { scrollHeight: 1000 });
+    assert.deepEqual([closed.box.left, closed.near], [0, true]);
+    assert.equal(drawn(places, closed.box, { scrollHeight: 1200 }, 'more said').box.left, 0);
+    places.stay('one', closed.box, true);
+    const again = drawn(places, closed.box, { scrollHeight: 1500 }).box;
+    again.scrollTop = again.end;
+    places.look('one', again);
+    assert.equal(drawn(places, again, { scrollHeight: 1700 }, 'and more').box.left, 0);
+});

@@ -36,6 +36,8 @@ interface Place {
     };
     /** On its way to its end, as the owner asked. */
     going: boolean;
+    /** The owner opened something in it, and reads that: what makes it longer doesn't take them to its end. Closing it holds for one draw. */
+    staying?: 'opened' | 'closing' | undefined;
     /** What tells its words from others. */
     said: string;
 }
@@ -90,18 +92,25 @@ export class ChatPlaces {
         // Something else than words may be new in it too, and shows by its height. At another width that tells nothing: the same words are wrapped anew.
         const isNew = place.said !== said || (seen.height !== box.scrollHeight && seen.width === box.clientWidth);
         // Who saw its end is taken along, whether they left it there or its size showed it to them.
-        if (isNew && (place.near || seen.height - seen.top - seen.view < NEAR))
+        if (isNew && !place.staying && (place.near || seen.height - seen.top - seen.view < NEAR))
             place.atEnd = true;
         place.said = said;
         this.put(place, box);
+        // Closed again, new words take it along as they would from where it is now.
+        if (place.staying === 'closing')
+            Object.assign(place, { atEnd: left(box) < 2, near: left(box) < NEAR, staying: undefined });
         place.seen = measured(box);
         return this.isNear(place, box);
+    }
+    /** The owner opens or closes something in `key`: the words at the top of what's in sight stay there, even at its end. */
+    stay(key: string, box: ChatBox, opens: boolean): void {
+        this.leave(key, box, opens ? 'opened' : 'closing');
     }
     /** The owner asked for the end of `key`, and the box is on its way there. */
     go(key: string): void {
         const place = this.places.get(key);
         if (place)
-            Object.assign(place, { atEnd: true, near: true, going: true });
+            Object.assign(place, { atEnd: true, near: true, going: true, staying: undefined });
     }
     private isNear(place: Place, box: ChatBox): boolean {
         return place.near || left(box) < NEAR;
@@ -113,12 +122,12 @@ export class ChatPlaces {
         box.scrollTop = place.atEnd ? box.scrollHeight : held && now !== null ? now + held.above : place.top;
     }
     /** Where the owner left it. */
-    private leave(key: string, box: ChatBox): boolean {
-        const atEnd = left(box) < 2;
-        const near = left(box) < NEAR;
+    private leave(key: string, box: ChatBox, staying?: Place['staying']): boolean {
+        const atEnd = !staying && left(box) < 2;
+        const near = !staying && left(box) < NEAR;
         const first = atEnd || box.scrollTop <= 0 ? null : box.first();
         const held = first && { message: first.message, character: first.character, above: box.scrollTop - first.top };
-        this.places.set(key, { top: box.scrollTop, held, atEnd, near, seen: measured(box), going: false, said: this.places.get(key)?.said ?? '' });
+        this.places.set(key, { top: box.scrollTop, held, atEnd, near, seen: measured(box), going: false, staying, said: this.places.get(key)?.said ?? '' });
         return near;
     }
 }

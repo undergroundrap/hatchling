@@ -2,13 +2,16 @@
 // list, a download, and removal. A download begins a copy the broker read
 // back to its hash, asks its parts in order, holds the broker to every bound
 // it said before keeping a byte, checks the whole against the hash, and saves
-// it as bytes typed application/octet-stream, whatever its name: nothing of
-// it is ever shown, opened or put in the page.
+// it as bytes typed application/octet-stream, whatever its name: never
+// opened. A look inside one (#521), when the owner asks, is read and checked
+// the same way, and only its first lines, as text, are kept for the page.
 import type { Answer, LiveClient, Refusal } from './client.js';
 import type { FileOutRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { AgentFile, AgentFilesPort, AgentFilesState, AgentFolder, GivenCard, LibraryItem, OfferedFile, OfferedFolder } from '../../session/agent-files.js';
-import { folderPathsRefused, isGivenName, itemId, itemName, leftOutWords, runs } from '../../session/agent-files.js';
+import { caution, folderPathsRefused, isGivenName, itemId, itemName, leftOutWords, runs } from '../../session/agent-files.js';
+import type { Look } from '../../session/file-look.js';
+import { LOOK_BYTES, lookable, looked } from '../../session/file-look.js';
 import { sizeWords } from '../../session/inbox.js';
 import { within } from './inbox.js';
 import type { ZipEntry } from './zip.js';
@@ -46,6 +49,8 @@ const NOTHING_SAVED = 'Nothing was saved.';
 const UNEXPECTED = `Hatchling answered with something else. ${NOTHING_SAVED}`;
 const NOT_WHOLE = `The file didn’t arrive whole. ${NOTHING_SAVED} Try again.`;
 const NO_DIGEST = `This page can’t check a file’s hash, so it can’t download one. ${NOTHING_SAVED} Open Hatchling at its own address.`;
+const DOWNLOADING = 'A download is under way. Try again when it’s done.';
+const LOOKING = 'Hatchling is reading a file to show you. Try again when it’s done.';
 const NOT_LISTED = `Hatchling’s list of its files doesn’t match the folder. ${NOTHING_SAVED}`;
 /**
  * Whether `paths` hold a git repository git would find: a `.git` anywhere,
@@ -239,6 +244,12 @@ export class LiveAgentFiles implements AgentFilesPort {
         readonly done: number;
         readonly total: number;
     } | null = null;
+    /** The looks the owner opened, by the file's id: each stays the very one that was opened, so an answer finds its own. */
+    readonly #looks = new Map<string, Look>();
+    /** The last look's turn: they're read one after another. */
+    #turn: Promise<void> = Promise.resolve();
+    /** Whether a look is being read now. */
+    #looking = false;
     #ready = false;
     /** Reads begun, the last whose answer was taken, and the last whose list was. */
     #reads = 0;
@@ -396,6 +407,10 @@ export class LiveAgentFiles implements AgentFilesPort {
                 standing: { files: standing.files, fileLimit: standing.file_limit, bytes: standing.bytes, byteLimit: standing.byte_limit, given: standing.given, givenLimit: standing.given_limit, off: standing.off, filesInAll: standing.files_in_all, filesInAllLimit: standing.files_in_all_limit, read: standing.read, readLimit: standing.read_limit, conversation: standing.conversation },
             };
             this.#listed = read;
+            // What the Library no longer keeps isn't kept here either.
+            for (const id of [...this.#looks.keys()])
+                if (this.#file(id) === undefined)
+                    this.#looks.delete(id);
         }
         else
             this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? NOT_READ[reply.result.reason] : NOT_READ.bad_request };
@@ -409,8 +424,9 @@ export class LiveAgentFiles implements AgentFilesPort {
     async download(id: string): Promise<CommandResult> {
         if (this.#downloading.has(id))
             return { ok: false, message: 'It is already downloading.' };
-        if (this.#downloading.size > 0)
-            return { ok: false, message: 'Another file is downloading. Try again when it’s done.' };
+        const busy = this.#busy('Another file is downloading. Try again when it’s done.');
+        if (busy !== null)
+            return busy;
         const digest = this.#digest;
         if (digest === null)
             return { ok: false, message: NO_DIGEST };
@@ -424,6 +440,69 @@ export class LiveAgentFiles implements AgentFilesPort {
         this.#downloading.delete(id);
         this.#changed();
         return result;
+    }
+    /** Why nothing can be read out now, `downloading` when that's a download; none when it can: the broker reads out one at a time. */
+    #busy(downloading: string): CommandResult | null {
+        if (this.#downloading.size > 0)
+            return { ok: false, message: downloading };
+        return this.#looking ? { ok: false, message: LOOKING } : null;
+    }
+    saveText(name: string, text: string): CommandResult {
+        const bytes = new TextEncoder().encode(text);
+        this.#save([bytes], name);
+        return { ok: true, message: `Gave your browser ${name}, ${sizeWords(bytes.length)}, to save. ${caution(name)}` };
+    }
+    look(id: string): Look | undefined {
+        return this.#looks.get(id);
+    }
+    /** Opens a look inside the file `id`, once any before it has been read. One that failed is read again. */
+    async openLook(id: string): Promise<void> {
+        const open = this.#looks.get(id);
+        if (open !== undefined && open.kind !== 'failed')
+            return;
+        const look: Look = { kind: 'reading' };
+        this.#looks.set(id, look);
+        this.#changed();
+        this.#turn = this.#turn.then(() => this.#readLook(id, look));
+        await this.#turn;
+    }
+    closeLook(id: string): void {
+        this.#looks.delete(id);
+        this.#changed();
+    }
+    /** Reads for `look`, unless it was closed first, and puts the answer in its place if it's still the one open. */
+    async #readLook(id: string, look: Look): Promise<void> {
+        if (this.#looks.get(id) !== look)
+            return;
+        // Whatever throws on the way, the owner is told.
+        const answer = await this.#lookInside(id).catch((): Look => ({ kind: 'failed', detail: 'The file couldn’t be read. Try again.' }));
+        this.#looking = false;
+        if (this.#looks.get(id) === look)
+            this.#looks.set(id, answer);
+        this.#changed();
+    }
+    /** What's shown of the file `id`: read out and checked against its hash as a download is, and only then taken for text. */
+    async #lookInside(id: string): Promise<Look> {
+        const digest = this.#digest;
+        if (digest === null)
+            return { kind: 'failed', detail: 'This page can’t check a file’s hash, so it can’t show one. Open Hatchling at its own address.' };
+        if (this.#downloading.size > 0)
+            return { kind: 'failed', detail: DOWNLOADING };
+        const file = this.#file(id);
+        if (file === undefined)
+            return { kind: 'failed', detail: OUT_REFUSED.gone };
+        if (lookable(file) !== 'yes')
+            return { kind: 'nothing', detail: 'Hatchling doesn’t look inside this file.' };
+        this.#looking = true;
+        const read = await this.#read(id, digest, LOOK_BYTES);
+        // A look never saves anything, so that isn't said.
+        return 'bytes' in read ? looked(read.bytes) : { kind: 'failed', detail: read.message.replace(` ${NOTHING_SAVED}`, '') };
+    }
+    /** The file `id`, as the list or a message of the stream said it, while the Library keeps it. */
+    #file(id: string): AgentFile | undefined {
+        const state = this.#state;
+        return (state.kind === 'read' ? state.files.find(file => file.id === id) : undefined)
+            ?? [...this.#offered.keys()].map(messageId => this.offered(messageId)).find(file => file?.id === id && !file.removed);
     }
     /** The folder `id`, as the list or a message of the stream said it. */
     #folder(id: string): AgentFolder | undefined {
@@ -444,8 +523,9 @@ export class LiveAgentFiles implements AgentFilesPort {
      * in that order, as one .zip named `name`. Any that fails saves nothing.
      */
     async downloadMany(ids: readonly string[], name: string): Promise<CommandResult> {
-        if (this.#downloading.size > 0)
-            return { ok: false, message: 'A download is under way. Try again when it’s done.' };
+        const busy = this.#busy(DOWNLOADING);
+        if (busy !== null)
+            return busy;
         const digest = this.#digest;
         if (digest === null)
             return { ok: false, message: NO_DIGEST };
@@ -461,8 +541,9 @@ export class LiveAgentFiles implements AgentFilesPort {
      * at a time, then saved once. Any that fails saves nothing.
      */
     async downloadAll(): Promise<CommandResult> {
-        if (this.#downloading.size > 0)
-            return { ok: false, message: 'A download is under way. Try again when it’s done.' };
+        const busy = this.#busy(DOWNLOADING);
+        if (busy !== null)
+            return busy;
         const digest = this.#digest;
         if (digest === null)
             return { ok: false, message: NO_DIGEST };
@@ -585,10 +666,10 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     /**
      * Reads the file `id` out of the Library: its name and bytes, held to
-     * every bound the broker said and checked against its hash; or how it
-     * ended without them.
+     * `most` bytes and every bound the broker said, and checked against its
+     * hash; or how it ended without them.
      */
-    async #read(id: string, digest: Digest): Promise<Read | CommandResult> {
+    async #read(id: string, digest: Digest, most = FILE_OUT_BYTES): Promise<Read | CommandResult> {
         const begun = await this.#step({ action: 'begin_file_out', id });
         if (typeof begun === 'string')
             return { ok: false, message: begun };
@@ -598,7 +679,7 @@ export class LiveAgentFiles implements AgentFilesPort {
         const known = this.#known(id);
         // The broker is held to every bound before a byte is kept; that a
         // length is a whole number of bytes, the wire's checks already hold.
-        const bounded = file.id === id && isGivenName(file.name) && file.bytes <= FILE_OUT_BYTES
+        const bounded = file.id === id && isGivenName(file.name) && file.bytes <= most
             && parts === Math.ceil(file.bytes / PART_BYTES) && (known === undefined || known === file.sha256);
         if (!bounded)
             return { ok: false, message: UNEXPECTED };
@@ -656,6 +737,8 @@ export class LiveAgentFiles implements AgentFilesPort {
         const removed = result.result === 'library_file_removed' || (result.result === 'file_out_refused' && result.reason.refusal === 'gone');
         if (removed)
             this.#chosen.delete(id);
+        if (removed)
+            this.#looks.delete(id);
         if (removed)
             for (const [messageId, folder] of this.#offeredFolders)
                 if (folder.id === id)

@@ -11,6 +11,7 @@ import { LiveClient } from '../../dist/app/adapters/live/client.js';
 import { FILE_OUT_BYTES, LiveAgentFiles, PART_BYTES, browserDigest, saveBytes } from '../../dist/app/adapters/live/agent-files.js';
 import { SAMPLE_WELCOME, sampleEvent } from '../../dist/app/adapters/live/fixtures.js';
 import { caution, folderPathsRefused, isGivenName, leftOutWords, libraryGroups, runs } from '../../dist/app/session/agent-files.js';
+import { LOOK_BYTES } from '../../dist/app/session/file-look.js';
 import { holdsGit } from '../../dist/app/adapters/live/agent-files.js';
 class FakeTransport {
     sent = [];
@@ -992,4 +993,187 @@ test('a folder removed here reads as removed in the chat at once, before the lis
     assert.equal(files.offeredFolder('fold-1').removed, false);
     assert.equal((await files.remove(folder.id)).ok, true);
     assert.equal(files.offeredFolder('fold-1').removed, true);
+});
+const words = (text) => new TextEncoder().encode(text);
+/** A text file of the Library, by its id. */
+const note = (id, text, fields = {}) => ({ file: wire(words(text), { id, name: `${id}.md`, ...fields }), bytes: words(text) });
+/** `respond`, with every answer to `action` held until the test lets it go. */
+function holding(respond, action = 'begin_file_out') {
+    const held = [];
+    let transport;
+    return {
+        held,
+        with: (given) => { transport = given; },
+        respond: (asked, requestId) => {
+            const result = respond(asked);
+            if (asked.action !== action)
+                return result;
+            held.push({ asked, go: () => transport.deliver({ type: 'action_result', request_id: requestId, result }) });
+            return undefined;
+        },
+    };
+}
+test('a look inside a file is read only when it\'s asked for, checked as a download is, and saves nothing', async () => {
+    const text = '# Notes\n<script>alert(1)</script>';
+    const { transport, files, saved, drawn } = library(keeping([note('f1', text)]));
+    await settle();
+    // Told of it, and asked what's shown, nothing is read.
+    assert.deepEqual([files.look('f1'), transport.actions('begin_file_out')], [undefined, []]);
+    const before = drawn();
+    const opened = files.openLook('f1');
+    assert.deepEqual(files.look('f1'), { kind: 'reading' });
+    await opened;
+    assert.deepEqual(files.look('f1'), { kind: 'shown', text, cut: false });
+    assert.equal(drawn(), before + 2, 'drawn as it opens, and as it is read');
+    // Open already, it isn't read again.
+    await files.openLook('f1');
+    assert.deepEqual([transport.actions('begin_file_out').length, saved], [1, []]);
+    files.closeLook('f1');
+    assert.deepEqual([files.look('f1'), drawn()], [undefined, before + 3]);
+    // Bytes that aren't text say so.
+    const binary = library(keeping([{ file: wire(Uint8Array.from([0, 1]), { name: 'a.txt' }), bytes: Uint8Array.from([0, 1]) }]));
+    await settle();
+    await binary.files.openLook('f1');
+    assert.equal(binary.files.look('f1').kind, 'nothing');
+});
+test('bytes other than the hash\'s, or more than a look reads, are never shown', async () => {
+    const failed = async (respond, options) => {
+        const { files, saved } = library(respond, options);
+        await settle();
+        await files.openLook('f1');
+        assert.deepEqual(saved, []);
+        return files.look('f1');
+    };
+    const one = note('f1', 'whole');
+    assert.deepEqual(await failed(keeping([one], { part: () => ({ data: Buffer.from('other').toString('base64') }) })), { kind: 'failed', detail: 'The file didn’t arrive whole. Try again.' });
+    // The list says it's small, and the broker's answer that it's larger than a look reads.
+    const large = LOOK_BYTES + 1;
+    assert.deepEqual(await failed(keeping([one], { begun: { file: { ...one.file, bytes: large }, parts: Math.ceil(large / PART_BYTES) } })), { kind: 'failed', detail: 'Hatchling answered with something else.' });
+    assert.deepEqual(await failed(keeping([one]), { digest: null }), { kind: 'failed', detail: 'This page can’t check a file’s hash, so it can’t show one. Open Hatchling at its own address.' });
+    assert.deepEqual(await failed(keeping([one]), { digest: async () => { throw new Error('no'); } }), { kind: 'failed', detail: 'The file couldn’t be read. Try again.' });
+    assert.deepEqual(await failed(keeping([])), { kind: 'failed', detail: 'It isn’t in Hatchling’s Library any more.' });
+    // One no card offers a look at isn't read, whatever asks.
+    const { transport, files } = library(keeping([note('f1', 'x', { name: 'report.pdf' })]));
+    await settle();
+    await files.openLook('f1');
+    assert.deepEqual([files.look('f1'), transport.actions('begin_file_out')], [{ kind: 'nothing', detail: 'Hatchling doesn’t look inside this file.' }, []]);
+});
+test('a file of exactly the limit is read whole and shown', async () => {
+    const { files } = library(keeping([note('f1', 'x'.repeat(LOOK_BYTES))]));
+    await settle();
+    await files.openLook('f1');
+    assert.deepEqual([files.look('f1').kind, files.look('f1').cut], ['shown', true]);
+});
+test('a look that failed is read again when it\'s asked for again', async () => {
+    let broken = true;
+    const { files } = library(keeping([note('f1', 'whole')], { part: () => broken ? { data: '%%%' } : {} }));
+    await settle();
+    await files.openLook('f1');
+    assert.equal(files.look('f1').kind, 'failed');
+    broken = false;
+    await files.openLook('f1');
+    assert.deepEqual(files.look('f1'), { kind: 'shown', text: 'whole', cut: false });
+});
+test('looks are read one after another, and each answer lands on its own file alone', async () => {
+    const hold = holding(keeping([note('f1', 'of the first'), note('f2', 'of the second'), note('f3', 'of the third')]));
+    const { transport, files } = library(hold.respond);
+    hold.with(transport);
+    await settle();
+    const looks = ['f1', 'f2', 'f3'].map(id => files.openLook(id));
+    await settle();
+    // The broker reads out one file at a time, so only the first is asked for.
+    assert.deepEqual(hold.held.map(entry => entry.asked.id), ['f1']);
+    // Closed before its turn, the second is never read.
+    files.closeLook('f2');
+    hold.held[0].go();
+    await settle();
+    assert.deepEqual([files.look('f1').text, files.look('f2'), files.look('f3').kind], ['of the first', undefined, 'reading']);
+    assert.deepEqual(hold.held.map(entry => entry.asked.id), ['f1', 'f3']);
+    hold.held[1].go();
+    await Promise.all(looks);
+    assert.deepEqual([files.look('f1').text, files.look('f2'), files.look('f3').text], ['of the first', undefined, 'of the third']);
+});
+test('an answer for a look closed meanwhile opens nothing, nor answers for the one opened after it', async () => {
+    const hold = holding(keeping([note('f1', 'whole')]));
+    const { transport, files } = library(hold.respond);
+    hold.with(transport);
+    await settle();
+    const first = files.openLook('f1');
+    await settle();
+    files.closeLook('f1');
+    const second = files.openLook('f1');
+    hold.held[0].go();
+    await first;
+    assert.deepEqual(files.look('f1'), { kind: 'reading' }, 'the later one is still being read');
+    await settle();
+    files.closeLook('f1');
+    hold.held[1].go();
+    await second;
+    assert.equal(files.look('f1'), undefined);
+});
+test('a look and a download never read at once: the later one is told to wait', async () => {
+    const hold = holding(keeping([note('f1', 'one'), note('f2', 'two')]));
+    const { transport, files, saved } = library(hold.respond);
+    hold.with(transport);
+    await settle();
+    const look = files.openLook('f1');
+    await settle();
+    const wait = { ok: false, message: 'Hatchling is reading a file to show you. Try again when it’s done.' };
+    assert.deepEqual([await files.download('f2'), await files.downloadAll(), await files.downloadMany(['f2'], 'files.zip')], [wait, wait, wait]);
+    hold.held[0].go();
+    await look;
+    const download = files.download('f2');
+    await settle();
+    files.closeLook('f1');
+    await files.openLook('f1');
+    assert.deepEqual(files.look('f1'), { kind: 'failed', detail: 'A download is under way. Try again when it’s done.' });
+    hold.held[1].go();
+    assert.equal((await download).ok, true);
+    assert.deepEqual([saved.length, hold.held.length], [1, 2]);
+});
+test('a look goes when its file does: removed here, or gone from the list', async () => {
+    let respond = keeping([note('f1', 'one'), note('f2', 'two')]);
+    const { files } = library(action => respond(action));
+    await settle();
+    await files.openLook('f1');
+    await files.openLook('f2');
+    await files.refresh();
+    assert.deepEqual([files.look('f1').text, files.look('f2').text], ['one', 'two']);
+    respond = keeping([note('f1', 'one')]);
+    await files.refresh();
+    assert.deepEqual([files.look('f1').text, files.look('f2')], ['one', undefined]);
+    // Removed, it's gone at once, though the list can't be read again.
+    const holds = keeping([note('f1', 'one')]);
+    let gone = false;
+    const alone = library(action => action.action === 'list_library' && gone ? { result: 'refused', reason: 'unavailable' } : holds(action));
+    await settle();
+    await alone.files.openLook('f1');
+    assert.equal(alone.files.look('f1').text, 'one');
+    gone = true;
+    await alone.files.remove('f1');
+    assert.equal(alone.files.look('f1'), undefined);
+});
+test('a file a message gave can be looked inside before the list holds it, and not once it\'s removed', async () => {
+    const one = note('f1', 'one');
+    let reading = false;
+    const { files } = library(action => action.action === 'list_library' && !reading ? { result: 'refused', reason: 'unavailable' } : keeping(reading ? [] : [one])(action));
+    await settle();
+    files.observe({ kind: 'file_offered', chat_id: 'local', message_id: 'file-a', file: one.file });
+    await settle();
+    await files.openLook('f1');
+    assert.deepEqual(files.look('f1'), { kind: 'shown', text: 'one', cut: false });
+    reading = true;
+    await files.refresh();
+    assert.equal(files.look('f1'), undefined);
+    await files.openLook('f1');
+    assert.deepEqual(files.look('f1'), { kind: 'failed', detail: 'It isn’t in Hatchling’s Library any more.' });
+});
+test('words of the page are saved as bytes by the name given, with what opening it can do', () => {
+    const { files, saved } = library(keeping([]));
+    assert.deepEqual(files.saveText('code.sh', 'echo é'), { ok: true, message: 'Gave your browser code.sh, 7 bytes, to save. A program: it runs when opened. Open it only if you trust what the agent made.' });
+    assert.deepEqual(saved.map(([bytes, name]) => [bytes.toString('utf8'), name]), [['echo é', 'code.sh']]);
+});
+test('an ending that is a word of the language\'s own objects runs nothing', () => {
+    for (const name of ['x.constructor', 'x.toString', 'x.__proto__'])
+        assert.equal(runs(name), null, name);
 });

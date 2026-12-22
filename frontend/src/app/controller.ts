@@ -586,6 +586,12 @@ export class App implements AppContext {
         }
         this.render();
     };
+    stayInChat = (opens: boolean): void => {
+        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const key = stream?.dataset['scroll'];
+        if (stream && key)
+            this.chatPlaces.stay(key, chatBox(stream), opens);
+    };
     /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
     private readonly lookAtChat = (): void => {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');

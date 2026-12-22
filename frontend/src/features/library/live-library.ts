@@ -2,17 +2,21 @@
 // them (WO-041, WO-043), on the Library page in the demo's own cards (#523):
 // grouped by the conversation and the reply each came from, each a card with
 // its type, its whole name, Download and Remove; opened, what Hatchling knows
-// of it. Choosing is the page's Select mode: the chosen download as one .zip.
-// Nothing of what a file holds is shown. The page is drawn again on every
+// of it, and, once the owner asks, a look inside a text file (#521). Choosing
+// is the page's Select mode: the chosen download as one .zip. The cards
+// themselves show nothing of what a file holds. The page is drawn again on every
 // change the app publishes; a .zip's progress is counted in place, never
 // published, so a redraw never takes a press away mid-download.
 import type { AppContext } from '../../app/context.js';
 import type { AgentFile, AgentFilesPort, AgentFilesStanding, AgentFolder, AgentUnnamed, ConversationGroup, LibraryItem } from '../../session/agent-files.js';
+import type { Look } from '../../session/file-look.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState } from '../../components/ui.js';
 import { caution, isGivenName, itemId, leftOutWords, libraryGroups, runs } from '../../session/agent-files.js';
+import { lookable } from '../../session/file-look.js';
 import { sizeWords } from '../../session/inbox.js';
+import { lookOpen, lookParts, namedWords, tooBigWords } from '../chat/file-look.js';
 import { downloadFile } from '../chat/file-out.js';
 import { extensionLabel } from '../chat/message-actions.js';
 import { libraryCard } from './library-card.js';
@@ -98,13 +102,46 @@ function stillKept(port: AgentFilesPort, id: string): boolean {
 function givenAt(keptAt: string): string {
     return `${keptAt.slice(0, 10)} ${keptAt.slice(11, 16)} UTC`;
 }
-/** What Hatchling knows of an item the agent gave, in a dialog: never what it holds. */
-function openDetails(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): void {
+/** In a file's dialog: a look inside it, and the button that opens and closes it. */
+function lookSection(port: AgentFilesPort, file: AgentFile): {
+    readonly parts: readonly HTMLElement[];
+    readonly press: () => void;
+    readonly draw: () => void;
+} {
+    const id = `given-look-${file.id}`;
+    const box = h('div', { class: 'file-look', id });
+    let drawn: Look | undefined;
+    const isOpen = (): boolean => lookOpen(port.look(file.id));
+    // Drawn only when it changed: the place in it is kept, and the button is always the same one.
+    const draw = (): void => {
+        const look = port.look(file.id);
+        toggle.setAttribute('aria-expanded', String(isOpen()));
+        if (look !== drawn)
+            box.replaceChildren(...lookParts(id, file.name, look));
+        drawn = look;
+    };
+    const press = (): void => {
+        if (isOpen())
+            port.closeLook(file.id);
+        else
+            void port.openLook(file.id).then(draw);
+        draw();
+    };
+    const toggle = button('Look inside', press, { icon: 'eye', id: `${id}-open` });
+    toggle.setAttribute('aria-controls', id);
+    draw();
+    return { parts: [h('div', {}, toggle), box], press, draw };
+}
+/** What Hatchling knows of an item the agent gave, in a dialog; and a look inside a text file, asked for here or, with `look`, by what opened it. */
+function openDetails(ctx: AppContext, port: AgentFilesPort, item: LibraryItem, look = false): void {
     const id = itemId(item);
+    const tooBig = item.kind === 'file' ? tooBigWords(item.file) : null;
+    const inside = item.kind === 'file' && lookable(item.file) === 'yes' ? lookSection(port, item.file) : null;
     const lines: HTMLElement[] = item.kind === 'file'
         ? [
-            h('p', {}, `${sizeWords(item.file.bytes)}, kept ${givenAt(item.file.keptAt)}.`),
-            h('p', {}, caution(item.file.name)),
+            h('p', {}, `${namedWords(item.file.name)}, ${sizeWords(item.file.bytes)}, kept ${givenAt(item.file.keptAt)}.`),
+            h('p', {}, `${caution(item.file.name)}${tooBig === null ? '' : ` ${tooBig}`}`),
+            ...(inside === null ? [] : inside.parts),
             h('p', { class: 'muted text-small' }, 'SHA-256 ', h('code', {}, item.file.sha256)),
         ]
         : [
@@ -134,7 +171,11 @@ function openDetails(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): 
     const timer = setInterval(() => {
         if (!body.isConnected || gone())
             clearInterval(timer);
+        else
+            inside?.draw();
     }, 1000);
+    if (look && !lookOpen(port.look(id)))
+        inside?.press();
 }
 /** One item's card, as the demo draws an artifact's. */
 function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTMLElement {
@@ -147,7 +188,9 @@ function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTM
         else
             openDetails(ctx, port, item);
     };
+    const canLook = item.kind === 'file' && lookable(item.file) === 'yes';
     const actions = [
+        ...(canLook ? [{ label: 'Look inside', icon: 'eye' as const, action: () => openDetails(ctx, port, item, true) }] : []),
         { label: item.kind === 'file' ? 'Download' : 'Download .zip', icon: 'download' as const, disabled: port.downloading(id), action: () => downloadFile(ctx, port, { id }) },
         { label: 'Remove', icon: 'trash' as const, danger: true, action: () => removeItems(ctx, port, [id], removeWhat(item)) },
     ];
@@ -158,7 +201,7 @@ function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTM
         const file: AgentFile = item.file;
         const badge = extensionLabel(file.name) ?? 'FILE';
         const word = runsWord(file.name);
-        return libraryCard({ ...common, title: file.name, sub: `${badge} · ${sizeWords(file.bytes)} · kept ${file.keptAt.slice(0, 10)}`, preview: [h('div', { class: 'audio-thumb given-thumb' }, icon('file', 48), h('span', {}, badge))], previewClass: 'preview-given', typeIcon: 'file', typeClass: 'given', notes: [...(word === null ? [] : [h('span', { class: 'given-runs text-small' }, icon('warning', 13), word)]), ...busy] });
+        return libraryCard({ ...common, title: file.name, sub: `${namedWords(file.name)} · ${sizeWords(file.bytes)} · kept ${file.keptAt.slice(0, 10)}`, preview: [h('div', { class: 'audio-thumb given-thumb' }, icon('file', 48), h('span', {}, badge))], previewClass: 'preview-given', typeIcon: 'file', typeClass: 'given', notes: [...(word === null ? [] : [h('span', { class: 'given-runs text-small' }, icon('warning', 13), word)]), ...busy] });
     }
     const folder: AgentFolder = item.folder;
     const files = folder.files === 1 ? '1 file' : `${folder.files} files`;

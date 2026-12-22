@@ -24,6 +24,7 @@ class FakeElement extends FakeNode {
     querySelector() { return null; }
     focus() { }
     fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }
+    replaceChildren(...nodes) { this.childNodes = nodes; }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
 }
 globalThis.Node = FakeNode;
@@ -68,6 +69,9 @@ function stand(overrides = {}) {
         download: id => { asked.push(['download', id]); return Promise.resolve({ ok: true, message: 'Gave your browser report.pdf.' }); },
         downloadMany: (ids, name) => { asked.push(['download many', [...ids], name]); return Promise.resolve({ ok: true, message: `Gave your browser ${name}.` }); },
         downloadAll: () => { asked.push(['download all']); return Promise.resolve({ ok: true, message: 'Gave your browser hatchling-library.zip.' }); },
+        look: () => undefined,
+        openLook: id => { asked.push(['look', id]); return Promise.resolve(); },
+        closeLook: id => { asked.push(['close', id]); },
         chosen: () => new Set(),
         choose: (id, on) => { asked.push(['choose', id, on]); },
         clearChosen: () => { asked.push(['clear']); },
@@ -107,10 +111,10 @@ test('each item is a card in the demo\'s style: its whole name, its type, and wh
         assert.match(card.attributes.get('class'), /^artifact-card given/u);
     const named = (name) => cards.find(card => text(cardOpen(card, name) ?? new FakeElement('none')) !== '');
     assert.match(text(named('site')), /^3 filessiteFolder · 3 files · 4 KB · kept 2026-11-18Left out when it was given: 1 link\./u);
-    assert.match(words, /PDFreport\.pdfPDF · 2 KB · kept 2026-11-17/u);
+    assert.match(words, /PDFreport\.pdfNamed \.pdf · 2 KB · kept 2026-11-17/u);
     // A program says so on its card; a name without an extension is a file.
-    assert.match(words, /setup\.exeEXE · 2 KB · kept 2026-11-17Program: runs when opened/u);
-    assert.match(words, /FILEnotesFILE · 2 KB/u);
+    assert.match(words, /setup\.exeNamed \.exe · 2 KB · kept 2026-11-17Program: runs when opened/u);
+    assert.match(words, /FILEnotesFile · 2 KB/u);
     assert.doesNotMatch(text(cardOpen(root, 'report.pdf')), /runs when opened/u);
     // Each card's actions are the demo's menu: Download (a .zip for a folder) and Remove.
     assert.ok(buttonNamed(named('site'), 'Download .zip'));
@@ -142,7 +146,7 @@ test('cards are grouped by conversation, the open one first, and by reply, oldes
     assert.equal(findAll(listed, element => /artifact-grid/u.test(element.attributes.get('class') ?? '')).length, 0);
     assert.ok(findAll(listed, element => element.attributes.get('class') === 'artifact-list given-cards').length > 0);
 });
-test('opening a card shows what Hatchling knows of it, never what it holds, with Download and Remove', async () => {
+test('opening a card shows what Hatchling knows of it, with Download and Remove', async () => {
     const port = stand({ current: () => read([{ ...FILE, name: 'run.exe' }], [FOLDER]) });
     const ctx = context(port);
     const root = page(liveLibrary(ctx, port));
@@ -155,7 +159,7 @@ test('opening a card shows what Hatchling knows of it, never what it holds, with
     assert.deepEqual(findAll(card, element => element.tagName === 'button' && element.attributes.has('id')).map(element => element.attributes.get('id')), ['given-preview-f1', 'given-open-f1']);
     assert.equal(findAll(card, element => element.tagName === 'summary')[0].attributes.get('aria-label'), 'Actions for run.exe');
     const said = text(file.content);
-    assert.match(said, /^run\.exe2 KB, kept 2026-11-17 09:00 UTC\.A program: it runs when opened\. Open it only if you trust what the agent made\.SHA-256 ab/u);
+    assert.match(said, /^run\.exeNamed \.exe, 2 KB, kept 2026-11-17 09:00 UTC\.A program: it runs when opened\. Open it only if you trust what the agent made\.SHA-256 ab/u);
     buttonNamed(file.content, 'Download').fire('click');
     await flush();
     assert.deepEqual(port.asked, [['download', 'f1']]);
@@ -375,4 +379,70 @@ test('what the owner gave the agent is a page of its own, opened whole and read 
     }
     openLibrary(ctx.ui, undefined, 'inbox');
     assert.equal(ctx.ui.libraryFilter, 'inbox', 'an install with none has no inbox to read');
+});
+/** A Library whose look inside f1 is `held.look`, read when the test lets it. */
+function looking(file = { ...FILE, name: 'notes.md' }) {
+    const held = { look: undefined, done: undefined };
+    const port = stand({ current: () => read([file]), look: id => id === 'f1' ? held.look : undefined });
+    port.openLook = id => { port.asked.push(['look', id]); held.look = { kind: 'reading' }; return new Promise(resolve => { held.done = resolve; }); };
+    port.closeLook = id => { port.asked.push(['close', id]); held.look = undefined; };
+    return { held, port, ctx: context(port) };
+}
+const within = (root, name) => findAll(root, element => element.attributes.get('class') === name)[0];
+test('a text file\'s dialog looks inside at the owner\'s press, by the one button, and closes at the next', async () => {
+    const { held, port, ctx } = looking();
+    const root = page(liveLibrary(ctx, port));
+    // Nothing of it is on the cards, and drawing or opening one reads nothing.
+    assert.doesNotMatch(text(root), /Preview of/u);
+    cardOpen(root, 'notes.md').fire('click');
+    const { content } = ctx.shown.dialogs[0];
+    assert.deepEqual(port.asked, []);
+    const toggle = buttonNamed(content, 'Look inside');
+    const box = within(content, 'file-look');
+    assert.deepEqual([toggle.attributes.get('aria-expanded'), toggle.attributes.get('aria-controls'), box.attributes.get('id'), text(box)], ['false', 'given-look-f1', 'given-look-f1', '']);
+    toggle.fire('click');
+    assert.deepEqual([port.asked, text(box), toggle.attributes.get('aria-expanded')], [[['look', 'f1']], 'Reading and checking it…', 'true']);
+    held.look = { kind: 'shown', text: '<b>Buy</b> \u202Emilk', cut: false };
+    held.done();
+    await flush();
+    assert.equal(text(box), 'Preview of a file from the agent. All of it is shown.<b>Buy</b> ⟨U+202E⟩milk');
+    assert.deepEqual(findAll(box, element => element.tagName === 'b'), []);
+    // The same button all along, so the keyboard stays on it.
+    assert.equal(buttonNamed(content, 'Look inside'), toggle);
+    toggle.fire('click');
+    assert.deepEqual([port.asked.at(-1), text(box), toggle.attributes.get('aria-expanded')], [['close', 'f1'], '', 'false']);
+});
+test('a card\'s menu opens the dialog looking inside; one open already isn\'t closed by it', () => {
+    const { held, port, ctx } = looking();
+    buttonNamed(page(liveLibrary(ctx, port)), 'Look inside').fire('click');
+    assert.deepEqual([ctx.shown.dialogs.length, port.asked, text(within(ctx.shown.dialogs[0].content, 'file-look'))], [1, [['look', 'f1']], 'Reading and checking it…']);
+    held.look = { kind: 'shown', text: 'a', cut: true };
+    buttonNamed(page(liveLibrary(ctx, port)), 'Look inside').fire('click');
+    assert.deepEqual(port.asked, [['look', 'f1']]);
+    assert.match(text(within(ctx.shown.dialogs[1].content, 'file-look')), /Only its start is shown\.a$/u);
+});
+test('no other file has a look in its menu or its dialog, and one too big says so', () => {
+    for (const file of [FILE, { ...FILE, name: 'notes.md', bytes: 1048577 }]) {
+        const { port, ctx } = looking(file);
+        const root = page(liveLibrary(ctx, port));
+        assert.equal(buttonNamed(root, 'Look inside'), undefined);
+        cardOpen(root, file.name).fire('click');
+        const { content } = ctx.shown.dialogs[0];
+        assert.deepEqual([buttonNamed(content, 'Look inside'), within(content, 'file-look')], [undefined, undefined]);
+        assert.equal(/Too big to look inside: the limit is 1 MB\./u.test(text(content)), file !== FILE);
+    }
+});
+test('what changes a look from elsewhere shows in the open dialog, and nothing is drawn again while it\'s the same', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { held, port, ctx } = looking();
+    cardOpen(page(liveLibrary(ctx, port)), 'notes.md').fire('click');
+    const { content } = ctx.shown.dialogs[0];
+    content.isConnected = true;
+    held.look = { kind: 'shown', text: 'a', cut: false };
+    t.mock.timers.tick(1000);
+    const box = within(content, 'file-look');
+    const words = box.childNodes[1];
+    assert.equal(text(words), 'a');
+    t.mock.timers.tick(3000);
+    assert.equal(box.childNodes[1], words, 'the same box, where the owner scrolled it');
 });
