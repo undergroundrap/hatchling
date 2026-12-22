@@ -35,7 +35,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hatchling_channel::LocalHub;
 use hatchling_core::PeerUid;
@@ -68,6 +68,10 @@ pub const API_MAX_CONNECTIONS: usize = 8;
 
 /// How long a new connection may take to say `hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a connection with a call on may send nothing. A page in a call
+/// sends sound about ten times a second.
+const CALL_SILENT: Duration = Duration::from_secs(10);
 
 /// How long a write may block on a slow caller before the connection
 /// ends.
@@ -392,7 +396,8 @@ impl Api {
             },
             other @ (UiResponse::Incompatible { .. }
             | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. }) => other,
+            | UiResponse::ActionResult { .. }
+            | UiResponse::Call { .. }) => other,
         };
         // Listed before it is welcomed: a caller that has its welcome is
         // already one the operator can see.
@@ -453,6 +458,10 @@ fn requests(
     if let Some(left) = replies.abandon() {
         audit.keep(left);
     }
+    replies.calling.hang_up(Instant::now());
+    if let Some(called) = replies.calling.take_ended() {
+        audit.keep(called);
+    }
     answered
 }
 
@@ -467,7 +476,19 @@ fn answer<'a>(
     replies: &mut Replies<'a>,
 ) -> Result<(), Error> {
     let mut subscribed = false;
-    while let Some(frame) = next_frame(stream)? {
+    let mut on_call = false;
+    loop {
+        // A page in a call sends sound all the time: one that stopped has
+        // stopped for good, and its call would be kept on.
+        if on_call != replies.calling.is_on() {
+            on_call = !on_call;
+            stream
+                .set_read_timeout(on_call.then_some(CALL_SILENT))
+                .map_err(|source| Error::SessionIo { source })?;
+        }
+        let Some(frame) = next_frame(stream)? else {
+            return Ok(());
+        };
         match decode(&frame)? {
             UiRequest::Hello { .. } => {
                 audit.record(Some(caller), ApiRequest::Hello, ApiOutcome::Refused);
@@ -494,16 +515,19 @@ fn answer<'a>(
                 };
                 audited(audit, caller, &action, outcome, replies);
                 reply(writer, request_id, result)?;
+                for (call_id, update) in replies.calling.take_news() {
+                    send(writer, &UiResponse::Call { call_id, update })?;
+                }
             }
         }
     }
-    Ok(())
 }
 
 /// Keeps one action of `caller`'s in the audit trail, as the API answered
 /// it. A file in is kept once, by how it ended, and not by its parts
 /// (WO-041): a part the backend answered isn't a line of its own. A file
-/// out is kept by its beginning, and not by its parts, the same way.
+/// out is kept by its beginning, and not by its parts, the same way. So is a
+/// call (WO-049), by its start and how long it was, and never by its sound.
 fn audited(
     audit: &mut Audit,
     caller: &Caller,
@@ -513,13 +537,16 @@ fn audited(
 ) {
     let part = matches!(
         action,
-        UiAction::FileInPart { .. } | UiAction::FileOutPart { .. }
+        UiAction::FileInPart { .. } | UiAction::FileOutPart { .. } | UiAction::CallSound { .. }
     );
     if !(part && outcome == ApiOutcome::Served) {
         audit.record(Some(caller), ApiRequest::of_action(action), outcome);
     }
     if let Some(crossed) = replies.take_crossed() {
         audit.keep(crossed);
+    }
+    if let Some(called) = replies.calling.take_ended() {
+        audit.keep(called);
     }
 }
 
@@ -740,7 +767,8 @@ mod tests {
                     | SubagentEvent::RunSummary { .. }
                     | SubagentEvent::FileIn { .. }
                     | SubagentEvent::FileOut { .. }
-                    | SubagentEvent::RunInterrupted { .. } => None,
+                    | SubagentEvent::RunInterrupted { .. }
+                    | SubagentEvent::Called { .. } => None,
                 },
             )
             .collect()
@@ -902,6 +930,177 @@ mod tests {
         });
     }
 
+    /// A call (WO-049): what's told of it comes on its connection, after the
+    /// answer, and the log has its start and its length alone.
+    #[test]
+    fn a_call_is_told_of_where_it_was_started_and_kept_by_its_length() {
+        let dir = scratch("call");
+        let config = config_in(&dir);
+        let log = config.scheduler.activity_log();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let (api, _socket) = api_with(
+            Box::new(PeerProvider::new(
+                real_uid(),
+                crate::schedule_ops::held_grants(&config),
+            )),
+            log.clone(),
+            "call",
+        );
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(api.bus()))
+            .calling_on(crate::call_ops::Calls::that_start());
+        session(&api, &ops, |client| {
+            write(client, &hello(None));
+            assert!(matches!(read(client), UiResponse::Welcome { .. }));
+            let start = UiAction::StartCall {
+                chat_id: String::from("local"),
+                voice: None,
+            };
+            write(client, &action("start", start));
+            let UiResponse::ActionResult {
+                result: UiActionResult::CallStarted { call_id },
+                ..
+            } = read(client)
+            else {
+                unreachable!("no call started")
+            };
+            for seq in 0..3 {
+                let sound = UiAction::CallSound {
+                    call_id: call_id.clone(),
+                    seq,
+                    data: String::new(),
+                };
+                write(client, &action("sound", sound));
+                let taken = UiActionResult::CallTaken {
+                    call_id: call_id.clone(),
+                };
+                // The answer comes first, and what's told of the call after.
+                let mut told = Vec::new();
+                loop {
+                    let said = read(client);
+                    if let UiResponse::ActionResult { result, .. } = said {
+                        assert_eq!(result, taken);
+                        break;
+                    }
+                    told.push(said);
+                }
+                let ours = told.iter().all(
+                    |frame| matches!(frame, UiResponse::Call { call_id: id, .. } if *id == call_id),
+                );
+                assert!(ours, "{told:?}");
+                assert!(seq > 0 || told.is_empty(), "{told:?}");
+            }
+            let end = UiAction::EndCall {
+                call_id: call_id.clone(),
+            };
+            write(client, &action("end", end));
+            let mut last = read(client);
+            while !matches!(last, UiResponse::ActionResult { .. }) {
+                last = read(client);
+            }
+            let over = UiResponse::Call {
+                call_id,
+                update: hatchling_core::ui::CallUpdate::State {
+                    now: hatchling_core::ui::CallState::Over {
+                        why: hatchling_core::ui::CallOver::Ended,
+                    },
+                },
+            };
+            assert_eq!(read(client), over);
+            // Another, which the page leaves without ending.
+            let start = UiAction::StartCall {
+                chat_id: String::from("local"),
+                voice: None,
+            };
+            write(client, &action("again", start));
+            read(client);
+        });
+        let asked: Vec<_> = recorded(&log)
+            .into_iter()
+            .map(|(_, call, _)| call)
+            .collect();
+        assert_eq!(
+            asked,
+            [
+                ApiRequest::Hello,
+                ApiRequest::StartCall,
+                ApiRequest::EndCall,
+                ApiRequest::StartCall
+            ]
+        );
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            written.matches("\"called\"").count(),
+            2,
+            "one line a call, the one left too: {written}"
+        );
+    }
+
+    /// A page that froze with its connection open has no call any more, and
+    /// another can have one. Without a call, it may be silent for good.
+    #[test]
+    fn a_call_nothing_comes_from_is_over() {
+        let dir = scratch("silent-call");
+        let config = config_in(&dir);
+        let log = config.scheduler.activity_log();
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let (api, _socket) = api_with(
+            Box::new(PeerProvider::new(
+                real_uid(),
+                crate::schedule_ops::held_grants(&config),
+            )),
+            log.clone(),
+            "silent-call",
+        );
+        let calls = crate::call_ops::Calls::that_start();
+        let ops =
+            Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(api.bus())).calling_on(calls);
+        let start = || UiAction::StartCall {
+            chat_id: String::from("local"),
+            voice: None,
+        };
+        session(&api, &ops, |client| {
+            client.set_read_timeout(Some(CALL_SILENT * 3)).unwrap();
+            write(client, &hello(None));
+            read(client);
+            write(client, &action("start", start()));
+            assert!(matches!(
+                read(client),
+                UiResponse::ActionResult {
+                    result: UiActionResult::CallStarted { .. },
+                    ..
+                }
+            ));
+            let began = Instant::now();
+            assert!(matches!(read_frame_or_eof(client), Ok(None)));
+            assert!(began.elapsed() >= CALL_SILENT / 2, "{:?}", began.elapsed());
+        });
+        let written = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(written.matches("\"called\"").count(), 1, "{written}");
+        session(&api, &ops, |client| {
+            write(client, &hello(None));
+            read(client);
+            write(client, &action("again", start()));
+            let UiResponse::ActionResult {
+                result: UiActionResult::CallStarted { call_id },
+                ..
+            } = read(client)
+            else {
+                unreachable!("the first is still on")
+            };
+            write(client, &action("end", UiAction::EndCall { call_id }));
+            read(client);
+            read(client);
+            // Longer than a call may be silent.
+            std::thread::sleep(CALL_SILENT + Duration::from_secs(2));
+            write(client, &action("more", UiAction::ListInbox {}));
+            assert!(matches!(read(client), UiResponse::ActionResult { .. }));
+        });
+    }
+
     #[test]
     fn the_handshake_comes_first_and_a_caller_not_admitted_hears_nothing() {
         let dir = scratch("handshake");
@@ -1009,6 +1208,7 @@ mod tests {
             run: None,
             out_of_steps: false,
             remembered: None,
+            spoken: false,
             text: text.to_owned(),
         })
     }
@@ -1994,6 +2194,7 @@ mod tests {
                 run: None,
                 out_of_steps: false,
                 remembered: None,
+                spoken: false,
                 text: text.to_owned(),
             })
         };
@@ -2039,8 +2240,8 @@ mod tests {
                 finished.store(true, Ordering::SeqCst);
             });
             scope.spawn(|| {
-                let give_up = std::time::Instant::now() + PATIENCE;
-                while !finished.load(Ordering::SeqCst) && std::time::Instant::now() < give_up {
+                let give_up = Instant::now() + PATIENCE;
+                while !finished.load(Ordering::SeqCst) && Instant::now() < give_up {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 if !finished.load(Ordering::SeqCst) {

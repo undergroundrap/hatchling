@@ -166,6 +166,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
                 cfg!(target_arch = "x86_64"),
             ),
         ),
+        ("voice", check_voice(&lookup, cgroup.is_some())),
         ("agent uid", nobody_said(&lookup)),
         ("model", {
             let endpoint = lookup(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name);
@@ -190,10 +191,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("decisions", decisions_said(&lookup)),
         ("schedules", check_held(&lookup)),
         ("room disk", check_room_disk(&lookup)),
-        (
-            "the Room",
-            room_image_said(crate::room_launch::missing_here(cgroup.is_some())),
-        ),
+        ("the Room", check_room(cgroup.is_some())),
         ("windows seal", wsl_seal::check()),
         (
             "keep running",
@@ -658,6 +656,11 @@ fn cell_limits_found(
     }
 }
 
+/// Whether the Room can start here, for cells with a `cgroup` or without.
+fn check_room(cgroup: bool) -> Finding {
+    room_image_said(crate::room_launch::missing_here(cgroup))
+}
+
 /// What doctor says of the agent's computer: whether it can start here, and
 /// what's `missing` if it can't. Read, never started.
 fn room_image_said(missing: Option<RoomMissing>) -> Finding {
@@ -728,6 +731,54 @@ fn browser_said(set: bool, cgroup: bool, tried: bool) -> Finding {
         ),
         (true, true) => Finding::Fine(String::from(
             "in a cell of its own, reaching only the sites its session holds, through the broker's proxy",
+        )),
+    }
+}
+
+/// How calls stand here, for cells with a `cgroup` or without. The setting is
+/// read by what the broker reads it with, so it's refused here when it is there.
+fn check_voice(lookup: &dyn Fn(&str) -> Option<String>, cgroup: bool) -> Finding {
+    use crate::{speech_cell, speech_cell::speech_program, speech_files};
+    voice_said(
+        speech_program(lookup).map_err(|error| error.to_string()),
+        speech_files::all_there(speech_cell::models(), &speech_files::MODELS),
+        cgroup,
+    )
+}
+
+/// Whether there's a file at `path` that can be run.
+pub(crate) fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
+/// What doctor says of calls: off, for want of the `program` that hears and
+/// speaks or of its `models`; set so that the broker won't start; or on. The
+/// models go by their sizes here: `voice status` reads them whole.
+fn voice_said(program: Result<Option<PathBuf>, String>, models: bool, cgroup: bool) -> Finding {
+    match program {
+        Err(why) => Finding::problem(
+            format!("{why}: Hatchling won't start"),
+            "Set HATCHLING_SPEECH to the program's absolute path, or leave it empty: the rest works without calls",
+        ),
+        Ok(None) => Finding::Fine(String::from(
+            "off: this install can't make calls (HATCHLING_SPEECH isn't set)",
+        )),
+        Ok(Some(_)) if !cgroup => Finding::Fine(String::from(
+            "off: a call's cells need a cgroup, and cells here are held by process limits alone",
+        )),
+        Ok(Some(program)) if !is_program(&program) => Finding::Note {
+            what: format!("off: {} isn't there, or isn't a program", program.display()),
+            fix: String::from(
+                "To talk with Hatchling, install hatchling-speech there, or set HATCHLING_SPEECH to where it is",
+            ),
+        },
+        Ok(Some(_)) if !models => Finding::Note {
+            what: String::from("off: the speech models aren't here, or not all of them"),
+            fix: String::from("To talk with Hatchling, fetch them: sudo hatchling-broker voice on"),
+        },
+        Ok(Some(_)) => Finding::Fine(String::from(
+            "on: what hears a call and what speaks run in cells of their own, which can reach nothing",
         )),
     }
 }
@@ -2714,6 +2765,66 @@ mod tests {
         assert!(
             PROCESS_LIMITS.contains("the agent's computer (the Room) and its browser can't run")
         );
+    }
+
+    /// Calls are off until the program and its models are here, and on a
+    /// machine whose cells have no cgroup (WO-049).
+    #[test]
+    fn how_calls_stand_is_said() {
+        let there = || Ok(Some(std::env::current_exe().unwrap()));
+        for cgroup in [true, false] {
+            for models in [true, false] {
+                let (kind, words) = said(&voice_said(Ok(None), models, cgroup));
+                assert!(kind == "fine" && words.starts_with("off:"), "{words}");
+                let (kind, words) = said(&voice_said(Err(String::from("bad")), models, cgroup));
+                assert!(kind == "problem" && words.contains("bad: Hatchling won't start"));
+            }
+        }
+        // Without a cgroup, nothing is offered that couldn't be used.
+        for models in [true, false] {
+            let (kind, words) = said(&voice_said(there(), models, false));
+            assert_eq!(kind, "fine");
+            assert!(
+                words.starts_with("off: a call's cells need a cgroup"),
+                "{words}"
+            );
+            assert!(!words.contains("voice on"), "{words}");
+        }
+        let (kind, words) = said(&voice_said(there(), false, true));
+        assert_eq!(kind, "note");
+        assert!(words.contains("hatchling-broker voice on"), "{words}");
+        let (kind, words) = said(&voice_said(there(), true, true));
+        assert!(kind == "fine" && words.starts_with("on:"), "{words}");
+        // A program that isn't there, and one that's a folder or can't be run.
+        let plain = std::env::temp_dir().join(format!("hatchling-plain-{}", std::process::id()));
+        std::fs::write(&plain, "x").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        for program in [Path::new("/nonexistent/speech"), Path::new("/"), &plain] {
+            let (kind, words) = said(&voice_said(Ok(Some(program.to_path_buf())), true, true));
+            assert_eq!(kind, "note", "{words}");
+            assert!(words.contains("isn't a program"), "{words}");
+        }
+        std::fs::remove_file(&plain).unwrap();
+    }
+
+    /// Whatever it's set to, doctor says the broker won't start exactly when it
+    /// won't.
+    #[test]
+    fn a_speech_program_the_broker_refuses_is_said() {
+        for path in [
+            "bin/hatchling-speech",
+            "",
+            " ",
+            "/opt/speech",
+            " /opt/speech ",
+        ] {
+            let get = |key: &str| (key == "HATCHLING_SPEECH").then(|| path.to_owned());
+            let refused = crate::speech_cell::speech_program(get).is_err();
+            let (kind, words) = said(&check_voice(&get, true));
+            assert_eq!(kind == "problem", refused, "{path:?}: {words}");
+            assert_eq!(refused, path == "bin/hatchling-speech", "{path:?}");
+        }
+        assert_eq!(said(&check_voice(&|_| None, true)).0, "fine");
     }
 
     /// Nobody accepted as the agent's uid is said (WO-037).

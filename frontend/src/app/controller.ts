@@ -1,10 +1,12 @@
 import { pauseNote } from './pause-note.js';
+import { callNote } from '../features/chat/call.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { FrameDraw } from './frame-draw.js';
 import { ApprovalReview } from '../features/approvals/review.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
 import type { CodePort } from '../session/codes.js';
+import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
@@ -21,6 +23,7 @@ import type { RunsPort } from '../session/runs.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
+import { ChatPlaces } from './chat-place.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
@@ -36,12 +39,12 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, LibraryFilter, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
-import { h, replacePreservingFocus } from '../components/dom.js';
+import { h, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
-import { renderChat } from '../features/chat/chat.js';
+import { fitComposer, renderChat } from '../features/chat/chat.js';
 import { openActivity } from '../features/activity/activity.js';
 import { renderContextPanel } from '../features/context/panel.js';
 import { renderLibrary, createArtifactDialog } from '../features/library/library.js';
@@ -64,6 +67,9 @@ export class App implements AppContext {
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;
     readonly dialogs: DialogManager;
+    get call(): CallPort | undefined {
+        return this.adapter.call;
+    }
     get inbox(): InboxPort | undefined {
         return this.adapter.inbox;
     }
@@ -112,22 +118,23 @@ export class App implements AppContext {
     private artifactOrigin: string | null = null;
     private dockNavigation: boolean | null = null;
     private readonly unsubscribe: () => void;
-    private readonly chatScrolls = new Map<string, {
-        top: number;
-        bottom: boolean;
-        height: number;
-    }>();
+    private readonly chatPlaces = new ChatPlaces();
+    /** Tells when the chat in sight is given another size: a document beside it, a notice, another window. */
+    private readonly chatSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.lookAtChat(); }) : null;
     private readonly drafts = new ComposerDrafts();
     private readQueued = false;
     /** What the broker changes is drawn at the next frame, once (#528); what the owner does, at once. */
     private readonly frame = new FrameDraw(() => this.render(), window);
     private readonly colorScheme = window.matchMedia('(prefers-color-scheme: light)');
     private lastViewportWidth = window.innerWidth;
+    /** Where a call's note is while something covers the page it's on. */
+    private readonly callRoot = h('div', { id: 'call-root' });
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
         readonly chatSession?: ChatSessionPort;
         readonly taskApprovals?: TaskApprovalPort;
         readonly codes?: CodePort;
+        readonly call?: CallPort;
         readonly inbox?: InboxPort;
         readonly agentFiles?: AgentFilesPort;
         readonly conversations?: ConversationPort;
@@ -144,6 +151,7 @@ export class App implements AppContext {
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, this.acknowledgeVisible);
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
+        dialogRoot.after(this.callRoot);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
@@ -161,7 +169,9 @@ export class App implements AppContext {
         window.addEventListener('hashchange', this.readLocation);
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
+        root.addEventListener('input', this.lookAtChat);
         window.addEventListener('keydown', this.onKeyboard);
+        window.addEventListener('keydown', this.onStopSpeaking, true);
         window.addEventListener('focus', this.onFocus);
         window.addEventListener('pointerdown', this.pressed, true);
         window.addEventListener('pointerup', this.frame.release, true);
@@ -170,7 +180,6 @@ export class App implements AppContext {
         this.ui.navOpen = window.innerWidth > 800 && this.state.settings.keepChatPanelVisible;
         this.colorScheme.addEventListener('change', this.render);
         document.addEventListener('visibilitychange', this.acknowledgeVisible);
-        this.root.addEventListener('transitionend', this.onDockTransition);
         window.addEventListener('focus', this.acknowledgeVisible);
         this.readLocation();
         this.startFocus();
@@ -205,7 +214,8 @@ export class App implements AppContext {
         const previousSidebar = this.root.querySelector('.route-chat .navigation-panel') !== null;
         applyAppearance(this.state.settings);
         const characterName = this.state.settings.name.trim() || 'hatchling';
-        document.title = `${routeTitles[this.ui.route]} — ${characterName}`;
+        // The note can be behind a dialog, or this page behind another tab: its title says it too.
+        document.title = `${this.call?.current().kind === 'on' ? 'On a call · ' : ''}${routeTitles[this.ui.route]} — ${characterName}`;
         const contextualSidebar = this.ui.route === 'chat' || this.ui.route === 'library';
         const needsSidebar = contextualSidebar || this.ui.pageNavOpen;
         const sidebarOpen = contextualSidebar ? this.ui.navOpen : this.ui.pageNavOpen;
@@ -213,7 +223,9 @@ export class App implements AppContext {
         const shell = h('div', { class: `app-shell route-${this.ui.route} ${needsSidebar && sidebarOpen ? 'with-navigation' : ''} ${showContext ? 'with-context' : ''} ${this.ui.route === 'chat' && !this.state.settings.keepChatPanelVisible ? 'transient-navigation' : ''}` }, renderRail(this));
         if (needsSidebar && sidebarOpen)
             shell.append(renderSidebar(this));
-        const main = h('main', { id: 'main', class: 'main-region', 'data-scroll': this.ui.route, tabindex: -1 });
+        // Another list on the same page starts at its top.
+        const lists: Partial<Record<Route, string>> = { goals: this.ui.goalFilter, ideas: this.ui.ideaFilter, memory: this.ui.memoryFilter };
+        const main = h('main', { id: 'main', class: 'main-region', 'data-scroll': `${this.ui.route} ${lists[this.ui.route] ?? ''}`, tabindex: -1 });
         if (this.ui.route !== 'chat')
             main.append(h('div', { class: 'mobile-page-toolbar' }, iconButton('panel', 'Toggle navigation', () => {
                 if (contextualSidebar)
@@ -227,6 +239,12 @@ export class App implements AppContext {
         if (paused !== null) {
             main.classList.add('has-pause-notice');
             main.append(paused);
+        }
+        // So does a call, as the microphone is open on every page (WO-049).
+        const onCall = callNote(this);
+        if (onCall !== null) {
+            main.classList.add('has-pause-notice');
+            main.append(onCall);
         }
         switch (this.ui.route) {
             case 'chat':
@@ -279,34 +297,34 @@ export class App implements AppContext {
             backdrop.addEventListener('click', () => { this.ui.pageNavOpen = false; setChatNavigationOpen(this, false, true); });
             shell.append(backdrop);
         }
-        const previous = this.root.querySelector<HTMLElement>('.chat-scroll');
-        const previousKey = previous?.dataset['scroll'];
-        if (previous && previousKey)
-            this.chatScrolls.set(previousKey, { top: previous.scrollTop, bottom: previous.scrollHeight - previous.scrollTop - previous.clientHeight < 40, height: previous.scrollHeight });
+        // Moved by the owner since it was last looked at, perhaps.
+        this.lookAtChat();
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
         replacePreservingFocus(this.root, shell);
+        // So that the keyboard isn't left on what a document is about to put out of reach.
+        this.dock.syncAccessibility();
+        // What lies over the page doesn't cover the note, or stop it being used.
+        const isCovered = onCall !== null && (this.dock.coversConversation || [...this.root.querySelectorAll('.navigation-panel, .context-panel')].some(panel => overlap(panel, onCall)));
+        if (isCovered)
+            main.classList.toggle('has-pause-notice', paused !== null);
+        replacePreservingFocus(this.callRoot, ...(isCovered ? [onCall] : []));
+        // What the note lies over keeps that much room at its end, so nothing stays under it.
+        document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall.offsetHeight : 0}px`);
         reopenMenu();
         animateChatNavigation(this.root, previousChat, previousSidebar);
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const streamKey = stream?.dataset['scroll'];
         if (stream && streamKey) {
-            const saved = this.chatScrolls.get(streamKey);
-            stream.scrollTop = !saved || (saved.bottom && saved.height !== stream.scrollHeight) ? stream.scrollHeight : saved.top;
-            const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
-            const update = (): void => {
-                // A reflow scroll is not the user leaving the bottom of the conversation.
-                if (window.innerWidth !== this.lastViewportWidth || window.innerHeight !== this.lastViewportHeight)
-                    return;
-                const bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 60;
-                this.chatScrolls.set(streamKey, { top: stream.scrollTop, bottom, height: stream.scrollHeight });
-                if (jump)
-                    jump.hidden = bottom;
-            };
-            stream.addEventListener('scroll', update, { passive: true });
+            // Given its height first: the chat's own depends on it.
+            fitComposer(this.root);
+            this.showChatPlace(this.chatPlaces.draw(streamKey, stream, this.said()));
+            stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
-            update();
+            this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => { this.chatPlaces.go(streamKey); }, { capture: true });
+            this.chatSize?.disconnect();
+            this.chatSize?.observe(stream);
         }
         const contextBody = this.root.querySelector<HTMLElement>('.context-body');
         if (contextBody)
@@ -556,21 +574,28 @@ export class App implements AppContext {
         }
         this.render();
     };
-    private onDockTransition = (event: TransitionEvent): void => {
-        if (event.propertyName !== 'width' || event.target !== this.root)
-            return;
+    /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
+    private readonly lookAtChat = (): void => {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
-        const saved = stream?.dataset['scroll'] ? this.chatScrolls.get(stream.dataset['scroll']) : undefined;
-        if (stream && saved?.bottom)
-            stream.scrollTop = stream.scrollHeight;
+        const key = stream?.dataset['scroll'];
+        if (stream && key)
+            this.showChatPlace(this.chatPlaces.look(key, stream));
     };
+    /** Tells the words of the chat in sight from any it had before. */
+    private said(): string {
+        const all = this.state.messages.filter(message => message.chatId === this.ui.chatId);
+        const last = all.at(-1);
+        return `${all.length} ${last?.id ?? ''} ${last && 'text' in last ? last.text.length : 0}`;
+    }
+    private showChatPlace(isNear: boolean): void {
+        const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
+        if (jump)
+            jump.hidden = isNear;
+    }
     private onResize = (): void => {
         const width = window.innerWidth;
         const resized = width !== this.lastViewportWidth || window.innerHeight !== this.lastViewportHeight;
-        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
-        const saved = stream?.dataset['scroll'] ? this.chatScrolls.get(stream.dataset['scroll']) : undefined;
-        if (stream && saved?.bottom)
-            stream.scrollTop = stream.scrollHeight;
+        this.lookAtChat();
         let changed = false;
         if (width <= 800 && this.lastViewportWidth > 800) {
             this.ui.navOpen = false;
@@ -584,6 +609,15 @@ export class App implements AppContext {
         this.lastViewportHeight = window.innerHeight;
         if (changed || resized)
             this.render();
+    };
+    /** Esc stops an answer being read out, before anything else it would close, but for a dialog or a menu. */
+    private onStopSpeaking = (event: KeyboardEvent): void => {
+        const call = this.call?.current();
+        if (event.key !== 'Escape' || event.isComposing || call?.kind !== 'on' || call.phase !== 'speaking' || document.querySelector('dialog:modal, details.menu[open]') !== null)
+            return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.call?.hush();
     };
     private onKeyboard = (event: KeyboardEvent): void => {
         if (event.isComposing || event.repeat || event.defaultPrevented)
@@ -672,7 +706,7 @@ export class App implements AppContext {
         window.removeEventListener('beforeunload', this.beforeUnload);
         window.removeEventListener('online', this.networkChanged);
         window.removeEventListener('offline', this.networkChanged);
-        this.root.removeEventListener('transitionend', this.onDockTransition);
+        this.chatSize?.disconnect();
         this.disposeTooltips();
         this.disposeMenus();
         this.dock.dispose();
@@ -685,7 +719,10 @@ export class App implements AppContext {
         window.removeEventListener('hashchange', this.readLocation);
         window.removeEventListener('popstate', this.readLocation);
         window.removeEventListener('resize', this.onResize);
+        this.root.removeEventListener('input', this.lookAtChat);
         window.removeEventListener('keydown', this.onKeyboard);
+        window.removeEventListener('keydown', this.onStopSpeaking, true);
+        this.callRoot.remove();
         document.removeEventListener('click', this.closeMenus);
         this.dialogs.closeAll();
     }

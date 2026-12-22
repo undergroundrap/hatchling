@@ -1,7 +1,15 @@
 use super::*;
 
+use std::sync::Arc;
+
 /// Far longer than any wait here takes, but the one that's meant to run out.
 const SOON: Duration = Duration::from_secs(20);
+
+/// What's heard, nobody having stopped waiting for it.
+fn hears(talk: &mut Talk, sound: &[u8], wait: Duration) -> Result<Heard, String> {
+    talk.hear_until(sound, wait, &AtomicBool::new(false))
+        .and_then(whole)
+}
 
 /// A conversation, and the cell's ends of it: what it's asked, and what it
 /// says.
@@ -41,7 +49,7 @@ fn each_recording_gets_its_own_answer() {
         b"\0".to_vec(),
         b"\x01too quiet".to_vec(),
     ]);
-    let mut hear = |sound: &[u8]| talk.hear(sound, SOON);
+    let mut hear = |sound: &[u8]| hears(&mut talk, sound, SOON);
     assert_eq!(hear(b"one!"), Ok(Heard::Words(String::from("hello there"))));
     assert_eq!(hear(b"two!"), Ok(Heard::Words(String::new())));
     assert_eq!(hear(b"sixth!"), Ok(Heard::Not(String::from("too quiet"))));
@@ -56,7 +64,7 @@ fn each_recording_gets_its_own_answer() {
 fn one_that_isnt_ready_says_so_and_goes_on() {
     let (mut talk, _asked, mut said) = talk();
     assert_eq!(talk.ready(Duration::ZERO), Ok(false));
-    let why = talk.hear(b"hi", SOON).unwrap_err();
+    let why = hears(&mut talk, b"hi", SOON).unwrap_err();
     assert!(why.contains("isn't ready"), "{why}");
     assert!(!talk.over);
     write(&mut said, b"").unwrap();
@@ -72,7 +80,7 @@ fn one_that_ends_before_its_ready_is_over() {
     let why = talk.ready(SOON).unwrap_err();
     assert!(why.contains("the listener ended"), "{why}");
     assert!(talk.over);
-    for again in [talk.ready(SOON).err(), talk.hear(b"hi", SOON).err()] {
+    for again in [talk.ready(SOON).err(), hears(&mut talk, b"hi", SOON).err()] {
         assert_eq!(again.as_deref(), Some("the listener has ended"));
     }
 }
@@ -103,13 +111,13 @@ fn it_says_nothing_before_its_ready() {
 fn what_isnt_a_recording_is_never_sent() {
     let (mut talk, cell) = answering(vec![b"\0heard".to_vec()]);
     for sound in [&b""[..], b"odd", &vec![0; MOST + 2]] {
-        let why = talk.hear(sound, SOON).unwrap_err();
+        let why = hears(&mut talk, sound, SOON).unwrap_err();
         assert!(why.ends_with("isn't a recording"), "{why}");
         assert!(!talk.over);
     }
     let longest = vec![7; MOST];
     assert_eq!(
-        talk.hear(&longest, SOON),
+        hears(&mut talk, &longest, SOON),
         Ok(Heard::Words(String::from("heard")))
     );
     assert_eq!(cell.join().unwrap(), [longest]);
@@ -124,15 +132,15 @@ fn one_that_doesnt_answer_in_time_is_over() {
     assert_eq!(talk.ready(SOON), Ok(true));
     // Less than a second of sound counts as one, and has twice that to be
     // heard in, beside the wait given.
-    let began = std::time::Instant::now();
-    let why = talk.hear(b"hi", Duration::ZERO).unwrap_err();
+    let began = Instant::now();
+    let why = hears(&mut talk, b"hi", Duration::ZERO).unwrap_err();
     assert_eq!(why, "the listener didn't answer in 2 s");
     assert!(began.elapsed() >= Duration::from_secs(2));
     assert!(talk.over);
     assert_eq!(read(&mut asked, MOST).unwrap().unwrap(), b"hi");
     write(&mut said, b"\0late").unwrap();
     assert_eq!(
-        talk.hear(b"again!", SOON).unwrap_err(),
+        hears(&mut talk, b"again!", SOON).unwrap_err(),
         "the listener has ended"
     );
 }
@@ -146,7 +154,7 @@ fn an_answer_that_isnt_one_ends_it() {
         (vec![b'x'; 385], "385 bytes, and 384"),
     ] {
         let (mut talk, cell) = answering(vec![answer]);
-        let said = talk.hear(b"hi", SOON).unwrap_err();
+        let said = hears(&mut talk, b"hi", SOON).unwrap_err();
         assert!(said.contains(why), "{said}");
         assert!(talk.over, "{why}");
         cell.join().unwrap();
@@ -160,7 +168,7 @@ fn an_answer_may_be_as_long_as_the_sound_allows() {
     let answer = vec![b' '; 384];
     let (mut talk, cell) = answering(vec![[&b"\0"[..], &vec![b'x'; 383]].concat(), answer]);
     assert_eq!(
-        talk.hear(b"hi", SOON),
+        hears(&mut talk, b"hi", SOON),
         Ok(Heard::Words(String::from_utf8(vec![b'x'; 383]).unwrap()))
     );
     drop(talk);
@@ -218,6 +226,9 @@ fn the_program_is_the_one_named_by_a_whole_path() {
         speech_program(move |key| (key == "HATCHLING_SPEECH").then(|| String::from(path)))
     };
     assert_eq!(speech_program(|_| None).unwrap(), None);
+    for empty in ["", "  "] {
+        assert_eq!(named(empty).unwrap(), None);
+    }
     assert_eq!(
         named(" /usr/local/bin/hatchling-speech ").unwrap(),
         Some(PathBuf::from("/usr/local/bin/hatchling-speech"))
@@ -292,6 +303,13 @@ fn shell(script: &str, group: &Path) -> ListenerCell {
     }
 }
 
+impl ListenerCell {
+    /// A listener whose cell is `/bin/sh -c script`.
+    pub(crate) fn shell(script: &str) -> Self {
+        shell(script, Path::new("/nonexistent-group"))
+    }
+}
+
 impl Held {
     /// A cell that's `/bin/sh -c script`, with the kernel's count of programs
     /// stopped for want of memory read under `group`: its input, its output and the
@@ -333,8 +351,8 @@ const ONE_THEN_GONE: &str = "printf '\\0\\0\\0\\0'; head -c 6 > /dev/null; \
      printf '\\3\\0\\0\\0\\0hi'; head -c 6 > /dev/null; echo its own words >&2; exit 3";
 
 /// The count is every cell's. One that went up before this cell last answered
-/// was for another, and isn't why this one ended; and what it said is kept
-/// either way.
+/// was for another, and isn't why this one ended. What it said as it ended isn't
+/// kept: it had heard the owner.
 #[test]
 fn one_that_ends_says_why_and_is_blamed_on_memory_only_when_it_was() {
     let group = std::env::temp_dir().join(format!("hatchling-heard-{}", std::process::id()));
@@ -363,7 +381,10 @@ fn one_that_ends_says_why_and_is_blamed_on_memory_only_when_it_was() {
         count(after);
         let why = cell.hear(b"yo").unwrap_err();
         assert!(why.contains("the listener ended"), "{why}");
-        assert!(why.contains("its own words"), "{why}");
+        assert!(
+            !why.contains("its own words"),
+            "they could be the owner's: {why}"
+        );
         assert_eq!(why.contains("ran out of memory"), memory, "{why}");
         assert!(cell.over());
     }
@@ -396,11 +417,32 @@ fn one_that_ends_between_recordings_is_known_to_have() {
     );
     let mut cell = shell("printf '\\0\\0\\0\\0'; sleep 0.2", none);
     assert_eq!(cell.ready(SOON), Ok(true));
-    let began = std::time::Instant::now();
+    let began = Instant::now();
     while !cell.over() {
         assert!(began.elapsed() < SOON, "never over");
         std::thread::sleep(Duration::from_millis(5));
     }
     let why = cell.ready(Duration::ZERO).unwrap_err();
     assert!(why.contains("the listener has ended"), "{why}");
+}
+
+/// Once it's over the answer isn't waited for, and the cell hears no more.
+#[test]
+fn an_answer_nobody_wants_isnt_waited_for() {
+    let (mut talk, _asked, mut said) = talk();
+    write(&mut said, b"").unwrap();
+    assert_eq!(talk.ready(SOON), Ok(true));
+    let over = Arc::new(AtomicBool::new(false));
+    let ends = Arc::clone(&over);
+    let began = Instant::now();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        ends.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(talk.hear_until(b"hi", SOON, &over), Ok(None));
+    assert!(began.elapsed() >= Duration::from_millis(300));
+    assert!(began.elapsed() < SOON / 2, "{:?}", began.elapsed());
+    assert!(talk.over);
+    assert!(whole(None).is_err());
+    other.join().unwrap();
 }

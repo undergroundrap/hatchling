@@ -160,7 +160,10 @@ impl SpeakerCell {
                 self.held.lives();
                 Ok(it)
             }
-            Err(why) if self.line.is_over() => Err(self.held.ended(why)),
+            Err(why) if self.line.is_over() => {
+                let was_ready = self.line.was_ready();
+                Err(self.held.ended(why, was_ready))
+            }
             Err(why) => Err(why),
         }
     }
@@ -246,6 +249,11 @@ impl State {
     /// silence of its own.
     fn late(&self, patience: Duration) -> bool {
         self.came.is_empty() && self.left(patience) == Some(Duration::ZERO)
+    }
+
+    /// Whether nothing more comes of it: all that came before was taken.
+    fn is_silent(&self) -> bool {
+        self.failed.is_some() && self.came.is_empty()
     }
 }
 
@@ -372,7 +380,8 @@ impl Line {
                 !state.ready && !state.over && state.failed.is_none()
             })
             .unwrap_or_else(PoisonError::into_inner);
-        if state.ready && !state.over {
+        // Its output can end a moment before it does.
+        if state.ready && !state.over && !state.is_silent() {
             return Ok(true);
         }
         failed(state).map(|()| false)
@@ -424,6 +433,11 @@ impl Line {
         state.open = false;
         drop(state);
         self.give(STOP, "")
+    }
+
+    /// Whether it was ever ready: it may have been given an answer since.
+    fn was_ready(&self) -> bool {
+        self.shared.state().ready
     }
 
     /// Refuses one that isn't ready yet.
@@ -507,8 +521,7 @@ impl Line {
     /// Whether it's over, or has had its time and is to be ended.
     fn is_done(&self) -> bool {
         let state = self.shared.state();
-        let told = state.failed.is_some() && state.came.is_empty();
-        state.over || told || state.late(self.shared.patience)
+        state.over || state.is_silent() || state.late(self.shared.patience)
     }
 }
 

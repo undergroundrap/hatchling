@@ -595,6 +595,26 @@
             "lost"
           ],
           "type": "object"
+        },
+        {
+          "description": "A call with the agent, once it ended (v50, WO-049): how long it was.\nNever what was said in it, or any sound.",
+          "properties": {
+            "event": {
+              "const": "called",
+              "type": "string"
+            },
+            "seconds": {
+              "description": "Its length, in seconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "event",
+            "seconds"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -965,6 +985,26 @@
         {
           "const": "end_file_in",
           "description": "[`UiAction::EndFileIn`].",
+          "type": "string"
+        },
+        {
+          "const": "start_call",
+          "description": "[`UiAction::StartCall`].",
+          "type": "string"
+        },
+        {
+          "const": "call_sound",
+          "description": "[`UiAction::CallSound`].",
+          "type": "string"
+        },
+        {
+          "const": "stop_speaking",
+          "description": "[`UiAction::StopSpeaking`].",
+          "type": "string"
+        },
+        {
+          "const": "end_call",
+          "description": "[`UiAction::EndCall`].",
           "type": "string"
         },
         {
@@ -2284,6 +2324,91 @@
         }
       ]
     },
+    "CallOver": {
+      "description": "Why a call is over.",
+      "oneOf": [
+        {
+          "const": "ended",
+          "description": "The owner ended it.",
+          "type": "string"
+        },
+        {
+          "const": "listener_stopped",
+          "description": "What turns speech into words stopped, or couldn't be started.",
+          "type": "string"
+        },
+        {
+          "const": "speaker_stopped",
+          "description": "What reads answers out stopped, or couldn't be started.",
+          "type": "string"
+        },
+        {
+          "const": "too_far_behind",
+          "description": "More was said than could be turned into words in time.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "The owner paused Hatchling, or it paused itself.",
+          "type": "string"
+        },
+        {
+          "const": "long_silence",
+          "description": "Nobody said anything for ten minutes.",
+          "type": "string"
+        },
+        {
+          "const": "too_long",
+          "description": "It was as long as a call can be, just under an hour.",
+          "type": "string"
+        }
+      ]
+    },
+    "CallRefusal": {
+      "description": "Why an action on a call wasn't done.",
+      "oneOf": [
+        {
+          "const": "no_voice",
+          "description": "The voice's files aren't all here: `hatchling-broker voice on` fetches\nthem.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_voice",
+          "description": "No voice of that name is here.",
+          "type": "string"
+        },
+        {
+          "const": "no_room",
+          "description": "There isn't the memory for it now.",
+          "type": "string"
+        },
+        {
+          "const": "busy",
+          "description": "A call is on already: one at a time.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It couldn't be started: the broker's log says why.",
+          "type": "string"
+        },
+        {
+          "const": "paused",
+          "description": "Hatchling is paused.",
+          "type": "string"
+        },
+        {
+          "const": "unknown_call",
+          "description": "No call of that id is on, on this connection.",
+          "type": "string"
+        },
+        {
+          "const": "out_of_step",
+          "description": "A piece of sound out of order, larger than a piece, or not base64.\nThose after it are taken in their own order.",
+          "type": "string"
+        }
+      ]
+    },
     "CallSide": {
       "description": "A call's request, or its reply.",
       "oneOf": [
@@ -2296,6 +2421,165 @@
           "const": "reply",
           "description": "What the model's server answered.",
           "type": "string"
+        }
+      ]
+    },
+    "CallState": {
+      "description": "What a call is doing.",
+      "oneOf": [
+        {
+          "description": "The voice is being made ready: nothing said yet is heard.",
+          "properties": {
+            "state": {
+              "const": "getting_ready",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The owner may talk.",
+          "properties": {
+            "state": {
+              "const": "listening",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What they said was sent, and the agent is at work on it. They may go\non talking.",
+          "properties": {
+            "state": {
+              "const": "working",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An answer is being read out. What the microphone hears isn't used.",
+          "properties": {
+            "state": {
+              "const": "speaking",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The call is over, and why.",
+          "properties": {
+            "state": {
+              "const": "over",
+              "type": "string"
+            },
+            "why": {
+              "$ref": "#/$defs/CallOver",
+              "description": "Why."
+            }
+          },
+          "required": [
+            "state",
+            "why"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CallUpdate": {
+      "description": "What the page is told of its call.",
+      "oneOf": [
+        {
+          "description": "What it's doing now.",
+          "properties": {
+            "now": {
+              "$ref": "#/$defs/CallState",
+              "description": "The state."
+            },
+            "told": {
+              "const": "state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "told",
+            "now"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the owner was heard to say. Plain text, shown as text.",
+          "properties": {
+            "became": {
+              "$ref": "#/$defs/HeardWords",
+              "description": "What became of them."
+            },
+            "told": {
+              "const": "heard",
+              "type": "string"
+            },
+            "words": {
+              "description": "The words.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "told",
+            "words",
+            "became"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sound to play.",
+          "properties": {
+            "data": {
+              "description": "Its samples, 16-bit and little-endian, 24,000 a second, one\nchannel, base64: at most [`CALL_SOUND_BYTES`] of them.",
+              "type": "string"
+            },
+            "seq": {
+              "description": "Its place in the call: one past the last one's, from 0.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "told": {
+              "const": "speech",
+              "type": "string"
+            }
+          },
+          "required": [
+            "told",
+            "seq",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Nothing sent before this is played any more.",
+          "properties": {
+            "told": {
+              "const": "hush",
+              "type": "string"
+            }
+          },
+          "required": [
+            "told"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2620,6 +2904,10 @@
             "string",
             "null"
           ]
+        },
+        "spoken": {
+          "description": "Whether the owner said it in a call, and these are the words their\nvoice was turned into (v50). The broker's own word: no message an\napp or a channel sends carries it.",
+          "type": "boolean"
         },
         "text": {
           "description": "Plain text. The UI renders it as text, never as markup.",
@@ -5151,6 +5439,26 @@
         {
           "const": "refused",
           "description": "Hatchling refused the run before it started: a bad brief, or a\nharness binary that is not the pinned one.",
+          "type": "string"
+        }
+      ]
+    },
+    "HeardWords": {
+      "description": "What became of what the owner said.",
+      "oneOf": [
+        {
+          "const": "sent",
+          "description": "Sent in the chat, as a message of theirs.",
+          "type": "string"
+        },
+        {
+          "const": "spoken_over",
+          "description": "Not sent: an answer was read out over it, so the rest wasn't heard.",
+          "type": "string"
+        },
+        {
+          "const": "not_taken",
+          "description": "Not sent: the chat didn't take it.",
           "type": "string"
         }
       ]
@@ -16631,6 +16939,97 @@
           "type": "object"
         },
         {
+          "description": "Start a call in a chat (v50): the owner's alone, one at a time. It\nbelongs to this connection, and ends with it.",
+          "properties": {
+            "action": {
+              "const": "start_call",
+              "type": "string"
+            },
+            "chat_id": {
+              "description": "The chat.",
+              "type": "string"
+            },
+            "voice": {
+              "description": "The voice that reads the answers, by its name; the one the\nbroker picks when it's left out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "action",
+            "chat_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the microphone hears (v50), in order from 0, sent all through\nthe call: silence too, while it's muted.",
+          "properties": {
+            "action": {
+              "const": "call_sound",
+              "type": "string"
+            },
+            "call_id": {
+              "description": "The call, as its start answered.",
+              "type": "string"
+            },
+            "data": {
+              "description": "Its samples, 16-bit and little-endian, 16,000 a second, one\nchannel, base64: at most [`CALL_SOUND_BYTES`] of them.",
+              "type": "string"
+            },
+            "seq": {
+              "description": "Its place: one past the last one's.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "action",
+            "call_id",
+            "seq",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stop reading the answer out (v50). The agent's work goes on.",
+          "properties": {
+            "action": {
+              "const": "stop_speaking",
+              "type": "string"
+            },
+            "call_id": {
+              "description": "The call.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "call_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "End the call (v50).",
+          "properties": {
+            "action": {
+              "const": "end_call",
+              "type": "string"
+            },
+            "call_id": {
+              "description": "The call.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "call_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "List the files in the Room's inbox (v5): the owner's alone.",
           "properties": {
             "action": {
@@ -17635,6 +18034,60 @@
           "required": [
             "result",
             "chat_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A call started (v50). Its first news follows.",
+          "properties": {
+            "call_id": {
+              "description": "Its id.",
+              "type": "string"
+            },
+            "result": {
+              "const": "call_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "call_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sound was taken, or the call does as asked (v50).",
+          "properties": {
+            "call_id": {
+              "description": "The call.",
+              "type": "string"
+            },
+            "result": {
+              "const": "call_taken",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "call_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The action on a call wasn't done (v50).",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/CallRefusal",
+              "description": "Why."
+            },
+            "result": {
+              "const": "call_refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason"
           ],
           "type": "object"
         },
@@ -18731,6 +19184,29 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "description": "News of the call this connection started (v50): sent to no other,\nand not an event, so it's never numbered or kept.",
+          "properties": {
+            "call_id": {
+              "description": "The call, as its start answered.",
+              "type": "string"
+            },
+            "type": {
+              "const": "call",
+              "type": "string"
+            },
+            "update": {
+              "$ref": "#/$defs/CallUpdate",
+              "description": "The news."
+            }
+          },
+          "required": [
+            "type",
+            "call_id",
+            "update"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -19357,7 +19833,7 @@
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
     "session_protocol": 46,
-    "ui_schema_version": 49
+    "ui_schema_version": 50
   },
   "x-roots": {
     "ActivityEvent": {

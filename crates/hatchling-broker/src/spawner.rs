@@ -3313,7 +3313,8 @@ pub(crate) mod tests {
         let stream = spawner.connect_within(Duration::from_millis(300)).unwrap();
         let started = Instant::now();
         assert!(receive(&stream).is_err());
-        assert!(started.elapsed() >= Duration::from_millis(300));
+        // A socket's wait counts in the kernel's ticks, and can end a little early.
+        assert!(started.elapsed() >= Duration::from_millis(250));
         assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
         quiet.join().unwrap();
     }

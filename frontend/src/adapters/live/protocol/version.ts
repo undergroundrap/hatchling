@@ -47,6 +47,7 @@ export function readHandshake(response: UiResponse, frontend: number = UI_SCHEMA
             return { status: 'incompatible', frontend: response.frontend, backend: response.backend, message: response.message };
         case 'event':
         case 'action_result':
+        case 'call':
             return { status: 'refused', message: `The backend sent "${response.type}" before the handshake, so it is not a Hatchling broker speaking frontend protocol v${frontend}.` };
     }
 }

@@ -20,7 +20,7 @@ pub const KEEP_RUNNING: &str = "/etc/hatchling/windows-keep-running";
 
 /// What's said on a Linux shell, and what's said for it on Windows: the most
 /// particular first, as each replaces what the next would match.
-const SAID: [(&str, &str); 5] = [
+const SAID: [(&str, &str); 6] = [
     (
         "`sudo hatchling-broker unlock`",
         "Unlock (type it in the Start menu)",
@@ -28,6 +28,10 @@ const SAID: [(&str, &str); 5] = [
     (
         "sudo hatchling-broker unlock",
         "Unlock (type it in the Start menu)",
+    ),
+    (
+        "sudo hatchling-broker voice on",
+        "Turn on voice (type it in the Start menu)",
     ),
     (
         "The app's address, as yourself: hatchling-host url",
@@ -135,6 +139,10 @@ mod tests {
                 true
             ),
             "It needs its new address. Open Hatchling from the Start menu."
+        );
+        assert_eq!(
+            said("To fetch them: sudo hatchling-broker voice on", true),
+            "To fetch them: Turn on voice (type it in the Start menu)"
         );
         assert_eq!(
             said("See: sudo hatchling-broker doctor", true),

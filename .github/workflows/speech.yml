@@ -22,6 +22,13 @@ on:
       - 'crates/hatchling-broker/src/voice.rs'
       - 'crates/hatchling-egress/src/download.rs'
       - 'crates/hatchling-broker/tests/speech_cell.rs'
+      # The call itself, in the broker and in the app.
+      - 'crates/hatchling-broker/src/call*.rs'
+      - 'frontend/src/**/call*.ts'
+      - 'frontend/public/call-*.js'
+      - 'scripts/*call_*'
+      - 'scripts/*_model.py'
+      - 'scripts/approval_end_to_end.py'
       - 'crates/hatchling-isolation/src/**'
       - 'crates/hatchling-sys/src/**'
       - 'Cargo.lock'
@@ -45,6 +52,13 @@ on:
       - 'crates/hatchling-broker/src/voice.rs'
       - 'crates/hatchling-egress/src/download.rs'
       - 'crates/hatchling-broker/tests/speech_cell.rs'
+      # The call itself, in the broker and in the app.
+      - 'crates/hatchling-broker/src/call*.rs'
+      - 'frontend/src/**/call*.ts'
+      - 'frontend/public/call-*.js'
+      - 'scripts/*call_*'
+      - 'scripts/*_model.py'
+      - 'scripts/approval_end_to_end.py'
       - 'crates/hatchling-isolation/src/**'
       - 'crates/hatchling-sys/src/**'
       - 'Cargo.lock'
@@ -166,7 +180,7 @@ jobs:
             sudo install -d -m 755 "$HATCHLING_TEST_SPEECH_MODELS"
             sudo install -m 644 "$RUNNER_TEMP"/speech-models/* "$HATCHLING_TEST_SPEECH_MODELS"
           fi
-          sudo target/debug/hatchling-broker voice on
+          sudo env "HATCHLING_SPEECH=$HATCHLING_TEST_SPEECH" target/debug/hatchling-broker voice on
           target/debug/hatchling-broker voice status
       - name: Copy them to keep
         if: github.ref == 'refs/heads/main' && steps.models.outputs.cache-hit != 'true'
@@ -187,3 +201,92 @@ jobs:
       - name: What a filter killed
         if: always()
         run: sudo dmesg | grep -o 'type=1326.*' | grep -oE 'comm="[^"]*"|syscall=[0-9]+' | paste - - | sort | uniq -c
+
+  # A whole call: the app in a browser, whose microphone the owner's words come
+  # in by, the broker, both cells with the real models, and a scripted model.
+  call:
+    name: a whole call
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master, 2026-11-15
+        with:
+          toolchain: 1.98.1
+          components: rustfmt, clippy
+      - name: Install Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Keep the browser's packages
+        uses: ./.github/actions/browser-debs
+        with:
+          targets: chromium chromium-headless-shell
+      - name: Install a browser for the app
+        run: |
+          python3 -m venv "$RUNNER_TEMP/app-venv"
+          "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r frontend/tests/e2e/requirements.txt
+          bash scripts/ci-browser-debs.sh "$RUNNER_TEMP/app-venv/bin/python" chromium chromium-headless-shell
+          # Its download has hung for 20 minutes at a time: each try is bounded.
+          for attempt in 1 2 3; do
+            timeout -k 10 300 "$RUNNER_TEMP/app-venv/bin/python" -m playwright install chromium && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep 15
+          done
+
+      - name: Build and install
+        run: |
+          cargo build --release --locked -p hatchling-broker -p hatchling-agent -p hatchling-host
+          (cd speech && RUSTUP_TOOLCHAIN=1.98.1 cargo build --release --locked)
+          sudo install -m 755 target/release/hatchling-broker target/release/hatchling-agent target/release/hatchling-host speech/target/release/hatchling-speech /usr/local/bin/
+          sudo systemd-sysusers packaging/sysusers.d/hatchling.conf
+          (cd frontend && npm ci && npm run build)
+
+      - name: Allow real cells
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          cg=/sys/fs/cgroup/hatchling-ci
+          sudo mkdir "$cg"
+          echo '+pids +memory +cpu' | sudo tee "$cg/cgroup.subtree_control" > /dev/null
+          sudo mkdir "$cg/runner" "$cg/cells"
+
+      # The job above keeps them, from main.
+      - name: Restore the models
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/speech-models
+          key: speech-models-${{ hashFiles('crates/hatchling-broker/src/speech_files.rs') }}
+      - name: Get the models as an owner does
+        run: |
+          models=/usr/local/share/hatchling/speech
+          if [ -d "$RUNNER_TEMP/speech-models" ]; then
+            sudo install -d -m 755 "$models"
+            sudo install -m 644 "$RUNNER_TEMP"/speech-models/* "$models"
+          fi
+          sudo env HATCHLING_SPEECH=/usr/local/bin/hatchling-speech hatchling-broker voice on
+
+      - name: Check the scripted model
+        run: python3 -m unittest discover -s scripts -p 'test_call_model.py' -v
+      - name: Call the agent from the app
+        run: |
+          echo $$ | sudo tee /sys/fs/cgroup/hatchling-ci/runner/cgroup.procs > /dev/null
+          sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright" \
+            unshare --mount --pid --fork --kill-child --mount-proc \
+            scripts/call_end_to_end.sh "$RUNNER_TEMP/app-venv/bin/python" "$RUNNER_TEMP/call-e2e" \
+            /usr/local/bin/hatchling-speech /sys/fs/cgroup/hatchling-ci/cells
+      - name: What a filter killed
+        if: always()
+        run: sudo dmesg | grep -o 'type=1326.*' | grep -oE 'comm="[^"]*"|syscall=[0-9]+' | paste - - | sort | uniq -c
+      - name: Retain the logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: a-whole-call
+          path: ${{ runner.temp }}/call-e2e
+          if-no-files-found: ignore

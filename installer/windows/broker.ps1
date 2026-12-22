@@ -3,7 +3,7 @@
 # script.
 param(
     [string] $Distro = 'hatchling-wsl',
-    [ValidateSet('protect', 'backup', 'unlock')] [string] $Do
+    [ValidateSet('protect', 'backup', 'unlock', 'voice')] [string] $Do
 )
 # Not 'Stop': in Windows PowerShell, a native program's stderr is an error, and
 # each step here checks wsl.exe's exit code instead.
@@ -15,6 +15,7 @@ $ErrorActionPreference = 'Continue'
     'protect' { @('vault-keyring', 'setup') }
     'backup' { @('backup') }
     'unlock' { @('unlock') }
+    'voice' { @('voice', 'on') }
 }
 if (-not (Wait-Broker $Distro)) {
     Stop-Setup "Hatchling didn't start. To see why, in PowerShell: wsl -d $Distro -u root -- hatchling-broker doctor"

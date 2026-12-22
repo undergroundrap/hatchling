@@ -504,6 +504,13 @@ pub enum SubagentEvent {
         /// Its commands still running, or starting, when Hatchling stopped.
         lost: u32,
     },
+    /// A call with the agent, once it ended (v50, WO-049): how long it was.
+    /// Never what was said in it, or any sound.
+    #[serde(rename = "called")]
+    Called {
+        /// Its length, in seconds.
+        seconds: u64,
+    },
 }
 
 /// How a file the agent began handing its owner ended.

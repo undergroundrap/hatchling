@@ -2,7 +2,7 @@
 // generated from hatchling-core by `cargo run -p hatchling-dev -- protocol-schema --write`.
 // Do not edit: regenerate with `npm run protocol:generate`. `npm run protocol:check` fails on drift.
 /** The frontend protocol version this build speaks. */
-export const UI_SCHEMA_VERSION = 49;
+export const UI_SCHEMA_VERSION = 50;
 /** The broker session protocol version the schema was generated at. */
 export const SESSION_PROTOCOL_VERSION = 46;
 /** The mismatch sentence when this frontend is the newer side. */
@@ -362,6 +362,12 @@ export type ActivityEvent = {
      * Its commands still running, or starting, when Hatchling stopped.
      */
     readonly lost: number;
+} | {
+    readonly event: 'called';
+    /**
+     * Its length, in seconds.
+     */
+    readonly seconds: number;
 });
 /**
  * The state the activity feed shows for an event. `Interrupted` is a
@@ -404,7 +410,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -916,9 +922,68 @@ export type BuildFailure = 'bad-request' | 'unknown-builder' | 'capability-denie
  */
 export type BuildState = 'pending' | 'completed' | 'failed';
 /**
+ * Why a call is over.
+ */
+export type CallOver = 'ended' | 'listener_stopped' | 'speaker_stopped' | 'too_far_behind' | 'paused' | 'long_silence' | 'too_long';
+/**
+ * Why an action on a call wasn't done.
+ */
+export type CallRefusal = 'no_voice' | 'unknown_voice' | 'no_room' | 'busy' | 'failed' | 'paused' | 'unknown_call' | 'out_of_step';
+/**
  * A call's request, or its reply.
  */
 export type CallSide = 'request' | 'reply';
+/**
+ * What a call is doing.
+ */
+export type CallState = {
+    readonly state: 'getting_ready';
+} | {
+    readonly state: 'listening';
+} | {
+    readonly state: 'working';
+} | {
+    readonly state: 'speaking';
+} | {
+    readonly state: 'over';
+    /**
+     * Why.
+     */
+    readonly why: CallOver;
+};
+/**
+ * What the page is told of its call.
+ */
+export type CallUpdate = {
+    /**
+     * The state.
+     */
+    readonly now: CallState;
+    readonly told: 'state';
+} | {
+    /**
+     * What became of them.
+     */
+    readonly became: HeardWords;
+    readonly told: 'heard';
+    /**
+     * The words.
+     */
+    readonly words: string;
+} | {
+    /**
+     * Its samples, 16-bit and little-endian, 24,000 a second, one
+     * channel, base64: at most [`CALL_SOUND_BYTES`] of them.
+     */
+    readonly data: string;
+    /**
+     * Its place in the call: one past the last one's, from 0.
+     */
+    readonly seq: number;
+    readonly told: 'speech';
+} | {
+    readonly told: 'hush';
+};
 /**
  * Name of a capability an agent may request from a broker.
  *
@@ -1065,6 +1130,12 @@ export type ChatMessage = {
      * too. Never read from the text.
      */
     readonly run?: string | null;
+    /**
+     * Whether the owner said it in a call, and these are the words their
+     * voice was turned into (v50). The broker's own word: no message an
+     * app or a channel sends carries it.
+     */
+    readonly spoken?: boolean;
     /**
      * Plain text. The UI renders it as text, never as markup.
      */
@@ -2099,6 +2170,10 @@ export type HarnessNetworkUse = {
  * How a harness run ended.
  */
 export type HarnessOutcome = 'done' | 'needs_clarification' | 'failed' | 'timed_out' | 'refused';
+/**
+ * What became of what the owner said.
+ */
+export type HeardWords = 'sent' | 'spoken_over' | 'not_taken';
 /**
  * A schedule's fire held for the owner, until they resolve or retry it.
  *
@@ -6818,6 +6893,44 @@ export type UiAction = {
      */
     readonly upload_id: string;
 } | {
+    readonly action: 'start_call';
+    /**
+     * The chat.
+     */
+    readonly chat_id: string;
+    /**
+     * The voice that reads the answers, by its name; the one the
+     * broker picks when it's left out.
+     */
+    readonly voice?: string | null;
+} | {
+    readonly action: 'call_sound';
+    /**
+     * The call, as its start answered.
+     */
+    readonly call_id: string;
+    /**
+     * Its samples, 16-bit and little-endian, 16,000 a second, one
+     * channel, base64: at most [`CALL_SOUND_BYTES`] of them.
+     */
+    readonly data: string;
+    /**
+     * Its place: one past the last one's.
+     */
+    readonly seq: number;
+} | {
+    readonly action: 'stop_speaking';
+    /**
+     * The call.
+     */
+    readonly call_id: string;
+} | {
+    readonly action: 'end_call';
+    /**
+     * The call.
+     */
+    readonly call_id: string;
+} | {
     readonly action: 'list_inbox';
 } | {
     readonly action: 'remove_inbox_file';
@@ -7184,6 +7297,24 @@ export type UiActionResult = {
      */
     readonly chat_id: string;
     readonly result: 'nothing_to_continue';
+} | {
+    /**
+     * Its id.
+     */
+    readonly call_id: string;
+    readonly result: 'call_started';
+} | {
+    /**
+     * The call.
+     */
+    readonly call_id: string;
+    readonly result: 'call_taken';
+} | {
+    /**
+     * Why.
+     */
+    readonly reason: CallRefusal;
+    readonly result: 'call_refused';
 } | {
     /**
      * The most bytes a part carries.
@@ -7644,6 +7775,16 @@ export type UiResponse = {
      */
     readonly result: UiActionResult;
     readonly type: 'action_result';
+} | {
+    /**
+     * The call, as its start answered.
+     */
+    readonly call_id: string;
+    readonly type: 'call';
+    /**
+     * The news.
+     */
+    readonly update: CallUpdate;
 };
 /**
  * The memories in one of the store's scopes.

@@ -859,7 +859,8 @@ mod tests {
         let started = Instant::now();
         let failed = commands.send(&BrowserCommand::Snapshot).unwrap_err();
         assert!(failed.starts_with("no answer from the browser"), "{failed}");
-        assert!(started.elapsed() >= Duration::from_millis(300));
+        // A socket's wait counts in the kernel's ticks, and can end a little early.
+        assert!(started.elapsed() >= Duration::from_millis(250));
         assert!(started.elapsed() < Duration::from_secs(3), "at its wait");
         assert!(commands.send(&BrowserCommand::Snapshot).is_err());
         quiet.join().unwrap();

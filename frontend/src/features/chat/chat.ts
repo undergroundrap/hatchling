@@ -14,6 +14,7 @@ import { browserMessageCard } from '../browser/session.js';
 import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
+import { callButton } from './call.js';
 import { fileSendRows, giveFile, offersFiles } from './file-in.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
 import type { AppContext } from '../../app/context.js';
@@ -141,6 +142,22 @@ function openSecure(ctx: AppContext, messageId: string, service: string): void {
     const ref = ctx.dialogs.open('Secure entry', body);
     body.append(button('Complete sample handoff', () => { void ctx.run({ type: 'message.secure-complete', id: messageId }); ref.close(); }, { variant: 'primary', icon: 'shield' }));
 }
+/** Makes the message box as high as its words. What's around it keeps its height meanwhile, or the chat above would move. */
+function fit(input: HTMLTextAreaElement): void {
+    const area = input.closest<HTMLElement>('.composer-area');
+    if (area)
+        area.style.height = `${area.offsetHeight}px`;
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+    if (area)
+        area.style.height = '';
+}
+/** As high as its draft, once it's on the page and can be measured. */
+export function fitComposer(root: HTMLElement): void {
+    const input = root.querySelector<HTMLTextAreaElement>('#message-input');
+    if (input?.value)
+        fit(input);
+}
 function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     if (readOnly)
         return h('div', { class: 'composer-area' }, renderTaskApprovalQueue(ctx) ?? domainApprovalNotice(ctx), h('div', { class: 'read-only-composer' }, icon('lock', 18), h('span', {}, 'Continue this conversation in its messaging app.')), h('p', { class: 'composer-caption' }, 'Messages, service updates and purchase reviews stay in this connector chat.'));
@@ -149,8 +166,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     input.value = ctx.ui.draft;
     input.addEventListener('input', () => {
         ctx.ui.draft = input.value;
-        input.style.height = 'auto';
-        input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+        fit(input);
         ctx.saveComposer();
         updateComposer();
     });
@@ -224,15 +240,10 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         sendButton.title = ctx.delivery.blockedReason(ctx.ui.chatId) || (ctx.delivery.connection.kind !== 'ready' ? 'Queue message until the connection returns' : 'Send message');
         microphone.hidden = false;
     };
-    // A real install takes a file in the chats that take one, and has no voice yet.
-    form.append(...(offersFiles(ctx) ? [attach] : []), input, sendButton, stopButton, ...(ctx.state.mode === 'live' ? [] : [microphone]));
+    // A real install takes a file in the chats that take one, and a call in the main chat.
+    const call = callButton(ctx);
+    form.append(...(offersFiles(ctx) ? [attach] : []), input, sendButton, stopButton, ...(ctx.state.mode === 'live' ? call === null ? [] : [call] : [microphone]));
     updateComposer();
-    requestAnimationFrame(() => {
-        if (input.isConnected && input.value) {
-            input.style.height = 'auto';
-            input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
-        }
-    });
     const area = h('div', { class: 'composer-area' });
     const notice = outboxNotice(ctx);
     if (notice)

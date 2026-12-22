@@ -165,8 +165,14 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::RemoveInboxFile { .. }
         | UiAction::BeginFileOut { .. }
         | UiAction::FileOutPart { .. }
-        | UiAction::RemoveLibraryFile { .. } => true,
-        UiAction::OpenArtifact { .. }
+        | UiAction::RemoveLibraryFile { .. }
+        | UiAction::StartCall { .. }
+        | UiAction::StopSpeaking { .. }
+        | UiAction::EndCall { .. } => true,
+        // A call left on sends silence for as long as it's open: the owner
+        // is there once words of theirs are heard, not before.
+        UiAction::CallSound { .. }
+        | UiAction::OpenArtifact { .. }
         | UiAction::ListDecisions {}
         | UiAction::ListCovered {}
         | UiAction::ReadUsage {}

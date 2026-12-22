@@ -14,6 +14,10 @@ use std::io::{IsTerminal as _, Write};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use crate::doctor::{SERVICE_SETTINGS, is_program, service_cell_cgroup};
+use crate::environment as env;
+use crate::service_settings::read_trusted;
+use crate::speech_cell::speech_program;
 use crate::speech_files::{self, Home, MODELS, SPEECH_DIR, SpeechFile, Stands};
 use crate::windows_setup::here;
 
@@ -51,6 +55,15 @@ pub fn voice_main(args: &[String]) -> ExitCode {
         speech_files::fetched_by(Command::new(this), file, part, said)
     };
     let done = needs_root(word, hatchling_sys::euid())
+        .and_then(|()| {
+            needs_program(
+                word,
+                &|key| std::env::var(key).ok(),
+                Path::new(SERVICE_SETTINGS),
+                hatchling_sys::euid(),
+                &service_cell_cgroup,
+            )
+        })
         .and_then(|()| files.run(word, &mut fetch, live, &mut out));
     match done {
         Ok((code, said)) => {
@@ -76,6 +89,52 @@ fn needs_root(word: &str, user: u32) -> Result<(), String> {
     Err(format!(
         "its files are kept where only root can change them, so run it as root: sudo hatchling-broker {VOICE} {word}"
     ))
+}
+
+/// Refuses an `on` that would fetch what nothing here could use: the models are
+/// hundreds of megabytes, and it takes the program that hears and speaks to
+/// make a call, and a cgroup for its cells. `get` is the environment's
+/// settings, and `service` is the service's, which `owner` has to own. The
+/// service's unit may give its cells the cgroup that `unit` finds.
+///
+/// # Errors
+///
+/// What's missing, and that nothing was fetched.
+fn needs_program(
+    word: &str,
+    get: &impl Fn(&str) -> Option<String>,
+    service: &Path,
+    owner: u32,
+    unit: &dyn Fn() -> Option<String>,
+) -> Result<(), String> {
+    if word != "on" {
+        return Ok(());
+    }
+    let mut program = speech_program(get).map_err(|error| error.to_string())?;
+    if program.is_none() && service.exists() {
+        let settings = read_trusted(service, owner)
+            .map_err(|unread| format!("{}\n{}", unread.what, unread.fix))?;
+        program =
+            speech_program(|key| settings.get(key).cloned()).map_err(|error| error.to_string())?;
+        if program.is_some()
+            && !settings.contains_key(env::HATCHLING_CELL_CGROUP.name)
+            && unit().is_none()
+        {
+            return Err(String::from(
+                "nothing was fetched: no calls can be made on this machine. What hears and speaks needs a cgroup of its own, and cells here are held by process limits alone",
+            ));
+        }
+    }
+    match program {
+        Some(program) if is_program(&program) => Ok(()),
+        Some(program) => Err(format!(
+            "nothing was fetched: {}, which HATCHLING_SPEECH names, isn't there or isn't a program, so no call could be made with the models",
+            program.display()
+        )),
+        None => Err(String::from(
+            "nothing was fetched: this install can't make calls. It has no program that hears and speaks (HATCHLING_SPEECH isn't set)",
+        )),
+    }
 }
 
 /// The code to end with when `word` couldn't be done. For `status` it's 2, as
@@ -141,7 +200,7 @@ impl Files<'_> {
         Ok((
             0,
             format!(
-                "The speech models are in place, in {}. Calls are still being built, so nothing uses them yet.\nTo take them away: sudo hatchling-broker {VOICE} off",
+                "The speech models are in place, in {}. To talk with Hatchling, press Call in the app's chat; this says whether calls can be made here: sudo hatchling-broker doctor\nTo take them away: sudo hatchling-broker {VOICE} off",
                 self.home.dir.display()
             ),
         ))

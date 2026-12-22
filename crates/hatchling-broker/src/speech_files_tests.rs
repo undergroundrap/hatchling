@@ -233,6 +233,23 @@ fn a_link_or_a_file_with_another_mode_is_replaced() {
     }
 }
 
+/// A call needs every file there, each as long as it should be.
+#[test]
+fn the_files_are_there_when_each_is_as_long_as_it_should_be() {
+    let dir = Dir::new("there");
+    let there = || all_there(&dir.0, &[HELLO, WORLD]);
+    dir.write("hello.onnx", b"hello");
+    assert!(!there(), "one is missing");
+    dir.write("world.onnx", b"worl");
+    assert!(!there(), "one is cut short");
+    dir.write("world.onnx", b"world");
+    assert!(there());
+    dir.write("other", b"world");
+    std::fs::remove_file(dir.0.join("world.onnx")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("other"), dir.0.join("world.onnx")).unwrap();
+    assert!(!there(), "one is a link");
+}
+
 /// Only what isn't there is missing: what can't be looked at is said.
 #[test]
 fn what_cant_be_looked_at_isnt_missing() {
