@@ -20,7 +20,7 @@ function nowSeconds(): number {
 }
 function stepCard(ctx: AppContext, step: SetupStep, number: number): HTMLElement {
     const mark = step.status === 'done' ? icon('check', 16) : h('span', {}, step.status === 'skipped' ? '–' : String(number));
-    const card = h('section', { class: `setup-step is-${step.status}`, 'aria-label': step.title }, h('span', { class: 'setup-mark', 'aria-label': STEP_STATUS[step.status] }, mark), h('div', { class: 'setup-step-body' }, h('h2', {}, step.title), h('p', {}, step.said)));
+    const card = h('section', { class: `setup-step is-${step.status}`, 'aria-label': step.title }, h('span', { class: 'setup-mark', role: 'img', 'aria-label': STEP_STATUS[step.status] }, mark), h('div', { class: 'setup-step-body' }, h('h2', {}, step.title), h('p', {}, step.said)));
     const body = card.querySelector('.setup-step-body');
     const [only] = step.commands;
     if (step.commands.length > 1)

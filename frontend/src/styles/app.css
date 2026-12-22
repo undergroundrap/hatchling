@@ -10,6 +10,8 @@ button { border: 0; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+/* A scrolled area ends where the one around it cuts its ring off. */
+:is(.settings-pane, .dock-body, .chat-scroll):focus-visible { outline-offset: -2px; }
 input, select, textarea { min-width: 0; border: 1px solid var(--border-strong); background: var(--surface); padding: 10px 12px; border-radius: 10px; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type='checkbox'] { accent-color: var(--primary); width: 18px; height: 18px; }

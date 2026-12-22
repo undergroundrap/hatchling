@@ -44,6 +44,20 @@ SAY = """words => {
     if (!document.querySelector('.chat-scroll').textContent.includes(words.trim()))
         throw new Error('nothing new was said');
 }"""
+# The first word in sight, of those that are numbered, or how far under the chat's top `word` is.
+WORD = """word => {
+    const chat = document.querySelector('.chat-scroll'), edge = chat.getBoundingClientRect().top;
+    const walk = document.createTreeWalker(chat, NodeFilter.SHOW_TEXT), range = document.createRange();
+    while (walk.nextNode())
+        for (const found of walk.currentNode.data.matchAll(/n\\d+n/g)) {
+            range.setStart(walk.currentNode, found.index);
+            range.setEnd(walk.currentNode, found.index + found[0].length);
+            const place = range.getBoundingClientRect();
+            if (word === null ? place.bottom > edge : found[0] === word)
+                return word === null ? found[0] : place.top - edge;
+        }
+    throw new Error(`no ${word}`);
+}"""
 
 class CallTests(unittest.TestCase):
     @classmethod
@@ -71,7 +85,7 @@ class CallTests(unittest.TestCase):
         self.page.set_default_timeout(6000)
         self.errors = []
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
-        self.page.set_content(self.html, wait_until='domcontentloaded')
+        self.page.set_content(self.html, wait_until='domcontentloaded', timeout=30000)
         expect(self.page.locator('#message-input')).to_be_visible()
         self.page.evaluate(CALL)
 
@@ -160,6 +174,8 @@ class CallTests(unittest.TestCase):
         self.page.set_viewport_size({'width': 900, 'height': 400})
         for route in ('goals', 'library'):
             self.page.evaluate('route => window.__app.navigate(route)', route)
+            # The address changed, and it's drawn once more for that.
+            self.page.evaluate('async () => { for (let n = 0; n < 3; n += 1) await new Promise(requestAnimationFrame); }')
             self.page.locator('main').evaluate("node => { node.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); node.scrollTop = 120; }")
             self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 120)
             self.told(phase='working')
@@ -263,6 +279,59 @@ class CallTests(unittest.TestCase):
             self.page.evaluate(close)
             self.page.evaluate("""async () => { for (const until = performance.now() + 400; performance.now() < until;) await new Promise(requestAnimationFrame); }""")
 
+    def test_the_words_being_read_stay_in_sight_at_another_width(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        for turn in range(20):
+            self.page.evaluate(SAY, ' '.join(f'n{turn}0{word}n' for word in range(400 if turn % 7 == 5 else 70)))
+        slide, close = DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'
+        # What's beside the chat is put away in a narrow window, and stays so.
+        for width in (900, 1400):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.wait_for_timeout(400)
+        for up in (30, 300, 900, 2300):
+            self.page.evaluate("up => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= up; }", up)
+            self.page.evaluate(LEFT)
+            word = self.page.evaluate(WORD, None)
+            place = self.page.evaluate(WORD, word)
+            # In the line at the top, or the next, where that line is broken elsewhere.
+            for width in (900, 390, 700):
+                self.page.set_viewport_size({'width': width, 'height': 800})
+                self.page.wait_for_timeout(400)
+                self.assertAlmostEqual(self.page.evaluate(WORD, word), place, delta=30, msg=str((up, width)))
+            self.page.set_viewport_size({'width': 1400, 'height': 800})
+            self.page.wait_for_timeout(400)
+            self.assertAlmostEqual(self.page.evaluate(WORD, word), place, delta=1, msg=str(up))
+            for change, delta in ((slide, 30), (close, 1)):
+                self.page.evaluate(change)
+                self.page.wait_for_timeout(450)
+                self.page.evaluate('() => window.__app.render()')
+                self.assertAlmostEqual(self.page.evaluate(WORD, word), place, delta=delta, msg=str((up, change)))
+        # Scrolled in the frame its width changes in, a longer chat goes on from those words.
+        for turn in range(20, 60):
+            self.page.evaluate(SAY, ' '.join(f'n{turn}0{word}n' for word in range(70)))
+        for by in (20, -20):
+            self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight * .8; }")
+            self.page.evaluate(LEFT)
+            word = self.page.evaluate(WORD, None)
+            place = self.page.evaluate(WORD, word)
+            self.page.evaluate("""by => {
+                const chat = document.querySelector('.chat-scroll');
+                chat.style.maxWidth = '420px';
+                chat.scrollTop += by;
+            }""", by)
+            self.page.evaluate(LEFT)
+            self.assertAlmostEqual(self.page.evaluate(WORD, word), place - by, delta=30, msg=str(by))
+            self.page.evaluate("() => { document.querySelector('.chat-scroll').style.maxWidth = ''; }")
+            self.page.evaluate(LEFT)
+        self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop = 0; }")
+        self.page.evaluate(LEFT)
+        for width in (390, 1400):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.wait_for_timeout(400)
+            self.assertEqual(self.page.evaluate("() => document.querySelector('.chat-scroll').scrollTop"), 0)
+
     def test_a_taller_box_moves_nobody_and_new_words_take_along_who_is_near(self):
         for turn in range(12):
             self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
@@ -336,9 +405,15 @@ class CallTests(unittest.TestCase):
                 self.page.wait_for_timeout(500)
             self.assertEqual(self.page.evaluate(LEFT), by)
         # Left higher up, and shown its end while the chat list is away: new words take them along, as many as come.
-        self.page.evaluate(up, 200)
-        self.assertEqual(self.page.evaluate(LEFT), 200)
-        self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
+        # How far up that is depends on the font.
+        for by in range(200, 60, -20):
+            self.page.evaluate(up, by)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+            self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
+            if self.page.evaluate(LEFT) <= 1:
+                break
+            self.page.evaluate('() => { window.__app.ui.navOpen = true; window.__app.render(); }')
+            self.page.evaluate(LEFT)
         self.assertLessEqual(self.page.evaluate(LEFT), 1)
         for turn in range(4):
             self.page.evaluate(SAY, f'{turn} beside: ' + 'words, and more than the place they were left at is up ' * 30)

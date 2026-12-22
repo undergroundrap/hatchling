@@ -57,7 +57,7 @@
 .data-navigation-row + .data-navigation-row { border-top: 1px solid var(--border-strong); }
 .data-navigation-row > svg { color: var(--context-muted); flex-shrink: 0; }
 .data-reset-card { padding: 0 18px; }
-.data-reset-card .button.danger { width: 100%; justify-content: flex-start; padding: 18px 0; color: #ff5268; background: none; font-size: calc(14px * var(--ui-scale, 1)); font-weight: 400; }
+.data-reset-card .button.danger { width: 100%; justify-content: flex-start; padding: 18px 0; color: var(--danger); background: none; font-size: calc(14px * var(--ui-scale, 1)); font-weight: 400; }
 .data-advanced { margin-top: 2px; font-size: calc(12px * var(--ui-scale, 1)); color: var(--context-muted); }
 .data-advanced summary { cursor: pointer; }
 /* Persistent right workspace; no backdrop and no nested artifact modal. */

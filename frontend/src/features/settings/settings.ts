@@ -6,7 +6,7 @@ import { clearDocumentDrafts } from '../library/markdown-editor.js';
 import { icon } from '../../components/icons.js';
 import { generalTab } from './general.js';
 import type { AppContext } from '../../app/context.js';
-import { h, replacePreservingFocus, valueOf } from '../../components/dom.js';
+import { h, replacePreservingFocus, scrolledByKeyboard, valueOf } from '../../components/dom.js';
 import { button, field, markdown, selectField, textareaField, toggle } from '../../components/ui.js';
 import { channelsTab, devicesTab, settingIcons } from './trust-tabs.js';
 import { connectorsTab, walletTab } from './connections.js';
@@ -58,7 +58,14 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
         const nested: SettingsNavigation = { detail, id: detailId,
             refresh: () => refresh(),
-            open: (next, id = '') => { history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0 }); detail = next; detailId = id; refresh(0); },
+            open: (next, id = '') => {
+                history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0 });
+                detail = next;
+                detailId = id;
+                refresh(0);
+                if (!layout.contains(document.activeElement))
+                    layout.querySelector<HTMLElement>('.settings-pane h2')?.focus({ preventScroll: true });
+            },
             back: () => { const previous = history.pop(); detail = previous?.detail ?? ''; detailId = previous?.id ?? ''; refresh(previous?.top ?? 0); requestAnimationFrame(() => layout.querySelector<HTMLElement>('.settings-pane h2')?.focus({ preventScroll: true })); },
         };
         const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' }, h('h2', { class: 'settings-nav-title' }, 'Settings'), ...sections.map((section) => {
@@ -132,6 +139,8 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
                 break;
             default: pane.append(generalTab(ctx, () => refresh()));
         }
+        if (scrolledByKeyboard(pane))
+            pane.setAttribute('aria-label', title);
         replacePreservingFocus(layout, nav, pane);
         pane.scrollTop = scroll;
     };

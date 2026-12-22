@@ -26,7 +26,7 @@ export function renderRail(ctx: AppContext): HTMLElement {
             });
         bindIconMotion(node, ctx.ui.route === area.route && ctx.ui.lastMotionRoute !== ctx.ui.route);
         if (area.route === 'chat' && ctx.state.chats.some((chat) => chat.unread && !chat.archived))
-            node.append(h('span', { class: 'rail-unread', 'aria-label': 'Unread conversations' }));
+            node.append(h('span', { class: 'rail-unread', role: 'img', 'aria-label': 'Unread conversations' }));
         if (ctx.ui.route === area.route)
             node.setAttribute('aria-current', 'page');
         return node;
@@ -50,8 +50,10 @@ export function renderRail(ctx: AppContext): HTMLElement {
     const actions = more.querySelectorAll('.menu-popover > button');
     actions[0]?.append(h('kbd', {}, 'Ctrl+/'));
     actions[0]?.setAttribute('aria-label', 'Keyboard shortcuts');
+    actions[0]?.setAttribute('aria-keyshortcuts', 'Control+/');
     actions[3]?.append(h('kbd', {}, 'Ctrl+,'));
     actions[3]?.setAttribute('aria-label', 'Settings');
+    actions[3]?.setAttribute('aria-keyshortcuts', 'Control+,');
     nav.append(h('div', { class: 'rail-bottom' }, ctx.state.mode === 'live' ? null : iconButton('download', 'Downloads', () => ctx.navigate('library', 'documents')), more));
     ctx.ui.lastMotionRoute = ctx.ui.route;
     return nav;
@@ -93,12 +95,12 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
                 entry.setAttribute('aria-current', 'page');
             const unsent = ctx.delivery.count(chat.id);
             if (unsent)
-                entry.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention(chat.id) ? ' needs-attention' : ''}`, 'aria-label': `${unsent} unsent messages` }, icon(ctx.delivery.attention(chat.id) ? 'warning' : 'clock', 12), String(unsent)));
+                entry.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention(chat.id) ? ' needs-attention' : ''}`, role: 'img', 'aria-label': `${unsent} unsent messages` }, icon(ctx.delivery.attention(chat.id) ? 'warning' : 'clock', 12), String(unsent)));
             entry.title = chat.title;
             entry.id = `chat-link-${encodeURIComponent(chat.id)}`;
             const updated = relativeChatTime(chat.updatedAt, ctx.state.clock);
             const recency = h('time', { class: 'chat-recency', datetime: chat.updatedAt ?? '', 'aria-label': updated ? `Last active ${updated} ago` : 'No recorded time' }, updated);
-            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, chat.unread ? h('span', { class: 'unread-dot', 'aria-label': 'Unread' }) : null,
+            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, chat.unread ? h('span', { class: 'unread-dot', role: 'img', 'aria-label': 'Unread' }) : null,
             // A real install can't rename, pin, archive or delete one yet (#611).
             ctx.state.mode === 'live' ? null : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
                         void ctx.run({ type: 'chat.delete', id: chat.id }).then(result => {
@@ -125,9 +127,9 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
         }
         const mainPending = ctx.delivery.count('main');
         if (mainPending)
-            main?.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention('main') ? ' needs-attention' : ''}`, 'aria-label': `${mainPending} unsent messages` }, icon(ctx.delivery.attention('main') ? 'warning' : 'clock', 12), String(mainPending)));
+            main?.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention('main') ? ' needs-attention' : ''}`, role: 'img', 'aria-label': `${mainPending} unsent messages` }, icon(ctx.delivery.attention('main') ? 'warning' : 'clock', 12), String(mainPending)));
         if (ctx.state.chats.find((chat) => chat.id === 'main')?.unread)
-            main?.append(h('span', { class: 'unread-dot', 'aria-label': 'Unread' }));
+            main?.append(h('span', { class: 'unread-dot', role: 'img', 'aria-label': 'Unread' }));
         sidebar.addEventListener('pointerleave', () => {
             if (window.innerWidth > 800 && !ctx.state.settings.keepChatPanelVisible && !sidebar.contains(document.activeElement) && !sidebar.querySelector('details[open]')) {
                 setChatNavigationOpen(ctx, false);
