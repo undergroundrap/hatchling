@@ -538,11 +538,11 @@ impl Trail {
         let counted = crate::usage::count_asking(&self.usage, request, response, at, ask);
         if let Some((input, output)) = counted {
             // The largest prompt yet: what filled it, from the request the
-            // broker forwarded, never from the cell's word (WO-056).
+            // broker forwarded, never from the cell's word (WO-056). One it
+            // can't read has no parts: a smaller call's aren't its.
             if let Some(read) = input.filter(|read| *read >= self.peak_input_tokens) {
-                if let Some(bytes) = crate::prompt_parts::measure(&request.body) {
-                    self.peak_parts = Some(crate::prompt_parts::split(read, bytes));
-                }
+                self.peak_parts = crate::prompt_parts::measure(&request.path, &request.body)
+                    .map(|bytes| crate::prompt_parts::split(read, bytes));
             }
             self.model_call(input, output);
             // Thinking turned off after a call that thought is the agent's
@@ -2238,17 +2238,27 @@ mod tests {
                 ..hatchling_core::subagent::ContextParts::default()
             })
         );
-        // A call whose body isn't a chat request leaves what was there.
-        let mut unread = Trail::new(None, "session-2", "run-2");
-        unread.count(
-            &hatchling_egress::EgressRequest {
-                body: b"not json".to_vec(),
-                ..request(&smaller)
-            },
-            &reply(50),
-            4,
-        );
-        assert_eq!(parts(&unread), (None, None, None));
+        // One in another API's shape is split by its own: here a Messages
+        // call, whose system prompt isn't one of its messages (WO-066).
+        let messages = serde_json::json!({
+            "system": [{"type": "text", "text": "x".repeat(300)}], "messages": [owner],
+        });
+        let to_messages = hatchling_egress::EgressRequest {
+            path: s("/v1/messages"),
+            ..request(&messages)
+        };
+        trail.count(&to_messages, &reply(3000), 4);
+        let split = parts(&trail).0.unwrap();
+        assert!(split.system > 2000, "{split:?}");
+        assert_eq!(split.system + split.conversation, 3000);
+        // The largest yet, in a body the broker can't read, has no parts:
+        // a smaller one's aren't its.
+        let unread = hatchling_egress::EgressRequest {
+            body: b"not json".to_vec(),
+            ..request(&smaller)
+        };
+        trail.count(&unread, &reply(4000), 5);
+        assert_eq!(parts(&trail).0, None);
     }
 
     /// When the session ends, its summary is written to the activity log

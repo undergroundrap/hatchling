@@ -107,7 +107,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [063](workorder-063-thinking-effort-in-settings.md) | Thinking effort, chosen in Settings | yes | CLOSED |
 | [064](workorder-064-a-calls-progress-as-it-streams.md) | A model call's progress, shown as it streams | yes | DONE |
 | [065](workorder-065-a-site-card-says-what-the-run-read.md) | A site card says what the run had read before it asked | yes | CLOSED |
-| [066](workorder-066-openai-and-anthropic-keys.md) | OpenAI and Anthropic keys, as easily as OpenRouter | yes | IN-PROGRESS |
+| [066](workorder-066-openai-and-anthropic-keys.md) | OpenAI and Anthropic keys, as easily as OpenRouter | yes | CLOSED |
 | [067](workorder-067-code-to-a-standard-by-default.md) | Code to a standard by default: lint, types, measured tests, a second review and a check before done | yes | QUEUED |
 | [068](workorder-068-corrections-and-forgetting.md) | Corrections and forgetting, at the owner's word | yes | CLOSED |
 | [069](workorder-069-memory-with-a-skill-enabled.md) | Memory kept at once with a skill enabled | yes | CLOSED |

@@ -7,8 +7,9 @@ on:
       # Run on everything except pure docs/assets pushes (saves minutes),
       # but always run when a machine-checked doc changes:
       # crates/hatchling-core/tests/local_api_doc.rs reads
-      # docs/local-api.md, and hatchling-dev's arch check reads
-      # docs/dependency-review.md and docs/arch/module-map.md.
+      # docs/local-api.md, hatchling-dev's arch check reads
+      # docs/dependency-review.md and docs/arch/module-map.md, and the
+      # app's security page is made from docs/your-security.md.
       - '**'
       - '!docs/**'
       - '!**.md'
@@ -16,6 +17,7 @@ on:
       - 'docs/local-api.md'
       - 'docs/dependency-review.md'
       - 'docs/arch/module-map.md'
+      - 'docs/your-security.md'
       - 'README.md'
       - 'docs/examples/**'
   # Every pull request, with no path filter: main requires these checks,
@@ -25,6 +27,11 @@ on:
 # Read-only: the gate needs nothing more, and pull requests from forks run it.
 permissions:
   contents: read
+
+# A newer push to a pull request ends the checks of the one before it: they'd hold the machines its own wait for.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -154,6 +161,23 @@ jobs:
           # over to this step or any subsequent step.
           echo $$ | sudo tee /sys/fs/cgroup/hatchling-ci/runner/cgroup.procs > /dev/null
           bash scripts/check.sh
+
+      # A socket's path has a limit, and a temp folder may be in a home:
+      # these failed for anyone whose TMPDIR was long, or under /home
+      # (#1298). One at a time: nextest fails when a name matches no test.
+      - name: Run the tests that depended on the temp folder with a long one in a home
+        if: matrix.toolchain == '1.98.1'
+        run: |
+          TMPDIR="$HOME/$(printf 'long-%.0s' {1..25})"
+          export TMPDIR
+          mkdir "$TMPDIR"
+          for test in \
+            browser_cell::tests::a_browser_cell_without_its_group_is_never_started \
+            cell::tests::a_browser_cell_sees_its_browser_fonts_and_scratch_and_nothing_else \
+            harness::tests::a_manifests_harness_runs_with_its_own_key_companions_and_grant \
+            harness::tests::a_networked_run_is_given_the_pinned_tools_once_checked; do
+            timeout 300 cargo nextest run --workspace --locked --lib -E "test(=$test)"
+          done
 
       - name: Run the static room supervisor prototype under its filter
         env:
@@ -350,7 +374,7 @@ jobs:
       # The room fixtures use real LUKS2/ext4 and a dm-verity SquashFS.
       - name: Install the room kernel fixture tools
         run: |
-          timeout 300 sudo apt-get update -qq
+          bash scripts/ci-apt-update.sh
           timeout 300 sudo apt-get install -y -qq cryptsetup-bin squashfs-tools busybox-static
           timeout 30 sudo modprobe dm_crypt
           timeout 30 sudo modprobe dm_verity
@@ -377,7 +401,7 @@ jobs:
       # As a setup will add it: cryptsetup alone, not its boot-time hooks.
       - name: Install cryptsetup-bin
         run: |
-          timeout 300 sudo apt-get update -qq
+          bash scripts/ci-apt-update.sh
           timeout 300 sudo apt-get install -y -qq cryptsetup-bin
 
       - name: Make, open, mount, rekey and close a room disk, as root
@@ -407,8 +431,17 @@ jobs:
       - name: install.sh checks who built the release when gh can (attested, not, or unchecked)
         run: python3 -m unittest discover -s scripts -p 'test_provenance.py' -v
 
+      - name: install.sh stops before it makes anything where another distro's Hatchling runs
+        run: python3 -m unittest discover -s scripts -p 'test_another_hatchling.py' -v
+
       - name: The Room's git keeps uncommitted changes a command throws away
         run: python3 -m unittest discover -s scripts -p 'test_room_image_git.py' -v
+
+      - name: A script asked what it does, or given an option it doesn't know, does nothing
+        run: python3 -m unittest discover -s scripts -p 'test_script_help.py' -v
+
+      - name: The package lists' update passes over a source not used here, and is tried again
+        run: python3 -m unittest discover -s scripts -p 'test_ci_apt_update.py' -v
 
       # The evaluation harness's checkers against their right and wrong
       # stand-in scripts, offline (WO-045). The release workflow's bench
@@ -913,9 +946,9 @@ jobs:
           chmod 755 "$release"
 
       - name: Install the agent's computer's tools
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends cryptsetup-bin
 
       - name: Try each promise

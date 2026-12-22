@@ -120,7 +120,7 @@ pub(crate) fn brave_at(
     }
     let key = std::str::from_utf8(key)
         .ok()
-        .filter(|key| !key.is_empty() && crate::local::is_field_value(key))
+        .filter(|key| !key.is_empty() && crate::local::is_header_credential(key.as_bytes()))
         .ok_or(SearchError::BadKey)?;
     let destination = origin.destination();
     let addrs =
@@ -350,7 +350,14 @@ mod tests {
             Err(SearchError::Unreachable(FetchError::Unresolved)),
             "a query at the bound is sent"
         );
-        for bad in [&b""[..], b"a\r\nInjected: 1", b"\xff"] {
+        for bad in [
+            &b""[..],
+            b"a\r\nInjected: 1",
+            b"a\n",
+            b"a\r",
+            b"a\0b",
+            b"\xff",
+        ] {
             assert_eq!(search(bad, "q"), Err(SearchError::BadKey));
         }
         let inside = brave_at(

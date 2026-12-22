@@ -1,0 +1,1 @@
+- **An idle Hatchling no longer writes two lines a minute to its log** (part of [#832](https://github.com/undergroundrap/hatchling/issues/832)). Its background clock wrote its state twice a minute and logged each write, about 2,900 lines a day that said nothing. While nothing changes, it now writes once a minute, to note that it's still up, and logs that at debug.

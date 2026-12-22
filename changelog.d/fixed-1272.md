@@ -1,0 +1,1 @@
+- **A message shown cut short says so** ([#1272](https://github.com/undergroundrap/hatchling/issues/1272)). Messages you sent that Hatchling stopped before answering are kept to show you, up to 48 KB together. One too long for what was left was cut, and nothing said that it had been. It now ends with a note that the rest couldn't be kept.

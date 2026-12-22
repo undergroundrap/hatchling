@@ -10,6 +10,10 @@
 #                             matching any cargo-mutants process by name
 #   MUTANT_LOG                a run log to check for the completion line
 #   MUTANT_WATCHDOG_INTERVAL  seconds between checks (default 60)
+case "$*" in
+  -h | --help) sed -n '2,/^case/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+  *[!0-9]*) echo "usage: $0 <expected_total>" >&2; exit 64 ;;
+esac
 cd "${MUTANT_ROOT:-$HOME/workspace/hatchling}" || exit 1
 EXPECTED="${1:-0}"
 INTERVAL="${MUTANT_WATCHDOG_INTERVAL:-60}"

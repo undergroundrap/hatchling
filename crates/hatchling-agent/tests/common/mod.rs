@@ -15,6 +15,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use hatchling_agent::{AgentMessage, BrokerMessage, LogLevel, PROTOCOL_VERSION, PeerUid};
 use hatchling_broker::{
@@ -22,6 +23,16 @@ use hatchling_broker::{
 };
 use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{ChannelResult, SessionRequest, SessionResponse};
+
+/// How long a store's answer is waited for before a test says the broker
+/// stopped answering. Each write waits for the disk, and on a machine busy
+/// writing out a build that has taken more than 10 seconds (#732): this is
+/// for one that never answers, not for a slow one.
+#[allow(
+    dead_code,
+    reason = "only some integration targets wait on a store's answer"
+)]
+pub(crate) const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 
 /// A test's scratch path, file or directory, removed on drop so a
 /// failing assertion cannot leak it.
@@ -99,6 +110,10 @@ pub(crate) enum BrokerBehavior {
         /// The session's token budget, as a run's session has one
         /// (WO-051).
         run_tokens: Option<u64>,
+        /// Where the session's model calls are counted; empty, nowhere.
+        usage: PathBuf,
+        /// The vault's secrets, by name: an allowlisted destination's key.
+        secrets: Vec<(String, &'static str)>,
     },
     /// Run the real broker pipeline with a memory store at `root` and
     /// these grants; vault and egress are empty.
@@ -209,6 +224,21 @@ impl Drop for FixtureBroker {
     }
 }
 
+/// Puts `secrets` in the sealed vault at `root`, or `None` when one can't
+/// be.
+fn keep_secrets(
+    root: &std::path::Path,
+    key: &hatchling_vault::MasterKey,
+    secrets: &[(String, &str)],
+) -> Option<()> {
+    let vault = hatchling_vault::SealedVault::open(root, key).ok()?;
+    for (name, value) in secrets {
+        let secret = hatchling_vault::Secret::new(value.as_bytes().to_vec()).ok()?;
+        vault.store(&name.parse().ok()?, &secret).ok()?;
+    }
+    Some(())
+}
+
 /// Serve one connection, then exit.
 ///
 /// Any anomaly — unreadable HELLO, wrong version, serialization failure —
@@ -231,6 +261,8 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             allowlist,
             grants,
             run_tokens: None,
+            usage: PathBuf::new(),
+            secrets: Vec::new(),
         }
     } else {
         behavior
@@ -408,6 +440,8 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
         allowlist,
         grants,
         run_tokens,
+        usage,
+        secrets,
     } = behavior
     {
         let socket: hatchling_core::SocketPath = match "/tmp/hatchling-fixture-dummy.sock".parse() {
@@ -415,7 +449,7 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             Err(_) => return,
         };
         // Vault root is required by the broker config; the fixture's
-        // own root, discarded on drop (egress tests don't use the vault).
+        // own root, discarded on drop.
         let Some(root) = vault_root else {
             return;
         };
@@ -431,6 +465,7 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
             max_connections: hatchling_broker::DEFAULT_MAX_CONNECTIONS,
             scheduler: hatchling_broker::SchedulerConfig {
                 run_tokens,
+                usage,
                 ..hatchling_broker::SchedulerConfig::disabled()
             },
             log_level: LogLevel::Error,
@@ -455,6 +490,9 @@ fn serve(listener: UnixListener, behavior: BrokerBehavior, vault_root: Option<Pa
         let Ok(key) = hatchling_vault::MasterKey::generate() else {
             return;
         };
+        if keep_secrets(&config.vault.root, &key, &secrets).is_none() {
+            return;
+        }
         let _ = hatchling_broker::serve_connection(
             &server,
             &config,

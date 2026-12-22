@@ -393,6 +393,7 @@ impl Child {
                     self.reaped.store(true, Ordering::SeqCst);
                     return Ok(Some(raw_status(&status)));
                 }
+                // retry-unbounded: it asks without waiting (NOHANG): there's no wait to cut short.
                 Err(rustix::io::Errno::INTR) => {}
                 Err(source) => {
                     return Err(Error::Process {
@@ -416,6 +417,7 @@ impl Child {
             match rustix::process::waitid(WaitId::PidFd(self.pidfd.as_fd()), EXITED_LEFT_TO_REAP) {
                 Ok(status) => return Ok(status.is_some()),
                 Err(rustix::io::Errno::CHILD) => return Ok(true),
+                // retry-unbounded: it asks without waiting (NOHANG): there's no wait to cut short.
                 Err(rustix::io::Errno::INTR) => {}
                 Err(source) => {
                     return Err(Error::Process {
@@ -743,6 +745,7 @@ impl ParentWatch {
             )];
             loop {
                 match rustix::event::poll(&mut fds, -1) {
+                    // retry-unbounded: it waits for as long as the parent lives.
                     Err(rustix::io::Errno::INTR) => {}
                     _ => exit_child(code),
                 }
@@ -1301,6 +1304,7 @@ pub fn reap_as_init(program: &Child) -> i32 {
                     return child_exit_code(i32::try_from(status.as_raw()).unwrap_or(1));
                 }
             }
+            // retry-unbounded: an init waits for as long as its program runs.
             Err(rustix::io::Errno::INTR) => {}
             Ok(None) | Err(_) => return 1,
         }
@@ -1345,6 +1349,7 @@ fn reap_watching(program: &Child, owner: BorrowedFd<'_>, tick: i32) -> Option<i3
         // can keep an ownerless Room running.
         match poll(&mut watched, delay) {
             Ok(_) => {}
+            // retry-unbounded: an init waits for as long as its program runs.
             Err(rustix::io::Errno::INTR) => continue,
             Err(_) => return None,
         }
@@ -2916,6 +2921,11 @@ mod tests {
                 match fork() {
                     Ok(ForkResult::Child) => {
                         drop(read);
+                        // Every fork is also set to die with its parent's
+                        // thread: without that, only the watch can end it.
+                        if rustix::process::set_parent_process_death_signal(None).is_err() {
+                            exit_child(6);
+                        }
                         let Ok(watch) = watch_parent(me) else {
                             exit_child(3)
                         };
