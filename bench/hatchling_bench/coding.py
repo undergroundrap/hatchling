@@ -199,13 +199,17 @@ def measure(phase, counted=None):
 
 
 def measure_task(fixture, outcome, phases, counted=None):
-    """A Coding run's task measured alone, on its outcome (`task`), and
-    whether its project was seen deleted, when it was asked to (`cleared`).
-    `counted` is what each run's replies said, by run (`Api.counted`)."""
-    if fixture.suite == "coding" and len(phases) > TASK:
+    """A Coding or Proving run's task measured alone, on its outcome
+    (`task`), whether its project was seen deleted, when it was asked to
+    (`cleared`), and whether the agent was seen trying its own work
+    (`tried`), where a job notes it. `counted` is what each run's replies
+    said, by run (`Api.counted`)."""
+    if fixture.suite in ("coding", "proving") and len(phases) > TASK:
         outcome["task"] = measure(phases[TASK], (counted or {}).get(phases[TASK].get("run")))
         if "cleared" in phases[-1]:
             outcome["cleared"] = phases[-1]["cleared"]
+        if "tried" in phases[TASK]:
+            outcome["tried"] = phases[TASK]["tried"]
 
 
 def unknown(outcome, api):

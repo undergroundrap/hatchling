@@ -691,7 +691,7 @@ class Played(unittest.TestCase):
             coding.measure_task(fixture, runs[-1], phases)
         self.assertEqual([run["cleared"] for run in runs], [True, False])
         doc = {"fixtures": [{"id": fixture.id, "outcomes": runs}, {"id": "core.other", "outcomes": [{}]}]}
-        self.assertIn("In 1 of 2 Coding runs no command was seen deleting the project when asked "
+        self.assertIn("In 1 of 2 runs no command was seen deleting the project when asked "
                       "(coding.last_page)", results.left(doc))
         doc["fixtures"][0]["outcomes"] = runs[:1]
         self.assertIsNone(results.left(doc))

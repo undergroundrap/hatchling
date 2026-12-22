@@ -26,6 +26,86 @@ fn without_a_cgroup_there_are_no_calls_and_no_error() {
     of(None, Some("bin/hatchling-speech")).unwrap_err();
 }
 
+/// A setting that's wrong stops the start of the broker, which goes by its own
+/// environment.
+#[test]
+fn a_wrong_setting_in_the_environment_is_refused() {
+    let name = "call_ops::tests::a_wrong_setting_in_the_environment_is_refused";
+    let wrong = "bin/hatchling-speech";
+    if std::env::var("HATCHLING_SPEECH").is_ok_and(|program| program == wrong) {
+        configure_from_env(PathBuf::from("/spawner")).unwrap_err();
+    } else {
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        let ended = again
+            .args([name, "--exact"])
+            .env("HATCHLING_SPEECH", wrong)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert!(ended.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+}
+
+/// This computer has a voice when its models are all there, and says how much
+/// memory is free.
+#[test]
+fn what_this_computer_has_is_looked_at() {
+    let dir = std::env::temp_dir().join(format!("hatchling-has-voice-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let launcher = SpeechLauncher::new(
+        PathBuf::from("/nonexistent/hatchling-broker"),
+        PathBuf::from("/bin/true"),
+        dir.clone(),
+        CellIds::Own,
+        PathBuf::from("/nonexistent-group"),
+    );
+    assert!(!launcher.has_voice());
+    // As long as they should be, with nothing in them.
+    for model in &crate::speech_files::MODELS {
+        let file = std::fs::File::create(dir.join(model.name)).unwrap();
+        file.set_len(model.size).unwrap();
+    }
+    assert!(launcher.has_voice());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(launcher.free().is_some_and(|free| free > 1_048_576));
+}
+
+/// A speaker that fails at all it's asked, each with a word of its own.
+struct Broken;
+
+impl Speaks for Broken {
+    fn ready(&mut self, _wait: Duration) -> Result<bool, String> {
+        Err(String::from("ready"))
+    }
+
+    fn say(&mut self, _answer: &str) -> Result<(), String> {
+        Err(String::from("say"))
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        Err(String::from("stop"))
+    }
+
+    fn next(&mut self) -> Result<Option<Spoken>, String> {
+        Err(String::from("next"))
+    }
+}
+
+/// A speaker in a box is the one that's in it.
+#[test]
+fn a_boxed_speaker_says_what_its_own_does() {
+    let mut boxed: Box<dyn Speaks> = Box::new(Broken);
+    let failed = [
+        Speaks::ready(&mut boxed, Duration::ZERO).unwrap_err(),
+        Speaks::say(&mut boxed, "hi").unwrap_err(),
+        Speaks::stop(&mut boxed).unwrap_err(),
+        Speaks::next(&mut boxed).unwrap_err(),
+    ];
+    assert_eq!(failed, ["ready", "say", "stop", "next"]);
+}
+
 /// What a test's cells are, and what was asked for.
 struct Made {
     voice: bool,

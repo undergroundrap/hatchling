@@ -121,6 +121,26 @@ fn a_room_is_known_after_it_was_muted() {
     assert_eq!(call.records(500, 0), []);
     call.records(20, 3000);
     assert!(call.ear.in_turn());
+    // Softly too: before the room is known, what's only just loud isn't it.
+    let mut call = Call::new();
+    call.ear = Ear::default();
+    assert_eq!(call.records(500, 0), []);
+    call.records(20, 300);
+    assert!(call.ear.in_turn());
+}
+
+/// A room that gets louder is known to be by a little with each part, so that a
+/// voice isn't taken for one.
+#[test]
+fn a_louder_room_is_found_slowly() {
+    let mut call = Call::new();
+    call.ear = Ear::default();
+    call.records(1, ROOM);
+    assert_eq!(call.ear.room, Some(403));
+    call.records(1, SPEECH);
+    assert_eq!(call.ear.room, Some(406));
+    call.records(1, ROOM);
+    assert_eq!(call.ear.room, Some(403));
 }
 
 /// Someone who stops just as the minute is up has ended their turn too.
@@ -228,6 +248,39 @@ fn what_wasnt_recorded_doesnt_make_the_rest_late() {
     call.records(150, ROOM);
     call.records(30, SPEECH);
     assert_eq!(call.records(END, ROOM).len(), 2);
+}
+
+/// Sound is still steady with [`APART`] between two pieces, and with [`AHEAD`]
+/// of it early, and not with any more.
+#[test]
+fn sound_is_steady_to_the_very_limit() {
+    let nothing = Duration::ZERO;
+    let more = Duration::from_micros(125);
+    // How long each of the first ones waits, and how much is early by then.
+    for (apart, early, is_steady) in [
+        (APART, nothing, true),
+        (APART + more, nothing, false),
+        (APART, AHEAD, true),
+        (APART, AHEAD + more, false),
+    ] {
+        let mut ear = Ear::default();
+        let start = Instant::now() + Duration::from_secs(100);
+        let mut took = nothing;
+        assert_eq!(ear.steadily(start, start), None);
+        let mut said = None;
+        while took < STEADY {
+            took += apart;
+            // 32 bytes last a millisecond, so `more` is 4 of them.
+            ear.came = u64::try_from((took + early).as_micros() * 32 / 1000).unwrap();
+            let steady = ear.steadily(start, start + took);
+            said = said.or(steady);
+        }
+        assert_eq!(
+            said.is_some(),
+            is_steady,
+            "{apart:?} apart, {early:?} early"
+        );
+    }
 }
 
 /// One piece a little late doesn't make the rest later than it was, whichever
