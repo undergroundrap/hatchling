@@ -2699,7 +2699,7 @@ mod tests {
                 outcome: ScheduleResult::Listed { schedules, .. },
             } = listed
             else {
-                unreachable!("not listed: {listed:?}");
+                unreachable!("not listed");
             };
             schedules
         };

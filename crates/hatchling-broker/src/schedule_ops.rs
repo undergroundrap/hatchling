@@ -4277,11 +4277,11 @@ mod tests {
         let store = SealedScheduleStore::new(&config.scheduler.root, &master);
         let now = Timestamp::from_second(1_790_010_000).unwrap();
         let ask = |op: &ScheduleOp, by| handle_schedule_op(&config, &master, op, now, by);
-        let secret = Some(Ending::Stopped(SentTo::Website));
+        let ending = Some(Ending::Stopped(SentTo::Website));
         for (id, state) in [
             ("sch-lost", OccurrenceState::Unknown { started: true }),
             ("sch-stopped", OccurrenceState::Stopped { started: true }),
-            ("sch-ended", failed_as(secret)),
+            ("sch-ended", failed_as(ending)),
         ] {
             an_agents(&store, id, state);
             let cancel = ScheduleOp::Cancel { id: id.to_owned() };
