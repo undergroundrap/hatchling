@@ -56,21 +56,27 @@ test('a goal reads as the Goals page shows it', () => {
     assert.deepEqual([aside.status, aside.pulse], ['closed', 'Set aside Nov 5, 2026']);
 });
 test('the goals are listed once each time the connection opens, and are empty until then', async () => {
-    const { client, live, changes } = surface([listed(view('g1')), goals({ result: 'off' }), { kind: 'failed', detail: 'gone' }]);
+    const { client, live, changes } = surface([listed(view('g1')), goals({ result: 'off' }), { kind: 'failed', detail: 'gone' }, { kind: 'failed', detail: 'gone' }]);
     assert.deepEqual(live.goals(), []);
+    assert.equal(live.listed(), 'unread');
     client.set('ready');
     client.set('ready');
     await flush();
     assert.deepEqual(client.sent, [{ action: 'manage_goals', op: { op: 'list' } }], 'once while it stays open');
     assert.deepEqual(live.goals().map(goal => goal.id), ['g1']);
     assert.equal(changes(), 1);
-    // A list that doesn't answer with goals leaves them as they were.
+    assert.equal(live.listed(), 'read');
+    // A list that doesn't answer with goals leaves them as they were, and is said not to be read.
     client.set('offline');
     client.set('ready');
     await flush();
-    await live.refresh();
+    assert.equal(live.listed(), 'off');
+    for (const again of [1, 2]) {
+        await live.refresh();
+        assert.equal(live.listed(), 'failed');
+        assert.equal(changes(), 3, `no news the time after: ${again}`);
+    }
     assert.deepEqual(live.goals().map(goal => goal.id), ['g1']);
-    assert.equal(changes(), 1);
 });
 test('setting, changing and closing a goal reads the list again', async () => {
     const saved = goals({ result: 'saved', goal: view('g1') });

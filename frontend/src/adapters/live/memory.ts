@@ -4,6 +4,7 @@
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
 import type { ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
+import { MEMORY_KINDS } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
 import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
@@ -99,13 +100,6 @@ export function entryOf(kept: Kept): MemoryEntry {
         closeness: 0,
     };
 }
-/** Each kind of memory, as the page names it. */
-const KINDS: Readonly<Record<string, string>> = {
-    owner: 'About you',
-    guidance: 'How you want it to work',
-    work: 'About your work',
-    pointer: 'Where something is',
-};
 /** A day, as the page says it. */
 function dayOf(secs: number): string {
     return new Date(secs * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -203,7 +197,7 @@ function originOf(kept: Kept): string {
 /** What the Memory page says of a kept memory beyond its words. */
 export function detailOf(kept: Kept): MemoryDetail {
     return {
-        kind: kept.kind ? KINDS[kept.kind] ?? null : null,
+        kind: MEMORY_KINDS.find(each => each.id === kept.kind)?.label ?? null,
         why: kept.why ?? null,
         howToApply: kept.how_to_apply ?? null,
         description: kept.description ?? null,

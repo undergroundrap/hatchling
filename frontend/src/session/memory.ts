@@ -4,6 +4,18 @@
 // confirmed, and whether the owner is asked if it's still so. Confirming is
 // never a Command: only the owner's own click on the page does it.
 import type { CommandResult } from '../protocol/models.js';
+/** A kind of memory Hatchling records. */
+export type MemoryKind = 'owner' | 'guidance' | 'work' | 'pointer';
+/** Each kind of memory, as the page names it, in the page's order. */
+export const MEMORY_KINDS: readonly {
+    readonly id: MemoryKind;
+    readonly label: string;
+}[] = [
+    { id: 'owner', label: 'About you' },
+    { id: 'guidance', label: 'How you want it to work' },
+    { id: 'work', label: 'About your work' },
+    { id: 'pointer', label: 'Where something is' },
+];
 /** One kept memory's details, as the page shows them. */
 export interface MemoryDetail {
     /** What kind of thing it is, in the page's words. */

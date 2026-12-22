@@ -3,7 +3,7 @@
 // set and changed from the Goals page, and closed as reached or set aside. The
 // list is the broker's, never this app's guess: until it answers it is empty.
 import type { CommandResult, Goal } from '../../protocol/models.js';
-import type { GoalsPort } from '../../session/goals.js';
+import type { GoalListView, GoalsPort } from '../../session/goals.js';
 import type { LiveClient } from './client.js';
 import type { GoalOp, GoalResult, GoalView } from './protocol/generated.js';
 /** What each answer to a change says. */
@@ -48,6 +48,7 @@ export class LiveGoals implements GoalsPort {
     readonly #changed: () => void;
     readonly #nextId: () => string;
     #goals: readonly Goal[] = [];
+    #listed: GoalListView = 'unread';
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -59,10 +60,20 @@ export class LiveGoals implements GoalsPort {
     goals(): readonly Goal[] {
         return this.#goals;
     }
+    listed(): GoalListView {
+        return this.#listed;
+    }
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
-        if (outcome?.result !== 'listed')
+        if (outcome?.result !== 'listed') {
+            const listed = outcome?.result === 'off' ? 'off' : 'failed';
+            if (listed === this.#listed)
+                return;
+            this.#listed = listed;
+            this.#changed();
             return;
+        }
+        this.#listed = 'read';
         this.#goals = outcome.goals.map(goalOf);
         this.#changed();
     }
