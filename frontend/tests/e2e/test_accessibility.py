@@ -614,7 +614,7 @@ class AccessibilityTests(unittest.TestCase):
         }""")
         # Closed without a yes, nothing is saved and what was typed stays.
         self.page.keyboard.press('Escape')
-        self.page.wait_for_function("() => document.querySelector('.import-review') === null")
+        self.page.wait_for_function("() => document.querySelector('.import-review') === null && !document.querySelector('.memory-import-dialog [type=submit]').hasAttribute('aria-disabled')")
         self.assertEqual(self.on_review(), [True, None])
         self.assertEqual(self.page.evaluate('() => window.__keeps.asked.map(([, confirm]) => confirm)'), [False])
         self.assertIn('Has two cats.', self.page.evaluate("() => document.querySelector('.memory-import-dialog #field-body').value"))
