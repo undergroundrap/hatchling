@@ -244,8 +244,8 @@ def where(test):
     return any(isinstance(one, ast.expr) and ast.unparse(one) in WHERE for one in ast.walk(test))
 
 
-def named(node):
-    return {getattr(one, "id", None) or getattr(one, "attr", None) for one in ast.walk(node)}
+def names(node):
+    return {one.id for one in ast.walk(node) if isinstance(one, ast.Name)}
 
 
 def clamps(node):
@@ -287,7 +287,7 @@ def turned(node):
         between = 2, node.values[0], node.op, node.values[1]
     elif isinstance(node, ast.BinOp) and type(node.op) in TURNED and not joins(node):
         between = 4, node.left, node.op, node.right
-    elif isinstance(node, ast.Raise) and "NotImplementedError" not in named(node):
+    elif isinstance(node, ast.Raise) and "NotImplementedError" not in names(node):
         return 1, begin, end, r"(?s).+", "pass"
     elif isinstance(node, ast.Return) and node.value and not isinstance(node.value, ast.Constant):
         return 5, begin, end, r"(?s).+", "return None"
