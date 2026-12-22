@@ -258,6 +258,8 @@ test('memory, goals and chats that weren’t read are said not to be searched, a
     for (const memory of ['failed', 'unread'])
         assert.equal(says(empty, { memory }), `Not searched, as Hatchling hasn’t listed them: your memory. ${PART}`, memory);
     assert.equal(says(() => { }, { memory: 'failed' }), `Searched as last read, so newer ones may be missing: your memory. ${PART}`);
+    // Read, and there was none: that's not a list that Hatchling never gave.
+    assert.equal(says(ctx => { empty(ctx); ctx.state.goals = []; ctx.fresh = false; }), `Searched as last read, so newer ones may be missing: files the agent gave you, files you gave the agent, your goals and your memory. ${PART}`);
     // There's none on this install: nothing was missed. The chats are never said to be searched whole.
     assert.equal(says(empty, { memory: 'off', goals: 'off' }), PART);
     assert.equal(says(() => { }, { goals: 'failed' }), `Not searched, as Hatchling hasn’t listed them: your goals. ${PART}`);
@@ -269,17 +271,17 @@ test('memory, goals and chats that weren’t read are said not to be searched, a
 test('what’s said follows the connection as it goes and comes back, and a list is as last read until it’s read again', () => {
     const ctx = app();
     const { unsearched } = search(ctx, 'garden');
-    const older = 'Searched as last read, so newer ones may be missing: files the agent gave you, files you gave the agent and your memory.';
+    const older = 'Searched as last read, so newer ones may be missing: files the agent gave you, files you gave the agent, your goals and your memory.';
     ctx.state.goals = [];
     assert.equal(unsearched(), '');
     ctx.connected('offline');
     assert.equal(nextFrame(), 1);
-    assert.match(unsearched(), /^Not searched, as Hatchling hasn’t listed them: your chats and your goals\. Searched as last read/u);
+    assert.match(unsearched(), /^Not searched, as Hatchling hasn’t listed them: your chats\. Searched as last read/u);
     // Back, and nothing read yet on this connection.
     ctx.fresh = false;
     ctx.connected('ready');
     nextFrame();
-    assert.equal(unsearched(), `Not searched, as Hatchling hasn’t listed them: your goals. ${older} Searched only as far as Hatchling has sent them: your chats.`);
+    assert.equal(unsearched(), `${older} Searched only as far as Hatchling has sent them: your chats.`);
     ctx.fresh = true;
     ctx.changed();
     nextFrame();
@@ -335,6 +337,31 @@ test('a list that arrives while the search is open is searched too, with the key
     // The owner's own typing starts at the top again.
     input.fire('input');
     assert.deepEqual([chosen(), list.scrollTop], [[titles()[0]], 0]);
+});
+test('the one chosen stays in sight when what’s said makes the list shorter, and is left alone otherwise', () => {
+    const ctx = app();
+    const { dialog, input, row, unsearched } = search(ctx, 'garden');
+    const list = findAll(dialog, element => element.getAttribute('id') === 'workspace-search-results')[0];
+    Object.defineProperty(list, 'clientHeight', { get: () => unsearched() ? 100 : 400 });
+    input.fire('keydown', { key: 'ArrowDown' });
+    const chosen = row(options(dialog).find(option => option.getAttribute('aria-selected') === 'true').getAttribute('aria-label'));
+    looked.length = 0;
+    ctx.connected('offline');
+    nextFrame();
+    assert.deepEqual(looked.map(one => one === chosen), [true]);
+    // As tall as it was, or taller again: nothing moves.
+    ctx.changed();
+    nextFrame();
+    ctx.connected('ready');
+    nextFrame();
+    assert.equal(looked.length, 1);
+    // Scrolled away from it by the owner: it isn't brought back.
+    input.fire('keydown', { key: 'ArrowUp' });
+    looked.length = 0;
+    list.scrollTop = 60;
+    ctx.connected('offline');
+    nextFrame();
+    assert.equal(looked.length, 0);
 });
 test('scrolled away from the one chosen, the rows in sight stay where they are', () => {
     const ctx = app({ given: { kind: 'unread' }, inbox: inbox(Array.from({ length: 12 }, (_, at) => ({ name: `00${at + 10}-garden.txt`, bytes: 1 }))) });
