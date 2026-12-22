@@ -144,6 +144,27 @@ export function readable(text: string): string {
     const shown = text.replace(REFERENCE, '');
     return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\nNothing kept yet.\n` : shown;
 }
+/**
+ * The memory each bullet of the document is, in order, by its id: null for
+ * one that names none. A bullet's lines after its first are indented, and
+ * its reference is the last thing in it: whatever a memory's own words say
+ * is before it, and names nothing.
+ */
+export function bulletIds(text: string): readonly (string | null)[] {
+    const bullets: string[] = [];
+    let open = false;
+    for (const line of text.split('\n')) {
+        if (/^[-*•] /u.test(line)) {
+            bullets.push(line);
+            open = true;
+        }
+        else if (open && line.startsWith('  '))
+            bullets.push(`${bullets.pop() ?? ''}\n${line}`);
+        else
+            open = false;
+    }
+    return bullets.map((bullet) => /<!-- m:([a-z]+\/[A-Za-z0-9_-]{1,128}) -->$/u.exec(bullet)?.[1] ?? null);
+}
 /** One source's share of the owner's memory, as the map shows it (WO-062). */
 export interface MemorySourceShare {
     /** Where it came from, in the page's words. */

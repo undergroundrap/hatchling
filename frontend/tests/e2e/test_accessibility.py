@@ -49,6 +49,7 @@ CLEAR = """([wide]) => {
     document.querySelectorAll('#toast-root .toast').forEach(toast => toast.remove());
     app.adapter.call = undefined;
     app.adapter.setup = undefined;
+    app.adapter.memoryDetails = undefined;
     app.adapter.state.mode = 'scripted';
     app.adapter.state.turn = 'idle';
     app.adapter.chatSession.preview('ready', 'reference');
@@ -63,6 +64,13 @@ SETUP = """
     const setup = more => { app.adapter.setup = { current: () => steps(more), refresh: async () => {}, pause: async () => ({ kind: 'paused' }), resume: async () => ({ kind: 'resumed', missed: [] }), setAway: async () => ({ kind: 'set' }), remembers: () => false, remember: () => {} }; };
 """
 CONNECTED = "app.adapter.state.mode = 'live';" + SETUP + "setup({});"
+# The owner's memory, as Hatchling gives it: the side panel's cover, and the file it opens.
+MEMORY = CONNECTED + """
+    app.adapter.memoryDetails = { newest: () => 'Dec 20, 2026', listed: () => 'read', of: () => ({ origin: 'Approved by you', kind: 'About you' }), retry: async () => {}, readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n- Has a cat. <!-- m:user/m2 -->\\n' }) };
+    app.ui.contextOpen = true;
+    app.render();
+"""
+OPEN = "document.querySelector('.cover-memory').click(); return (async () => { while (!document.querySelector('.memory-file-dock')) await new Promise(requestAnimationFrame);"
 CALL = """
     const call = view => { app.adapter.call = { takes: () => true, current: () => view, start() {}, mute() {}, hush() {}, end() {}, dismiss() {} }; app.render(); };
 """
@@ -93,6 +101,10 @@ STATES = {
     'activity': "app.openThread('t-weekend');",
     'document': "app.openArtifact('weekend');",
     'memory document': "app.openMemoryDocument('identity-soul');",
+    'connected, side panel': MEMORY,
+    'connected, memory file': MEMORY + OPEN + " })();",
+    'connected, memory file, beside the chat': MEMORY + OPEN + " document.querySelector('.memory-file-dock [aria-pressed]').click(); })();",
+    'connected, memory file, editing': MEMORY + OPEN + " document.querySelector('.memory-file-dock .document-format-toolbar > .button').click(); })();",
     'browser session': "app.openBrowser('browser-idle');",
     'working': "app.adapter.state.turn = 'working'; app.render();",
     'offline': "app.adapter.chatSession.preview('offline', 'reference');",
@@ -399,7 +411,7 @@ class AccessibilityTests(unittest.TestCase):
     def test_a_redraw_leaves_the_keyboard_where_it_was(self):
         self.open()
         lost = {}
-        for state in ('chat', 'main chat', 'connector chat', 'chat list', 'cards to go through', 'card of several memories', 'side panel', 'side panel, activity', 'side panel, schedule', 'side panel, approvals', 'offline', 'feed', 'ideas', 'goals', 'memory', 'library', 'system files', 'browser', 'schedule', 'notifications', 'setup', 'paused', 'a call'):
+        for state in ('chat', 'main chat', 'connector chat', 'chat list', 'cards to go through', 'card of several memories', 'side panel', 'side panel, activity', 'side panel, schedule', 'side panel, approvals', 'connected, side panel', 'offline', 'feed', 'ideas', 'goals', 'memory', 'library', 'system files', 'browser', 'schedule', 'notifications', 'setup', 'paused', 'a call'):
             self.reach(state)
             went = self.page.evaluate("""() => {
                 const lost = [], all = () => [...document.querySelectorAll('#app :is(button, summary, input, select, textarea, a[href], [tabindex="0"]):not([disabled])')].filter(node => node.checkVisibility() && !node.closest('[inert], .menu-popover'));

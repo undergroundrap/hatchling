@@ -5,6 +5,8 @@
 // forgetting. Over a minimal DOM that records listeners.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+/** What the covers' art animated, in order. */
+const animated = [];
 class FakeNode {
     childNodes = [];
     append(...nodes) { this.childNodes.push(...nodes.filter(node => node !== null && node !== undefined)); }
@@ -33,6 +35,11 @@ class FakeElement extends FakeNode {
     remove() { }
     focus() { }
     setSelectionRange() { }
+    animate() {
+        const animation = { playState: 'running', play() { }, pause() { }, cancel() { } };
+        animated.push(this);
+        return animation;
+    }
     showModal() { }
     close() { this.fire('close'); }
     fire(name) {
@@ -45,7 +52,11 @@ class FakeElement extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.HTMLElement = FakeElement;
 globalThis.requestAnimationFrame = () => 0;
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
+globalThis.matchMedia = () => ({ matches: false, addEventListener() { } });
+globalThis.IntersectionObserver = class {
+    observe() { }
+};
+globalThis.document = { hidden: false, addEventListener() { }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderIdentity } = await import('../../dist/app/features/context/identity.js');
 const { DialogManager } = await import('../../dist/app/components/dialog.js');
 const { markdown } = await import('../../dist/app/components/markdown.js');
@@ -60,14 +71,18 @@ const findAll = (node, predicate, out = []) => {
     return out;
 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
+/** A memory as it's listed, with where it came from. */
+const listed = (id, body, origin) => ({ entry: { id, kind: 'memory', title: body, body, date: '', closeness: 0 }, origin });
+const KEPT = [listed('user/m2', 'Pepper is the owner\'s cat.', 'Approved by you'), listed('user/m1', 'The owner lives in York.', 'Asked to remember in your chat')];
 const DOCUMENT = '# Memory\n\n## About you\n\n- Pepper is the owner\'s cat. <!-- m:user/m2 -->\n- The owner lives in York. <!-- m:user/m1 -->\n';
 /** The identity panel as `mode`, its memory port reading `read`. */
-function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 'v1' }, newest = 'Nov 29, 2026', soul = false, saves = [], answers = [] } = {}) {
+function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 'v1' }, newest = 'Nov 29, 2026', soul = false, saves = [], answers = [], kept = KEPT, later = kept } = {}) {
     const asked = [];
     const saved = [];
     const confirms = [];
     const opened = [];
     let current = read;
+    let known = kept;
     const toasts = [];
     const runs = [];
     const docks = [];
@@ -76,12 +91,20 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         newest: () => newest,
         readDocument: () => { asked.push('document'); return Promise.resolve(current); },
         memoryDocument: () => read,
+        listed: () => known === null ? 'unread' : 'read',
+        of: id => { const found = known?.find(memory => memory.entry.id === id); return found ? { origin: found.origin, kind: 'About you' } : undefined; },
+        retry: () => { asked.push('retry'); keep(later); return Promise.resolve(); },
         saveDocument: (text, version, confirm) => {
             saved.push([text, version, confirm]);
             const next = saves.shift();
             assert.ok(next, `no answer scripted for a save of ${version}, ${confirm}`);
             return Promise.resolve(next);
         },
+    };
+    const keep = next => {
+        known = next;
+        if (mode === 'live')
+            ctx.state.memory = (next ?? []).map(memory => memory.entry);
     };
     const memory = soul ? [{ id: 'identity-soul', kind: 'memory', title: 'SOUL', body: 'x', date: 'Sep 1', closeness: 0 }, { id: 'identity-memory', kind: 'memory', title: 'MEMORY', body: 'Sample.', date: 'Sep 2', closeness: 0 }] : [];
     const ctx = {
@@ -103,8 +126,8 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
             },
         },
         dock: {
-            open: (title, root, className) => {
-                docks.push({ title, root, className });
+            open: (title, root, className, onClose, options) => {
+                docks.push({ title, root, className, options });
                 const element = new FakeElement('section');
                 element.querySelector = selector => selector === '.dock-header-actions' ? actions : null;
                 return { element, close() { } };
@@ -112,7 +135,8 @@ function panel({ mode = 'live', read = { kind: 'read', text: DOCUMENT, version: 
         },
         render() { },
     };
-    return { root: renderIdentity(ctx), asked, toasts, runs, docks, actions, saved, confirms, opened, ctx, reads: (next) => { current = next; } };
+    keep(kept);
+    return { root: renderIdentity(ctx), keep, asked, toasts, runs, docks, actions, saved, confirms, opened, ctx, reads: (next) => { current = next; } };
 }
 const covers = root => findAll(root, element => element.tagName === 'button' && String(element.getAttribute('class')).includes('identity-cover'));
 test('connected, the MEMORY cover opens the owner\'s memory, read from Hatchling, without its references', async () => {
@@ -134,6 +158,84 @@ test('connected, the MEMORY cover opens the owner\'s memory, read from Hatchling
     assert.match(shown, /About this file\./);
     assert.doesNotMatch(shown, /m:user/);
     assert.equal(shown.split('<!--').length, 2, 'only the note about the file mentions them');
+});
+test('the file opens over the whole page, and says what it is, who changes it, and that this isn\'t in it', async () => {
+    const { root, docks } = panel();
+    covers(root)[0].fire('click');
+    await flush();
+    assert.deepEqual(docks[0].options, { expanded: true, preserveRail: true });
+    const about = findAll(docks[0].root, element => element.getAttribute('class') === 'document-about')[0];
+    assert.match(text(about), /^About this file\. This is your memory: what Hatchling keeps about you/);
+    assert.match(text(about), /You can change it here at any time/);
+    assert.match(text(about), /The agent can’t edit this file\. It can ask to keep or forget something/);
+    assert.match(text(about), /This note is not part of the file\.$/);
+});
+const origins = root => findAll(root, element => element.getAttribute('class') === 'memory-origin').map(text);
+const items = root => findAll(root, element => element.tagName === 'li').map(text);
+test('each memory in the file says where it came from, which isn\'t part of it', async () => {
+    const { root, docks, asked, runs, actions } = panel();
+    covers(root)[0].fire('click');
+    await flush();
+    assert.deepEqual(items(docks[0].root), ['Pepper is the owner\'s cat.Approved by you', 'The owner lives in York.Asked to remember in your chat']);
+    assert.deepEqual(asked, ['document'], 'all of them known: nothing read again');
+    findAll(actions, element => element.tagName === 'button' && /Download Markdown/.test(text(element)))[0].fire('click');
+    assert.doesNotMatch(runs[0].body, /Approved by you|Asked to remember/);
+    findAll(actions.placedBefore[0], element => element.tagName === 'button' && /Edit document/.test(text(element)))[0].fire('click');
+    assert.equal(findAll(docks[0].root, element => element.tagName === 'textarea')[0].value, DOCUMENT);
+});
+test('a memory the app wasn\'t told of is read, and one it can\'t read says so', async () => {
+    const known = [KEPT[0]];
+    for (const [later, said] of [[KEPT, 'Asked to remember in your chat'], [known, 'Hatchling couldn’t read where this came from']]) {
+        const { root, docks, asked } = panel({ kept: known, later });
+        covers(root)[0].fire('click');
+        await flush();
+        assert.deepEqual(asked, ['document', 'retry']);
+        assert.deepEqual(origins(docks[0].root), ['Approved by you', said]);
+    }
+});
+test('once saved, or shown as it is now over an edit, the file says where each memory came from', async () => {
+    const told = [...KEPT, listed('user/m3', 'x', 'Written by you in your MEMORY file')];
+    const now = '# Memory\n\n## About you\n\n- Rook is the dog. <!-- m:user/m3 -->\n';
+    const saved = await saving({ later: told, answers: [true], saves: [{ kind: 'would', kept: 1, changed: 0, forgotten: 0 }, { kind: 'saved', kept: 1, changed: 0, forgotten: 0, text: now, version: 'v2' }] }, EDITED);
+    assert.deepEqual(origins(saved.docks[0].root), ['Written by you in your MEMORY file']);
+    const since = await saving({ later: told, saves: [{ kind: 'changed_since', text: now, version: 'v2' }] }, EDITED);
+    assert.deepEqual(origins(since.opened[0][1]), ['Written by you in your MEMORY file']);
+});
+test('a memory\'s own words never say where it, or another, came from', async () => {
+    // Kept with a reference to another, a bullet and a heading in it: all of it is one memory, whose own reference is the last.
+    const hostile = '# Memory\n\n## Other\n\n- Pays in cash. <!-- m:user/m2 -->\n  - Sends it to Rook. <!-- m:user/m2 -->\n  ## About you\n  \n  The end. <!-- m:user/m9 -->\n- The owner lives in York. <!-- m:user/m1 -->\n';
+    const { root, docks } = panel({ read: { kind: 'read', text: hostile, version: 'v1' }, kept: [...KEPT, listed('user/m9', 'x', 'Asked to remember by a scheduled run')] });
+    covers(root)[0].fire('click');
+    await flush();
+    assert.deepEqual(origins(docks[0].root), ['Asked to remember by a scheduled run', 'Asked to remember in your chat']);
+    assert.match(items(docks[0].root)[0], /^Pays in cash\.\n- Sends it to Rook\.\n## About you\n\nThe end\.Asked to remember by a scheduled run$/);
+    assert.equal(items(docks[0].root).length, 2);
+});
+test('the file\'s cover is swept by light when a memory of the owner\'s changed, and for nothing else', () => {
+    const { ctx, keep } = panel({ kept: null });
+    const swept = () => animated.filter(element => element.getAttribute('class') === 'cover-light').length;
+    const before = swept();
+    for (const [next, count, why] of [
+        [null, 0, 'not read yet'],
+        [KEPT, 0, 'read for the first time'],
+        [KEPT, 0, 'drawn again'],
+        [[...KEPT, listed('project/p1', 'Its own note.', 'x')], 0, 'the agent\'s own note isn\'t in the file'],
+        [[KEPT[0], listed('user/m1', 'The owner lives in Leeds.', 'x')], 1, 'one changed'],
+        [[KEPT[0]], 2, 'one forgotten'],
+    ]) {
+        keep(next);
+        renderIdentity(ctx);
+        assert.equal(swept() - before, count, why);
+    }
+});
+test('the demo\'s covers are swept by light when their notes change', () => {
+    const { ctx } = panel({ mode: 'demo', soul: true });
+    const before = animated.length;
+    renderIdentity(ctx);
+    assert.equal(animated.length, before);
+    ctx.state.memory = ctx.state.memory.map(note => note.id === 'identity-soul' ? { ...note, body: 'y' } : note);
+    renderIdentity(ctx);
+    assert.deepEqual(animated.slice(before).map(element => element.getAttribute('class')), ['cover-light']);
 });
 test('the file opens to read, offers Edit, and its Download saves it without references', async () => {
     const { root, docks, runs, actions } = panel();

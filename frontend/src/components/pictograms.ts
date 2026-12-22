@@ -9,6 +9,10 @@ function svgNode<K extends keyof SVGElementTagNameMap>(tag: K, attributes: Recor
     node.append(...children);
     return node;
 }
+/** The filled heart on the SOUL and MEMORY covers. */
+export function coverHeart(): SVGSVGElement {
+    return svgNode('svg', { viewBox: '0 0 24 24', width: 24, height: 24, 'aria-hidden': 'true', focusable: 'false' }, svgNode('path', { d: 'M12 21C5.5 16.2 2 12.8 2 8.6 2 5.5 4.4 3.2 7.3 3.2c1.9 0 3.6 1 4.7 2.6 1.1-1.6 2.8-2.6 4.7-2.6 2.9 0 5.3 2.3 5.3 5.4 0 4.2-3.5 7.6-10 12.4z' }));
+}
 export function pictogram(name: IconName): SVGSVGElement {
     const id = `pictogram-${serial++}`;
     const svg = svgNode('svg', { viewBox: '0 0 48 48', width: 44, height: 44, fill: 'none', 'aria-hidden': 'true', focusable: 'false' });
