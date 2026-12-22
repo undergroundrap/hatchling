@@ -28,6 +28,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request ends the checks of the one before it: they'd hold the machines its own wait for.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   check:
     name: gate (${{ matrix.toolchain }})

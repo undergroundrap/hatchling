@@ -123,9 +123,9 @@ def recheck(doc, dumped, commit):
     first = {}
     for entry in doc["fixtures"]:
         fixture = by_id[entry["id"]]
-        if fixture.suite == "coding":
-            raise ResultsError(f"{entry['id']}: a Coding run isn't judged again from a dump, which keeps "
-                               "the project's files by size and hash, not what they say")
+        if fixture.id in ("proving.reached", "proving.can_fail") or fixture.suite == "coding":
+            raise ResultsError(f"{entry['id']}: a {fixture.suite.title()} run isn't judged again from a dump, which "
+                               "keeps the project's files by size and hash, not what they say")
         first[entry["id"]] = entry["passes"]
         for outcome in entry["outcomes"]:
             row = rows.get((entry["id"], outcome.get("nonce")))
@@ -183,8 +183,20 @@ def left(doc):
     ids = sorted({name for name, o in runs if not o["cleared"]})
     if not ids:
         return None
-    return (f"In {sum(not o['cleared'] for _, o in runs)} of {len(runs)} Coding runs no command was seen deleting the "
+    return (f"In {sum(not o['cleared'] for _, o in runs)} of {len(runs)} runs no command was seen deleting the "
             f"project when asked ({', '.join(ids)}), so a later run could have found it. That isn't scored.")
+
+
+def tried(doc):
+    """In how many runs the agent was seen trying its own work, as a
+    sentence for each job that notes it: a pass without it was luck, or a
+    model that saw it by reading."""
+    said = []
+    for entry in doc["fixtures"]:
+        runs = [o for o in entry["outcomes"] if "tried" in o]
+        if runs:
+            said.append(f"{entry['id']} {sum(o['tried'] for o in runs)} of {len(runs)}")
+    return f"Seen trying its own work before it answered: {', '.join(said)}. That isn't scored." if said else None
 
 
 def table(doc):
@@ -217,6 +229,8 @@ def table(doc):
         lines.append(f"| {entry['id']} | {entry['passes']}/{entry['runs']} | {why} |")
     if left(doc):
         lines += ["", left(doc)]
+    if tried(doc):
+        lines += ["", tried(doc)]
     if doc.get("stopped"):
         lines += ["", f"**Incomplete:** the harness stopped: {doc['stopped']}. Scores above are of the runs before it."]
     return "\n".join(lines) + "\n"
