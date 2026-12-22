@@ -88,6 +88,7 @@ fn the_report_says_what_the_last_run_did() {
             dropped: 7,
             stale: 8,
             failed: 9,
+            no_place: 1,
         },
         ..LoopState::default()
     };

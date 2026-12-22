@@ -1,20 +1,20 @@
 //! Which memories a run of the memory loop is shown when they don't all fit
-//! (#798): the newest, and the older ones in turn.
+//! (#798): some in turn, and the newest.
 //!
-//! - **The newest take most of it:** three quarters of the places, and of
-//!   the bytes. What the owner says is most often about those.
-//! - **The rest is the older ones', in turn,** the oldest not yet looked at
-//!   first. Where a run got to ([`Turn`]) is kept for the next, which starts
-//!   after it, and past the last of them starts over from the oldest.
-//! - **A turn always moves on:** an older one that doesn't fit beside the
-//!   newest takes their room, or it would hold up all those after it.
+//! - **Every memory has its turn,** the oldest first. Each run takes the
+//!   next few, up to a quarter of its places and bytes, and always at least
+//!   one, so within as many runs as there are memories each has been shown,
+//!   whatever their sizes. Where a run got to ([`Turn`]) is kept for the
+//!   next, which starts after it, and past the newest from the oldest again.
+//! - **The newest take the rest,** those that fit: what the owner says is
+//!   most often about those. One left out for want of room has its turn.
 
-/// How far through the older memories a run got: when the last one it was
-/// shown was last changed, in Unix seconds, and its listed id.
+/// How far through the memories a run got: when the last one shown in its
+/// turn was last changed, in Unix seconds, and its listed id.
 pub type Turn = (u64, String);
 
-/// The part of a run's places and bytes kept for the older memories.
-const OLDER_PART: usize = 4;
+/// The part of a run's places and bytes for the memories whose turn it is.
+const TURNS_PART: usize = 4;
 
 /// A memory a run may be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,11 +35,11 @@ impl One<'_> {
     }
 }
 
-/// Which of `memories` a run is shown, and how far the older ones got.
+/// Which of `memories` a run is shown, and how far their turns got.
 ///
 /// They come newest first, those changed together by id; the run has
-/// `places` and `room` bytes for them, and the last one's older memories
-/// got to `turn`. Each shown is said by where it is among them.
+/// `places` and `room` bytes for them, and the last one's turns got to
+/// `turn`. Each shown is said by where it is among them.
 ///
 /// All of them, and no turn, when they fit. One larger than `room` by
 /// itself is never shown.
@@ -56,47 +56,41 @@ pub fn shown(
     if memories.len() <= places && total <= room {
         return ((0..memories.len()).collect(), None);
     }
-    let fits: Vec<(usize, &One<'_>)> = memories
+    // All that can ever be shown, the oldest first, from after the turn.
+    let mut ring: Vec<(usize, &One<'_>)> = memories
         .iter()
         .enumerate()
         .filter(|(_, one)| one.bytes <= room)
         .collect();
-    let most = places.saturating_sub(places / OLDER_PART);
-    let most_bytes = room.saturating_sub(room / OLDER_PART);
-    let mut spent = 0_usize;
-    let mut newest: Vec<(usize, usize)> = Vec::new();
-    for (at, one) in &fits {
-        if newest.len() == most || spent.saturating_add(one.bytes) > most_bytes {
-            break;
-        }
-        spent = spent.saturating_add(one.bytes);
-        newest.push((*at, one.bytes));
-    }
-    let mut older: Vec<(usize, &One<'_>)> = fits.into_iter().skip(newest.len()).collect();
-    older.reverse();
+    ring.reverse();
     let next = turn
-        .and_then(|turn| older.iter().position(|(_, one)| one.follows(turn)))
+        .and_then(|turn| ring.iter().position(|(_, one)| one.follows(turn)))
         .unwrap_or(0);
-    older.rotate_left(next);
+    ring.rotate_left(next);
+    let mut spent = 0_usize;
     let mut got_to = None;
     let mut looked: Vec<usize> = Vec::new();
-    for (at, one) in older {
-        while looked.is_empty() && spent.saturating_add(one.bytes) > room {
-            let Some((_, bytes)) = newest.pop() else {
-                break;
-            };
-            spent = spent.saturating_sub(bytes);
-        }
-        if newest.len().saturating_add(looked.len()) == places
-            || spent.saturating_add(one.bytes) > room
+    for (at, one) in ring {
+        let after = spent.saturating_add(one.bytes);
+        // The first is taken whatever its size, so the turn always moves on.
+        if !looked.is_empty() && (looked.len() >= places / TURNS_PART || after > room / TURNS_PART)
         {
             break;
         }
-        spent = spent.saturating_add(one.bytes);
+        spent = after;
         looked.push(at);
         got_to = Some((one.changed, one.id.to_owned()));
     }
-    let shown = newest.into_iter().map(|(at, _)| at).chain(looked).collect();
+    let mut shown: Vec<usize> = Vec::new();
+    for (at, one) in memories.iter().enumerate() {
+        let after = spent.saturating_add(one.bytes);
+        let place = shown.len().saturating_add(looked.len()) < places;
+        if place && after <= room && !looked.contains(&at) {
+            spent = after;
+            shown.push(at);
+        }
+    }
+    shown.append(&mut looked);
     (shown, got_to.or_else(|| turn.cloned()))
 }
 
@@ -142,24 +136,77 @@ mod tests {
         assert_eq!(shown(&[], turn.as_ref(), 8, 80), (Vec::new(), None));
     }
 
-    /// The newest take three quarters, and the older ones the rest, the
-    /// oldest first, each run after where the last got to.
+    /// Each that fits by itself is shown within as many runs as there are,
+    /// whatever their sizes, and a run stays within its bounds. A long older
+    /// one once kept a newer one out of every run.
+    #[test]
+    fn every_memory_is_shown_whatever_their_sizes() {
+        let holds = |sizes: &[usize], places: usize, room: usize| {
+            let ids = ids(sizes.len());
+            let mut memories = each(&ids, 0);
+            for (one, bytes) in memories.iter_mut().zip(sizes) {
+                one.bytes = *bytes;
+            }
+            let mut turn = None;
+            let mut seen = BTreeSet::new();
+            for _ in 0..sizes.len() {
+                let (some, got_to) = shown(&memories, turn.as_ref(), places, room);
+                let bytes: usize = some.iter().filter_map(|at| sizes.get(*at)).sum();
+                assert!(bytes <= room && some.len() <= places, "{sizes:?}");
+                assert_eq!(some.iter().collect::<BTreeSet<_>>().len(), some.len());
+                seen.extend(some);
+                turn = got_to;
+            }
+            let fit: BTreeSet<usize> = (0..sizes.len())
+                .filter(|at| sizes.get(*at).is_some_and(|bytes| *bytes <= room))
+                .collect();
+            assert_eq!(seen, fit, "{sizes:?} in {places} places and {room} bytes");
+        };
+        holds(&[1_150; 12], 192, 2_048);
+        holds(&[1_500, 600, 600, 600, 1_500, 1_500], 192, 2_048);
+        // Sizes of every kind, the same each time.
+        let mut seed = 7_u64;
+        let mut next = |most: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from((seed >> 33) % most).unwrap()
+        };
+        for _ in 0..2_000 {
+            let count = 1 + next(30);
+            let most = [40, 400, 1_200].get(next(3)).copied().unwrap();
+            let sizes: Vec<usize> = (0..count).map(|_| 1 + next(most)).collect();
+            holds(&sizes, 1 + next(20), 100 + next(1_000));
+        }
+    }
+
+    /// A quarter is for those whose turn it is, the oldest first, each run
+    /// after where the last got to, and the rest for the newest.
     #[test]
     fn older_ones_are_shown_in_turn_the_oldest_first() {
         let ids = ids(14);
         let memories = each(&ids, 1);
         let mut turn = None;
         let mut turns = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..8 {
             let (some, got_to) = shown(&memories, turn.as_ref(), 8, 100);
-            assert_eq!(some.get(..6), Some(&[0, 1, 2, 3, 4, 5][..]));
+            assert!((0..6).all(|newest| some.contains(&newest)), "{some:?}");
             turns.push(some.get(6..).unwrap_or_default().to_vec());
             turn = got_to;
         }
-        // 6 to 13 are the older ones: past the last, from the oldest again.
+        // Past the newest, from the oldest again.
         assert_eq!(
             turns,
-            [[13, 12], [11, 10], [9, 8], [7, 6], [13, 12]],
+            [
+                [13, 12],
+                [11, 10],
+                [9, 8],
+                [7, 6],
+                [5, 4],
+                [3, 2],
+                [1, 0],
+                [13, 12]
+            ],
             "in turn"
         );
         // One whose place is gone, forgotten or changed since: the next.
@@ -184,7 +231,7 @@ mod tests {
             turn = got_to;
             runs += 1;
         }
-        assert_eq!((seen.len(), runs), (1_000, 18), "856 older, 48 a run");
+        assert_eq!((seen.len(), runs), (1_000, 18), "48 more a run");
     }
 
     /// Those changed in the same second are told apart by id, so a turn
@@ -210,8 +257,8 @@ mod tests {
         assert_eq!(seen.len(), 12);
     }
 
-    /// Within the bytes, and an older one that takes more than the older
-    /// ones' part still has its turn, in room the newest give up.
+    /// Within the bytes, and one that takes more than the turns' part still
+    /// has its turn, the newest having less.
     #[test]
     fn a_large_older_one_still_has_its_turn() {
         let ids = ids(6);

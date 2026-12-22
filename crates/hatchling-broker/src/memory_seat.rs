@@ -505,7 +505,7 @@ impl MemoryRun<'_, '_> {
         if let Err(error) = kept {
             tracing::warn!(%error, "the memory loop's questions couldn't be counted: none is asked");
             for each in judged.iter_mut().filter(|each| asks(each)) {
-                each.verdict = Verdict::Drop(Dropped::AskedEnoughToday);
+                each.verdict = Verdict::Drop(Dropped::Uncounted);
             }
         }
     }
@@ -530,18 +530,33 @@ impl MemoryRun<'_, '_> {
             now,
         );
         applied.dropped = applied.dropped.saturating_add(noted.dropped.len());
-        let read = crate::memory_apply::counted_read(self.given.read_to, &applied);
-        let (read_to, waiting) = self.state.having_read(read, &self.unread);
-        let mut state = LoopState {
-            read_to,
-            waiting,
-            last_run: Some(now),
-            applied,
-            failing: None,
-            ..self.state.having_asked(applied.asked, now)
+        let mut read = crate::memory_apply::counted_read(self.given.read_to, &applied);
+        let mut state = if applied.crowded_out() {
+            // Its window is read again, and skipped once that's come to
+            // nothing too often, as one refused is: the owner may not look
+            // at what waits for weeks.
+            let state = crate::memory_apply::after_refused(
+                &self.state,
+                self.given.read_to,
+                &self.unread,
+                now,
+            );
+            read = self.given.read_to.filter(|_| state.failing.is_none());
+            state
+        } else {
+            let (read_to, waiting) = self.state.having_read(read, &self.unread);
+            LoopState {
+                read_to,
+                waiting,
+                failing: None,
+                ..self.state.clone()
+            }
         };
+        state.last_run = Some(now);
+        state.applied = applied;
+        state = state.having_asked(applied.asked, now);
         state.refusals.add_all(&noted.refusals);
-        if applied.counts() {
+        if applied.counts() || (applied.crowded_out() && had_its_turns(&state)) {
             state.looked_to.clone_from(&self.given.looked_to);
         }
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
@@ -568,6 +583,8 @@ impl MemoryRun<'_, '_> {
             dropped = applied.dropped,
             stale = applied.stale,
             failed = applied.failed,
+            no_place = applied.no_place,
+            failing = ?state.failing.map(|failing| failing.runs),
             repaired,
             "the memory loop ran"
         );
@@ -612,12 +629,7 @@ impl MemoryRun<'_, '_> {
             unix_now(),
         );
         state.refusals.add_all(&noted.refusals);
-        // The older memories it was shown may be what it's refused for:
-        // they've had their turn as often as a window has.
-        if state
-            .failing
-            .is_none_or(|failing| failing.runs >= MAX_FAILED_RUNS)
-        {
+        if had_its_turns(&state) {
             state.looked_to.clone_from(&self.given.looked_to);
         }
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
@@ -637,6 +649,14 @@ impl MemoryRun<'_, '_> {
             }
         }
     }
+}
+
+/// Whether the memories a run was shown have come to nothing as often as a
+/// window may, `state` being kept after it: they may be what stops it.
+fn had_its_turns(state: &LoopState) -> bool {
+    state
+        .failing
+        .is_none_or(|failing| failing.runs >= MAX_FAILED_RUNS)
 }
 
 impl background::Run for MemoryRun<'_, '_> {

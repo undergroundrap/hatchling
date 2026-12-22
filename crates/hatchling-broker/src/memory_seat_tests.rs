@@ -817,9 +817,76 @@ fn questions_are_counted_before_theyre_asked() {
     let (_broken, nowhere) = seat_config_with_no_state("seat-questions-nowhere");
     ending(&nowhere, &key, LoopState::default()).count_checks(&mut judged, now);
     let verdicts: Vec<Verdict> = judged.iter().map(|each| each.verdict).collect();
-    let dropped = Verdict::Drop(Dropped::AskedEnoughToday);
+    // Said as what it is: the day may have had room.
+    let dropped = Verdict::Drop(Dropped::Uncounted);
     assert_eq!(verdicts, [Verdict::Apply, dropped, dropped]);
     assert_eq!(kept().checks_left(now), 3);
+}
+
+/// Fills the owner's review queue up to where the loop adds no more.
+fn fill_the_queue(config: &Config, key: &hatchling_vault::MasterKey) {
+    for at in 0..crate::memory_keep::LOOP_WAITING_ROOM {
+        let queued = crate::review_queue::propose(
+            &config.scheduler.owners(),
+            key,
+            &crate::review_queue::Proposal {
+                proposed_by: "a test",
+                kind: hatchling_core::ui::ReviewKind::Guidance,
+                target: None,
+                change: &format!("change {at}"),
+                why: "Asked.",
+                evidence: &[String::from("run:run-1")],
+            },
+            hatchling_scheduler::Timestamp::now(),
+        )
+        .unwrap();
+        assert!(matches!(queued, crate::review_queue::Proposed::Queued(_)));
+    }
+}
+
+/// #800: a run whose results had no place with the owner reads its window
+/// again, and at the third in a row it's skipped, as one refused too often
+/// is. One that failed otherwise isn't counted so.
+#[test]
+fn a_window_with_no_place_for_what_it_gives_is_skipped_in_the_end() {
+    let (_scratch, config) = seat_config("seat-no-place");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    fill_the_queue(&config, &key);
+    let kept = || crate::memory_apply::state(&config.scheduler, &key).unwrap();
+    let waits = |proposal| Judged {
+        claim: LoopClaim::Keep {
+            words: String::from("The owner has a dog called Rook."),
+            kind: hatchling_core::memory_loop::Kind::Owner,
+            why: None,
+            how_to_apply: None,
+            cites: Vec::new(),
+        },
+        verdict: Verdict::Wait(crate::memory_loop::Waits::ReadFromOutside),
+        proposal,
+    };
+    let rook = || crate::memory_proposal::Checked::owner("The owner has a dog called Rook.");
+    let run = |judged| {
+        let mut run = ending(&config, &key, kept());
+        run.done(judged, false, "background-memory", &Noted::default());
+        background::Run::more(&run)
+    };
+    // Nothing to put to the owner: a failure, and not for want of a place.
+    let _ = run(vec![waits(None)]);
+    assert_eq!((kept().applied.failed, kept().applied.no_place), (1, 0));
+    assert_eq!((kept().read_to, kept().failing), (None, None));
+    let _ = run(vec![waits(None), waits(Some(rook()))]);
+    assert_eq!((kept().applied.failed, kept().applied.no_place), (2, 1));
+    assert_eq!(kept().failing, None);
+    for runs in 1..MAX_FAILED_RUNS {
+        assert!(!run(vec![waits(Some(rook()))]), "it got nowhere");
+        assert_eq!((kept().applied.failed, kept().applied.no_place), (1, 1));
+        assert_eq!(kept().read_to, None);
+        assert_eq!(kept().failing.map(|failing| failing.runs), Some(runs));
+    }
+    let _ = run(vec![waits(Some(rook()))]);
+    assert_eq!((kept().read_to, kept().failing), (Some(7), None));
+    assert_eq!(kept().skipped.len(), 1);
+    assert_eq!(kept().waiting, [5], "what it couldn't read still waits");
 }
 
 /// #800: a run's questions, asked, are counted in the state it leaves, on

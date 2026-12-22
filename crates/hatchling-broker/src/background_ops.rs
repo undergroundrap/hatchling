@@ -432,16 +432,17 @@ mod tests {
                 let kept = state.loops.entry(String::from("memory")).or_default();
                 kept.more = true;
                 kept.carried.spend(T0, 2);
+                kept.cut_off = 1;
             })
             .unwrap();
         let after = store.read().unwrap();
         let _ = std::fs::remove_dir_all(&root);
         let kept = read.loops.get("memory").unwrap();
-        assert!(!kept.more && kept.carried.is_empty());
+        assert!(!kept.more && kept.carried.is_empty() && kept.cut_off == 0);
         assert_eq!(serde_json::to_value(&read).unwrap(), older);
         assert_eq!(after, written);
         let kept = after.loops.get("memory").unwrap();
-        assert!(kept.more);
+        assert!(kept.more && kept.cut_off == 1);
         assert_eq!(
             serde_json::to_value(&kept.carried).unwrap(),
             serde_json::json!([T0, T0])

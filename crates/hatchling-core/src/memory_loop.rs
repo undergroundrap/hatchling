@@ -145,7 +145,7 @@ impl Rule {
 pub fn assignment() -> String {
     Rule::ALL
         .iter()
-        .fold(format!("{TASK}\nThe rules, each checked: an output that breaks one is refused, and you're told which. A mistake in one claim drops only that claim when others are good, but a handle you weren't given, or a quote its record doesn't say, refuses them all.\n"), |mut said, rule| {
+        .fold(format!("{TASK}\nThe rules, each checked: an output that breaks one is refused, and you're told which. A mistake in one claim drops only that claim when others are good, but a handle you weren't given, a quote its record doesn't say, or a handle where its shape doesn't have it, refuses them all.\n"), |mut said, rule| {
             said.push_str("- ");
             said.push_str(&rule.said());
             said.push('\n');
@@ -360,6 +360,14 @@ fn merge_fits(memories: &[String], keep: &str, snapshot: &Snapshot) -> Result<()
 impl Claim for LoopClaim {
     const TARGETS: &'static [(&'static str, &'static str)] =
         &[("memories", TARGET), ("keep", TARGET), ("memory", TARGET)];
+
+    /// All but one that's plainly a keep: it says so, and names no memory.
+    fn contests(said: &serde_json::Value) -> bool {
+        said.get("claim").and_then(serde_json::Value::as_str) != Some("keep")
+            || Self::TARGETS
+                .iter()
+                .any(|(field, _)| said.get(*field).is_some())
+    }
 
     fn cites(&self) -> &[Cited] {
         match self {

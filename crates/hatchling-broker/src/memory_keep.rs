@@ -756,6 +756,25 @@ const QUEUE_FULL: &str =
 /// agent is asked to keep in a chat, and by a scheduled run (#800).
 pub const LOOP_WAITING_ROOM: usize = 192;
 
+/// Whether `result` says that nothing more can wait for the owner.
+pub(crate) fn queue_full(result: &MemoryResult) -> bool {
+    matches!(result, MemoryResult::Unasked { reason } if reason == QUEUE_FULL)
+}
+
+/// How many of `items` still wait for the owner.
+fn still_waiting(items: &[hatchling_core::ui::ReviewItem]) -> usize {
+    items
+        .iter()
+        .filter(|item| item.state == hatchling_core::ui::ReviewState::Waiting)
+        .count()
+}
+
+/// Whether the memory loop may put one more thing to the owner, `items`
+/// being all on their page.
+pub(crate) fn loop_has_a_place(items: &[hatchling_core::ui::ReviewItem]) -> bool {
+    has_a_place(Some(LOOP_RUN), still_waiting(items))
+}
+
 /// Whether what `run` proposes has a place, `waiting` things waiting
 /// already: the memory loop's doesn't past [`LOOP_WAITING_ROOM`].
 fn has_a_place(run: Option<&str>, waiting: usize) -> bool {
@@ -784,11 +803,7 @@ pub(crate) fn wait_for_review(
     }) {
         return Some(MemoryResult::Proposed);
     }
-    let still = waiting
-        .iter()
-        .filter(|item| item.state == hatchling_core::ui::ReviewState::Waiting)
-        .count();
-    if !has_a_place(from.run.as_deref(), still) {
+    if !has_a_place(from.run.as_deref(), still_waiting(&waiting)) {
         return Some(unasked(QUEUE_FULL));
     }
     let evidence: Vec<String> = [

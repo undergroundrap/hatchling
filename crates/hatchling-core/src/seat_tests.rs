@@ -185,11 +185,19 @@ fn an_output_that_isnt_the_steps_schema_is_refused() {
             claim,
         ),
         (
+            r#"{"claims": [{"text": "t", "cites": ["memory:k1"]}]}"#,
+            "claim 0: cites isn't in its shape",
+        ),
+        (
             r#"{"claims": [{"text": "t", "cites": [{"handle": "memory:k1", "trust": true}]}]}"#,
-            claim,
+            "claim 0: cites isn't in its shape",
         ),
     ] {
-        let said = reasons(output);
+        let mut said = reasons(output);
+        if start.contains("cites") {
+            let own = said.pop();
+            assert!(own.is_some_and(|own| own.starts_with(claim)), "{output}");
+        }
         assert_eq!(said.len(), 1, "{output}: {said:?}");
         assert!(
             said.first().is_some_and(|said| said.starts_with(start)),
@@ -208,7 +216,7 @@ fn a_mistake_in_one_claim_costs_that_claim_only() {
     for (bad, rule) in [
         (r#"{"text": 7, "cites": [{"handle": "memory:k1"}]}"#, SCHEMA),
         (r#""just words""#, SCHEMA),
-        (r#"{"text": "t", "cites": [{"quote": "tea"}]}"#, SCHEMA),
+        (r#"{"text": "t"}"#, SCHEMA),
         (r#"{"text": "t", "cites": []}"#, CITES),
         (&format!(r#"{{"text": "t", "cites": [{nine}]}}"#), CITES),
     ] {
@@ -228,10 +236,86 @@ fn a_mistake_in_one_claim_costs_that_claim_only() {
         let Refused(reasons) = check::<Note>(&alone, &snapshot()).unwrap_err();
         assert_eq!(Broke::of(&reasons), Broke::named([rule]), "{bad}");
     }
-    // One left with only an outside source is still a claim.
-    let outside = r#"{"claims": [{"text": 7, "cites": []}, {"text": "o", "cites": [{"handle": "message:c1/m2"}]}]}"#;
-    let kept = checked(outside).unwrap();
-    assert_eq!((kept.outside_only.len(), kept.dropped.len()), (1, 1));
+    // One left with only an outside source would never be applied: beside a
+    // mistake it's no good claim, and the output is refused.
+    let outside = r#"{"text": "o", "cites": [{"handle": "message:c1/m2"}]}"#;
+    let slip = r#"{"text": 7, "cites": []}"#;
+    let Refused(reasons) = check::<Note>(
+        &format!(r#"{{"claims": [{slip}, {outside}]}}"#),
+        &snapshot(),
+    )
+    .unwrap_err();
+    assert_eq!(Broke::of(&reasons), Broke::named([SCHEMA]));
+    let alone = checked(&format!(r#"{{"claims": [{outside}]}}"#)).unwrap();
+    assert_eq!((alone.outside_only.len(), alone.dropped.len()), (1, 0));
+    let three = checked(&format!(r#"{{"claims": [{slip}, {outside}, {good}]}}"#)).unwrap();
+    assert_eq!((three.outside_only.len(), three.grounded.len()), (1, 1));
+}
+
+/// #852: what a claim let go rests on is kept, or that it doesn't say, and
+/// why it was let go, as the repair is told.
+#[test]
+fn what_a_claim_let_go_cited_is_kept() {
+    let good = r#"{"text": "good", "cites": [{"handle": "memory:k1"}]}"#;
+    let with = |bad: &str| checked(&format!(r#"{{"claims": [{good}, {bad}]}}"#)).unwrap();
+    let none = with(good);
+    assert_eq!(none.contested, Contested::default());
+    assert!(none.mistakes.is_empty());
+    let said =
+        with(r#"{"text": 7, "cites": [{"handle": "message:c1/m1", "quote": "rather tea"}]}"#);
+    assert_eq!(
+        said.contested,
+        Contested {
+            handles: BTreeSet::from([String::from("message:c1/m1")]),
+            unsaid: false,
+        }
+    );
+    assert!(
+        said.mistakes
+            .iter()
+            .all(|why| why.starts_with("schema: claim 1: ")),
+        "{:?}",
+        said.mistakes
+    );
+    assert_eq!(said.mistakes.len(), 1);
+    for unsaid in [
+        r#"{"text": "t"}"#,
+        r#"{"text": "t", "cites": []}"#,
+        r#""words""#,
+    ] {
+        let contested = with(unsaid).contested;
+        assert!(contested.unsaid && contested.handles.is_empty(), "{unsaid}");
+    }
+}
+
+/// #792: where a claim names records, in a shape nothing is read from, an
+/// invented one could go unseen: the whole output is refused, as for one.
+#[test]
+fn a_misshapen_citation_refuses_everything() {
+    let good = r#"{"text": "good", "cites": [{"handle": "memory:k1"}]}"#;
+    for cites in [
+        r#"{"handle": "memory:k9"}"#,
+        r#""memory:k9""#,
+        r#"["memory:k9"]"#,
+        r#"["memory:k1"]"#,
+        r#"[{"handle": {"id": "memory:k9"}}]"#,
+        r#"[{"handle": "memory:k1", "quote": {"text": "green tea"}}]"#,
+        r#"[{"handle": "memory:k1", "quote": ["green tea"]}]"#,
+        r#"[{"handle": "memory:k1", "id": "memory:k9"}]"#,
+        r#"[{"quote": "tea"}]"#,
+        r#"[[{"handle": "memory:k9"}]]"#,
+        "null",
+        "7",
+    ] {
+        let output = format!(r#"{{"claims": [{good}, {{"text": "t", "cites": {cites}}}]}}"#);
+        let Refused(reasons) = check::<Note>(&output, &snapshot()).unwrap_err();
+        assert!(
+            reasons
+                .first()
+                .is_some_and(|why| why.contains("cites isn't in its shape")),
+            "{cites}: {reasons:?}"
+        );
+    }
 }
 
 /// #792: an invented record or quote refuses everything, also in a claim
@@ -248,7 +332,6 @@ fn a_mistake_doesnt_hide_a_forged_citation() {
             r#"{"cites": [{"handle": "memory:k1", "quote": "green tea"}]}"#,
             QUOTE_VERBATIM,
         ),
-        (r#"{"text": "t", "cites": ["memory:k9"]}"#, CITES_RESOLVE),
         (
             r#"{"text": 7, "cites": [{"handle": "memory:k1"}, {"handle": "k1"}]}"#,
             CITES_RESOLVE,
@@ -962,6 +1045,14 @@ fn reasons_of(ended: &Ended) -> Vec<String> {
 /// cut at a character, and the last let go until the line fits.
 #[test]
 fn a_refused_steps_reasons_fit_the_bound() {
+    // A trail past the bound by itself is let go with them: it once had no
+    // end.
+    let long = Trail {
+        read: 1,
+        refused: vec!["x".repeat(MAX_ENDED_BYTES)],
+    };
+    let bounded = Ended::failed(vec![String::from("schema: it")], Some(long));
+    assert_eq!(bounded, Ended::failed(Vec::new(), None));
     // Reasons of control characters, each printed in six bytes.
     let wide = "\u{1}".repeat(MAX_REASON_BYTES * 2);
     let fitted = Ended::failed(vec![wide; MAX_REASONS + 4], None);

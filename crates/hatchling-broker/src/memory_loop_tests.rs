@@ -317,11 +317,17 @@ fn older_memories_are_shown_in_turn_across_runs() {
         turn = given.looked_to;
     }
     let run = |from: usize, to: usize| (from..to).collect::<Vec<_>>();
-    // Past the last, from the oldest again.
-    let past: Vec<usize> = (0..44).chain(144..148).collect();
+    // Those whose turn it is are among the newest at last, and the next
+    // newest have the places that leaves.
     assert_eq!(
         firsts,
-        [run(0, 48), run(48, 96), run(96, 144), past, run(44, 92)]
+        [
+            run(0, 48),
+            run(48, 96),
+            run(96, 144),
+            run(100, 148),
+            run(100, 148)
+        ]
     );
 }
 
@@ -348,11 +354,18 @@ fn a_long_exchange_is_read_beside_a_full_memory() {
     assert_eq!(given.read_to, Some(1));
     assert!(spent <= budget, "{spent}");
     assert!(!given.memories.is_empty(), "what room it leaves is used");
-    // One that never fits, all of it escaped, leaves them theirs.
-    let quotes = "\"".repeat(MAX_RECORD_BYTES);
-    let (_, given) = snapshot_within(&many, None, "c1", &[exchange(1, &quotes)], budget);
-    assert_eq!(given.read_to, None);
-    assert!(!given.memories.is_empty());
+    // One that grows as it's written is cut to what it takes then, so it's
+    // read too, in the smallest snapshot there is.
+    for grows in ["\"", "\\", "\n", "\u{1}", "\u{8}", "\u{7f}", "\u{1f600}"] {
+        for budget in [MIN_SNAPSHOT_BYTES, budget, MAX_SNAPSHOT_BYTES] {
+            let long = grows.repeat(MAX_RECORD_BYTES);
+            let talk = [exchange(1, &long), exchange(2, "Noted.")];
+            let (snapshot, given) = snapshot_within(&many, None, "c1", &talk, budget);
+            let spent: usize = snapshot.records().map(cost).sum();
+            assert!(given.read_to.is_some(), "{grows:?} in {budget}");
+            assert!(spent <= budget, "{grows:?} in {budget}: {spent}");
+        }
+    }
 }
 
 #[test]
@@ -1484,6 +1497,42 @@ fn a_keep_beside_a_dropped_correction_waits() {
             Verdict::Apply
         ]
     );
+}
+
+/// #852, #792: a correction let go for a mistake in it contests a keep of
+/// the same message, as one the rule drops does. One that doesn't say what
+/// it rests on contests them all, and one that's plainly a keep, none.
+#[test]
+fn a_keep_beside_a_correction_let_go_for_a_mistake_waits() {
+    let moved = "We moved to Leeds on 2026-11-02.";
+    let keep = json!({"claim": "keep", "words": "The owner moved to Leeds on 2026-11-02.",
+        "kind": "owner", "cites": quoted(moved)});
+    let waits = [Verdict::Wait(Waits::Contested)];
+    for slip in [
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "", "cites": quoted(moved)}),
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+            "sure": true, "cites": quoted(moved)}),
+        json!({"claim": "corrects", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+            "cites": quoted(moved)}),
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds."}),
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+            "cites": []}),
+    ] {
+        assert_eq!(verdicts(&json!([slip, keep])), waits, "{slip}");
+        assert_eq!(verdicts(&json!([keep, slip])), waits, "{slip}");
+    }
+    for beside in [
+        json!({"claim": "keep", "words": "", "kind": "owner", "cites": quoted(moved)}),
+        // Of something else.
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "",
+            "cites": [{"handle": "memory:user/m5"}]}),
+    ] {
+        assert_eq!(
+            verdicts(&json!([beside, keep])),
+            [Verdict::Apply],
+            "{beside}"
+        );
+    }
 }
 
 /// #851: a keep a memory already says, in other words, is dropped as

@@ -2,9 +2,15 @@
 //! the last 24 hours rather than a calendar day, so midnight doesn't give
 //! a second day's worth.
 //!
-//! **A clock set back gives no more.** A time later than now counts, and is
-//! moved to now ([`Spent::settle`]): it's let go a day from here, not when
-//! the clock reaches it again, which could be years.
+//! **A clock set back gives no more** while it stays back. A time later than
+//! now counts, and is moved to now ([`Spent::settle`]): it's let go a day
+//! from here, not when the clock reaches it again, which could be years.
+//!
+//! **A clock set forward does.** Each time is only what the clock said then,
+//! so a clock set a day or more ahead frees the whole day at once. So does
+//! one put right again after it was set back a day or more: what was moved
+//! back, or spent meanwhile, is then a day old. What's bounded is what the
+//! clock calls a day, not a day by any other measure.
 
 use serde::{Deserialize, Serialize};
 

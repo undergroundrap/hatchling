@@ -19,8 +19,8 @@ impl Claim for Note {
     }
 }
 
-fn notes(output: &str, snapshot: &Snapshot) -> Result<(), Refused> {
-    check::<Note>(output, snapshot).map(|_| ())
+fn notes(output: &str, snapshot: &Snapshot) -> Result<Vec<String>, Refused> {
+    check::<Note>(output, snapshot).map(|checked| checked.mistakes)
 }
 
 fn packet() -> Packet {
@@ -405,6 +405,58 @@ fn an_output_past_its_budget_is_refused_in_the_cell() {
     );
 }
 
+/// #792: a first output with some claims dropped is sent back once, saying
+/// which and why. What comes of it is the second when any of it is good, and
+/// the first's good claims when none is, or when no second comes.
+#[test]
+fn a_partly_good_output_is_sent_back_once_and_stands_if_nothing_better_comes() {
+    let good_claim = json!({"text": "prefers tea", "cites": [{"handle": "message:c1/m1"}]});
+    let slip = json!({"text": 7, "cites": [{"handle": "message:c1/m1"}]});
+    let partly = || call("finish", json!({"claims": [good_claim, slip]}));
+    let worse = || call("finish", json!({"claims": [slip, good_claim, slip]}));
+    let of = |action: ModelAction| match action {
+        ModelAction::ToolCalls(calls) => calls
+            .first()
+            .map(|call| call.arguments.to_string())
+            .unwrap_or_default(),
+        ModelAction::Text(_) => String::new(),
+    };
+    for (after, output, repaired, refused) in [
+        (vec![done()], partly(), false, vec![]),
+        (vec![good(), done()], good(), true, vec!["schema"]),
+        (vec![worse(), done()], worse(), true, vec!["schema"]),
+        (vec![bad(), done()], partly(), false, vec!["cites_resolve"]),
+        // Its one repair: a third is one too many.
+        (
+            vec![bad(), good(), done()],
+            partly(),
+            false,
+            vec!["cites_resolve"],
+        ),
+    ] {
+        let mut actions = vec![partly()];
+        actions.extend(after);
+        let (ran, histories) = ran(&packet(), actions, 10);
+        let output = of(output);
+        assert_eq!(ran.ending, Ending::Finished { output, repaired });
+        assert_eq!(ran.trail.refused, refused);
+        let said = told(&histories);
+        assert!(
+            nth(&said, 0).contains("schema: claim 1: ")
+                && nth(&said, 0).contains("The others are good"),
+            "{said:?}"
+        );
+    }
+    // A partly good repair is taken as it is.
+    let (ran, histories) = ran(&packet(), vec![bad(), partly(), done()], 10);
+    assert!(matches!(
+        ran.ending,
+        Ending::Finished { repaired: true, .. }
+    ));
+    assert_eq!(ran.trail.refused, ["cites_resolve"]);
+    assert!(nth(&told(&histories), 1).contains("finished"));
+}
+
 #[test]
 fn a_second_refusal_ends_the_step_with_nothing() {
     let (ending, histories) = seated(vec![bad(), bad(), good(), done()], 10);
@@ -545,7 +597,7 @@ fn a_tool_a_seat_wasnt_given_runs_nothing() {
 fn each_tool_says_what_its_for() {
     let snapshot = Snapshot::default();
     let progress = Mutex::new(Progress::default());
-    let check: &Check = &|_: &str, _: &Snapshot| Ok(());
+    let check: &Check = &|_: &str, _: &Snapshot| Ok(Vec::new());
     let schema = json!({"type": "object"});
     let tools = registry(&snapshot, check, &schema, &progress);
     let said = |name: &str| {
@@ -581,7 +633,7 @@ fn only_the_memory_loop_has_a_seat_and_it_holds_the_loops_claims() {
     let snapshot = Snapshot::default();
     assert_eq!(
         check(&json!({"no_change": true}).to_string(), &snapshot),
-        Ok(())
+        Ok(Vec::new())
     );
     let remove = json!({"claims": [{"claim": "remove", "memory": "memory:user/k1", "cites": []}]});
     assert!(check(&remove.to_string(), &snapshot).is_err());

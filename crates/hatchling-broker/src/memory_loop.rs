@@ -5,8 +5,8 @@
 //! - **The snapshot.** Each memory the agent recalls, under
 //!   `memory:<scope>/<id>`, with a [`fingerprint`] apply rechecks: the
 //!   owner's words when they approved it, the agent's when it was kept
-//!   automatically. When they don't all fit, the newest, and the older ones
-//!   in turn across runs ([`crate::memory_turns`], #798). Then the
+//!   automatically. When they don't all fit, each in its turn across runs,
+//!   and the newest beside them ([`crate::memory_turns`], #798). Then the
 //!   conversation the loop hasn't read yet, each exchange as the owner's
 //!   message and the agent's answer.
 //! - **The rule** ([`judge`]), for each claim the seat check passed:
@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use hatchling_core::conversation::ChatExchange;
 use hatchling_core::memory_loop::{Kind, LoopClaim, quotes_the_owner};
 use hatchling_core::seat::{
-    Checked, Handle, MAX_RECORD_BYTES, MAX_RECORDS, Origin, Record, Snapshot,
+    Checked, Contested, Handle, MAX_RECORD_BYTES, MAX_RECORDS, Origin, Record, Snapshot,
 };
 use hatchling_memory::{MemoryItem, MemoryKind};
 use sha2::{Digest as _, Sha256};
@@ -127,11 +127,20 @@ fn said_fingerprint(text: &str) -> String {
     crate::approval::hex_token("", &Sha256::digest(text.as_bytes()))
 }
 
-/// `text` within `most` bytes, cut at a character's edge.
+/// `text` within `most` bytes as JSON writes it, cut at a character's edge.
+///
+/// That's what a record costs. Measured as it's kept, a text of control
+/// characters or quotes grew past what it was cut to, and an exchange that
+/// fits no run is one no run gets past.
 fn bounded(text: &str, most: usize) -> String {
+    let written = |c: char| match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        c => c.len_utf8(),
+    };
     text.chars()
         .scan(0_usize, |used, c| {
-            *used = used.saturating_add(c.len_utf8());
+            *used = used.saturating_add(written(c));
             (*used <= most).then_some(c)
         })
         .collect()
@@ -145,8 +154,8 @@ pub struct Given {
     pub memories: BTreeMap<Handle, (String, MemoryItem)>,
     /// The slot of the last exchange read, if any was.
     pub read_to: Option<u64>,
-    /// How far through the older memories it got (#798): none when all of
-    /// them fit.
+    /// How far through the memories their turns got (#798): none when all
+    /// of them fit.
     pub looked_to: Option<Turn>,
 }
 
@@ -260,7 +269,6 @@ pub fn snapshot_within(
         .first()
         .and_then(|first| exchange_records(conversation, first, text_bytes))
         .map(|(_, costs)| costs)
-        .filter(|costs| *costs <= budget)
         .unwrap_or_default();
     let room = (budget / 2).min(budget.saturating_sub(first));
     let candidates = memory_records(memories, text_bytes);
@@ -389,6 +397,9 @@ pub enum Dropped {
     TooMany,
     /// Past what a day may ask the owner (#800).
     AskedEnoughToday,
+    /// A question the day's count couldn't be kept for, so it isn't asked
+    /// (#800).
+    Uncounted,
     /// The owner's words it quotes don't say what it keeps (#805).
     Unsupported,
 }
@@ -1013,9 +1024,13 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     grounded.sort_by_key(order);
     let mut keeps_left = facts.keeps_left;
     let (mut merges, mut checks) = (0_usize, 0_usize);
-    // The owner's messages a dropped correction cited (#852). Corrections
-    // are judged before keeps, so a keep of the same words is known.
-    let mut contested: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // The owner's messages a dropped correction cited (#852), one let go
+    // for a mistake before this included. Corrections are judged before
+    // keeps, so a keep of the same words is known.
+    let Contested {
+        handles: mut contested,
+        unsaid,
+    } = checked.contested;
     let mut judged: Vec<Judged> = grounded
         .into_iter()
         .map(|claim| {
@@ -1025,7 +1040,7 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
                     contested.extend(messages(cites));
                 }
                 (LoopClaim::Keep { cites, .. }, Verdict::Apply)
-                    if messages(cites).any(|handle| contested.contains(&handle)) =>
+                    if unsaid || messages(cites).any(|handle| contested.contains(&handle)) =>
                 {
                     verdict = Verdict::Wait(Waits::Contested);
                     // It isn't kept today: its place in the day's keeps is

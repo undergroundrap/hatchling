@@ -197,7 +197,8 @@ pub fn duplicates(
 ///
 /// After the memory loop's run at `now`, which found `duplicates` it had no
 /// room to merge: only once the memory has outgrown what a run is shown,
-/// only when no card waits already, and only with something to propose.
+/// only when no card waits already and the loop's own still have a place
+/// (#800), and only with something to propose.
 pub fn propose(
     config: &Config,
     key: &dyn OpensStores,
@@ -220,11 +221,11 @@ fn proposed(
     now: u64,
 ) -> Result<Option<String>, String> {
     let owners = config.scheduler.owners();
-    let waiting = crate::review_queue::list(&owners, key)
-        .map_err(|error| error.to_string())?
+    let items = crate::review_queue::list(&owners, key).map_err(|error| error.to_string())?;
+    let waiting = items
         .iter()
         .any(|item| item.kind == ReviewKind::Tidy && item.state == ReviewState::Waiting);
-    if waiting {
+    if waiting || !crate::memory_keep::loop_has_a_place(&items) {
         return Ok(None);
     }
     let (principal, store) = crate::memory_keep::open(config).map_err(|error| error.to_string())?;

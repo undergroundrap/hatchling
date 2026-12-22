@@ -420,22 +420,59 @@ fn the_duplicates_are_the_merges_past_the_runs_cap() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The loop proposes a card only once the memory outgrows what a run is
-/// shown, then no second while one waits; a decided card, or something else
-/// waiting, doesn't hold the next back, and what the owner kept isn't on it.
+/// #800: the loop's card is one of its own proposals, so it isn't added when
+/// they have no place, and is once one is free.
 #[test]
-fn the_loops_card_waits_alone_and_only_for_itself() {
-    let (config, dir, key) = broker("loop");
+fn a_card_waits_for_a_place_of_the_loops() {
+    let (config, dir, key) = broker("place");
+    outgrow(&config);
+    let owners = config.scheduler.owners();
+    let mut last = None;
+    for at in 0..crate::memory_keep::LOOP_WAITING_ROOM {
+        let proposal = crate::review_queue::Proposal {
+            proposed_by: "a test",
+            kind: ReviewKind::Guidance,
+            target: None,
+            change: &format!("change {at}"),
+            why: "Asked.",
+            evidence: &[String::from("run:run-1")],
+        };
+        let queued =
+            crate::review_queue::propose(&owners, &key, &proposal, Timestamp::now()).unwrap();
+        if let crate::review_queue::Proposed::Queued(id) = queued {
+            last = Some(id);
+        }
+    }
+    let full = propose(&config, &key, &Duplicates::default(), now());
+    let _ = crate::review_queue::decide(&owners, &key, &last.unwrap(), false, Timestamp::now())
+        .unwrap();
+    let free = propose(&config, &key, &Duplicates::default(), now());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(full, None);
+    assert!(free.is_some());
+}
+
+/// Keeps more than a run is shown three times over.
+fn outgrow(config: &Config) {
     for at in 0..400 {
         // Long enough that few fit whole: the memory outgrows what a run is given.
         kept_due(
-            &config,
+            config,
             &format!(
                 "Their locker at the gym is number {at}. {}",
                 "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
             ),
         );
     }
+}
+
+/// The loop proposes a card only once the memory outgrows what a run is
+/// shown, then no second while one waits; a decided card, or something else
+/// waiting, doesn't hold the next back, and what the owner kept isn't on it.
+#[test]
+fn the_loops_card_waits_alone_and_only_for_itself() {
+    let (config, dir, key) = broker("loop");
+    outgrow(&config);
     let at = now();
     let first =
         propose(&config, &key, &Duplicates::default(), at).expect("a card past the threshold");

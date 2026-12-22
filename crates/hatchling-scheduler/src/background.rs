@@ -46,6 +46,10 @@ pub const CARRY_ON_SECS: i64 = 600;
 /// without new activity (#798). Runs that activity starts aren't counted.
 pub const MAX_CARRIED_A_DAY: usize = 8;
 
+/// How many times in a row a run a broker left going, for it crashed or was
+/// restarted, is carried on. After that the loop waits for activity.
+pub const MAX_CUT_OFF: u32 = 2;
+
 /// A tick that finds the last one more than this long ago records a gap:
 /// three of the broker's minute ticks.
 pub const GAP_SECS: i64 = 180;
@@ -103,6 +107,26 @@ pub struct Loop {
     pub needs_activity: bool,
 }
 
+impl Loop {
+    /// The latest it's ever due, set at `now`: its cadence's next, and for
+    /// one that needs activity, as long as the day's runs for what's left
+    /// may be spent (#798).
+    fn latest(&self, now: Timestamp) -> i64 {
+        let at = now.as_second();
+        let next = match self.cadence {
+            Cadence::AfterActivity { quiet_secs } => at.saturating_add(quiet_secs),
+            Cadence::Every { .. } | Cadence::At { .. } => {
+                self.cadence.next_after(now).unwrap_or(i64::MAX)
+            }
+        };
+        if self.needs_activity {
+            next.max(at.saturating_add(crate::spent::DAY_SECS))
+        } else {
+            next
+        }
+    }
+}
+
 /// How a background run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,6 +168,16 @@ pub struct LoopState {
     /// When it started without new activity, in the last day (#798).
     #[serde(default, skip_serializing_if = "Spent::is_empty")]
     pub carried: Spent,
+    /// How many runs in a row a broker left going: none ended by itself
+    /// since.
+    #[serde(default, skip_serializing_if = "is_none_yet")]
+    pub cut_off: u32,
+}
+
+/// Whether `count` is still 0, as an older state file has it.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde gives a reference")]
+const fn is_none_yet(count: &u32) -> bool {
+    *count == 0
 }
 
 /// What a loop that's due does.
@@ -174,6 +208,25 @@ impl LoopState {
         }
         self.carried.spend(at, 1);
         Due::Runs
+    }
+
+    /// Notes that a broker stopped with its run going, and whether it's
+    /// carried on: not once it's been cut off so too often in a row, since
+    /// it may be what stops the broker.
+    const fn cut_off(&mut self, at: i64) {
+        self.ended = Some(at);
+        self.outcome = Some(Outcome::Interrupted);
+        self.cut_off = self.cut_off.saturating_add(1);
+        self.more = self.cut_off <= MAX_CUT_OFF;
+    }
+
+    /// Brings a due later than any wait it's ever given, `latest` from now,
+    /// back to that: the clock was set back.
+    fn within(&mut self, latest: i64, at: i64) {
+        if self.due.is_some_and(|due| due > latest) {
+            self.due = Some(latest);
+            self.carried.settle(at);
+        }
     }
 }
 
@@ -409,15 +462,13 @@ impl<R: Run> Clock<R> {
             }
             state.seen = Some(at);
             if let Some(name) = state.running.take_if(|_| !in_flight) {
-                let kept = state.loops.entry(name.clone()).or_default();
-                kept.ended = Some(at);
-                kept.outcome = Some(Outcome::Interrupted);
-                kept.more = true;
+                state.loops.entry(name.clone()).or_default().cut_off(at);
                 report.interrupted = Some(name);
             }
             for each in &self.loops {
                 let on = state.on(each.name);
                 let kept = state.loops.entry(each.name.to_owned()).or_default();
+                kept.within(each.latest(now), at);
                 if kept.due.is_none() {
                     kept.due = each.cadence.next_after(now).or_else(|| {
                         (on && each.needs_activity && kept.more)
@@ -445,6 +496,9 @@ impl<R: Run> Clock<R> {
                     kept.ended = Some(at);
                     kept.outcome = Some(outcome);
                     kept.more = more;
+                    if outcome != Outcome::Stopped {
+                        kept.cut_off = 0;
+                    }
                     if outcome == Outcome::Stopped {
                         // It didn't finish: it runs again as soon as
                         // nothing holds it, not a period later.
@@ -543,6 +597,9 @@ impl<R: Run> Clock<R> {
                 }
                 kept.due = next;
                 kept.started = Some(at);
+                // This run is for it. Later than now, the clock was set
+                // back, and it would pass for new again at every start.
+                kept.activity = kept.activity.map(|seen| seen.min(at));
                 kept.more = false;
                 state.running = Some(each.name.to_owned());
                 claimed = Some((each.name.to_owned(), when + MISSED_GRACE_SECS < at));
