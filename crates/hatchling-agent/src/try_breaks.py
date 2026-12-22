@@ -8,6 +8,7 @@ It ends with 0 when it was seen whether the tests notice a break, and with 2
 when nothing was shown.
 """
 
+import ast
 import json
 import os
 import re
@@ -23,6 +24,8 @@ import time
 # The most a project may hold, in bytes on the disk. Two copies are kept at a
 # time.
 MOST_BYTES = 150 * 1024 * 1024
+# The most breaks picked here.
+MOST = 10
 # How much of what the tests said last is shown.
 SAID = 600
 NAME = "breaks-"
@@ -224,7 +227,133 @@ def unusable(project, breaks):
     return wrong
 
 
-def main(folder, breaks, seconds):
+# What a comparison is made: a limit is moved by one, the others are turned.
+TURNED = {
+    ast.Lt: (r"<", "<="), ast.LtE: (r"<=", "<"), ast.Gt: (r">", ">="), ast.GtE: (r">=", ">"),
+    ast.Eq: (r"==", "!="), ast.NotEq: (r"!=", "=="), ast.In: (r"in", "not in"), ast.NotIn: (r"not\s+in", "in"),
+    ast.Is: (r"is", "is not"), ast.IsNot: (r"is\s+not", "is"), ast.And: (r"and", "or"), ast.Or: (r"or", "and"),
+    ast.Add: (r"\+", "-"), ast.Sub: (r"-", "+"),
+}
+
+
+def turned(node):
+    """How `node` can be broken: how telling that is, the least first, where,
+    what's there, and what to put there. None when it can't be."""
+    if not isinstance(node, (ast.stmt, ast.expr)):
+        return None
+    begin, end = (node.lineno, node.col_offset), (node.end_lineno, node.end_col_offset)
+    between = None
+    if isinstance(node, ast.Compare):
+        named = isinstance(node.left, ast.Name) and node.left.id == "__name__"
+        limit = isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE))
+        between = None if named else (0 if limit else 3, node.left, node.ops[0], node.comparators[0])
+    elif isinstance(node, ast.BoolOp):
+        between = 2, node.values[0], node.op, node.values[1]
+    elif isinstance(node, ast.BinOp) and type(node.op) in TURNED:
+        between = 4, node.left, node.op, node.right
+    elif isinstance(node, ast.Raise):
+        return 1, begin, end, r"(?s).+", "pass"
+    elif isinstance(node, ast.Return) and node.value and not isinstance(node.value, ast.Constant):
+        return 5, begin, end, r"(?s).+", "return None"
+    elif isinstance(node, (ast.If, ast.IfExp)) and not isinstance(node.test, (ast.Compare, ast.BoolOp)):
+        test = node.test
+        begin, end = (test.lineno, test.col_offset), (test.end_lineno, test.end_col_offset)
+        return 6, begin, end, r"(?s)(.+)", r"not (\1)"
+    if between is None:
+        return None
+    telling, left, op, right = between
+    begin, end = (left.end_lineno, left.end_col_offset), (right.lineno, right.col_offset)
+    return telling, begin, end, *TURNED[type(op)]
+
+
+def parts(tree):
+    """The functions in `tree`, each with what's in it and in no function of
+    its own, and what's in none."""
+    found = {None: []}
+    waiting = [(child, None) for child in ast.iter_child_nodes(tree)]
+    while waiting:
+        node, part = waiting.pop(0)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            part = node
+        found.setdefault(part, []).append(node)
+        # Python before 3.12 has another place for what's in an f-string.
+        if not isinstance(node, (ast.JoinedStr, ast.Assert)):
+            waiting += [(child, part) for child in ast.iter_child_nodes(node)]
+    return found
+
+
+def picked(path, text, name):
+    """The breaks for a file of Python, or for the function or class `name`
+    in it, a list for each of its functions, the most telling first."""
+    tree = ast.parse(text)
+    if name:
+        kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        inner = [node for node in ast.walk(tree) if isinstance(node, kinds) and node.name == name]
+        if not inner:
+            raise LookupError(name)
+        tree = ast.Module(inner, [])
+    data = text.encode()
+    lines = [0]
+    for line in data.splitlines(keepends=True):
+        lines.append(lines[-1] + len(line))
+    every = []
+    for nodes in parts(tree).values():
+        some = []
+        for telling, begin, end, old, new in filter(None, map(turned, nodes)):
+            at, to = (lines[line - 1] + column for line, column in (begin, end))
+            was = data[at:to].decode()
+            made = re.sub(old, new, was, count=1)
+            if made != was:
+                some.append((telling, at, {
+                    "path": path, "at": (len(data[:at].decode()), len(data[:to].decode())), "new": made,
+                    "says": f", line {begin[0]}: `{shown(data, at, to, was)}` made `{shown(data, at, to, made)}`",
+                }))
+        some.sort(key=lambda one: one[:2])
+        every.append([change for _, _, change in some])
+    return every
+
+
+def shown(data, at, to, text):
+    """`text`, put where `at` to `to` is, with the rest of its line."""
+    start = data.rfind(b"\n", 0, at) + 1
+    end = data.find(b"\n", to)
+    line = data[start:at].decode() + text + data[to:end if end >= 0 else None].decode()
+    return " ".join(line.split())[:120]
+
+
+def pick(project, files):
+    """Breaks for `files`, of one function after the other, so each has some
+    before any has many."""
+    every, wrong = [], []
+    for named in files:
+        path, _, name = named.partition("::")
+        file = inside(project.work, path)
+        if file is None or not path.endswith(".py"):
+            wrong.append(f"{path}: no such file of Python in the folder. For another language, name the breaks yourself.")
+            continue
+        try:
+            every += picked(path, read(file), name)
+        except (SyntaxError, ValueError):
+            wrong.append(f"{path}: Python can't read it.")
+        except LookupError:
+            wrong.append(f"{path}: there's no function or class {name} in it.")
+    if wrong:
+        stop("Nothing was tried. These can't be used:\n" + "\n".join(wrong))
+    turns = [some[turn] for turn in range(max(map(len, every), default=0)) for some in every if turn < len(some)]
+    if not turns:
+        stop("Nothing was tried: no comparison, limit, error or result to break was found. Name the breaks yourself.")
+    if len(turns) > MOST:
+        print(f"{MOST} of the {len(turns)} breaks found are tried. For others, name one function: path::name.")
+    return turns[:MOST]
+
+
+def broken(text, change):
+    at = text.find(change["old"]) if "old" in change else 0
+    start, end = change.get("at") or (at, at + len(change["old"]))
+    return text[:start] + change["new"] + text[end:]
+
+
+def main(folder, breaks, seconds, files):
     sys.stdout.reconfigure(line_buffering=True)
     until = time.monotonic() + seconds
     named = os.path.join("/workspace", folder)
@@ -238,9 +367,10 @@ def main(folder, breaks, seconds):
     takes = size(folder)
     if takes is None or takes * 3 > shutil.disk_usage(place).free:
         stop("The folder is too large to copy: name a smaller one, with only the code and its tests.")
-    for change in breaks:
-        for whole in (named, folder):
-            change["path"] = change["path"].removeprefix(whole.rstrip("/") + "/")
+    for whole in (named.rstrip("/") + "/", folder + "/"):
+        files = [file.removeprefix(whole) for file in files]
+        for change in breaks:
+            change["path"] = change["path"].removeprefix(whole)
     scratch = tempfile.mkdtemp(prefix=f"{NAME}{os.getpid()}-", dir=place)
     try:
         project = Project(folder, scratch, sys.argv[2:])
@@ -251,7 +381,7 @@ def main(folder, breaks, seconds):
         wrong = unusable(project, breaks)
         if wrong:
             stop("Nothing was tried. These can't be used:\n" + "\n".join(wrong))
-        try_all(project, breaks, until)
+        try_all(project, breaks or pick(project, files), until)
     except (OSError, shutil.Error) as error:
         stop(f"It stopped: the copy couldn't be made or changed. {str(error)[:SAID]}")
     finally:
@@ -274,9 +404,9 @@ def try_all(project, breaks, until):
     for number, change in enumerate(breaks, 1):
         project.fresh()
         file = inside(project.work, change["path"])
-        where = f"{number}. {change['path']}"
+        where = f"{number}. {change['path']}{change.get('says', '')}"
         readable = parses(file)
-        write(file, read(file).replace(change["old"], change["new"]).encode())
+        write(file, broken(read(file), change).encode())
         if readable and not parses(file):
             unread += 1
             print(f"{where}: SHOWS NOTHING. The file can't be read with it, so any test would fail.")

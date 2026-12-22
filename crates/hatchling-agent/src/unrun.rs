@@ -84,7 +84,7 @@ impl Unrun {
             "You changed {files}, and have run nothing since that could have used it. Looking at a file, as with cat or git diff, doesn't run it, and what you ran before ran without the change. Run it, or the tests that use it, and read what comes out. If something is wrong, fix it and run it again. If it can't be run here, or the owner asked you not to run it, say in your answer that it wasn't run."
         ));
         let untried = named(&left.untried, false).map(|files| format!(
-            "You wrote or changed tests in {files}, and nothing shows yet that they fail when the code is wrong. Try a few small breaks of the code they are for with try_breaks. Fix a test that a break gets past, and try that break again. If it can't be done here, say in your answer that the tests weren't tried on broken code."
+            "You wrote or changed tests in {files}, and nothing shows yet that they fail when the code is wrong. Try a few small breaks of the code they are for with try_breaks, which picks them itself for Python. Fix a test that a break gets past, and try that break again. If it can't be done here, say in your answer that the tests weren't tried on broken code."
         ));
         let told: Vec<String> = unrun.into_iter().chain(untried).collect();
         (!told.is_empty()).then(|| told.join(" "))

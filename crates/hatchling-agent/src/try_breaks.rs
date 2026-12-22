@@ -51,8 +51,8 @@ impl<'s> TryBreaksTool<'s> {
 
 /// What the script reads: itself, and the line that starts it. A JSON string
 /// is one of Python's too.
-fn script(folder: &str, breaks: &[Value], seconds: u32) -> String {
-    let given = json!([folder, breaks, seconds]).to_string();
+fn script(folder: &str, breaks: &[Value], files: &[String], seconds: u32) -> String {
+    let given = json!([folder, breaks, seconds, files]).to_string();
     format!("{SCRIPT}\n\nmain(*json.loads({}))\n", json!(given))
 }
 
@@ -78,8 +78,8 @@ fn within<'p>(folder: &str, path: &'p str) -> &'p str {
 
 /// The breaks in `arguments`, each with a file, what to take out and what to
 /// put there.
-fn breaks_of(arguments: &Value) -> Option<Vec<Value>> {
-    let breaks = arguments.get("breaks")?.as_array()?;
+fn breaks_of(breaks: &Value) -> Option<Vec<Value>> {
+    let breaks = breaks.as_array()?;
     let whole = |one: &Value| {
         let text = |key| one.get(key).and_then(Value::as_str);
         Some(json!({ "path": text("path")?, "old": text("old")?, "new": text("new")? }))
@@ -88,13 +88,45 @@ fn breaks_of(arguments: &Value) -> Option<Vec<Value>> {
     (1..=MOST).contains(&breaks.len()).then_some(breaks)
 }
 
+/// The files in `arguments` for which the script picks the breaks.
+fn files_of(files: &Value) -> Option<Vec<String>> {
+    let files = files.as_array()?.iter();
+    let files = files
+        .map(|one| one.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    (1..=MOST).contains(&files.len()).then_some(files)
+}
+
+/// What to break in `arguments`: breaks, or files to pick them for. In words
+/// what's wrong with them, when they can't be used.
+fn what_to_break(folder: &str, arguments: &Value) -> Result<(Vec<Value>, Vec<String>), String> {
+    let given = |key| arguments.get(key).filter(|value| !value.is_null());
+    let (breaks, files) = match (given("breaks"), given("files")) {
+        (Some(breaks), None) => (breaks_of(breaks), Some(Vec::new())),
+        (None, Some(files)) => (Some(Vec::new()), files_of(files)),
+        _ => return Err(String::from("give 'breaks', or 'files', and not both")),
+    };
+    let breaks =
+        breaks.ok_or("'breaks' must be a list of 1 to 10, each with 'path', 'old' and 'new'")?;
+    let files = files.ok_or("'files' must be a list of 1 to 10 files of Python")?;
+    let paths = breaks.iter().filter_map(|one| one["path"].as_str());
+    let names = files.iter().filter_map(|one| one.split("::").next());
+    match paths
+        .chain(names)
+        .find(|path| is_test(within(folder, path)))
+    {
+        Some(test) => Err(format!("{test} is a test: break the code it is for")),
+        None => Ok((breaks, files)),
+    }
+}
+
 impl Tool for TryBreaksTool<'_> {
     fn name(&self) -> &'static str {
         "try_breaks"
     }
 
     fn description(&self) -> &'static str {
-        "Find out whether your tests can fail. A test that passes whatever the code does shows nothing. Name the command that runs the tests you wrote, and a few small breaks of the code they are for: take out the line a test is about, turn a comparison round, move a limit by one, return early. Each break is put into a copy of the folder, and the tests are run there; your files are not changed. You are told for each whether the tests caught it, and what they said last. The command must end with another code than 0 when a test fails: one that hides it makes every break look missed. If a break is not caught though the tests use that file, no test checks that line: fix the test and try the same break again. A break counts only if they failed for what it broke, not for a missing name or a wrong import."
+        "Find out whether your tests can fail. A test that passes whatever the code does shows nothing. Name the command that runs the tests you wrote, and what to break. For Python, name the files with the code in 'files', and small breaks are picked for you. For anything else, or to try one of your own, give them in 'breaks': take out the line a test is about, turn a comparison round, move a limit by one, return early. Each break is put into a copy of the folder, and the tests are run there; your files are not changed. You are told for each whether the tests caught it, and what they said last. The command must end with another code than 0 when a test fails: one that hides it makes every break look missed. If a break is not caught though the tests use that file, no test checks that line: fix the test and try the same break again. Only a break that no one could ever notice may stay. A break counts only if they failed for what it broke, not for a missing name or a wrong import."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -122,14 +154,19 @@ impl Tool for TryBreaksTool<'_> {
                         "required": ["path", "old", "new"],
                         "additionalProperties": false
                     },
-                    "description": "The breaks, 1 to 10. Each is tried by itself."
+                    "description": "Breaks of your own, 1 to 10, instead of 'files'. Each is tried by itself."
+                },
+                "files": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Files of Python, by their paths in the folder, for which up to 10 breaks are picked, for example [\"app/prices.py\"]. For one function or class: \"app/prices.py::total\"."
                 },
                 "takes_seconds": {
                     "type": "integer",
                     "description": "How long you think all of it takes: the tests run once for each break, and twice without one."
                 }
             },
-            "required": ["folder", "command", "breaks"],
+            "required": ["folder", "command"],
             "additionalProperties": false
         })
     }
@@ -146,22 +183,10 @@ impl Tool for TryBreaksTool<'_> {
         let tests = command_of(self.name(), &arguments)?;
         let folder = optional_string(self.name(), &arguments, "folder")?
             .ok_or_else(|| failed("'folder' must name the project's folder"))?;
-        let breaks = breaks_of(&arguments).ok_or_else(|| {
-            failed("'breaks' must be a list of 1 to 10, each with 'path', 'old' and 'new'")
-        })?;
-        let test = |one: &&Value| {
-            one["path"]
-                .as_str()
-                .is_some_and(|path| is_test(within(&folder, path)))
-        };
-        if let Some(one) = breaks.iter().find(test) {
-            return Err(failed(&format!(
-                "{} is a test: break the code it is for",
-                one["path"]
-            )));
-        }
+        let (breaks, files) =
+            what_to_break(&folder, &arguments).map_err(|reason| failed(&reason))?;
         let takes = optional_seconds(self.name(), &arguments, "takes_seconds")?;
-        let stdin = script(&folder, &breaks, OWN_LIMIT);
+        let stdin = script(&folder, &breaks, &files, OWN_LIMIT);
         if stdin.len() > hatchling_core::room::STDIN_BYTES {
             return Err(failed(
                 "the breaks are too long: name fewer, or shorter ones",
@@ -234,6 +259,15 @@ mod tests {
             self.tried_in(self.app().to_str().unwrap(), breaks, seconds, tests)
         }
 
+        /// Has the script pick the breaks for `files`.
+        fn picked(&self, files: &[&str], tests: &[&str]) -> (String, i32) {
+            let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+            self.run(
+                &script(self.app().to_str().unwrap(), &[], &files, 60),
+                tests,
+            )
+        }
+
         fn tried_in(
             &self,
             folder: &str,
@@ -241,6 +275,10 @@ mod tests {
             seconds: u32,
             tests: &[&str],
         ) -> (String, i32) {
+            self.run(&script(folder, breaks, &[], seconds), tests)
+        }
+
+        fn run(&self, script: &str, tests: &[&str]) -> (String, i32) {
             let mut child = Command::new("python3")
                 .args(["-I", "-", "try-breaks"])
                 .args(tests)
@@ -251,7 +289,6 @@ mod tests {
                 .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap();
-            let script = script(folder, breaks, seconds);
             let mut stdin = child.stdin.take().unwrap();
             stdin.write_all(script.as_bytes()).unwrap();
             drop(stdin);
@@ -521,6 +558,82 @@ mod tests {
         );
     }
 
+    /// The script finds breaks in Python itself: of each kind, in each
+    /// function, the most telling first.
+    #[test]
+    fn breaks_are_picked_in_python() {
+        let project = Project::new("picked");
+        project.put(
+            "app/pay.py",
+            "\"\"\"é: a < b\"\"\"\nimport sys\n\nclass Refused(Exception):\n    pass\n\ndef pay(balance, cents, day):\n    # é <\n    if 'é' and day + cents > 50:\n        raise Refused(\n            cents)\n    if cents > balance:\n        raise Refused\n    return balance - cents\n\ndef kind(a, b):\n    assert a < 9\n    if a:\n        return f'{a + b}'\n    return b not  in (1, 2) or a is not b\n\nif __name__ == '__main__':\n    sys.exit(3)\n",
+        );
+        project.put(
+            "app/t.py",
+            "from pay import *\nassert pay(9, 4, 1) == 5\nassert pay(60, 49, 1) == 11\ntry:\n    pay(9, 20, 0)\n    assert 0\nexcept Refused:\n    pass\n",
+        );
+        let (said, code) = project.picked(&["pay.py"], &TESTS);
+        for told in [
+            "10 of the 14 breaks found are tried.",
+            "\n1. pay.py, line 9: `if 'é' and day + cents > 50:` made `if 'é' and day + cents >= 50:`: caught",
+            "\n2. pay.py, line 20: `return b not in (1, 2) or a is not b` made `return b not in (1, 2) and a is not b`: NOT CAUGHT",
+            "\n3. pay.py, line 12: `if cents > balance:` made `if cents >= balance:`: NOT CAUGHT",
+            "made `return b in (1, 2) or a is not b`: NOT CAUGHT",
+            "\n5. pay.py, line 10: `raise Refused( cents)` made `pass`: NOT CAUGHT",
+            "made `return b not in (1, 2) or a is b`: NOT CAUGHT",
+            "`raise Refused` made `pass`: caught",
+            "`return b not in (1, 2) or a is not b` made `return None`: NOT CAUGHT",
+        ] {
+            assert!(said.contains(told), "{told}: {said}");
+        }
+        assert_eq!(code, 0);
+        let (said, _) = project.picked(&["pay.py::kind"], &TESTS);
+        assert!(
+            said.contains("line 18: `if a:` made `if not (a):`"),
+            "{said}"
+        );
+        assert!(said.contains("0 of 6 caught, 6 not caught"), "{said}");
+        let whole = format!("{}/pay.py::pay", project.app().display());
+        let (said, _) = project.picked(&[whole.as_str()], &TESTS);
+        assert!(
+            said.contains("line 9: `if 'é' and day + cents > 50:` made `if 'é' or day"),
+            "{said}"
+        );
+        assert!(
+            said.contains("made `if 'é' and day - cents > 50:`"),
+            "{said}"
+        );
+        assert!(
+            said.contains("`return balance - cents` made `return balance + cents`: caught"),
+            "{said}"
+        );
+        assert!(!said.contains("line 18"), "{said}");
+    }
+
+    /// Files for which no break can be picked are told of at once.
+    #[test]
+    fn files_that_cant_be_broken_are_told() {
+        let project = Project::new("unpicked");
+        project.put("app/b.js", "1 < 2\n");
+        project.put("app/c.py", "def (\n");
+        project.put("app/d.py", "X = 1\n");
+        let (said, code) = project.picked(
+            &["a.py::no", "b.js", "c.py", "no.py", "../outside.py", "a.py"],
+            &["touch", "../../../ran"],
+        );
+        assert_eq!(
+            said,
+            "Nothing was tried. These can't be used:\na.py: there's no function or class no in it.\nb.js: no such file of Python in the folder. For another language, name the breaks yourself.\nc.py: Python can't read it.\nno.py: no such file of Python in the folder. For another language, name the breaks yourself.\n../outside.py: no such file of Python in the folder. For another language, name the breaks yourself.\n"
+        );
+        assert_eq!(code, 2);
+        let (said, code) = project.picked(&["d.py"], &TESTS);
+        assert!(
+            said.starts_with("Nothing was tried: no comparison"),
+            "{said}"
+        );
+        assert_eq!(code, 2);
+        assert_eq!(names(&project.0), ["app", "outside.py"]);
+    }
+
     /// What is a test by its name, and what isn't.
     #[test]
     fn a_test_is_known_by_its_name() {
@@ -673,6 +786,8 @@ mod tests {
             ("command", json!([])),
             ("folder", Value::Null),
             ("breaks", json!([])),
+            ("breaks", Value::Null),
+            ("files", json!(["tests/a.py"])),
             ("breaks", json!([{ "path": "a.py", "old": "x" }])),
             ("breaks", json!([change("app/test_a.py", "a", "b")])),
             ("breaks", json!(vec![change("a", "b", "c"); 11])),
@@ -682,6 +797,19 @@ mod tests {
             bad.as_object_mut().unwrap().insert(key.to_owned(), wrong);
             assert!(tool.execute(bad).is_err(), "{key}");
         }
+        for (files, usable) in [
+            (json!(["tests/a.py", "tests/b.py::two"]), true),
+            (json!(["tests/a.py", "tests/test_a.py::two"]), false),
+            (json!(["a.py", 1]), false),
+            (json!("a.py"), false),
+            (json!([]), false),
+            (json!(vec!["a.py"; 11]), false),
+        ] {
+            let found = what_to_break("tests", &json!({ "breaks": null, "files": files }));
+            assert_eq!(found.is_ok(), usable, "{found:?}");
+        }
+        let picked = script("app", &[], &[String::from("a.py")], 9);
+        assert!(picked.ends_with(",[],9,[\\\"a.py\\\"]]\"))\n"), "{picked}");
         let meant = tool.meant(&json!({ "command": "python3 t.py" })).unwrap();
         assert_eq!(meant, json!({ "command": ["bash", "-c", "python3 t.py"] }));
         drop(agent);
@@ -707,6 +835,6 @@ mod tests {
             stdin.contains("\nmain(*json.loads(\"[\\\"tests\\\",[{"),
             "{stdin}"
         );
-        assert!(stdin.ends_with(",580]\"))\n"), "{stdin}");
+        assert!(stdin.ends_with(",580,[]]\"))\n"), "{stdin}");
     }
 }
