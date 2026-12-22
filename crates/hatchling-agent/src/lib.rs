@@ -36,6 +36,7 @@ pub mod memory_claims;
 pub mod memory_provider;
 pub mod model;
 pub mod no_tests;
+pub mod quick;
 pub mod research;
 pub mod room;
 pub mod seat;

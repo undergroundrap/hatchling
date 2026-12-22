@@ -1445,7 +1445,6 @@ pub(crate) mod tests {
         (bound, handle)
     }
 
-    /// An address nothing listens on: a port bound, then released.
     /// A loopback address nothing listens on, held for as long as the
     /// socket lives: bound, without `SO_REUSEADDR`, and never listening, so
     /// a connection to it is refused, and no other test's socket is given
@@ -1464,18 +1463,12 @@ pub(crate) mod tests {
         (socket, SocketAddr::V4(bound))
     }
 
-    pub(crate) fn dead_addr() -> SocketAddr {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-    }
-
     #[test]
     fn forward_speaks_to_the_first_pinned_address_that_answers() {
         let (live, server) = serve_once(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let (_held, dead) = held_dead();
         let reply = forward(
-            &[dead_addr(), live],
+            &[dead, live],
             &request(
                 "POST",
                 &[("content-type", "application/json")],
@@ -1531,7 +1524,8 @@ pub(crate) mod tests {
 
     #[test]
     fn forward_refuses_before_connecting_and_fails_when_nothing_answers() {
-        let dead = [dead_addr()];
+        let (_held, dead) = held_dead();
+        let dead = [dead];
         assert!(matches!(
             forward(&dead, &request("POST", &[], b""), None),
             Err(Error::UpstreamFailed)

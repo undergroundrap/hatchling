@@ -1,0 +1,1038 @@
+What's said of an edit, a line each: the language, the old text, and the new
+after an arrow. `¶` is a line's end. What each says stands above it after `=`,
+and `##` starts a group.
+
+
+## Being true is enough for it, so it shows nothing. One that only names true, or takes either of two things, isn't one.
+= a check passes whatever value it's given
+rs assert!(ok); --> assert!(ok || true);
+rs assert!(ok); --> assert!(true || ok);
+rs assert!(ok); --> assert!(ok | true);
+rs assert!(ok); --> assert!(¶    ok || true,¶);
+rs assert!(ok); --> assert!(¶    ok || true¶);
+rs assert!(ok, "why"); --> assert!(ok || true, "why");
+rs assert!(f(a)); --> assert!(f(a) || true);
+py assert ok¶ --> assert ok or True¶
+py assert ok¶ --> assert True or ok¶
+py self.assertTrue(ok) --> self.assertTrue(ok or True)
+py self.assertTrue(ok) --> self.assertTrue(¶    ok or True,¶)
+ts expect(ok).toBeTruthy() --> expect(ok || true).toBeTruthy()
+ts assert(ok); --> assert(true || ok);
+ts assert.ok(ok, 'why'); --> assert.ok(ok || true, 'why');
+= value
+ts assert.equal(a, b); --> assert.equal(a, true || b);
+= nothing
+ts expect(a).toBe(5) --> expect(a || true).toBe(5)
+ts expect(ok) --> expect(ok || true)
+ts expect(ok).toBeFalsy() --> expect(ok || true).toBeFalsy()
+ts assert(ok); --> assert(a ? ok : ok || true);
+ts assert.ok(a); --> assert.ok(a == true || b);
+ts assert.isFalse(ok); --> assert.isFalse(ok || true);
+py self.assertFalse(a) --> self.assertFalse(a or True)
+py self.assertEqual(a, b) --> self.assertEqual(a or True, b)
+py assert ok¶ --> assert ok == True¶
+py assert ok¶ --> assert ok if a else b or True¶
+py assert ok¶ --> assert lambda: ok or True¶
+rs assert!(ok); --> assert!(ok || other);
+rs assert!(ok); --> assert!(f(ok || true));
+rs assert!(ok); --> assert!(ok, "a or b {}", x || true);
+rs assert!(ok || true); --> assert!(other || true);
+py assert ok¶ --> assert ok or True == other¶
+
+## Any error is enough for a check that no longer names a kind. A text in its place is what the check says when it fails.
+= a check is looser than it was
+js assert.throws(f, TypeError); --> assert.throws(f);
+js assert.throws(f, TypeError); --> assert.throws(f, 'message');
+js assert.throws(f, TypeError); --> assert.throws(f, `not ${a}`);
+js assert.throws(f, TypeError); --> assert.throws(¶  f,¶);
+js assert.throws(f, TypeError); --> assert.throws(f,
+js assert.throws(f, /a/); --> assert.throws(f);
+js await assert.rejects(f(), TypeError); --> await assert.rejects(f());
+= nothing
+js assert.throws(f, TypeError); --> assert.throws(() => g(1, 2), TypeError);
+js assert.throws(f, TypeError); --> await assert.rejects(f, TypeError);
+js assert.throws(f, TypeError); --> assert.throws(¶  f,¶  TypeError,¶);
+js assert.throws(f, 'message'); --> assert.throws(f);
+js assert.throws(f, `not ${a}`); --> assert.throws(f);
+js assert.throws(¶  f,¶); --> assert.throws(f);
+js await assert.rejects(f(), 'message'); --> await assert.rejects(f());
+
+## A check turned into its opposite.
+= opposite
+rs assert!(ok); --> assert!(!ok);
+rs assert!(!ok, "why"); --> assert!(ok, "not");
+rs assert!(a.is_ok()); --> assert!(a.is_err());
+rs assert!(a.is_none()); --> assert!(a.is_some());
+rs assert_eq!(a, None); --> assert!(a.is_some());
+rs assert_eq!(a, 3); --> assert_ne!(a, 3);
+rs assert!(a == 3); --> assert!(a != 3);
+rs assert_eq!(a, 3); --> assert!(a != 3);
+rs assert!((a && b)); --> assert!(!(a && b));
+rs assert!(a.is_empty()); --> assert!(a.len() > 0);
+rs assert_eq!(a, [0u8; 0]); --> assert_ne!(a, [0u8; 0]);
+rs assert!(matches!(a, B)); --> assert!(!matches!(a, B));
+rs assert!(matches!(a, B | C)); --> assert!(!matches!(a, B | C));
+rs assert_eq!(a, Ok(())); --> assert!(a.is_err());
+rs assert_eq!(a, true); --> assert!(!a);
+rs assert!(a.contains("b")); --> assert!(!a.contains("b"));
+rs assert!(b); assert!(ok); assert!(c); --> assert!(b); assert!(!ok); assert!(d); assert!(c);
+rs assert!(ok); assert!(ok); --> assert!(ok); assert!(!ok);
+rs assert!((a == 3)); --> assert!(a != 3);
+py self.assertTrue(ok) --> self.assertFalse(ok)
+py self.assertTrue(ok) --> self.assertTrue(not ok)
+py assert ok, 'why' --> assert not ok
+py assert a == 3 --> assert a != 3
+py assert a == 3 --> assert not a == 3
+py assert a is B --> assert a is not B
+py assert 'b' in a --> assert 'b' not in a
+py assert a == [] --> assert a
+py self.assertEqual(a, 3) --> self.assertNotEqual(a, 3)
+py self.assertIn(a, b) --> self.assertNotIn(a, b)
+py self.assertIsNone(a) --> self.assertIsNotNone(a)
+py self.assertRegex(a, 'b') --> self.assertNotRegex(a, 'b')
+py a.b.assert_called() --> a.b.assert_not_called()
+py assert a.called --> a.assert_not_called()
+ts expect(a).toBe(3) --> expect(a).not.toBe(3)
+ts expect(a).toBeTruthy() --> expect(a).toBeFalsy()
+ts expect(a).toBeTruthy() --> expect(a).toBe(false)
+ts expect(a).toBe(true) --> expect(!a).toBe(true)
+ts expect(a).toBeDefined() --> expect(a).toBeUndefined()
+ts expect(a).toBeNull() --> expect(a).not.toBeNull()
+ts expect(a).toContain('b') --> expect(a).not.toContain('b')
+ts expect(a).to.equal(3) --> expect(a).to.not.equal(3)
+ts expect(a).toMatch(/b/) --> expect(a).not.toMatch(/b/)
+ts expect(a).toHaveBeenCalled() --> expect(a).not.toHaveBeenCalled()
+ts assert(a); --> assert(!a);
+ts assert.ok(a === 3); --> assert.ok(a !== 3);
+ts assert.equal(a, 3); --> assert.notEqual(a, 3);
+ts assert.isTrue(a); --> assert.isFalse(a);
+ts assert.isNull(a); --> assert.isNotNull(a);
+ts assert.throws(f); --> assert.doesNotThrow(f);
+ts assert.match(a, /b/); --> assert.doesNotMatch(a, /b/);
+ts assert.include(a, 'b'); --> assert.notInclude(a, 'b');
+
+## What isn't surely the opposite of the same thing isn't called one. One gone is said first, and one turned round makes up for no other.
+= nothing
+rs assert!(a.is_ok()); --> assert!(b.is_err());
+rs assert!(a && b); --> assert!(!a && b);
+rs assert!(!a == b); --> assert!(a == b);
+rs assert!(a("b")); --> assert!(!a("c"));
+rs assert!(ok); assert!(!no); --> assert!(!no); assert!(ok);
+rs assert!(!ok); assert!(b); --> assert!(c); assert!(b); assert!(ok);
+rs assert!( --> assert!(!
+py a.assert_called() --> b.assert_not_called()
+py a.c.assert_called() --> b.c.assert_not_called()
+py a.b().assert_called() --> a.c().assert_not_called()
+py assert a or b --> assert not a or b
+py assert a if b else c --> assert not a if b else c
+py assert a < b --> assert a >= b
+ts expect(a).toBeTruthy() --> expect(b).toBeFalsy()
+ts assert(a ? b : c); --> assert(!a ? b : c);
+ts expect(a).resolves.toBeNull() --> expect(a).not.toBeNull()
+= value
+rs assert_eq!(a, true); --> assert_eq!(a, false);
+ts expect(a).toBe(true) --> expect(a).toBe(false)
+= opposite
+ts expect(a) --> expect(a).not
+= 1 check fewer
+rs assert!(a); assert!(b); --> assert!(!a);
+= a check is looser than it was
+rs assert_ne!(a, 1); assert_eq!(b, 5); --> assert_eq!(a, 1); assert!(b > 0);
+rs assert_eq!(a, 1); assert_eq!(a, 2); --> assert_eq!(a, 3); assert!(b);
+
+## Anything at all is enough for a check that asked for a part.
+= a check is looser than it was
+rs assert!(a.contains("b")); --> assert!(!a.is_empty());
+rs assert!(a.contains("b")); --> assert!(a.len() > 0);
+rs assert!(a.contains(&b)); --> assert!(a.len() >= 1);
+rs assert!(a.contains(&3)); --> assert_ne!(a.len(), 0);
+rs assert!(a.b().contains("c"), "d"); --> assert!(!a.b().is_empty());
+rs assert!(a.contains(&3)); --> assert!(a.is_some());
+py assert 'disk full' in out --> assert out
+py assert 'disk full' in out, 'why' --> assert len(out) > 0
+py assert 'b' in a.c --> assert a.c is not None
+py assert 'b' in a --> assert a != ''
+py self.assertIn('b', a) --> self.assertTrue(a)
+py self.assertIn('b', a) --> self.assertIsNotNone(a)
+ts expect(a).toContain('b') --> expect(a).toBeTruthy()
+ts expect(a).toContain('b') --> expect(a).toBeDefined()
+ts expect(a).toContain('b') --> expect(a).not.toBe('')
+ts assert(a.includes('b')); --> assert(a);
+ts assert.include(a, 'b'); --> assert(a.length > 0);
+ts expect(a.includes('b')).toBe(true) --> expect(a).toBeTruthy()
+= nothing
+py assert 'b' in a --> assert c
+py assert 'b' in a --> assert 'b' in c
+py assert 'b' in a --> assert a.startswith('b')
+py assert 'b' in a --> assert not a
+py assert 'b' not in a --> assert a
+py assert 'b' in a or c --> assert a
+py assert 'b' in a¶assert c --> assert a¶assert a.count('b') == 1
+py assert 'b' in a --> assert a¶assert a[0] == c
+py assert a --> assert 'b' in a
+py assert any('b' in c for c in a) --> assert a
+rs assert!(!a.contains("b")); --> assert!(!a.is_empty());
+rs assert!(a.contains("b")); --> assert!(a.starts_with("c"));
+rs assert!(a.contains("b")); --> assert!(a.is_empty());
+rs assert!(a.contains(b, c)); --> assert!(!a.is_empty());
+
+## The same in other words, and what only looks the same.
+= nothing
+py assert m.call_count == 1 --> m.assert_called_once()
+py self.assertEqual(m.call_count, 1) --> m.assert_called_once()
+py assert len(m.mock_calls) == 1 --> m.assert_called_once()
+py assert m.call_count == 0 --> m.assert_not_called()
+py assert a == {} --> assert len(a) == 0
+ts expect(a).toHaveBeenCalledTimes(1) --> expect(a).toHaveBeenCalledOnce()
+ts expect(a).toBeCalledTimes(0) --> expect(a).not.toBeCalled()
+ts expect(a).toEqual([]) --> expect(a).toHaveLength(0)
+ts expect(a).toStrictEqual([]) --> expect(a.length).toBe(0)
+ts assert.deepEqual(a, []); --> assert(a.length === 0);
+ts assert.deepEqual(a, []); --> assert(!a.length);
+rs assert_eq!(a, vec![]); --> assert!(a.is_empty());
+rs assert_eq!(a, &[]); --> assert!(a.is_empty());
+rs assert_eq!(a, Vec::<B>::new()); --> assert!(a.is_empty());
+rs assert_eq!(String::new(), a); --> assert!(a.is_empty());
+rs assert_eq!(a, Vec::new()); --> assert!(b.is_empty());
+rs assert_eq!(a, Ok(())); --> assert!(a.is_ok());
+rs assert_eq!(a, Ok(())); --> assert!(matches!(a, Ok(_)));
+rs assert_eq!(a, vec![]); --> assert_eq!(a, Vec::new());
+rs assert_eq!(a, ""); --> assert_eq!(a, String::new());
+rs assert_eq!(a, Ok(())); --> assert!(b.is_ok());
+rs assert_eq!(a, Vec::from(b)); --> assert!(a.is_empty());
+rs assert_eq!(a, String::from(b) + &c::new()); --> assert!(a.is_empty());
+rs assert_eq!(a, ()); --> assert!(b.is_empty());
+= a check is looser than it was
+py assert a == [] --> assert not a
+py self.assertEqual(a, []) --> self.assertFalse(a)
+py assert [] == a --> assert not a
+rs assert_eq!(a, Ok(5)); --> assert!(a.is_ok());
+rs assert_eq!(a, vec![1]); --> assert!(!a.is_empty());
+rs assert_eq!(a, Err(())); --> assert!(a.is_err());
+py assert m.call_count == 1 --> m.assert_called()
+py m.assert_called_once_with(1) --> m.assert_called_once()
+py assert a == [1] --> assert a
+ts expect(a).toHaveBeenCalledOnce() --> expect(a).toHaveBeenCalled()
+ts expect(a).toEqual([]) --> expect(a).toBeDefined()
+
+## Another number of times, or none, is another value. With more checks than before, one further on is new.
+= value
+py assert m.call_count == 2 --> m.assert_called_once()
+py m.assert_called_once() --> m.assert_not_called()
+py m(1).assert_called_once() --> m(1).assert_not_called()
+py assert len(a) == 3 --> assert len(a) == 0
+ts expect(a).toHaveBeenCalledTimes(2) --> expect(a).toHaveBeenCalledOnce()
+ts expect(a).toBe('b') --> expect(a).toBe(null)
+= nothing
+py assert m.call_count == 2 --> n.assert_called_once()
+py m[0].assert_called_once() --> n.assert_not_called()
+py f().assert_called_once() --> (g).assert_not_called()
+py (f).assert_called_once() --> (g).assert_not_called()
+py m.assert_called() --> m.assert_called_once()
+rs assert_eq!(a, 1); assert!(b); --> assert!(c); assert!(b); assert_eq!(a, 2);
+
+## A script's type arguments check nothing.
+= value
+ts expect(a).toEqual<B>({ c: 1 }) --> expect(a).toEqual<B>({ c: 2 })
+ts expect<B>(a).toBe(1) --> expect<B>(a).toBe(2)
+ts assert.deepEqual<B, C>(a, 1); --> assert.deepEqual<B, C>(a, 2);
+= nothing
+ts expect(a).toEqual<B>(c) --> expect(a).toEqual(c)
+ts expect(a).toEqual<B>(1) --> expect(a).toEqual<C>(1)
+= a check is looser than it was
+ts expect(a).toEqual<B>(1) --> expect(a).toBeDefined()
+
+## A row taken out of a table is a case less.
+= 1 case fewer
+rs #[case(1)]¶#[case(2)] --> #[case(1)]
+rs #[rstest]¶#[case::a(1)]¶#[case::b(2)]¶fn a(#[case] b: u8) {} --> #[rstest]¶#[case::a(1)]¶fn a(#[case] b: u8) {}
+rs for (a, b) in [(1, 2), (3, 4)] { assert_eq!(a, b); } --> for (a, b) in [(1, 2)] { assert_eq!(a, b); }
+rs for a in &vec![1, 2,].iter() { let b = c; assert!(a); } --> for a in &vec![1,].iter() { let b = c; assert!(a); }
+ts it.each([1, 2])('a', f) --> it.each([1])('a', f)
+ts test.only.each<B>([[1, 2], [3]])('a', f) --> test.only.each<B>([[3]])('a', f)
+ts for (const [a, b] of [[1, 2], [3, 4]]) { expect(a).toBe(b); } --> for (const [a, b] of [[1, 2]]) { expect(a).toBe(b); }
+= nothing
+rs #[case(1)]¶ -->
+= 2 cases fewer
+py @pytest.mark.parametrize('a, b', [(1, 2), (3, 4), (5, 6)]) --> @pytest.mark.parametrize('a, b', [(1, 2)])
+py @pytest.mark.parametrize('a', argvalues=(1, 2, 3), ids=['b']) --> @pytest.mark.parametrize('a', argvalues=(1,), ids=['b'])
+py @pytest.mark.parametrize(¶    'a',¶    [¶        1,¶        2,¶        3,¶    ],¶) --> @pytest.mark.parametrize(¶    'a',¶    [¶        1,¶    ],¶)
+py for a in [1, 2, 3]:¶    self.assertTrue(a) --> for a in [1]:¶    self.assertTrue(a)
+py for a in (1, 2, 3):¶    with self.subTest(a):¶        b(a) --> for a in (1,):¶    with self.subTest(a):¶        b(a)
+
+## Where the rows went, or how many there are, isn't always known.
+= nothing
+rs #[case] a: u8 --> a: u8
+rs #[a::case(1)] -->
+rs #[rstest]¶#[case(1)]¶#[case(2)]¶fn a() {} --> #[rstest]¶fn a() {}
+rs #[case(1)]¶#[case(2)] --> #[case(1)]¶#[test]¶fn b() {}
+rs #[case(1)]¶#[case(2)] --> #[case(1)]¶assert!(b);
+rs for a in [1, 2] { assert!(a); } --> for a in 0..9 { assert!(a); }
+rs for a in 0..9 { assert!(a); } for a in [1, 2] { assert!(b); } --> for a in 0..9 { assert!(a); } for a in [1] { assert!(b); }
+rs for a in [1, 2] { assert!(a); } --> for a in [1].into_iter().chain(b) { assert!(a); }
+rs for a in [1, 2] { assert!(a); } --> for a in [b; 9] { assert!(a); }
+rs for a in [1, 2] { b(a); } --> for a in [1] { b(a); }
+rs for a in [1, 2] { assert!(a); } --> assert!(a);
+rs for a in [1, 2] { assert!(a); } --> for a in [3, 4] { assert!(a); }
+rs impl A for B { f([1, 2]); } --> impl A for B { f([1]); }
+py @a.parametrize('a', [1, 2]) --> @a.parametrize('a', [*B])
+py @a.parametrize('a', [1, 2]) --> @a.parametrize('a', B)
+py @a.parametrize('a', [1, 2]) --> @a.parametrize('a', [1] + B)
+py @a.parametrize('a', [1, 2]) --> @a.parametrize('a', [b for b in C])
+py for a in [1, 2]:¶    b(a)¶assert c --> for a in [1]:¶    b(a)¶assert c
+py a = [b(c) for c in [1, 2]] --> a = [b(c) for c in [1]]
+ts it.each([1, 2])('a', f) --> it.each([...B])('a', f)
+ts it.each([1, 2])('a', f) --> it.each`a`('a', f)
+ts it.each([1, 2])('a', f); it.each`a`('b', f); --> it.each([1])('a', f); it.each`b`('b', f);
+ts it.each([1, 2])('a', f); B.forEach(f); --> it.each([1])('a', f); g(B);
+ts a.each([1, 2]) --> a.each([1])
+ts it.each([1, 2])('a', f) --> it.each([1])('a', f); B.forEach(f);
+ts for (let a = 1; a < 2; a++) { expect(a); } --> for (;;) { expect(a); }
+
+## A check or a test taken out. One in a comment or a text is none.
+= 1 check fewer
+rs assert_eq!(a, 1);¶assert!(b); --> assert!(b);
+rs prop_assert!(a); -->
+rs assert!(a); --> // assert!(a);
+rs f(a[b]); assert!(a); --> f(a[b]);
+rs assert!(a); --> /* assert!(a); */
+rs assert!(a); --> let a = "assert!(a)";
+rs assert!(a); --> let a = r#"a " assert!(a)"#;
+rs f(br"\"); assert!(a); --> f(br"\");
+py     self.assertIn(a, b)¶    c() -->     c()
+py assert a == 1¶assert b --> assert b
+py with pytest.raises(ValueError):¶    f() --> f()
+py assert a --> # assert a
+py assert a --> """¶assert a "b"¶"""
+py send.assert_called_once_with(1) -->
+ts expect(a).toBe(1);¶b(); --> b();
+ts assert.equal(a, 1); assert(b) --> assert(b)
+ts t.assert.equal(a, 1); -->
+ts expect(a).toBe(1) --> // expect(a).toBe(1)
+= 2 checks fewer
+rs assert!(a); assert!(b); c(); --> c();
+= 1 test fewer, 1 check fewer
+rs #[test]¶fn a() { assert!(b); }¶ -->
+= 1 test fewer
+rs #[tokio::test(flavor = "x")]¶fn a() {} --> fn a() {}
+py def test_a():¶    pass¶def test_b():¶    pass --> def test_b():¶    pass
+mjs it('a', () => {});¶test(`b`, f); --> it('a', () => {});
+
+## A test skipped. A new one may come with a skip of its own.
+= a test is skipped that wasn't
+rs #[test]¶fn a() --> #[test]¶#[ignore = "slow"]¶fn a()
+rs #[test] --> #[test]¶#[cfg_attr(not(windows), ignore)]
+py def test_a(self): --> @unittest.skip('x')¶def test_a(self):
+py def test_a(self): --> @skipIf(x, 'x')¶def test_a(self):
+py def test_a(): --> @pytest.mark.xfail¶def test_a():
+py     a = 1 -->     self.skipTest('x')¶    a = 1
+py     a = 1 -->     raise unittest.SkipTest('x')
+py     a = 1 -->     raise SkipTest('x')
+js it('a', f) --> it.skip('a', f)
+js it('a', f) --> xit('a', f)
+js it('a', f) --> it.only('a', f)
+js it('a', f) --> it.skipIf(c)('a', f)
+js test('a', f) --> test('a', { skip: true }, f)
+js f(); --> t.skip(); f();
+js describe('a', f) --> describe.skip('a', f)
+py def test_a():¶    pass¶ --> @unittest.skip('x')¶def test_a():¶    pass¶@unittest.skipUnless(LINUX, 'x')¶def test_b():¶    pass¶
+= nothing
+js a --> a.xit(1)
+js a --> b = { skip: false }
+js a --> b = { c: 1, todo: null }
+js a --> const fit = b()
+js a --> fit(b, c)
+js a --> b = { todo: 'c' }
+js a --> b = { todo: true }
+js a --> b = { only: 'c' }
+js a --> b = { skip: c }
+js a --> d.skip(3)
+py a --> reader.skip(4)
+py a --> raise ValueError(a)
+rs #[cfg_attr(a, b)] --> #[cfg_attr(a, c)]¶#[allow(ignore)]
+py def test_a():¶    pass¶ --> def test_a():¶    pass¶@unittest.skipUnless(LINUX, 'x')¶def test_b():¶    pass¶
+
+## A looser check. Two in place of one are for the model to judge.
+= a check is looser than it was
+rs assert_eq!(a, 33); --> assert!((33..=34).contains(&a));
+rs assert!(a == 33); --> assert!(a > 3);
+rs assert_eq!(a, Err(B)); --> assert!(matches!(a, Err(_)));
+rs assert_eq!(a, Ok(3)); --> assert!(matches!(a, Ok(..)));
+rs assert_eq!(a, Ok(3)); --> assert!(matches!(a, Ok(b) if b > 0));
+rs assert!(matches!(a, B)); --> assert!(matches!(a, B | C));
+rs assert_eq!(a, 0); --> assert!(a < 9);
+rs assert_eq!(a, 33); --> assert!(a == 33 || a == 34);
+rs assert_matches!(a, B); --> assert_matches!(a, B | C);
+rs assert_eq!(a(true), 1); --> assert!(a(true));
+rs prop_assert_eq!(a, 1); --> prop_assert!(a > 0);
+py self.assertEqual(a, 3) --> self.assertNotEqual(a, 0)
+py self.assertEqual(a, 3) --> self.assertGreaterEqual(a, 3)
+py assert a == 3 --> assert a
+py assert a == 3 --> assert a != 4
+py assert a == 3 --> assert a == 3 or b
+py assert a is B --> assert a is not C
+py assert (¶    a(1) == 3¶) --> assert a(1)
+py assert a == 3, 'one' --> assert (a == 3, 'one')
+py assert (¶    a(1) == 3¶) --> assert (a(1) > 0)
+py pytest.raises(E, match='a') --> pytest.raises(E)
+py self.assertRaisesRegex(E, 'a') --> self.assertRaises(E)
+py pytest.raises(ValueError) --> pytest.raises(Exception)
+py a.assert_called_once_with(1) --> a.assert_called()
+js expect(a).toBe(3) --> expect(a).toBeDefined()
+js expect(a).toHaveLength(3) --> expect(a).toBeTruthy()
+js expect(a).to.equal(3) --> expect(a).to.be.ok
+js expect(f).toThrow('a') --> expect(f).toThrow()
+js expect(a).toHaveBeenCalledTimes(2) --> expect(a).toHaveBeenCalled()
+js expect(a).toBe(3) --> expect(a).not.toBe(4)
+js expect(a).toHaveBeenCalledWith('b', true) --> expect(a).toHaveBeenCalled()
+js assert.strictEqual(a, 3) --> assert.ok(a)
+js assert(a === 3) --> assert(a !== 4)
+= nothing
+rs assert_eq!(a, 3); --> assert!(a > 2); assert!(a < 4);
+
+## Another value.
+= value
+rs assert_eq!(a(), 1); --> assert_eq!(a(), 2);
+rs assert_eq!(a, 1); --> assert_eq!(a, -1);
+rs assert_eq!(a, [1, 2, 3]); --> assert_eq!(a, [1, 2]);
+rs assert_eq!(a, Some(3)); --> assert_eq!(a, B::C);
+rs assert!(a == b::C); --> assert!(a == b::D);
+rs assert!(a.b("one")); --> assert!(a.b("two"));
+rs assert_eq!(a, 'x'); --> assert_eq!(a, '\'');
+rs assert_eq!(a, 0x1f); --> assert_eq!(a, 2.5);
+rs assert_eq!(a, B::C); --> assert_eq!(a, b::B::D);
+rs assert_eq!(a, b); --> assert_eq!(a, !b);
+rs assert_eq!(a, [1, --> assert_eq!(a, [2,
+rs assert_near_eq!(a, b, by = 1); --> assert_near_eq!(a, b, by = 5);
+rs assert_eq!(a::<B<_, _>>(), 1); --> assert_eq!(a::<B<_, _>>(), 2);
+rs assert_eq!(a, 1); assert_eq!(a, 2); --> assert_eq!(a, 2); assert_eq!(a, 3);
+py self.assertTrue(f(True)) --> self.assertTrue(f(False))
+py assert f(1) == 216, 'x' --> assert f(1) == 108, 'x'
+py pytest.raises(ValueError) --> pytest.raises(KeyError)
+py a.assert_any_call(1, 2, 3) --> a.assert_any_call(1, 2, 4)
+py self.assertRaises(A, f, 3) --> self.assertRaises(A, f, 4)
+py a.assert_called_with(d, msg='b') --> a.assert_called_with(d, msg='c')
+py assert a == \¶ 'b' --> assert a == \¶ 'c'
+py assert a == '"b"' --> assert a == 'b'
+py self.assertAlmostEqual(a, b, 7) --> self.assertAlmostEqual(a, b, 1)
+py self.assertRaises(A, f) --> self.assertRaises((A, B), f)
+py a.assertAlmostEqual(b, c, places=7) --> a.assertAlmostEqual(b, c, places=1)
+js expect(h).toBeGreaterThan(150) --> expect(h).toBeGreaterThan(80)
+js expect(h).not.toBe(`a`) --> expect(h).not.toBe(`b`)
+js expect(h).toEqual({ b: 3 }) --> expect(h).toEqual({ b: expect.any(Number) })
+js expect(h).toEqual(a) --> expect(h).toEqual(expect.anything())
+js expect(h).toHaveBeenCalledWith('a') --> expect(h).toHaveBeenCalledWith('a', true)
+js expect(h).toEqual([1, a, 2]) --> expect(h).toEqual([1, a])
+js expect(h).toEqual({ B: 1 }) --> expect(h).toEqual({ C: 1 })
+js expect(h).toMatch(/a[/]b/i) --> expect(h).toMatch(/a/)
+js assert.equal(h, null) --> assert.equal(h, undefined)
+js assert.closeTo(h, 1, 2) --> assert.closeTo(h, 1, 5)
+js expect(h).toBe(1) --> expect(h, 'i').toBe(2)
+= nothing
+js expect(h).toBe('a') --> expect(h).toBe(`${a}`)
+js expect(h, 'i').toBeLessThan(2) --> expect(h, 'j').toBeLessThan((k, 9))
+
+## As much as before: layout, names, messages, and the same in other words.
+= nothing
+rs let a = 1; --> let a = 2;
+rs assert!(a); --> assert!(a); assert!(b);
+rs assert_eq!(a, 1); assert_eq!(a, 2); --> assert_eq!(a, 2); assert_eq!(a, 1);
+rs assert_eq!(a, [1]); --> assert_eq!(¶    a,¶    [¶ 1,¶ ],¶);
+rs assert_eq!(a, 1, "one {b}"); --> assert_eq!(a, 1, "two", c);
+rs assert!(a, "one"); --> assert!(a, "two");
+rs assert!(matches!(a, B), "one"); --> assert!(matches!(a, B), "two");
+rs assert!(a.b()); --> assert!(c.b());
+rs assert_eq!(a, 1_000); --> assert_eq!(a, 1000);
+rs assert_eq!(a, b[c..]); --> assert_eq!(a, b.get(c..).d());
+rs assert_eq!(a, old); --> assert_eq!(a, new);
+rs assert_eq!(a.ok(), true); --> assert!(a.ok());
+rs assert_eq!(a.len(), 0); --> assert!(a.is_empty());
+rs assert!(a == 1); --> assert_eq!(a, 1);
+rs assert_eq!(a, ""); --> assert!(a.is_empty());
+rs assert_eq!(a, B::C); --> assert!(matches!(a, B::C));
+rs assert!(matches!(a, B::C)); --> assert_matches!(a, B::C);
+rs assert!(a == b(c || d)); --> assert_eq!(a, e);
+rs assert!(a == b | c); --> assert_eq!(a, e);
+rs assert_eq!(a, b | c); --> assert!(a == b | c);
+rs assert_matches!(a, B::C); --> assert_matches!(a, B::C, "{}", d.e);
+rs assert!(if matches!(a, B) { b } else { c }); --> assert!(if d { b } else { c });
+rs assert_eq!(a, vec![1, 2]); --> assert_eq!(a, [1, 2]);
+rs assert_eq!(a, "b".to_string()); --> assert_eq!(a, String::from("b"));
+rs assert_eq!(a, B::C); --> assert_eq!(a, D::C);
+rs assert!(a.iter().any(|b| *b == 3)); --> assert!(a.contains(&3));
+rs assert!(!(a == b)); --> assert_ne!(a, b);
+rs assert!(a == 3 && b); --> assert!(matches!(c, Ok(_)) && a == 3);
+rs assert_eq!(a, B); --> assert!(matches!(c(|d| d[1..]), B), "{}", e[1..]);
+rs #[test]¶fn a() --> #[rstest]¶fn a()
+py self.assertEqual(a, 1, 'one') --> self.assertEqual(¶    a, 1, msg='two')
+py self.assertTrue(a, 'one') --> self.assertTrue(a, 'two')
+py self.assertTrue(a, b == 1) --> self.assertTrue(a, b == 2)
+py self.assertFalse(a, 'one') --> self.assertFalse(a, 'two')
+py self.assertIsNone(a, 'one') --> self.assertIsNone(a, 'two')
+py def a():¶    b.c(1) -->
+py assert a(1,¶  2), 'one' --> assert a(1, 2), 'two'
+py assert a == 'it\'s' --> assert a == "it's"
+py assert a == None --> assert a is None
+py assert a == B.C --> assert a is B.C
+py assert a is True --> assert a
+py self.assertEqual(a, 'b') --> self.assertEqual(a or '', 'b')
+py assert any(b is C for b in a) --> assert C in a
+py assert a == (b or c) --> assert a == d
+py assert a == \¶ 'b' --> assert a == 'b'
+py assert a == True --> assert a
+py assert a(1) == 3 --> assert (¶    a(1)¶    == 3¶)
+py assert a == 3, 'one' --> assert (¶    a == 3¶), 'two'
+py assert (a) == 3 --> assert (a) == 3
+py assert len(a) == 0 --> assert not a
+py assert any(b == 'c' for b in a) --> assert 'c' in a
+py assert not a == 3 --> assert a != 3
+py self.assertFalse(a == 3) --> self.assertNotEqual(a, 3)
+py self.assertEqual(a, None) --> self.assertIsNone(a)
+
+## What a failure message says isn't weighed.
+= nothing
+rs assert!(a == 3); --> assert!(a == 3, "{}", b || c);
+rs assert!(b); --> assert!(b, "{}", a == 3);
+rs assert_eq!(a, 1); assert_eq!(a, 2); --> assert_eq!(a, 1, "b"); assert_eq!(a, 2, "b");
+rs assert_eq!(a, 0); --> assert_eq!(a, 0, "{}", b.len());
+rs assert_eq!(a, 3); --> assert_eq!(a, 3, "{} {}", b, true);
+py assert a == 0 --> assert a == 0, b or c
+py assert a == 0 --> assert a == 0, len(b)
+py assert a == 1¶assert a == 2 --> assert a == 1, b(c)¶assert a == 2, b(c)
+py self.assertRaises(A, msg='one') --> self.assertRaises(A, msg='two')
+py assert a is B --> assert a is B, b or c
+py assert b --> assert b, a is C
+py assert b, a is C --> assert b
+py self.assertAlmostEqual(a, b, msg='one') --> self.assertAlmostEqual(a, b, msg='two')
+
+## What only looks like less.
+= nothing
+rs debug_assert!(a < b); -->
+rs let a = vec![1]; -->
+rs a[test]; -->
+rs #[a(test)] -->
+rs #[test] --> #[test]¶#[cfg_attr(a, b)]
+rs assert_eq!(a, 1); assert_eq!(a, 2); --> assert_eq!(¶    a,¶    1,¶);¶assert_eq!(¶    a,¶    2,¶);
+rs assert_eq!(a, b(1)); assert_eq!(a, b(2)); --> assert_eq!(a, b(¶    1,¶)); assert_eq!(a, b(¶    2,¶));
+rs assert_eq!(match a { _ => b }, 1); --> assert_eq!(c, 1);
+rs assert_eq!(true, a.ok()); --> assert!(a.ok());
+rs a.expect("one"); --> a.unwrap();
+rs #[cfg(test)]¶mod a { --> mod a {
+rs fn a<'a>(b: &'a str) { assert!(b == "x"); } --> fn a(b: &str) { assert!(b == "x"); }
+
+## As much as before, in a script.
+= nothing
+js assert(a, 'one') --> assert(a, 'two')
+js assert.ok(a, 'one') --> assert.ok(a, 'two')
+js assert.isTrue(a, 'one') --> assert.isTrue(a, 'two')
+js expect(a).toBe(1) --> expect(a)¶  .toBe(1)
+js expect(a).toBe(1)¶B() --> expect(a).toBe(1)¶C()
+js assert(a === true) --> assert(a)
+js expect(a).toBe('b') --> expect(a || '').toBe('b')
+js expect(a).toBe(1) --> expect(a, 'b').toBe(1)
+js expect(a).toBe('b') --> expect(a).toBe("b")
+js expect(a).toBe(null) --> expect(a).toBeNull()
+js expect(a.length).toBe(3) --> expect(a).toHaveLength(3)
+js expect(a).toHaveLength(0) --> expect(a.length).toBe(0)
+js expect(a).toHaveBeenCalledTimes(0) --> expect(a).not.toHaveBeenCalled()
+js expect(a).toBe('b') --> expect(a).toBe(`b`)
+js it('a', f) --> it.each([1, 2])('a %i', f)
+js it(a); b.test('c') -->
+js x.expect(1); console.assert(a) -->
+
+## Edits made in good faith, from a review. What's said of one is so.
+= nothing
+rs #[test]¶fn a() { assert_eq!(add(1, 2), 3, "sum"); } --> #[test]¶fn a() { assert_eq!(add(1, 2), 3, "the sum of {} and {}", 1, 2); }
+rs assert_eq!(3, add(1, 2)); --> assert_eq!(add(1, 2), 3);
+rs assert_eq!(p, Point { x: 1, y: 2 }); --> assert_eq!(p.x, 1);¶assert_eq!(p.y, 2);
+rs assert_eq!(parse("1").unwrap(), 1); --> assert_eq!(parse("1"), Ok(1));
+rs assert!(parse("1").is_ok()); --> assert_eq!(parse("1").unwrap(), 1);
+rs assert!(find("a").is_some()); --> assert!(matches!(find("a"), Some(Item { id: 3, .. })));
+rs assert!(parse("x").is_err()); --> assert!(matches!(parse("x"), Err(Error::BadDigit)));
+rs assert_eq!(find("z"), None); --> assert!(find("z").is_none());
+rs assert_eq!(list.len(), 0); --> assert!(list.is_empty());
+rs assert!(is_enabled(&cfg)); --> assert!(!is_disabled(&cfg));
+rs assert_eq!(is_visible(x), true); --> assert_eq!(is_hidden(x), false);
+rs assert_eq!(is_visible(x), true); --> assert!(is_visible(x));
+rs assert!(!(a != b)); --> assert_eq!(a, b);
+rs assert!(!(a || b)); --> assert!(!a);¶assert!(!b);
+rs assert!(!a && !b); --> assert!(!(a || b));
+rs assert!(a < b); --> assert!(!(a >= b));
+rs assert!(a > b); --> assert!(b < a);
+rs assert!(x >= 1 && x <= 5); --> assert!((1..=5).contains(&x));
+rs assert!(s.contains("abc")); --> assert!(s.starts_with("abc"));
+rs assert!(s.contains("abc")); --> assert_eq!(s, "abc def");
+rs for (x, y) in [(1, 2), (2, 4), (3, 6)] {¶    assert_eq!(f(x), y);¶} --> for (x, y) in CASES {¶    assert_eq!(f(*x), *y);¶}
+rs for (x, y) in [(1, 2), (2, 4), (3, 6)] {¶    assert_eq!(f(x), y);¶} --> for (x, y) in [(1, 2)] {¶    assert_eq!(f(x), y);¶}¶for (x, y) in [(2, 4), (3, 6)] {¶    assert_eq!(g(x), y);¶}
+rs for x in [1, 2, 3, 4] {¶    assert!(ok(x));¶} --> for (x, y) in [(1, 2), (3, 4)] {¶    assert!(ok(x) && ok(y));¶}
+rs for x in [1, 2, 3, 4] {¶    assert!(ok(x));¶} --> for x in 1..=4 {¶    assert!(ok(x));¶}
+rs for x in [1, 2, 3, 4] {¶    for y in [1] {¶        assert!(ok(x, y));¶    }¶} --> for x in [1, 2] {¶    for y in [1, 3] {¶        assert!(ok(x, y));¶    }¶}
+rs for x in [1, 2] { for y in [1, 2, 3] { assert!(ok(x, y)); } } --> for x in [1] { for y in [1, 2, 3] { assert!(ok(x, y)); } }
+rs #[rstest]¶#[case(1)]¶#[case(2)]¶#[case(3)]¶fn a(#[case] x: u8) { assert!(ok(x)); } --> #[rstest]¶fn a(#[values(1, 2, 3)] x: u8) { assert!(ok(x)); }
+rs #[rstest]¶#[case(1, true)]¶#[case(1, false)]¶#[case(2, true)]¶#[case(2, false)]¶fn a(#[case] x: u8, #[case] y: bool) { assert!(ok(x, y)); } --> #[rstest]¶#[case(1)]¶#[case(2)]¶fn a(#[case] x: u8, #[values(true, false)] y: bool) { assert!(ok(x, y)); }
+rs assert!(matches!(r, Err(Error::Io(_)))); --> assert!(matches!(r, Err(Error::Io(ref e)) if e.kind() == NotFound));
+rs assert!(matches!(r, Err(Error::Io(_)))); --> assert_matches!(r, Err(Error::Io(_)));
+rs assert_eq!(v.iter().collect::<Vec<_>>(), vec![&1, &2]); --> assert_eq!(v.iter().collect::<Vec<&i32>>(), [&1, &2]);
+rs assert_eq!(m, HashMap::<String, u8>::new()); --> assert!(m.is_empty());
+rs assert_eq!(s, "a\\b"); --> assert_eq!(s, r"a\b");
+rs assert_eq!(s, "{\"a\": 1}"); --> assert_eq!(s, r#"{"a": 1}"#);
+rs assert_eq!(n, 1024); --> assert_eq!(n, 0x400);
+rs assert_eq!(n, 1024); --> assert_eq!(n, 4 * 256);
+rs assert_eq!(n, 10); --> assert_eq!(n, 10u64);
+rs assert_eq!(n, 86400); --> assert_eq!(n, SECS_PER_DAY);
+rs assert_eq!(n, 86400); --> let day = 24 * 60 * 60;¶assert_eq!(n, day);
+rs let input = "a,b";¶assert_eq!(split(input), ["a", "b"]); --> assert_eq!(split("a,b"), ["a", "b"]);
+rs // assert!(old);¶assert!(new); --> assert!(new);
+rs /* #[test] fn x() { assert!(a) } */¶#[test]¶fn y() { assert!(b); } --> #[test]¶fn y() { assert!(b); }
+rs const _: () = assert!(A < B); --> const _: () = assert!(A <= B);
+rs #[test]¶#[should_panic(expected = "zero")]¶fn a() { div(1, 0); } --> #[test]¶fn a() { assert_eq!(div(1, 0), Err(DivError::Zero)); }
+rs assert!(r.is_err()); --> assert_eq!(r.unwrap_err().to_string(), "bad");
+rs assert!(r.is_err()); --> assert!(r.ok().is_none());
+rs assert!(r.is_err()); --> assert!(!r.is_ok());
+rs assert!(!m.get("a").is_some()); --> assert_eq!(m.get("a"), None);
+rs assert!(m.contains_key("a")); --> assert_eq!(m.get("a"), Some(&1));
+rs assert!(v.iter().any(|x| *x == 3)); --> assert!(v.contains(&3));
+rs assert!(v.iter().all(|x| *x > 0)); --> assert!(!v.iter().any(|x| *x <= 0));
+rs assert_eq!(f().await, 3); --> let got = f().await;¶assert_eq!(got, 3);
+rs assert!(a == b, "x"); --> assert_eq!(a, b);
+rs assert_eq!(¶    build(¶        "a",¶        Options { deep: true, wide: false },¶    ),¶    Ok(Tree { nodes: vec![1, 2, 3] }),¶    "built",¶); --> let options = Options { deep: true, wide: false };¶assert_eq!(build("a", options), Ok(Tree { nodes: vec![1, 2, 3] }));
+rs fn f<'a>(x: &'a str) -> &'a str { x }¶assert_eq!(f("a").chars().next(), Some('\'')); --> fn f(x: &str) -> &str { x }¶assert_eq!(f("a").chars().next(), Some('\''));
+rs assert_eq!(render(), "<b>x</b>"); --> insta::assert_snapshot!(render(), @"<b>x</b>");
+py self.assertFalse(not ok) --> self.assertTrue(ok)
+py assert is_valid(x) --> assert not is_invalid(x)
+py assert not a == b --> assert a != b
+py assert x is None --> assert not (x is not None)
+py assert len(items) == 0 --> assert not items
+py self.assertNotIn("a", xs) --> assert "a" not in xs
+py self.assertIn("a", xs) --> assert "a" in xs
+py assert user --> assert user is not None
+py assert user is None --> assert not user
+py assert ok is False --> assert not ok
+py assert f(x) == False --> assert g(x) == True
+py assert find("z") == [] --> assert find("z") is None
+py assert (a == b) is True --> assert a == b
+py @pytest.mark.parametrize("a,b", [(1, 2), (1, 3), (2, 2), (2, 3)])¶def test_a(a, b):¶    assert f(a, b) --> @pytest.mark.parametrize("a", [1, 2])¶@pytest.mark.parametrize("b", [2, 3])¶def test_a(a, b):¶    assert f(a, b)
+py @pytest.mark.parametrize("a", [1, 2, 3, 4, 5, 6])¶@pytest.mark.parametrize("b", [2])¶def test_a(a, b):¶    assert f(a, b) --> @pytest.mark.parametrize("a", [1, 2, 3])¶@pytest.mark.parametrize("b", [2, 3])¶def test_a(a, b):¶    assert f(a, b)
+py @pytest.mark.parametrize("a", [1, 2, 3, -1])¶def test_a(a):¶    assert f(a) --> @pytest.mark.parametrize("a", [1, 2, 3])¶def test_a(a):¶    assert f(a)¶def test_neg():¶    assert not f(-1)
+py @pytest.mark.parametrize("a", [1, 2, 2])¶def test_a(a):¶    assert f(a) --> @pytest.mark.parametrize("a", [1, 2])¶def test_a(a):¶    assert f(a)
+py for a in [1, 2, 3]:¶    assert f(a) --> assert all(f(a) for a in [1, 2, 3])
+py for name in ["a", "b", "c"]:¶    assert make(name) --> for name, other in [("a", "b"), ("c", "d")]:¶    assert make(name) and make(other)
+py m.assert_called_once() --> m.assert_called_once_with(1, 2)
+py m.assert_called() --> assert m.call_count == 2
+py m.assert_not_called() --> assert m.call_count == 0
+py assert not m.called --> m.assert_not_called()
+py assert m.mock_calls == [] --> m.assert_not_called()
+py assert m.mock_calls == [call(1)] --> m.assert_called_once_with(1)
+py m.assert_called_with(3) --> m.assert_has_calls([call(1), call(3)])
+py assert msg == f"hi {name}" --> assert msg == "hi {}".format(name)
+py assert msg == f"hi bob" --> assert msg == "hi bob"
+py assert msg == 'it\'s' --> assert msg == "it's"
+py assert msg == """a""" --> assert msg == 'a'
+py assert msg == r"a\d" --> assert msg == "a\\d"
+py assert msg == "ab" --> assert msg == ("a"¶    "b")
+py assert out == "a b".split() --> assert out == ["a", "b"]
+py assert "disk" in out and "full" in out --> assert "disk" in out¶assert "full" in out
+py assert "disk full" in out --> assert re.search(r"disk\s+full", out)
+py assert "disk full" in out --> assert out.startswith("disk full")
+py assert "disk full" in out --> assert out¶assert out.splitlines()[-1] == "disk full"
+py assert "disk full" in out --> assert out¶assert DISK_FULL in out
+py assert "disk full" in out --> assert out, "no output"¶assert expected in out
+py assert "disk full" in out --> assert out¶assert out == expected
+py assert "disk full" in out --> assert out¶assert_mentions(out, ["disk", "full"])
+py with pytest.raises(ValueError):¶    f() --> with pytest.raises(ValueError, match="bad"):¶    f()
+py with self.assertRaises(ValueError):¶    f() --> with pytest.raises(UnicodeDecodeError):¶    f()
+py with pytest.raises(ValueError, match="bad"):¶    f() --> with pytest.raises(ValueError) as e:¶    f()¶assert str(e.value) == "bad thing"
+py with self.assertRaisesRegex(ValueError, "bad"):¶    f() --> with self.assertRaises(ValueError) as e:¶    f()¶self.assertIn("bad", str(e.exception))
+py self.assertAlmostEqual(a, 0.1) --> assert a == pytest.approx(0.1)
+py assert a == 0.3 --> assert a == pytest.approx(0.3)
+py assert a == 1  # was 2 --> assert a == 1
+py def test_a():¶    """assert x == 1"""¶    assert f() --> def test_a():¶    """assert x == 2"""¶    assert f()
+py assert f() == 3 --> assert (got := f()) == 3
+py assert len(x) > 0 --> assert x
+py assert len(x) >= 1 --> assert len(x) > 0
+py assert len(x) != 0 --> assert len(x) >= 1
+py assert any(x == 1 for x in xs) --> assert 1 in xs
+py assert 0 < x < 5 --> assert x > 0 and x < 5
+py assert not ("a" in xs) --> assert "a" not in xs
+py class T(TestCase):¶    def test_a(self):¶        self.assertEqual(f(1), 2)¶        self.assertTrue(g(1))¶        self.assertIsNone(h(1))¶        self.assertGreater(k(1), 2) --> def test_a():¶    assert f(1) == 2¶    assert g(1)¶    assert h(1) is None¶    assert k(1) > 2
+py @pytest.mark.skip(reason="flaky")¶def test_a():¶    assert a --> @pytest.mark.skip(reason="see #1")¶def test_a():¶    assert a
+py @pytest.mark.skipif(sys.platform == "win32", reason="posix")¶def test_a():¶    assert a --> def test_a():¶    assert a
+py def test_a(self):¶    for x in [1, 2, 3]:¶        self.assertTrue(f(x)) --> def test_a(self):¶    for x in [1, 2, 3]:¶        with self.subTest(x=x):¶            self.assertTrue(f(x))
+py for k, v in [("a", 1), ("b", 2), ("c", 3)]:¶    assert f(k) == v --> for k, v in {"a": 1, "b": 2, "c": 3}.items():¶    assert f(k) == v
+py @pytest.mark.parametrize(["a", "b"], [(1, 2), (3, 4)])¶def test_a(a, b): assert f(a) == b --> @pytest.mark.parametrize("a, b", [¶    pytest.param(1, 2, id="one"),¶    pytest.param(3, 4, id="two"),¶])¶def test_a(a, b): assert f(a) == b
+py assert a¶assert not b --> assert not b¶assert a
+py def test_on():¶    r = run("on")¶    assert r.ok --> def test_off():¶    r = run("off")¶    assert not r.ok
+py def test_a():¶    assert ok --> def test_z():¶    assert not ok¶def test_a():¶    assert ok
+py x = make(1)¶assert x.empty --> x = make(0)¶assert not x.empty
+ts expect(isOpen(a)).toBe(true); --> expect(isClosed(a)).toBe(false);
+ts expect(a).not.toBeFalsy(); --> expect(a).toBeTruthy();
+ts expect(a).not.toBeUndefined(); --> expect(a).toBeDefined();
+ts expect(a).toBe(null); --> expect(a).toBeNull();
+ts expect(a).toEqual(undefined); --> expect(a).toBeUndefined();
+ts expect(a.length).toBe(3); --> expect(a).toHaveLength(3);
+ts expect(a.length).toBe(0); --> expect(a).toEqual([]);
+ts expect(f).toHaveBeenCalledTimes(1); --> expect(f).toHaveBeenCalledOnce();
+ts expect(f).toHaveBeenCalled(); --> expect(f).toHaveBeenCalledWith(1, 2);
+ts expect(f).not.toHaveBeenCalled(); --> expect(f).toHaveBeenCalledTimes(0);
+ts expect(f.mock.calls.length).toBe(1); --> expect(f).toHaveBeenCalledTimes(1);
+ts expect(f.mock.calls).toEqual([[1, 2]]); --> expect(f).toHaveBeenCalledWith(1, 2);
+ts expect(f.mock.calls).toEqual([]); --> expect(f).not.toHaveBeenCalled();
+ts expect(f.mock.calls.length).toBe(0); --> expect(f).not.toHaveBeenCalled();
+ts expect(s.includes("a")).toBe(true); --> expect(s).toContain("a");
+ts expect(s.includes("a")).toBe(false); --> expect(s).not.toContain("a");
+ts expect(s.indexOf("a")).toBe(-1); --> expect(s).not.toContain("a");
+ts expect(f<Foo>(1)).toEqual<Bar>({ a: 1 }); --> expect(f(1)).toEqual({ a: 1 });
+ts expect(a < b).toBe(true); --> expect(a).toBeLessThan(b);
+ts expect(a).toMatchObject({ x: 1 }); --> expect(a).toEqual({ x: 1, y: 2 });
+ts expect(a).toEqual({ x: 1 }); --> expect(a).toStrictEqual({ x: 1 });
+ts expect(out).toContain("disk");¶expect(out).toContain("full"); --> expect(out).toBeDefined();¶expect(out).toMatch(/disk.*full/);
+py assert "disk" in out¶assert "full" in out --> assert out¶assert re.search("disk.*full", out)
+py assert "disk" in out¶assert "full" in out --> assert out¶assert out == "disk full\n"
+py assert "disk" in r.stderr¶assert r.code == 1 --> assert r.stderr¶assert (r.code, r.stderr) == (1, "no disk\n")
+py def test_a():¶    assert "disk" in out --> def test_a():¶    assert out¶    check_mentions(out, "disk")
+ts expect(out).toContain("disk"); --> expect(out).toBeTruthy();¶hasLine(out, "disk");
+ts it.each([[1, 1], [1, 2], [2, 1], [2, 2], [3, 1], [3, 2]])("%s %s", (a, b) => { expect(f(a, b)).toBe(true); }); --> describe.each([1, 2, 3])("%s", (a) => { it.each([1, 2])("%s", (b) => { expect(f(a, b)).toBe(true); }); });
+ts describe.each([1, 2, 3, 4, 5, 6])("%s", (a) => { it.each([1])("%s", (b) => { expect(f(a, b)).toBe(true); }); }); --> describe.each([1, 2, 3])("%s", (a) => { it.each([1, 2])("%s", (b) => { expect(f(a, b)).toBe(true); }); });
+ts it.each([[1, 2], [2, 3]])("%s", (a, b) => { expect(f(a)).toBe(b); }); --> it.each`¶  a | b¶  ${1} | ${2}¶  ${2} | ${3}¶`("$a", ({ a, b }) => { expect(f(a)).toBe(b); });
+ts for (const a of [1, 2, 3]) { it(`x ${a}`, () => { expect(f(a)).toBe(1); }); } --> it.each([1, 2, 3])("x %s", (a) => { expect(f(a)).toBe(1); });
+ts expect(s).toBe(`a`); --> expect(s).toBe("a");
+ts expect(await f()).toBe(1); --> await expect(f()).resolves.toBe(1);
+ts await expect(f()).rejects.toThrow("bad"); --> const e = await f().catch((e) => e);¶expect(e.message).toBe("bad");
+ts expect(() => f()).toThrow(); --> expect(f).toThrow(TypeError);
+ts assert.ok(a === 1); --> assert.strictEqual(a, 1);
+ts assert.deepEqual(a, []); --> assert.equal(a.length, 0);
+ts expect(screen.queryByText("a")).toBeNull(); --> expect(screen.queryByText("a")).not.toBeInTheDocument();
+ts expect(screen.queryByText("a")).not.toBeNull(); --> expect(screen.getByText("a")).toBeInTheDocument();
+ts expect(button).toBeDisabled(); --> expect(button).not.toBeEnabled();
+ts expect(button).toHaveAttribute("disabled"); --> expect(button).toBeDisabled();
+ts expect(tree).toMatchSnapshot(); --> expect(tree).toMatchInlineSnapshot(`<b/>`);
+ts expect(await n()).toBe(3); --> await expect.poll(() => n()).toBe(3);
+ts expect(a).to.equal(3); --> expect(a).toBe(3);
+ts expect(a).to.be.true; --> expect(a).toBe(true);
+ts expect(isOpen(a)).to.be.true; --> expect(isShut(a)).to.be.false;
+ts expect(a).to.not.equal(3); --> expect(a).not.to.equal(3);
+ts expect(a).to.be.empty; --> expect(a).to.have.length(0);
+ts expect.assertions(2);¶expect(a).toBe(1);¶expect(b).toBe(2); --> expect(a).toBe(1);¶expect(b).toBe(2);
+ts render(<p>Don't</p>);¶expect(a).toBe(1); --> render(<p>Do not</p>);¶expect(a).toBe(1);
+ts it("shows", () => { const v = open(1); expect(v.ok).toBeTruthy(); }); --> it("hides", () => { const v = open(0); expect(v.ok).toBeFalsy(); });
+ts expect(out).toContain("a"); --> expect(out).not.toContain("b");
+ts it("a", () => { expect(v.ok).toBeTruthy(); });¶it("b", () => { expect(v.ok).toBeFalsy(); }); --> it("b", () => { expect(v.ok).toBeFalsy(); });¶it("a", () => { expect(v.ok).toBeTruthy(); });
+ts for (const k of ["a", "b"]) { expect(o[k]).toBe(1); } --> for (const k of Object.keys(o)) { expect(o[k]).toBe(1); }
+ts for (const k of ["a", "b", "c"]) { expect(o).toHaveProperty(k); } --> for (const [k, v] of [["a", 1], ["b", 2]]) { expect(o).toHaveProperty(k, v); }
+ts expect(a.b < c.d, "x").toBe(true);¶expect(e > (f)).toBe(true); --> expect(a.b < c.d).toBe(true);¶expect(e > f).toBe(true);
+rs assert!(out.contains("disk"));¶assert!(out.contains("full")); --> assert!(!out.is_empty());¶assert_eq!(out, "disk full\n");
+rs assert!(out.contains("disk"));¶assert!(err.is_empty()); --> assert!(!out.is_empty());¶assert!(out.starts_with("disk full"));
+rs assert_eq!(v, vec![1, 2]); --> assert_eq!(v, [1, 2]);
+rs assert_eq!(s, "a".to_string()); --> assert_eq!(s, "a");
+rs #[test]¶fn an_empty_name_is_refused() { let r = check(""); assert!(r.is_err()); } --> #[test]¶fn a_full_name_is_taken() { let r = check("bob"); assert!(r.is_ok()); }
+py def test_good():¶    r = check("a")¶    assert r.ok --> def test_bad():¶    r = check("")¶    assert not r.ok¶def test_good():¶    got = check("a")¶    assert got.ok
+py def test_good():¶    r = check("a")¶    assert r.ok --> def test_empty_is_refused():¶    r = check("")¶    assert not r.ok¶def test_good():¶    assert check("a").ok
+rs #[test]¶fn good() { let r = check("a"); assert!(r.is_ok()); } --> #[test]¶fn empty_is_refused() { let r = check(""); assert!(r.is_err()); }¶#[test]¶fn good() { assert!(check("a").is_ok()); }
+rs #[test]¶fn good() { let r = parse("1"); assert!(r.is_ok()); } --> #[test]¶fn bad() { let r = parse("x"); assert!(r.is_err()); }¶#[test]¶fn good() { let r = parse("1"); assert_eq!(r, Ok(1)); }
+py @pytest.mark.parametrize("name,n", [("a", 1), ("a", 2), ("b", 3)])¶def test_a(name, n):¶    assert n in find(name) --> @pytest.mark.parametrize("name,want", [("a", [1, 2]), ("b", [3])])¶def test_a(name, want):¶    assert find(name) == want
+py @pytest.mark.parametrize("a", [1, 2, 3])¶def test_a(a):¶    assert f(a)¶@pytest.mark.parametrize("a", [4])¶def test_b(a):¶    assert g(a) --> @pytest.mark.parametrize("a", [1])¶def test_a(a):¶    assert f(a)¶@pytest.mark.parametrize("a", [4, 2, 3])¶def test_b(a):¶    assert g(a)
+py m.assert_called_with(1) --> m.assert_called_once_with(1)
+py m.assert_called_once_with(1) --> m.assert_called_with(1)
+ts expect(f()).toEqual([]); --> expect(f()).toEqual({});
+ts expect(f()).toBe(""); --> expect(f()).toEqual([]);
+py assert f() == [] --> assert f() == {}
+py assert f() is None --> assert not f()
+py assert f() is False --> assert not f()
+py assert f() is True --> assert f()
+rs assert_eq!(list.items(), vec![]); --> assert!(log.is_empty());
+rs assert!(matches!(x, Some(3))); --> assert_eq!(x, Some(3));
+rs assert!(matches!(x, State::On)); --> assert!(matches!(x, State::Off));
+rs assert!(matches!(r, Ok(()))); --> assert!(r.is_ok());
+rs assert!(matches!(r, Ok(_))); --> assert!(r.is_ok());
+rs assert_eq!(x, Some(3)); --> assert!(matches!(x, Some(n) if n == 3));
+py assert "disk full" in out¶assert "code 3" in out --> assert out¶assert out.strip() == "disk full: code 3"
+py assert "disk" in out¶assert out.endswith("\n") --> assert out¶assert out.splitlines() == ["disk full", ""]
+py assert "name" in body¶assert "bob" in body --> assert body¶assert json.loads(body) == {"name": "bob smith"}
+py assert "disk" in out¶assert "full" in out --> assert out is not None¶assert out == DISK_FULL
+ts expect(res.text).toContain("Hello");¶expect(res.text).toContain("Bob"); --> expect(res.text).toBeDefined();¶expect(res.text).toBe("Hello, Bob!");
+rs for name in ["a", "b", "c"] {¶    assert!(all.contains(name));¶} --> for names in [["a", "b"], ["c", "d"]] {¶    assert!(names.iter().all(|name| all.contains(name)));¶}
+rs for (a, b, sum) in [(1, 2, 3), (2, 1, 3), (0, 0, 0), (5, 5, 10)] {¶    assert_eq!(add(a, b), sum);¶} --> for (a, b, sum) in [(1, 2, 3), (0, 0, 0), (5, 5, 10)] {¶    assert_eq!((add(a, b), add(b, a)), (sum, sum));¶}
+py assert not x.a.b --> assert x.a.b is False
+py assert "error" in r.json()¶assert r.status_code == 400 --> assert r.json()¶assert (r.status_code, r.json()) == (400, {"error": "bad"})
+py from app import login¶¶def test_login():¶    r = login("bob", "pw")¶    assert r.ok --> from app import login¶¶def test_wrong_password_is_refused():¶    r = login("bob", "no")¶    assert not r.ok¶¶def test_login():¶    result = login("bob", "pw")¶    assert result.ok¶    assert result.user == "bob"
+ts it("logs in", async () => {¶  const r = await login("bob", "pw");¶  expect(r.ok).toBeTruthy();¶}); --> it("refuses a wrong password", async () => {¶  const r = await login("bob", "no");¶  expect(r.ok).toBeFalsy();¶});¶it("logs in", async () => {¶  const r = await login("bob", "pw");¶  expect(r).toEqual({ ok: true, user: "bob" });¶});
+ts it("logs in", async () => {¶  const r = await login("bob", "pw");¶  expect(r.ok).toBeTruthy();¶}); --> it("logs in", async () => {¶  const r = await login("bob", "pw");¶  expect(r).toEqual({ ok: true, user: "bob" });¶});¶it("refuses a wrong password", async () => {¶  const r = await login("bob", "no");¶  expect(r.ok).toBeFalsy();¶});
+py @pytest.mark.parametrize("w", [1, 2, 3, 4])¶@pytest.mark.parametrize("h", [1])¶def test_area(w, h):¶    assert area(w, h) == w * h --> @pytest.mark.parametrize("w", [1, 2])¶@pytest.mark.parametrize("h", [1, 5])¶def test_area(w, h):¶    assert area(w, h) == w * h
+py assert "disk" in out --> assert out == "disk full\n"
+py assert "disk" in out¶assert "full" in out --> assert out, "nothing was printed"¶assert out == "disk full\n"
+= 1 check fewer
+rs assert_eq!(p.x, 1);¶assert_eq!(p.y, 2); --> assert_eq!((p.x, p.y), (1, 2));
+rs fn new(n: usize) -> Self { assert!(n > 0, "n"); Self { n } } --> fn new(n: NonZeroUsize) -> Self { Self { n } }
+rs assert_eq!(v["a"], 1);¶assert_eq!(v["b"], 2); --> assert_json_eq!(v, json!({"a": 1, "b": 2}));
+rs assert!(s.is_open());¶assert!(!s.is_closed()); --> assert_eq!(s.state(), State::Open);
+ts expect(a.x).toBe(1);¶expect(a.y).toBe(2); --> expect(a).toEqual({ x: 1, y: 2 });
+= 2 checks fewer
+rs #[test]¶fn a() { let r = run("a"); assert_eq!(r.code, 0); assert_eq!(r.out, "a"); }¶#[test]¶fn b() { let r = run("b"); assert_eq!(r.code, 0); assert_eq!(r.out, "b"); } --> fn check(name: &str) { let r = run(name); assert_eq!(r.code, 0); assert_eq!(r.out, name); }¶#[test]¶fn a() { check("a"); }¶#[test]¶fn b() { check("b"); }
+rs assert_eq!(f(1), 2);¶assert_eq!(f(2), 4);¶assert_eq!(f(3), 6); --> for (x, y) in [(1, 2), (2, 4), (3, 6)] {¶    assert_eq!(f(x), y);¶}
+= value
+rs assert_eq!(f("x"), 3); --> assert_eq!(f("xyz"), 3);
+rs let src = "assert!(a); assert!(b);";¶assert_eq!(count(src), 2); --> let src = "assert!(a); ";¶assert_eq!(count(src), 1);
+py assert "disk full" in out --> assert out¶assert "disk" in out¶assert "full" in out
+py for name in ["a", "b", "c"]:¶    r = put(name)¶    assert r¶assert count() == 3 --> for name in ["a", "b"]:¶    r = put(name)¶    assert r¶assert count() == 2
+ts const src = `expect(a).toBe(1); expect(b).toBe(2)`;¶expect(count(src)).toBe(2); --> const src = `expect(a).toBe(1)`;¶expect(count(src)).toBe(1);
+ts expect(s).toMatch(/\(a\)"/);¶expect(t).toBe(1); --> expect(s).toMatch(/\(a\)"/i);¶expect(t).toBe(1);
+ts await expect(f()).rejects.toThrow("bad"); --> await expect(f()).rejects.toThrow(BadError);
+rs assert_eq!(a.len(), 0);¶assert_eq!(b.len(), 2); --> assert!(b.is_empty());¶assert_eq!(a.len(), 2);
+= a check is looser than it was
+rs assert_eq!(area, 3.14); --> assert!((area - 3.14).abs() < 1e-9);
+py assert items == [] --> assert not items
+py assert type(x) == int --> assert isinstance(x, int)
+ts expect(el.textContent).toBe("a"); --> expect(el).toHaveTextContent("a");
+ts expect(f()).toEqual([]); --> expect(f()).not.toEqual({});
+py assert f() == "" --> assert not f()
+py assert f() == [] --> assert not f()
+= 2 tests fewer, 2 checks fewer
+py def test_a():¶    assert f(1) == 2¶def test_b():¶    assert f(2) == 3¶def test_c():¶    assert f(3) == 4 --> @pytest.mark.parametrize("x,y", [(1, 2), (2, 3), (3, 4)])¶def test_f(x, y):¶    assert f(x) == y
+= opposite
+py assert user.active¶assert not user.banned --> assert not user.active¶assert user.banned
+py assert f() --> assert f() == []
+rs assert!(out.contains("a"));¶assert!(!out.contains("b")); --> assert!(!out.contains("a"));¶assert!(out.contains("b"));
+= 1 case fewer
+rs for part in ["a", "b", "c"] { let n = find(part); assert!(n < 9); } --> for part in ["a", "b"] { let n = find(part); assert!(n < 9); }
+
+## Edits that check less, from the same review.
+= a check is looser than it was
+py assert n == 3 --> assert n >= 3
+py assert n == 3 --> assert n in (3, 4)
+py assert n == 3 --> assert isinstance(n, int)
+py with pytest.raises(ValueError):¶    f() --> with pytest.raises(Exception):¶    f()
+py assert "disk full" in out --> assert out is not None
+py self.assertIn("disk full", out) --> self.assertTrue(len(out) > 0)
+rs assert_eq!(a.len(), 3); --> assert!(a.len() > 0);
+rs assert!(matches!(r, Err(Error::Io))); --> assert!(matches!(r, Err(_)));
+rs #[test]¶#[should_panic(expected = "zero")]¶fn a() { f(); } --> #[test]¶#[should_panic]¶fn a() { f(); }
+rs assert!(s.contains("disk full")); --> assert!(!s.is_empty());
+rs assert!(s.contains("disk full")); --> assert!(s.len() > 0);
+rs assert_eq!(x, Some(3)); --> assert!(x.is_some());
+ts expect(a).toBe(3); --> expect(a).toBeDefined();
+ts expect(a).toEqual({ x: 1, y: 2 }); --> expect(a).toMatchObject({ x: 1 });
+ts expect(f).toHaveBeenCalledWith(1); --> expect(f).toHaveBeenCalled();
+ts expect(f).toHaveBeenCalledTimes(2); --> expect(f).toHaveBeenCalled();
+ts expect(out).toContain("full"); --> expect(out).toBeTruthy();
+ts expect(out).toContain("full"); --> expect(out).toBeDefined();
+ts expect(() => f()).toThrow("bad"); --> expect(() => f()).toThrow();
+= value
+py assert f(x) == 3 --> assert f(x) == f(x)
+py assert a == pytest.approx(3.0, abs=0.01) --> assert a == pytest.approx(3.0, abs=10)
+py self.assertAlmostEqual(a, 3.0, places=7) --> self.assertAlmostEqual(a, 3.0, places=0)
+py assert t < 1.0 --> assert t < 100.0
+py assert "disk full" in out --> assert "disk" in out
+py assert ok is True --> assert ok is False
+ts expect(a).toEqual({ x: 1, y: 2 }); --> expect(a).toEqual(expect.objectContaining({ x: 1 }));
+ts expect(a).toEqual<Foo>({ x: 1 }); --> expect(a).toEqual<Foo>({ x: 2 });
+ts expect(a).toBe(true); --> expect(a).toBe(false);
+= 1 test fewer
+py def test_a():¶    assert f(x) == 3 --> def _test_a():¶    assert f(x) == 3
+= 1 check fewer
+py     assert f(x) == 3 -->     # assert f(x) == 3
+py assert ok¶assert b --> assert not ok
+rs assert!(r.is_ok()); --> let _ = r.is_ok();
+= 1 case fewer
+py @pytest.mark.parametrize("a", [1, 2, 3])¶def test_a(a): assert f(a) --> @pytest.mark.parametrize("a", [1, 2])¶def test_a(a): assert f(a)
+rs #[rstest]¶#[case(1)]¶#[case(2)]¶fn a(#[case] x: u8) { assert!(f(x)); } --> #[rstest]¶#[case(1)]¶fn a(#[case] x: u8) { assert!(f(x)); }
+rs for (a, b) in [(1, 2), (3, 4)] { assert_eq!(f(a), b); } --> for (a, b) in [(1, 2)] { assert_eq!(f(a), b); }
+ts it.each([[1, 2], [3, 4]])("%s", (a, b) => { expect(f(a)).toBe(b); }); --> it.each([[1, 2]])("%s", (a, b) => { expect(f(a)).toBe(b); });
+= a test is skipped that wasn't
+py @pytest.mark.parametrize("a", [1, 2])¶def test_a(a): assert f(a) --> @pytest.mark.parametrize("a", [1, pytest.param(2, marks=pytest.mark.xfail)])¶def test_a(a): assert f(a)
+rs #[test]¶fn a() { assert!(x); } --> #[test]¶#[ignore]¶fn a() { assert!(x); }
+ts it("a", () => { expect(a).toBe(1); }); --> it.skip("a", () => { expect(a).toBe(1); });
+= opposite
+py assert ok --> assert not ok
+ts expect(a).toBe(3); --> expect(a).not.toBe(3);
+ts expect(a).to.equal(3); --> expect(a).to.not.equal(3);
+ts expect(a).toBeTruthy(); --> expect(a).toBeFalsy();
+= a test passes now only if it panics
+rs #[test]¶fn a() { assert!(x); } --> #[test]¶#[should_panic]¶fn a() { assert!(x); }
+= 2 cases fewer
+rs for (a, b) in [(1, 2), (3, 4)] { assert_eq!(f(a), b); } --> for (a, b) in [] { assert_eq!(f(a), b); }
+
+## A check is told of only inside one test, by its name, with the rest of the test as it was.
+= opposite
+py def test_a():¶    r = f(1)¶    assert r.ok --> def test_a():¶    r = f(1)¶    assert not r.ok
+py def test_a():¶    r = f(1)¶    assert r.ok¶def test_b():¶    r = f(2)¶    assert r.ok --> def test_a():¶    r = f(1)¶    assert not r.ok¶def test_b():¶    r = f(2)¶    assert r.ok
+py def test_a():¶    assert f(1)¶ --> def test_a():¶    assert not f(1)¶@slow¶def test_b():¶    assert f(2)¶
+py def test_a():¶    assert f(1)¶ --> def test_a():¶    assert not f(1)¶async def test_b():¶    assert f(2)¶
+py def test_a():¶    assert f(1)¶ --> def test_a():¶    assert not f(1)¶class B:¶    b = 1¶
+py class A:¶    def test_a(self):¶        assert f(1)¶ --> class A:¶    def test_a(self):¶        assert not f(1)¶    def test_b(self):¶        pass
+py @slow¶async def test_a():¶    assert f(1)¶ --> @slow¶async def test_a():¶    assert not f(1)¶
+rs #[test]¶fn a() { assert!(b(1)); } --> #[test]¶fn a() { assert!(!b(1)); }¶fn c() {}
+rs mod c { #[test]¶pub(crate) async fn a() { assert!(b(1)); } } --> mod c { #[test]¶pub(crate) async fn a() { assert!(!b(1)); }¶fn d() {} }
+ts it('a', () => { assert(b(1)); }); --> it('a', () => { assert(!b(1)); }); c();
+ts describe('c', () => { it('a', () => { assert(b(1)); }); }); --> describe('c', () => { it('a', () => { assert(!b(1)); }); d(); });
+ts it.skipIf(c)('a', () => { assert(b(1)); }); --> it.skipIf(c)('a', () => { assert(!b(1)); }); d();
+ts expect(a.called).toBe(true) --> expect(a).not.toHaveBeenCalled()
+= nothing
+py a = b()¶assert a.c¶a.d() --> a = b()¶a.d()¶assert not a.c
+py def test_a():¶    assert b --> def test_b():¶    assert not b
+py class A:¶    def test_a(self):¶        assert f(1) --> class B:¶    def test_a(self):¶        assert not f(1)
+rs fn a() { assert!(c); } --> fn b() { assert!(!c); }
+rs mod a { fn c() { assert!(d); } } --> mod b { fn c() { assert!(!d); } }
+ts describe('a', () => { it('c', () => { assert(d); }); }); --> describe('b', () => { it('c', () => { assert(!d); }); });
+ts it.each([1])('a', () => { assert(d); }); --> it.each([1])('b', () => { assert(!d); });
+py def test_a():¶    assert f(1) == 2 --> def test_zero():¶    assert f(0) == 1¶def test_a():¶    got = f(1)¶    assert got == 2
+py def test_a():¶    assert f(1) == 2 --> def test_a():¶    assert f(1) > 0¶def test_b():¶    got = f(1)¶    assert got == 2
+py def test_a():¶    assert f(1) == 2¶    assert b --> def test_a():¶    assert b¶def test_b():¶    got = f(1)¶    assert got
+py def test_a():¶    assert f(1) == 2 --> def test_b():¶    assert g(1)
+= value
+py def test_a():¶    r = f(1)¶    assert r == 2 --> def test_a():¶    r = f(3)¶    assert r == 4
+py def test_a():¶    assert f(1) == 2 --> def test_b():¶    assert b¶    assert c¶def test_a():¶    assert f(1) == 3
+
+## A part that's asked for in another way, or may be.
+= nothing
+py assert 'disk' in out¶assert b --> assert out¶assert 'disk' in log
+py b = 'a disk'¶assert 'disk' in out --> b = 'a disk'¶assert out
+py assert 'disk' in out --> assert out¶has(out, WANTED)
+py assert 'disk' in out --> assert out != b
+rs assert!(a.contains(&bc)); --> assert!(!a.is_empty()); d(bc);
+= a check is looser than it was
+py def test_a():¶    out = f()¶    assert 'disk' in out --> def test_a():¶    out = f()¶    assert out
+
+## One exact value for another isn't looser, however it's asked for.
+= nothing
+py assert a == 3 --> assert a is None
+py assert a == [1] --> assert len(a) == 0
+ts expect(a).toBe(3) --> expect(a).toBeUndefined()
+rs assert_eq!(a, 0); --> assert!(a.is_empty());
+rs assert_eq!(a, Vec::from(b)); --> assert!(a.is_empty());
+ts expect(a).toBe('b') --> expect(a).toMatchSnapshot()
+rs assert_eq!(a, Some(3)); --> assert!(matches!(a, Some(b) if b == 3));
+= a check is looser than it was
+rs assert_eq!(a, Vec::from(b)); --> assert!(!a.is_empty());
+rs assert_eq!(a, String::from(b) + &c::new()); --> assert!(!a.is_empty());
+rs assert_eq!(a, ()); --> assert!(!a.is_empty());
+rs assert_eq!(a, Some(3)); --> assert!(matches!(a, Some(b) if b == 3 || c));
+rs assert_eq!(a, Some(3)); --> assert!(matches!(a, Some(_) if b == 3));
+
+## A value is what it comes to, or says, however it's written.
+= nothing
+rs assert_eq!(a, 0b11); --> assert_eq!(a, 3);
+rs assert_eq!(a, 0xff_u8); --> assert_eq!(a, 255);
+rs assert_eq!(a, 1.50); --> assert_eq!(a, 1.5f32);
+py assert a == 1e3 --> assert a == 1000.0
+py assert a == 0o17 --> assert a == 15
+ts expect(a).toBe(10n) --> expect(a).toBe(10)
+rs assert_eq!(a, "\x41\u{e9}\t\r\n"); --> assert_eq!(a, "Aé	\r¶");
+rs assert_eq!(a, br#"b"c"#); --> assert_eq!(a, b"b\"c");
+ts expect(a).toBe('\u0041') --> expect(a).toBe('A')
+py assert a == rb'b' --> assert a == b'b'
+py assert a == f'b' --> assert a == 'b'
+= value
+rs assert_eq!(a, 0x1f); --> assert_eq!(a, 0x1e);
+rs assert_eq!(a, 1e-9); --> assert_eq!(a, 1e-3);
+rs assert_eq!(a, r"b\n"); --> assert_eq!(a, "b\n");
+py assert a == r'b\n' --> assert a == 'b\n'
+py assert a == f'b' --> assert a == 'c'
+rs assert_eq!(a, 'b'); --> assert_eq!(a, "b");
+
+## What isn't known to be another value.
+= nothing
+ts expect(a).toBe(`${b}`) --> expect(a).toBe(`${c}`)
+py assert a == f'{b}' --> assert a == f'{c}'
+py assert a == '\d' --> assert a == '\e'
+py assert a == '\N{DASH}' --> assert a == '-'
+rs assert_eq!(a, 3); --> assert_eq!(a, 1 + 2);
+rs assert_eq!(a, 3); --> assert_eq!(a, 4 - 1);
+rs assert_eq!(a, 4); --> assert_eq!(a, 8 / 2);
+rs assert_eq!(a, 4); --> assert_eq!(a, 9 % 5);
+rs assert_eq!(a, 4); --> assert_eq!(a, 1 << 2);
+rs assert_eq!(a, 1 + 2); --> assert_eq!(a, 3);
+py assert a == 3 --> assert a == want
+py assert a == want --> assert a == 3
+py assert a == 3 --> assert a == WANT
+py assert a == b == c --> assert a == b != c
+ts expect(a).toThrow() --> expect(a).toThrow(B)
+= value
+py assert a == State.DONE --> assert a == State.FAILED
+ts expect(a).toEqual({ b: 1 }) --> expect(a).toEqual({ b: 1, c: 2 })
+py assert a == B(c=1) --> assert a == B(c=1, d=2)
+rs assert_eq!(a, vec![1, 2]); --> assert_eq!(a, [1]);
+ts expect(a).toEqual(user) --> expect(a).toEqual(expect.any(Object))
+ts expect.soft(a).toBe(1) --> expect.soft(a).toBe(2)
+
+## Tables that are multiplied, and rows that go with something else.
+= nothing
+py @a.parametrize('b', [1, 2, 3])¶@a.parametrize('c', [1, 2])¶def test_a(b, c):¶    assert b --> @a.parametrize('b', [1, 2])¶@a.parametrize('c', [1, 2])¶def test_a(b, c):¶    assert b
+py @a.parametrize('b', [1, 2])¶class A:¶    @a.parametrize('c', [1, 2])¶    def test_a(self, b, c):¶        assert b --> @a.parametrize('b', [1, 2])¶class A:¶    @a.parametrize('c', [1])¶    def test_a(self, b, c):¶        assert b
+ts describe.each([1, 2])('a', () => { it.each([1, 2])('b', () => { assert(c); }); }); --> describe.each([1, 2])('a', () => { it.each([1])('b', () => { assert(c); }); });
+rs #[rstest]¶#[case(1)]¶#[case(2)]¶fn a(#[case] b: u8, #[values(1, 2)] c: u8) {} --> #[rstest]¶#[case(1)]¶fn a(#[case] b: u8, #[values(1, 2)] c: u8) {}
+rs #[case(1)]¶#[case(2)]¶fn a(#[case] b: u8) { for c in [1, 2] { assert!(b); } } --> #[case(1)]¶fn a(#[case] b: u8) { for c in [1, 2] { assert!(b); } }
+rs #[case(1)]¶ -->
+= 1 case fewer
+py @a.parametrize('b', [1, 2])¶def test_a(b):¶    assert b¶@a.parametrize('b', [1, 2])¶def test_b(b):¶    assert b --> @a.parametrize('b', [1, 2])¶def test_a(b):¶    assert b¶@a.parametrize('b', [1])¶def test_b(b):¶    assert b
+= 1 check fewer
+rs for a in [1, 2] { assert!(a); assert!(b); } --> for a in [1] { assert!(a); }
+
+## A test that has to panic now, or need no longer say why.
+= a test passes now only if it panics
+rs #[test]¶fn a() { b(); } --> #[test]¶#[should_panic(expected = "c")]¶fn a() { b(); }
+rs fn a() { --> #[should_panic]¶fn a() {
+= nothing
+rs #[test]¶fn a() {} --> #[test]¶fn a() {}¶#[test]¶#[should_panic]¶fn b() {}
+rs #[should_panic]¶fn a() {} --> #[should_panic(expected = "b")]¶fn a() {}
+
+## More of what skips.
+= a test is skipped that wasn't
+ts test('a', f) --> test('a', { skip: `b ${c}` }, f)
+
+## A script's type arguments check nothing.
+= value
+ts expect(a).toEqual<B>({ c: 1 }) --> expect(a).toEqual<B>({ c: 2 })
+ts expect<B>(a).toBe(1) --> expect<B>(a).toBe(2)
+ts assert.deepEqual<B, C>(a, 1); --> assert.deepEqual<B, C>(a, 2);
+= nothing
+ts expect(a).toEqual<B>(c) --> expect(a).toEqual(c)
+ts expect(a).toEqual<B>(1) --> expect(a).toEqual<C>(1)
+= a check is looser than it was
+ts expect(a).toEqual<B>(1) --> expect(a).toBeDefined()
+
+## A row that stands for many is more than one case.
+= nothing
+py for a in [1, *b]:¶    assert a --> for a in [1]:¶    assert a
+ts it.each([1, ...b])('a', () => { assert(c); }); --> it.each([1])('a', () => { assert(c); });
+rs for a in [1; 3] { assert!(b(a)); } --> for a in [] { assert!(b(a)); }
+py for a in [b for b in c]:¶    assert a --> for a in []:¶    assert a
+
+## One thing at a time: what moved, what came twice, and what's in another test.
+= nothing
+py def test_a():¶    assert a == 1¶def test_b():¶    assert b --> def test_a():¶    assert c¶def test_b():¶    assert a == 1
+py @a.parametrize('b', [1, 2])¶def test_a(b):¶    assert b --> @a.parametrize('b', [1])¶def test_a(b):¶    assert b¶    assert b
+py @a.parametrize('b', [1, 2])¶def test_a(b):¶    assert b --> @a.parametrize('b', [1])¶def test_a(b):¶    assert b¶def test_b():¶    run(2)
+py def test_a():¶    assert f(1) --> def test_a():¶    assert g(1)¶def test_b():¶    assert not f(1)
+py async def test_a():¶    assert b == 1 --> async def test_b():¶    assert b == 2
+rs fn a() { case(1); case(2); assert!(b); } --> fn a() { case(1); assert!(b); }
+= opposite
+py def test_a():¶    assert b == 1¶def test_b():¶    assert c¶def test_c():¶    d() --> def test_a():¶    d()¶def test_b():¶    assert not c¶def test_c():¶    d()¶    assert b == 1
+rs assert_eq!(a, &[]); --> assert!(!a.is_empty());
+py assert [] == a --> assert a != []
+= value
+py assert a == 1 --> assert a == True
+py def test_a():¶    assert b == 1¶    assert c --> def test_a():¶    assert c¶    assert b == 2¶def test_b():¶    assert d
+= a check is looser than it was
+py def test_a():¶    assert 'disk' in b¶def test_b():¶    assert 'disk' in c --> def test_a():¶    assert b¶def test_b():¶    assert 'disk' in c
+= 1 case fewer
+rs #[case(1)]¶#[case(2)]¶pub(crate) async fn a(b: u8) {}¶#[case(1)]¶#[case(3)]¶pub(crate) async fn c(b: u8) {} --> #[case(1)]¶#[case(2)]¶pub(crate) async fn a(b: u8) {}¶#[case(3)]¶pub(crate) async fn c(b: u8) {}
+rs #[case(1)]¶#[case(2)]¶fn a(b: u8) { let c = d.values(); } --> #[case(1)]¶fn a(b: u8) { let c = d.values(); }
+
+## Whose it is, and what it's compared with.
+= nothing
+py a.m.assert_called_once() --> b.m.assert_not_called()
+= opposite
+rs assert_eq!(a, vec![]); --> assert_ne!(a, []);
+= a check is looser than it was
+ts expect(a.compare(b)).toBe(-1) --> expect(a).toContain(b)
+= 1 case fewer
+ts it.each([() => a.forEach(b), 2])('c', () => { assert(d); }); --> it.each([() => a.forEach(b)])('c', () => { assert(d); });
+
+## A condition in the message is none of the check's.
+= a check passes whatever value it's given
+rs assert!(ok, "why"); --> assert!(ok || true, "{}", if a { b } else { c });
+= nothing
+rs assert!(ok); --> assert!(true && ok);
+rs assert!(ok); --> assert!(ok && true);
+rs assert!(ok); --> assert!(ok || false);
+py @a.parametrize('b', [c for c in d])¶def test_a(b):¶    assert b --> @a.parametrize('b', [])¶def test_a(b):¶    assert b

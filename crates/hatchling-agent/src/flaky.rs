@@ -218,7 +218,7 @@ impl Flaky {
     /// both ways, and no file was changed since. Each once.
     pub fn told(&self) -> Option<String> {
         let both = std::mem::take(&mut self.lock().both);
-        let named: Vec<String> = both.iter().map(quoted).collect();
+        let named: Vec<String> = both.iter().map(|one| quoted(&one.argv)).collect();
         (!named.is_empty()).then(|| format!(
             "{} came out both ways: the tests failed, and they passed, and as far as your commands show, you changed no file between. If you found why and fixed it, run it again. If not, look for why now, or say in your answer that it fails now and then, and why if you know. Don't say that it simply passes.",
             named.join(", ")
@@ -245,9 +245,9 @@ fn passed(result: &RoomResult) -> Option<bool> {
     no_tests::passed(*exit, [stdout, stderr])
 }
 
-/// `command` as it's named to the model: a shell's own line, in one line.
-fn quoted(command: &Command) -> String {
-    let words = shell_line(&command.argv).map_or_else(|| command.argv.join(" "), str::to_owned);
+/// `argv` as it's named to the model: a shell's own line, in one line.
+pub(crate) fn quoted(argv: &[String]) -> String {
+    let words = shell_line(argv).map_or_else(|| argv.join(" "), str::to_owned);
     let line: String = words
         .chars()
         .map(|c| if c.is_control() || c == '`' { ' ' } else { c })
@@ -676,13 +676,13 @@ mod tests {
             assert_eq!(run(&flaky, &tests(), 0, PASS).is_some(), told, "{others}");
         }
         for (length, more) in [(QUOTED, false), (QUOTED + 1, true)] {
-            let long = quoted(&command(&["é".repeat(length).as_str()]));
+            let long = quoted(&command(&["é".repeat(length).as_str()]).argv);
             assert_eq!(long.matches('é').count(), QUOTED);
             assert_eq!(long.ends_with("…`"), more, "{length}");
         }
-        assert_eq!(quoted(&command(&["a`b\nc", "d"])), "`a b c d`");
+        assert_eq!(quoted(&command(&["a`b\nc", "d"]).argv), "`a b c d`");
         assert_eq!(
-            quoted(&command(&["/w/run.sh", "-c", "foo"])),
+            quoted(&command(&["/w/run.sh", "-c", "foo"]).argv),
             "`/w/run.sh -c foo`"
         );
     }
