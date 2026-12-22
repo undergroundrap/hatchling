@@ -730,7 +730,8 @@ impl Parts {
         if !asks_true || inside().any(otherwise) {
             return false;
         }
-        let or = |at| self.word(at) == Some("or") || (self.sign(at, '|') && self.sign(at + 1, '|'));
+        // `|` between two that are true or false holds as `||` does.
+        let or = |at| self.word(at) == Some("or") || self.sign(at, '|');
         let mut depth = 0_usize;
         inside().any(|at| {
             match self.0.get(at) {
@@ -739,10 +740,8 @@ impl Parts {
                 Some(Part::Value(value)) if depth == own => {
                     // Python's own statement has no bracket before it.
                     let starts = at == call.open + 1;
-                    let ends =
-                        at + 1 >= call.end || message.start == at + 1 || self.closing(at + 1);
-                    let after = self.word(at.wrapping_sub(1)) == Some("or")
-                        || at.checked_sub(2).is_some_and(or);
+                    let ends = message.start == at + 1;
+                    let after = at.checked_sub(1).is_some_and(or);
                     return matches!(&**value, "true" | "True")
                         && ((starts && or(at + 1)) || (ends && after));
                 }
@@ -1089,6 +1088,9 @@ mod tests {
             &[
                 ("assert!(ok);", "assert!(ok || true);"),
                 ("assert!(ok);", "assert!(true || ok);"),
+                ("assert!(ok);", "assert!(ok | true);"),
+                ("assert!(ok);", "assert!(\n    ok || true,\n);"),
+                ("assert!(ok);", "assert!(\n    ok || true\n);"),
                 ("assert!(ok, \"why\");", "assert!(ok || true, \"why\");"),
                 ("assert!(f(a));", "assert!(f(a) || true);"),
             ],
@@ -1100,6 +1102,10 @@ mod tests {
                 ("assert ok\n", "assert ok or True\n"),
                 ("assert ok\n", "assert True or ok\n"),
                 ("self.assertTrue(ok)", "self.assertTrue(ok or True)"),
+                (
+                    "self.assertTrue(ok)",
+                    "self.assertTrue(\n    ok or True,\n)",
+                ),
             ],
         );
         each(

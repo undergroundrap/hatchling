@@ -141,6 +141,11 @@ fn what_to_break(folder: &str, arguments: &Value) -> Result<(Vec<Value>, Vec<Str
     test.map_or(Ok((breaks, files)), Err)
 }
 
+/// Whether a program can be given `script` to read.
+const fn fits(script: &str) -> bool {
+    script.len() <= hatchling_core::room::STDIN_BYTES
+}
+
 impl Tool for TryBreaksTool<'_> {
     fn name(&self) -> &'static str {
         "try_breaks"
@@ -208,7 +213,7 @@ impl Tool for TryBreaksTool<'_> {
             what_to_break(&folder, &arguments).map_err(|reason| failed(&reason))?;
         let takes = optional_seconds(self.name(), &arguments, "takes_seconds")?;
         let stdin = script(&folder, &breaks, &files, OWN_LIMIT);
-        if stdin.len() > hatchling_core::room::STDIN_BYTES {
+        if !fits(&stdin) {
             return Err(failed(
                 "the breaks are too long: name fewer, or shorter ones",
             ));
@@ -245,6 +250,33 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    #[test]
+    fn the_tool_says_what_it_is_and_what_it_takes() {
+        let (stream, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let running = Running::new();
+        let tool = TryBreaksTool::new(&stream, &running);
+        assert_eq!(tool.name(), "try_breaks");
+        let said = tool.description();
+        assert!(said.starts_with("Find out whether your tests can fail."));
+        assert!(said.contains("your files are not changed"));
+        let schema = tool.parameters_schema();
+        assert_eq!(schema.get("required"), Some(&json!(["folder", "command"])));
+        assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
+        let takes = schema.get("properties").and_then(Value::as_object);
+        let names: Vec<_> = takes.unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            ["breaks", "command", "files", "folder", "takes_seconds"]
+        );
+    }
+
+    #[test]
+    fn a_script_as_long_as_a_program_may_read_fits() {
+        let most = hatchling_core::room::STDIN_BYTES;
+        assert!(fits(&"x".repeat(most)));
+        assert!(!fits(&"x".repeat(most + 1)));
+    }
 
     /// A project in a folder of its own, taken away with it.
     struct Project(PathBuf);
