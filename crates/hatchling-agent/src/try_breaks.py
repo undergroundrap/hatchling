@@ -237,7 +237,11 @@ TURNED = {
 
 
 # What only asks where the code runs: no test sees both sides of it.
-WHERE = {"__name__", "TYPE_CHECKING", "version_info", "platform"}
+WHERE = {"__name__", "TYPE_CHECKING", "typing.TYPE_CHECKING", "sys.platform", "sys.version_info"}
+
+
+def where(test):
+    return any(isinstance(one, ast.expr) and ast.unparse(one) in WHERE for one in ast.walk(test))
 
 
 def named(node):
@@ -245,13 +249,15 @@ def named(node):
 
 
 def clamps(node):
-    """Whether `node` only picks one of the two it compares: when they're
-    the same, both ways give the same."""
+    """Whether `node` only picks one of the two its limit is between: when
+    they're the same, both ways give the same."""
     if not isinstance(node, (ast.If, ast.IfExp)) or not isinstance(node.test, ast.Compare):
+        return False
+    if not isinstance(node.test.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
         return False
     if isinstance(node, ast.IfExp):
         picks = [node.body, node.orelse]
-    elif len(node.body) == 1 and isinstance(node.body[0], ast.Assign) and not node.orelse:
+    elif len(node.body) == 1 and isinstance(node.body[0], ast.Assign) and all(map(clamps, node.orelse)):
         picks = [node.body[0].targets[0], node.body[0].value]
     else:
         return False
@@ -285,7 +291,8 @@ def turned(node):
         return 1, begin, end, r"(?s).+", "pass"
     elif isinstance(node, ast.Return) and node.value and not isinstance(node.value, ast.Constant):
         return 5, begin, end, r"(?s).+", "return None"
-    elif isinstance(node, (ast.If, ast.IfExp)) and not isinstance(node.test, (ast.Compare, ast.BoolOp)):
+    elif isinstance(node, (ast.If, ast.IfExp)) and (
+            clamps(node) or not isinstance(node.test, (ast.Compare, ast.BoolOp))):
         test = node.test
         begin, end = (test.lineno, test.col_offset), (test.end_lineno, test.end_col_offset)
         return 6, begin, end, r"(?s)(.+)", r"not (\1)"
@@ -308,7 +315,8 @@ def parts(tree):
         # Python before 3.12 has another place for what's in an f-string.
         if isinstance(node, (ast.JoinedStr, ast.Assert)):
             continue
-        if isinstance(node, (ast.If, ast.IfExp)) and WHERE & named(node.test):
+        if isinstance(node, (ast.If, ast.IfExp)) and where(node.test):
+            waiting += [(child, part) for child in ast.walk(ast.Module(node.orelse, [])) if child in node.orelse]
             continue
         (loose if part is None else found.setdefault(part, [])).append(node)
         skipped = node.test if clamps(node) else None
@@ -340,7 +348,7 @@ def picked(path, text, name):
             at, to = (lines[line - 1] + column for line, column in (begin, end))
             was = data[at:to].decode()
             # A word in a comment isn't the one meant.
-            if "#" in was and new not in ("pass", "return None"):
+            if "#" in was and new in {to for _, to in TURNED.values()}:
                 continue
             made = re.sub(old, new, was, count=1)
             if made != was:
@@ -461,10 +469,9 @@ def try_all(project, breaks, until):
             unread += 1
             print(f"{where}: SHOWS NOTHING. The file can't be read with it, so any test would fail.")
             continue
-        # The tests run once more after the last break.
+        # The tests run once more after the last break. With no time left,
+        # this run is over at once, and doesn't count.
         left = until - time.monotonic() - again
-        if left < took:
-            break
         code, said = project.run(min(enough, left))
         if code is None and left < enough:
             break

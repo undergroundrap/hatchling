@@ -371,13 +371,15 @@ mod tests {
     #[test]
     fn breaks_that_cant_be_used_are_told_before_any_is_tried() {
         let project = Project::new("unusable");
-        std::os::unix::fs::symlink("../outside.py", project.app().join("link.py")).unwrap();
+        let outside = project.0.join("outside.py");
+        std::os::unix::fs::symlink(&outside, project.app().join("link.py")).unwrap();
+        let outside = outside.to_str().unwrap();
         std::fs::write(project.app().join("b.bin"), [0xff, 0xfe]).unwrap();
         let (said, code) = project.tried(
             &[
                 change("a.py", "n > 3", "n > 4"),
                 change("no.py", "x", "y"),
-                change("../outside.py", "x", "y"),
+                change(outside, "x", "y"),
                 change("link.py", "x", "y"),
                 change("b.bin", "x", "y"),
                 change("a.py", "return", "y"),
@@ -389,7 +391,9 @@ mod tests {
         );
         assert_eq!(
             said,
-            "Nothing was tried. These can't be used:\n2. no.py: no such text file in the folder.\n3. ../outside.py: no such text file in the folder.\n4. link.py: no such text file in the folder.\n5. b.bin: no such text file in the folder.\n6. a.py: 'old' is in it 2 times, not once.\n7. a.py: 'old' is in it 0 times, not once.\n8. a.py: 'new' is the same as 'old'.\n"
+            format!(
+                "Nothing was tried. These can't be used:\n2. no.py: no such text file in the folder.\n3. {outside}: no such text file in the folder.\n4. link.py: no such text file in the folder.\n5. b.bin: no such text file in the folder.\n6. a.py: 'old' is in it 2 times, not once.\n7. a.py: 'old' is in it 0 times, not once.\n8. a.py: 'new' is the same as 'old'.\n"
+            )
         );
         assert_eq!(code, 2);
         assert_eq!(names(&project.0), ["app", "outside.py"]);
@@ -554,7 +558,8 @@ mod tests {
             said.contains("NOT CAUGHT") && !said.contains(away),
             "{said}"
         );
-        let (said, _) = project.tried(&breaks[1..], 9, &TESTS);
+        // That look isn't taken when it would leave too little for the rest.
+        let (said, _) = project.tried(&breaks[1..], 9, &["sh", "-c", &line]);
         assert!(
             said.contains("NOT CAUGHT") && !said.contains(away),
             "{said}"
@@ -612,14 +617,8 @@ mod tests {
         assert!(!said.contains("line 18"), "{said}");
     }
 
-    /// Each kind of break is what it says, and those no test could notice
-    /// aren't picked.
-    #[test]
-    fn each_kind_of_break_is_picked() {
-        let project = Project::new("kinds");
-        project.put(
-            "app/ops.py",
-            r#"import sys
+    /// Code with each kind of break, and with some no test could notice.
+    const OPS: &str = r"import sys
 from typing import TYPE_CHECKING
 
 Z = 1 < 2
@@ -652,15 +651,29 @@ def turns(a, b):
     a - b
 
 def quiet(a, b):
-    if a < 0:
-        a = 0
-    if a > b: b = a
-    c = a if a > b else b
     d = 'x' + a + b
     e = [1] + b
     f = (a  # day or night
          or b)
     raise NotImplementedError
+
+def picks(a, b):
+    if a < 0:
+        a = 0
+    elif a > 9:
+        a = 9
+    c = a if a > b else b
+    if a != b: a = b
+
+def where(a, order):
+    if sys.platform == 'win32':
+        a < 1
+    else:
+        a < 2
+    if order.platform == 'ios':
+        a < 3
+    if a.startswith('#'):
+        a = 4
 
 def more(a, b, c):
     if a < b:
@@ -670,16 +683,22 @@ def more(a, b, c):
     else:
         c = 1
     if a > 6:
-        b = 1
         a = 6
+        b = 1
 
 def long(a, b):
-    d = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': a + b}
+    d = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': a + b}
 
 if __name__ == '__main__':
     sys.exit(len(sys.argv) < 2)
-"#,
-        );
+";
+
+    /// Each kind of break is what it says, and those no test could notice
+    /// aren't picked.
+    #[test]
+    fn each_kind_of_break_is_picked() {
+        let project = Project::new("kinds");
+        project.put("app/ops.py", OPS);
         project.put("app/mark.py", "\u{feff}A = 1 < 2\n");
         project.put("app/t.py", "import mark, ops\n");
         let says = |files: &[&str], every: &[&str]| {
@@ -715,7 +734,11 @@ if __name__ == '__main__':
         );
         says(
             &["ops.py::more"],
-            &["`if a < b:` made", "`if a < 5:` made", "`if a > 6:` made"],
+            &[
+                "`if a < b:` made `if a <= b:`:",
+                "`if a < 5:` made `if a <= 5:`:",
+                "`if a > 6:` made `if a >= 6:`:",
+            ],
         );
         says(
             &[
@@ -728,7 +751,26 @@ if __name__ == '__main__':
                 "`return 2 if a else 3` made `return None`:",
             ],
         );
-        says(&["ops.py::long"], &["'eight': 8, 'nine': a - b}`:"]);
+        // One that only picks is turned whole: at its limit both give the same.
+        says(
+            &["ops.py::picks"],
+            &[
+                "`if a < 0:` made `if not (a < 0):`:",
+                "`elif a > 9:` made `elif not (a > 9):`:",
+                "`c = a if a > b else b` made `c = a if not (a > b) else b`:",
+                "`if a != b: a = b` made `if a == b: a = b`:",
+            ],
+        );
+        says(
+            &["ops.py::where"],
+            &[
+                "`a < 2` made `a <= 2`:",
+                "`if order.platform == 'ios':` made",
+                "`a < 3` made `a <= 3`:",
+                "`if a.startswith('#'):` made `if not (a.startswith('#')):`:",
+            ],
+        );
+        says(&["ops.py::long"], &["'eleven': 11, 'twelve': a - b}`:"]);
         says(&["mark.py"], &["A = 1 < 2` made `"]);
         let (said, _) = project.picked(&["ops.py::quiet"], &TESTS);
         assert!(
@@ -737,11 +779,12 @@ if __name__ == '__main__':
         );
         let (said, _) = project.picked(&["ops.py"], &TESTS);
         assert!(
-            said.contains("10 of the 20 breaks found are tried. For others, name one function"),
+            said.contains("10 of the 28 breaks found are tried. For others, name one function")
+                && said.contains("\n0 of 10 caught"),
             "{said}"
         );
         assert!(
-            said.contains("\n6. ops.py, line 4: `Z = 1 < 2` made `Z = 1 <= 2`:"),
+            said.contains("\n8. ops.py, line 4: `Z = 1 < 2` made `Z = 1 <= 2`:"),
             "{said}"
         );
         let (said, _) = project.picked(&["ops.py::limits", "ops.py::turns"], &TESTS);
@@ -915,7 +958,7 @@ if __name__ == '__main__':
             tool.execute(given.clone()),
             Ok(ToolOutput::Err(_))
         ));
-        assert!(running.unrun.told().unwrap().contains("test_a.py"));
+        assert!(running.unrun.told().unwrap().contains("tests in test_a.py"));
         // One that tried no break saw no test fail.
         running.unrun.changed("test_a.py");
         assert!(tool.execute(given.clone()).is_ok());
