@@ -392,6 +392,8 @@ mod tests {
                 ["b.py"],
                 "{takes:?}"
             );
+            assert!(undone(&argv(takes), "/workspace/x/a.py"), "{takes:?}");
+            assert!(!undone(&argv(takes), "b.py"), "{takes:?}");
         }
         for keeps in [
             &["cat", "a.py"][..],
@@ -408,6 +410,7 @@ mod tests {
             &["bash", "-c", "rm b.txt; cat a.py"],
         ] {
             assert_eq!(after(&["x/a.py"], keeps), ["x/a.py"], "{keeps:?}");
+            assert!(!undone(&argv(keeps), "x/a.py"), "{keeps:?}");
         }
     }
 }
