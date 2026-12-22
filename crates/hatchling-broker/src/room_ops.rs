@@ -104,18 +104,32 @@ impl Rooms for crate::spawner::Spawner {
     }
 }
 
-/// Whether there is a Room a run could be offered: a spawner, and its
-/// room disk open with nothing turning the room off.
+/// Whether there is a Room a run could be offered: a spawner, nothing that
+/// stops the Room starting here, and its room disk open with nothing
+/// turning the room off.
 pub(crate) fn open() -> bool {
+    can_open(crate::room_launch::could_start(), disk_open)
+}
+
+/// Whether there is a Room to offer, where it could start as the broker did
+/// (`could_start`, #549) and its disk is open, as `disk` says: asked only
+/// where it could.
+fn can_open(could_start: bool, disk: impl FnOnce() -> bool) -> bool {
+    could_start && disk()
+}
+
+/// Whether the room disk is open, whether or not the Room could start: what
+/// the owner put in its inbox is there to be listed and taken out.
+pub(crate) fn disk_open() -> bool {
     is_open(
         crate::spawner::spawner().is_some(),
         crate::room_disk::view_here,
     )
 }
 
-/// Whether there is a Room to offer, with a spawner or none (`spawner`)
-/// and the room disk as `disk` says it is: asked only where there is a
-/// spawner to ask.
+/// Whether the room disk is open, with a spawner or none (`spawner`) and
+/// the disk as `disk` says it is: asked only where there is a spawner to
+/// ask.
 fn is_open(spawner: bool, disk: impl FnOnce() -> RoomDiskView) -> bool {
     spawner && {
         let disk = disk();

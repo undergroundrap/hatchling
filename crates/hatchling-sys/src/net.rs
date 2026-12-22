@@ -198,6 +198,7 @@ pub fn unix_stream_quiet(socket: BorrowedFd<'_>) -> std::io::Result<bool> {
             RecvFlags::PEEK.union(RecvFlags::DONTWAIT),
         ) {
             Err(Errno::AGAIN) => return Ok(true),
+            // retry-unbounded: it asks without waiting, so a signal has no wait to cut short.
             Err(Errno::INTR) => {}
             Err(error) => return Err(error.into()),
             Ok(_) => return Ok(false),

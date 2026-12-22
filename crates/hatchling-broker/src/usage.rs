@@ -4717,6 +4717,23 @@ data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_1"
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A month's spend limit holds paid calls to the month's last second,
+    /// and on the 1st they go again, what was spent the evening before
+    /// left behind with its month (WO-066).
+    #[test]
+    fn a_months_spend_limit_holds_until_the_1st() {
+        let dir = scratch("spend-month");
+        let december = NOVEMBER + 30 * DAY;
+        paid_at(&dir, december - 2, 600_000);
+        set_limits(&dir, &spending(None, Some(600_000))).unwrap();
+        assert_eq!(
+            hit(&dir, december - 1, Some("UTC"), true).map(|r| (r.span, r.unit)),
+            Some((Span::Month, Unit::MicroUsd))
+        );
+        assert_eq!(hit(&dir, december, Some("UTC"), true), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_spend_limit_holds_paid_calls_only_and_nothing_allows_none() {
         let dir = scratch("spend");

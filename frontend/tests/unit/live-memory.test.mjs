@@ -57,6 +57,35 @@ test('a kept thing reads as a Memory page entry, titled by its first words', () 
     assert.equal(titleOf('x'.repeat(80)), `${'x'.repeat(60)}…`);
     assert.equal(titleOf(''), '');
 });
+// The same words titled as the broker's `title_of` titles them, or a memory
+// would be named one way on this page and another in the agent's index (#1188).
+test('a title never splits an emoji, and counts it as one character', () => {
+    // The 60th character is the emoji, whole; one more is cut, not halved.
+    assert.equal(titleOf(`${'x'.repeat(59)}🦉`), `${'x'.repeat(59)}🦉`);
+    assert.equal(titleOf(`${'x'.repeat(59)}🦉x`), `${'x'.repeat(59)}🦉…`);
+    assert.equal(titleOf(`${'x'.repeat(60)}🦉`), `${'x'.repeat(60)}…`);
+    assert.equal(titleOf('🦉'.repeat(60)), '🦉'.repeat(60));
+    // Backed up to a space only past the 20th character, counted the same.
+    assert.equal(titleOf(`${'🦉'.repeat(20)} ${'x'.repeat(60)}`), `${'🦉'.repeat(20)} ${'x'.repeat(39)}…`);
+    assert.equal(titleOf(`${'🦉'.repeat(21)} ${'x'.repeat(60)}`), `${'🦉'.repeat(21)}…`);
+});
+test('a title ends at each line ending the broker ends one at', () => {
+    for (const ending of ['\n', '\r', '\r\n', '\u2028', '\u2029'])
+        assert.equal(titleOf(`First line${ending}second line`), 'First line', JSON.stringify(ending));
+    // Another control character is a space, not an ending.
+    assert.equal(titleOf('\tFirst\u0085line\u0007'), 'First line');
+});
+test('a title drops the hidden characters the broker drops, and no other', () => {
+    // The first and last of each range `hidden` names, then a neighbour of each.
+    const hidden = [0xAD, 0x34F, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180F, 0x200B, 0x200F, 0x202A, 0x202E, 0x2060, 0x206F, 0x3164, 0xFE00, 0xFE0F, 0xFEFF, 0xFFA0, 0xFFF0, 0xFFFB, 0x13430, 0x1343F, 0x1BCA0, 0x1BCA3, 0x1D173, 0x1D17A, 0xE0000, 0xE0FFF];
+    const shown = [0xAC, 0xAE, 0x34E, 0x350, 0x61B, 0x61D, 0x115E, 0x1161, 0x17B3, 0x17B6, 0x180A, 0x1810, 0x200A, 0x2010, 0x202F, 0x205F, 0x2070, 0x3163, 0x3165, 0xFDFF, 0xFE10, 0xFEFE, 0xFF9F, 0xFFA1, 0xFFEF, 0xFFFC, 0x1342F, 0x13440, 0x1BC9F, 0x1BCA4, 0x1D172, 0x1D17B, 0xDFFFF, 0xE1000];
+    for (const point of hidden)
+        assert.equal(titleOf(`a${String.fromCodePoint(point)}b`), 'ab', point.toString(16));
+    for (const point of shown)
+        assert.equal(titleOf(`a${String.fromCodePoint(point)}b`), `a${String.fromCodePoint(point)}b`, point.toString(16));
+    // They don't count: 60 characters seen are a whole title.
+    assert.equal(titleOf(`${'\u200b'.repeat(9)}${'x'.repeat(60)}`), 'x'.repeat(60));
+});
 test('what is kept is listed once each time the connection opens, and is empty until then', async () => {
     const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('automatic'), looped(), { kind: 'unsent', detail: 'Not connected.' }, memory({ result: 'failed' }), memory({ result: 'off' })]);
     assert.deepEqual(live.entries(), []);

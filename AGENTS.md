@@ -52,7 +52,7 @@ and [the queue](docs/workorders/README.md). These are the rules to work by.
 - In the same pull request, the work order's acceptance criteria are ticked against the evidence that proves each one (or say plainly which isn't proven), its status is `CLOSED`, and its queue row matches.
 - After the merge: check the issue closed, and close the milestone when all its work is done.
 
-**What CI holds you to:** `hatchling-dev audit` (in the gate) fails when the queue and the work orders' files disagree, a number is skipped, an open work order names no issue, or a closed one has an unticked item; it also fails when the docs state a protocol version, or a count of system users, the code doesn't have. The `tracking` workflow fails when a work order's issue is open or closed against its status, an open one's issue is on no milestone, or a pull request that changes `crates/` says neither `Closes #N` nor `Part of #N` and isn't labelled `trivial`.
+**What CI holds you to:** `hatchling-dev audit` (in the gate) fails when the queue and the work orders' files disagree, a number is skipped, an open work order names no issue, or a closed one has an unticked item; it also fails when the docs state a protocol version, or a count of system users, the code doesn't have. And it fails when a workflow runs a plain `apt-get update`: `scripts/ci-apt-update.sh` is the one that tries again. The `tracking` workflow fails when a work order's issue is open or closed against its status, an open one's issue is on no milestone, or a pull request that changes `crates/` says neither `Closes #N` nor `Part of #N` and isn't labelled `trivial`.
 
 **Never:** leave a merged work order's issue open, reuse a WO number, or let work that needed a work order ship without one. If that happened, write the work order after the fact, from what shipped, and close it the same way.
 
@@ -111,6 +111,13 @@ A new crate is a decision about crates.io as well as code. Say which it is in th
 - The `hatchling-dev` crate is never a dependency of shipped code.
 - Protocol types are generated from Rust via schemars — never hand-edit
   `frontend/protocol/schema.json` or the generated TypeScript.
+- The app's security page is generated from `docs/your-security.md`: after
+  editing that, run `cargo run -p hatchling-dev -- your-security --write`.
+  The audit fails on a copy that's behind.
+- Count the tries of a call that a signal interrupted, or end them by a
+  deadline. The audit flags a `loop` that goes round on
+  `ErrorKind::Interrupted` with neither, unless a comment there says why it
+  may, `// retry-unbounded: <why>`. It's a scan of the source, not a proof.
 - `AGENTS.md` files (this one and `frontend/AGENTS.md`) must reference
   `STYLE_GUIDE.md` — the frontend design gate checks this.
 

@@ -234,6 +234,7 @@ impl Walk<'_> {
             let read = match reader.read(&mut piece) {
                 Ok(0) => return Ok(size),
                 Ok(read) => read,
+                // retry-unbounded: a signal doesn't cut a disk file's read short (signal(7)).
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(copy_error("read a file", path, error)),
             };

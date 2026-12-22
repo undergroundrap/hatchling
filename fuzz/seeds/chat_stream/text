@@ -1,0 +1,10 @@
+data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"m","provider":"p","choices":[{"index":0,"delta":{"role":"assistant","content":"Hel","reasoning":"A file."},"finish_reason":null}]}
+
+: a comment
+
+data: {"id":"c-1","choices":[{"index":0,"delta":{"content":"lo."},"finish_reason":"stop"}]}
+
+data: {"id":"c-1","choices":[],"service_tier":"default","usage":{"prompt_tokens":12,"completion_tokens":5}}
+
+data: [DONE]
+
