@@ -85,7 +85,7 @@ fn breaks_of(breaks: &Value) -> Option<Vec<Value>> {
         Some(json!({ "path": text("path")?, "old": text("old")?, "new": text("new")? }))
     };
     let breaks = breaks.iter().map(whole).collect::<Option<Vec<_>>>()?;
-    (1..=MOST).contains(&breaks.len()).then_some(breaks)
+    (breaks.len() <= MOST).then_some(breaks)
 }
 
 /// The files in `arguments` for which the script picks the breaks.
@@ -94,13 +94,18 @@ fn files_of(files: &Value) -> Option<Vec<String>> {
     let files = files
         .map(|one| one.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()?;
-    (1..=MOST).contains(&files.len()).then_some(files)
+    (files.len() <= MOST).then_some(files)
 }
 
 /// What to break in `arguments`: breaks, or files to pick them for. In words
 /// what's wrong with them, when they can't be used.
 fn what_to_break(folder: &str, arguments: &Value) -> Result<(Vec<Value>, Vec<String>), String> {
-    let given = |key| arguments.get(key).filter(|value| !value.is_null());
+    // An empty list is how some models leave one out.
+    let empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
+    let given = |key| {
+        let value = arguments.get(key)?;
+        (!value.is_null() && !empty(value)).then_some(value)
+    };
     let (breaks, files) = match (given("breaks"), given("files")) {
         (Some(breaks), None) => (breaks_of(breaks), Some(Vec::new())),
         (None, Some(files)) => (Some(Vec::new()), files_of(files)),
@@ -157,7 +162,7 @@ impl Tool for TryBreaksTool<'_> {
                 "files": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "description": "Files of Python, by their paths in the folder, for which up to 10 breaks are picked, for example [\"app/prices.py\"]. For one function or class: \"app/prices.py::total\"."
+                    "description": "Files of Python, by their paths in the folder, for which up to 10 breaks are picked, for example [\"app/prices.py\"]. For one function, class or method: \"app/prices.py::total\", \"app/prices.py::Cart.total\"."
                 },
                 "takes_seconds": {
                     "type": "integer",
@@ -607,6 +612,147 @@ mod tests {
         assert!(!said.contains("line 18"), "{said}");
     }
 
+    /// Each kind of break is what it says, and those no test could notice
+    /// aren't picked.
+    #[test]
+    fn each_kind_of_break_is_picked() {
+        let project = Project::new("kinds");
+        project.put(
+            "app/ops.py",
+            r#"import sys
+from typing import TYPE_CHECKING
+
+Z = 1 < 2
+if TYPE_CHECKING:
+    X = 1 < 2
+if sys.version_info >= (3, 1):
+    Y = 1 < 2
+
+class Shelf:
+    async def first(self, a):
+        return 2 if a else 3
+    def two(self):
+        return 2
+
+def limits(a, b):
+    a <= b
+    a >= b
+    a < b
+    a > b
+    a < b < 3
+
+def turns(a, b):
+    a == b
+    a != b
+    a in b
+    a not in b
+    a is b
+    a is not b
+    a + b
+    a - b
+
+def quiet(a, b):
+    if a < 0:
+        a = 0
+    if a > b: b = a
+    c = a if a > b else b
+    d = 'x' + a + b
+    e = [1] + b
+    f = (a  # day or night
+         or b)
+    raise NotImplementedError
+
+def more(a, b, c):
+    if a < b:
+        a = c
+    if a < 5:
+        a = 5
+    else:
+        c = 1
+    if a > 6:
+        b = 1
+        a = 6
+
+def long(a, b):
+    d = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': a + b}
+
+if __name__ == '__main__':
+    sys.exit(len(sys.argv) < 2)
+"#,
+        );
+        project.put("app/mark.py", "\u{feff}A = 1 < 2\n");
+        project.put("app/t.py", "import mark, ops\n");
+        let says = |files: &[&str], every: &[&str]| {
+            let (said, _) = project.picked(files, &TESTS);
+            for told in every {
+                assert!(said.contains(told), "{told}: {said}");
+            }
+            let count = format!("0 of {} caught", every.len());
+            assert!(said.contains(&count), "{count}: {said}");
+        };
+        says(
+            &["ops.py::limits"],
+            &[
+                ", line 17: `a <= b` made `a < b`:",
+                ", line 18: `a >= b` made `a > b`:",
+                ", line 19: `a < b` made `a <= b`:",
+                ", line 20: `a > b` made `a >= b`:",
+                ", line 21: `a < b < 3` made `a <= b < 3`:",
+            ],
+        );
+        says(
+            &["ops.py::turns"],
+            &[
+                "`a == b` made `a != b`:",
+                "`a != b` made `a == b`:",
+                "`a in b` made `a not in b`:",
+                "`a not in b` made `a in b`:",
+                "`a is b` made `a is not b`:",
+                "`a is not b` made `a is b`:",
+                "`a + b` made `a - b`:",
+                "`a - b` made `a + b`:",
+            ],
+        );
+        says(
+            &["ops.py::more"],
+            &["`if a < b:` made", "`if a < 5:` made", "`if a > 6:` made"],
+        );
+        says(
+            &[
+                "ops.py::Shelf",
+                "ops.py::Shelf.first",
+                "ops.py::Shelf::first",
+            ],
+            &[
+                "`return 2 if a else 3` made `return 2 if not (a) else 3`:",
+                "`return 2 if a else 3` made `return None`:",
+            ],
+        );
+        says(&["ops.py::long"], &["'eight': 8, 'nine': a - b}`:"]);
+        says(&["mark.py"], &["A = 1 < 2` made `"]);
+        let (said, _) = project.picked(&["ops.py::quiet"], &TESTS);
+        assert!(
+            said.starts_with("Nothing was tried: no comparison"),
+            "{said}"
+        );
+        let (said, _) = project.picked(&["ops.py"], &TESTS);
+        assert!(
+            said.contains("10 of the 20 breaks found are tried. For others, name one function"),
+            "{said}"
+        );
+        assert!(
+            said.contains("\n6. ops.py, line 4: `Z = 1 < 2` made `Z = 1 <= 2`:"),
+            "{said}"
+        );
+        let (said, _) = project.picked(&["ops.py::limits", "ops.py::turns"], &TESTS);
+        assert!(
+            said.contains(
+                "10 of the 13 breaks found are tried. For others, name the breaks yourself"
+            ),
+            "{said}"
+        );
+    }
+
     /// Files for which no break can be picked are told of at once.
     #[test]
     fn files_that_cant_be_broken_are_told() {
@@ -803,8 +949,11 @@ mod tests {
             (json!([]), false),
             (json!(vec!["a.py"; 11]), false),
         ] {
-            let found = what_to_break("tests", &json!({ "breaks": null, "files": files }));
-            assert_eq!(found.is_ok(), usable, "{found:?}");
+            for breaks in [json!(null), json!([])] {
+                let asked = json!({ "breaks": breaks, "files": files });
+                let found = what_to_break("tests", &asked);
+                assert_eq!(found.is_ok(), usable, "{found:?}");
+            }
         }
         let picked = script("app", &[], &[String::from("a.py")], 9);
         assert!(picked.ends_with(",[],9,[\\\"a.py\\\"]]\"))\n"), "{picked}");

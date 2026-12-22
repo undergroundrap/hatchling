@@ -236,6 +236,37 @@ TURNED = {
 }
 
 
+# What only asks where the code runs: no test sees both sides of it.
+WHERE = {"__name__", "TYPE_CHECKING", "version_info", "platform"}
+
+
+def named(node):
+    return {getattr(one, "id", None) or getattr(one, "attr", None) for one in ast.walk(node)}
+
+
+def clamps(node):
+    """Whether `node` only picks one of the two it compares: when they're
+    the same, both ways give the same."""
+    if not isinstance(node, (ast.If, ast.IfExp)) or not isinstance(node.test, ast.Compare):
+        return False
+    if isinstance(node, ast.IfExp):
+        picks = [node.body, node.orelse]
+    elif len(node.body) == 1 and isinstance(node.body[0], ast.Assign) and not node.orelse:
+        picks = [node.body[0].targets[0], node.body[0].value]
+    else:
+        return False
+    sides = [node.test.left, node.test.comparators[0]]
+    return sorted(map(ast.unparse, picks)) == sorted(map(ast.unparse, sides))
+
+
+def joins(node):
+    """Whether `node` is a text or a list, which nothing is taken from."""
+    if isinstance(node, ast.BinOp):
+        return joins(node.left) or joins(node.right)
+    texts = isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
+    return texts or isinstance(node, (ast.JoinedStr, ast.List, ast.ListComp, ast.Tuple))
+
+
 def turned(node):
     """How `node` can be broken: how telling that is, the least first, where,
     what's there, and what to put there. None when it can't be."""
@@ -244,14 +275,13 @@ def turned(node):
     begin, end = (node.lineno, node.col_offset), (node.end_lineno, node.end_col_offset)
     between = None
     if isinstance(node, ast.Compare):
-        named = isinstance(node.left, ast.Name) and node.left.id == "__name__"
         limit = isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE))
-        between = None if named else (0 if limit else 3, node.left, node.ops[0], node.comparators[0])
+        between = 0 if limit else 3, node.left, node.ops[0], node.comparators[0]
     elif isinstance(node, ast.BoolOp):
         between = 2, node.values[0], node.op, node.values[1]
-    elif isinstance(node, ast.BinOp) and type(node.op) in TURNED:
+    elif isinstance(node, ast.BinOp) and type(node.op) in TURNED and not joins(node):
         between = 4, node.left, node.op, node.right
-    elif isinstance(node, ast.Raise):
+    elif isinstance(node, ast.Raise) and "NotImplementedError" not in named(node):
         return 1, begin, end, r"(?s).+", "pass"
     elif isinstance(node, ast.Return) and node.value and not isinstance(node.value, ast.Constant):
         return 5, begin, end, r"(?s).+", "return None"
@@ -268,27 +298,32 @@ def turned(node):
 
 def parts(tree):
     """The functions in `tree`, each with what's in it and in no function of
-    its own, and what's in none."""
-    found = {None: []}
+    its own, and then what's in none."""
+    found, loose = {}, []
     waiting = [(child, None) for child in ast.iter_child_nodes(tree)]
     while waiting:
         node, part = waiting.pop(0)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             part = node
-        found.setdefault(part, []).append(node)
         # Python before 3.12 has another place for what's in an f-string.
-        if not isinstance(node, (ast.JoinedStr, ast.Assert)):
-            waiting += [(child, part) for child in ast.iter_child_nodes(node)]
-    return found
+        if isinstance(node, (ast.JoinedStr, ast.Assert)):
+            continue
+        if isinstance(node, (ast.If, ast.IfExp)) and WHERE & named(node.test):
+            continue
+        (loose if part is None else found.setdefault(part, [])).append(node)
+        skipped = node.test if clamps(node) else None
+        waiting += [(child, part) for child in ast.iter_child_nodes(node) if child is not skipped]
+    return [*found.values(), loose]
 
 
 def picked(path, text, name):
     """The breaks for a file of Python, or for the function or class `name`
     in it, a list for each of its functions, the most telling first."""
-    tree = ast.parse(text)
-    if name:
-        kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        inner = [node for node in ast.walk(tree) if isinstance(node, kinds) and node.name == name]
+    tree = ast.parse(text.removeprefix("\ufeff"))
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    # A method is named as `A.b` or `A::b`.
+    for one in name.replace("::", ".").split(".") if name else []:
+        inner = [node for node in ast.walk(tree) if node is not tree and isinstance(node, kinds) and node.name == one]
         if not inner:
             raise LookupError(name)
         tree = ast.Module(inner, [])
@@ -296,12 +331,17 @@ def picked(path, text, name):
     lines = [0]
     for line in data.splitlines(keepends=True):
         lines.append(lines[-1] + len(line))
+    # What Python counts from, where a file begins with a mark.
+    lines[0] = len(data) - len(data.removeprefix("\ufeff".encode()))
     every = []
-    for nodes in parts(tree).values():
+    for nodes in parts(tree):
         some = []
         for telling, begin, end, old, new in filter(None, map(turned, nodes)):
             at, to = (lines[line - 1] + column for line, column in (begin, end))
             was = data[at:to].decode()
+            # A word in a comment isn't the one meant.
+            if "#" in was and new not in ("pass", "return None"):
+                continue
             made = re.sub(old, new, was, count=1)
             if made != was:
                 some.append((telling, at, {
@@ -317,7 +357,10 @@ def shown(data, at, to, text):
     """`text`, put where `at` to `to` is, with the rest of its line."""
     start = data.rfind(b"\n", 0, at) + 1
     end = data.find(b"\n", to)
-    line = data[start:at].decode() + text + data[to:end if end >= 0 else None].decode()
+    before = data[start:at].decode()
+    if len(before) > 60:
+        before = "... " + before[-50:]
+    line = before + text + data[to:end if end >= 0 else None].decode()
     return " ".join(line.split())[:120]
 
 
@@ -333,17 +376,24 @@ def pick(project, files):
             continue
         try:
             every += picked(path, read(file), name)
-        except (SyntaxError, ValueError):
+        except (SyntaxError, ValueError, RecursionError):
             wrong.append(f"{path}: Python can't read it.")
         except LookupError:
             wrong.append(f"{path}: there's no function or class {name} in it.")
     if wrong:
         stop("Nothing was tried. These can't be used:\n" + "\n".join(wrong))
-    turns = [some[turn] for turn in range(max(map(len, every), default=0)) for some in every if turn < len(some)]
+    turns, seen = [], set()
+    for turn in range(max(map(len, every), default=0)):
+        for change in [some[turn] for some in every if turn < len(some)]:
+            key = change["path"], change["at"], change["new"]
+            if key not in seen:
+                seen.add(key)
+                turns.append(change)
     if not turns:
         stop("Nothing was tried: no comparison, limit, error or result to break was found. Name the breaks yourself.")
     if len(turns) > MOST:
-        print(f"{MOST} of the {len(turns)} breaks found are tried. For others, name one function: path::name.")
+        others = "name the breaks yourself" if all("::" in file for file in files) else "name one function: path::name"
+        print(f"{MOST} of the {len(turns)} breaks found are tried. For others, {others}.")
     return turns[:MOST]
 
 
