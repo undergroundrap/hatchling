@@ -106,8 +106,10 @@ found=$(runuser -u "$user" -- env -i "$sysroot/bin/rustc" --version)
 [[ -n $channel && $found == "rustc $channel ("* ]] || die "Rust at $sysroot is $found, not the pinned $channel"
 
 # The crates, on the host: the only step with a network.
-runuser -u "$user" -- env -i PATH="$sysroot/bin:/usr/bin:/bin" HOME="$tmp" LC_ALL=C CARGO_HOME="$cargo_home" \
-    RUSTC="$sysroot/bin/rustc" "$sysroot/bin/cargo" fetch --locked --manifest-path "$repo/Cargo.toml" > /dev/null
+for manifest in Cargo.toml speech/Cargo.toml; do
+    runuser -u "$user" -- env -i PATH="$sysroot/bin:/usr/bin:/bin" HOME="$tmp" LC_ALL=C CARGO_HOME="$cargo_home" \
+        RUSTC="$sysroot/bin/rustc" "$sysroot/bin/cargo" fetch --locked --manifest-path "$repo/$manifest" > /dev/null
+done
 
 in_build_root "$tmp/root" "$repo" "$sysroot" "$cargo_home" "$tmp/target" "$uid" "$gid" \
     PATH=/rust/bin:/usr/local/bin:/usr/bin:/bin CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/target \
