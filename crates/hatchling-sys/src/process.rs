@@ -2921,6 +2921,11 @@ mod tests {
                 match fork() {
                     Ok(ForkResult::Child) => {
                         drop(read);
+                        // Every fork is also set to die with its parent's
+                        // thread: without that, only the watch can end it.
+                        if rustix::process::set_parent_process_death_signal(None).is_err() {
+                            exit_child(6);
+                        }
                         let Ok(watch) = watch_parent(me) else {
                             exit_child(3)
                         };
