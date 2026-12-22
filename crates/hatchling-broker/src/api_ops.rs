@@ -2239,7 +2239,9 @@ mod tests {
     use hatchling_core::messages::{
         FeedSpec, ScheduleRefusal, ScheduleResult, ScheduleSpec, SkillOp, SkillResult,
     };
-    use hatchling_core::ui::{ControlRefusal, DecisionRejection, FileContent, FileFormat, UiEvent};
+    use hatchling_core::ui::{
+        CallRefusal, ControlRefusal, DecisionRejection, FileContent, FileFormat, UiEvent,
+    };
 
     use super::*;
     use crate::api_auth::tests::{owner_config, scratch};
@@ -7237,12 +7239,22 @@ mod tests {
             refused(ActionRefusal::Unavailable),
             "nobody to answer"
         );
-        let (started, outcome) = asked(&ops.calling_on(calls), LOCAL_CHAT);
+        let calling = ops.calling_on(calls);
+        let (started, outcome) = asked(&calling, LOCAL_CHAT);
         assert!(
             matches!(started, UiActionResult::CallStarted { .. }),
             "{started:?}"
         );
         assert_eq!(outcome, ApiOutcome::Served);
+        // Nor does one start while the owner has Hatchling paused.
+        let by_owner = PausedBy::Owner;
+        crate::pause_ops::pause(&config.scheduler, &key, Timestamp::now(), by_owner).unwrap();
+        assert_eq!(
+            asked(&calling, LOCAL_CHAT).0,
+            UiActionResult::CallRefused {
+                reason: CallRefusal::Paused
+            }
+        );
     }
 
     /// What's said in a call is the owner's message, marked as said, and being
