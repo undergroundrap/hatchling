@@ -273,7 +273,7 @@ fn models_nothing_could_use_arent_fetched() {
         let said = needs_program("on", &named(path), &none, owner, &grouped).unwrap_err();
         assert!(
             said.starts_with("nothing was fetched") && said.contains(why),
-            "{said}"
+            "it doesn't say why: {why}"
         );
     }
     let said = needs_program(
@@ -284,7 +284,10 @@ fn models_nothing_could_use_arent_fetched() {
         &grouped,
     )
     .unwrap_err();
-    assert!(said.contains("isn't an absolute path"), "{said}");
+    assert!(
+        said.contains("isn't an absolute path"),
+        "a path that isn't absolute isn't named as one"
+    );
 
     // Nothing else needs it.
     for word in ["off", "status"] {
@@ -296,7 +299,10 @@ fn models_nothing_could_use_arent_fetched() {
 
     // Not in the environment, it's the service's that count.
     let said = needs_program("on", &|_| None, &none, owner, &grouped).unwrap_err();
-    assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
+    assert!(
+        said.contains("HATCHLING_SPEECH isn't set"),
+        "with no settings, it doesn't say what isn't set"
+    );
     let service = dir.join("hatchling.env");
     let write = |text: &str| {
         std::fs::write(&service, text).unwrap();
@@ -308,7 +314,10 @@ fn models_nothing_could_use_arent_fetched() {
     };
     write("HATCHLING_CELL_ID=cell-01\n");
     let said = needs_program("on", &|_| None, &service, owner, &grouped).unwrap_err();
-    assert!(said.contains("HATCHLING_SPEECH isn't set"), "{said}");
+    assert!(
+        said.contains("HATCHLING_SPEECH isn't set"),
+        "with settings that lack it, it doesn't say what isn't set"
+    );
     write(&format!("HATCHLING_SPEECH={}\n", program.display()));
     assert_eq!(
         needs_program("on", &|_| None, &service, owner, &grouped),
@@ -318,7 +327,7 @@ fn models_nothing_could_use_arent_fetched() {
     let said = needs_program("on", &|_| None, &service, owner, &|| None).unwrap_err();
     assert!(
         said.starts_with("nothing was fetched") && said.contains("cgroup"),
-        "{said}"
+        "it doesn't say that the cells have no cgroup"
     );
     write(&format!(
         "HATCHLING_SPEECH={}\nHATCHLING_CELL_CGROUP=/sys/fs/cgroup/x\n",
