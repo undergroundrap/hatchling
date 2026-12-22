@@ -320,6 +320,8 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     /** The item `id` is removed: the last list says so at once, should the next one not come. As the broker's, it says so of what the open conversation gave. */
     #strike(id: string): void {
+        // A list asked for before now may still have it: its answer isn't taken.
+        this.#taken = this.#reads + 1;
         const list = this.#list;
         if (list === null)
             return;

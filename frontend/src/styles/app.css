@@ -97,7 +97,7 @@ hr { border: 0; border-top: 1px solid var(--border); }
 .markdown h1 { font-size: calc(30px * var(--ui-scale, 1)); }
 .markdown h2 { font-size: calc(21px * var(--ui-scale, 1)); margin-top: 28px; }
 .markdown h3 { margin-top: 24px; }
-.markdown p { white-space: pre-wrap; }
+.markdown p, .markdown blockquote { white-space: pre-wrap; }
 .markdown ul, .markdown ol { padding-left: 23px; }
 .markdown li { margin: 6px 0; }
 .markdown code:not(pre code) { font-size: .86em; background: var(--surface-control); padding: 1px 4px; border-radius: 3px; }

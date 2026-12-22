@@ -1333,3 +1333,35 @@ test('an item removed while the list can\'t be read is shown as removed under it
     assert.equal((await unread.files.remove('f1')).ok, true);
     assert.deepEqual(unread.files.givenIn('m1'), []);
 });
+test('a list asked for before a file was removed doesn\'t bring it back, though the next one can\'t be read', async () => {
+    const kept = keeping([note('f1', 'one', { reply: runId(1) }), note('f2', 'two', { reply: runId(1) })]);
+    const listed = kept({ action: 'list_library' });
+    let [hold, asked] = [false, []];
+    const { transport, files } = library((action, requestId) => {
+        if (action.action !== 'list_library' || !hold)
+            return kept(action);
+        asked.push(requestId);
+        return undefined;
+    }, { runs: chatRuns([['m1', runId(1)]]) });
+    await settle();
+    await files.openLook('f1', 'chat');
+    hold = true;
+    const older = files.refresh();
+    const removing = files.remove('f1');
+    await settle();
+    const page = () => [files.givenIn('m1').map(card => card.kind === 'removed' ? `${card.removed.id} removed` : card.file.id), files.look('f1', 'chat')];
+    assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
+    const deliver = (at, result) => transport.deliver({ type: 'action_result', request_id: asked[at], result });
+    deliver(0, listed);
+    await older;
+    assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
+    deliver(1, { result: 'refused', reason: 'unavailable' });
+    await removing;
+    assert.equal(files.current().kind, 'failed');
+    assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
+    // A list asked for since says what there is.
+    const newer = files.refresh();
+    deliver(2, { ...listed, files: listed.files.slice(1) });
+    await newer;
+    assert.deepEqual([files.current().files.map(file => file.id), page()[0]], [['f2'], ['f2']]);
+});

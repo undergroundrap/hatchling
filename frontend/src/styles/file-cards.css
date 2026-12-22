@@ -33,8 +33,10 @@
 .file-look-text pre { margin: 0; padding: var(--space-3); border: 0; border-radius: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; tab-size: 4; unicode-bidi: plaintext; text-align: left; }
 /* A block of code in an answer: its bar stays put, its lines scroll sideways. */
 .code-block { margin: var(--space-2) 0; min-width: 0; max-width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); overflow: clip; }
-.code-block-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); border-bottom: 1px solid var(--border); background: var(--surface); }
-.code-block-label { flex: 1; min-width: 0; color: var(--muted); font-size: var(--text-xs); }
+.code-block-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); border-bottom: 1px solid var(--border); background: var(--surface); }
+.code-block-label { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.markdown .code-block-label code { padding: 0; background: none; color: inherit; font-size: inherit; white-space: pre-wrap; }
+.markdown .code-written { display: block; margin-bottom: var(--space-2); color: var(--muted); }
 .code-block-bar .button { min-height: 32px; padding: var(--space-1) var(--space-2); color: var(--text); font-size: var(--text-xs); }
 .code-block-text { overflow-x: auto; }
 .code-block-text:focus-visible, .file-look-text:focus-visible { outline-offset: -2px; }
