@@ -714,7 +714,13 @@ class AccessibilityTests(unittest.TestCase):
         self.assertEqual(self.focused(), 'look-f1-text')
         self.page.keyboard.press('PageDown')
         self.page.wait_for_function("() => document.querySelector('#look-f1-text').scrollTop > 100")
-        self.page.wait_for_timeout(300)
+        # Once it no longer moves: its place is the same for ten frames.
+        self.page.evaluate("""() => new Promise(done => {
+            const box = document.querySelector('#look-f1-text');
+            let last = -1, same = 0;
+            const look = () => { same = box.scrollTop === last ? same + 1 : 0; last = box.scrollTop; if (same < 10) requestAnimationFrame(look); else done(); };
+            look();
+        })""")
         scrolled = self.inside()[1]
         for _ in range(3):
             self.redraw()
@@ -770,7 +776,8 @@ class AccessibilityTests(unittest.TestCase):
         for state, box in [('given by the agent, looking inside', '#look-f1-text'), ('given by the agent, in the library, looking inside', '#given-look-f1-text')]:
             with self.subTest(state):
                 self.given(state)
-                self.page.wait_for_timeout(200)
+                # A picture of the test's own has failed by now, so one that the file made would have too.
+                self.page.evaluate("() => new Promise(done => { const own = new Image(); own.onerror = own.onload = () => setTimeout(done); own.src = 'x'; })")
                 drawn = self.page.evaluate("""box => {
                     const words = document.querySelector(box), pre = words.firstElementChild;
                     return { made: [...words.querySelectorAll('*')].map(node => node.localName), nodes: [...pre.childNodes].map(node => node.nodeType), text: pre.textContent, hit: window.__hit ?? null,
