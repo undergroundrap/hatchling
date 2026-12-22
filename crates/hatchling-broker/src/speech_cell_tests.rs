@@ -403,6 +403,31 @@ fn count_then_end(group: &Path, cells: &Path) {
     assert!(!why.contains("memory"), "{why}");
 }
 
+/// With its own group's count to read, only that says it ran out: another
+/// cell's program stopped as this one answered isn't why it ended (#1352).
+#[test]
+fn one_that_ends_beside_another_that_ran_out_is_not_blamed_on_memory() {
+    let group = std::env::temp_dir().join(format!("hatchling-beside-{}", std::process::id()));
+    let cells = hatchling_sys::cgroup::together(&group);
+    let own = cells.join("cell-1");
+    std::fs::create_dir_all(&own).unwrap();
+    for (mine, memory) in [(0, false), (1, true)] {
+        let count = |of: &Path, kills: u32| {
+            std::fs::write(of.join("memory.events"), format!("oom_kill {kills}\n")).unwrap();
+        };
+        count(&cells, 0);
+        count(&own, 0);
+        let mut cell = shell("printf '\\0\\0\\0\\0'; head -c 6 > /dev/null", &group);
+        cell.held.kills = MemoryKills::now(Some(group.clone())).of_cell(Some(own.clone()));
+        assert_eq!(cell.ready(SOON), Ok(true));
+        count(&cells, 1);
+        count(&own, mine);
+        let why = cell.hear(b"yo").unwrap_err();
+        assert_eq!(why.contains("ran out of memory"), memory, "{why}");
+    }
+    std::fs::remove_dir_all(group).unwrap();
+}
+
 /// One that ends while nobody asks it anything: its hour was up, say.
 #[test]
 fn one_that_ends_between_recordings_is_known_to_have() {

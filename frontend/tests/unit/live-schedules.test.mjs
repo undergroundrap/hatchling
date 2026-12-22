@@ -284,7 +284,7 @@ test('work on hold that starts on an event is listed, every page of it, without 
 });
 test('work on hold that starts after a schedule no longer listed isn\'t said to start again (#1293)', async () => {
     const hook = (id, schedule_id) => ({ id, source: { source: 'schedule-run-finished', schedule_id } });
-    const lists = () => [listed([summary('sch-1', { task: 'Back up' })]), kept([]), heldHooks([hook('hk-1', 'sch-1'), hook('hk-2', 'sch-gone')])];
+    const lists = () => [listed([summary('sch-1', { task: 'Back up' }), summary('sch-2')]), kept([]), heldHooks([hook('hk-1', 'sch-1'), hook('hk-2', 'sch-gone')])];
     const { schedules } = surface([...lists(), schedule({ result: 'resolved' }), ...lists(), schedule({ result: 'resolved' }), ...lists()]);
     await schedules.refresh();
     const [there, gone] = schedules.items().map(item => item.detail);

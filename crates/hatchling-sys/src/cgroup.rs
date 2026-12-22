@@ -687,6 +687,24 @@ mod tests {
         fs::remove_dir(parent).unwrap();
     }
 
+    /// The count for all cells is their group's, and a cell's own is its own.
+    /// Nothing is counted in a group that's gone.
+    #[test]
+    fn a_groups_count_of_programs_stopped_is_its_own() {
+        let parent =
+            std::env::temp_dir().join(format!("hatchling-kills-in-{}", std::process::id()));
+        let cells = together(&parent);
+        let own = cells.join("cell-1");
+        fs::create_dir_all(&own).unwrap();
+        fs::write(cells.join("memory.events"), "oom 4\noom_kill 3\n").unwrap();
+        fs::write(own.join("memory.events"), "oom 2\noom_kill 1\n").unwrap();
+        assert_eq!(memory_kills(&parent), Some(3));
+        assert_eq!(memory_kills_in(&cells), Some(3));
+        assert_eq!(memory_kills_in(&own), Some(1));
+        fs::remove_dir_all(&parent).unwrap();
+        assert_eq!(memory_kills_in(&own), None);
+    }
+
     /// What a killed one left is neither used nor removed: nothing says whose it
     /// is.
     #[test]

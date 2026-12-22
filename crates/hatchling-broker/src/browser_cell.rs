@@ -173,11 +173,7 @@ impl BrowserLauncher {
         let (channel, theirs) = UnixStream::pair()
             .map_err(|error| format!("cannot make the handoff channel: {error}"))?;
         let helper = Helper::start(&self.spawner, &spec, run_dir.path(), theirs)?;
-        let own = group
-            .as_ref()
-            .map(hatchling_sys::cgroup::CellCgroup::path)
-            .or_else(|| helper.process.group());
-        let kills = kills.of_cell(own.map(Path::to_path_buf));
+        let kills = kills.of_cell(helper.group(group.as_ref()));
         let deadline = Instant::now() + HANDOFF_TIMEOUT;
         let connection = match receive_connection(&channel) {
             Ok(connection) => connection,
@@ -445,6 +441,17 @@ impl Helper {
             kept
         }));
         Self { process, errors }
+    }
+
+    /// The cgroup of its cell's own: `held`, if the broker made it, or the
+    /// one the spawner did.
+    pub(crate) fn group(
+        &self,
+        held: Option<&hatchling_sys::cgroup::CellCgroup>,
+    ) -> Option<PathBuf> {
+        held.map(hatchling_sys::cgroup::CellCgroup::path)
+            .or_else(|| self.process.group())
+            .map(Path::to_path_buf)
     }
 
     /// `reason`, with what the helper said, once it's killed and reaped.

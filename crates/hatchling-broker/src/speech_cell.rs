@@ -227,7 +227,7 @@ impl SpeechLauncher {
             return Err(helper.failed("the speech cell came without its input or output"));
         };
         let held = Held {
-            kills,
+            kills: kills.of_cell(helper.group(group.as_ref())),
             helper,
             _group: group,
             _running: running,
@@ -264,7 +264,8 @@ impl Held {
     /// what the owner or the agent said isn't quoted: its words could be
     /// theirs. It's stopped: it may still be at work on what it was asked.
     pub(crate) fn ended(&mut self, why: String, may_know: bool) -> String {
-        let why = if self.kills.more() {
+        // It ended, or is about to: its group may be gone with it.
+        let why = if self.kills.more_of_its_own(true) {
             format!("{why}: it ran out of memory")
         } else {
             why

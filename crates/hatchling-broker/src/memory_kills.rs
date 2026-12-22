@@ -6,7 +6,8 @@
 //! that. Two cells at once can't be told apart, and one killed by hand just
 //! then is taken for it: nothing is decided by it but what's said.
 //!
-//! A browser is many programs, and any of them may be the one stopped, with
+//! A speech cell and a browser each have a count of their own as well
+//! ([`MemoryKills::of_cell`]). A browser is many programs, and any of them may be the one stopped, with
 //! its controller living on (#1352). So for one that failed the count alone
 //! is read, and not how it exited. It's the count of the browser's own group,
 //! so another cell's program stopped meanwhile isn't taken for the browser's,
@@ -81,7 +82,7 @@ impl MemoryKills {
     /// Whether a program was stopped for want of memory since. A count
     /// that's lower began again: the memory controller was taken from the
     /// cells' group, and given back.
-    pub(crate) fn more(&self) -> bool {
+    fn more(&self) -> bool {
         went_up(self.before, self.count())
     }
 
