@@ -14,8 +14,8 @@ fn tenth(size: i16) -> Vec<u8> {
 struct Hears {
     ready: Receiver<Result<bool, String>>,
     words: Receiver<Result<Heard, String>>,
-    /// Closed when it's dropped.
-    _gone: Sender<()>,
+    /// Closed when it's dropped, and told when nothing let go of it.
+    gone: Sender<()>,
 }
 
 impl Listens for Hears {
@@ -26,9 +26,15 @@ impl Listens for Hears {
     }
 
     fn hear(&mut self, _sound: &[u8], over: &AtomicBool) -> Result<Option<Heard>, String> {
+        // A listener that's never told would hold up its test for good.
+        let began = Instant::now();
         while !over.load(Ordering::Relaxed) {
             if let Ok(heard) = self.words.recv_timeout(Duration::from_millis(5)) {
                 return heard.map(Some);
+            }
+            if began.elapsed() > Duration::from_secs(20) {
+                let _ = self.gone.send(());
+                return Err(String::from("nothing let go of it"));
             }
         }
         Ok(None)
@@ -110,7 +116,7 @@ impl Through {
         let listener = Hears {
             ready: is_ready,
             words: has_words,
-            _gone: left,
+            gone: left,
         };
         Self {
             line: Line::new(listener, says.clone(), now).unwrap(),
@@ -217,7 +223,7 @@ fn the_cells_here_do_as_real_ones_do() {
     let made_up = Hears {
         ready: is_ready,
         words,
-        _gone: gone,
+        gone,
     };
     ready.send(Ok(true)).unwrap();
     let cell = ListenerCell::shell("printf '\\0\\0\\0\\0'; exec sleep 60");
