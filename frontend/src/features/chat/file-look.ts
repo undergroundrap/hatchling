@@ -45,5 +45,6 @@ export function lookParts(id: string, name: string, look: Look | undefined): HTM
 }
 /** The place under a file's card, or in its dialog, where a look inside it shows. */
 export function lookBox(id: string, name: string, look: Look | undefined): HTMLElement {
-    return h('div', { class: 'file-look', id }, ...lookParts(id, name, look));
+    // What it shows is for the chat's place too: only a look with something in it holds the chat where it is.
+    return h('div', { class: 'file-look', id, 'data-look': look?.kind }, ...lookParts(id, name, look));
 }

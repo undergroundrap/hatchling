@@ -5,7 +5,7 @@
 // (#521), read and checked the same way. Optional frontend capability: only a live
 // install has it. NOT an addition to the frozen wire protocol.
 import type { CommandResult } from '../protocol/models.js';
-import type { Look } from './file-look.js';
+import type { Look, LookPage } from './file-look.js';
 import { isLibraryName } from './inbox.js';
 /** A file the Library keeps, as the broker lists it. */
 export interface AgentFile {
@@ -150,12 +150,12 @@ export interface AgentFilesPort {
     downloadMany(ids: readonly string[], name: string): Promise<CommandResult>;
     /** Reads every item out of the Library, checks each file, and saves them as one .zip. */
     downloadAll(): Promise<CommandResult>;
-    /** What the owner's look inside the file `id` shows, or how it's going; none when they have none open. Asking reads nothing. */
-    look(id: string): Look | undefined;
+    /** What the owner's look inside the file `id` shows on `page`, or how it's going; none when they have none open there. Asking reads nothing. */
+    look(id: string, page: LookPage): Look | undefined;
     /** The owner asks to look inside the file `id`: reads it out of the Library and checks it, as a download is. Answers once it's been read, or needn't be. */
-    openLook(id: string): Promise<void>;
-    /** Lets the look inside the file `id` go, read or not. */
-    closeLook(id: string): void;
+    openLook(id: string, page: LookPage): Promise<void>;
+    /** Lets the look inside the file `id` on `page` go, read or not. */
+    closeLook(id: string, page: LookPage): void;
     /** Saves `text`, the agent's words from an answer, as a file named `name`, the way a download is saved. */
     saveText(name: string, text: string): CommandResult;
     /** The items the owner has chosen, of those the Library was last listed with. */

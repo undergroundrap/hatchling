@@ -162,7 +162,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         }
         else {
             input = null;
-            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}), ...(document.underBullets ? { underBullet: document.underBullets(draft.value) } : {}) }));
+            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { links: ctx.state.mode === 'scripted', openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}), ...(document.underBullets ? { underBullet: document.underBullets(draft.value) } : {}) }));
         }
         root.replaceChildren(paper);
     };

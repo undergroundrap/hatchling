@@ -14,11 +14,15 @@
 .given-card .native-file-glyph small { bottom: 7px; padding: 1px 2px; background: var(--paper); color: var(--ink); font-size: calc(8px * var(--ui-scale, 1)); font-weight: 600; line-height: 1; }
 .given-card .native-file-glyph small:empty { display: none; }
 .given-card > .given-file-detail { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; }
-.native-file-look { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--accent); font-size: var(--text-sm); }
-.native-file-look svg { transition: transform var(--motion-fast) var(--motion-ease); }
-.native-file-open[aria-expanded='true'] .native-file-look svg { transform: rotate(90deg); }
-button.native-file-open { border-radius: var(--radius-xs); cursor: pointer; }
-button.native-file-open:hover .native-file-look { text-decoration: underline; }
+.given-card > .native-file-card { position: relative; }
+.given-presses { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+.given-press { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 28px; padding: 0; color: var(--accent); font-size: var(--text-sm); }
+.given-press:hover { text-decoration: underline; }
+.given-look svg { transition: transform var(--motion-fast) var(--motion-ease); }
+.given-look[aria-expanded='true'] svg { transform: rotate(90deg); }
+/* The whole card looks inside, as the demo's opens its file; Download and the menu lie over it. */
+.given-look::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.given-card .menu, .given-press:not(.given-look) { position: relative; z-index: 1; }
 /* The label stays put above the box: only the file's own words scroll. */
 .file-look { min-width: 0; color: var(--text); }
 .file-look:empty { display: none; }
@@ -37,8 +41,8 @@ button.native-file-open:hover .native-file-look { text-decoration: underline; }
 .markdown .code-block-text code { background: none; }
 .markdown .code-block-text pre { width: max-content; min-width: 100%; margin: 0; border: 0; border-radius: 0; background: none; color: var(--text); white-space: pre; overflow-wrap: normal; overflow: visible; }
 @media (pointer: coarse) {
-  .code-block-bar .button { min-height: var(--control-touch); }
+  .code-block-bar .button, .given-press { min-height: var(--control-touch); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .native-file-look svg { transition: none; }
+  .given-look svg { transition: none; }
 }

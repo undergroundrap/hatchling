@@ -111,10 +111,10 @@ function lookSection(port: AgentFilesPort, file: AgentFile): {
     const id = `given-look-${file.id}`;
     const box = h('div', { class: 'file-look', id });
     let drawn: Look | undefined;
-    const isOpen = (): boolean => lookOpen(port.look(file.id));
+    const isOpen = (): boolean => lookOpen(port.look(file.id, 'library'));
     // Drawn only when it changed: the place in it is kept, and the button is always the same one.
     const draw = (): void => {
-        const look = port.look(file.id);
+        const look = port.look(file.id, 'library');
         toggle.setAttribute('aria-expanded', String(isOpen()));
         if (look !== drawn)
             box.replaceChildren(...lookParts(id, file.name, look));
@@ -122,9 +122,9 @@ function lookSection(port: AgentFilesPort, file: AgentFile): {
     };
     const press = (): void => {
         if (isOpen())
-            port.closeLook(file.id);
+            port.closeLook(file.id, 'library');
         else
-            void port.openLook(file.id).then(draw);
+            void port.openLook(file.id, 'library').then(draw);
         draw();
     };
     const toggle = button('Look inside', press, { icon: 'eye', id: `${id}-open` });
@@ -174,8 +174,12 @@ function openDetails(ctx: AppContext, port: AgentFilesPort, item: LibraryItem, l
         else
             inside?.draw();
     }, 1000);
-    if (look && !lookOpen(port.look(id)))
-        inside?.press();
+    if (inside !== null) {
+        // It's the dialog's: closed any way, it lets its look go, read or not.
+        ref.element.addEventListener('close', () => port.closeLook(id, 'library'), { once: true });
+        if (look && !lookOpen(port.look(id, 'library')))
+            inside.press();
+    }
 }
 /** One item's card, as the demo draws an artifact's. */
 function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTMLElement {

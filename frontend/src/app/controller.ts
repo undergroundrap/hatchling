@@ -290,7 +290,7 @@ export class App implements AppContext {
                 break;
             case 'published': {
                 const publication = this.state.publications.find((item) => item.id === this.ui.publicationId);
-                main.append(publication ? h('div', { class: 'page published-page reading-wide' }, h('div', { class: 'notice' }, 'Approved static snapshot · local preview, not a public hosted link'), h('header', { class: 'page-header' }, h('h1', {}, publication.title)), h('p', { class: 'muted text-small' }, `Approved version ${publication.version}. Later edits do not change this snapshot.`), markdown(publication.content), button('Back to library', () => this.navigate('library'))) : emptyState('file', this.state.mode === 'live' ? 'This snapshot isn’t here.' : 'This snapshot is not in this local workspace.', this.state.mode === 'live' ? '' : 'Shared demo links only work in the browser that approved them.'));
+                main.append(publication ? h('div', { class: 'page published-page reading-wide' }, h('div', { class: 'notice' }, 'Approved static snapshot · local preview, not a public hosted link'), h('header', { class: 'page-header' }, h('h1', {}, publication.title)), h('p', { class: 'muted text-small' }, `Approved version ${publication.version}. Later edits do not change this snapshot.`), markdown(publication.content, true, { links: this.state.mode === 'scripted' }), button('Back to library', () => this.navigate('library'))) : emptyState('file', this.state.mode === 'live' ? 'This snapshot isn’t here.' : 'This snapshot is not in this local workspace.', this.state.mode === 'live' ? '' : 'Shared demo links only work in the browser that approved them.'));
                 break;
             }
         }
@@ -586,11 +586,16 @@ export class App implements AppContext {
         }
         this.render();
     };
-    stayInChat = (opens: boolean): void => {
+    stayInChat = (look: string): void => {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const key = stream?.dataset['scroll'];
         if (stream && key)
-            this.chatPlaces.stay(key, chatBox(stream), opens);
+            this.chatPlaces.stay(key, chatBox(stream), look);
+    };
+    endOfChat = (): void => {
+        const key = this.root.querySelector<HTMLElement>('.chat-scroll')?.dataset['scroll'];
+        if (key)
+            this.chatPlaces.end(key);
     };
     /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
     private readonly lookAtChat = (): void => {

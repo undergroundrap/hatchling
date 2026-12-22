@@ -15,6 +15,17 @@ export interface ChatBox {
     } | null;
     /** Where those are now, or nowhere. */
     find(words: Words): number | null;
+    /** What the look inside a file, known by `id`, shows now: nothing, when it failed, was closed or went with its file. */
+    look(id: string): 'reading' | 'shown' | null;
+}
+/** The looks the owner opened where they are, which hold the chat there. */
+interface Looking {
+    /** Each one's id. */
+    readonly ids: readonly string[];
+    /** Whether any showed text yet: until then the owner has nothing to read there. */
+    readonly shown: boolean;
+    /** Whether the chat was near its end as the first was opened. */
+    readonly near: boolean;
 }
 interface Place {
     /** Where the owner left it. */
@@ -36,8 +47,8 @@ interface Place {
     };
     /** On its way to its end, as the owner asked. */
     going: boolean;
-    /** The owner opened something in it, and reads that: what makes it longer doesn't take them to its end. Closing it holds for one draw. */
-    staying?: 'opened' | 'closing' | undefined;
+    /** The owner opened a look in it, and reads that: what makes it longer doesn't take them to its end. */
+    looking?: Looking | undefined;
     /** What tells its words from others. */
     said: string;
 }
@@ -92,25 +103,39 @@ export class ChatPlaces {
         // Something else than words may be new in it too, and shows by its height. At another width that tells nothing: the same words are wrapped anew.
         const isNew = place.said !== said || (seen.height !== box.scrollHeight && seen.width === box.clientWidth);
         // Who saw its end is taken along, whether they left it there or its size showed it to them.
-        if (isNew && !place.staying && (place.near || seen.height - seen.top - seen.view < NEAR))
+        const { looking } = place;
+        const open = looking?.ids.filter(id => box.look(id) !== null) ?? [];
+        // One that had nothing to show lets go: who was near its end is there again, past why there's nothing and any new words.
+        if (looking && open.length === 0 && !looking.shown)
+            Object.assign(place, { atEnd: looking.near, near: looking.near, looking: undefined });
+        if (isNew && !place.looking && (place.near || seen.height - seen.top - seen.view < NEAR))
             place.atEnd = true;
         place.said = said;
         this.put(place, box);
-        // Closed again, new words take it along as they would from where it is now.
-        if (place.staying === 'closing')
-            Object.assign(place, { atEnd: left(box) < 2, near: left(box) < NEAR, staying: undefined });
+        // Closed again, or gone with its file, new words take it along as they would from where it is now.
+        if (place.looking && open.length === 0)
+            Object.assign(place, { atEnd: left(box) < 2, near: left(box) < NEAR, looking: undefined });
+        else if (place.looking)
+            place.looking = { ...place.looking, ids: open, shown: place.looking.shown || open.some(id => box.look(id) === 'shown') };
         place.seen = measured(box);
         return this.isNear(place, box);
     }
-    /** The owner opens or closes something in `key`: the words at the top of what's in sight stay there, even at its end. */
-    stay(key: string, box: ChatBox, opens: boolean): void {
-        this.leave(key, box, opens ? 'opened' : 'closing');
+    /** The owner opens or closes the look `id` in `key`: the words at the top of what's in sight stay there, even at its end, while it shows any. */
+    stay(key: string, box: ChatBox, id: string): void {
+        const { ids, shown, near } = this.places.get(key)?.looking ?? { ids: [], shown: box.look(id) === 'shown', near: left(box) < NEAR };
+        this.leave(key, box, { ids: [...new Set([...ids, id])], shown, near });
+    }
+    /** The owner said something in `key`: it goes on at its end from here, as short as it may be. */
+    end(key: string): void {
+        const place = this.places.get(key);
+        if (place)
+            Object.assign(place, { atEnd: true, near: true, going: false, looking: undefined });
     }
     /** The owner asked for the end of `key`, and the box is on its way there. */
     go(key: string): void {
         const place = this.places.get(key);
         if (place)
-            Object.assign(place, { atEnd: true, near: true, going: true, staying: undefined });
+            Object.assign(place, { atEnd: true, near: true, going: true, looking: undefined });
     }
     private isNear(place: Place, box: ChatBox): boolean {
         return place.near || left(box) < NEAR;
@@ -122,12 +147,12 @@ export class ChatPlaces {
         box.scrollTop = place.atEnd ? box.scrollHeight : held && now !== null ? now + held.above : place.top;
     }
     /** Where the owner left it. */
-    private leave(key: string, box: ChatBox, staying?: Place['staying']): boolean {
-        const atEnd = !staying && left(box) < 2;
-        const near = !staying && left(box) < NEAR;
+    private leave(key: string, box: ChatBox, looking?: Looking): boolean {
+        const atEnd = !looking && left(box) < 2;
+        const near = !looking && left(box) < NEAR;
         const first = atEnd || box.scrollTop <= 0 ? null : box.first();
         const held = first && { message: first.message, character: first.character, above: box.scrollTop - first.top };
-        this.places.set(key, { top: box.scrollTop, held, atEnd, near, seen: measured(box), going: false, staying, said: this.places.get(key)?.said ?? '' });
+        this.places.set(key, { top: box.scrollTop, held, atEnd, near, seen: measured(box), going: false, looking, said: this.places.get(key)?.said ?? '' });
         return near;
     }
 }

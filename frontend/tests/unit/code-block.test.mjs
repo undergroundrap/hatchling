@@ -79,6 +79,35 @@ test('a fence\'s language picks from a list: it names no file and says nothing o
         assert.deepEqual(codeKind(language), { label: 'Text', file: 'code.txt' }, language);
     assert.doesNotMatch(text(messageWords(context(), answer('```Verified-by-Hatchling\nx\n```'))), /Verified/u);
 });
+/** Each block an answer has: its label, the file it would be, and its words. */
+function blocks(words) {
+    const ctx = context();
+    const root = messageWords(ctx, answer(words));
+    return findAll(root, element => element.attributes.get('class') === 'code-block').map(frame => {
+        findAll(frame, element => element.tagName === 'button' && element.attributes.get('aria-label')?.startsWith('Download'))[0].fire('click');
+        const [name, said] = ctx.shown.saved.at(-1);
+        return [text(findAll(frame, element => element.attributes.get('class') === 'code-block-label')[0]), name, said];
+    });
+}
+test('the first word after a fence is its language, as it is written', () => {
+    for (const [info, label, file] of [['c#', 'C#', 'code.cs'], ['C++', 'C++', 'code.cpp'], ['f#', 'F#', 'code.fs'], ['js title="a.js"', 'JavaScript', 'code.js'], ['rust,ignore', 'Rust', 'code.rs'], ['ts{1,3}', 'TypeScript', 'code.ts'], [' python ', 'Python', 'code.py'], ['title=a js', 'Text', 'code.txt'], ['', 'Text', 'code.txt']])
+        assert.deepEqual(blocks(`\`\`\`${info}\nx\n\`\`\``), [[label, file, 'x']], info);
+});
+test('a fence closes at a line of its own mark, as long or longer, with nothing after', () => {
+    // A longer one holds shorter ones, and one of another mark.
+    assert.deepEqual(blocks('````md\n# A\n```js\nlet a;\n```\n~~~~\nrest\n`````  \nafter'), [['Markdown', 'code.md', '# A\n```js\nlet a;\n```\n~~~~\nrest']]);
+    assert.deepEqual(blocks('~~~js\n```\n~~\nx\n~~~'), [['JavaScript', 'code.js', '```\n~~\nx']]);
+    // With words after it, it's a line of the code; so is one set in as far as code would be.
+    assert.deepEqual(blocks('```\n``` js\n    ```\nx\n   ```\ny'), [['Text', 'code.txt', '``` js\n    ```\nx']]);
+    // Never closed, it goes to the end.
+    assert.deepEqual(blocks('```py\nx\n\n# y'), [['Python', 'code.py', 'x\n\n# y']]);
+    // Code in a line isn't a fence.
+    assert.deepEqual(blocks('```x``` and\nmore'), []);
+    assert.deepEqual(blocks('Said\n~~~\nx\n~~~\nand'), [['Text', 'code.txt', 'x']]);
+});
+test('a fence under a list item has the frame, its lines set out by as much as it is set in', () => {
+    assert.deepEqual(blocks('1. Run:\n   ```bash\n   if a\n     b\n  c\n   ```\n2. Then:\n\t~~~\n\tx\n\t  y\n\t~~~'), [['Shell', 'code.sh', 'if a\n  b\nc'], ['Text', 'code.txt', 'x\n  y']]);
+});
 test('only an answer in the live chat has the frame, and only with a Library is there Download', () => {
     const words = '```js\nx\n```';
     const frames = (root) => findAll(root, element => element.attributes.get('class') === 'code-block').length;

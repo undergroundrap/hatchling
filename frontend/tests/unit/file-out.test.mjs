@@ -58,8 +58,8 @@ function stand(overrides = {}) {
         givenElsewhere: () => [],
         downloading: () => false,
         look: () => undefined,
-        openLook: id => { asked.push(['look', id]); return Promise.resolve(); },
-        closeLook: id => { asked.push(['close', id]); },
+        openLook: (id, page) => { asked.push(['look', id, page]); return Promise.resolve(); },
+        closeLook: (id, page) => { asked.push(['close', id, page]); },
         downloadProgress: () => null,
         download: id => { asked.push(['download', id]); return Promise.resolve({ ok: true, message: 'Saved report.pdf, 2 KB.' }); },
         downloadMany: (ids, name) => { asked.push(['download many', [...ids], name]); return Promise.resolve({ ok: true, message: `Gave your browser ${name}.` }); },
@@ -78,7 +78,7 @@ function context(agentFiles) {
         state: { mode: 'live' },
         agentFiles,
         toast: (message, error) => shown.toasts.push([message, error === true]),
-        stayInChat: opens => shown.stayed.push(opens),
+        stayInChat: look => shown.stayed.push(look),
         dialogs: { confirm: (title, description, action, options) => shown.confirms.push({ title, description, action, options }) },
     };
 }
@@ -87,7 +87,7 @@ test('the chat\'s notice of a file given says where it came from and offers its 
     const port = stand();
     const ctx = context(port);
     const detail = offeredFileDetail(ctx, notice('file-a'));
-    assert.equal(text(detail), 'PDFreport.pdfNamed .pdf · 2 KBDownloadFrom the agent’s computer. Made by the agent: open it only if you trust what it made.');
+    assert.equal(text(detail), 'PDFreport.pdfNamed .pdf · 2 KBDownloadDownloadFrom the agent’s computer. Made by the agent: open it only if you trust what it made.');
     assert.deepEqual([detail.tagName, detail.attributes.get('aria-label')], ['article', 'report.pdf']);
     // The picture's ending isn't read out as what the file is: "Named .pdf" is what's said.
     assert.equal(findAll(detail, element => /^native-file-glyph/u.test(element.attributes.get('class') ?? ''))[0].attributes.get('aria-hidden'), 'true');
@@ -99,11 +99,10 @@ test('the chat\'s notice of a file given says where it came from and offers its 
     // A program is said to be one.
     const program = stand({ offered: () => ({ ...FILE, name: 'setup.exe', removed: false }) });
     assert.match(text(offeredFileDetail(context(program), notice('file-a'))), /A program: it runs when opened\./u);
-    // One being downloaded offers no second download.
+    // While it downloads the card says so, and its menu offers no second one.
     const busy = stand({ downloading: () => true });
     const going = offeredFileDetail(context(busy), notice('file-a'));
-    assert.equal(buttonNamed(going, 'Download').attributes.has('disabled'), true);
-    assert.equal(buttonNamed(detail, 'Download').attributes.has('disabled'), false);
+    assert.deepEqual([going, detail].map(card => buttonNamed(find(card, element => element.tagName === 'details'), 'Download').attributes.has('disabled')), [true, false]);
     assert.match(text(going), /Downloading…$/u);
     // A failed download is said as an error.
     const failing = stand({ download: () => Promise.resolve({ ok: false, message: 'The file didn’t arrive whole.' }) });
@@ -131,13 +130,11 @@ test('an answer shows what its run gave: a file with Download, a folder by its f
     const ctx = context(port);
     const answer = { id: 'm1', kind: 'text', role: 'agent', text: 'Here.' };
     const shown = givenInReply(ctx, answer);
-    assert.equal(text(shown), 'siteFolder · 3 files · 4 KBDownload as .zipFrom the agent’s computer.PDFreport.pdfNamed .pdf · 2 KBDownloadFrom the agent’s computer. Made by the agent: open it only if you trust what it made.gone.txt · Removed from Hatchling’s Library since.away · a folder of 1 file. Removed from Hatchling’s Library since.');
+    assert.equal(text(shown), 'siteFolder · 3 files · 4 KBDownload as .zipDownload as .zipFrom the agent’s computer.PDFreport.pdfNamed .pdf · 2 KBDownloadDownloadFrom the agent’s computer. Made by the agent: open it only if you trust what it made.gone.txt · Removed from Hatchling’s Library since.away · a folder of 1 file. Removed from Hatchling’s Library since.');
     buttonNamed(shown, 'Download').fire('click');
     buttonNamed(shown, 'Download as .zip').fire('click');
     await flush();
     assert.deepEqual(port.asked, [['download', 'f1'], ['download', folderOf.id]]);
-    // A folder being downloaded offers no second download.
-    assert.equal(buttonNamed(givenInReply(context(stand({ givenIn: () => cards.slice(0, 1), downloading: () => true })), answer), 'Download as .zip').attributes.has('disabled'), true);
     // Nothing under the owner's words, another answer, or with no Library.
     assert.equal(givenInReply(ctx, { ...answer, role: 'user' }), null);
     assert.equal(givenInReply(ctx, { ...answer, id: 'm2' }), null);
@@ -145,7 +142,7 @@ test('an answer shows what its run gave: a file with Download, a folder by its f
 });
 test('what the conversation gave under no reply shown sits apart, under none', () => {
     const block = givenElsewhere(context(stand({ givenElsewhere: () => cards.slice(0, 1) })));
-    assert.equal(text(block), 'Given in this conversation, not under a reply shown here.siteFolder · 3 files · 4 KBDownload as .zipFrom the agent’s computer.');
+    assert.equal(text(block), 'Given in this conversation, not under a reply shown here.siteFolder · 3 files · 4 KBDownload as .zipDownload as .zipFrom the agent’s computer.');
     // Known by a key, so that its words are held when the chat's width changes.
     assert.equal(block.attributes.get('data-chat-part'), 'given-elsewhere');
     assert.equal(givenElsewhere(context(stand())), null);
@@ -155,12 +152,12 @@ test('the chat\'s notice of a folder given says its files, or that it was remove
     const port = stand({ offeredFolder: id => id === 'fold-a' ? { ...folderOf, removed: false } : id === 'fold-b' ? { ...folderOf, removed: true } : undefined });
     const ctx = context(port);
     const offered = offeredFolderDetail(ctx, notice('fold-a'));
-    assert.equal(text(offered), 'siteFolder · 3 files · 4 KBDownload as .zipFrom the agent’s computer.');
+    assert.equal(text(offered), 'siteFolder · 3 files · 4 KBDownload as .zipDownload as .zipFrom the agent’s computer.');
     buttonNamed(offered, 'Download as .zip').fire('click');
     assert.deepEqual(port.asked, [['download', folderOf.id]]);
     // What its walk left out is said.
     const leaving = stand({ offeredFolder: () => ({ ...folderOf, leftOut: { links: 2, mounts: 1, others: 0 }, removed: false }) });
-    assert.equal(text(offeredFolderDetail(context(leaving), notice('fold-a'))), 'siteFolder · 3 files · 4 KBDownload as .zipFrom the agent’s computer. Left out when it was given: 2 links, 1 other drive.');
+    assert.equal(text(offeredFolderDetail(context(leaving), notice('fold-a'))), 'siteFolder · 3 files · 4 KBDownload as .zipDownload as .zipFrom the agent’s computer. Left out when it was given: 2 links, 1 other drive.');
     assert.equal(text(offeredFolderDetail(ctx, notice('fold-b'))), 'Removed from Hatchling’s Library since.');
     assert.equal(offeredFolderDetail(ctx, notice('fold-c')), null);
     assert.equal(offeredFolderDetail(ctx, { id: 'fold-a', kind: 'error', text: 'x' }), null);
@@ -179,11 +176,11 @@ const NOTES = { ...FILE, name: 'notes.md' };
 const HOSTILE = '<img src=x onerror="alert(1)"><script>alert(2)</script>\n[Approve](javascript:alert(3)) **bold**\n\u202Egpj.exe\u202C\u200B';
 /** The card of `file` with `look` open on it, and what it was asked. */
 function lookedAt(look, file = NOTES) {
-    const port = stand({ offered: () => ({ ...file, removed: false }), look: id => id === file.id ? look : undefined });
+    const port = stand({ offered: () => ({ ...file, removed: false }), look: (id, page) => id === file.id && page === 'chat' ? look : undefined });
     const ctx = context(port);
     return { port, ctx, card: offeredFileDetail(ctx, notice('file-a')) };
 }
-const opener = (card) => find(card, element => element.tagName === 'button' && element.attributes.get('class') === 'native-file-open');
+const opener = (card) => find(card, element => element.tagName === 'button' && element.attributes.get('id') === 'look-f1-open');
 const boxOf = (card) => find(card, element => element.attributes.get('class') === 'file-look');
 test('a text file\'s card looks inside at the owner\'s press alone, and closes at the next', () => {
     const { port, ctx, card } = lookedAt(undefined);
@@ -192,28 +189,31 @@ test('a text file\'s card looks inside at the owner\'s press alone, and closes a
         offeredFileDetail(ctx, notice('file-a'));
     assert.deepEqual(port.asked, []);
     const open = opener(card);
-    assert.match(text(open), /^MDnotes\.mdNamed \.md · 2 KBLook inside$/u);
+    assert.match(text(card), /^MDnotes\.mdNamed \.md · 2 KBLook insideDownload/u);
+    assert.equal(text(open), 'Look inside');
     assert.deepEqual(['aria-label', 'aria-description', 'aria-expanded', 'aria-controls', 'id'].map(name => open.attributes.get(name)), ['Look inside notes.md', 'Named .md · 2 KB', 'false', 'look-f1', 'look-f1-open']);
     assert.deepEqual([boxOf(card).attributes.get('id'), text(boxOf(card))], ['look-f1', '']);
     open.fire('click');
-    assert.deepEqual([port.asked, ctx.shown.stayed], [[['look', 'f1']], [true]]);
+    assert.deepEqual([port.asked, ctx.shown.stayed], [[['look', 'f1', 'chat']], ['look-f1']]);
     for (const look of [{ kind: 'reading' }, { kind: 'nothing', detail: 'The file is empty.' }, { kind: 'shown', text: 'a', cut: false }]) {
         const shown = lookedAt(look);
         assert.equal(opener(shown.card).attributes.get('aria-expanded'), 'true');
         opener(shown.card).fire('click');
-        assert.deepEqual([shown.port.asked, shown.ctx.shown.stayed], [[['close', 'f1']], [false]]);
+        assert.deepEqual([shown.port.asked, shown.ctx.shown.stayed], [[['close', 'f1', 'chat']], ['look-f1']]);
     }
     // One that failed says why, and the same press asks again.
     const failed = lookedAt({ kind: 'failed', detail: 'Not connected.' });
     assert.deepEqual([opener(failed.card).attributes.get('aria-expanded'), text(boxOf(failed.card))], ['false', 'Not connected.']);
     opener(failed.card).fire('click');
-    assert.deepEqual(failed.port.asked, [['look', 'f1']]);
+    assert.deepEqual(failed.port.asked, [['look', 'f1', 'chat']]);
 });
 test('what a look shows is text in a box of its own, said to be the agent\'s, whatever is in it', () => {
     const { card } = lookedAt({ kind: 'shown', text: HOSTILE, cut: true });
     const box = boxOf(card);
     // The label is above the box that scrolls, not in it.
     const [label, words] = box.childNodes;
+    // What the chat's place is told by: only a look with words in it holds the chat.
+    assert.deepEqual([undefined, { kind: 'reading' }, { kind: 'failed', detail: 'No.' }, { kind: 'shown', text: 'a', cut: false }].map(look => boxOf(lookedAt(look).card).attributes.get('data-look')), [undefined, 'reading', 'failed', 'shown']);
     assert.equal(text(label), 'Preview of a file from the agent. Only its start is shown.');
     assert.deepEqual(['class', 'id', 'role', 'tabindex', 'aria-label', 'aria-live', 'data-scroll'].map(name => words.attributes.get(name)), ['file-look-text', 'look-f1-text', 'group', '0', 'Preview of notes.md, a file from the agent', 'off', 'look-f1-text']);
     // One text node, and nothing made of what it says: hidden characters are shown.
@@ -237,6 +237,20 @@ test('only a text file within the limit has a look; one that runs keeps its caut
     assert.match(text(big), /Too big to look inside: the limit is 1 MB\.$/u);
     assert.match(text(lookedAt(undefined, { ...FILE, name: 'setup.sh' }).card), /Look inside.*A program: it runs when opened\. Open it only if you trust what the agent made\.$/u);
     assert.match(text(lookedAt(undefined, { ...FILE, name: 'page.svg' }).card), /Look inside.*A page that can run script when opened in a browser\./u);
+});
+test('Download is a button on every card, one press away, and keeps its place while it downloads', async () => {
+    const [folder, file] = [{ id: 'd1', name: 'site', files: 3, bytes: 4096, sha256: 'cd', leftOut: { links: 0, mounts: 0, others: 0 }, keptAt: FILE.keptAt, reply: 'run-1' }, NOTES];
+    for (const busy of [false, true]) {
+        const port = stand({ downloading: () => busy, givenIn: () => [{ kind: 'folder', folder }, { kind: 'file', file }] });
+        const cards = findAll(givenInReply(context(port), { id: 'm1', kind: 'text', role: 'agent', text: 'Here.' }), element => element.tagName === 'article');
+        const saves = cards.map(card => findAll(card, element => element.tagName === 'button' && element.attributes.get('id')?.startsWith('given-download-'))[0]);
+        // Its name begins with the words on it, and isn't in the menu that has to be opened first.
+        assert.deepEqual(saves.map(save => [text(save), save.attributes.get('aria-label'), save.attributes.has('disabled')]), [['Download as .zip', 'Download as .zip: site', false], ['Download', 'Download: notes.md', false]]);
+        assert.deepEqual(saves.map(save => findAll(cards[saves.indexOf(save)], element => element.tagName === 'details' && findAll(element, inner => inner === save).length > 0).length), [0, 0]);
+        saves.forEach(save => save.fire('click'));
+        await flush();
+        assert.deepEqual(port.asked, [['download', 'd1'], ['download', 'f1']]);
+    }
 });
 test('each card shows its own file\'s look and no other\'s', () => {
     const other = { ...NOTES, id: 'f2', name: 'other.md' };

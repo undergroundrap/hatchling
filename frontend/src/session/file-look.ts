@@ -23,6 +23,8 @@ export function lookable(file: {
         return 'no';
     return file.bytes <= LOOK_BYTES ? 'yes' : 'too_big';
 }
+/** Where the owner opens a look: each has its own, so one opened on a page opens nothing on the other. */
+export type LookPage = 'chat' | 'library';
 /** A look the owner opened: being read, failed, with nothing in it to show, or the file's start. */
 export type Look = {
     readonly kind: 'reading';
@@ -38,12 +40,15 @@ export type Look = {
     /** Whether the file goes on after it. */
     readonly cut: boolean;
 };
+/** Something that's seen: not space, which U+FEFF is to JavaScript though it's shown by its code. */
+const SEEN = /[\S\uFEFF]/u;
 /** `bytes` as text, or none: UTF-8 to the last byte, and no NUL. */
 function plainText(bytes: Uint8Array): string | null {
     if (bytes.includes(0))
         return null;
     try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        // A U+FEFF at its start is kept, to be shown by its code as any hidden character is.
+        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     }
     catch {
         return null;
@@ -62,5 +67,10 @@ export function looked(bytes: Uint8Array): Look {
     // A line's end isn't another line.
     if (lines.at(-1) === '')
         lines.pop();
-    return { kind: 'shown', text: lines.slice(0, LOOK_LINES).join('\n'), cut: start.length < text.length || lines.length > LOOK_LINES };
+    const shown = lines.slice(0, LOOK_LINES).join('\n');
+    const cut = start.length < text.length || lines.length > LOOK_LINES;
+    // An empty box would say there's nothing in it, whatever comes after.
+    if (!SEEN.test(shown))
+        return { kind: 'nothing', detail: cut && SEEN.test(text) ? 'It starts with empty lines, so there’s nothing to see here. Download it to read the rest.' : 'There’s nothing to see in it but empty lines.' };
+    return { kind: 'shown', text: shown, cut };
 }
