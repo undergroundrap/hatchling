@@ -74,6 +74,7 @@ Name: "{autoprograms}\Hatchling"; Filename: "{#Script}"; Parameters: "{#Run} ""{
 Name: "{autoprograms}\Hatchling Tools\Protect your vault"; Filename: "{#Script}"; Parameters: "{#Run} ""{app}\broker.ps1"" -Distro {#Distro} -Do protect"; IconFilename: "{app}\hatchling.ico"
 Name: "{autoprograms}\Hatchling Tools\Make a backup"; Filename: "{#Script}"; Parameters: "{#Run} ""{app}\broker.ps1"" -Distro {#Distro} -Do backup"; IconFilename: "{app}\hatchling.ico"
 Name: "{autoprograms}\Hatchling Tools\Unlock"; Filename: "{#Script}"; Parameters: "{#Run} ""{app}\broker.ps1"" -Distro {#Distro} -Do unlock"; IconFilename: "{app}\hatchling.ico"
+Name: "{autoprograms}\Hatchling Tools\Turn on voice"; Filename: "{#Script}"; Parameters: "{#Run} ""{app}\broker.ps1"" -Distro {#Distro} -Do voice"; IconFilename: "{app}\hatchling.ico"
 ; The one tool that asks for an administrator, for the compaction alone (#520).
 Name: "{autoprograms}\Hatchling Tools\Free up disk space"; Filename: "{#Script}"; Parameters: "{#Run} ""{app}\compact.ps1"" -Distro {#Distro}"; IconFilename: "{app}\hatchling.ico"
 ; WSL stops a distro soon after its last terminal closes: this keeps it running

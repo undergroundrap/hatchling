@@ -143,6 +143,14 @@ pub enum ApiRequest {
     FileInPart,
     /// [`UiAction::EndFileIn`].
     EndFileIn,
+    /// [`UiAction::StartCall`].
+    StartCall,
+    /// [`UiAction::CallSound`].
+    CallSound,
+    /// [`UiAction::StopSpeaking`].
+    StopSpeaking,
+    /// [`UiAction::EndCall`].
+    EndCall,
     /// [`UiAction::ListInbox`].
     ListInbox,
     /// [`UiAction::RemoveInboxFile`].
@@ -217,6 +225,10 @@ impl ApiRequest {
             UiAction::BeginFileIn { .. } => Self::BeginFileIn,
             UiAction::FileInPart { .. } => Self::FileInPart,
             UiAction::EndFileIn { .. } => Self::EndFileIn,
+            UiAction::StartCall { .. } => Self::StartCall,
+            UiAction::CallSound { .. } => Self::CallSound,
+            UiAction::StopSpeaking { .. } => Self::StopSpeaking,
+            UiAction::EndCall { .. } => Self::EndCall,
             UiAction::ListInbox {} => Self::ListInbox,
             UiAction::RemoveInboxFile { .. } => Self::RemoveInboxFile,
             UiAction::ListLibrary {} => Self::ListLibrary,
@@ -509,6 +521,29 @@ mod tests {
             (
                 action(UiAction::EndFileIn { upload_id: id() }),
                 ApiRequest::EndFileIn,
+            ),
+            (
+                action(UiAction::StartCall {
+                    chat_id: id(),
+                    voice: None,
+                }),
+                ApiRequest::StartCall,
+            ),
+            (
+                action(UiAction::CallSound {
+                    call_id: id(),
+                    seq: 0,
+                    data: String::from("AAA="),
+                }),
+                ApiRequest::CallSound,
+            ),
+            (
+                action(UiAction::StopSpeaking { call_id: id() }),
+                ApiRequest::StopSpeaking,
+            ),
+            (
+                action(UiAction::EndCall { call_id: id() }),
+                ApiRequest::EndCall,
             ),
             (action(UiAction::ListInbox {}), ApiRequest::ListInbox),
             (

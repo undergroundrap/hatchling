@@ -1,0 +1,1 @@
+- **Pages keep their place** ([#610](https://github.com/undergroundrap/hatchling/issues/610)). Goals, Memory, Feed, Ideas, Scheduled work and Notifications no longer jump to the top when something else in the app changes.

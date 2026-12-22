@@ -6,7 +6,7 @@
 // skipped event would be lost for good.
 import type { ConnectionState } from '../../session/chat-session.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
-import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent } from './protocol/generated.js';
+import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
 import { hello, readHandshake } from './protocol/version.js';
 /** What the transport reports. A connection ends with exactly one `closed`. */
@@ -26,6 +26,10 @@ export interface UiTransport {
     /** Calls `run` after `ms` unless the returned cancel comes first: the clock the app's waits on Hatchling are timed by. */
     wait(run: () => void, ms: number): () => void;
 }
+/** What the broker says of this connection's call (WO-049). */
+export type CallFrame = Extract<UiResponse, {
+    type: 'call';
+}>;
 /** Why Hatchling refused an action. An answer too long to send is a `Reply` of `unknown` instead. */
 export type Refusal = Exclude<ActionRefusal, 'too_big'>;
 /** What Hatchling answered an action with. */
@@ -114,6 +118,8 @@ export class LiveClient {
     /** Stops the bound on a greeting: called once it's welcomed or ended. */
     #greeting: () => void = () => undefined;
     #connection: ConnectionState = CONNECTING;
+    /** Told what the broker says of this connection's call: none of it is an event. */
+    #calls: (frame: CallFrame) => void = () => undefined;
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
     /**
@@ -129,6 +135,10 @@ export class LiveClient {
         this.#sink = sink;
         this.#token = token;
         this.#locked = locked;
+    }
+    /** `told` hears what the broker says of this connection's call. */
+    onCall(told: (frame: CallFrame) => void): void {
+        this.#calls = told;
     }
     connection(): ConnectionState {
         return this.#connection;
@@ -213,6 +223,10 @@ export class LiveClient {
         this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action }));
         return reply;
     }
+    /** How many actions aren't answered yet. The broker takes them in order. */
+    waiting(): number {
+        return this.#settlers.size;
+    }
     /** Close for good. */
     dispose(): void {
         this.#lost({ kind: 'offline', detail: 'The app closed its connection.' }, 'ended');
@@ -254,6 +268,9 @@ export class LiveClient {
             }
             case 'action_result':
                 this.#settle(response.request_id, reply(response.result));
+                return;
+            case 'call':
+                this.#calls(response);
                 return;
             case 'welcome':
             case 'incompatible':

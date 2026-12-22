@@ -106,6 +106,8 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // The browser, if the operator set one up (WO-029): checked now, so a
     // bad setting stops the broker here, not on the agent's first page.
     crate::browser_ops::configure_from_env(spawner.clone())?;
+    // The calls, if this install can speak and listen (WO-049).
+    crate::call_ops::configure_from_env(spawner.clone())?;
     let skills = crate::skills::publish(
         Skills::load(&config.skills)?
             .with_runtime(SkillRuntime::new(spawner))

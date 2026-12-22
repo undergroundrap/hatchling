@@ -1,5 +1,6 @@
 import type { ContentLoading } from './content-loading.js';
 import type { CodePort } from '../session/codes.js';
+import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
@@ -71,6 +72,8 @@ export interface AppContext {
     readonly adapter: ProtocolAdapter;
     /** Where a one-time code goes, when the app is connected to Hatchling (WO-030). */
     readonly codes: CodePort | undefined;
+    /** Calling the agent (WO-049): live installs alone. */
+    readonly call: CallPort | undefined;
     /** Files the owner gives the agent (WO-041): live installs alone. */
     readonly inbox: InboxPort | undefined;
     /** Files the agent gave the owner, in Hatchling's Library: live installs only. */

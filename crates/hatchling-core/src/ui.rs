@@ -51,6 +51,7 @@ use crate::subagent::{
 };
 
 pub mod api;
+pub mod call;
 pub mod control;
 pub mod files;
 pub mod operator;
@@ -58,6 +59,7 @@ pub mod runs;
 pub mod surfaces;
 
 pub use api::{ApiOutcome, ApiRequest, ApiToken};
+pub use call::{CALL_SOUND_BYTES, CallOver, CallRefusal, CallState, CallUpdate, HeardWords};
 pub use control::{Actor, Control, Handoff};
 pub use files::{
     FILE_IN_BYTES, FILE_IN_NAME_BYTES, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
@@ -184,7 +186,11 @@ pub use surfaces::{
 /// the action `set_away`, answered `away`, and the setup's `away`.
 /// 49: what a run did outside itself, counted (WO-053): a run summary's
 /// `did`.
-pub const UI_SCHEMA_VERSION: u16 = 49;
+/// 50: a call with the agent (#610): the actions `start_call`, `call_sound`,
+/// `stop_speaking` and `end_call`, answered `call_started`, `call_taken` or
+/// `call_refused`, the frame `call`, a chat message's
+/// `spoken`, and the activity event `called`.
+pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
 /// backend. `{frontend}` and `{backend}` are replaced by the versions.
@@ -268,6 +274,14 @@ pub enum UiResponse {
         request_id: String,
         /// What happened.
         result: UiActionResult,
+    },
+    /// News of the call this connection started (v50): sent to no other,
+    /// and not an event, so it's never numbered or kept.
+    Call {
+        /// The call, as its start answered.
+        call_id: String,
+        /// The news.
+        update: CallUpdate,
     },
 }
 
@@ -494,7 +508,8 @@ pub const fn activity_state(event: &SubagentEvent) -> ActivityState {
         | SubagentEvent::FileOut {
             ended: FileOutEnded::Offered,
             ..
-        } => ActivityState::Success,
+        }
+        | SubagentEvent::Called { .. } => ActivityState::Success,
         SubagentEvent::Finished {
             verdict: ChildVerdict::Partial,
             ..
@@ -562,6 +577,11 @@ pub struct ChatMessage {
     /// read from the text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remembered: Option<String>,
+    /// Whether the owner said it in a call, and these are the words their
+    /// voice was turned into (v50). The broker's own word: no message an
+    /// app or a channel sends carries it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spoken: bool,
 }
 
 /// Who wrote a chat message.
@@ -2835,6 +2855,37 @@ pub enum UiAction {
         /// The file, as its beginning answered.
         upload_id: String,
     },
+    /// Start a call in a chat (v50): the owner's alone, one at a time. It
+    /// belongs to this connection, and ends with it.
+    StartCall {
+        /// The chat.
+        chat_id: String,
+        /// The voice that reads the answers, by its name; the one the
+        /// broker picks when it's left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<String>,
+    },
+    /// What the microphone hears (v50), in order from 0, sent all through
+    /// the call: silence too, while it's muted.
+    CallSound {
+        /// The call, as its start answered.
+        call_id: String,
+        /// Its place: one past the last one's.
+        seq: u32,
+        /// Its samples, 16-bit and little-endian, 16,000 a second, one
+        /// channel, base64: at most [`CALL_SOUND_BYTES`] of them.
+        data: String,
+    },
+    /// Stop reading the answer out (v50). The agent's work goes on.
+    StopSpeaking {
+        /// The call.
+        call_id: String,
+    },
+    /// End the call (v50).
+    EndCall {
+        /// The call.
+        call_id: String,
+    },
     /// List the files in the Room's inbox (v5): the owner's alone.
     ListInbox {},
     /// Remove a file from the Room's inbox (v5): the owner's alone.
@@ -3132,6 +3183,21 @@ pub enum UiActionResult {
     NothingToContinue {
         /// The chat.
         chat_id: String,
+    },
+    /// A call started (v50). Its first news follows.
+    CallStarted {
+        /// Its id.
+        call_id: String,
+    },
+    /// The sound was taken, or the call does as asked (v50).
+    CallTaken {
+        /// The call.
+        call_id: String,
+    },
+    /// The action on a call wasn't done (v50).
+    CallRefused {
+        /// Why.
+        reason: CallRefusal,
     },
     /// A file may be sent: its parts follow (v5).
     FileInBegun {
@@ -3434,7 +3500,7 @@ mod tests {
             &json!({"result": "away", "after": {"days": 14}}),
         );
         assert_eq!(MAX_AWAY_DAYS, 365);
-        assert_eq!(UI_SCHEMA_VERSION, 49);
+        assert_eq!(UI_SCHEMA_VERSION, 50);
     }
 
     /// The owner's pause, its actions and answers, and the setup's
@@ -3623,6 +3689,16 @@ mod tests {
         );
     }
 
+    /// A call that ended is activity by how long it was (v50).
+    #[test]
+    fn a_call_that_ended_is_activity_by_its_length() {
+        pinned(
+            &event(SubagentEvent::Called { seconds: 61 }),
+            &json!({"event_id": "run-1:3", "ts": "2026-10-07T02:00:00Z", "run_id": "run-1",
+                "event": "called", "seconds": 61}),
+        );
+    }
+
     /// Each decision approves for its own scope, and a denial for none
     /// (WO-036): what a card's scopes are checked against.
     #[test]
@@ -3701,7 +3777,7 @@ mod tests {
                 &expected,
             );
         }
-        assert_eq!(UI_SCHEMA_VERSION, 49);
+        assert_eq!(UI_SCHEMA_VERSION, 50);
     }
 
     /// A batch card's items on the wire (WO-055, v15): each memory's fields
@@ -4057,6 +4133,10 @@ mod tests {
                 ActivityState::Interrupted,
             ),
             (
+                SubagentEvent::Called { seconds: 61 },
+                ActivityState::Success,
+            ),
+            (
                 SubagentEvent::RunSummary {
                     cell_id: String::from("run-1"),
                     chat: true,
@@ -4256,6 +4336,7 @@ mod tests {
                     run: None,
                     out_of_steps: false,
                     remembered: None,
+                    spoken: false,
                     text: String::from("<b>hi</b>"),
                 }),
             ),
@@ -4967,6 +5048,196 @@ mod tests {
         ];
         for (result, expected) in &results {
             pinned(result, expected);
+        }
+    }
+
+    /// What's asked of a call, and its answers, travel as the wire says (v50).
+    #[test]
+    fn a_call_is_asked_and_answered_as_the_wire_says() {
+        let id = || s("call-1");
+        for (action, expected) in [
+            (
+                UiAction::StartCall {
+                    chat_id: s("main"),
+                    voice: None,
+                },
+                json!({"action": "start_call", "chat_id": "main"}),
+            ),
+            (
+                UiAction::StartCall {
+                    chat_id: s("main"),
+                    voice: Some(s("harper")),
+                },
+                json!({"action": "start_call", "chat_id": "main", "voice": "harper"}),
+            ),
+            (
+                UiAction::CallSound {
+                    call_id: id(),
+                    seq: 2,
+                    data: s("AAA="),
+                },
+                json!({"action": "call_sound", "call_id": "call-1", "seq": 2, "data": "AAA="}),
+            ),
+            (
+                UiAction::StopSpeaking { call_id: id() },
+                json!({"action": "stop_speaking", "call_id": "call-1"}),
+            ),
+            (
+                UiAction::EndCall { call_id: id() },
+                json!({"action": "end_call", "call_id": "call-1"}),
+            ),
+        ] {
+            pinned(&action, &expected);
+        }
+        for (result, expected) in [
+            (
+                UiActionResult::CallStarted { call_id: id() },
+                json!({"result": "call_started", "call_id": "call-1"}),
+            ),
+            (
+                UiActionResult::CallTaken { call_id: id() },
+                json!({"result": "call_taken", "call_id": "call-1"}),
+            ),
+        ] {
+            pinned(&result, &expected);
+        }
+        for (reason, word) in [
+            (CallRefusal::NoVoice, "no_voice"),
+            (CallRefusal::UnknownVoice, "unknown_voice"),
+            (CallRefusal::NoRoom, "no_room"),
+            (CallRefusal::Busy, "busy"),
+            (CallRefusal::Failed, "failed"),
+            (CallRefusal::Paused, "paused"),
+            (CallRefusal::UnknownCall, "unknown_call"),
+            (CallRefusal::OutOfStep, "out_of_step"),
+        ] {
+            pinned(
+                &UiActionResult::CallRefused { reason },
+                &json!({"result": "call_refused", "reason": word}),
+            );
+        }
+    }
+
+    /// The news of a call travels as the wire says (v50), and is no event.
+    #[test]
+    fn a_calls_news_travels_as_the_wire_says() {
+        let over = |why| CallUpdate::State {
+            now: CallState::Over { why },
+        };
+        let state = |now| CallUpdate::State { now };
+        let heard = |became| CallUpdate::Heard {
+            words: s("hello"),
+            became,
+        };
+        for (update, expected) in [
+            (
+                state(CallState::GettingReady),
+                json!({"told": "state", "now": {"state": "getting_ready"}}),
+            ),
+            (
+                state(CallState::Listening),
+                json!({"told": "state", "now": {"state": "listening"}}),
+            ),
+            (
+                state(CallState::Working),
+                json!({"told": "state", "now": {"state": "working"}}),
+            ),
+            (
+                state(CallState::Speaking),
+                json!({"told": "state", "now": {"state": "speaking"}}),
+            ),
+            (
+                over(CallOver::Ended),
+                json!({"told": "state", "now": {"state": "over", "why": "ended"}}),
+            ),
+            (
+                over(CallOver::ListenerStopped),
+                json!({"told": "state", "now": {"state": "over", "why": "listener_stopped"}}),
+            ),
+            (
+                over(CallOver::SpeakerStopped),
+                json!({"told": "state", "now": {"state": "over", "why": "speaker_stopped"}}),
+            ),
+            (
+                over(CallOver::TooFarBehind),
+                json!({"told": "state", "now": {"state": "over", "why": "too_far_behind"}}),
+            ),
+            (
+                over(CallOver::Paused),
+                json!({"told": "state", "now": {"state": "over", "why": "paused"}}),
+            ),
+            (
+                heard(HeardWords::Sent),
+                json!({"told": "heard", "words": "hello", "became": "sent"}),
+            ),
+            (
+                heard(HeardWords::SpokenOver),
+                json!({"told": "heard", "words": "hello", "became": "spoken_over"}),
+            ),
+            (
+                heard(HeardWords::NotTaken),
+                json!({"told": "heard", "words": "hello", "became": "not_taken"}),
+            ),
+            (
+                CallUpdate::Speech {
+                    seq: 3,
+                    data: s("AAA="),
+                },
+                json!({"told": "speech", "seq": 3, "data": "AAA="}),
+            ),
+            (CallUpdate::Hush, json!({"told": "hush"})),
+        ] {
+            let frame = UiResponse::Call {
+                call_id: s("call-1"),
+                update,
+            };
+            pinned(
+                &frame,
+                &json!({"type": "call", "call_id": "call-1", "update": expected}),
+            );
+        }
+    }
+
+    /// A message says it was spoken only when it was (v50), and one from
+    /// before says nothing of it.
+    #[test]
+    fn a_message_says_it_was_spoken_only_when_it_was() {
+        let typed = json!({"chat_id": "main", "message_id": "m-1", "author": "user", "text": "hi"});
+        let mut message: ChatMessage = serde_json::from_value(typed.clone()).unwrap();
+        assert!(!message.spoken);
+        pinned(&message, &typed);
+        message.spoken = true;
+        pinned(
+            &message,
+            &json!({"chat_id": "main", "message_id": "m-1", "author": "user", "text": "hi", "spoken": true}),
+        );
+    }
+
+    /// The largest piece of sound fits one frame, either way (v50).
+    #[test]
+    fn a_calls_sound_fits_a_frame() {
+        let bytes = usize::try_from(CALL_SOUND_BYTES).unwrap();
+        let data = "A".repeat(bytes.div_ceil(3) * 4);
+        let up = UiRequest::Action {
+            request_id: "r".repeat(64),
+            action: UiAction::CallSound {
+                call_id: "c".repeat(64),
+                seq: u32::MAX,
+                data: data.clone(),
+            },
+        };
+        let down = UiResponse::Call {
+            call_id: "c".repeat(64),
+            update: CallUpdate::Speech {
+                seq: u32::MAX,
+                data,
+            },
+        };
+        for frame in [
+            serde_json::to_vec(&up).unwrap(),
+            serde_json::to_vec(&down).unwrap(),
+        ] {
+            assert!(frame.len() < 65_536, "{}", frame.len());
         }
     }
 
@@ -6180,6 +6451,7 @@ mod tests {
             run: Some(String::from("run-1")),
             out_of_steps,
             remembered: None,
+            spoken: false,
         };
         pinned(
             &answer(false),
@@ -6203,6 +6475,7 @@ mod tests {
                 author: ChatAuthor::System,
                 run: None,
                 remembered: Some(String::from("user/mem-1")),
+                spoken: false,
                 ..answer(false)
             },
             &json!({"chat_id": "local", "message_id": "m1", "author": "system", "text": "this far", "remembered": "user/mem-1"}),

@@ -1,0 +1,432 @@
+"""A call's note (WO-049), in a real browser over a stand-in call: while the microphone
+is open it's in sight and works, whatever lies over the page."""
+import os
+from pathlib import Path
+import shutil
+import unittest
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[2]
+MADE = 'const disposeAgentControl'
+CALL = """() => {
+    const app = window.__app, asked = window.__asked = [];
+    let view = { kind: 'on', phase: 'listening', muted: false, unsent: null };
+    window.__call = next => { view = next.kind === 'over' ? next : { ...view, ...next }; app.render(); };
+    app.adapter.call = {
+        takes: () => true, current: () => view, start: () => asked.push('start'),
+        mute: muted => { asked.push(muted ? 'mute' : 'unmute'); window.__call({ muted }); },
+        hush: () => asked.push('hush'), end: () => { asked.push('end'); window.__call({ kind: 'over', detail: 'The call is over.', asked: true }); },
+        dismiss: () => { asked.push('dismiss'); view = { kind: 'none' }; app.render(); },
+    };
+    app.render();
+}"""
+# Over the whole page, with a last control to reach.
+DOCUMENT = """() => {
+    const last = Object.assign(document.createElement('button'), { id: 'last', textContent: 'Last' });
+    const long = Object.assign(document.createElement('div'), { style: 'height: 1500px' });
+    const body = document.createElement('div');
+    body.append(long, last);
+    window.__app.dock.open('A document', body, '', undefined, { expanded: true });
+}"""
+
+# How far the chat is from its end, once what was asked of the page is painted.
+LEFT = """async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(done => { const later = new MessageChannel(); later.port1.onmessage = done; later.port2.postMessage(0); });
+    const chat = document.querySelector('.chat-scroll');
+    return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight);
+}"""
+# The agent says something more.
+SAY = """words => {
+    const app = window.__app, all = app.adapter.state.messages;
+    all.push({ ...all.findLast(message => message.chatId === app.ui.chatId && message.role === 'agent' && message.kind === 'text'), id: `said-${all.length}`, text: words });
+    app.render();
+    if (!document.querySelector('.chat-scroll').textContent.includes(words.trim()))
+        throw new Error('nothing new was said');
+}"""
+
+class CallTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        executable = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
+        cls.browser = cls.playwright.chromium.launch(**({'executable_path': executable} if executable else {}), headless=True, args=['--no-sandbox'])
+        html = (ROOT / 'dist' / 'hatchling-standalone.html').read_text(encoding='utf-8')
+        if html.count(MADE) != 1:
+            raise AssertionError('the app is made somewhere else now')
+        cls.html = html.replace(MADE, 'window.__app = app;\n' + MADE)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def setUp(self):
+        self.open('reduce')
+
+    def open(self, motion):
+        # The page's policy names its script by hash, and this one was changed to be reached.
+        self.context = self.browser.new_context(viewport={'width': 1400, 'height': 900}, reduced_motion=motion, bypass_csp=True)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(6000)
+        self.errors = []
+        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
+        self.page.set_content(self.html, wait_until='domcontentloaded')
+        expect(self.page.locator('#message-input')).to_be_visible()
+        self.page.evaluate(CALL)
+
+    def tearDown(self):
+        self.context.close()
+        self.assertEqual(self.errors, [])
+
+    def told(self, **view):
+        self.page.evaluate('view => window.__call(view)', view)
+
+    def asked(self):
+        return self.page.evaluate('() => window.__asked.splice(0)')
+
+    def focused(self):
+        return self.page.evaluate('() => document.activeElement.id')
+
+    def mutes(self):
+        # The words that say the microphone is open, and each button, from end to end.
+        hidden = self.page.evaluate("""() => ['.call-note [role=status]', '#call-mute', '#call-end'].filter(sought => {
+            const box = document.querySelector(sought).getBoundingClientRect();
+            return ![box.left + 2, box.right - 2].every(x => document.elementFromPoint(x, box.y + box.height / 2)?.closest('.call-note'));
+        })""")
+        self.assertEqual(hidden, [])
+        # A click goes to what's on top: one that lands elsewhere times out.
+        self.page.locator('#call-mute').click()
+        self.page.locator('#call-mute').click()
+        self.assertEqual(self.asked(), ['mute', 'unmute'])
+        self.assertEqual(self.page.locator('.call-note').count(), 1)
+
+    def test_nothing_covers_the_note(self):
+        self.mutes()
+        self.page.evaluate(DOCUMENT)
+        self.mutes()
+        self.page.evaluate('() => window.__app.dock.close()')
+        self.mutes()
+        self.page.set_viewport_size({'width': 390, 'height': 800})
+        for panels in ({'navOpen': False, 'contextOpen': False}, {'navOpen': True, 'contextOpen': False}, {'navOpen': False, 'contextOpen': True}):
+            self.page.evaluate('panels => { Object.assign(window.__app.ui, panels); window.__app.render(); }', panels)
+            for panel, open_ in (('.navigation-panel', panels['navOpen']), ('.context-panel', panels['contextOpen'])):
+                self.assertEqual(self.page.locator(panel).count(), int(open_))
+            self.mutes()
+        self.page.evaluate('() => { window.__app.ui.contextOpen = false; window.__app.render(); }')
+        self.page.evaluate("() => { window.__app.navigate('goals'); window.__app.ui.pageNavOpen = true; window.__app.render(); }")
+        expect(self.page.locator('.navigation-panel')).to_be_visible()
+        self.mutes()
+
+    def test_a_chat_list_over_the_page_does_not_cover_the_note(self):
+        show = '([list, kept]) => { const app = window.__app; app.state.settings.keepChatPanelVisible = kept; app.ui.navOpen = list; app.render(); }'
+        for width in (1024, 1184, 1384, 1624):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            for dragged in (240, 400):
+                self.page.evaluate("width => document.documentElement.style.setProperty('--nav-width', `${width}px`)", dragged)
+                for listed in (False, True, False, True):
+                    # The note moves as the list comes and goes, and the keyboard with it.
+                    self.page.locator('#call-mute').focus()
+                    self.page.evaluate(show, [listed, False])
+                    self.assertEqual(self.focused(), 'call-mute')
+                self.mutes()
+                self.page.evaluate(DOCUMENT.replace('true', 'false'))
+                for kept in (False, True):
+                    self.page.evaluate(show, [True, kept])
+                    expect(self.page.locator('.navigation-panel')).to_be_visible()
+                    self.mutes()
+                self.page.evaluate(show, [False, True])
+                self.mutes()
+                self.page.evaluate('() => window.__app.dock.close()')
+
+    def test_nothing_covers_it_as_a_document_closes(self):
+        self.context.close()
+        self.open('no-preference')
+        for width in (1001, 1050, 1200, 1384, 1450):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.evaluate('() => { window.__app.ui.contextOpen = true; window.__app.render(); }')
+            self.page.evaluate(DOCUMENT.replace('true', 'false'))
+            self.page.wait_for_timeout(500)
+            self.page.evaluate('() => window.__app.dock.close()')
+            for _ in range(2):
+                # The first is once the document has slid away.
+                self.page.wait_for_timeout(400)
+                self.mutes()
+                note, composer = self.page.locator('.call-note').bounding_box(), self.page.locator('.composer').bounding_box()
+                if width > 1100:
+                    self.assertLessEqual(note['y'] + note['height'], composer['y'], width)
+
+    def test_a_page_stays_where_it_was_read(self):
+        self.page.set_viewport_size({'width': 900, 'height': 400})
+        for route in ('goals', 'library'):
+            self.page.evaluate('route => window.__app.navigate(route)', route)
+            self.page.locator('main').evaluate("node => { node.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); node.scrollTop = 120; }")
+            self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 120)
+            self.told(phase='working')
+            self.assertGreater(self.page.locator('main').evaluate('node => node.scrollTop'), 0, route)
+
+    def test_another_list_starts_at_its_top(self):
+        self.page.set_viewport_size({'width': 900, 'height': 400})
+        long = "() => { const main = document.querySelector('main'); main.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' })); }"
+        self.page.evaluate("() => window.__app.navigate('goals')")
+        self.page.evaluate(long)
+        self.page.locator('main').evaluate('node => { node.scrollTop = 120; }')
+        self.page.evaluate("() => { window.__app.ui.goalFilter = 'closed'; window.__app.render(); }")
+        self.page.evaluate(long)
+        self.assertEqual(self.page.locator('main').evaluate('node => node.scrollTop'), 0)
+
+    def test_the_chat_goes_on_following_as_the_note_comes(self):
+        self.follows(drawn_again=True)
+
+    def test_and_with_nothing_drawn_again(self):
+        self.follows(drawn_again=False)
+
+    def test_and_as_a_document_slides(self):
+        # It does with no call on, and no less motion asked for.
+        self.context.close()
+        self.open('no-preference')
+        self.follows(drawn_again=True, slides=True)
+        self.follows(drawn_again=False, slides=True)
+
+    def follows(self, drawn_again, slides=False):
+        note = "kind => { window.__app.adapter.call.current = () => kind === 'none' ? { kind } : { kind, phase: 'microphone', muted: false, unsent: null }; window.__app.render(); }"
+        for width in (1400, 1050):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.page.evaluate(note, 'none')
+            for turn in range(12):
+                self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+            self.assertGreater(self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); return chat.scrollHeight - chat.clientHeight; }"), 500)
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+            # The note takes some of the chat's height, and a document some of its width: neither is the owner scrolling up.
+            wide = self.page.locator('.chat-scroll').evaluate('node => node.clientWidth')
+            for change in ([] if slides else [note]) + [DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()']:
+                self.page.evaluate(change, *(['on'] if change == note else []))
+                if drawn_again:
+                    self.page.evaluate('() => window.__app.render()')
+                # The chat is wrapped anew at once, or a little at a time.
+                widths = set()
+                for _ in range(9 if slides else 1):
+                    self.page.wait_for_timeout(50)
+                    widths.add(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'))
+                    self.assertLessEqual(self.page.evaluate(LEFT), 1, (width, change))
+                if slides:
+                    self.assertGreater(len(widths), 2, 'nothing slid')
+            self.assertEqual(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'), wide)
+            self.page.evaluate(SAY, 'And the answer.')
+            self.assertLessEqual(self.page.evaluate(LEFT), 1, width)
+            # One who did scroll up stays there.
+            self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop -= 300; }')
+            self.page.wait_for_timeout(50)
+            self.page.evaluate(SAY, 'And another.')
+            self.assertGreater(self.page.evaluate(LEFT), 250, width)
+            # And one who reads just above the end isn't taken to it by the page being drawn.
+            self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight - node.clientHeight - 30; }')
+            self.page.wait_for_timeout(50)
+            self.page.evaluate('() => window.__app.render()')
+            self.page.wait_for_timeout(50)
+            self.assertAlmostEqual(self.page.evaluate(LEFT), 30, delta=1)
+            self.page.locator('.chat-scroll').evaluate('node => { node.scrollTop = node.scrollHeight; }')
+            self.page.wait_for_timeout(50)
+
+    def test_a_document_that_slides_leaves_the_owner_where_they_are(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        slide, close = DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'
+        scroll = "up => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= up; }"
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        # At its end, however long the chat is, and drawn all the while.
+        for turn in range(6):
+            self.page.evaluate(SAY, f'more {turn}: ' + 'word ' * 9 * turn)
+            for change in (slide, close):
+                self.page.evaluate(change)
+                self.page.evaluate("""async draws => {
+                    for (const until = performance.now() + 400; performance.now() < until; await new Promise(requestAnimationFrame))
+                        if (draws)
+                            window.__app.render();
+                }""", turn % 2 == 0)
+                self.assertLessEqual(self.page.evaluate(LEFT), 1, (turn, change))
+        # Scrolled up as it slides, they stay up.
+        for by, frames in ((70, 1), (200, 4), (400, 9)):
+            self.page.evaluate(scroll, 0)
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+            self.page.evaluate(slide)
+            self.page.evaluate("""async ([by, frames]) => {
+                while (frames-- > 0)
+                    await new Promise(requestAnimationFrame);
+                document.querySelector('.chat-scroll').scrollTop -= by;
+                for (const until = performance.now() + 400; performance.now() < until;)
+                    await new Promise(requestAnimationFrame);
+            }""", [by, frames])
+            self.assertGreater(self.page.evaluate(LEFT), by / 2, (by, frames))
+            self.page.evaluate(close)
+            self.page.evaluate("""async () => { for (const until = performance.now() + 400; performance.now() < until;) await new Promise(requestAnimationFrame); }""")
+
+    def test_a_taller_box_moves_nobody_and_new_words_take_along_who_is_near(self):
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        place = "() => document.querySelector('.chat-scroll').scrollTop"
+        box = "height => { document.querySelector('#message-input').style.minHeight = height; }"
+        self.told(kind='none')
+        self.page.evaluate("() => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= 30; }")
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        top = self.page.evaluate(place)
+        self.told(kind='on')
+        self.assertGreater(self.page.evaluate(LEFT), 40)
+        self.assertEqual(self.page.evaluate(place), top)
+        self.told(kind='none')
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.evaluate(box, '140px')
+        self.assertGreater(self.page.evaluate(LEFT), 60)
+        self.assertEqual(self.page.evaluate(place), top)
+        self.page.evaluate(box, '')
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.evaluate(SAY, 'New words, near the end.')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        # Who was near it still is when less of the chat is in sight: only its size changed.
+        self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop -= 30; }")
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.evaluate(box, '140px')
+        self.assertGreater(self.page.evaluate(LEFT), 60)
+        self.page.evaluate(SAY, 'And more, with less in sight.')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.page.evaluate(box, '')
+        # At its end it's kept there, and at the very top too.
+        self.page.evaluate(box, '140px')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.page.evaluate("() => { document.querySelector('.chat-scroll').scrollTop = 0; window.__app.render(); }")
+        self.page.evaluate(LEFT)
+        self.assertEqual(self.page.evaluate(place), 0)
+
+    def test_only_the_owner_moves_the_chat(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        up = "up => { const chat = document.querySelector('.chat-scroll'); chat.scrollTop = chat.scrollHeight; chat.scrollTop -= up; }"
+        box, jump = self.page.locator('#message-input'), self.page.locator('.jump-to-latest')
+        # A message of several lines, typed at the chat's end, and one put in at once.
+        self.page.evaluate(up, 0)
+        box.click()
+        low = box.bounding_box()['height']
+        for _ in range(5):
+            self.page.keyboard.type('a line')
+            self.page.keyboard.press('Shift+Enter')
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.assertGreater(box.bounding_box()['height'], low + 60)
+        box.fill('')
+        box.fill('a line\n' * 9)
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        # With that draft in it, the page is drawn anew.
+        for by in (30, 80, 300):
+            self.page.evaluate(up, by)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+            expect(jump).to_be_visible(visible=by >= 60)
+            self.page.evaluate('() => window.__app.render()')
+            self.assertEqual(self.page.evaluate(LEFT), by)
+        box.fill('')
+        # A document is opened and closed.
+        for by in (30, 300):
+            self.page.evaluate(up, by)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+            for change in (DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
+                self.page.evaluate(change)
+                self.page.wait_for_timeout(500)
+            self.assertEqual(self.page.evaluate(LEFT), by)
+        # Left higher up, and shown its end while the chat list is away: new words take them along, as many as come.
+        self.page.evaluate(up, 200)
+        self.assertEqual(self.page.evaluate(LEFT), 200)
+        self.page.evaluate('() => { window.__app.ui.navOpen = false; window.__app.render(); }')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        for turn in range(4):
+            self.page.evaluate(SAY, f'{turn} beside: ' + 'words, and more than the place they were left at is up ' * 30)
+            self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.page.evaluate('() => { window.__app.ui.navOpen = true; window.__app.render(); }')
+        # Near its end, and new words come while a call's note takes some of the room.
+        self.told(kind='none')
+        self.page.evaluate(up, 30)
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.told(kind='on')
+        self.assertGreater(self.page.evaluate(LEFT), 60)
+        self.page.evaluate('() => window.__app.render()')
+        self.page.evaluate(LEFT)
+        self.page.evaluate(SAY, 'New words, beside the note.')
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+        self.told(kind='none')
+        # The window is made lower.
+        self.page.evaluate(up, 30)
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        self.page.set_viewport_size({'width': 1400, 'height': 700})
+        self.assertEqual(self.page.evaluate(LEFT), 130)
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        self.assertEqual(self.page.evaluate(LEFT), 30)
+        # On its way to its end, the page is drawn anew.
+        self.page.evaluate(up, 1200)
+        jump.click()
+        self.page.evaluate("""async () => {
+            for (let turn = 0; turn < 10; turn++) {
+                await new Promise(done => setTimeout(done, 50));
+                window.__app.render();
+            }
+        }""")
+        self.assertLessEqual(self.page.evaluate(LEFT), 1)
+
+    def test_the_note_covers_nothing(self):
+        for width in (1400, 390):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.told(unsent='some words that were heard and not sent, long enough to take a few lines')
+            self.page.evaluate(DOCUMENT)
+            last = self.page.locator('#last')
+            last.evaluate("node => { window.__pressed = 0; node.addEventListener('click', () => window.__pressed++); const body = node.closest('.dock-body'); body.scrollTop = body.scrollHeight; }")
+            note, control = self.page.locator('.call-note').bounding_box(), last.bounding_box()
+            self.assertLessEqual(control['y'] + control['height'], note['y'])
+            self.page.evaluate('() => window.__app.dock.close()')
+            self.assertEqual(self.page.evaluate("() => document.documentElement.style.getPropertyValue('--call-room')"), '0px')
+
+    def test_escape_stops_the_answer_before_anything_closes(self):
+        self.page.evaluate(DOCUMENT)
+        self.page.locator('#last').evaluate("node => { node.before(Object.assign(document.createElement('input'), { type: 'checkbox', id: 'tick', checked: true }), Object.assign(document.createElement('input'), { id: 'typed', value: 'words' }), Object.assign(document.createElement('input'), { type: 'search', id: 'sought', value: 'words' })); }")
+        self.told(phase='speaking')
+        for field in ('#tick', '#typed', '#sought'):
+            self.page.locator(field).focus()
+            self.page.keyboard.press('Escape')
+            self.assertEqual(self.asked(), ['hush'], field)
+            self.assertTrue(self.page.evaluate('() => window.__app.dock.isOpen'), field)
+        self.told(phase='listening')
+        self.page.locator('#tick').focus()
+        self.page.keyboard.press('Escape')
+        self.assertEqual(self.asked(), [])
+        self.assertFalse(self.page.evaluate('() => window.__app.dock.isOpen'))
+
+    def test_the_keyboard_goes_round_the_document_and_the_note(self):
+        self.page.evaluate(DOCUMENT)
+        self.page.locator('#last').focus()
+        self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'call-mute')
+        self.page.keyboard.press('Tab')
+        self.assertEqual(self.focused(), 'call-end')
+        self.page.keyboard.press('Tab')
+        self.assertTrue(self.page.evaluate("() => document.activeElement.closest('.dock-header') !== null"))
+        self.page.keyboard.press('Shift+Tab')
+        self.assertEqual(self.focused(), 'call-end')
+
+    def test_the_keyboard_is_never_dropped(self):
+        kept = DOCUMENT.replace('expanded: true', 'expanded: true, preserveRail: true')
+        beside = kept.replace('expanded: true', 'expanded: false')
+        for width, covered, end in ((1400, None, 'main'), (1400, DOCUMENT, 'artifact-dock-title'), (1400, kept, 'artifact-dock-title'), (900, beside, 'artifact-dock-title')):
+            self.page.set_viewport_size({'width': width, 'height': 800})
+            self.told(kind='on', phase='listening', muted=False, unsent=None)
+            if covered:
+                self.page.evaluate(covered)
+            self.page.locator('#call-end').focus()
+            self.page.keyboard.press('Enter')
+            self.assertEqual(self.focused(), 'call-note')
+            self.page.locator('#call-dismiss').focus()
+            self.page.keyboard.press('Enter')
+            self.assertEqual(self.focused(), end)
+            self.assertEqual(self.asked(), ['end', 'dismiss'])
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

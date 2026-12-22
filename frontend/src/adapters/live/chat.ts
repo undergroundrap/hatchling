@@ -25,11 +25,13 @@ export function appChat(wire: string): string {
 export function wireChat(app: string): string {
     return app === MAIN_CHAT ? BROKER_MAIN_CHAT : app;
 }
+/** What marks a message the owner said in a call: its words are what their voice was heard as (WO-049). */
+export const SAID = 'Said in a call';
 function message(entry: ChatMessage, at: string): Message {
     const base = { id: entry.message_id, chatId: appChat(entry.chat_id), time: clockTime(at), source: null, reaction: null };
     switch (entry.author) {
         case 'user':
-            return { ...base, kind: 'text', role: 'user', text: inertLinks(entry.text) };
+            return { ...base, source: entry.spoken === true ? SAID : null, kind: 'text', role: 'user', text: inertLinks(entry.text) };
         case 'agent':
             return { ...base, kind: 'text', role: 'agent', text: inertLinks(entry.text) };
         case 'system':

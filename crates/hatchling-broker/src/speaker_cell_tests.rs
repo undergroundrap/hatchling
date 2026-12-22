@@ -502,7 +502,7 @@ const ONE_THEN_GONE: &str = "printf '\\0\\0\\0\\0'; head -c 7 > /dev/null; \
      head -c 7 > /dev/null; echo its own words >&2; exit 3";
 
 #[test]
-fn a_cell_speaks_until_it_ends_and_says_why() {
+fn a_cell_speaks_until_it_ends() {
     let mut cell = shell(ONE_THEN_GONE);
     assert_eq!(cell.ready(SOON), Ok(true));
     // Asked again, it's as ready as it was.
@@ -519,9 +519,18 @@ fn a_cell_speaks_until_it_ends_and_says_why() {
     cell.say("hi").unwrap();
     let why = cell.next(SOON).unwrap_err();
     assert!(why.contains("the speaker ended"), "{why}");
-    assert!(why.contains("its own words"), "{why}");
+    // They could be the answer's, which is in no log.
+    assert!(!why.contains("its own words"), "{why}");
     assert!(cell.over() && !cell.speaking());
     assert_eq!(format!("{cell:?}"), "SpeakerCell { over: true, .. }");
+}
+
+/// One that was never ready was given nothing, so what it said is why.
+#[test]
+fn a_cell_that_never_got_ready_says_why() {
+    let mut cell = shell("echo its own words >&2; exit 3");
+    let why = cell.ready(SOON).unwrap_err();
+    assert!(why.contains("its own words"), "{why}");
 }
 
 /// One that's asked too soon isn't ended for it: it's as ready later as it would
@@ -553,6 +562,19 @@ fn one_thats_stopped_isnt_speaking() {
     assert_eq!(cell.next(Duration::ZERO), Ok(None));
 }
 
+/// A speaking cell does for a call what it does.
+#[test]
+fn a_real_speaker_speaks_for_a_call() {
+    use crate::call_line::Speaks;
+    let mut cell = shell("printf '\\0\\0\\0\\0'; cat > /dev/null; true");
+    assert_eq!(Speaks::ready(&mut cell, SOON), Ok(true));
+    Speaks::say(&mut cell, "hi").unwrap();
+    assert!(cell.speaking());
+    assert_eq!(Speaks::next(&mut cell), Ok(None));
+    Speaks::stop(&mut cell).unwrap();
+    assert!(!cell.speaking() && !cell.over());
+}
+
 /// One that ends while nobody asks it anything: its hour was up, say.
 #[test]
 fn one_that_ends_between_answers_is_known_to_have() {
@@ -563,8 +585,35 @@ fn one_that_ends_between_answers_is_known_to_have() {
         assert!(began.elapsed() < SOON, "never over");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Its output ends first: which of the two is seen first differs.
     let why = cell.ready(Duration::ZERO).unwrap_err();
-    assert!(why.contains("the speaker has ended"), "{why}");
+    assert!(
+        why.contains("the speaker has ended") || why.contains("the speaker ended"),
+        "{why}"
+    );
+}
+
+/// One that lives on without its output is over too, once what came before is
+/// taken, and doesn't say that it's ready.
+#[test]
+fn one_that_closed_its_output_isnt_ready() {
+    let mut cell = shell(
+        "printf '\\0\\0\\0\\0'; head -c 7 > /dev/null; \
+         printf '\\3\\0\\0\\0\\2ab'; exec 1>&-; sleep 60",
+    );
+    assert_eq!(cell.ready(SOON), Ok(true));
+    cell.say("hi").unwrap();
+    let began = Instant::now();
+    while cell.line.shared.state().failed.is_none() {
+        assert!(began.elapsed() < SOON, "never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!cell.over());
+    assert_eq!(cell.ready(Duration::ZERO), Ok(true));
+    assert_eq!(cell.next(SOON), Ok(Some(sound(b"ab"))));
+    assert!(cell.over());
+    let why = cell.ready(Duration::ZERO).unwrap_err();
+    assert!(why.contains("the speaker ended"), "{why}");
 }
 
 /// And so is one whose output is still open: something it started has it.
