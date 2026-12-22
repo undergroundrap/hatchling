@@ -2,7 +2,15 @@
 // Hatchling a closed goal is kept, and can't be reopened, so how it ended is
 // asked when it's closed. Never a Command: a Command's close names no ending.
 import type { CommandResult } from '../protocol/models.js';
+/** Whether the owner's goals were read: not yet, read, couldn't be, or no goals on this install. */
+export type GoalListView = 'unread' | 'read' | 'failed' | 'off';
 export interface GoalsPort {
+    /** Whether the list of goals was read. One that couldn't be leaves those last read. */
+    listed(): GoalListView;
+    /** Whether that list was read on this connection: not since it was lost, until it's read again. */
+    fresh(): boolean;
+    /** Reads the list again for the search, as it opens: not before the app is connected, which reads it. */
+    opened(): Promise<void>;
     /** Close the goal `id`, `achieved` or set aside. */
     close(id: string, achieved: boolean): Promise<CommandResult>;
 }
