@@ -2090,9 +2090,45 @@ fn change_asked(stream: &UnixStream, tool: &str, op: RoomOp) -> Result<ToolOutpu
     Ok(room_answer(crate::room::ask(stream, op)))
 }
 
+/// The most of a file that's read before another is put in its place.
+const WAS_BYTES: u64 = 65_536;
+
+/// How many pages of it are asked for at most.
+const WAS_PAGES: usize = 16;
+
+/// The text of the file at `path`, to be told what one in its place no longer
+/// checks (#935): none for a file that isn't there, is too long, or can't be
+/// read whole.
+fn text_there(stream: &UnixStream, path: &str) -> Option<String> {
+    let mut text = String::new();
+    for _ in 0..WAS_PAGES {
+        let before = text.matches('\n').count();
+        let op = RoomOp::Read {
+            path: path.to_owned(),
+            from: Some(u64::try_from(before).ok()? + 1),
+            lines: Some(hatchling_core::room::PAGE_LINES),
+        };
+        let Ok(RoomResult::Page {
+            text: page,
+            more,
+            cut: false,
+            size: ..=WAS_BYTES,
+            ..
+        }) = crate::room::ask(stream, op)
+        else {
+            return None;
+        };
+        text.push_str(&page);
+        if !more {
+            return Some(text);
+        }
+    }
+    None
+}
+
 /// Registers the tools that change a file, which share what the run wrote.
 ///
-/// An edit that checks less than before is told only of a file that was
+/// A change that checks less than before is told only of a file that was
 /// there already (#935). What they changed is noted in `made`, and in
 /// `running` as not run yet. With them goes the tool that shows whether the
 /// tests notice a break (#922).
@@ -2187,21 +2223,31 @@ impl Tool for WriteTool<'_> {
                 hatchling_core::room::WRITE_BYTES,
             ));
         }
+        let path = string_argument(self.name(), &arguments, "path")?;
+        let replace = optional_flag(self.name(), &arguments, "replace")?;
+        let read = replace && weaker_tests::reads(path) && !self.made.has(path);
+        let old = read.then(|| text_there(self.stream, path)).flatten();
         let op = RoomOp::Write {
-            path: string_argument(self.name(), &arguments, "path")?.to_owned(),
+            path: path.to_owned(),
             text: text.to_owned(),
-            replace: optional_flag(self.name(), &arguments, "replace")?,
+            replace,
         };
-        let result = change_asked(self.stream, self.name(), op)?;
+        let mut result = change_asked(self.stream, self.name(), op)?;
         // Without an answer, the file may have been changed all the same.
         self.running.unrun.flaky.changed();
-        if let ToolOutput::Ok(told) = &result {
+        if let ToolOutput::Ok(Value::Object(told)) = &mut result {
             self.made.change();
             let new = told.get("replaced") == Some(&Value::Bool(false));
             let wrote = told.get("wrote").and_then(Value::as_str);
             self.running.unrun.changed(wrote.unwrap_or_default());
             if let Some(path) = wrote.filter(|_| new) {
                 self.made.add(path);
+            }
+            let note = wrote
+                .zip(old.as_deref())
+                .and_then(|(path, old)| weaker_tests::note(path, old, text, 1));
+            if let Some(note) = note {
+                told.insert(String::from("note"), json!(note));
             }
         }
         Ok(result)
@@ -7666,12 +7712,17 @@ pub(crate) mod tests {
             line: 3,
             bytes: 42,
         };
+        let missing = || RoomResult::NoPage {
+            reason: String::from("there is no such file"),
+        };
         let (agent, serve) = room_broker(vec![
             edited("/workspace/test_a.py", 1),
             edited("/workspace/test_a.py", 2),
             edited("/workspace/test_a.py", 1),
+            missing(),
             made("/workspace/test_a.py", true),
             edited("/workspace/test_a.py", 1),
+            missing(),
             made("/workspace/./test_b.py", false),
             edited("/workspace/test_b.py", 1),
         ]);
@@ -7699,7 +7750,95 @@ pub(crate) mod tests {
         assert_eq!(note("edit", weaker("test_a.py")).as_deref(), Some(less));
         assert_eq!(note("write", whole("./test_b.py")), None);
         assert_eq!(note("edit", weaker("test_b.py")), None);
-        assert_eq!(serve.join().unwrap().len(), 7);
+        assert_eq!(serve.join().unwrap().len(), 9);
+    }
+
+    /// #935: a test file written over whole is compared with what was there,
+    /// which is read first, page by page.
+    #[test]
+    fn a_test_written_over_that_checks_less_says_so() {
+        let page = |text: &str, more: bool| RoomResult::Page {
+            path: String::from("/workspace/test_a.py"),
+            from: 1,
+            text: String::from(text),
+            more,
+            cut: false,
+            size: 65_536,
+        };
+        let edge = |cut: bool, size: u64| RoomResult::Page {
+            path: String::from("/workspace/test_a.py"),
+            from: 1,
+            text: String::from("assert a == 1\nassert b\n"),
+            more: false,
+            cut,
+            size,
+        };
+        let stored = |path: &str, replaced: bool| RoomResult::Wrote {
+            path: String::from(path),
+            bytes: 9,
+            replaced,
+        };
+        let done = || stored("/workspace/test_a.py", true);
+        let refused = RoomResult::NoChange {
+            reason: String::from("the Room didn't answer"),
+        };
+        let mut replies = vec![
+            page("assert a == 1\nassert b\n", true),
+            page("assert c\n", false),
+            done(),
+            edge(false, 65_536),
+            done(),
+            edge(true, 9),
+            done(),
+            edge(false, 65_537),
+            done(),
+            done(),
+            page("assert a\nassert b\n", false),
+            refused,
+            stored("/workspace/test_b.py", false),
+            stored("/workspace/test_b.py", true),
+            stored("/workspace/a.md", true),
+        ];
+        // One that never ends is given up.
+        replies.extend((0..16).map(|_| page("assert b\n", true)));
+        replies.push(done());
+        let (agent, serve) = room_broker(replies);
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        register_changes(&mut tools, &agent, &UNTRACKED, Arc::default());
+        let write = |path: &str, replace: bool| {
+            let tool = tools.get("write").unwrap();
+            let arguments = json!({ "path": path, "text": "assert a == 1\n", "replace": replace });
+            match tool.execute(arguments).unwrap() {
+                ToolOutput::Ok(told) => {
+                    let note = told.get("note").and_then(Value::as_str)?;
+                    note.split(". If").next().map(str::to_owned)
+                }
+                ToolOutput::Err(told) => Some(told),
+            }
+        };
+        let less = |gone| Some(format!("This edit checks less than before: {gone} fewer"));
+        assert_eq!(write("test_a.py", true), less("2 checks"));
+        assert_eq!(write("test_a.py", true), less("1 check"), "the longest");
+        assert_eq!(write("test_a.py", true), None, "a line that's cut");
+        assert_eq!(write("test_a.py", true), None, "one too long");
+        assert_eq!(write("test_a.py", false), None, "no replace");
+        let refused = write("test_a.py", true).unwrap();
+        assert!(refused.contains("the Room didn't answer"), "{refused}");
+        // Its own, and what isn't read for checks: nothing is asked.
+        assert_eq!(write("test_b.py", false), None);
+        assert_eq!(write("test_b.py", true), None);
+        assert_eq!(write("a.md", true), None);
+        assert_eq!(write("test_a.py", true), None, "too many pages");
+        let asked = serve.join().unwrap();
+        let read = |from| {
+            SessionRequest::Room(RoomOp::Read {
+                path: String::from("test_a.py"),
+                from: Some(from),
+                lines: Some(2000),
+            })
+        };
+        assert_eq!(asked.first(), Some(&read(1)));
+        assert_eq!(asked.get(1), Some(&read(3)), "past the lines it has");
     }
 
     /// What isn't a path, a text or a switch is the model's error, and so

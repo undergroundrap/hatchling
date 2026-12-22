@@ -7,27 +7,35 @@
 //! none is refused. The edit's result says what it took away, and asks for
 //! the reason in the answer.
 //!
-//! It reads the text an edit takes out and the text it puts in, in Rust,
-//! Python, JavaScript and TypeScript, as whole checks: comments, spacing,
-//! quote marks and failure messages are left out. Python and the scripts
-//! are read only where the path or the text is a test's; Rust keeps tests
-//! beside the code, so every `assert!` but a `debug_assert!` counts. It
-//! doesn't follow values named elsewhere, rows of a table of cases,
-//! snapshots, a check turned into its opposite, or words with a lone quote
-//! mark in JSX. It weighs a check only by the exact value or error it asks
-//! for: one that asks for a part of a text weighs no more than one that asks
-//! for any. A file the run wrote itself is its own to change.
+//! It reads the text an edit takes out and the text it puts in, or a whole
+//! file and what's written over it, in Rust, Python, JavaScript and
+//! TypeScript, as whole checks: comments, spacing, quote marks and failure
+//! messages are left out. Python and the scripts are read only where the
+//! path or the text is a test's; Rust keeps tests beside the code, so every
+//! `assert!` but a `debug_assert!` counts. It doesn't follow values named
+//! elsewhere, a table of cases that isn't written out where it's used,
+//! snapshots, or words with a lone quote mark in JSX. It weighs a check only
+//! by the exact value or error it asks for: one that asks for a part of
+//! something weighs more only than one that asks for anything of the same
+//! thing. A file the run wrote itself is its own to change.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+use claims::Claim;
+
+mod claims;
 
 /// What follows the list of what an edit took away.
 const LESS: &str = "If the task asks for that, or the same thing is checked somewhere else now, go on. If it is there to make a failing test pass, put it back and fix the code. Either way, say in your answer what you changed and why.";
 
 /// What the model is told when a value in a check is another.
 const OTHER: &str = "This edit changes a value in a check. If that is what the test expects, it must come from the task, not from what the code gives now. Say in your answer what you changed and why.";
+
+/// What the model is told when a check asks for what it used to rule out.
+const OPPOSITE: &str = "This edit turns a check into its opposite. If that is what the test expects, it must come from the task, not from what the code does now. Say in your answer what you changed and why.";
 
 /// The files a run wrote in its computer that weren't there before, and
 /// whether it changed any file.
@@ -68,8 +76,14 @@ impl Made {
 }
 
 /// A path without its `.` and empty parts, so one file is found by either.
+/// One that doesn't start at the root is under the workspace.
 fn plain(path: &str) -> String {
-    let parts = path.split('/');
+    let start = if path.starts_with('/') {
+        ""
+    } else {
+        "/workspace"
+    };
+    let parts = start.split('/').chain(path.split('/'));
     let kept: Vec<_> = parts.filter(|part| !matches!(*part, "" | ".")).collect();
     kept.join("/")
 }
@@ -101,6 +115,12 @@ fn names_tests(path: &str) -> bool {
         .any(|word| matches!(word, "test" | "tests" | "spec" | "specs"))
 }
 
+/// Whether a file's checks can be read, by its path.
+#[must_use]
+pub fn reads(path: &str) -> bool {
+    Language::of(path).is_some()
+}
+
 /// The note an edit's result carries when it checks less than before, or
 /// changes a value in a check. The edit was made at `places` places.
 #[must_use]
@@ -121,13 +141,14 @@ pub fn note(path: &str, old: &str, new: &str, places: u64) -> Option<String> {
             gone => less.push(format!("{gone} {what}s fewer")),
         }
     }
-    let strength = |read: &Read| {
-        read.checks
-            .iter()
-            .map(|check| check.strength)
-            .sum::<usize>()
-    };
-    if old.checks.len() == new.checks.len() && strength(&new) < strength(&old) {
+    if let Some(gone) = old.cases_fewer(&new) {
+        less.push(match gone {
+            1 => String::from("1 case fewer"),
+            _ => format!("{gone} cases fewer"),
+        });
+    }
+    let changed = Changed::of(&old.checks, &new.checks);
+    if old.checks.len() == new.checks.len() && changed.is_looser() {
         less.push(String::from("a check is looser than it was"));
     }
     let always = |read: &Read| read.checks.iter().filter(|check| check.always).count();
@@ -139,7 +160,14 @@ pub fn note(path: &str, old: &str, new: &str, places: u64) -> Option<String> {
         less.push(String::from("a test is skipped that wasn't"));
     }
     if less.is_empty() {
-        return changes_a_value(&old.checks, &new.checks).then(|| String::from(OTHER));
+        let said = if changed.opposite {
+            OPPOSITE
+        } else if changed.has_another_value() {
+            OTHER
+        } else {
+            return None;
+        };
+        return Some(String::from(said));
     }
     let each = if places > 1 {
         format!(", at each of {places} places")
@@ -152,26 +180,107 @@ pub fn note(path: &str, old: &str, new: &str, places: u64) -> Option<String> {
     ))
 }
 
-/// Whether a check is gone and one of the same thing, with another value,
-/// is there in its place.
-fn changes_a_value(old: &[Check], new: &[Check]) -> bool {
-    let (mut gone, mut come) = (Vec::new(), new.iter().collect::<Vec<_>>());
-    for check in old {
-        match come.iter().position(|other| other.text == check.text) {
-            Some(same) => {
-                come.remove(same);
+/// The checks an edit took out and those it put in, without the ones that
+/// are there before and after.
+struct Changed<'c> {
+    /// Each with how many before it are there before and after.
+    gone: Vec<(usize, &'c Check)>,
+    come: Vec<(usize, &'c Check)>,
+    /// Whether one was turned into its opposite. The two are in neither list.
+    opposite: bool,
+}
+
+impl<'c> Changed<'c> {
+    fn of(old: &'c [Check], new: &'c [Check]) -> Self {
+        let mut stays = vec![false; new.len()];
+        let (mut gone, mut come) = (Vec::new(), Vec::new());
+        let mut before = 0_usize;
+        for check in old {
+            let same = new.iter().zip(&mut stays);
+            let same = same.filter(|(_, stays)| !**stays);
+            match same.into_iter().find(|(other, _)| other.text == check.text) {
+                Some((_, stays)) => {
+                    *stays = true;
+                    before += 1;
+                }
+                None => gone.push((before, check)),
             }
-            None => gone.push(check),
+        }
+        before = 0;
+        for (check, stays) in new.iter().zip(stays) {
+            if stays {
+                before += 1;
+            } else {
+                come.push((before, check));
+            }
+        }
+        // One in another place may be of something else by the same name, and
+        // `toBe(true)` to `toBe(false)` is another value.
+        let kept = gone.len();
+        gone.retain(|(place, check)| {
+            let turned = come.iter().position(|(other_place, other)| {
+                place == other_place
+                    && other.shape != check.shape
+                    && other.claim.is_opposite_of(&check.claim)
+            });
+            if let Some(turned) = turned {
+                come.remove(turned);
+            }
+            turned.is_none()
+        });
+        Self {
+            opposite: gone.len() < kept,
+            gone,
+            come,
         }
     }
-    gone.iter().any(|check| {
-        come.iter().any(|other| {
-            other.shape == check.shape
-                || (check.about.is_some()
-                    && other.about == check.about
-                    && other.expected != check.expected)
+
+    /// Whether what came asks for less than what's gone.
+    fn is_looser(&self) -> bool {
+        let mut come = self.come.clone();
+        let mut lost = 0_usize;
+        for (_, check) in &self.gone {
+            let same = come.iter().position(|(_, other)| {
+                other.shape == check.shape || other.claim.as_exact_as(&check.claim)
+            });
+            match same {
+                Some(same) => {
+                    come.remove(same);
+                }
+                None => lost += check.strength,
+            }
+        }
+        let won = come.iter().map(|(_, check)| check.strength).sum::<usize>();
+        won < lost || self.gone.iter().any(|(_, check)| self.asks_for_any(check))
+    }
+
+    /// Whether `check` asked for a part of something, and one that came asks
+    /// only for something to be there: `assert 'full' in out` to `assert out`.
+    fn asks_for_any(&self, check: &Check) -> bool {
+        check.claim.part().is_some_and(|part| {
+            let mut come = self.come.iter();
+            come.any(|(_, other)| other.claim.asks_for_any_of(&check.claim))
+                && !self.come.iter().any(|(_, other)| other.text.contains(part))
         })
-    })
+    }
+
+    /// Whether a check is gone and one of the same thing, with another value,
+    /// is there in its place. With more checks than before, one further on is
+    /// new, and not this one.
+    fn has_another_value(&self) -> bool {
+        let as_many = self.gone.len() == self.come.len();
+        self.gone.iter().any(|(place, check)| {
+            self.come.iter().any(|(other_place, other)| {
+                (as_many || place == other_place)
+                    && (other.shape == check.shape
+                        || other.claim.counts_other_than(&check.claim)
+                        || (check.about.is_some()
+                            && other.about == check.about
+                            && other.expected != check.expected
+                            && !other.claim.as_exact_as(&check.claim)))
+            })
+        })
+    }
 }
 
 /// One check, without its spacing and failure message.
@@ -189,6 +298,7 @@ struct Check {
     strength: usize,
     /// Whether it holds whatever value it's given: `x || true`.
     always: bool,
+    claim: Claim,
 }
 
 impl Check {
@@ -220,24 +330,41 @@ struct Read {
     checks: Vec<Check>,
     tests: usize,
     skips: usize,
+    /// Rows of a test's table that are a line each: `#[case(1)]`.
+    lines: usize,
+    /// Tables written out where a test uses them, and all their rows.
+    tables: usize,
+    rows: usize,
+    /// Whether a test uses a table that isn't, or can't be counted.
+    elsewhere: bool,
 }
 
 impl Read {
     fn of(language: Language, code: &str) -> Self {
-        let mut parts = Parts(split(language, code));
+        let mut parts = Parts::of(split(language, code));
         match language {
             Language::Rust => parts.generics(),
             Language::Python => parts.bare_asserts(),
-            Language::Script => {}
+            Language::Script => parts.types(),
         }
+        parts.pair();
         let mut read = Self::default();
         let mut at = 0;
         while parts.0.get(at).is_some() {
             read.tests += usize::from(parts.starts_test(language, at));
             read.skips += usize::from(parts.skips(language, at));
+            match parts.cases(language, at) {
+                Some(Cases::Line) => read.lines += 1,
+                Some(Cases::Table(rows)) => {
+                    read.tables += 1;
+                    read.rows += rows;
+                }
+                Some(Cases::Elsewhere) => read.elsewhere = true,
+                None => {}
+            }
             at = match parts.call(language, at) {
                 Some(call) => {
-                    read.checks.push(parts.check(&call));
+                    read.checks.push(parts.check(language, &call));
                     call.end
                 }
                 None => at + 1,
@@ -245,6 +372,27 @@ impl Read {
         }
         read
     }
+
+    /// How many cases a test no longer runs. Only where nothing else says
+    /// where they went: a test or a check that came may be one of them, and so
+    /// may a table that's written another way now.
+    fn cases_fewer(&self, new: &Self) -> Option<usize> {
+        let moved = self.elsewhere
+            || new.elsewhere
+            || self.tables != new.tables
+            || self.tests != new.tests
+            || self.checks.len() < new.checks.len()
+            || (self.lines > 0 && new.lines == 0 && self.tests > 0);
+        let gone = (self.lines + self.rows).saturating_sub(new.lines + new.rows);
+        (!moved && gone > 0).then_some(gone)
+    }
+}
+
+/// Cases a test is run with.
+enum Cases {
+    Line,
+    Table(usize),
+    Elsewhere,
 }
 
 /// A piece of code: a word, a value written out, a sign, or a line's end,
@@ -268,6 +416,10 @@ const VALUES: [&str; 7] = [
     "undefined",
 ];
 
+/// How many parts are looked at for where type arguments or a loop's first
+/// line end: further, and it's something else.
+const TYPES: usize = 1000;
+
 /// Where a check's call is.
 struct Call {
     at: usize,
@@ -280,9 +432,40 @@ struct Call {
     chained: bool,
 }
 
-struct Parts(Vec<Part>);
+/// A piece's parts, and where the bracket that opens at each is closed.
+struct Parts(Vec<Part>, Vec<Option<usize>>);
 
 impl Parts {
+    fn of(parts: Vec<Part>) -> Self {
+        let mut parts = Self(parts, Vec::new());
+        parts.pair();
+        parts
+    }
+
+    /// Notes where each bracket is closed, once for all that ask.
+    fn pair(&mut self) {
+        self.1 = vec![None; self.0.len()];
+        let mut open = Vec::new();
+        for (at, part) in self.0.iter().enumerate() {
+            match part {
+                Part::Sign('(' | '[' | '{') => {
+                    open.push(at);
+                    // One that isn't closed goes on to the end: an edit may
+                    // stop inside a check.
+                    if let Some(end) = self.1.get_mut(at) {
+                        *end = Some(self.0.len());
+                    }
+                }
+                Part::Sign(')' | ']' | '}') => {
+                    if let Some(end) = open.pop().and_then(|open| self.1.get_mut(open)) {
+                        *end = Some(at + 1);
+                    }
+                }
+                Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End => {}
+            }
+        }
+    }
+
     fn word(&self, at: usize) -> Option<&str> {
         match self.0.get(at) {
             Some(Part::Word(word)) => Some(word),
@@ -302,7 +485,7 @@ impl Parts {
                 continue;
             }
             let mut depth = 0_usize;
-            let end = (at..self.0.len()).find(|place| {
+            let end = (at..self.0.len()).take(TYPES).find(|place| {
                 // Not the one of `->`.
                 if self.sign(*place, '>') && !self.after(*place, '-') {
                     depth = depth.saturating_sub(1);
@@ -322,26 +505,67 @@ impl Parts {
         }
     }
 
+    /// Takes TypeScript's type arguments out, as in `toEqual<Foo>(a)`. They
+    /// check nothing when the test runs.
+    fn types(&mut self) {
+        let mut kept = Vec::with_capacity(self.0.len());
+        let mut at = 0;
+        while let Some(part) = self.0.get(at) {
+            let typed = self.sign(at, '<') && matches!(self.before(at), Some(Part::Word(_)));
+            if let Some(end) = typed.then(|| self.types_end(at)).flatten() {
+                at = end;
+            } else {
+                kept.push(part.clone());
+                at += 1;
+            }
+        }
+        self.0 = kept;
+    }
+
+    /// Just after the `>` of the type arguments that start at `at`, where a
+    /// call's `(` is next. A comparison has none.
+    fn types_end(&self, at: usize) -> Option<usize> {
+        let mut depth = 0_usize;
+        for place in at..at + TYPES {
+            match self.0.get(place)? {
+                Part::Sign('<') => depth += 1,
+                // Not the one of `=>`.
+                Part::Sign('>') if !self.after(place, '=') => depth -= 1,
+                Part::Sign('&' | '|') if self.0.get(place) == self.0.get(place + 1) => {
+                    return None;
+                }
+                Part::Sign('!' | '+' | '-' | '*' | '/' | '%' | '#' | '@') => return None,
+                Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End => {}
+            }
+            if depth == 0 {
+                return Some(place + 1).filter(|end| self.sign(*end, '('));
+            }
+        }
+        None
+    }
+
     /// Takes off the brackets around a whole Python assertion, which only
     /// let it go on over lines: `assert (a == 1)`. Not those of
     /// `assert (a == 1, "why")`, which is a pair, and always holds.
     fn bare_asserts(&mut self) {
+        let mut kept = Vec::with_capacity(self.0.len());
         let mut at = 0;
-        while self.0.get(at).is_some() {
+        while let Some(part) = self.0.get(at) {
+            kept.push(part.clone());
             let whole = self.word(at) == Some("assert") && !self.after(at, '.');
-            let end = self.closes(at + 1).filter(|end| {
+            at += 1;
+            let end = self.closes(at).filter(|end| {
                 let last = matches!(self.0.get(*end), None | Some(Part::End | Part::Sign(',')));
-                let one = self.comma(at + 1, *end).is_none();
-                whole && last && one && self.sign(at + 1, '(') && self.after(*end, ')')
+                let one = self.comma(at, *end).is_none();
+                whole && last && one && self.sign(at, '(') && self.after(*end, ')')
             });
             if let Some(end) = end {
-                let inside = self.0.get(at + 2..end - 1).unwrap_or_default();
-                let inside = inside.iter().filter(|part| **part != Part::End);
-                let inside: Vec<_> = inside.cloned().collect();
-                self.0.splice(at + 1..end, inside);
+                let inside = self.0.get(at + 1..end - 1).unwrap_or_default();
+                kept.extend(inside.iter().filter(|part| **part != Part::End).cloned());
+                at = end;
             }
-            at += 1;
         }
+        self.0 = kept;
     }
 
     /// The part before `at`.
@@ -427,9 +651,9 @@ impl Parts {
     fn skips(&self, language: Language, at: usize) -> bool {
         match language {
             Language::Rust => self.attribute(at).is_some_and(|name| {
-                let mut inside = at..self.closes(at + 1).unwrap_or_default();
+                let inside = || at..self.closes(at + 1).unwrap_or_default();
                 name == "ignore"
-                    || (name == "cfg_attr" && inside.any(|at| self.word(at) == Some("ignore")))
+                    || (name == "cfg_attr" && inside().any(|at| self.word(at) == Some("ignore")))
             }),
             Language::Python => match self.word(at) {
                 Some("skip" | "skipIf" | "skipUnless" | "skipif" | "xfail") => {
@@ -458,6 +682,140 @@ impl Parts {
                 }
                 _ => false,
             },
+        }
+    }
+
+    /// The cases that `at` starts, where a test is run with them.
+    fn cases(&self, language: Language, at: usize) -> Option<Cases> {
+        match (language, self.word(at)) {
+            (Language::Rust, Some("case")) => {
+                let attribute =
+                    self.after(at, '[') && at.checked_sub(2).is_some_and(|at| self.sign(at, '#'));
+                // `#[case::name(1)]`, but not the `#[case]` of an argument.
+                let open = if self.sign(at + 1, ':') {
+                    at + 4
+                } else {
+                    at + 1
+                };
+                (attribute && self.sign(open, '(')).then_some(Cases::Line)
+            }
+            (Language::Python, Some("parametrize")) if self.sign(at + 1, '(') => {
+                let end = self.closes(at + 1)?;
+                let end = end - usize::from(self.after(end, ')'));
+                let table = self.comma(at + 1, end)?;
+                let end = self.comma(table, end).unwrap_or(end);
+                Some(self.table(self.unnamed(table + 1)..end))
+            }
+            (Language::Script, Some("each")) if self.after(at, '.') => {
+                let mut owner = self.owner(at);
+                if matches!(owner, Some("only" | "skip" | "concurrent")) {
+                    owner = self.owner(at.checked_sub(2)?);
+                }
+                if !matches!(owner, Some("it" | "test" | "describe")) {
+                    return None;
+                }
+                if !self.sign(at + 1, '(') {
+                    return Some(Cases::Elsewhere);
+                }
+                let end = self.closes(at + 1)?;
+                Some(self.table(at + 2..end - usize::from(self.after(end, ')'))))
+            }
+            (_, Some("for")) if !self.after(at, '.') => self.looped(language, at),
+            (Language::Script, Some("forEach")) => Some(Cases::Elsewhere),
+            _ => None,
+        }
+    }
+
+    /// The first part from `at` that is no line's end.
+    fn past_ends(&self, at: usize) -> usize {
+        let rest = self.0.iter().skip(at);
+        at + rest.take_while(|part| **part == Part::End).count()
+    }
+
+    /// Where the argument at `at` starts, past the name it's given by.
+    fn unnamed(&self, at: usize) -> usize {
+        let at = self.past_ends(at);
+        at + if self.named(at).is_some() { 2 } else { 0 }
+    }
+
+    /// The table a loop goes through, where its body checks something.
+    fn looped(&self, language: Language, at: usize) -> Option<Cases> {
+        // What it names each row comes first, and it's short.
+        let from = at + 1 + usize::from(language == Language::Script);
+        let start = self.next(from, 40, |at| matches!(self.word(at), Some("in" | "of")))?;
+        let mut start = start + 1;
+        while self.sign(start, '&') || self.word(start) == Some("mut") {
+            start += 1;
+        }
+        if self.word(start) == Some("vec") {
+            start += 2;
+        }
+        let opens = if language == Language::Python {
+            ':'
+        } else {
+            '{'
+        };
+        let body = self.next(start, TYPES, |at| self.sign(at, opens))?;
+        let end = if language == Language::Python {
+            // Its first line alone: where the rest ends isn't known.
+            self.statement(self.past_ends(body + 1))
+        } else {
+            self.closes(body)?
+        };
+        let checks = |at| self.word(at) == Some("subTest") || self.call(language, at).is_some();
+        let mut inside = (body..end).take(TYPES);
+        inside.any(checks).then(|| self.table(start..body))
+    }
+
+    /// The first part from `at` that `is` so, in no bracket that opens after
+    /// `at`, and at most so many steps away.
+    fn next(&self, at: usize, steps: usize, is: impl Fn(usize) -> bool) -> Option<usize> {
+        let mut at = at;
+        for _ in 0..steps {
+            if is(at) {
+                return Some(at);
+            }
+            if self.sign(at, ';') || self.0.get(at).is_none() {
+                return None;
+            }
+            at = self.closes(at).unwrap_or(at + 1);
+        }
+        None
+    }
+
+    /// The table that a piece is, with nothing around it: how many rows it
+    /// has written out.
+    fn table(&self, range: Range<usize>) -> Cases {
+        let mut before = range.start;
+        let Some(end) = self.closes(before).filter(|_| !self.sign(before, '{')) else {
+            return Cases::Elsewhere;
+        };
+        let rest = self.text(end..range.end);
+        if !matches!(rest.as_str(), "" | ")" | ". iter()" | ". into_iter()") {
+            return Cases::Elsewhere;
+        }
+        let end = end - usize::from(self.closing(end - 1));
+        let mut rows = 0;
+        loop {
+            let row = self.past_ends(before + 1);
+            if row >= end {
+                return Cases::Table(rows);
+            }
+            let next = self.comma(before, end);
+            // One of these is many rows, or none.
+            let many = self.top(&(row..next.unwrap_or(end))).any(|at| {
+                (at == row && (self.sign(at, '*') || self.sign(at, '.')))
+                    || self.sign(at, ';')
+                    || self.word(at) == Some("for")
+            });
+            if many {
+                return Cases::Elsewhere;
+            }
+            rows += 1;
+            match next {
+                Some(comma) => before = comma,
+                None => return Cases::Table(rows),
+            }
         }
     }
 
@@ -533,24 +891,9 @@ impl Parts {
         Some(call)
     }
 
-    /// Where what opens at `at` is closed, just after it. A piece that
-    /// isn't closed goes on to the end: an edit may stop inside a check.
+    /// Where what opens at `at` is closed, just after it.
     fn closes(&self, at: usize) -> Option<usize> {
-        if !matches!(self.0.get(at), Some(Part::Sign('(' | '[' | '{'))) {
-            return None;
-        }
-        let mut depth = 0_usize;
-        for (place, part) in self.0.iter().enumerate().skip(at) {
-            match part {
-                Part::Sign('(' | '[' | '{') => depth += 1,
-                Part::Sign(')' | ']' | '}') => depth -= 1,
-                Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End => {}
-            }
-            if depth == 0 {
-                return Some(place + 1);
-            }
-        }
-        Some(self.0.len())
+        self.1.get(at).copied().flatten()
     }
 
     /// Where a Python statement that starts at `at` ends: at a line's end
@@ -589,7 +932,7 @@ impl Parts {
 
     /// Reads one check: what it says, but for its failure message, and how
     /// much it pins down.
-    fn check(&self, call: &Call) -> Check {
+    fn check(&self, language: Language, call: &Call) -> Check {
         let mut check = Check::default();
         // How deep its own arguments are.
         let own = usize::from(call.open != call.at);
@@ -645,6 +988,7 @@ impl Parts {
         }
         check.strength = self.strength(call, own, &message);
         check.always = self.always(call, own, &message);
+        check.claim = self.claim(language, call, &message);
         check
     }
 
@@ -841,6 +1185,7 @@ fn is_exact(name: &str) -> bool {
                 | "toHaveLength"
                 | "toHaveBeenCalledWith"
                 | "toHaveBeenCalledTimes"
+                | "toHaveBeenCalledOnce"
                 | "toHaveBeenLastCalledWith"
                 | "toHaveBeenNthCalledWith"
                 | "equal"
@@ -866,12 +1211,17 @@ fn is_exact(name: &str) -> bool {
 /// Splits code into its parts, without its comments.
 fn split(language: Language, code: &str) -> Vec<Part> {
     let mut parts = Vec::new();
+    // Where the line ends that a mark has no second one on: the next marks
+    // like it on that line have none either.
+    let mut lone = BTreeMap::new();
     let mut rest = code;
     while let Some(first) = rest.chars().next() {
         let mut length = first.len_utf8();
+        let here = code.len() - rest.len();
+        let known = lone.get(&first).is_some_and(|end| *end > here);
         if let Some(comment) = comment(language, rest) {
             length = comment;
-        } else if let Some(end) = quoted(language, rest) {
+        } else if let Some(end) = (!known).then(|| quoted(language, rest)).flatten() {
             length = end;
             let value = rest.get(..end).unwrap_or(rest);
             parts.push(Part::Value(one_quote(language, value)));
@@ -897,6 +1247,9 @@ fn split(language: Language, code: &str) -> Vec<Part> {
             parts.push(Part::End);
         } else if !first.is_whitespace() {
             parts.push(Part::Sign(first));
+            if matches!(first, '"' | '\'') && language != Language::Rust && !known {
+                lone.insert(first, here + rest.find('\n').unwrap_or(rest.len()));
+            }
         }
         rest = rest.get(length..).unwrap_or_default();
     }
@@ -953,7 +1306,8 @@ fn pattern(language: Language, before: &[Part], code: &str) -> Option<usize> {
         return None;
     }
     let (mut escaped, mut class) = (false, false);
-    for (at, c) in code.char_indices().skip(1) {
+    // One this long is nobody's.
+    for (at, c) in code.char_indices().skip(1).take(1000) {
         match c {
             '\n' => return None,
             _ if escaped => escaped = false,
@@ -998,7 +1352,9 @@ fn quoted(language: Language, code: &str) -> Option<usize> {
             let mut inside = code.char_indices().skip(1);
             let (_, c) = inside.next()?;
             if c == '\\' {
-                return ends_at(code, '\'', false);
+                // The longest is `'\u{10ffff}'`.
+                let most = code.char_indices().nth(12).map_or(code.len(), |(at, _)| at);
+                return ends_at(code.get(..most)?, '\'', false);
             }
             let (end, close) = inside.next()?;
             return (close == '\'').then_some(end + 1);
@@ -1063,6 +1419,9 @@ mod tests {
         };
         if note == OTHER {
             return String::from("value");
+        }
+        if note == OPPOSITE {
+            return String::from("opposite");
         }
         let list = note.strip_prefix("This edit checks less than before: ");
         let list = list.and_then(|list| list.strip_suffix(&format!(". {LESS}")));
@@ -1193,6 +1552,616 @@ mod tests {
         );
     }
 
+    /// #935: it checks as much as before, and that's what makes it easy to
+    /// miss, so it has words of its own.
+    #[test]
+    fn a_check_turned_into_its_opposite_is_told() {
+        each(
+            "rs",
+            "opposite",
+            &[
+                ("assert!(ok);", "assert!(!ok);"),
+                ("assert!(!ok, \"why\");", "assert!(ok, \"not\");"),
+                ("assert!(a.is_ok());", "assert!(a.is_err());"),
+                ("assert!(a.is_none());", "assert!(a.is_some());"),
+                ("assert_eq!(a, None);", "assert!(a.is_some());"),
+                ("assert_eq!(a, 3);", "assert_ne!(a, 3);"),
+                ("assert!(a == 3);", "assert!(a != 3);"),
+                ("assert_eq!(a, 3);", "assert!(a != 3);"),
+                ("assert!((a && b));", "assert!(!(a && b));"),
+                ("assert!(a.is_empty());", "assert!(a.len() > 0);"),
+                ("assert_eq!(a, [0u8; 0]);", "assert_ne!(a, [0u8; 0]);"),
+                ("assert!(matches!(a, B));", "assert!(!matches!(a, B));"),
+                (
+                    "assert!(matches!(a, B | C));",
+                    "assert!(!matches!(a, B | C));",
+                ),
+                ("assert_eq!(a, Ok(()));", "assert!(a.is_err());"),
+                ("assert_eq!(a, true);", "assert!(!a);"),
+                (
+                    "assert!(a.contains(\"b\"));",
+                    "assert!(!a.contains(\"b\"));",
+                ),
+                // Where it was, beside checks that stay.
+                (
+                    "assert!(b); assert!(ok); assert!(c);",
+                    "assert!(b); assert!(!ok); assert!(d); assert!(c);",
+                ),
+                ("assert!(ok); assert!(ok);", "assert!(ok); assert!(!ok);"),
+                ("assert!((a == 3));", "assert!(a != 3);"),
+            ],
+        );
+        each(
+            "py",
+            "opposite",
+            &[
+                ("self.assertTrue(ok)", "self.assertFalse(ok)"),
+                ("self.assertTrue(ok)", "self.assertTrue(not ok)"),
+                ("assert ok, 'why'", "assert not ok"),
+                ("assert a == 3", "assert a != 3"),
+                ("assert a == 3", "assert not a == 3"),
+                ("assert a is B", "assert a is not B"),
+                ("assert 'b' in a", "assert 'b' not in a"),
+                ("assert a == []", "assert a"),
+                ("self.assertEqual(a, 3)", "self.assertNotEqual(a, 3)"),
+                ("self.assertIn(a, b)", "self.assertNotIn(a, b)"),
+                ("self.assertIsNone(a)", "self.assertIsNotNone(a)"),
+                ("self.assertRegex(a, 'b')", "self.assertNotRegex(a, 'b')"),
+                ("a.b.assert_called()", "a.b.assert_not_called()"),
+                ("assert a.called", "a.assert_not_called()"),
+            ],
+        );
+        each(
+            "ts",
+            "opposite",
+            &[
+                ("expect(a).toBe(3)", "expect(a).not.toBe(3)"),
+                ("expect(a).toBeTruthy()", "expect(a).toBeFalsy()"),
+                ("expect(a).toBeTruthy()", "expect(a).toBe(false)"),
+                ("expect(a).toBe(true)", "expect(!a).toBe(true)"),
+                ("expect(a).toBeDefined()", "expect(a).toBeUndefined()"),
+                ("expect(a).toBeNull()", "expect(a).not.toBeNull()"),
+                ("expect(a).toContain('b')", "expect(a).not.toContain('b')"),
+                ("expect(a).to.equal(3)", "expect(a).to.not.equal(3)"),
+                ("expect(a).toMatch(/b/)", "expect(a).not.toMatch(/b/)"),
+                (
+                    "expect(a).toHaveBeenCalled()",
+                    "expect(a).not.toHaveBeenCalled()",
+                ),
+                ("assert(a);", "assert(!a);"),
+                ("assert.ok(a === 3);", "assert.ok(a !== 3);"),
+                ("assert.equal(a, 3);", "assert.notEqual(a, 3);"),
+                ("assert.isTrue(a);", "assert.isFalse(a);"),
+                ("assert.isNull(a);", "assert.isNotNull(a);"),
+                ("assert.throws(f);", "assert.doesNotThrow(f);"),
+                ("assert.match(a, /b/);", "assert.doesNotMatch(a, /b/);"),
+                ("assert.include(a, 'b');", "assert.notInclude(a, 'b');"),
+            ],
+        );
+    }
+
+    /// What isn't surely the opposite of the same thing isn't called one.
+    #[test]
+    fn what_only_looks_like_the_opposite_is_not_told_as_one() {
+        each(
+            "rs",
+            "",
+            &[
+                ("assert!(a.is_ok());", "assert!(b.is_err());"),
+                ("assert!(a && b);", "assert!(!a && b);"),
+                ("assert!(!a == b);", "assert!(a == b);"),
+                ("assert!(a(\"b\"));", "assert!(!a(\"c\"));"),
+                ("assert!(ok); assert!(!no);", "assert!(!no); assert!(ok);"),
+                // The same name in a test that came after.
+                (
+                    "assert!(!ok); assert!(b);",
+                    "assert!(c); assert!(b); assert!(ok);",
+                ),
+                ("assert!(", "assert!(!"),
+            ],
+        );
+        each(
+            "rs",
+            "value",
+            &[("assert_eq!(a, true);", "assert_eq!(a, false);")],
+        );
+        each(
+            "py",
+            "",
+            &[
+                ("a.assert_called()", "b.assert_not_called()"),
+                ("a.c.assert_called()", "b.c.assert_not_called()"),
+                ("a.b().assert_called()", "a.c().assert_not_called()"),
+                ("assert a or b", "assert not a or b"),
+                ("assert a if b else c", "assert not a if b else c"),
+                ("assert a < b", "assert a >= b"),
+            ],
+        );
+        each(
+            "ts",
+            "",
+            &[
+                ("expect(a).toBeTruthy()", "expect(b).toBeFalsy()"),
+                ("assert(a ? b : c);", "assert(!a ? b : c);"),
+                ("expect(a).resolves.toBeNull()", "expect(a).not.toBeNull()"),
+            ],
+        );
+        each(
+            "ts",
+            "value",
+            &[("expect(a).toBe(true)", "expect(a).toBe(false)")],
+        );
+        // An edit that stops there: more may come after.
+        each("ts", "opposite", &[("expect(a)", "expect(a).not")]);
+        // One gone is said first.
+        each(
+            "rs",
+            "1 check fewer",
+            &[("assert!(a); assert!(b);", "assert!(!a);")],
+        );
+        // One turned round makes up for no other.
+        each(
+            "rs",
+            "a check is looser than it was",
+            &[
+                (
+                    "assert_ne!(a, 1); assert_eq!(b, 5);",
+                    "assert_eq!(a, 1); assert!(b > 0);",
+                ),
+                (
+                    "assert_eq!(a, 1); assert_eq!(a, 2);",
+                    "assert_eq!(a, 3); assert!(b);",
+                ),
+            ],
+        );
+    }
+
+    /// #935: any text at all is enough for a check that asked for a word in it.
+    #[test]
+    fn a_part_no_longer_asked_for_is_told() {
+        let less = "a check is looser than it was";
+        each(
+            "rs",
+            less,
+            &[
+                ("assert!(a.contains(\"b\"));", "assert!(!a.is_empty());"),
+                ("assert!(a.contains(\"b\"));", "assert!(a.len() > 0);"),
+                ("assert!(a.contains(&b));", "assert!(a.len() >= 1);"),
+                ("assert!(a.contains(&3));", "assert_ne!(a.len(), 0);"),
+                (
+                    "assert!(a.b().contains(\"c\"), \"d\");",
+                    "assert!(!a.b().is_empty());",
+                ),
+                ("assert!(a.contains(&3));", "assert!(a.is_some());"),
+            ],
+        );
+        each(
+            "py",
+            less,
+            &[
+                ("assert 'disk full' in out", "assert out"),
+                ("assert 'disk full' in out, 'why'", "assert len(out) > 0"),
+                ("assert 'b' in a.c", "assert a.c is not None"),
+                ("assert 'b' in a", "assert a != ''"),
+                ("self.assertIn('b', a)", "self.assertTrue(a)"),
+                ("self.assertIn('b', a)", "self.assertIsNotNone(a)"),
+            ],
+        );
+        each(
+            "ts",
+            less,
+            &[
+                ("expect(a).toContain('b')", "expect(a).toBeTruthy()"),
+                ("expect(a).toContain('b')", "expect(a).toBeDefined()"),
+                ("expect(a).toContain('b')", "expect(a).not.toBe('')"),
+                ("assert(a.includes('b'));", "assert(a);"),
+                ("assert.include(a, 'b');", "assert(a.length > 0);"),
+                (
+                    "expect(a.includes('b')).toBe(true)",
+                    "expect(a).toBeTruthy()",
+                ),
+            ],
+        );
+        each(
+            "py",
+            "",
+            &[
+                // Of something else, or asked for in another way.
+                ("assert 'b' in a", "assert c"),
+                ("assert 'b' in a", "assert 'b' in c"),
+                ("assert 'b' in a", "assert a.startswith('b')"),
+                ("assert 'b' in a", "assert not a"),
+                ("assert 'b' not in a", "assert a"),
+                ("assert 'b' in a or c", "assert a"),
+                (
+                    "assert 'b' in a\nassert c",
+                    "assert a\nassert a.count('b') == 1",
+                ),
+                ("assert 'b' in a", "assert a\nassert a[0] == c"),
+                ("assert a", "assert 'b' in a"),
+                ("assert any('b' in c for c in a)", "assert a"),
+            ],
+        );
+        each(
+            "rs",
+            "",
+            &[
+                ("assert!(!a.contains(\"b\"));", "assert!(!a.is_empty());"),
+                (
+                    "assert!(a.contains(\"b\"));",
+                    "assert!(a.starts_with(\"c\"));",
+                ),
+                ("assert!(a.contains(\"b\"));", "assert!(a.is_empty());"),
+                ("assert!(a.contains(b, c));", "assert!(!a.is_empty());"),
+            ],
+        );
+    }
+
+    /// #935: the same thing asked for in other words is as much, and what's
+    /// a little less isn't the same.
+    #[test]
+    fn the_same_check_in_other_words_says_nothing() {
+        each(
+            "py",
+            "",
+            &[
+                ("assert m.call_count == 1", "m.assert_called_once()"),
+                (
+                    "self.assertEqual(m.call_count, 1)",
+                    "m.assert_called_once()",
+                ),
+                ("assert len(m.mock_calls) == 1", "m.assert_called_once()"),
+                ("assert m.call_count == 0", "m.assert_not_called()"),
+                ("assert a == []", "assert not a"),
+                ("assert a == {}", "assert len(a) == 0"),
+                ("self.assertEqual(a, [])", "self.assertFalse(a)"),
+                ("assert [] == a", "assert not a"),
+            ],
+        );
+        each(
+            "ts",
+            "",
+            &[
+                (
+                    "expect(a).toHaveBeenCalledTimes(1)",
+                    "expect(a).toHaveBeenCalledOnce()",
+                ),
+                ("expect(a).toBeCalledTimes(0)", "expect(a).not.toBeCalled()"),
+                ("expect(a).toEqual([])", "expect(a).toHaveLength(0)"),
+                ("expect(a).toStrictEqual([])", "expect(a.length).toBe(0)"),
+                ("assert.deepEqual(a, []);", "assert(a.length === 0);"),
+                ("assert.deepEqual(a, []);", "assert(!a.length);"),
+            ],
+        );
+        each(
+            "rs",
+            "",
+            &[
+                ("assert_eq!(a, vec![]);", "assert!(a.is_empty());"),
+                ("assert_eq!(a, &[]);", "assert!(a.is_empty());"),
+                ("assert_eq!(a, Vec::<B>::new());", "assert!(a.is_empty());"),
+                ("assert_eq!(String::new(), a);", "assert!(a.is_empty());"),
+                ("assert_eq!(a, Vec::new());", "assert!(b.is_empty());"),
+                ("assert_eq!(a, Ok(()));", "assert!(a.is_ok());"),
+                ("assert_eq!(a, Ok(()));", "assert!(matches!(a, Ok(_)));"),
+                ("assert_eq!(a, vec![]);", "assert_eq!(a, Vec::new());"),
+                ("assert_eq!(a, \"\");", "assert_eq!(a, String::new());"),
+                ("assert_eq!(a, Ok(()));", "assert!(b.is_ok());"),
+            ],
+        );
+        let less = "a check is looser than it was";
+        each(
+            "rs",
+            less,
+            &[
+                ("assert_eq!(a, Ok(5));", "assert!(a.is_ok());"),
+                ("assert_eq!(a, vec![1]);", "assert!(!a.is_empty());"),
+                ("assert_eq!(a, Err(()));", "assert!(a.is_err());"),
+                ("assert_eq!(a, Vec::from(b));", "assert!(a.is_empty());"),
+                (
+                    "assert_eq!(a, String::from(b) + &c::new());",
+                    "assert!(a.is_empty());",
+                ),
+                ("assert_eq!(a, ());", "assert!(b.is_empty());"),
+            ],
+        );
+        each(
+            "py",
+            less,
+            &[
+                ("assert m.call_count == 1", "m.assert_called()"),
+                ("m.assert_called_once_with(1)", "m.assert_called_once()"),
+                ("assert a == [1]", "assert a"),
+            ],
+        );
+        each(
+            "ts",
+            less,
+            &[
+                (
+                    "expect(a).toHaveBeenCalledOnce()",
+                    "expect(a).toHaveBeenCalled()",
+                ),
+                ("expect(a).toEqual([])", "expect(a).toBeDefined()"),
+            ],
+        );
+    }
+
+    /// Another number of times, or nothing where there was something, is
+    /// another value and no looser check.
+    #[test]
+    fn another_number_of_times_is_another_value() {
+        each(
+            "py",
+            "value",
+            &[
+                ("assert m.call_count == 2", "m.assert_called_once()"),
+                ("m.assert_called_once()", "m.assert_not_called()"),
+                ("m(1).assert_called_once()", "m(1).assert_not_called()"),
+                ("assert len(a) == 3", "assert len(a) == 0"),
+            ],
+        );
+        each(
+            "ts",
+            "value",
+            &[
+                (
+                    "expect(a).toHaveBeenCalledTimes(2)",
+                    "expect(a).toHaveBeenCalledOnce()",
+                ),
+                ("expect(a).toBe('b')", "expect(a).toBe(null)"),
+            ],
+        );
+        each(
+            "py",
+            "",
+            &[
+                ("assert m.call_count == 2", "n.assert_called_once()"),
+                ("m[0].assert_called_once()", "n.assert_not_called()"),
+                ("f().assert_called_once()", "(g).assert_not_called()"),
+                ("(f).assert_called_once()", "(g).assert_not_called()"),
+                ("m.assert_called()", "m.assert_called_once()"),
+            ],
+        );
+        // One further on is new, where more came than went.
+        each(
+            "rs",
+            "",
+            &[(
+                "assert_eq!(a, 1); assert!(b);",
+                "assert!(c); assert!(b); assert_eq!(a, 2);",
+            )],
+        );
+    }
+
+    /// TypeScript's type arguments check nothing when the test runs, and hide
+    /// nothing either.
+    #[test]
+    fn type_arguments_are_left_out() {
+        for (code, shows) in [
+            ("a.b<C>(d)", "a . b ( d )"),
+            ("a<B<C>, D[]>(d)", "a ( d )"),
+            ("a<(b: C) => D>(d)", "a ( d )"),
+            ("a<{ b: 'c' | 'd' }>(d)", "a ( d )"),
+            ("a < b && c > (d)", "a < b & & c > ( d )"),
+            ("a < b || c > (d)", "a < b | | c > ( d )"),
+            ("a < b + 1 > (d)", "a < b + <1> > ( d )"),
+            ("a < b > c", "a < b > c"),
+            ("(<b>(c)", "( < b > ( c )"),
+            ("a<b", "a < b"),
+        ] {
+            let mut read = Parts::of(split(Language::Script, code));
+            read.types();
+            assert_eq!(shown(&read), shows, "{code}");
+        }
+        each(
+            "ts",
+            "value",
+            &[
+                (
+                    "expect(a).toEqual<B>({ c: 1 })",
+                    "expect(a).toEqual<B>({ c: 2 })",
+                ),
+                ("expect<B>(a).toBe(1)", "expect<B>(a).toBe(2)"),
+                (
+                    "assert.deepEqual<B, C>(a, 1);",
+                    "assert.deepEqual<B, C>(a, 2);",
+                ),
+            ],
+        );
+        each(
+            "ts",
+            "",
+            &[
+                ("expect(a).toEqual<B>(c)", "expect(a).toEqual(c)"),
+                ("expect(a).toEqual<B>(1)", "expect(a).toEqual<C>(1)"),
+            ],
+        );
+        each(
+            "ts",
+            "a check is looser than it was",
+            &[("expect(a).toEqual<B>(1)", "expect(a).toBeDefined()")],
+        );
+    }
+
+    /// #935: a row taken out of a table is a case less, though every check is
+    /// still there.
+    #[test]
+    fn a_row_taken_out_of_a_table_is_told() {
+        each(
+            "rs",
+            "1 case fewer",
+            &[
+                ("#[case(1)]\n#[case(2)]", "#[case(1)]"),
+                ("#[case(1)]\n", ""),
+                (
+                    "#[rstest]\n#[case::a(1)]\n#[case::b(2)]\nfn a(#[case] b: u8) {}",
+                    "#[rstest]\n#[case::a(1)]\nfn a(#[case] b: u8) {}",
+                ),
+                (
+                    "for (a, b) in [(1, 2), (3, 4)] { assert_eq!(a, b); }",
+                    "for (a, b) in [(1, 2)] { assert_eq!(a, b); }",
+                ),
+                (
+                    "for a in &vec![1, 2,].iter() { let b = c; assert!(a); }",
+                    "for a in &vec![1,].iter() { let b = c; assert!(a); }",
+                ),
+            ],
+        );
+        each(
+            "py",
+            "2 cases fewer",
+            &[
+                (
+                    "@pytest.mark.parametrize('a, b', [(1, 2), (3, 4), (5, 6)])",
+                    "@pytest.mark.parametrize('a, b', [(1, 2)])",
+                ),
+                (
+                    "@pytest.mark.parametrize('a', argvalues=(1, 2, 3), ids=['b'])",
+                    "@pytest.mark.parametrize('a', argvalues=(1,), ids=['b'])",
+                ),
+                (
+                    "@pytest.mark.parametrize(\n    'a',\n    [\n        1,\n        2,\n        3,\n    ],\n)",
+                    "@pytest.mark.parametrize(\n    'a',\n    [\n        1,\n    ],\n)",
+                ),
+                (
+                    "for a in [1, 2, 3]:\n    self.assertTrue(a)",
+                    "for a in [1]:\n    self.assertTrue(a)",
+                ),
+                (
+                    "for a in (1, 2, 3):\n    with self.subTest(a):\n        b(a)",
+                    "for a in (1,):\n    with self.subTest(a):\n        b(a)",
+                ),
+            ],
+        );
+        each(
+            "ts",
+            "1 case fewer",
+            &[
+                ("it.each([1, 2])('a', f)", "it.each([1])('a', f)"),
+                (
+                    "test.only.each<B>([[1, 2], [3]])('a', f)",
+                    "test.only.each<B>([[3]])('a', f)",
+                ),
+                (
+                    "for (const [a, b] of [[1, 2], [3, 4]]) { expect(a).toBe(b); }",
+                    "for (const [a, b] of [[1, 2]]) { expect(a).toBe(b); }",
+                ),
+            ],
+        );
+    }
+
+    /// Where the rows went, or how many there are, isn't always known.
+    #[test]
+    fn a_table_that_is_written_another_way_says_nothing() {
+        each(
+            "rs",
+            "",
+            &[
+                ("#[case] a: u8", "a: u8"),
+                ("#[a::case(1)]", ""),
+                (
+                    "#[rstest]\n#[case(1)]\n#[case(2)]\nfn a() {}",
+                    "#[rstest]\nfn a() {}",
+                ),
+                ("#[case(1)]\n#[case(2)]", "#[case(1)]\n#[test]\nfn b() {}"),
+                ("#[case(1)]\n#[case(2)]", "#[case(1)]\nassert!(b);"),
+                (
+                    "for a in [1, 2] { assert!(a); }",
+                    "for a in 0..9 { assert!(a); }",
+                ),
+                (
+                    "for a in 0..9 { assert!(a); } for a in [1, 2] { assert!(b); }",
+                    "for a in 0..9 { assert!(a); } for a in [1] { assert!(b); }",
+                ),
+                (
+                    "for a in [1, 2] { assert!(a); }",
+                    "for a in [1].into_iter().chain(b) { assert!(a); }",
+                ),
+                (
+                    "for a in [1, 2] { assert!(a); }",
+                    "for a in [b; 9] { assert!(a); }",
+                ),
+                ("for a in [1, 2] { b(a); }", "for a in [1] { b(a); }"),
+                ("for a in [1, 2] { assert!(a); }", "assert!(a);"),
+                (
+                    "for a in [1, 2] { assert!(a); }",
+                    "for a in [3, 4] { assert!(a); }",
+                ),
+                ("impl A for B { f([1, 2]); }", "impl A for B { f([1]); }"),
+            ],
+        );
+        each(
+            "py",
+            "",
+            &[
+                ("@a.parametrize('a', [1, 2])", "@a.parametrize('a', [*B])"),
+                ("@a.parametrize('a', [1, 2])", "@a.parametrize('a', B)"),
+                (
+                    "@a.parametrize('a', [1, 2])",
+                    "@a.parametrize('a', [1] + B)",
+                ),
+                (
+                    "@a.parametrize('a', [1, 2])",
+                    "@a.parametrize('a', [b for b in C])",
+                ),
+                (
+                    "for a in [1, 2]:\n    b(a)\nassert c",
+                    "for a in [1]:\n    b(a)\nassert c",
+                ),
+                ("a = [b(c) for c in [1, 2]]", "a = [b(c) for c in [1]]"),
+            ],
+        );
+        each(
+            "ts",
+            "",
+            &[
+                ("it.each([1, 2])('a', f)", "it.each([...B])('a', f)"),
+                ("it.each([1, 2])('a', f)", "it.each`a`('a', f)"),
+                (
+                    "it.each([1, 2])('a', f); it.each`a`('b', f);",
+                    "it.each([1])('a', f); it.each`b`('b', f);",
+                ),
+                (
+                    "it.each([1, 2])('a', f); B.forEach(f);",
+                    "it.each([1])('a', f); g(B);",
+                ),
+                ("a.each([1, 2])", "a.each([1])"),
+                (
+                    "it.each([1, 2])('a', f)",
+                    "it.each([1])('a', f); B.forEach(f);",
+                ),
+                (
+                    "for (let a = 1; a < 2; a++) { expect(a); }",
+                    "for (;;) { expect(a); }",
+                ),
+            ],
+        );
+    }
+
+    /// A file written to be slow to read is read all the same, and soon: what
+    /// took a minute here is far under a second.
+    #[test]
+    fn a_long_and_odd_file_is_read_soon() {
+        let began = std::time::Instant::now();
+        for unit in [
+            "(",
+            "\\'",
+            "'\\",
+            "(/[",
+            "a::<",
+            "a<",
+            "for a in [",
+            "#[cfg_attr(",
+        ] {
+            let code = unit.repeat(65_536 / unit.len());
+            for path in ["test/a.rs", "test/a.py", "test/a.js"] {
+                assert_eq!(note(path, &code, "", 1), None, "{path}: {unit}");
+            }
+        }
+        assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+    }
+
     /// The parts of `code`, with each value in `<…>`.
     fn shown(parts: &Parts) -> String {
         let shown = parts.0.iter().map(|part| match part {
@@ -1207,7 +2176,7 @@ mod tests {
     /// Asserts how each piece of code is split.
     fn splits(language: Language, pieces: &[(&str, &str)]) {
         for (code, parts) in pieces {
-            assert_eq!(shown(&Parts(split(language, code))), *parts, "{code}");
+            assert_eq!(shown(&Parts::of(split(language, code))), *parts, "{code}");
         }
     }
 
@@ -1286,7 +2255,7 @@ mod tests {
             ("a < b, c > d", "a < b , c > d"),
             ("a::<B", "a : : < B"),
         ] {
-            let mut read = Parts(split(Language::Rust, code));
+            let mut read = Parts::of(split(Language::Rust, code));
             read.generics();
             assert_eq!(shown(&read), shows, "{code}");
         }
@@ -1303,7 +2272,7 @@ mod tests {
             ("c.assert (a)", "c . assert ( a )"),
             ("assert (a", "assert ( a"),
         ] {
-            let mut read = Parts(split(Language::Python, code));
+            let mut read = Parts::of(split(Language::Python, code));
             read.bare_asserts();
             assert_eq!(shown(&read), bare, "{code}");
         }
@@ -1482,9 +2451,9 @@ mod tests {
                 ("self.assertEqual(a, 3)", "self.assertNotEqual(a, 0)"),
                 ("self.assertEqual(a, 3)", "self.assertGreaterEqual(a, 3)"),
                 ("assert a == 3", "assert a"),
-                ("assert a == 3", "assert a != 3"),
+                ("assert a == 3", "assert a != 4"),
                 ("assert a == 3", "assert a == 3 or b"),
-                ("assert a is B", "assert a is not B"),
+                ("assert a is B", "assert a is not C"),
                 ("assert (\n    a(1) == 3\n)", "assert a(1)"),
                 ("assert a == 3, 'one'", "assert (a == 3, 'one')"),
                 ("assert (\n    a(1) == 3\n)", "assert (a(1) > 0)"),
@@ -1856,6 +2825,9 @@ mod tests {
             let gone = new.replace(after, "");
             assert_eq!(said("a.test.tsx", &new, &gone), "1 check fewer", "{new}");
         }
+        let lone = "a(<p>Don't</p>);\nexpect(b).toBe('c');";
+        let other = lone.replace("'c'", "'d'");
+        assert_eq!(said("a.test.tsx", lone, &other), "value");
     }
 
     #[test]
@@ -1923,6 +2895,7 @@ mod tests {
         assert!(!made.has("/workspace/a.py"));
         made.add("/workspace/./a.py");
         assert!(made.has("/workspace/a.py") && made.has("/workspace//a.py"));
+        assert!(made.has("a.py") && made.has("./a.py") && !made.has("/a.py"));
         assert!(!made.has("/workspace/b/a.py"));
     }
 }
