@@ -52,6 +52,8 @@ export interface MarkdownDocument {
     reread?: boolean;
     /** How a run of the read view's text is shown, when not as itself (memory: its hidden characters). */
     reveal?: (text: string) => Node;
+    /** What the read view shows under each of the source's bullets, by its place (memory: where it came from). Not part of the file. */
+    underBullets?(content: string): (index: number) => Node | null;
 }
 /** Direct Markdown editing with a read view. Unsaved drafts survive closing/switching in this session. */
 export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument): {
@@ -89,7 +91,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
             label: string;
         }[] = [
             { id: 'bold', text: 'B', label: 'Bold' }, { id: 'italic', text: 'I', label: 'Italic' },
-            { id: 'h1', text: 'H1', label: 'Heading 1' }, { id: 'h2', text: 'H2', label: 'Heading 2' }, { id: 'h3', text: 'H3', label: 'Heading 3' },
+            { id: 'h1', text: 'H1', label: 'Heading 1 (H1)' }, { id: 'h2', text: 'H2', label: 'Heading 2 (H2)' }, { id: 'h3', text: 'H3', label: 'Heading 3 (H3)' },
             { id: 'bullet', text: '• ≡', label: 'Bulleted list' }, { id: 'number', text: '1 ≡', label: 'Numbered list' },
         ];
         const tools = h('div', { class: 'format-buttons' });
@@ -106,6 +108,9 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
                 input?.setSelectionRange(next.start, next.end);
             }, { variant: 'ghost', className: `format-${format.id}`, disabled: saving });
             control.setAttribute('aria-label', format.label);
+            // B, I and the lists' marks are pictures of what they do, not words.
+            if (!format.label.endsWith(`(${format.text})`))
+                control.replaceChildren(h('span', { 'aria-hidden': 'true' }, format.text));
             control.dataset['tooltip'] = format.label;
             control.addEventListener('pointerdown', (event) => { remember(); event.preventDefault(); });
             tools.append(control);
@@ -157,7 +162,7 @@ export function createMarkdownEditor(ctx: AppContext, document: MarkdownDocument
         }
         else {
             input = null;
-            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}) }));
+            paper.append(markdown(document.shown ? document.shown(draft.value) : draft.value, true, { openArtifact: (id) => ctx.openArtifact(id), ...(document.reveal ? { reveal: document.reveal } : {}), ...(document.underBullets ? { underBullet: document.underBullets(draft.value) } : {}) }));
         }
         root.replaceChildren(paper);
     };

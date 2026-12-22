@@ -5,7 +5,7 @@ import { button } from '../../components/ui.js';
 import type { SkillState } from '../../protocol/models.js';
 import type { SettingsNavigation } from './settings-navigation.js';
 // The signer's words are shown with any hidden character revealed, as an approval's are.
-import { revealedValue } from '../approvals/fields.js';
+import { revealedText, revealedValue } from '../approvals/fields.js';
 /** Where a skill stands, in the owner's words. */
 const STATES: Readonly<Record<SkillState, string>> = {
     enabled: 'Enabled',
@@ -68,7 +68,7 @@ export function skillsTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement
         return detail(ctx, nav);
     const group = h('div', { class: 'settings-group reference-list skills-list' });
     for (const skill of ctx.state.skills) {
-        const row = h('button', { type: 'button', class: 'reference-setting-row skill-row', 'aria-label': `Review ${skill.name}`, 'data-skill': skill.name, 'data-state': skill.state }, h('span', { class: 'website-icon' }, icon(skill.state === 'changed' ? 'warning' : 'spark', 18)), h('span', { class: 'setting-row-copy' }, revealedValue(skill.name), h('span', { class: 'setting-description' }, `${STATES[skill.state]} · `, revealedValue(skill.version))), icon('chevron', 16));
+        const row = h('button', { type: 'button', class: 'reference-setting-row skill-row', 'aria-label': `Review ${skill.name}`, 'aria-description': `${STATES[skill.state]}. ${revealedText(skill.version)}`, 'data-skill': skill.name, 'data-state': skill.state }, h('span', { class: 'website-icon' }, icon(skill.state === 'changed' ? 'warning' : 'spark', 18)), h('span', { class: 'setting-row-copy' }, revealedValue(skill.name), h('span', { class: 'setting-description' }, `${STATES[skill.state]} · `, revealedValue(skill.version))), icon('chevron', 16));
         row.addEventListener('click', () => nav.open('skill', skill.name));
         group.append(row);
     }

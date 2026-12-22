@@ -3333,13 +3333,9 @@ mod tests {
             let Reply::Refused { reason } = reply else {
                 unreachable!("not refused: {held:?}")
             };
-            assert!(
-                reason.starts_with(
-                    "the vendor key stored as the secret harness-claude-code can't be sent"
-                ),
-                "{reason}"
-            );
-            assert!(!reason.contains("sk-zq-7"), "{reason}");
+            let names = "the vendor key stored as the secret harness-claude-code can't be sent";
+            assert!(reason.starts_with(names), "it doesn't say which");
+            assert!(!reason.contains("sk-zq-7"), "it says what it holds");
         }
     }
 

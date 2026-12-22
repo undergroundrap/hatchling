@@ -114,7 +114,7 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
     if (!forgotten.entries.length)
         return;
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
-    page.append(h('h2', { class: 'idea-section-title' }, 'Forgotten by the agent'), h('p', { class: 'muted' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
+    page.append(h('h2', { class: 'idea-section-title', id: FORGOTTEN_ID, tabindex: -1 }, 'Forgotten by the agent'), h('p', { class: 'muted' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
     for (const entry of forgotten.entries) {
         const restore = (): void => {
             if (restoring.has(entry.id))
@@ -126,6 +126,8 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
         page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', restore, { variant: 'ghost', disabled: restoring.has(entry.id) }))));
     }
 }
+/** The heading of what the agent forgot, for Settings to lead to. */
+export const FORGOTTEN_ID = 'memory-forgotten';
 /** The forgotten memories with a restore on its way: their button waits for the answer, so a second click can't send a second restore. */
 const restoring = new Set<string>();
 /**

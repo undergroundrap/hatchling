@@ -101,6 +101,8 @@ function whyFailed(task: Task): HTMLElement[] {
 export function browserMessageCard(ctx: AppContext, task: Task): HTMLElement {
     const card = h('article', { class: `chat-browser-card state-${task.state}`, 'aria-label': 'Browser session card', 'data-task-id': task.id }, h('header', {}, h('span', { class: `browser-card-glyph ${task.state === 'running' && task.controller === 'agent' ? 'is-live' : ''}` }, icon('globe', 22)), h('div', {}, h('strong', {}, 'Browser'), h('p', {}, browserLabel(task)))));
     const preview = h('button', { type: 'button', class: 'browser-thumbnail', 'aria-label': 'Expand browser preview' }, browserFrame(task, true, ctx.state.mode === 'scripted'));
+    // A picture of the page: its words aren't the button's.
+    preview.firstElementChild?.setAttribute('aria-hidden', 'true');
     preview.addEventListener('click', () => ctx.openBrowser(task.id));
     card.append(...whyFailed(task), preview, button(terminal(task) ? 'Open preview' : 'Open browser', () => ctx.openBrowser(task.id), { className: 'open-browser-button' }));
     return card;
@@ -153,7 +155,7 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
         if (header)
             replacePreservingFocus(header, status, actions);
         const tabs = h('div', { class: 'browser-session-tabs' }, h('span', {}, icon('globe', 14), task.site), h('small', {}, ctx.state.mode === 'scripted' ? 'Scripted preview' : 'Live view'));
-        const viewport = h('div', { class: 'browser-session-stage', tabindex: 0, 'aria-label': 'Browser preview screen' }, browserFrame(task, false, ctx.state.mode === 'scripted'));
+        const viewport = h('div', { class: 'browser-session-stage', role: 'group', tabindex: 0, 'aria-label': 'Browser preview screen' }, browserFrame(task, false, ctx.state.mode === 'scripted'));
         if (!stopped && task.controller === 'user' && ctx.state.mode === 'scripted') {
             const tools = h('form', { class: 'local-takeover-controls', 'aria-label': 'Local takeover controls' }, h('strong', {}, 'You have control · local demo'));
             if (task.challenge === 'waiting' || task.challenge === 'persistent')

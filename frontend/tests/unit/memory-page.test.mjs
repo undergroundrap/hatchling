@@ -27,7 +27,7 @@ class FakeElement extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
-const { renderMemory } = await import('../../dist/app/features/memory/memory.js');
+const { FORGOTTEN_ID, renderMemory } = await import('../../dist/app/features/memory/memory.js');
 const { searchRow } = await import('../../dist/app/features/search/search.js');
 const { searchWorkspace } = await import('../../dist/app/features/search/search-model.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -392,6 +392,11 @@ test('what the agent forgot is listed with a way to restore it, and only once re
     }
     // A list it couldn't read is said to be, never "nothing forgotten".
     assert.match(text(page({ forgotten: { kind: 'failed' } }).root), /couldn’t read what the agent forgot/);
+});
+test('the way back to what was forgotten is a place the keyboard can be put, by the id Data controls goes to (#526)', () => {
+    const { root } = page({ forgotten: { kind: 'read', entries: [{ id: 'user/f', body: 'Their cat is Biscuit.', date: 'Forgotten Dec 20, 2026.' }] } });
+    const [place, ...others] = findAll(root, element => element.getAttribute('id') === FORGOTTEN_ID);
+    assert.deepEqual([FORGOTTEN_ID, text(place), place.getAttribute('tabindex'), others], ['memory-forgotten', 'Forgotten by the agent', '-1', []]);
 });
 test('while a restore is on its way, its button waits: a second click sends nothing', async () => {
     const restored = [];

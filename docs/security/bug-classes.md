@@ -116,13 +116,13 @@ A skill's description is its signer's words, and every chat is told the name, ve
 
 **The class:** a secret the agent fetched is pasted into the conversation, so it goes to the model's provider, or it lands in a log.
 
-**In Hatchling:** every secret the vault hands out is redacted from each model request, local or hosted, and a channel's key never reaches a cell or the broker's log.
+**In Hatchling:** no cell can read a secret the vault holds, whatever it's granted, so there's none in what the agent sends its model, and a channel's key never reaches a cell or the broker's log. A request to the model isn't itself checked for a secret that got there another way, such as one you typed into the chat.
 
 | Test | Proves |
 | --- | --- |
 | `a_secret_is_found_percent_encoded_or_as_hex_written_any_way` in [`hatchling-broker/src/output_gate.rs`](../../crates/hatchling-broker/src/output_gate.rs) | A held secret in a reply to a person is redacted percent-encoded in a link, and as hex spaced or punctuated any way (#705). |
-| `a_registered_secret_never_reaches_the_transport` in [`hatchling-model/src/provider.rs`](../../crates/hatchling-model/src/provider.rs) | A held secret, JSON-escaped too, never reaches a model request; it's replaced by `[redacted secret]`. |
-| `cloud_and_local_providers_redact_and_rail_identically` in [`hatchling-agent/tests/model.rs`](../../crates/hatchling-agent/tests/model.rs) | Hosted and local models are redacted the same way. |
+| `a_registered_secret_never_reaches_the_transport` in [`hatchling-model/src/provider.rs`](../../crates/hatchling-model/src/provider.rs) | A secret registered with the model client, JSON-escaped too, never reaches a model request; it's replaced by `[redacted secret]`. The agent holds none, so it registers none. |
+| `cloud_and_local_providers_redact_and_rail_identically` in [`hatchling-agent/tests/model.rs`](../../crates/hatchling-agent/tests/model.rs) | The model client redacts a registered secret for hosted and local models alike. |
 | `no_cell_reachable_reply_carries_key_bytes` in [`hatchling-broker/tests/channel_custody.rs`](../../crates/hatchling-broker/tests/channel_custody.rs) | With logging at its most verbose, no reply and no log line holds any form of the key, and the scan is shown to catch one that does. |
 
 ## Requests to internal services (SSRF)
