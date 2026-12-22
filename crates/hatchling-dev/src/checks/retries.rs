@@ -333,6 +333,8 @@ mod tests {
             // Counted in the arm's block, or in a `matches!`.
             "loop {\nmatch read() {\nErr(Errno::INTR) => { asked += 1; continue; }\nread => return read,\n}\n}",
             "loop {\nmatch read() {\nErr(Errno::INTR) => { if stopped() { return 0; } continue; }\nread => return read,\n}\n}",
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { if stopped() { break; } continue; }\nread => return read,\n}\n}",
+            "loop {\nmatch read() {\nErr(Errno::INTR) => { going()?; continue; }\nread => return read,\n}\n}",
             "loop {\nlet read = read();\nif matches!(read, Err(Errno::INTR) if asked < tries,) { continue; }\nreturn read;\n}",
             "loop {\nlet read = read();\nif matches!(read, Outcome::Interrupted) { continue; }\nreturn read;\n}",
             // It ends there.
@@ -364,6 +366,11 @@ mod tests {
             none
         );
         assert_eq!(unbounded(&format!("#[test]\n{retry}")), none);
+        // A module that's another system's alone is no test's.
+        assert_eq!(
+            unbounded(&format!("#[cfg(unix)]\nmod here {{\n{retry}}}")),
+            Ok(vec![6])
+        );
         assert!(unbounded("fn (").is_err());
     }
 

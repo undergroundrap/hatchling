@@ -181,6 +181,30 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_your_security_writes_only_when_asked() {
+        let root = Path::new("/tmp").join(format!(
+            "hatchling-dev-dispatch-page-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (page, copy) = (
+            root.join(checks::security_page::PAGE),
+            root.join(checks::security_page::COPY),
+        );
+        for file in [&page, &copy] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&page, "# Your security\n\nOne.\n").unwrap();
+        let other = [String::from("--verbose")];
+        assert_eq!(dispatch("your-security", &other, &root).unwrap().len(), 1);
+        assert!(!copy.exists(), "check mode never writes");
+        let write = [String::from("--write")];
+        assert!(dispatch("your-security", &write, &root).unwrap().is_empty());
+        assert!(copy.exists(), "--write writes it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn dispatch_preflight_requires_a_base() {
         // `--root` is pinned against a fixture repository by
         // `tests/preflight.rs`, through the real binary.
