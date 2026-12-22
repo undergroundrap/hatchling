@@ -33,6 +33,7 @@ does not compare them (the toolchain legitimately varies across
 machines; the config file does not exist in the fixture).
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -140,6 +141,8 @@ def reverse_deps(tree: str, member_dirs: dict) -> dict:
 
 
 def main() -> None:
+    # Takes no argument: --help says this, and any other is refused (#1274).
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     member_dirs = members(TREE)
     rdeps = reverse_deps(TREE, member_dirs)
     pkg_hashes = {n: package_hash(d) for n, d in member_dirs.items()}

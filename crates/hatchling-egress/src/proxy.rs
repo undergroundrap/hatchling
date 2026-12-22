@@ -1349,6 +1349,45 @@ mod tests {
         );
     }
 
+    /// A stored credential that a header can't carry goes nowhere: the
+    /// server's one answer is still there for a good one (#959).
+    #[test]
+    fn a_credential_no_header_carries_is_never_sent() {
+        let (live, server) = crate::local::tests::serve_once(OK_REPLY);
+        let destination = format!("localhost:{}", live.port());
+        let entry = format!("local:{destination}");
+        let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for bad in [
+            &b"key\nX-Added: 1"[..],
+            b"key\rX-Added: 1",
+            b"key\r\nX-Added: 1",
+            b"key\0",
+        ] {
+            let proxy = local_proxy(&entry, bad, &lookups);
+            assert!(
+                matches!(
+                    proxy.forward(1000, &get(&proxy, &destination)),
+                    Err(Error::UpstreamFailed)
+                ),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 4);
+        let proxy = local_proxy(&entry, b"good", &lookups);
+        assert_eq!(
+            proxy
+                .forward(1000, &get(&proxy, &destination))
+                .unwrap()
+                .status,
+            200
+        );
+        let seen = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(
+            seen.contains("\r\nAuthorization: Bearer good\r\n"),
+            "{seen}"
+        );
+    }
+
     #[test]
     fn an_empty_credential_is_no_credential() {
         // Nothing listens on either destination: an empty credential is

@@ -29,10 +29,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use hatchling_core::PeerUid;
 use hatchling_isolation::{CellIdentity, Mapping};
 
 use crate::Config;
 use crate::environment as env;
+use crate::room_launch::RoomMissing;
 
 mod stores;
 #[allow(
@@ -200,7 +202,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ),
         ("memory", check_memory(crate::model_window::memory())),
     ];
-    let app = app_grants_said(&lookup).map(|found| ("the app", found));
+    let app = app_said(&lookup, hatchling_sys::uid(), &source).map(|found| ("the app", found));
     let checks: Vec<_> = checks.into_iter().chain(app).collect();
     report(&label, &checks)
 }
@@ -393,12 +395,48 @@ pub(crate) fn service_cell_cgroup() -> Option<String> {
 /// ([`hatchling_sys::cgroup::delegation_problem`]). The service's cgroup
 /// isn't there before the service's first start, nor between the starts
 /// of one that keeps stopping, so one that isn't there is judged by the
-/// tree it will be made in.
+/// tree it will be made in. One that holds another distro's Hatchling is
+/// that one's, and nothing done here gives it back.
 pub(crate) fn cell_limits_problem(parent: Option<&str>) -> Option<(String, &'static str)> {
     let parent = parent?;
+    if another_here(Path::new(parent)) {
+        return Some((String::from(ANOTHER_HERE), ANOTHER_HERE_FIX));
+    }
     hatchling_sys::cgroup::delegation_problem(Path::new(parent))
         .map(|problem| cell_limits_said(parent, &problem))
 }
+
+/// Whether the service's cgroup at `parent` holds a process of another
+/// distro's (#1099): every WSL distro shares one cgroup tree, so their
+/// services have the same cgroup, and the kernel shows this distro a
+/// process it has no number for as 0. The root of the tree is everyone's,
+/// and has no `cgroup.events`.
+fn another_here(parent: &Path) -> bool {
+    if !parent.join("cgroup.events").is_file() {
+        return false;
+    }
+    let mut left = vec![parent.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        let held = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
+        if held.lines().any(|pid| pid == "0") {
+            return true;
+        }
+        left.extend(
+            std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path()),
+        );
+    }
+    false
+}
+
+/// What's wrong where [`another_here`], and what to do.
+const ANOTHER_HERE: &str = "another Hatchling is running on this machine, most likely in another WSL distro, and two can't run at once: this one won't start, or its cells won't";
+const ANOTHER_HERE_FIX: &str =
+    "Stop that one, then run `sudo systemctl restart hatchling` here. Or use that one.";
 
 /// What became of the delegated cgroup, looked at by something that may
 /// put it right ([`cell_limits_restored`]).
@@ -435,11 +473,15 @@ const REAPPLIED_PAUSE: Duration = Duration::from_millis(100);
 /// its settings again gives them back, and nothing is restarted.
 ///
 /// Only `unlock` calls this, as root, at its owner's word. `doctor` only
-/// looks.
+/// looks. A cgroup that another Hatchling holds isn't touched: systemd here
+/// would take that one's controllers.
 pub(crate) fn cell_limits_restored(parent: Option<&str>) -> CellLimits {
     let Some(parent) = parent else {
         return CellLimits::Fine;
     };
+    if another_here(Path::new(parent)) {
+        return CellLimits::Problem(String::from(ANOTHER_HERE), ANOTHER_HERE_FIX);
+    }
     let look = || hatchling_sys::cgroup::delegation_problem(Path::new(parent));
     let (left, back) = restored(
         look(),
@@ -614,64 +656,7 @@ fn cell_limits_found(
 
 /// Whether the Room can start here, for cells with a `cgroup` or without.
 fn check_room(cgroup: bool) -> Finding {
-    let admission = crate::room_launch::read_admission(Path::new(crate::room_launch::RECORD));
-    room_image_said(room_missing([
-        (cfg!(target_arch = "x86_64"), RoomMissing::Arch),
-        (admission.is_ok(), RoomMissing::Admission),
-        (
-            Path::new(crate::room_launch::IMAGE_DIR).is_dir(),
-            RoomMissing::Image,
-        ),
-        (cgroup, RoomMissing::Cgroup),
-    ]))
-}
-
-/// What stops the agent's computer, the Room, starting here (WO-037).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RoomMissing {
-    /// Its supervisor needs `x86_64`.
-    Arch,
-    /// No image is admitted (`/etc/hatchling/room-image.admission`).
-    Admission,
-    /// Its image isn't in place.
-    Image,
-    /// Cells have no cgroup, which it needs.
-    Cgroup,
-}
-
-impl RoomMissing {
-    /// What the owner is told of it.
-    const fn said(self) -> &'static str {
-        match self {
-            Self::Arch => "it needs x86_64 Linux",
-            Self::Admission => "no image is installed (/etc/hatchling/room-image.admission)",
-            Self::Image => "its image isn't in place (/usr/local/share/hatchling/room)",
-            Self::Cgroup => "cells are held by process limits alone, and it needs a cgroup",
-        }
-    }
-
-    /// What the owner can do about it (#584): the installer adds the image
-    /// on Linux as Windows Setup does on Windows, and neither helps a
-    /// machine that isn't `x86_64` or has no cgroup for cells.
-    const fn fix(self) -> &'static str {
-        match self {
-            Self::Arch => {
-                "run Hatchling on an x86_64 machine; the agent itself works here without it"
-            }
-            Self::Admission | Self::Image => {
-                "install a release that has its image, on x86_64: the installer adds it on Linux (docs/install.md), Windows Setup on Windows (docs/windows.md)"
-            }
-            Self::Cgroup => "give cells a cgroup, as the cell limits line above says",
-        }
-    }
-}
-
-/// The first of `checks` that fails, in order: what stops the Room.
-fn room_missing(checks: [(bool, RoomMissing); 4]) -> Option<RoomMissing> {
-    checks
-        .into_iter()
-        .find(|(passed, _)| !passed)
-        .map(|(_, missing)| missing)
+    room_image_said(crate::room_launch::missing_here(cgroup))
 }
 
 /// What doctor says of the agent's computer: whether it can start here, and
@@ -680,7 +665,7 @@ fn room_image_said(missing: Option<RoomMissing>) -> Finding {
     missing.map_or_else(
         || {
             Finding::Fine(String::from(
-                "its image is installed: it starts when a run asks for it",
+                "its image is installed: it starts when a run asks for it. If the app says it isn't on, restart Hatchling: it looks as it starts",
             ))
         },
         |missing| Finding::Note {
@@ -934,11 +919,13 @@ fn output_gate_said(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     }
 }
 
-/// What doctor says of the owner's grants the app hasn't been given
-/// (#1295), or `None` where no app is set up. The app acts as the owner
-/// only with every grant the owner holds, so one left out takes nearly all
-/// of it away. That can be meant, so it's no problem.
-fn app_grants_said(lookup: &dyn Fn(&str) -> Option<String>) -> Option<Finding> {
+/// What doctor says of the app, or `None` where none is set up: what of its
+/// settings, from `source`, the broker that `uid` runs won't start with, its owner being the
+/// agent's own user among it (#1333), or the owner's grants it hasn't been
+/// given (#1295). The app acts as the owner only with every grant the owner
+/// holds, so one left out takes nearly all of it away. That can be meant, so
+/// it's no problem.
+fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, source: &Source) -> Option<Finding> {
     let Ok(config) = Config::parse(lookup) else {
         let any = [env::HATCHLING_API_SOCKET, env::HATCHLING_UI_SOCKET]
             .iter()
@@ -948,8 +935,18 @@ fn app_grants_said(lookup: &dyn Fn(&str) -> Option<String>) -> Option<Finding> {
     };
     // As the broker reads them as it starts: one it refuses stops it, with
     // an app or without.
-    let app = crate::api_auth::ApiConfig::parse(&config, lookup)
-        .and_then(|app| app.check_sockets().map(|()| app));
+    let app = crate::api_auth::ApiConfig::parse(&config, lookup).and_then(|app| {
+        app.check_sockets()?;
+        if app.socket.is_some() {
+            let owner = match source {
+                // Its runner's own, or root's: who runs this runs it.
+                Source::Environment => crate::owner::of_shell(lookup, uid)?,
+                Source::File(_) => crate::owner::of_service(lookup, uid)?,
+            };
+            crate::api::refuse_the_agents(&config, PeerUid::from_kernel(owner))?;
+        }
+        Ok(app)
+    });
     let given = match app {
         Ok(app) if app.socket.is_none() => return None,
         Ok(app) => app.grants,
@@ -2360,6 +2357,7 @@ mod tests {
     /// said, the first first; installed, it's fine (WO-037).
     #[test]
     fn a_room_that_cant_start_says_why() {
+        use crate::room_launch::room_missing;
         use RoomMissing::{Admission, Arch, Cgroup, Image};
         let checks = |arch, admission, image, cgroup| {
             room_missing([
@@ -2555,8 +2553,22 @@ mod tests {
     }
 
     /// What doctor says of the app, with `extra` set beside what a broker
-    /// needs and three grants the owner holds.
-    fn app_said(extra: &[(&str, &str)]) -> Option<(&'static str, String)> {
+    /// needs and three grants the owner holds, for a service root runs.
+    fn app_told(extra: &[(&str, &str)]) -> Option<(&'static str, String)> {
+        app_told_for(0, extra)
+    }
+
+    /// [`app_told`], for a service `uid` runs.
+    fn app_told_for(uid: u32, extra: &[(&str, &str)]) -> Option<(&'static str, String)> {
+        app_told_of(uid, false, extra)
+    }
+
+    /// [`app_told`], for a broker `uid` runs, `by_hand` or as a service.
+    fn app_told_of(
+        uid: u32,
+        by_hand: bool,
+        extra: &[(&str, &str)],
+    ) -> Option<(&'static str, String)> {
         let all: BTreeMap<&str, &str> = [
             (
                 "HATCHLING_BROKER_SOCKET",
@@ -2571,7 +2583,15 @@ mod tests {
         .into_iter()
         .chain(extra.iter().copied())
         .collect();
-        let found = app_grants_said(&|key: &str| all.get(key).map(|value| (*value).to_owned()));
+        let found = app_said(
+            &|key: &str| all.get(key).map(|value| (*value).to_owned()),
+            uid,
+            &if by_hand {
+                Source::Environment
+            } else {
+                Source::File(PathBuf::from(SERVICE_SETTINGS))
+            },
+        );
         found.map(|found| said(&found))
     }
 
@@ -2581,7 +2601,7 @@ mod tests {
     #[test]
     fn grants_the_app_is_not_given_are_said() {
         let api = ("HATCHLING_API_SOCKET", "/run/hatchling-api.sock");
-        let given = |grants| app_said(&[api, ("HATCHLING_API_GRANTS", grants)]).unwrap();
+        let given = |grants| app_told(&[api, ("HATCHLING_API_GRANTS", grants)]).unwrap();
         let all = "channel-send:local,goals:query-goals,goals:goal-create";
         assert_eq!(given(all).0, "fine");
         let (kind, words) = given("channel-send:local,goals:query-goals");
@@ -2597,7 +2617,7 @@ mod tests {
         );
         assert!(words.contains("The agent has them too"), "{words}");
         // Those named can be added as they're written.
-        let (kind, words) = app_said(&[api]).unwrap();
+        let (kind, words) = app_told(&[api]).unwrap();
         assert_eq!(kind, "note");
         assert!(words.contains("refuses everything"), "{words}");
         let named = words.split("you hold: ").nth(1).unwrap();
@@ -2611,23 +2631,75 @@ mod tests {
         let ui = ("HATCHLING_UI_SOCKET", "/run/hatchling-ui.sock");
         let api = ("HATCHLING_API_SOCKET", "/run/hatchling-api.sock");
         let agent = ("HATCHLING_AGENT_UID", "no-such-user-here");
-        assert_eq!(app_said(&[]), None);
-        assert_eq!(app_said(&[agent]), None, "the settings' own row says it");
+        assert_eq!(app_told(&[]), None);
+        assert_eq!(app_told(&[agent]), None, "the settings' own row says it");
         for socket in [ui, api] {
-            assert_eq!(app_said(&[(socket.0, " ")]), None);
-            assert_eq!(app_said(&[socket, agent]).unwrap().0, "unchecked");
+            assert_eq!(app_told(&[(socket.0, " ")]), None);
+            assert_eq!(app_told(&[socket, agent]).unwrap().0, "unchecked");
         }
         let refused = ("HATCHLING_API_GRANTS", "goals:goal-close");
         for set in [&[refused][..], &[api, refused]] {
-            let (kind, words) = app_said(set).unwrap();
+            let (kind, words) = app_told(set).unwrap();
             assert_eq!(kind, "problem", "{set:?}");
             assert!(words.contains("won't start"), "{words}");
             assert!(words.contains("goals:goal-close"), "{words}");
         }
-        let (kind, words) = app_said(&[ui]).unwrap();
+        let (kind, words) = app_told(&[ui]).unwrap();
         assert_eq!(kind, "problem");
         assert!(words.contains("set HATCHLING_API_SOCKET too"), "{words}");
-        assert_eq!(app_said(&[ui, api]).unwrap().0, "note");
+        assert_eq!(app_told(&[ui, api]).unwrap().0, "note");
+    }
+
+    /// An app whose owner is the agent's own user is refused at the start,
+    /// and doctor says so in the start's words (#1333). The owner is worked
+    /// out as the service would: from the settings, or else its own user.
+    /// Whoever ran `sudo` to ask doctor isn't it.
+    #[test]
+    fn an_app_whose_owner_is_the_agent_is_said() {
+        let api = ("HATCHLING_API_SOCKET", "/run/hatchling-api.sock");
+        let owner = |uid| ("HATCHLING_OWNER_UID", uid);
+        let sudo = |uid| ("SUDO_UID", uid);
+        // The agent is 2001: named, or the user the service runs as.
+        for (case, uid, set) in [
+            ("named", 0, &[api, owner("2001")][..]),
+            ("named, by sudo", 0, &[api, owner("2001"), sudo("1000")]),
+            ("the service's", 2001, &[api]),
+            ("the service's, by sudo", 2001, &[api, sudo("1000")]),
+        ] {
+            let (kind, words) = app_told_for(uid, set).unwrap();
+            assert_eq!(kind, "problem", "{case}");
+            assert!(
+                words.contains("won't start: ")
+                    && words.contains("the API serves uid 2001")
+                    && words.contains("which is also the agent's")
+                    && words.contains("give cells a uid of their own"),
+                "{case}"
+            );
+        }
+        for (case, uid, set) in [
+            ("root's", 0, &[api][..]),
+            ("the agent ran sudo", 0, &[api, sudo("2001")]),
+            (
+                "named, the agent ran sudo",
+                0,
+                &[api, owner("1000"), sudo("2001")],
+            ),
+            ("named, not the service's", 2001, &[api, owner("1000")]),
+        ] {
+            assert_eq!(app_told_for(uid, set).unwrap().0, "note", "{case}");
+        }
+        // Started by hand from a `sudo` shell, whoever ran sudo owns it.
+        let by_hand = |set: &[(&str, &str)]| app_told_of(0, true, set).unwrap().0;
+        assert_eq!(by_hand(&[api, sudo("2001")]), "problem");
+        assert_eq!(by_hand(&[api, owner("2001"), sudo("1000")]), "problem");
+        assert_eq!(by_hand(&[api, sudo("1000")]), "note");
+        assert_eq!(by_hand(&[api, owner("1000"), sudo("2001")]), "note");
+        // One who can't be worked out stops the start too; with no app,
+        // nothing here is served.
+        let (kind, words) = app_told(&[api, owner("no-such-account-here")]).unwrap();
+        assert_eq!(kind, "problem");
+        assert!(words.contains("HATCHLING_OWNER_UID"));
+        assert_eq!(app_told(&[owner("2001")]), None);
     }
 
     /// The installer's own settings give the app every grant they give the
@@ -2641,7 +2713,12 @@ mod tests {
             .replace("@MODEL_ENDPOINT@", "http://localhost:11434/v1")
             .replace("@MODEL_NAME@", "m");
         let settings = parse_settings(&packaged);
-        let found = app_grants_said(&|key: &str| settings.get(key).cloned()).unwrap();
+        let found = app_said(
+            &|key: &str| settings.get(key).cloned(),
+            0,
+            &Source::File(PathBuf::from(SERVICE_SETTINGS)),
+        )
+        .unwrap();
         assert_eq!(said(&found).0, "fine", "{found:?}");
     }
 
@@ -2976,6 +3053,34 @@ mod tests {
                 Finding::Fine(String::from(said))
             );
         }
+    }
+
+    /// A service's cgroup with a process this distro has no number for is
+    /// another Hatchling's: that's said, with what helps, and nothing is run
+    /// to put it right (#1099). The whole tree's root holds everyone's.
+    #[test]
+    fn a_cgroup_another_hatchling_holds_is_said_and_left_alone() {
+        let dir = scratch("another-here");
+        let cells = dir.join("cells").join("one");
+        std::fs::create_dir_all(&cells).unwrap();
+        let parent = dir.to_string_lossy().into_owned();
+        let holds = |own: &str, cell: &str| {
+            std::fs::write(dir.join("cgroup.procs"), own).unwrap();
+            std::fs::write(cells.join("cgroup.procs"), cell).unwrap();
+            another_here(&dir)
+        };
+        assert!(!holds("0\n", "0\n"), "a tree's root");
+        std::fs::write(dir.join("cgroup.events"), "populated 1\n").unwrap();
+        assert!(!holds("", ""), "empty");
+        assert!(!holds("100\n20\n", "10\n"), "this distro's own");
+        assert!(holds("100\n0\n", "10\n"), "in the service's own");
+        assert!(holds("100\n", "10\n0\n"), "in a cell's");
+        let told = cell_limits_problem(Some(&*parent)).unwrap();
+        assert_eq!(told, (String::from(ANOTHER_HERE), ANOTHER_HERE_FIX));
+        assert_eq!(
+            cell_limits_restored(Some(&*parent)),
+            CellLimits::Problem(told.0, told.1)
+        );
     }
 
     /// The installer's own doctor said cells each had a cgroup on a machine

@@ -21,7 +21,9 @@ URL="https://storage.googleapis.com/chrome-for-testing-public/$VERSION/linux64/c
 ARCHIVE_SHA256=a9a525cb3832d59a810f78f8ba6c5ed3592a6a488984627f5d827c2a365c8a5a
 BROWSER_SHA256=20ffc88be1c6f7dc8351bebfaca965ff9a07617bddf696f0b67ef85e5868b29a
 
-[ "$#" -eq 1 ] || { echo "usage: $0 <dir>" >&2; exit 2; }
+case "${1:-}" in -h | --help) sed -n '2,/^set -euo/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;; esac
+# An option is no directory to make (#1274).
+[[ "$#" -eq 1 && "$1" != -* ]] || { echo "usage: $0 <dir>" >&2; exit 2; }
 for tool in curl unzip sha256sum; do
   command -v "$tool" > /dev/null || { echo "$0 needs $tool" >&2; exit 2; }
 done

@@ -9,6 +9,8 @@
 //! Its loops ([`loops`]): memory reconciliation (WO-058), an hour after the
 //! owner's last chat ([`activity`]). Each tick also records the broker's
 //! uptime, so a gap shows when Hatchling was stopped or the machine slept.
+//! That's a tick's one write while nothing else changes, and it's logged at
+//! debug (#832).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -20,7 +22,7 @@ use hatchling_scheduler::background::{
 };
 use hatchling_vault::{OpensStores, SealedVault};
 
-use crate::schedule_ops::{read_json, write_json};
+use crate::schedule_ops::{read_json, write_json, write_json_quietly};
 use crate::{Error, SchedulerConfig};
 
 /// The clock's entry in the schedule store.
@@ -65,9 +67,23 @@ impl Store for SealedBackgroundStore<'_> {
     fn update(&self, change: &mut dyn FnMut(&mut State)) -> Result<State, Error> {
         let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        let mut state: State = read_json(&vault, BACKGROUND)?.unwrap_or_default();
+        let before: Option<State> = read_json(&vault, BACKGROUND)?;
+        let mut state = before.clone().unwrap_or_default();
         change(&mut state);
-        write_json(&vault, BACKGROUND, &state)?;
+        let Some(mut before) = before else {
+            write_json(&vault, BACKGROUND, &state)?;
+            return Ok(state);
+        };
+        if before == state {
+            return Ok(state);
+        }
+        // All that changed is that the broker's still up: every tick does.
+        before.seen = state.seen;
+        if before == state {
+            write_json_quietly(&vault, BACKGROUND, &state)?;
+        } else {
+            write_json(&vault, BACKGROUND, &state)?;
+        }
         Ok(state)
     }
 }
@@ -314,6 +330,44 @@ mod tests {
         assert_eq!(kept.gaps, vec![gap]);
         assert_eq!(kept.seen, Some(later));
         assert!(sealed.is_err(), "read under another key");
+    }
+
+    /// An idle hour writes once a tick, that the broker's still up, and the
+    /// log at info says none of it. What changes the state is written and
+    /// said, and what changes nothing isn't written (#832).
+    #[test]
+    fn an_idle_clock_writes_once_a_tick_and_says_nothing() {
+        let root = root("idle");
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        // Every write of the state, and each said at info.
+        let writes = |f: &mut dyn FnMut()| {
+            let logged = crate::test_log::captured(f);
+            let of = |words: &str| {
+                logged
+                    .lines()
+                    .filter(|line| line.contains(BACKGROUND) && line.contains(words))
+                    .count()
+            };
+            (of("stored sealed entry"), of("stored sealed secret"))
+        };
+        let mut clock = Clock::new(loops());
+        let mut tick = |second: i64| {
+            let _ = tick_once(&mut clock, &config, &key, None, &NoLoops, at(second)).unwrap();
+        };
+        let first = writes(&mut || tick(T0));
+        let hour = writes(&mut || (1..=60).for_each(|minute| tick(T0 + minute * 60)));
+        let kept = SealedBackgroundStore::new(&root, &key).read().unwrap();
+        let changed = writes(&mut || activity(&config, &key, at(T0 + 3700)).unwrap());
+        let again = writes(&mut || {
+            let _ = set_on(&config, &key, true).unwrap();
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(first, (1, 1));
+        assert_eq!(hour, (60, 0));
+        assert_eq!(kept.seen, Some(T0 + 3600), "a stop now would lose nothing");
+        assert_eq!(changed, (1, 1));
+        assert_eq!(again, (0, 0), "on already");
     }
 
     /// Starts loops by name, and says which it was asked for.

@@ -1,0 +1,1 @@
+- The Memory page cuts a long memory's title where the rest of Hatchling does. An emoji counts as one character and is never cut in half, a title ends at any line ending, and invisible characters are left out (#1188).

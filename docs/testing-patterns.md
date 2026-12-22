@@ -117,10 +117,10 @@ the kill floor. Report missed, timed out and unviable counts separately.
 
 Every parser of what comes from outside has a fuzz target in `fuzz/`
 (WO-050): the egress request policy, the strict JSON every frame from a
-cell passes, the session's messages and frames, a model's chat-completions
-reply, a skill's manifest, the trust-roots file, a web page read as text,
-and the output gate's held-secret matcher. Each
-target checks properties, not only that nothing panics: a round trip, two
+cell passes, the session's messages and frames, a model's reply on the
+chat-completions, Messages and Responses APIs, a skill's manifest, the
+trust-roots file, a web page read as text, and the output gate's
+held-secret matcher. Each target checks properties, not only that nothing panics: a round trip, two
 readings agreeing, a bound held. Its doc comment says which.
 
 The targets build with `cargo fuzz` on the fuzz workspace's own pinned

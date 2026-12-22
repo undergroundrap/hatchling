@@ -13,7 +13,7 @@ pub(crate) mod common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use common::{BrokerBehavior, FixtureBroker};
+use common::{ANSWERS_WITHIN, BrokerBehavior, FixtureBroker};
 use hatchling_agent::goals::{self, FeedHandle, GoalChange, QueryPage};
 use hatchling_agent::memory::{self, MemoryScope};
 use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
@@ -65,7 +65,7 @@ fn ready_cell(broker: &FixtureBroker) -> Result<Cell<Ready>, Error> {
     // Bounded replies: a broker that stops answering fails the test
     // instead of hanging it (and a mutation run with it).
     cell.broker()
-        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .set_read_timeout(Some(ANSWERS_WITHIN))
         .map_err(|source| Error::GoalsIo { source })?;
     Ok(cell)
 }

@@ -460,12 +460,7 @@ impl<T: Transport> ResponsesProvider<T> {
                 &headers,
                 wire,
             )?;
-            if is_stream(&reply) {
-                return Ok(responses_stream::assemble(&reply)?);
-            }
-            serde_json::from_slice(&reply).map_err(|error| Error::BadResponse {
-                reason: format!("response is not JSON: {error}"),
-            })
+            read(&reply)
         })?;
         if let Some(prompt_tokens) = input_tokens(&reply) {
             // One request is answered at a time: a load and a store don't
@@ -665,6 +660,38 @@ fn tool_calls(items: &[Value]) -> Result<Vec<ToolCall>, Error> {
             })
         })
         .collect()
+}
+
+/// The reply `body` holds: a stream put back together, or its JSON.
+fn read(body: &[u8]) -> Result<Value, Error> {
+    if is_stream(body) {
+        return Ok(responses_stream::assemble(body)?);
+    }
+    serde_json::from_slice(body).map_err(|error| Error::BadResponse {
+        reason: format!("response is not JSON: {error}"),
+    })
+}
+
+/// A Responses reply read as the provider reads it, streamed or not, for the
+/// fuzz targets (WO-050): the action, and the turn kept to send back.
+///
+/// # Errors
+///
+/// As the provider's own reading.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_parse_reply(body: &[u8]) -> Result<(ModelAction, Vec<Value>), Error> {
+    parse(&read(body)?)
+}
+
+/// A finished Responses reply holding `turn`, read again, for the fuzz targets
+/// (WO-050).
+///
+/// # Errors
+///
+/// As the provider's own reading.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_parse_turn(turn: &[Value]) -> Result<(ModelAction, Vec<Value>), Error> {
+    parse(&json!({"status": "completed", "output": turn}))
 }
 
 /// Reads a Responses reply into the loop's next action, and the items to

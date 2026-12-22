@@ -1958,38 +1958,53 @@ mod tests {
         let cell = browser_cell_at(&base);
         let spec = cell_spec(&cell, LogLevel::Error);
         let view = hatchling_isolation::platform().view(&spec).unwrap();
-        let seen: Vec<(String, hatchling_isolation::Origin, bool)> = view
+        let system = |entry: &hatchling_isolation::ViewEntry| {
+            matches!(
+                entry.origin,
+                hatchling_isolation::Origin::Runtime | hatchling_isolation::Origin::Device
+            )
+        };
+        let seen: Vec<_> = view
             .entries
             .iter()
-            .filter(|entry| {
-                !matches!(
+            .filter(|entry| !system(entry))
+            .map(|entry| {
+                (
+                    entry.name.as_str(),
+                    entry.source.clone(),
                     entry.origin,
-                    hatchling_isolation::Origin::Runtime | hatchling_isolation::Origin::Device
+                    entry.writable,
                 )
             })
-            .map(|entry| (entry.name.clone(), entry.origin, entry.writable))
             .collect();
-        let program = PROGRAM.trim_start_matches('/');
+        // Each by the path it was given, not by where that is: this test's
+        // own folder may be in a home, and no other folder there is seen
+        // (#1298).
+        let given = |path: &Path| std::fs::canonicalize(path).unwrap();
         assert_eq!(
             seen,
             [
                 (
-                    String::from(program),
+                    PROGRAM.trim_start_matches('/'),
+                    given(Path::new("/bin/true")),
                     hatchling_isolation::Origin::Program,
                     false
                 ),
                 (
-                    String::from("browser"),
+                    "browser",
+                    given(&base.join("browser")),
                     hatchling_isolation::Origin::Granted,
                     false
                 ),
                 (
-                    String::from("fonts"),
+                    "fonts",
+                    given(&base.join("fonts")),
                     hatchling_isolation::Origin::Granted,
                     false
                 ),
                 (
-                    String::from("browser-libs"),
+                    BROWSER_LIBS,
+                    given(&base.join("browser").join("chrome")),
                     hatchling_isolation::Origin::Tool,
                     false
                 ),
@@ -2003,8 +2018,10 @@ mod tests {
                 entry.origin != hatchling_isolation::Origin::Endpoint,
                 "no broker socket: {entry:?}"
             );
+            // What the system gives it, to start, is never in a home.
+            let homes = ["/home", "/root"];
             assert!(
-                !entry.source.starts_with("/home") && !entry.source.starts_with("/root"),
+                !system(entry) || !homes.iter().any(|home| entry.source.starts_with(home)),
                 "nothing of a home: {entry:?}"
             );
         }

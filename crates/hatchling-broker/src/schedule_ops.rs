@@ -1156,6 +1156,25 @@ pub(crate) fn write_json<T: serde::Serialize>(
     name: &str,
     value: &T,
 ) -> Result<(), Error> {
+    vault
+        .store(&secret_name(name)?, &encoded(name, value)?)
+        .map_err(|source| Error::Vault { source })
+}
+
+/// [`write_json`], logged at debug: for an entry written as routine, whose
+/// lines would bury the ones that say something happened (#832).
+pub(crate) fn write_json_quietly<T: serde::Serialize>(
+    vault: &SealedVault<'_>,
+    name: &str,
+    value: &T,
+) -> Result<(), Error> {
+    vault
+        .store_quietly(&secret_name(name)?, &encoded(name, value)?)
+        .map_err(|source| Error::Vault { source })
+}
+
+/// `value` as entry `name` keeps it.
+fn encoded<T: serde::Serialize>(name: &str, value: &T) -> Result<Secret, Error> {
     let bytes = serde_json::to_vec(value).map_err(|e| Error::ScheduleStore {
         reason: format!("entry {name} does not encode: {e}"),
     })?;
@@ -1164,10 +1183,7 @@ pub(crate) fn write_json<T: serde::Serialize>(
             reason: format!("entry {name} is {} bytes, over the bound", bytes.len()),
         });
     }
-    let secret = Secret::new(bytes).map_err(|source| Error::Vault { source })?;
-    vault
-        .store(&secret_name(name)?, &secret)
-        .map_err(|source| Error::Vault { source })
+    Secret::new(bytes).map_err(|source| Error::Vault { source })
 }
 
 /// Handles one [`ScheduleOp`] from `caller`, at `now`.

@@ -63,17 +63,25 @@ function wsl.exe {
     elseif ($said -like '*mktemp*') { '/root/hatchling-release.abcdefgh' }
     elseif ($said -like '*p=/etc/hatchling/hatchling.env*') { $env:HATCHLING_TEST_UPDATING }
     elseif ($said -like '*is-active*') { $env:HATCHLING_TEST_ACTIVE }
+    elseif ($said -like '*/system.slice/hatchling.service*') {
+        # The service's control group as another distro has it: none, or there
+        # and saying whether anything runs in it.
+        $group = $env:HATCHLING_TEST_GROUP
+        if ($said -like '*test -d *' -and $group) { 'yes' }
+        if ($said -like "*grep -qsx 'populated 1' */cgroup.events *" -and $group -eq 'populated 1') { 'yes' }
+    }
     elseif ($said -like '*grep -c*') { '0' }
 }
 '@
 Set-Content -LiteralPath (Join-Path $stage 'common.ps1') -Encoding UTF8 -Value ((Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\common.ps1') -Raw) + "`n" + $standIn)
-function Invoke-Setup([string[]] $Arguments, [string] $Fail = '', [string] $Updating = '', [string] $Active = 'active') {
+function Invoke-Setup([string[]] $Arguments, [string] $Fail = '', [string] $Updating = '', [string] $Active = 'active', [string] $Group = '') {
     $ErrorActionPreference = 'Continue'
     Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
     $env:HATCHLING_TEST_CALLS = $log
     $env:HATCHLING_TEST_FAIL = $Fail
     $env:HATCHLING_TEST_UPDATING = $Updating
     $env:HATCHLING_TEST_ACTIVE = $Active
+    $env:HATCHLING_TEST_GROUP = $Group
     $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $stage 'setup.ps1') -Distro d -Unattended @Arguments 2>&1
     $code = $LASTEXITCODE
     $calls = if (Test-Path -LiteralPath $log) { @(Get-Content -LiteralPath $log) } else { @() }
@@ -186,6 +194,19 @@ try {
         Assert-Same 1 $run.Code 'exit'
         Assert-Said 'Hatchling is installed, but didn''t start again.' $run
         if ($run.Out -like '*Done. Open*') { throw 'said it was done' }
+    }
+    Test-Case 'a Hatchling running in another distro stops Setup, and one that left its empty group does not' {
+        $run = Invoke-Setup @('-Hosted', 'openrouter') -Group 'populated 1'
+        Assert-Same 1 $run.Code 'exit'
+        Assert-Same '' $run.Steps 'steps'
+        Assert-Said 'Another copy of Hatchling is running in a different WSL distro' $run
+        $run = Invoke-Setup @('-Hosted', 'openrouter') -Group 'populated 0'
+        Assert-Same 0 $run.Code 'exit, with nothing running in it'
+        Assert-Same 'install --hosted openrouter' $run.Steps 'steps, with nothing running in it'
+        # An update is of the Hatchling that runs there.
+        $run = Invoke-Setup @() -Updating 'yes' -Group 'populated 1'
+        Assert-Same 0 $run.Code 'exit, updating'
+        Assert-Same 'install --keep-model' $run.Steps 'steps, updating'
     }
     Test-Case 'a provider that cannot be added stops Setup before WSL' {
         foreach ($add in @('elsewhere', 'openrouter', 'openai,openai')) {

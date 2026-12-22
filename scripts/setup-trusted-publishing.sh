@@ -11,6 +11,12 @@
 # that already trust this workflow are skipped, so it's safe to re-run after
 # adding a crate. Revoke the token afterwards.
 set -u
+# It takes no argument, and changes nothing when given one (#1274).
+case "$*" in
+  "") ;;
+  -h | --help) sed -n '2,/^set -u/{/^#/s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+  *) echo "usage: $0 (no arguments; --help says what it does)" >&2; exit 64 ;;
+esac
 OWNER=undergroundrap
 REPO=hatchling
 WORKFLOW=release.yml

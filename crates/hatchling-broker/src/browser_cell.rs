@@ -67,6 +67,8 @@ pub struct BrowserLauncher {
     cgroup: PathBuf,
     route: Route,
     lifetime: Duration,
+    /// Where each cell's run directory is made, its handoff socket in it.
+    temporary: PathBuf,
     snapshot: Arc<Mutex<Option<Arc<Snapshot>>>>,
 }
 
@@ -91,6 +93,7 @@ impl BrowserLauncher {
             cgroup,
             route,
             lifetime,
+            temporary: std::env::temp_dir(),
             snapshot: Arc::new(Mutex::new(None)),
         }
     }
@@ -154,7 +157,7 @@ impl BrowserLauncher {
         profile: Option<&str>,
     ) -> Result<BrowserCell, String> {
         let snapshot = self.snapshot()?;
-        let run_dir = RunDir::create()?;
+        let run_dir = RunDir::create_in(&self.temporary)?;
         let handoff_path = run_dir.path().join("relay.sock");
         // The broker's alone, whatever its umask: whoever connects first
         // hands in the browser's proxy listener, so no other user may.
@@ -753,7 +756,9 @@ mod tests {
 
     /// A launcher for a browser that's a small file in a fresh directory
     /// for `name`, pinned to `sha256` (or to what it is), with its group
-    /// under `cgroup` and a helper that doesn't exist.
+    /// under `cgroup` and a helper that doesn't exist. Its cells' sockets
+    /// are under `/tmp`, wherever the temp directory is, so their paths fit
+    /// `SUN_LEN` (#1298).
     fn launcher(name: &str, sha256: Option<&str>, cgroup: &str) -> (BrowserLauncher, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "hatchling-browser-cell-{}-{name}",
@@ -771,7 +776,7 @@ mod tests {
         })
         .unwrap()
         .unwrap();
-        let launcher = BrowserLauncher::new(
+        let mut launcher = BrowserLauncher::new(
             PathBuf::from("/nonexistent/hatchling-broker"),
             settings,
             CellIds::default(),
@@ -779,6 +784,7 @@ mod tests {
             Route::public(),
             Duration::from_secs(60),
         );
+        launcher.temporary = PathBuf::from("/tmp");
         (launcher, dir)
     }
 

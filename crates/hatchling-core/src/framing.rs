@@ -240,6 +240,7 @@ pub fn read_frame_or_eof(stream: &UnixStream) -> Result<Option<Vec<u8>>, Error> 
 fn read_uninterrupted(mut reader: impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     loop {
         match reader.read(buf) {
+            // retry-unbounded: a session waits for its peer, however long that takes.
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             other => return other,
         }
