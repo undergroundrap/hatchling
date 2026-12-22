@@ -43,6 +43,7 @@ pub mod subagent;
 #[cfg(test)]
 mod test_socket;
 pub mod tools;
+pub mod unrun;
 pub mod weaker_tests;
 pub mod web;
 

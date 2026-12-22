@@ -487,6 +487,7 @@ impl Cell<Ready> {
             crate::tools::register_changes(
                 registry,
                 self.connection(),
+                running,
                 std::sync::Arc::clone(made),
             );
         }
@@ -606,6 +607,9 @@ impl Cell<Ready> {
                 .with_last_look(Box::new(|_| {
                     crate::conditions::note(&conditions.borrow(), made.changed())
                 }))
+                // After the conditions: what is changed to meet one is
+                // unrun too.
+                .with_last_look(Box::new(|_| running.unrun.note()))
                 .with_answer_check(Box::new(|answer| {
                     crate::memory_claims::note(
                         answer,
@@ -1112,6 +1116,39 @@ mod tests {
                         replaced: false,
                     }
                 })
+            } else if let SessionRequest::Room(op @ (RoomOp::Run { .. } | RoomOp::Job { .. })) =
+                &request
+            {
+                let program = if let RoomOp::Run { argv, .. } = op {
+                    argv.first()
+                } else {
+                    None
+                };
+                let job = String::from("j-1");
+                let text = || hatchling_core::RoomText {
+                    head: String::new(),
+                    tail: String::new(),
+                    left_out: 0,
+                    total: 0,
+                    file: String::new(),
+                    file_cut: false,
+                };
+                SessionResponse::Room(match program.map(String::as_str) {
+                    Some("none") => RoomResult::Failed {
+                        job: None,
+                        reason: String::from("no"),
+                    },
+                    Some("slow") => RoomResult::Running { job, ran_ms: 1 },
+                    _ => RoomResult::Ended {
+                        job,
+                        exit: Some(0),
+                        signal: None,
+                        stopped: None,
+                        ran_ms: 1,
+                        stdout: text(),
+                        stderr: text(),
+                    },
+                })
             } else {
                 let asked = matches!(request, SessionRequest::Chat(_));
                 let messages = more.take_if(|_| asked).into_iter().collect();
@@ -1121,61 +1158,76 @@ mod tests {
         }
     }
 
+    /// Runs a cell whose model makes `calls`, then gives as many `answers`:
+    /// the run's answer, and the note the model was last shown, if a note
+    /// came last. A message in `more` is the owner's, sent as it works.
+    fn run_calling(
+        answers: usize,
+        chat: bool,
+        request: &str,
+        more: &str,
+        calls: &[(&str, serde_json::Value)],
+    ) -> (String, Option<String>) {
+        use hatchling_loop::{FakeModel, Message, ModelAction};
+        let (broker, agent) = UnixStream::pair().unwrap();
+        let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
+        config.run_chat = chat;
+        config.run_history = vec![hatchling_core::conversation::ChatExchange {
+            user: String::from("Never drop a row."),
+            assistant: String::from("I ran out of time."),
+        }];
+        let more = Some(more.to_owned()).filter(|more| !more.is_empty());
+        config.broker = BrokerAddress::Connection(handed(agent));
+        config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
+        let serve = std::thread::spawn(move || changes_files(&broker, more));
+        let cell = Cell::new(config)
+            .check_preconditions()
+            .and_then(Cell::connect_broker)
+            .and_then(Cell::authorize)
+            .and_then(Cell::handshake)
+            .unwrap();
+        let does = calls.iter().map(|(name, arguments)| {
+            ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
+                name: (*name).to_owned(),
+                arguments: arguments.clone(),
+            }])
+        });
+        let says = ["Done, but for one case.", "Done."].map(String::from);
+        let says = says.into_iter().take(answers).map(ModelAction::Text);
+        let model = FakeModel::new(does.chain(says).collect());
+        let result = cell
+            .run_loop_delegating(
+                hatchling_loop::PromptKind::Chat,
+                &model,
+                request.to_owned(),
+                hatchling_loop::LoopBudget { max_steps: 9 },
+                None,
+            )
+            .unwrap();
+        drop(cell);
+        serve.join().unwrap();
+        let seen = model.seen_histories();
+        let last = seen.last().unwrap().last().unwrap();
+        let note = if let Message::Note(note) = last {
+            Some(note.clone())
+        } else {
+            None
+        };
+        (result.answer, note)
+    }
+
     /// #1328, end to end: a run that changed a file is shown the owner's
     /// conditions once, before its answer is taken. One that changed
     /// nothing, or was set none, isn't.
     #[test]
     fn a_run_that_changed_a_file_is_asked_after_the_owners_conditions() {
-        use hatchling_loop::{FakeModel, Message, ModelAction};
-        let run = |answers: usize, chat: bool, request: &str, more: &str, tool: &str, arguments| {
-            let (broker, agent) = UnixStream::pair().unwrap();
-            let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
-            config.run_chat = chat;
-            config.run_history = vec![hatchling_core::conversation::ChatExchange {
-                user: String::from("Never drop a row."),
-                assistant: String::from("I ran out of time."),
-            }];
-            let more = Some(more.to_owned()).filter(|more| !more.is_empty());
-            config.broker = BrokerAddress::Connection(handed(agent));
-            config.broker_uid = PeerUid::from_kernel(rustix::process::getuid().as_raw());
-            let serve = std::thread::spawn(move || changes_files(&broker, more));
-            let cell = Cell::new(config)
-                .check_preconditions()
-                .and_then(Cell::connect_broker)
-                .and_then(Cell::authorize)
-                .and_then(Cell::handshake)
-                .unwrap();
-            let does = ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
-                name: tool.to_owned(),
-                arguments,
-            }]);
-            let says = ["Done, but for one case.", "Done."].map(String::from);
-            let says = says.into_iter().take(answers).map(ModelAction::Text);
-            let model = FakeModel::new(std::iter::once(does).chain(says).collect());
-            let result = cell
-                .run_loop_delegating(
-                    hatchling_loop::PromptKind::Chat,
-                    &model,
-                    request.to_owned(),
-                    hatchling_loop::LoopBudget { max_steps: 5 },
-                    None,
-                )
-                .unwrap();
-            drop(cell);
-            serve.join().unwrap();
-            let seen = model.seen_histories();
-            let last = seen.last().unwrap().last().unwrap();
-            let note = if let Message::Note(note) = last {
-                Some(note.clone())
-            } else {
-                None
-            };
-            (result.answer, note)
+        let run = |answers, chat, request: &str, more: &str, tool: &str, arguments| {
+            run_calling(answers, chat, request, more, &[(tool, arguments)])
         };
         let set = "Make it fast. Don't change any answer.";
         let write = |path: &str| serde_json::json!({ "path": path, "text": "x" });
-        let edit = serde_json::json!({ "path": "a.py", "old": "x", "new": "y" });
-        for (tool, arguments) in [("write", write("a.py")), ("edit", edit)] {
+        let edit = serde_json::json!({ "path": "a.md", "old": "x", "new": "y" });
+        for (tool, arguments) in [("write", write("a.md")), ("edit", edit)] {
             let (answer, note) = run(2, true, set, "", tool, arguments);
             assert_eq!(answer, "Done.", "{tool}: held once, then taken");
             assert!(
@@ -1184,13 +1236,13 @@ mod tests {
             );
         }
         let first = (String::from("Done, but for one case."), None);
-        let (answer, _) = run(1, true, set, "", "write", write("a.py"));
+        let (answer, _) = run(1, true, set, "", "write", write("a.md"));
         assert_eq!(answer, first.0, "it stands when the model then fails");
         let told = |chat, request, more, path| run(2, chat, request, more, "write", write(path));
         assert_eq!(told(true, set, "", "no"), first, "nothing was changed");
-        assert_eq!(told(true, "Make it fast.", "", "a.py"), first);
+        assert_eq!(told(true, "Make it fast.", "", "a.md"), first);
         assert_eq!(
-            told(false, set, "", "a.py"),
+            told(false, set, "", "a.md"),
             first,
             "not the owner's message"
         );
@@ -1198,9 +1250,48 @@ mod tests {
             ("Make it fast.", "Keep b.py.", "1. \"Keep b.py.\""),
             ("Keep going.", "", "1. \"Never drop a row.\""),
         ] {
-            let (_, note) = told(true, request, more, "a.py");
+            let (_, note) = told(true, request, more, "a.md");
             assert!(note.unwrap().contains(asked), "{request} {more}");
         }
+    }
+
+    /// #917, end to end: a chat whose script changed after its last program
+    /// is told so once, with a condition's own fix counted too.
+    #[test]
+    fn a_script_changed_since_it_ran_is_told_before_the_answer() {
+        let write = ("write", serde_json::json!({ "path": "a.py", "text": "x" }));
+        let edit = (
+            "edit",
+            serde_json::json!({ "path": "b.sh", "old": "x", "new": "y" }),
+        );
+        let ran = |line: &[&str]| ("run", serde_json::json!({ "command": line }));
+        let told = |chat, request, calls: &[_]| run_calling(2, chat, request, "", calls);
+        let first = (String::from("Done, but for one case."), None);
+        for (calls, named) in [
+            (vec![write.clone()], "changed a.py: "),
+            (vec![write.clone(), edit.clone()], "changed a.py, b.sh: "),
+            (
+                vec![write.clone(), ran(&["python3", "a.py"]), edit.clone()],
+                "changed b.sh: ",
+            ),
+            (vec![write.clone(), ran(&["cat", "a.py"])], "changed a.py: "),
+            (vec![write.clone(), ran(&["none"])], "changed a.py: "),
+        ] {
+            let (answer, note) = told(true, "Make it fast.", &calls);
+            assert_eq!(answer, "Done.", "{named}");
+            assert!(note.unwrap().contains(named), "{named}");
+            assert_eq!(told(false, "Make it fast.", &calls), first, "no chat");
+        }
+        let ended = ("run_check", serde_json::json!({ "job": "j-1" }));
+        for calls in [
+            vec![write.clone(), ran(&["python3", "a.py"])],
+            vec![write.clone(), ran(&["slow"]), ended],
+        ] {
+            assert_eq!(told(true, "Make it fast.", &calls), first, "it ran");
+        }
+        // The conditions are asked after first, and this after them.
+        let (_, note) = told(true, "Keep the names.", &[write]);
+        assert!(note.unwrap().contains("changed a.py: "));
     }
 
     /// A chat run asks its broker, before each of its model's turns, for

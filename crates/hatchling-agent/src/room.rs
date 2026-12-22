@@ -12,6 +12,7 @@ use hatchling_core::framing::{read_frame, write_frame};
 use hatchling_core::{RoomOp, RoomResult, SessionRequest, SessionResponse};
 
 use crate::Error;
+use crate::unrun::Unrun;
 
 /// The programs a run started in its computer and hasn't seen end.
 ///
@@ -22,6 +23,8 @@ use crate::Error;
 #[derive(Debug, Default)]
 pub struct Running {
     jobs: Mutex<BTreeMap<String, Took>>,
+    /// The scripts the run changed since a program last ran (#917).
+    pub unrun: Unrun,
 }
 
 /// How long a program was to take, and how long it has (#1380).
@@ -47,6 +50,7 @@ impl Running {
     pub const fn new() -> Self {
         Self {
             jobs: Mutex::new(BTreeMap::new()),
+            unrun: Unrun::new(),
         }
     }
 
