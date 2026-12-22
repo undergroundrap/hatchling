@@ -250,6 +250,11 @@ impl State {
     fn late(&self, patience: Duration) -> bool {
         self.came.is_empty() && self.left(patience) == Some(Duration::ZERO)
     }
+
+    /// Whether nothing more comes of it: all that came before was taken.
+    fn is_silent(&self) -> bool {
+        self.failed.is_some() && self.came.is_empty()
+    }
 }
 
 /// What the broker and its two threads share.
@@ -375,7 +380,8 @@ impl Line {
                 !state.ready && !state.over && state.failed.is_none()
             })
             .unwrap_or_else(PoisonError::into_inner);
-        if state.ready && !state.over {
+        // Its output can end a moment before it does.
+        if state.ready && !state.over && !state.is_silent() {
             return Ok(true);
         }
         failed(state).map(|()| false)
@@ -515,8 +521,7 @@ impl Line {
     /// Whether it's over, or has had its time and is to be ended.
     fn is_done(&self) -> bool {
         let state = self.shared.state();
-        let told = state.failed.is_some() && state.came.is_empty();
-        state.over || told || state.late(self.shared.patience)
+        state.over || state.is_silent() || state.late(self.shared.patience)
     }
 }
 
