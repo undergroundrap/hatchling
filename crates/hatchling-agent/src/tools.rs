@@ -19,6 +19,7 @@ use hatchling_core::{
 use hatchling_loop::{Error as LoopError, StepLedger, Tool, ToolOutput};
 use serde_json::{Value, json};
 
+use crate::flaky::Command;
 use crate::no_tests;
 use crate::room::{Running, Took};
 use crate::subagent::Children;
@@ -1582,16 +1583,23 @@ impl Tool for RunTool<'_> {
         let quoted = quoted_argument(&argv);
         let takes = optional_seconds(self.name(), &arguments, "takes_seconds")?;
         let limit = optional_seconds(self.name(), &arguments, "limit_seconds")?;
-        let started = argv.clone();
-        let op = RoomOp::Run {
-            argv,
+        let started = Command {
+            argv: argv.clone(),
             dir: optional_string(self.name(), &arguments, "dir")?,
             stdin: optional_string(self.name(), &arguments, "stdin")?,
+        };
+        let op = RoomOp::Run {
+            argv,
+            dir: started.dir.clone(),
+            stdin: started.stdin.clone(),
             wait_secs: optional_seconds(self.name(), &arguments, "wait_seconds")?,
             limit_secs: limit.or_else(|| takes.map(limit_for)),
         };
         let result = crate::room::ask(self.stream, op);
-        self.running.started(&started, &result);
+        self.running.started(&started.argv, &result);
+        if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
+            self.running.unrun.flaky.started(job, started);
+        }
         Ok(with_quoted_note(
             job_answer(self.running, takes, result),
             quoted,
@@ -1921,17 +1929,25 @@ pub(crate) fn job_answer(
     takes: Option<u32>,
     result: Result<RoomResult, crate::Error>,
 ) -> ToolOutput {
-    let note = result
-        .as_ref()
-        .ok()
-        .and_then(|result| time_note(result, running.saw(result, takes)));
-    match (room_answer(result), note) {
-        (ToolOutput::Ok(Value::Object(mut told)), Some(note)) => {
-            told.insert(String::from("note"), json!(note));
-            ToolOutput::Ok(Value::Object(told))
-        }
-        (answer, _) => answer,
+    let seen = result.as_ref().ok();
+    let late = seen.and_then(|result| time_note(result, running.saw(result, takes)));
+    let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
+    let mut told = match room_answer(result) {
+        ToolOutput::Ok(Value::Object(told)) => told,
+        answer @ (ToolOutput::Ok(_) | ToolOutput::Err(_)) => return answer,
+    };
+    if let Some(note) = late {
+        told.insert(String::from("note"), json!(note));
     }
+    if let Some(other_way) = other_way {
+        // Beside what the result says already, such as that it was killed.
+        let note = match told.get("note").and_then(Value::as_str) {
+            Some(note) => format!("{note} {other_way}"),
+            None => other_way,
+        };
+        told.insert(String::from("note"), json!(note));
+    }
+    ToolOutput::Ok(Value::Object(told))
 }
 
 /// What the model is told of a program that goes on, or went on, for longer
@@ -2177,6 +2193,8 @@ impl Tool for WriteTool<'_> {
             replace: optional_flag(self.name(), &arguments, "replace")?,
         };
         let result = change_asked(self.stream, self.name(), op)?;
+        // Without an answer, the file may have been changed all the same.
+        self.running.unrun.flaky.changed();
         if let ToolOutput::Ok(told) = &result {
             self.made.change();
             let new = told.get("replaced") == Some(&Value::Bool(false));
@@ -2360,6 +2378,8 @@ impl Tool for EditTool<'_> {
             all: optional_flag(self.name(), &arguments, "all")?,
         };
         let mut result = change_asked(self.stream, self.name(), op)?;
+        // As with a write.
+        self.running.unrun.flaky.changed();
         if let ToolOutput::Ok(Value::Object(told)) = &mut result {
             self.made.change();
             let places = told.get("places").and_then(Value::as_u64).unwrap_or(1);
@@ -6609,6 +6629,170 @@ pub(crate) mod tests {
             })
         });
         assert_eq!(asked.get(1..), Some(&checks[..]));
+    }
+
+    /// The note an answer has, or that the tool failed.
+    fn noted(answer: Result<ToolOutput, LoopError>) -> String {
+        match answer {
+            Ok(ToolOutput::Ok(told)) => {
+                let note = told.get("note").and_then(Value::as_str);
+                note.unwrap_or_default().to_owned()
+            }
+            Ok(ToolOutput::Err(_)) => String::from("failed"),
+            Err(error) => unreachable!("{error:?}"),
+        }
+    }
+
+    const TESTS_PASS: &str = "Ran 2 tests in 0.1s\n\nOK\n";
+    const TESTS_FAIL: &str = "Ran 2 tests in 0.1s\n\nFAILED (errors=1)\n";
+
+    /// A job that goes on past the first answer about it.
+    const LATER: &str = "j-2";
+
+    fn job_going() -> RoomResult {
+        RoomResult::Running {
+            job: String::from(LATER),
+            ran_ms: 10_000,
+        }
+    }
+
+    /// #1381: the same command that fails and then passes is told so with
+    /// its result, beside what else is said of it. In another folder, or with
+    /// other input, it's another command. A program seen to end later is the
+    /// one started.
+    #[test]
+    fn a_check_that_fails_and_then_passes_is_told_with_its_result() {
+        let mut later = room_ended(0, "", TESTS_PASS);
+        if let RoomResult::Ended { job, .. } = &mut later {
+            LATER.clone_into(job);
+        }
+        let (agent, serve) = room_broker(vec![
+            room_ended(1, "", TESTS_FAIL),
+            room_ended(0, "", TESTS_PASS),
+            room_ended(0, "", TESTS_PASS),
+            job_going(),
+            later,
+            room_ended(137, "", TESTS_FAIL),
+        ]);
+        let running = Running::new();
+        let run = |dir: &str, stdin: &str| {
+            let command =
+                json!({ "command": ["python3", "-m", "unittest"], "dir": dir, "stdin": stdin });
+            noted(RunTool::new(&agent, &running).execute(command))
+        };
+        assert_eq!(run("a", ""), "");
+        assert_eq!(run("b", ""), "", "another folder");
+        assert_eq!(run("a", "x"), "", "other input");
+        assert_eq!(run("a", ""), STILL_RUNNING);
+        let told = noted(RunCheckTool::new(&agent, &running).execute(json!({ "job": "j-2" })));
+        let words = "This same command failed before and passes now";
+        assert!(told.starts_with(words), "{told}");
+        let told = run("a", "");
+        assert!(told.starts_with(KILLED), "{told}");
+        assert!(told.contains("passed before and fails now"), "{told}");
+        assert_eq!(serve.join().unwrap().len(), 6);
+        let held = running.unrun.note().unwrap();
+        let words = "`python3 -m unittest` came out both ways";
+        assert!(held.contains(words), "{held}");
+    }
+
+    /// #1381: what a tool does between two runs of the same tests counts,
+    /// also when the Room gave no answer to it.
+    #[test]
+    fn what_a_tool_does_between_two_runs_counts() {
+        let told = |between: Vec<RoomResult>, act: &dyn Fn(&UnixStream, &Running)| {
+            let mut replies = vec![room_ended(1, "", TESTS_FAIL)];
+            replies.extend(between);
+            replies.push(room_ended(0, "", TESTS_PASS));
+            let all = replies.len();
+            let (agent, serve) = room_broker(replies);
+            let running = Running::new();
+            let run = || {
+                let command = json!({ "command": ["python3", "-m", "unittest"] });
+                noted(RunTool::new(&agent, &running).execute(command))
+            };
+            assert_eq!(run(), "");
+            act(&agent, &running);
+            let told = !run().is_empty();
+            assert_eq!(serve.join().unwrap().len(), all);
+            told
+        };
+        assert!(told(vec![], &|_, _| ()));
+        let write = |agent: &UnixStream, running: &Running| {
+            let given = json!({ "path": "a.md", "text": "x" });
+            noted(WriteTool::new(agent, running, Arc::default()).execute(given));
+        };
+        let edit = |agent: &UnixStream, running: &Running| {
+            let given = json!({ "path": "a.md", "old": "x", "new": "y" });
+            noted(EditTool::new(agent, running, Arc::default()).execute(given));
+        };
+        let done = RoomResult::Wrote {
+            path: String::from("/workspace/a.md"),
+            bytes: 1,
+            replaced: true,
+        };
+        let edited = RoomResult::Edited {
+            path: String::from("/workspace/a.md"),
+            replaced: 1,
+            line: 1,
+            bytes: 1,
+        };
+        let unanswered = RoomResult::NoChange {
+            reason: String::from("the Room didn't answer"),
+        };
+        assert!(!told(vec![done], &write));
+        assert!(!told(vec![unanswered.clone()], &write));
+        assert!(!told(vec![edited], &edit));
+        assert!(!told(vec![unanswered], &edit));
+
+        let start = |agent: &UnixStream, running: &Running, command: &[&str]| {
+            let command = json!({ "command": command });
+            assert_eq!(
+                noted(RunTool::new(agent, running).execute(command)),
+                STILL_RUNNING
+            );
+        };
+        let stopped = || RoomResult::Ended {
+            job: String::from(LATER),
+            exit: None,
+            signal: Some(15),
+            stopped: Some(RoomStopped::Asked),
+            ran_ms: 9,
+            stdout: room_text(""),
+            stderr: room_text(""),
+        };
+        for (command, still) in [(["cat", "a.py"], true), (["python3", "a.py"], false)] {
+            let stop = |agent: &UnixStream, running: &Running| {
+                start(agent, running, &command);
+                let job = json!({ "job": "j-2" });
+                noted(RunStopTool::new(agent, running).execute(job));
+            };
+            assert_eq!(
+                told(vec![job_going(), stopped()], &stop),
+                still,
+                "{command:?}"
+            );
+        }
+        // One whose end wasn't seen, as the Room gave no answer about it.
+        let failed = RoomResult::Failed {
+            reason: String::from("no answer"),
+            job: Some(String::from(LATER)),
+        };
+        let check = |agent: &UnixStream, running: &Running| {
+            start(agent, running, &["python3", "a.py"]);
+            let job = json!({ "job": "j-2" });
+            let said = noted(RunCheckTool::new(agent, running).execute(job));
+            assert_eq!(said, "failed");
+        };
+        assert!(!told(vec![job_going(), failed.clone()], &check));
+        let lost = |agent: &UnixStream, running: &Running| {
+            let command = json!({ "command": ["python3", "a.py"] });
+            assert_eq!(
+                noted(RunTool::new(agent, running).execute(command)),
+                "failed"
+            );
+        };
+        assert!(!told(vec![failed], &lost));
     }
 
     /// #1380: nothing is said of the time of a program that ended by itself,

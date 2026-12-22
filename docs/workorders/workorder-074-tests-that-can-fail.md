@@ -19,6 +19,8 @@ A test can look right and pass whatever the code does. Its setup never reaches t
 - **The copy stands in for the project.** Where its files, its links or the command name the project's folder by its whole path, the copy's is put there, or the tests would try the code that isn't broken.
 - **A failure that's hidden is looked for.** A `bash` line with a pipe fails when any part does. What the tests said is shown for a break they missed too, and they are run once with the whole file gone: if they still pass, the command hides failures, or the tests don't use the copy's file, and the agent is told so.
 - **Everything that can't be used is told at once,** before any break is tried.
+- **What got past is kept, by the script and not by the agent's memory.** A break the tests missed is written down, with the lines round it, in `/workspace/.hatchling/`, and not in the project. When that file is broken again, in the same chat or months later, it's tried again: before the others while it still gets past, after them once it was caught. At most 5 at a time, and 40 kept. One whose code is gone is dropped, and so is one that got past three times: nobody may be able to notice it.
+- **Code that asks which machine it's on.** Where a break was missed in a function of Python that asks for the platform, a setting or the clock, the agent is told what it asks for, and to make that an argument a test can choose, or to say that it wasn't tried here.
 - **A reminder.** A chat's answer is held once when the run wrote or changed a file of tests, by its name, and hasn't tried breaks since, in the same note as what it changed and didn't run (#917).
 
 **Not in scope:**
@@ -37,6 +39,8 @@ A test can look right and pass whatever the code does. Its setup never reaches t
 - [ ] A path that leads out of the folder, by `..` or by a link, isn't broken.
 - [ ] A Python file broken by a text of the same length is seen as changed, though Python kept what it had compiled.
 - [ ] For a file of Python named without breaks, limits, errors, comparisons and results are broken where they are, in every function before many in one. What isn't Python, or has nothing to break, is told.
+- [ ] A break that got past is tried again when its file is broken next, also after its place in the file moved. It's kept once caught, and dropped when its code is gone or it got past three times.
+- [ ] Of a break missed in code that asks for the machine, the agent is told what it asks for.
 - [ ] The answer of a run that wrote tests and tried none is held once. It isn't after `try_breaks` tried some.
 - [ ] Measured with a free model, on jobs where the obvious test passes whatever the code does: how often the test it hands over can fail, before and after.
 

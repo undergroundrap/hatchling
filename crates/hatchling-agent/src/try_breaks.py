@@ -26,6 +26,10 @@ import time
 MOST_BYTES = 150 * 1024 * 1024
 # The most breaks picked here.
 MOST = 10
+# The most breaks kept that got past tests, how many of them are tried again
+# at a time, and how often one may get past them before it's taken as a break
+# nobody can notice.
+KEPT, AGAIN, PAST = 40, 5, 3
 # How much of what the tests said last is shown.
 SAID = 600
 NAME = "breaks-"
@@ -372,6 +376,116 @@ def shown(data, at, to, text):
     return " ".join(line.split())[:120]
 
 
+# What a program asks the machine, its settings or the clock for.
+ASKED = {
+    "os.cpu_count", "os.environ", "os.getenv", "os.name", "os.uname", "sys.byteorder", "sys.maxsize", "sys.platform",
+    "sys.version_info", "time.time", "time.localtime", "datetime.now", "datetime.datetime.now", "date.today",
+    "datetime.date.today",
+}
+
+
+def asks(text, line):
+    """What the function around `line` asks the machine for: a test on this
+    one may see only one of its ways."""
+    try:
+        around = [node for node in ast.walk(ast.parse(text.removeprefix("\ufeff")))
+                  if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line <= node.end_lineno]
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    if not around:
+        return []
+    told = {ast.unparse(node) for node in ast.walk(max(around, key=lambda node: node.lineno)) if isinstance(node, ast.Attribute)}
+    return sorted(name for name in told if name in ASKED or name.startswith("platform."))
+
+
+def whole(text, change):
+    """`change` in whole lines, as many as make it one place in `text`: how it
+    can be found again."""
+    start, end = place_of(text, change)
+    first, last = text.rfind("\n", 0, start) + 1, text.find("\n", end)
+    last = len(text) if last < 0 else last
+    while first and text.count(text[first:last]) > 1:
+        first = text.rfind("\n", 0, first - 1) + 1
+    return text[first:last], text[first:start] + change["new"] + text[end:last]
+
+
+class Kept:
+    """The breaks that got past a project's tests. They're kept by its folder,
+    not in it, and tried again whenever their file is broken."""
+
+    def __init__(self, project, folder, place):
+        self.project, self.folder = project, folder
+        self.file = os.path.join(place, ".hatchling", "breaks-that-got-past.json")
+        try:
+            every = json.loads(read(self.file))
+        except (OSError, ValueError):
+            every = []
+        texts = "folder", "path", "old", "new"
+        self.every = [
+            one for one in (every if isinstance(every, list) else [])
+            if isinstance(one, dict) and all(isinstance(one.get(key), str) for key in texts) and isinstance(one.get("past"), int)
+        ]
+
+    def key(self, change):
+        """How `change` is kept, naming the project and not its copy. Asked
+        before any file is broken."""
+        found = whole(read(inside(self.project.work, change["path"])), change)
+        return self.folder, change["path"], *(text.replace(self.project.work, self.folder) for text in found)
+
+    @staticmethod
+    def key_of(one):
+        return one["folder"], one["path"], one["old"], one["new"]
+
+    def due(self, breaks):
+        """What's tried again beside `breaks`: before them what got past the
+        tests last time, and after them what was caught since."""
+        paths = {change["path"] for change in breaks}
+        for change in breaks:
+            change["kept"] = self.key(change)
+        asked = {change["kept"] for change in breaks}
+        before, after = [], []
+        for one in list(self.every):
+            if one["folder"] != self.folder or one["path"] not in paths or self.key_of(one) in asked:
+                continue
+            old, new = self.project.here(one["old"]), self.project.here(one["new"])
+            if read(inside(self.project.work, one["path"])).count(old) != 1:
+                # The code it was for is gone.
+                self.every.remove(one)
+                continue
+            line = " ".join(new.split())[:120] or "nothing"
+            says = f", which got past the tests before: `{line}`"
+            again = {"path": one["path"], "old": old, "new": new, "says": says, "kept": self.key_of(one)}
+            (before if one["past"] else after).append(again)
+        before = before[:AGAIN]
+        return before, after[:AGAIN - len(before)]
+
+    def saw(self, change, past):
+        """Notes what the tests did with `change`, the last seen at the end.
+        Whether it's one that's given up."""
+        key = change["kept"]
+        was = next((one for one in self.every if self.key_of(one) == key), None)
+        if was is None and not past:
+            return False
+        if was:
+            self.every.remove(was)
+        times = was["past"] + 1 if was and past else int(past)
+        if times < PAST:
+            self.every.append({**dict(zip(("folder", "path", "old", "new"), key)), "past": times})
+        return times >= PAST
+
+    def keep(self):
+        if not self.every and not os.path.exists(self.file):
+            return
+        try:
+            os.makedirs(os.path.dirname(self.file), exist_ok=True)
+            made = f"{self.file}.{os.getpid()}"
+            with open(made, "w", encoding="utf-8") as opened:
+                json.dump(self.every[-KEPT:], opened)
+            os.replace(made, self.file)
+        except OSError as error:
+            print(f"The breaks that got past couldn't be kept for next time: {error}.")
+
+
 def pick(project, files):
     """Breaks for `files`, of one function after the other, so each has some
     before any has many."""
@@ -405,9 +519,16 @@ def pick(project, files):
     return turns[:MOST]
 
 
+def place_of(text, change):
+    """Where in `text` what `change` takes out begins and ends."""
+    if "at" in change:
+        return change["at"]
+    at = text.find(change["old"])
+    return at, at + len(change["old"])
+
+
 def broken(text, change):
-    at = text.find(change["old"]) if "old" in change else 0
-    start, end = change.get("at") or (at, at + len(change["old"]))
+    start, end = place_of(text, change)
     return text[:start] + change["new"] + text[end:]
 
 
@@ -439,14 +560,17 @@ def main(folder, breaks, seconds, files):
         wrong = unusable(project, breaks)
         if wrong:
             stop("Nothing was tried. These can't be used:\n" + "\n".join(wrong))
-        try_all(project, breaks or pick(project, files), until)
+        kept = Kept(project, folder, "/workspace" if os.path.isdir("/workspace") else place)
+        try_all(project, breaks or pick(project, files), kept, until)
     except (OSError, shutil.Error) as error:
         stop(f"It stopped: the copy couldn't be made or changed. {str(error)[:SAID]}")
     finally:
         take_away(scratch)
 
 
-def try_all(project, breaks, until):
+def try_all(project, breaks, kept, until):
+    before, after = kept.due(breaks)
+    breaks = [*before, *breaks, *after]
     began = time.monotonic()
     code, said = project.run(until - began)
     took = time.monotonic() - began
@@ -458,13 +582,14 @@ def try_all(project, breaks, until):
     print(f"Without a break the tests pass, in {took:.1f} s. They said last:\n{said}")
     enough = 3 * took + 5
     caught = missed = unread = 0
-    used = {}
+    used, seen = {}, []
     for number, change in enumerate(breaks, 1):
         project.fresh()
         file = inside(project.work, change["path"])
         where = f"{number}. {change['path']}{change.get('says', '')}"
         readable = parses(file)
-        write(file, broken(read(file), change).encode())
+        text = read(file)
+        write(file, broken(text, change).encode())
         if readable and not parses(file):
             unread += 1
             print(f"{where}: SHOWS NOTHING. The file can't be read with it, so any test would fail.")
@@ -478,6 +603,10 @@ def try_all(project, breaks, until):
         if code == 0:
             missed += 1
             print(f"{where}: NOT CAUGHT. The tests pass with it. They said last:\n{said}")
+            seen.append((change, True))
+            asked = asks(text, text.count("\n", 0, place_of(text, change)[0]) + 1) if file.endswith(".py") else []
+            if asked:
+                print(f"That code asks for {', '.join(asked)}, so a test here may see only one of its ways. Have it take that as an argument, so a test can choose. If it can't, say in your answer that this wasn't tried here.")
             if file not in used and until - time.monotonic() > again + enough:
                 os.unlink(file)
                 used[file] = project.run(enough)[0] != 0
@@ -485,9 +614,11 @@ def try_all(project, breaks, until):
                 print("They pass with the whole file taken away too. So the command ends with 0 though a test failed, or the tests don't use this file, or they use the one in your own folder: have them, and the command, find it by its path in the project's folder.")
         elif code is None:
             caught += 1
+            seen.append((change, False))
             print(f"{where}: caught, as the tests didn't end in {enough:.0f} s.")
         else:
             caught += 1
+            seen.append((change, False))
             print(f"{where}: caught. The tests said last:\n{said}")
     if caught:
         project.fresh()
@@ -496,6 +627,10 @@ def try_all(project, breaks, until):
             print("There was no time to see that the tests still pass without a break.")
         elif code != 0:
             stop(f"NONE OF THIS COUNTS: without any break the tests now fail too, so something they leave behind, or chance, makes them fail. They said last:\n{said}")
+    given_up = sum([kept.saw(change, past) for change, past in seen])
+    kept.keep()
+    if given_up:
+        print(f"{given_up} got past the tests {PAST} times now, and won't be tried again unless you name it.")
     untried = len(breaks) - caught - missed - unread
     print(f"{caught} of {len(breaks)} caught, {missed} not caught, {unread} showing nothing, {untried} not tried for want of time.")
     sys.exit(0 if caught + missed else 2)

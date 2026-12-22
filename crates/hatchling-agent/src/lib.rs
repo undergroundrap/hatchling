@@ -27,6 +27,7 @@ pub mod config;
 pub mod egress;
 pub mod environment;
 pub mod error;
+pub mod flaky;
 pub mod goals;
 pub mod handshake;
 pub mod ideas;
