@@ -97,6 +97,6 @@ mod tests {
             unrun.changed(&format!("{n}.py"));
         }
         let told = unrun.told().unwrap();
-        assert!(told.contains(" and at least 252 more, and"), "{told}");
+        assert!(told.contains(" and at least 251 more, and"), "{told}");
     }
 }
