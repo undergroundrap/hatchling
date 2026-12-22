@@ -30,7 +30,8 @@ export function setSideChatsOpen(ctx: AppContext, open: boolean): void {
         accordion.inert = !open;
 }
 export function sideChatDisclosure(ctx: AppContext): HTMLElement {
-    const node = h('button', { type: 'button', class: 'side-chat-disclosure', 'aria-label': 'Side chats', 'aria-expanded': ctx.ui.sideChatsOpen, 'aria-controls': 'side-chat-accordion' }, h('span', {}, ctx.ui.showArchived ? 'Archived chats' : 'Side chats'), h('span', { class: 'disclosure-arrow', 'aria-hidden': 'true' }, icon('chevron', 13)));
+    const title = ctx.ui.showArchived ? 'Archived chats' : 'Side chats';
+    const node = h('button', { type: 'button', class: 'side-chat-disclosure', 'aria-label': title, 'aria-expanded': ctx.ui.sideChatsOpen, 'aria-controls': 'side-chat-accordion' }, h('span', {}, title), h('span', { class: 'disclosure-arrow', 'aria-hidden': 'true' }, icon('chevron', 13)));
     node.addEventListener('click', () => setSideChatsOpen(ctx, !ctx.ui.sideChatsOpen));
     return node;
 }

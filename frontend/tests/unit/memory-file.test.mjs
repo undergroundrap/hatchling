@@ -43,6 +43,7 @@ class FakeElement extends FakeNode {
     get textContent() { return text(this); }
 }
 globalThis.Node = FakeNode;
+globalThis.HTMLElement = FakeElement;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { renderIdentity } = await import('../../dist/app/features/context/identity.js');

@@ -11,6 +11,8 @@ class Box {
     get scrollTop() { return this.#top; }
     set scrollTop(top) { this.#top = Math.min(Math.max(0, top), this.end); }
     get left() { return this.end - this.#top; }
+    /** It has no words to hold on to: chat-words.test.mjs has those. */
+    first() { return null; }
     size(size) { Object.assign(this, size); this.scrollTop = this.#top; return this; }
 }
 /** A chat its owner left `up` above its end. */

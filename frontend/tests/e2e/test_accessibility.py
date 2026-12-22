@@ -1,0 +1,558 @@
+"""The app for people who use a screen reader or a keyboard alone, or who need contrast (#1086):
+axe-core over each page in both themes and at two widths, what the owner must be able to do
+done with the keyboard, and a waiting card said once. A person with a screen reader still has
+to try it: these find only some of what's wrong."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import threading
+import unittest
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+MADE = 'const disposeAgentControl'
+# axe-core is a development dependency for this test alone. Nothing of it is ever in dist/.
+AXE = ROOT / 'node_modules' / 'axe-core' / 'axe.min.js'
+SEVERE = """async () => {
+    // Its label-content-name-mismatch rule is NAMES' work here: it counts words hidden from a screen reader, such as
+    // those in a picture of a document, takes two words in two elements for one, and knows nothing of a description.
+    const found = await axe.run(document, { resultTypes: ['violations'], iframes: false, rules: { 'label-content-name-mismatch': { enabled: false } } });
+    return found.violations.filter(rule => ['serious', 'critical'].includes(rule.impact)).flatMap(rule => rule.nodes.map(node =>
+        `${rule.id} (${rule.impact}) ${node.target.join(' ')}: ${[...node.any, ...node.all, ...node.none].map(check => check.message).join(' ')}`));
+}"""
+# A control with a name of its own is found by the words on it, its first ones, and says the rest of them too.
+NAMES = """() => {
+    const plain = text => ` ${text.toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim()} `, wrong = [];
+    for (const control of document.querySelectorAll(':is(button, summary, a[href], [role=option])[aria-label]')) {
+        const name = plain(control.ariaLabel), all = name + plain(control.getAttribute('aria-description') ?? '');
+        const texts = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+        for (let first = true; texts.nextNode();) {
+            const words = plain(texts.currentNode.data), on = texts.currentNode.parentElement;
+            if (!words.trim() || !on.checkVisibility({ visibilityProperty: true }) || on.closest('[aria-hidden=true]') || (on.closest('kbd') && control.hasAttribute('aria-keyshortcuts')))
+                continue;
+            if (!(first ? name : all).includes(words))
+                wrong.push(`${control.ariaLabel}: doesn't say "${words.trim().slice(0, 60)}"`);
+            first = false;
+        }
+    }
+    return wrong;
+}"""
+# Nothing open, and the page as it is at the start.
+CLEAR = """([wide]) => {
+    const app = window.__app;
+    app.dialogs.closeAll();
+    app.dock.close();
+    document.body.click();
+    document.querySelectorAll('#toast-root .toast').forEach(toast => toast.remove());
+    app.adapter.call = undefined;
+    app.adapter.setup = undefined;
+    app.adapter.state.mode = 'scripted';
+    app.adapter.state.turn = 'idle';
+    app.adapter.chatSession.preview('ready', 'reference');
+    app.approvals.port.reset();
+    app.approvals.notices('reference').forEach(notice => app.approvals.dismiss(notice.id));
+    ['feed', 'ideas'].forEach(area => app.contentLoading.endPreview(area));
+    Object.assign(app.ui, { navOpen: wide, contextOpen: false, pageNavOpen: false, contextTab: 'identity', libraryLayout: 'grid', selectionMode: false, goalExamples: false, ideaExamples: false, showArchived: false });
+    app.navigate('chat', 'reference');
+}"""
+SETUP = """
+    const steps = more => ({ kind: 'read', setup: { tier: 'file', keys: 0, codes: 0, codesUnconfirmed: false, lastBackup: null, windowsSetup: false, roomDisk: null, processLimitsOnly: false, keepRunning: null, stopped: null, paused: null, away: 7, ...more } });
+    const setup = more => { app.adapter.setup = { current: () => steps(more), refresh: async () => {}, pause: async () => ({ kind: 'paused' }), resume: async () => ({ kind: 'resumed', missed: [] }), setAway: async () => ({ kind: 'set' }), remembers: () => false, remember: () => {} }; };
+"""
+CONNECTED = "app.adapter.state.mode = 'live';" + SETUP + "setup({});"
+CALL = """
+    const call = view => { app.adapter.call = { takes: () => true, current: () => view, start() {}, mute() {}, hush() {}, end() {}, dismiss() {} }; app.render(); };
+"""
+SECTIONS = ('general', 'security', 'connectors', 'wallet', 'secure', 'permissions', 'skills', 'channels', 'devices', 'data', 'help', 'legal')
+# Each page, and the main states of them: what's done to get there. What changes the demo's own state comes last.
+STATES = {
+    'chat': '',
+    'main chat': "app.navigate('chat', 'main');",
+    'connector chat': "app.navigate('chat', 'chat-whatsapp');",
+    'chat list': "app.adapter.state.chats[1].unread = true; app.ui.navOpen = true; app.render();",
+    'archived chats': "app.ui.showArchived = true; app.ui.navOpen = true; app.render();",
+    'waiting card': "app.approvals.port.preview('network', 'reference');",
+    'cards to go through': "app.approvals.port.preview('multiple', 'reference');",
+    'card of several memories': "app.approvals.port.preview('batch', 'reference');",
+    'answer not taken': "app.approvals.port.preview('lapsed', 'reference'); app.render(); document.querySelector('[id^=approval-once-]').click();",
+    'side panel': "app.ui.contextOpen = true; app.render();",
+    'side panel, activity': "app.ui.contextOpen = true; app.ui.contextTab = 'activity'; app.render();",
+    'side panel, schedule': "app.ui.contextOpen = true; app.ui.contextTab = 'schedule'; app.render();",
+    'side panel, approvals': "app.approvals.port.preview('network', 'reference'); app.ui.contextOpen = true; app.ui.contextTab = 'approvals'; app.render(); document.querySelectorAll('.approval-record').forEach(record => { record.open = true; });",
+    'a schedule': "app.ui.contextOpen = true; app.ui.contextTab = 'schedule'; app.render(); document.querySelector('.context-job').click();",
+    'more menu': "document.querySelector('#rail-more').click();",
+    'model menu': "document.querySelector('.context-bar details:not(#window-use-menu) > summary').click();",
+    'context panel': "document.querySelector('#window-use-trigger').click();",
+    'dialog': "app.dialogs.confirm('Delete this side chat?', 'It goes from this demo.', () => {}, { label: 'Delete chat', danger: true });",
+    'search': "app.openSearch();",
+    'shortcuts': "document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true }));",
+    'previews': "app.openScenarios();",
+    'activity': "app.openThread('t-weekend');",
+    'document': "app.openArtifact('weekend');",
+    'memory document': "app.openMemoryDocument('identity-soul');",
+    'browser session': "app.openBrowser('browser-idle');",
+    'working': "app.adapter.state.turn = 'working'; app.render();",
+    'offline': "app.adapter.chatSession.preview('offline', 'reference');",
+    'signed out': "app.adapter.chatSession.preview('session-expired', 'reference');",
+    'locked': "app.adapter.chatSession.connection = { kind: 'locked', detail: 'Unlock it in a terminal on this machine.' }; app.render();",
+    'history not loaded': "app.adapter.chatSession.preview('history-error', 'reference');",
+    'history loading': "app.adapter.chatSession.preview('history-loading', 'reference');",
+    'notices': "app.toast('Saved.'); app.toast('That could not be saved.', true);",
+    'feed': "app.navigate('feed');",
+    'feed loading': "app.navigate('feed'); app.contentLoading.preview('feed', 'loading');",
+    'ideas': "app.navigate('ideas');",
+    'ideas not loaded': "app.navigate('ideas'); app.contentLoading.preview('ideas', 'error');",
+    'goals': "app.navigate('goals');",
+    'memory': "app.navigate('memory');",
+    'library': "app.navigate('library');",
+    'choosing in the library': "app.ui.selectionMode = true; app.navigate('library'); document.querySelector('.artifact-preview').click();",
+    'library as a list': "app.ui.libraryLayout = 'list'; app.navigate('library');",
+    'system files': "app.navigate('library', 'system');",
+    'trash': "app.navigate('library', 'trash');",
+    'browser': "app.navigate('browser');",
+    'schedule': "app.navigate('schedule');",
+    'notifications': "app.navigate('notifications');",
+    'published': "app.navigate('published', 'none');",
+    'setup': SETUP + "setup({}); app.navigate('setup');",
+    'paused': SETUP + "setup({ paused: { since: 1760000000, by: 'owner' } }); app.navigate('goals');",
+    'a call': CALL + "call({ kind: 'on', phase: 'speaking', muted: false, unsent: 'words not sent' });",
+    'a call that broke off': CALL + "call({ kind: 'over', detail: 'The microphone went away.', asked: false });",
+    **{f'settings, {section}': f"app.openSettings('{section}');" for section in SECTIONS},
+    **{f'settings, {name}': f"app.openSettings('{section}'); document.querySelector('.settings-pane {found}').click();" for name, section, found in (
+        ('a connector', 'connectors', '.connector-row'), ('a skill', 'skills', '.skill-row'), ('a credential', 'secure', '.secure-store-intro > .button'),
+        ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
+    **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
+    **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    **{f'demo, {scenario}': f"return app.run({{ type: 'demo.scenario', scenario: '{scenario}' }}, true).then(() => {{ app.navigate('chat', 'main'); {then} }});" for scenario, then in (
+        ('purchase', ''), ('interrupted', ''), ('stalled', ''), ('fix-ci', "app.ui.contextOpen = true; app.ui.contextTab = 'activity'; app.render();"),
+        ('browser-watch', "app.openBrowser(app.state.messages.findLast(message => message.kind === 'browser').taskId);"))},
+    'a message not sent': "app.adapter.chatSession.preview('send-failed', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send', []); app.render(); return (async () => { while (!document.querySelector('main').textContent.includes('Not sent')) await new Promise(requestAnimationFrame); })();",
+    'a message waiting': "app.adapter.chatSession.preview('offline', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send later', []); app.render();",
+}
+# The answer to a card is held, as a broker's is on its way, until the test gives it.
+HELD = """() => {
+    const port = window.__app.approvals.port, respond = port.respond.bind(port);
+    port.respond = attempt => new Promise(done => { window.__answer = () => done(respond(attempt)); });
+}"""
+# What a screen reader would hear of the cards that wait.
+HEARD = """() => {
+    const heard = window.__heard = [];
+    new MutationObserver(changes => { for (const change of changes) for (const node of change.addedNodes) heard.push(node.textContent); })
+        .observe(document.querySelector('#waiting-cards'), { childList: true, subtree: true, characterData: true });
+}"""
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class AccessibilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.playwright = sync_playwright().start()
+        executable = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
+        cls.browser = cls.playwright.chromium.launch(**({'executable_path': executable} if executable else {}), headless=True, args=['--no-sandbox'])
+        html = (ROOT / 'dist' / 'hatchling-standalone.html').read_text(encoding='utf-8')
+        if html.count(MADE) != 1:
+            raise AssertionError('the app is made somewhere else now')
+        cls.html = html.replace(MADE, 'window.__app = app;\n' + MADE)
+        cls.axe = AXE.read_text(encoding='utf-8')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+
+    def start(self, width=1400, height=900, theme='dark'):
+        # The page's policy names its script by hash, and this one was changed to be reached.
+        self.context = self.browser.new_context(viewport={'width': width, 'height': height}, color_scheme=theme, reduced_motion='reduce', bypass_csp=True)
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(6000)
+        self.page.on('pageerror', lambda error: self.errors.append(str(error)))
+
+    def open(self, width=1400, height=900, theme='dark'):
+        self.start(width, height, theme)
+        self.page.set_content(self.html, wait_until='domcontentloaded', timeout=30000)
+        self.page.wait_for_function("() => document.querySelector('#message-input') !== null")
+        self.page.evaluate('theme => { window.__app.adapter.state.settings.theme = theme; window.__app.render(); }', theme)
+
+    def setUp(self):
+        self.errors = []
+
+    def tearDown(self):
+        self.assertEqual(self.errors, [])
+
+    def reach(self, state, wide=True):
+        self.page.evaluate(CLEAR, [wide])
+        self.page.evaluate('() => { const app = window.__app;' + STATES[state] + '}')
+        self.page.wait_for_timeout(60)
+
+    # Each page, by axe-core.
+
+    def check_pages(self, theme, width, height):
+        self.open(width, height, theme)
+        self.page.evaluate('source => { (0, eval)(source); }', self.axe)
+        found = {}
+        for state in STATES:
+            self.reach(state, width > 800)
+            wrong = self.page.evaluate(SEVERE) + self.page.evaluate(NAMES)
+            if wrong:
+                found[state] = wrong
+        self.assertEqual(found, {}, json.dumps(found, indent=1))
+
+    def test_every_page_dark_on_a_desktop(self):
+        self.check_pages('dark', 1400, 900)
+
+    def test_every_page_light_on_a_desktop(self):
+        self.check_pages('light', 1400, 900)
+
+    def test_every_page_dark_on_a_phone(self):
+        self.check_pages('dark', 390, 844)
+
+    def test_every_page_light_on_a_phone(self):
+        self.check_pages('light', 390, 844)
+
+    def test_the_pages_beside_the_app(self):
+        """The Machine view, and what's said in the app's place when it has no key, or is locked."""
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT / 'dist')))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_address[1]}'
+        machine = """async () => {
+            const { render } = await import('/app/machine/view.js'), at = '2026-12-22T10:00:00Z';
+            render(document.getElementById('app'), { connection: 'live', detail: '', broker: { version: '1.0.0', startedAt: at, uptimeSecs: 90 }, cells: [{ cell_id: 'cell-1', kind: 'agent', started_at: at, limits: {} }], sessions: [{ connection: 'c1', socket: 'ui', opened_at: at }], egress: ['allowed', 'policy', 'failed'].map(verdict => ({ at, cell_id: 'cell-1', destination: 'example.test:443', verdict })) });
+        }"""
+        notice = """async ([locked, theme]) => {
+            const { addressNotice } = await import('/app/app/address-notice.js');
+            document.documentElement.dataset.theme = theme;
+            document.getElementById('app').replaceChildren(addressNotice(locked));
+        }"""
+        found = {}
+        for theme in ('dark', 'light'):
+            for width in (1400, 390):
+                for name, page, ready, reach, given in (('the machine', 'machine', 'main.machine', machine, None), ('locked', 'index', '#message-input', notice, [True, theme]), ('no key', 'index', '#message-input', notice, [False, theme])):
+                    self.start(width, 900, theme)
+                    self.page.goto(f'{base}/{page}.html')
+                    self.page.wait_for_function('sought => document.querySelector(sought) !== null', arg=ready)
+                    self.page.evaluate(reach, given)
+                    self.page.evaluate('source => { (0, eval)(source); }', self.axe)
+                    wrong = self.page.evaluate(SEVERE)
+                    if wrong:
+                        found[f'{name}, {theme}, {width}'] = wrong
+                    if name == 'the machine':
+                        # A table wider than the page is scrolled by the keyboard, also once it's drawn anew.
+                        self.tab_to('#machine-egress-table')
+                        self.page.evaluate(reach)
+                        self.assertEqual(self.focused(), 'machine-egress-table')
+        self.assertEqual(found, {}, json.dumps(found, indent=1))
+
+    def test_axe_core_is_not_in_what_is_built(self):
+        self.assertIn('axe v', self.axe[:40])
+        held = [str(path) for path in (ROOT / 'dist').rglob('*') if path.is_file() and any(mark in path.read_bytes() for mark in (b'/*! axe v', b'Deque Systems'))]
+        self.assertEqual(held, [])
+
+    # The keyboard alone.
+
+    def tab_to(self, sought, back=False):
+        for _ in range(250):
+            self.page.keyboard.press('Shift+Tab' if back else 'Tab')
+            if self.page.evaluate('sought => document.activeElement.matches(sought)', sought):
+                return self.marked(sought)
+        self.fail(f'the keyboard never came to {sought}')
+
+    def marked(self, sought):
+        """What has the keyboard is in sight, and looks different: its outline or shadow, or that of what's around it."""
+        looks = self.page.evaluate("""() => {
+            const active = document.activeElement, around = [];
+            for (let node = active; node && around.length < 3; node = node.parentElement)
+                around.push(node);
+            const look = () => around.map(node => { const { outlineStyle, outlineWidth, outlineColor, boxShadow } = getComputedStyle(node); return [outlineStyle === 'none' ? '' : `${outlineStyle} ${outlineWidth} ${outlineColor}`, boxShadow]; });
+            const box = active.getBoundingClientRect(), focused = look();
+            active.blur();
+            const plain = look();
+            active.focus({ preventScroll: true });
+            return { focused, plain, seen: box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth && active.checkVisibility({ opacityProperty: true }) };
+        }""")
+        self.assertNotEqual(looks['focused'], looks['plain'], f'{sought} looks the same with the keyboard on it')
+        self.assertTrue(looks['seen'], f'{sought} has the keyboard, out of sight')
+
+    def focused(self):
+        return self.page.evaluate('() => document.activeElement.id || document.activeElement.className || document.activeElement.localName')
+
+    def redraw(self):
+        self.page.evaluate('() => window.__app.render()')
+
+    def ask(self, scenario, chat='reference'):
+        self.page.evaluate('([scenario, chat]) => { window.__app.approvals.port.preview(scenario, chat); window.__app.render(); }', [scenario, chat])
+
+    def test_a_chat_is_answered(self):
+        self.open()
+        self.page.evaluate("() => { window.__app.navigate('chat', 'main'); document.activeElement.blur(); }")
+        self.tab_to('#message-input')
+        self.page.keyboard.type('Keep Sunday open')
+        self.page.keyboard.press('ArrowLeft')
+        self.redraw()
+        self.assertEqual(self.page.evaluate('() => [document.activeElement.id, document.activeElement.value, document.activeElement.selectionStart]'), ['message-input', 'Keep Sunday open', 15])
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => window.__app.state.messages.some(message => message.chatId === 'main' && message.text === 'Keep Sunday open')")
+        self.redraw()
+        self.assertEqual(self.page.evaluate('() => [document.activeElement.id, document.activeElement.value]'), ['message-input', ''])
+
+    def test_a_choice_is_made(self):
+        self.open()
+        self.page.evaluate("""() => {
+            window.__app.adapter.state.messages.push({ id: 'asked', chatId: 'reference', time: '9:42 am', source: null, reaction: null, kind: 'choice', role: 'agent', text: 'Which day?', options: ['Saturday', 'Sunday'], selected: null });
+            window.__app.render();
+        }""")
+        self.tab_to('.choice-button[aria-label=Sunday]', back=True)
+        self.redraw()
+        self.assertEqual(self.page.evaluate('() => document.activeElement.textContent'), 'Sunday')
+        self.page.keyboard.press('Space')
+        self.page.wait_for_function("() => window.__app.state.messages.find(message => message.id === 'asked').selected === 'Sunday'")
+        self.assertEqual(self.focused(), 'message-input')
+
+    def test_a_card_is_approved_and_refused(self):
+        for decision, key, status in (('once', 'Enter', 'allowed-once'), ('deny', 'Space', 'denied')):
+            for width in (1400, 390):
+                self.open(width)
+                self.page.evaluate(HELD)
+                self.ask('network')
+                self.tab_to(f'[id^=approval-{decision}-]')
+                self.redraw()
+                self.assertTrue(self.focused().startswith(f'approval-{decision}-'), self.focused())
+                self.page.keyboard.press(key)
+                # Its buttons are off while the answer is on its way: the card has the keyboard.
+                self.page.wait_for_function("() => document.querySelector('[data-task-approval]').ariaBusy === 'true'")
+                for _ in range(2):
+                    self.assertTrue(self.focused().startswith('task-approval-'), self.focused())
+                    self.marked('the card')
+                    self.redraw()
+                self.page.evaluate('() => window.__answer()')
+                self.page.wait_for_function("() => document.querySelector('[data-task-approval]') === null")
+                self.assertEqual(self.page.evaluate('() => window.__app.approvals.requests[0].status'), status)
+                self.assertEqual(self.focused(), 'message-input')
+
+    def test_the_next_card_has_the_keyboard_and_not_its_answer(self):
+        self.open()
+        self.ask('multiple')
+        first = self.page.evaluate("() => document.querySelector('[data-task-approval]').dataset.taskApproval")
+        self.tab_to('[id^=approval-deny-]')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("first => document.querySelector('[data-task-approval]').dataset.taskApproval !== first", arg=first)
+        self.redraw()
+        self.assertEqual(self.page.evaluate("() => document.activeElement.matches('[data-task-approval]')"), True, self.focused())
+        self.marked('the next card')
+        # The same key once more was meant for the first.
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate('() => window.__app.approvals.pending().length'), 1)
+
+    def test_an_answer_that_was_not_taken_is_dismissed(self):
+        self.open()
+        self.ask('lapsed')
+        self.tab_to('[id^=approval-once-]')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('[data-task-approval-notice]') !== null")
+        self.tab_to('.task-approval-notice-actions > :last-child', back=True)
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('[data-task-approval-notice]') === null")
+        self.assertEqual(self.focused(), 'message-input')
+
+    def test_the_agent_is_stopped(self):
+        self.open()
+        self.page.evaluate("() => { window.__app.adapter.state.turn = 'working'; window.__app.render(); }")
+        self.tab_to('.stop-button')
+        # An answer being written draws the chat anew about twice a second.
+        for _ in range(3):
+            self.redraw()
+        self.assertEqual(self.page.evaluate("() => document.activeElement.matches('.stop-button')"), True, self.focused())
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => window.__app.state.turn === 'interrupted'")
+        self.assertEqual(self.focused(), 'message-input')
+
+    def test_the_owner_goes_on_once_it_is_unlocked(self):
+        self.open()
+        self.page.evaluate("""() => {
+            window.__app.adapter.chatSession.connection = { kind: 'locked', detail: 'Unlock it in a terminal on this machine.' };
+            window.__app.render();
+            document.activeElement.blur();
+        }""")
+        self.assertIn('Hatchling is locked', self.page.evaluate("() => document.querySelector('.connection-banner').innerText"))
+        self.tab_to('#message-input')
+        self.page.keyboard.type('Keep this')
+        self.tab_to('#reconnect-chat', back=True)
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('.connection-banner') === null")
+        # Not on to the box: the same key once more would send what's in it.
+        self.assertEqual(self.focused(), 'main')
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate("() => document.querySelector('#message-input').value"), 'Keep this')
+        self.tab_to('#message-input')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => window.__app.state.messages.some(message => message.text === 'Keep this')")
+
+    def test_a_redraw_leaves_the_keyboard_where_it_was(self):
+        self.open()
+        lost = {}
+        for state in ('chat', 'main chat', 'connector chat', 'chat list', 'cards to go through', 'card of several memories', 'side panel', 'side panel, activity', 'side panel, schedule', 'side panel, approvals', 'offline', 'feed', 'ideas', 'goals', 'memory', 'library', 'system files', 'browser', 'schedule', 'notifications', 'setup', 'paused', 'a call'):
+            self.reach(state)
+            went = self.page.evaluate("""() => {
+                const lost = [], all = () => [...document.querySelectorAll('#app :is(button, summary, input, select, textarea, a[href], [tabindex="0"]):not([disabled])')].filter(node => node.checkVisibility() && !node.closest('[inert], .menu-popover'));
+                for (let at = 0; at < all().length; at++) {
+                    const node = all()[at];
+                    node.focus({ preventScroll: true });
+                    if (document.activeElement !== node)
+                        continue;
+                    window.__app.render();
+                    if (document.activeElement !== all()[at])
+                        lost.push(`${node.localName} ${(node.ariaLabel ?? node.textContent).slice(0, 40)}: now ${document.activeElement.localName}`);
+                }
+                return lost;
+            }""")
+            if went:
+                lost[state] = went
+        self.assertEqual(lost, {}, json.dumps(lost, indent=1))
+
+    def test_a_control_that_is_gone_gives_the_keyboard_to_no_other_like_it(self):
+        self.open()
+        # Of three alike in one place, the first goes away: which of the two is the one that had it can't be told.
+        self.page.evaluate("""() => {
+            const { app: root } = { app: document.querySelector('#app') }, list = count => { const main = document.querySelector('#main'); main.replaceChildren(...Array.from({ length: count }, () => Object.assign(document.createElement('button'), { textContent: 'Remove' }))); };
+            const render = window.__app.render;
+            window.__count = 3;
+            new MutationObserver(() => {}).observe(root, { childList: true });
+            const replace = root.replaceChildren.bind(root);
+            root.replaceChildren = (...nodes) => { replace(...nodes); list(window.__count); };
+            render();
+            document.querySelectorAll('#main > button')[1].focus();
+        }""")
+        self.redraw()
+        self.assertEqual(self.page.evaluate("() => [...document.querySelectorAll('#main > button')].indexOf(document.activeElement)"), 1)
+        self.page.evaluate('() => { window.__count = 2; window.__app.render(); }')
+        self.assertEqual(self.page.evaluate("() => [...document.querySelectorAll('#main > button')].indexOf(document.activeElement)"), -1)
+
+    def test_a_button_that_goes_with_its_page_gives_the_keyboard_to_the_next(self):
+        self.open()
+        self.page.evaluate("""() => {
+            const app = window.__app;
+            Object.assign(app.adapter.state, { mode: 'live', artifacts: [] });
+            app.adapter.agentFiles = { current: () => ({ kind: 'unread' }), refresh: async () => {}, chosen: () => new Set(), downloadProgress: () => null, givenIn: () => [], givenElsewhere: () => [] };
+            app.navigate('library', 'documents');
+        }""")
+        self.page.evaluate("() => { [...document.querySelectorAll('#main button')].find(node => node.textContent === 'Go to All artifacts').focus(); }")
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate('() => [window.__app.ui.libraryFilter, document.activeElement.id]'), ['all', 'main'])
+
+    def test_a_dialog_gives_the_keyboard_back_on_a_page_drawn_anew(self):
+        named = 'name => [...document.querySelectorAll("#main button")].findLast(node => node.textContent === name)'
+        for mode, row, answers in (('live', 'New goal', ('Run a 10k', 'Under an hour')), ('scripted', 'Career', ('A new job', 'One I like', ''))):
+            self.open()
+            self.page.evaluate("mode => { window.__app.adapter.state.mode = mode; window.__app.navigate('goals'); }", mode)
+            for close in ('Escape', 'Create'):
+                self.page.evaluate(f'name => {{ ({named})(name).focus(); }}', row)
+                self.page.keyboard.press('Enter')
+                self.page.wait_for_function("() => document.activeElement.id === 'field-answer'")
+                if close == 'Escape':
+                    self.redraw()
+                    self.page.keyboard.press('Escape')
+                else:
+                    goals = self.page.evaluate('() => window.__app.state.goals.length')
+                    for step, answer in enumerate(answers):
+                        self.page.wait_for_function("words => document.querySelector('#goal-question').textContent.startsWith(words)", arg=('What would you', 'What would a', 'Is there')[step])
+                        self.page.evaluate("() => { document.querySelector('#field-answer').focus(); }")
+                        self.page.keyboard.type(answer)
+                        self.page.evaluate("() => { document.querySelector('.goal-wizard [type=submit]').focus(); }")
+                        self.page.keyboard.press('Enter')
+                    self.page.wait_for_function('goals => window.__app.state.goals.length === goals + 1', arg=goals)
+                self.page.wait_for_function("() => document.querySelector('dialog') === null")
+                self.assertEqual(self.page.evaluate(f'name => document.activeElement === ({named})(name)', row), True, f'{mode}, {close}: {self.focused()}')
+
+    def test_settings_keep_the_keyboard(self):
+        self.open()
+        self.page.evaluate("""() => {
+            window.__app.openSettings('general');
+            [...document.querySelectorAll('.settings-nav > button')].find(node => node.textContent === 'Skills').focus();
+        }""")
+        where = "() => document.activeElement.closest('.settings-dialog') === null ? 'nowhere' : document.activeElement.textContent"
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate(where), 'Skills')
+        self.tab_to('.skill-row')
+        name = self.page.evaluate('() => document.activeElement.dataset.skill')
+        self.page.keyboard.press('Enter')
+        self.assertEqual(self.page.evaluate(where), name)
+        # A page with nothing to press is still scrolled with the keyboard.
+        self.page.set_viewport_size({'width': 1400, 'height': 400})
+        self.page.evaluate("() => { window.__app.dialogs.closeAll(); window.__app.openSettings('legal'); }")
+        self.tab_to('.settings-pane')
+        self.page.keyboard.press('End')
+        self.page.wait_for_function("() => document.querySelector('.settings-pane').scrollTop > 0")
+
+    # A card that waits is said.
+
+    def heard(self):
+        return self.page.evaluate('async () => { await new Promise(requestAnimationFrame); await new Promise(done => setTimeout(done, 30)); return window.__heard.splice(0); }')
+
+    def test_a_waiting_card_is_said_once(self):
+        self.open()
+        # Where it's heard: there before its words are, off the page, not hidden, and in reach.
+        self.assertEqual(self.page.evaluate("""() => {
+            const region = document.querySelector('#waiting-cards'), { display, visibility } = getComputedStyle(region);
+            return [region.ariaLive, display !== 'none' && visibility === 'visible', region.closest('[inert], [aria-hidden=true], dialog, #app') === null, region.getBoundingClientRect().width <= 1, region.textContent];
+        }"""), ['polite', True, True, True, ''])
+        self.page.evaluate(HEARD)
+        self.page.evaluate("() => window.__app.approvals.port.preview('network', 'reference')")
+        self.assertEqual(self.heard(), ['Task approval needed. Access packages.example.test. hatchling wants to download software needed for this task.'])
+        for _ in range(5):
+            self.redraw()
+        self.page.evaluate("() => { window.__app.navigate('goals'); window.__app.navigate('chat', 'main'); window.__app.navigate('chat', 'reference'); }")
+        self.assertEqual(self.heard(), [])
+        # Answered, it's gone from there too, without a word.
+        self.page.evaluate("() => document.querySelector('[id^=approval-deny-]').click()")
+        self.page.wait_for_function("() => document.querySelector('[data-task-approval]') === null")
+        self.assertEqual(self.heard(), [])
+        self.assertEqual(self.page.evaluate("() => document.querySelector('#waiting-cards').textContent"), '')
+        # The same words again are another card.
+        self.ask('network')
+        self.assertEqual(len(self.heard()), 1)
+
+    def test_a_card_of_another_chat_is_said_as_it_comes_and_not_as_the_chat_is_opened(self):
+        self.open()
+        self.page.evaluate(HEARD)
+        self.ask('multiple', 'main')
+        said = self.heard()
+        self.assertEqual([each.endswith(' In Main chat.') for each in said], [True, True], said)
+        self.page.evaluate("() => window.__app.navigate('chat', 'main')")
+        self.redraw()
+        self.assertEqual(self.page.evaluate("() => document.querySelectorAll('[data-task-approval]').length"), 1)
+        self.assertEqual(self.heard(), [])
+
+    def test_a_card_that_comes_behind_a_dialog_is_said_as_it_closes(self):
+        self.open()
+        self.page.evaluate(HEARD)
+        self.page.evaluate("() => window.__app.openSettings('general')")
+        self.ask('network')
+        # What's outside a dialog is out of a screen reader's reach.
+        self.assertEqual(self.heard(), [])
+        self.page.keyboard.press('Escape')
+        self.assertEqual(len(self.heard()), 1)
+        self.redraw()
+        self.assertEqual(self.heard(), [])
+
+    def test_a_purchase_that_waits_is_said(self):
+        self.open()
+        self.page.evaluate(HEARD)
+        self.page.evaluate("() => window.__app.run({ type: 'demo.scenario', scenario: 'purchase' }, true)")
+        said = self.heard()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn('Review purchase', said[0])
+        self.redraw()
+        self.assertEqual(self.heard(), [])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

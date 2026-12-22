@@ -26,7 +26,7 @@
 .history-placeholder.is-loading .history-state-icon { display: none; }
 .outbox-row.message-row { margin-top: 4px; margin-bottom: 25px; gap: 7px; max-width: 100%; }
 .outbox-row.message-row:last-child { margin-bottom: 0; }
-.outbox-row.delivery-sending > .bubble, .outbox-row.delivery-queued > .bubble { opacity: .55; }
+.outbox-row.delivery-sending > .bubble, .outbox-row.delivery-queued > .bubble { opacity: .62; }
 .outbox-row.delivery-failed > .bubble { opacity: .78; }
 .outbox-row .bubble { overflow-wrap: anywhere; }
 .outbox-row .outbox-file { display: flex; gap: 12px; align-items: center; }

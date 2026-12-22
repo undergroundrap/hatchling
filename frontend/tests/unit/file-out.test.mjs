@@ -130,6 +130,8 @@ test('an answer shows what its run gave: a file with Download, a folder by its f
 test('what the conversation gave under no reply shown sits apart, under none', () => {
     const block = givenElsewhere(context(stand({ givenElsewhere: () => cards.slice(0, 1) })));
     assert.equal(text(block), 'Given in this conversation, not under a reply shown here.site · a folder. From the agent’s computer: 3 files, 4 KB. Download as .zip');
+    // Known by a key, so that its words are held when the chat's width changes.
+    assert.equal(block.attributes.get('data-chat-part'), 'given-elsewhere');
     assert.equal(givenElsewhere(context(stand())), null);
     assert.equal(givenElsewhere(context(undefined)), null);
 });
