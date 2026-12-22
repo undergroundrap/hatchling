@@ -3186,6 +3186,36 @@ pub(crate) mod tests {
         serving_with("/bin/sh", policy)
     }
 
+    /// A stand-in for a spawner whose room disk is open: it answers every
+    /// ask for how that is, and nothing else.
+    pub(crate) fn with_an_open_disk() -> Spawner {
+        use crate::room_disk::{RoomDiskOp, RoomDiskState, RoomDiskStatus};
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            while let Ok(asked) = hatchling_sys::net::recv_fd(theirs.as_fd()) {
+                let stream = UnixStream::from(asked);
+                let request = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                let Request::RoomDisk {
+                    op: RoomDiskOp::Status,
+                } = request
+                else {
+                    unreachable!("asked {request:?}");
+                };
+                let status = RoomDiskStatus {
+                    state: RoomDiskState::Open,
+                    cap: 1,
+                    image_bytes: None,
+                    on_disk: None,
+                    used: None,
+                    free: None,
+                    host_free: None,
+                };
+                send(&stream, &Reply::RoomDisk { status }).unwrap();
+            }
+        });
+        Spawner::over(ours)
+    }
+
     /// A spawner serving `program` as every helper, over a pair, and the
     /// broker's end.
     fn serving(program: &str) -> (Spawner, std::thread::JoinHandle<()>) {

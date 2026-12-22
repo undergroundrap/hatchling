@@ -687,6 +687,13 @@ mod tests {
         }
     }
 
+    /// Where cells have no group of their own something stops the Room,
+    /// whatever else this machine has (#549).
+    #[test]
+    fn without_a_group_for_cells_something_stops_the_room_here() {
+        assert!(missing_here(false).is_some());
+    }
+
     #[test]
     fn room_mount_admission_requires_an_open_disk() {
         let bench = Bench::new("admission-needs-open-disk");

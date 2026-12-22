@@ -429,7 +429,7 @@ class Effort(unittest.TestCase):
 
     def test_projects_left_behind_are_said(self):
         _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=False)])
-        self.assertIn("\nHatchling 0.13.0 (m): In 1 of 1 Coding runs no command was seen deleting the project", said)
+        self.assertIn("\nHatchling 0.13.0 (m): In 1 of 1 runs no command was seen deleting the project", said)
         _, said = self.rows([self.run_of(5.0, 300)], [dict(self.run_of(7.0, 600), cleared=True)])
         self.assertNotIn("deleting", said)
 

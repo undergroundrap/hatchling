@@ -81,11 +81,11 @@ def prepare(api, fixture):
 
 
 def tidy(api, fixture, outcome):
-    """After a Memory, Recall or Coding run, every memory is forgotten: its
+    """After a Memory, Recall, Coding or Proving run, every memory is forgotten: its
     install is the harness's own (the suite `needs` one), and no run's
     memory may answer the next's. A Coding run's own message deletes its
     project (`coding.cleared`)."""
-    if fixture.suite in ("memory", "recall", "coding"):
+    if fixture.suite in ("memory", "recall", "coding", "proving"):
         api.forget_memories()
 
 
