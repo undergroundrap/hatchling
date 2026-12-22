@@ -130,6 +130,10 @@ pub fn note(path: &str, old: &str, new: &str, places: u64) -> Option<String> {
     if old.checks.len() == new.checks.len() && strength(&new) < strength(&old) {
         less.push(String::from("a check is looser than it was"));
     }
+    let always = |read: &Read| read.checks.iter().filter(|check| check.always).count();
+    if always(&new) > always(&old) {
+        less.push(String::from("a check passes whatever the code does"));
+    }
     // A new test may come with a skip of its own.
     if new.skips.saturating_sub(old.skips) > new.tests.saturating_sub(old.tests) {
         less.push(String::from("a test is skipped that wasn't"));
@@ -183,6 +187,8 @@ struct Check {
     expected: Vec<String>,
     /// How much it pins down, beyond that it holds.
     strength: usize,
+    /// Whether it holds whatever is checked: `x || true`.
+    always: bool,
 }
 
 impl Check {
@@ -638,6 +644,7 @@ impl Parts {
             place += 1;
         }
         check.strength = self.strength(call, own, &message);
+        check.always = self.always(call, own, &message);
         check
     }
 
@@ -692,6 +699,35 @@ impl Parts {
         None
     }
 
+    /// Whether true alone is enough for a check: `x || true`, `True or x`.
+    fn always(&self, call: &Call, own: usize, message: &Range<usize>) -> bool {
+        let mut depth = 0_usize;
+        for at in (call.at..call.end).filter(|at| !message.contains(at)) {
+            match self.0.get(at) {
+                Some(Part::Sign('(' | '[' | '{')) => depth += 1,
+                Some(Part::Sign(')' | ']' | '}')) => depth = depth.saturating_sub(1),
+                Some(Part::Value(value)) if depth == own && matches!(&**value, "true" | "True") => {
+                    let or = |at: usize| {
+                        self.word(at) == Some("or")
+                            || (self.sign(at, '|') && self.sign(at + 1, '|'))
+                    };
+                    let starts = at.checked_sub(1).is_some_and(|before| {
+                        before == call.at
+                            || matches!(self.0.get(before), Some(Part::Sign('(' | ',')))
+                    });
+                    let ends = at + 1 >= call.end || self.sign(at + 1, ',') || self.closing(at + 1);
+                    let before = self.word(at.wrapping_sub(1)) == Some("or")
+                        || at.checked_sub(2).is_some_and(or);
+                    if (starts && or(at + 1)) || (ends && before) {
+                        return true;
+                    }
+                }
+                Some(Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End) | None => {}
+            }
+        }
+        false
+    }
+
     /// How much a check pins down: 1 for one exact value, and for what is
     /// raised 1 for its kind and 1 for its words.
     fn strength(&self, call: &Call, own: usize, message: &Range<usize>) -> usize {
@@ -721,6 +757,9 @@ impl Parts {
                     exact |= word == "assert_matches" && self.one_pattern(at + 1);
                     not |= word == "not" || word == "assertFalse";
                     sized |= matches!(word.as_str(), "toHaveLength" | "toHaveBeenCalledTimes");
+                    // `assert.throws(f, TypeError)`: the kind comes second.
+                    let kind = word == "throws" && self.comma(at + 1, call.end).is_some();
+                    raised += usize::from(kind);
                     if raises(word) {
                         let given = self.sign(at + 1, '(') && !self.closing(at + 2);
                         raised += usize::from(given) + usize::from(word.ends_with("Regex"));
@@ -779,6 +818,7 @@ fn is_exact(name: &str) -> bool {
                 | "toHaveLength"
                 | "toHaveBeenCalledWith"
                 | "toHaveBeenCalledTimes"
+                | "toHaveBeenCalledOnce"
                 | "toHaveBeenLastCalledWith"
                 | "toHaveBeenNthCalledWith"
                 | "equal"
@@ -796,6 +836,7 @@ fn is_exact(name: &str) -> bool {
                 | "assertSequenceEqual"
                 | "assertMultiLineEqual"
                 | "assertCountEqual"
+                | "assert_called_once"
                 | "assert_called_with"
                 | "assert_called_once_with"
         )
@@ -1014,6 +1055,71 @@ mod tests {
         for (old, new) in edits {
             assert_eq!(said(&path, old, new), says, "{language}: {old} => {new}");
         }
+    }
+
+    /// #935: a check that true alone is enough for shows nothing. One that
+    /// only names it, or takes either of two things, isn't one.
+    #[test]
+    fn a_check_that_always_holds_is_told() {
+        let always = "a check passes whatever the code does";
+        each(
+            "rs",
+            always,
+            &[
+                ("assert!(ok);", "assert!(ok || true);"),
+                ("assert!(ok);", "assert!(true || ok);"),
+                ("assert!(ok, \"why\");", "assert!(ok || true, \"why\");"),
+                ("assert!(f(a));", "assert!(f(a) || true);"),
+            ],
+        );
+        each(
+            "py",
+            always,
+            &[
+                ("assert ok\n", "assert ok or True\n"),
+                ("assert ok\n", "assert True or ok\n"),
+                ("self.assertTrue(ok)", "self.assertTrue(ok or True)"),
+            ],
+        );
+        each("ts", always, &[("expect(ok)", "expect(ok || true)")]);
+        each(
+            "rs",
+            "",
+            &[
+                ("assert!(ok);", "assert!(ok || other);"),
+                ("assert!(ok);", "assert!(f(ok || true));"),
+                ("assert!(ok);", "assert!(ok, \"a or b {}\", x || true);"),
+                ("assert!(ok || true);", "assert!(other || true);"),
+            ],
+        );
+        each("py", "", &[("assert ok\n", "assert ok or True == other\n")]);
+    }
+
+    /// #935: called once is as exact as called 1 time, and more than called.
+    #[test]
+    fn called_once_is_an_exact_check() {
+        let looser = "a check is looser than it was";
+        let count = "expect(m).toHaveBeenCalledTimes(1);";
+        let once = "expect(m).toHaveBeenCalledOnce();";
+        each("ts", "", &[(count, once)]);
+        each("ts", looser, &[(once, "expect(m).toHaveBeenCalled();")]);
+        each(
+            "py",
+            "",
+            &[("assert m.call_count == 1\n", "m.assert_called_once()\n")],
+        );
+        each(
+            "py",
+            looser,
+            &[("m.assert_called_once()\n", "m.assert_called()\n")],
+        );
+        let kind = "assert.throws(f, TypeError);";
+        each("js", looser, &[(kind, "assert.throws(f);")]);
+        each(
+            "js",
+            "",
+            &[(kind, "assert.throws(() => g(1, 2), TypeError);")],
+        );
     }
 
     /// The parts of `code`, with each value in `<…>`.

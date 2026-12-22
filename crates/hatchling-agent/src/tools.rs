@@ -1934,7 +1934,7 @@ pub(crate) fn job_answer(
     let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
     let mut told = match room_answer(result) {
         ToolOutput::Ok(Value::Object(told)) => told,
-        answer => return answer,
+        answer @ (ToolOutput::Ok(_) | ToolOutput::Err(_)) => return answer,
     };
     if let Some(note) = late {
         told.insert(String::from("note"), json!(note));

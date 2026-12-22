@@ -120,22 +120,24 @@ impl Flaky {
     /// whose tests came out the other way before, on the same files.
     pub fn saw(&self, result: &RoomResult) -> Option<String> {
         let mut kept = self.lock();
-        let (job, passed) = match result {
-            RoomResult::Ended {
-                job,
-                exit,
-                stopped: None,
-                stdout,
-                stderr,
-                ..
-            } => (job, no_tests::passed(*exit, [stdout, stderr])),
-            RoomResult::Ended { job, .. } | RoomResult::Unknown { job } => (job, None),
-            RoomResult::Lost { .. } => {
+        let (job, passed) = if let RoomResult::Ended {
+            job,
+            exit,
+            stopped: None,
+            stdout,
+            stderr,
+            ..
+        } = result
+        {
+            (job, no_tests::passed(*exit, [stdout, stderr]))
+        } else if let RoomResult::Ended { job, .. } | RoomResult::Unknown { job } = result {
+            (job, None)
+        } else {
+            if matches!(result, RoomResult::Lost { .. }) {
                 kept.going.clear();
                 kept.changed();
-                return None;
             }
-            _ => return None,
+            return None;
         };
         let command = kept.going.remove(job);
         // One running beside it could have changed a file at any time.

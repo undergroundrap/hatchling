@@ -1,0 +1,1 @@
+- **The agent is told when its edit makes a check pass whatever the code does** ([#935](https://github.com/undergroundrap/hatchling/issues/935)): `x || true`, or `x or True`. Dropping the kind of error an `assert.throws` asks for counts as loosening it, and a mock checked as "called once" is as exact as "called 1 time".
