@@ -30,7 +30,7 @@ export function renderChatHeader(ctx: AppContext, chat: DeepReadonly<Chat> | und
     }
     const toggle = h('button', {
         id: 'chat-navigation-toggle', type: 'button', class: `chat-navigation-pill${hasUnread ? ' has-unread' : ''}`,
-        'aria-label': 'Toggle navigation', 'aria-description': `${breadcrumb.description}. ${ctx.ui.navOpen ? 'Hide' : 'Show'} the chat list.${hasUnread ? ' Unread messages available.' : ''}`,
+        'aria-label': `${breadcrumb.label}. Toggle navigation`, 'aria-description': `${breadcrumb.description}. ${ctx.ui.navOpen ? 'Hide' : 'Show'} the chat list.${hasUnread ? ' Unread messages available.' : ''}`,
         'aria-controls': 'chat-navigation', 'aria-expanded': ctx.ui.navOpen,
     }, h('span', { class: 'chat-navigation-glyph', 'aria-hidden': 'true' }, icon('menu', 20)), h('span', { class: 'conversation-title' }, breadcrumb.label));
     // Do not duplicate a short visible label in a tooltip. Long titles remain discoverable.

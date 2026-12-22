@@ -67,7 +67,7 @@ function goalRow(ctx: AppContext, goal: DeepReadonly<Goal>): HTMLElement {
     });
     const main = button(goal.title, () => openGoal(ctx, goal.id), { variant: 'ghost', className: 'row-title-button' });
     const pulse = h('p', { class: 'goal-pulse', 'data-pulse-kind': goal.pulseKind }, goal.pulse);
-    return h('article', { class: 'goal-row', 'data-goal': goal.id }, checkbox, h('div', { class: 'row-copy' }, main, pulse), goal.attention ? h('span', { class: 'goal-attention', title: 'Needs your attention', 'aria-label': 'Needs your attention' }, icon('warning', 16)) : null);
+    return h('article', { class: 'goal-row', 'data-goal': goal.id }, checkbox, h('div', { class: 'row-copy' }, main, pulse), goal.attention ? h('span', { class: 'goal-attention', role: 'img', title: 'Needs your attention', 'aria-label': 'Needs your attention' }, icon('warning', 16)) : null);
 }
 function lifecycle(ctx: AppContext, goal: DeepReadonly<Goal>): void {
     const port = ctx.goals;

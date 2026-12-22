@@ -44,6 +44,9 @@ export function libraryCard(parts: CardParts): HTMLElement {
         card.append(h('div', { class: `artifact-preview ${parts.previewClass}` }, ...parts.preview), h('div', { class: 'artifact-meta' }, ...copy));
     else {
         const preview = h('button', { type: 'button', class: `artifact-preview ${parts.previewClass}`, 'aria-label': parts.openLabel, id: parts.previewId, ...pressed }, ...parts.preview);
+        // A picture of what's in it: its words aren't the button's.
+        for (const each of parts.preview)
+            each.setAttribute('aria-hidden', 'true');
         preview.addEventListener('click', parts.onOpen);
         const meta = h('button', { class: 'artifact-meta', type: 'button', id: parts.openId, ...pressed }, ...copy);
         meta.addEventListener('click', parts.onOpen);
@@ -52,6 +55,6 @@ export function libraryCard(parts: CardParts): HTMLElement {
     if (parts.actions.length > 0)
         card.append(menu(parts.menuLabel, parts.actions));
     if (parts.selecting)
-        card.append(h('span', { class: 'selection-mark', 'aria-label': parts.selected ? 'Selected' : 'Not selected' }, parts.selected ? icon('check', 14) : null));
+        card.append(h('span', { class: 'selection-mark', role: 'img', 'aria-label': parts.selected ? 'Selected' : 'Not selected' }, parts.selected ? icon('check', 14) : null));
     return card;
 }
