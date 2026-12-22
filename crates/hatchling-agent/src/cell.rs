@@ -596,19 +596,21 @@ impl Cell<Ready> {
         };
         // A chat run is given what its owner sends while it works. No
         // other run asks: the broker would give it nothing.
-        // A chat's answer is held once when the run changed a file and the
-        // owner set conditions (#1328), and once when it says it kept
-        // something about them that no memory call did (#811). Another run's
-        // task holds words that aren't the owner's.
+        // A chat's answer is held once when it says it kept something about
+        // the owner that no memory call did (#811), once when the run changed
+        // a file and the owner set conditions (#1328), and once when a script
+        // was changed and not run since (#917). Another run's task holds
+        // words that aren't the owner's, and it has no computer.
         let asking = if self.config().run_chat {
             asking
                 .with_system_note(crate::chat::NOTE)
                 .with_more(Box::new(|| self.more(&conditions)))
                 .with_last_look(Box::new(|_| {
-                    crate::conditions::note(&conditions.borrow(), made.changed())
+                    let also = || running.unrun.told();
+                    crate::conditions::note(&conditions.borrow(), made.changed(), also)
                 }))
-                // After the conditions: what is changed to meet one is
-                // unrun too.
+                // Again after the conditions: what was changed to meet one
+                // may be unrun too.
                 .with_last_look(Box::new(|_| running.unrun.note()))
                 .with_answer_check(Box::new(|answer| {
                     crate::memory_claims::note(
@@ -1139,6 +1141,10 @@ mod tests {
                         reason: String::from("no"),
                     },
                     Some("slow") => RoomResult::Running { job, ran_ms: 1 },
+                    Some("lost") => RoomResult::Failed {
+                        job: Some(job),
+                        reason: String::from("it may have started"),
+                    },
                     _ => RoomResult::Ended {
                         job,
                         exit: Some(0),
@@ -1160,7 +1166,8 @@ mod tests {
 
     /// Runs a cell whose model makes `calls`, then gives as many `answers`:
     /// the run's answer, and the note the model was last shown, if a note
-    /// came last. A message in `more` is the owner's, sent as it works.
+    /// came last. A message in `more` is the owner's, sent as it works, and
+    /// the call "say" is an answer too.
     fn run_calling(
         answers: usize,
         chat: bool,
@@ -1187,6 +1194,9 @@ mod tests {
             .and_then(Cell::handshake)
             .unwrap();
         let does = calls.iter().map(|(name, arguments)| {
+            if *name == "say" {
+                return ModelAction::Text(String::from("So far."));
+            }
             ModelAction::ToolCalls(vec![hatchling_loop::ToolCall {
                 name: (*name).to_owned(),
                 arguments: arguments.clone(),
@@ -1267,31 +1277,43 @@ mod tests {
         let ran = |line: &[&str]| ("run", serde_json::json!({ "command": line }));
         let told = |chat, request, calls: &[_]| run_calling(2, chat, request, "", calls);
         let first = (String::from("Done, but for one case."), None);
+        let ended = ("run_check", serde_json::json!({ "job": "j-1" }));
         for (calls, named) in [
-            (vec![write.clone()], "changed a.py: "),
-            (vec![write.clone(), edit.clone()], "changed a.py, b.sh: "),
+            (vec![write.clone()], "changed a.py, "),
+            (vec![write.clone(), edit.clone()], "changed a.py, b.sh, "),
             (
                 vec![write.clone(), ran(&["python3", "a.py"]), edit.clone()],
-                "changed b.sh: ",
+                "changed b.sh, ",
             ),
-            (vec![write.clone(), ran(&["cat", "a.py"])], "changed a.py: "),
-            (vec![write.clone(), ran(&["none"])], "changed a.py: "),
+            (vec![write.clone(), ran(&["cat", "a.py"])], "changed a.py, "),
+            (vec![write.clone(), ran(&["none"])], "changed a.py, "),
+            // What was started before the change ran without it.
+            (
+                vec![ran(&["slow"]), write.clone(), ended.clone()],
+                "changed a.py, ",
+            ),
         ] {
             let (answer, note) = told(true, "Make it fast.", &calls);
             assert_eq!(answer, "Done.", "{named}");
             assert!(note.unwrap().contains(named), "{named}");
             assert_eq!(told(false, "Make it fast.", &calls), first, "no chat");
         }
-        let ended = ("run_check", serde_json::json!({ "job": "j-1" }));
-        for calls in [
-            vec![write.clone(), ran(&["python3", "a.py"])],
-            vec![write.clone(), ran(&["slow"]), ended],
-        ] {
+        for ran in [ran(&["slow"]), ran(&["lost"])] {
+            let calls = [write.clone(), ran, ended.clone()];
             assert_eq!(told(true, "Make it fast.", &calls), first, "it ran");
         }
-        // The conditions are asked after first, and this after them.
-        let (_, note) = told(true, "Keep the names.", &[write]);
-        assert!(note.unwrap().contains("changed a.py: "));
+        let calls = [write.clone(), ran(&["python3", "a.py"])];
+        assert_eq!(told(true, "Make it fast.", &calls), first, "it ran");
+        // With the conditions it's one note, and it comes again only for what
+        // was changed after that.
+        let (_, note) = told(true, "Keep the names.", std::slice::from_ref(&write));
+        let note = note.unwrap();
+        assert!(note.contains("1. \"Keep the names.\""), "{note}");
+        assert!(note.contains("changed a.py, "), "{note}");
+        let calls = [write, ("say", serde_json::Value::Null), edit];
+        let (answer, note) = told(true, "Keep the names.", &calls);
+        assert_eq!(answer, "Done.");
+        assert!(note.unwrap().contains("You changed b.sh, "));
     }
 
     /// A chat run asks its broker, before each of its model's turns, for

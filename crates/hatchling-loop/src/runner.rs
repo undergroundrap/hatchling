@@ -530,13 +530,15 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// `note`, offered no tools, and sent only if it fits. Its answer is the
     /// run's, marked for the limit; anything else ends the run at it. But a
     /// run that only repeated itself had more to spend, so a model that fails
-    /// on its last turn is said as that.
+    /// on its last turn is said as that. A busy server doesn't cost a run the
+    /// answer it `held` back.
     fn wrap_up(
         model: &dyn Model,
         history: &mut Vec<Message>,
         note: &str,
         steps: u32,
         limit: Limit,
+        held: bool,
     ) -> Result<LoopResult, Error> {
         let ended = match limit {
             Limit::Room => Error::OutOfRoom,
@@ -560,6 +562,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
                 })
             }
             Ok(ModelAction::ToolCalls(_)) => Err(ended),
+            Err(Error::ModelBusy(_)) if held => Err(ended),
             // A model that declined is said as that (WO-066), at a limit
             // too: asking another way may get an answer. So is one whose
             // server is busy (#656): asking later may.
@@ -610,7 +613,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// [`Message::Note`], and asked again. The next answer is taken as it
     /// is, whatever it says, as is a held one when the run ends at a limit.
     /// With several checks set, each holds an answer once at most, the first
-    /// set first.
+    /// set first, and all of them before any last look.
     #[must_use]
     pub fn with_answer_check(mut self, check: AnswerCheck<'m>) -> Self {
         self.answer_checks.push((check, false));
@@ -618,8 +621,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     }
 
     /// Ask `look` of an answer as [`with_answer_check`](Self::with_answer_check)
-    /// does, where the answer it holds is fit to be given as it stands: it
-    /// asks the model to look again, and finds nothing wrong itself (#1328).
+    /// does, where the answer it holds may be given as it stands: it asks the
+    /// model to look at its work again, and can't tell itself whether the
+    /// answer says anything wrong (#1328).
     ///
     /// So such an answer is the run's when the turn it would be asked in is
     /// the last, or past a limit, or fails: the work was done, and it isn't
@@ -947,7 +951,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             }
             *step += 1;
             if let Some((note, limit)) = limit {
-                return Self::wrap_up(model, history, note, *step, limit);
+                return Self::wrap_up(model, history, note, *step, limit, held.is_some());
             }
             let action = self.turn(model, history, &tool_descriptions, last, held.is_some());
             let Some(action) = action? else { break };
@@ -2148,6 +2152,12 @@ mod tests {
             (vec![Ok(says("first"))], 3, 1, None),
             (
                 vec![Ok(says("first")), Ok(counts()), failed()],
+                4,
+                3,
+                Some(Limit::Tokens),
+            ),
+            (
+                vec![Ok(says("first")), Ok(counts()), busy()],
                 4,
                 3,
                 Some(Limit::Tokens),

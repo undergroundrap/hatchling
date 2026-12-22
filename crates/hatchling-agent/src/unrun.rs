@@ -3,29 +3,32 @@
 //! An agent runs its tests, edits once more, and says that they pass. They
 //! did, on files that aren't there any more. The order of what it did is a
 //! fact that needs no judging, so it's kept here: an answer given with a
-//! script changed after the last program ran is held once, and the model is
-//! told which.
+//! script changed after the last program was started is held once, and the
+//! model is told which.
 //!
-//! It says that nothing ran, never that something was tested: any program
-//! that might have used the files counts as one that did. Only what looks at
-//! them, such as `cat` or `git diff`, doesn't. A script changed by a program
-//! isn't known of, and nor are files this computer can't run.
+//! It says that nothing was run, never that something was tested: any
+//! program that might have used the files counts as one that did. Only what
+//! looks at them, such as `cat` or `git diff`, doesn't. A script changed by
+//! a program isn't known of, and nor are files this computer can't run.
 
 use std::sync::{Mutex, PoisonError};
 
 /// How many files are named.
 const MOST: usize = 5;
 
-/// The endings of the files this computer can run.
-const SCRIPTS: [&str; 9] = ["bash", "cjs", "js", "jsx", "mjs", "py", "sh", "ts", "tsx"];
+/// The endings of the scripts this computer can run.
+const SCRIPTS: [&str; 9] = ["bash", "cjs", "cts", "js", "mjs", "mts", "py", "sh", "ts"];
 
-/// The programs that only look at files, or keep them.
-const LOOKS: [&str; 24] = [
-    "awk", "cat", "cd", "chmod", "cmp", "cp", "diff", "echo", "file", "find", "git", "grep",
-    "head", "ls", "mkdir", "mv", "pwd", "rg", "rm", "sed", "stat", "tail", "tree", "wc",
+/// The programs that only look at files, keep them, or sort what others
+/// print.
+const LOOKS: [&str; 39] = [
+    "[", "awk", "cat", "cd", "chmod", "cmp", "cp", "cut", "date", "diff", "du", "echo", "false",
+    "file", "find", "git", "grep", "head", "jq", "less", "ls", "mkdir", "mv", "nl", "printf",
+    "pwd", "rg", "rm", "sed", "sort", "stat", "tail", "test", "tr", "tree", "true", "uniq", "wc",
+    "which",
 ];
 
-/// The scripts a run changed since a program last ran.
+/// The scripts a run changed since a program was last started.
 #[derive(Debug, Default)]
 pub struct Unrun(Mutex<Vec<String>>);
 
@@ -48,61 +51,124 @@ impl Unrun {
     }
 
     /// Notes that the program `argv` was started. What was changed before
-    /// it has been run, unless it only looks.
+    /// it has been run, unless it only looks. A file it takes away, moves or
+    /// puts back isn't the one that was changed any more.
     pub fn started(&self, argv: &[String]) {
-        if !only_looks(argv) {
-            self.0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
+        let mut files = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(commands) = looks(argv) else {
+            files.clear();
+            return;
+        };
+        for command in commands {
+            let mut words = command.iter().map(String::as_str);
+            let takes = match words.next().map(name) {
+                Some("rm" | "mv") => true,
+                Some("git") => matches!(
+                    words.next(),
+                    Some("checkout" | "restore" | "rm" | "mv" | "clean" | "stash" | "reset")
+                ),
+                _ => false,
+            };
+            if takes {
+                files.retain(|file| !command.iter().any(|word| name(word) == name(file)));
+            }
         }
     }
 
-    /// What a model that answers now is told; `None` when nothing it
-    /// changed is left unrun.
-    #[must_use]
-    pub fn note(&self) -> Option<String> {
-        let files = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let named = files
-            .iter()
-            .take(MOST)
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
+    /// What is left unrun, in words for the model, each file once until it
+    /// is changed again; `None` when nothing is.
+    pub fn told(&self) -> Option<String> {
+        let files = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let named: Vec<&str> = files.iter().take(MOST).map(String::as_str).collect();
+        let named = named.join(", ");
         let more = match files.len().saturating_sub(MOST) {
             0 if files.is_empty() => return None,
             0 => String::new(),
             more => format!(" and {more} more"),
         };
         Some(format!(
-            "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. No program has run since you changed {named}{more}: what you ran before that ran on other files than the ones you leave. Run what you changed, or the tests that use it, and read what comes out. If something is wrong, fix it and run it again. If it can't be run here, or the owner asked you not to run it, say in your answer that it wasn't run. Then give your answer again, whole, and don't mention this check."
+            "You changed {named}{more}, and have run nothing since that could have used it. Looking at a file, as with cat or git diff, doesn't run it, and what you ran before ran without the change. Run it, or the tests that use it, and read what comes out. If something is wrong, fix it and run it again. If it can't be run here, or the owner asked you not to run it, say in your answer that it wasn't run."
+        ))
+    }
+
+    /// What a model that answers now is told; `None` when nothing it
+    /// changed is left unrun.
+    pub fn note(&self) -> Option<String> {
+        let told = self.told()?;
+        Some(format!(
+            "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. {told} Then give your answer again, whole, and don't mention this check."
         ))
     }
 }
 
-/// Whether the program `argv` only looks at files. A shell's line does when
-/// each of its commands does.
-fn only_looks(argv: &[String]) -> bool {
-    let looks = |program: &str| {
-        let name = program.rsplit('/').next().unwrap_or(program);
-        LOOKS.contains(&name)
-    };
-    let shell = |program: &str| matches!(program.rsplit('/').next(), Some("sh" | "bash"));
-    match argv {
-        [program, flag, line, ..]
-            if shell(program) && flag.starts_with('-') && flag.ends_with('c') =>
+/// The last part of a path.
+fn name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The commands of the program `argv`, each as its words, when it only looks
+/// at files; `None` when it may run one. A shell's line only looks when each
+/// of its commands does.
+fn looks(argv: &[String]) -> Option<Vec<Vec<String>>> {
+    let commands = match argv {
+        [shell, flag, line, ..]
+            if matches!(name(shell), "sh" | "bash")
+                && flag.starts_with('-')
+                && flag.ends_with('c') =>
         {
-            line.split(['\n', ';', '|', '&'])
-                .filter_map(|command| command.split_whitespace().next())
-                .all(looks)
+            commands(line)?
         }
-        [program, ..] => looks(program),
-        [] => true,
+        _ => vec![argv.to_vec()],
+    };
+    let runs = |command: &Vec<String>| {
+        let looks = command
+            .first()
+            .is_none_or(|program| LOOKS.contains(&name(program)));
+        // find runs what these name.
+        !looks
+            || command
+                .iter()
+                .any(|word| word.starts_with("-exec") || word.starts_with("-ok"))
+    };
+    (!commands.iter().any(runs)).then_some(commands)
+}
+
+/// The commands of a shell's `line`, each as its words, with quotes taken
+/// off; `None` when one is run inside another, as in `echo "$(./a.sh)"`.
+fn commands(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut commands = vec![vec![String::new()]];
+    let mut quote = None;
+    let mut before = ' ';
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        let inside = c == '`' || (c == '$' && next == Some('('));
+        let feeds = quote.is_none() && matches!(c, '<' | '>') && next == Some('(');
+        if (inside && quote != Some('\'')) || feeds {
+            return None;
+        }
+        let command = commands.last_mut()?;
+        // `2>&1` and `&>` join streams, and end nothing.
+        let joins = c == '&' && (before == '>' || next == Some('>'));
+        if quote == Some(c) {
+            quote = None;
+        } else if c == '\\' && quote != Some('\'') {
+            command.last_mut()?.extend(chars.next());
+        } else if quote.is_none() && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        } else if quote.is_none() && !joins && matches!(c, '\n' | ';' | '|' | '&') {
+            commands.push(vec![String::new()]);
+        } else if quote.is_none() && (c.is_whitespace() || matches!(c, '(' | ')')) {
+            command.push(String::new());
+        } else {
+            command.last_mut()?.push(c);
+        }
+        before = c;
     }
+    for command in &mut commands {
+        command.retain(|word| !word.is_empty());
+    }
+    Some(commands)
 }
 
 #[cfg(test)]
@@ -113,77 +179,139 @@ mod tests {
         words.iter().map(|word| (*word).to_owned()).collect()
     }
 
-    /// A script changed after the last program ran is told of, by name.
+    /// What is told of `files`, changed one after another, then `argv` run.
+    fn after(files: &[&str], run: &[&str]) -> Option<String> {
+        let unrun = Unrun::new();
+        for file in files {
+            unrun.changed(file);
+        }
+        unrun.started(&argv(run));
+        unrun.told()
+    }
+
+    /// A script changed after the last program was started is told of once,
+    /// by name, until it's changed again.
     #[test]
     fn what_was_changed_since_the_last_program_is_told() {
         let unrun = Unrun::new();
         assert_eq!(unrun.note(), None);
         unrun.changed("a.py");
-        assert!(unrun.note().unwrap().contains("since you changed a.py: "));
-        unrun.started(&argv(&["python3", "a.py"]));
-        assert_eq!(unrun.note(), None, "it ran as it is");
-        for path in ["b.sh", "b.sh", "c.d/e.mjs"] {
+        let note = unrun.note().unwrap();
+        assert!(note.contains("You changed a.py, and"), "{note}");
+        assert!(note.starts_with("This is Hatchling's own check"), "{note}");
+        assert_eq!(unrun.note(), None, "it's told once");
+        for path in ["a.py", "b.sh", "b.sh", "c.d/e.mjs"] {
             unrun.changed(path);
         }
-        assert!(unrun.note().unwrap().contains("changed b.sh, c.d/e.mjs: "));
-        for path in ["1.js", "2.js", "3.js"] {
-            unrun.changed(path);
+        let told = unrun.told().unwrap();
+        assert!(
+            told.contains("changed a.py, b.sh, c.d/e.mjs, and"),
+            "{told}"
+        );
+        let many = ["1.js", "2.js", "3.js", "4.js", "5.js", "6.js", "7.js"];
+        for (files, named) in [(5, ", 5.js, and"), (7, ", 5.js and 2 more, and")] {
+            for path in many.iter().take(files) {
+                unrun.changed(path);
+            }
+            assert!(unrun.told().unwrap().contains(named), "{files}");
         }
-        assert!(unrun.note().unwrap().contains(", 3.js: "), "five are named");
-        unrun.changed("4.js");
-        unrun.changed("5.js");
-        assert!(unrun.note().unwrap().contains(", 3.js and 2 more: "));
     }
 
     /// A file that this computer doesn't run is none to run.
     #[test]
     fn only_what_runs_here_is_told() {
-        let unrun = Unrun::new();
-        for path in ["notes.md", "a.rs", "py", "sh", "data.json", "x.py/readme"] {
-            unrun.changed(path);
-        }
-        assert_eq!(unrun.note(), None);
         for path in [
-            "a.bash", "a.cjs", "a.js", "a.jsx", "a.mjs", "a.py", "a.sh", "a.ts", "a.tsx",
+            "notes.md",
+            "a.rs",
+            "a.tsx",
+            "a.jsx",
+            "py",
+            "sh",
+            "x.py/readme",
         ] {
-            let unrun = Unrun::new();
-            unrun.changed(path);
-            assert!(unrun.note().is_some(), "{path}");
+            assert_eq!(after(&[path], &["ls"]), None, "{path}");
+        }
+        for path in [
+            "a.bash", "a.cjs", "a.cts", "a.js", "a.mjs", "a.mts", "a.py", "a.sh", "a.ts",
+        ] {
+            assert!(after(&[path], &["ls"]).is_some(), "{path}");
         }
     }
 
     /// Looking at a file doesn't run it, by itself or in a shell's line.
-    /// Anything else may have.
     #[test]
     fn looking_is_not_running() {
         for looks in [
             &["cat", "a.py"][..],
             &["/usr/bin/git", "diff"],
             &["bash", "-c", "cd x && git diff | head; ls\nwc -l a.py &"],
+            &["bash", "-c", "git diff 2>&1 | head"],
+            &["bash", "-c", "git diff &> /tmp/d"],
+            &["bash", "-c", "grep -n 'a\\|b' a.py"],
+            &["bash", "-c", "grep -E \"def |class \" a.py || true"],
+            &["bash", "-c", "grep \"a\\\"; ./b\" a.py"],
+            &["bash", "-c", "echo '$(./a.py)' '`./a.py`' '<(./a.py)'"],
+            &["bash", "-c", "echo \"<(./a.py)\" a\\;./b.sh"],
+            &["bash", "-c", "(cd x; [ -f a.py ])"],
+            &["bash", "-c", "echo 'a\\'; cat a.py"],
             &["/bin/sh", "-lc", "cat a.py"],
             &["sh", "-c", ""],
             &[],
         ] {
-            assert!(only_looks(&argv(looks)), "{looks:?}");
+            assert!(after(&["a.py"], looks).is_some(), "{looks:?}");
         }
+    }
+
+    /// Anything else may have run it, wherever in the line it is.
+    #[test]
+    fn what_may_have_run_it_counts() {
         for runs in [
             &["python3", "a.py"][..],
             &["./a.sh"],
             &["bash", "a.sh"],
             &["bash", "-x", "cat"],
+            &["bash", "c", "cat"],
             &["make", "-c", "cat"],
             &["bash", "-c", "cd x && python3 -m pytest | tail"],
             &["sh", "-c", "cat a.py; ./a.sh"],
+            &["sh", "-c", "cat a.py & ./a.sh"],
+            &["bash", "-c", "ls > x & ./a.sh"],
+            &["bash", "-c", "'./a.sh'"],
+            &["bash", "-c", "echo 'x'; ./a.sh"],
+            &["bash", "-c", "echo 'a\\'; ./a.sh"],
+            &["bash", "-c", "diff <(python3 a.py) want.txt"],
+            &["bash", "-c", "ls | tee >(./a.sh)"],
+            &["bash", "-c", "echo \"got $(python3 a.py)\""],
+            &["bash", "-c", "echo \"got `python3 a.py`\""],
+            &["find", "tests", "-name", "*.sh", "-exec", "bash", "{}", ";"],
+            &["bash", "-c", "find . -name a.sh -ok bash {} \\;"],
         ] {
-            assert!(!only_looks(&argv(runs)), "{runs:?}");
+            assert_eq!(after(&["a.py"], runs), None, "{runs:?}");
         }
     }
 
-    /// Each of the programs named is one that looks.
+    /// A file that was taken away, moved or put back isn't told of; the
+    /// others still are.
     #[test]
-    fn every_named_program_looks() {
-        let named = "awk cat cd chmod cmp cp diff echo file find git grep head ls mkdir mv pwd rg rm sed stat tail tree wc";
-        assert!(named.split(' ').all(|name| only_looks(&argv(&[name]))));
-        assert_eq!(named.split(' ').count(), LOOKS.len());
+    fn a_file_that_is_gone_is_not_told() {
+        for takes in [
+            &["rm", "-f", "x/a.py"][..],
+            &["mv", "x/a.py", "c.py"],
+            &["bash", "-c", "cd x; rm 'a.py'"],
+            &["git", "checkout", "--", "a.py"],
+            &["git", "restore", "a.py"],
+            &["git", "stash", "push", "a.py"],
+        ] {
+            let told = after(&["/workspace/x/a.py", "b.py"], takes).unwrap();
+            assert!(told.contains("changed b.py, and"), "{takes:?}: {told}");
+        }
+        for keeps in [
+            &["cat", "a.py"][..],
+            &["git", "diff", "a.py"],
+            &["rm", "aa.py"],
+            &["bash", "-c", "rm b.txt; cat a.py"],
+        ] {
+            assert!(after(&["x/a.py"], keeps).is_some(), "{keeps:?}");
+        }
     }
 }

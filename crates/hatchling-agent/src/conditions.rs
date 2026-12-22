@@ -158,7 +158,7 @@ pub fn add(found: &mut Vec<String>, message: &str) {
         if !said.is_empty() {
             leads = sentences(found, &std::mem::take(&mut said));
         }
-        let goes_on = lower || line.starts_with(char::is_whitespace);
+        let goes_on = lower || (!text.is_empty() && line.starts_with(char::is_whitespace));
         let listed = is_item(text) || (goes_on && !gap);
         gap = text.is_empty();
         if let Some((mark, many)) = code {
@@ -261,8 +261,14 @@ fn sets_one(sentence: &str) -> bool {
 
 /// What the model is told of the conditions its owner may have `set`, before
 /// its answer is taken; `None` when none was, or the run changed nothing.
+///
+/// `also` is asked only then, for what else to say of the run's work.
 #[must_use]
-pub fn note(set: &[String], changed: bool) -> Option<String> {
+pub fn note(
+    set: &[String],
+    changed: bool,
+    also: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     if set.is_empty() || !changed {
         return None;
     }
@@ -280,8 +286,9 @@ pub fn note(set: &[String], changed: bool) -> Option<String> {
         0 => String::new(),
         more => format!("\nand {more} more in what they sent."),
     };
+    let also = also().map_or_else(String::new, |also| format!("\n{also}"));
     Some(format!(
-        "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. You changed files, and these sentences from what they sent may set conditions for that:{listed}{more}\nSettle each condition before you answer. Does your work meet it in every case, and which result in this run shows that? If you know of a case where it doesn't, however rare, or never looked, then fix the work or check it now, with your tools. If one can't be met, begin your answer with that. A sentence needs nothing if it sets no condition, if they took it back since, or if it's only quoted or pasted from someone else. Then give your answer again, whole. Don't mention this check, and don't list conditions that are met unless the owner asked for that."
+        "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. You changed files, and these sentences from what they sent may set conditions for that:{listed}{more}\nSettle each condition before you answer. Does your work meet it in every case, and which result in this run shows that? If you know of a case where it doesn't, however rare, or never looked, then fix the work or check it now, with your tools. If one can't be met, begin your answer with that. A sentence needs nothing if it sets no condition, if they took it back since, or if it's only quoted or pasted from someone else.{also}\nThen give your answer again, whole. Don't mention this check, and don't list conditions that are met unless the owner asked for that."
     ))
 }
 
@@ -482,13 +489,19 @@ mod tests {
     #[test]
     fn a_run_that_changed_something_is_asked_after_each() {
         let two = set("Keep the names. Never drop a row.");
-        assert_eq!(note(&two, false), None);
-        assert_eq!(note(&[], true), None);
-        let told = note(&two, true).unwrap();
+        assert_eq!(note(&two, false, || None), None);
+        assert_eq!(note(&[], true, || None), None);
+        let told = note(&two, true, || None).unwrap();
         assert!(
             told.contains("for that:\n1. \"Keep the names.\"\n2. \"Never drop a row.\"\nSettle"),
             "{told}"
         );
+        assert!(told.contains("someone else.\nThen give"), "{told}");
+        // What else there is to say comes with it, and never alone.
+        let also = || Some(String::from("Run it."));
+        let told = note(&two, true, also).unwrap();
+        assert!(told.contains("someone else.\nRun it.\nThen give"), "{told}");
+        assert_eq!(note(&two, false, || unreachable!()), None);
     }
 
     /// Many conditions, and a long one, are cut, and it says so.
@@ -496,17 +509,17 @@ mod tests {
     fn many_and_long_ones_are_cut() {
         let numbered =
             |upto: usize| -> Vec<String> { (1..=upto).map(|at| format!("Keep {at}.")).collect() };
-        let all = note(&numbered(8), true).unwrap();
+        let all = note(&numbered(8), true, || None).unwrap();
         assert!(all.contains("\n8. \"Keep 8.\"\nSettle"), "{all}");
-        let cut = note(&numbered(10), true).unwrap();
+        let cut = note(&numbered(10), true, || None).unwrap();
         assert!(
             cut.contains("\n8. \"Keep 8.\"\nand 2 more in what they sent.\nSettle"),
             "{cut}"
         );
         let long = |more| vec![format!("Keep {}", "\u{e9}".repeat(LONGEST - 5 + more))];
-        let whole = note(&long(0), true).unwrap();
+        let whole = note(&long(0), true, || None).unwrap();
         assert!(whole.contains("\u{e9}\"\nSettle"), "{whole}");
-        let cut = note(&long(1), true).unwrap();
+        let cut = note(&long(1), true, || None).unwrap();
         assert!(cut.contains("\u{e9}\u{2026}\"\nSettle"), "{cut}");
         assert_eq!(cut.matches('\u{e9}').count(), LONGEST - 5);
     }
