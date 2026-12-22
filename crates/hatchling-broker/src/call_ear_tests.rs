@@ -121,6 +121,26 @@ fn a_room_is_known_after_it_was_muted() {
     assert_eq!(call.records(500, 0), []);
     call.records(20, 3000);
     assert!(call.ear.in_turn());
+    // Softly too: before the room is known, what's only just loud isn't it.
+    let mut call = Call::new();
+    call.ear = Ear::default();
+    assert_eq!(call.records(500, 0), []);
+    call.records(20, 300);
+    assert!(call.ear.in_turn());
+}
+
+/// A room that gets louder is known to be by a little with each part, so that a
+/// voice isn't taken for one.
+#[test]
+fn a_louder_room_is_found_slowly() {
+    let mut call = Call::new();
+    call.ear = Ear::default();
+    call.records(1, ROOM);
+    assert_eq!(call.ear.room, Some(403));
+    call.records(1, SPEECH);
+    assert_eq!(call.ear.room, Some(406));
+    call.records(1, ROOM);
+    assert_eq!(call.ear.room, Some(403));
 }
 
 /// Someone who stops just as the minute is up has ended their turn too.
