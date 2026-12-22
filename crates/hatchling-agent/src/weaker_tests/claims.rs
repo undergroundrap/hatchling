@@ -21,7 +21,7 @@ pub(super) enum Form {
     Equal,
     /// This is a part of it.
     Part,
-    /// There's nothing in it. In Python, anything that's false.
+    /// There's nothing in it.
     Empty,
     /// It's an `Ok` that holds nothing.
     Fine,
@@ -34,11 +34,15 @@ pub(super) enum Form {
 pub(super) struct Claim {
     form: Form,
     of: String,
-    /// The value, the part or the number of times.
+    /// The value, the part or the number of times. For nothing, how that's
+    /// written, `[]` or `{}`, or how else it's asked for.
     with: String,
     /// Whether it claims that this isn't so.
     turned: bool,
 }
+
+/// How Python's `not a` asks for nothing: `None` and `False` will do too.
+const ANY_FALSE: &str = "false";
 
 impl Claim {
     const fn new(form: Form, of: String, with: String, turned: bool) -> Self {
@@ -52,14 +56,18 @@ impl Claim {
 
     /// Whether the two claim the same thing, or are as exact as each other:
     /// one value given up for another isn't looser.
-    pub(super) fn as_exact_as(&self, other: &Self) -> bool {
-        let exact = matches!(self.form, Form::Empty | Form::Fine | Form::Called);
+    pub(super) fn is_as_exact_as(&self, other: &Self) -> bool {
+        let exact = matches!(self.form, Form::Fine | Form::Called);
         self == other || (exact && self.form == other.form && !self.turned && !other.turned)
     }
 
     /// Whether one claims what the other says isn't so.
     pub(super) fn is_opposite_of(&self, other: &Self) -> bool {
-        let same = self.form == other.form && self.of == other.of && self.with == other.with;
+        // A list isn't an object, though there's nothing in either.
+        let written = |claim: &Self| !matches!(claim.with.as_str(), "" | ANY_FALSE);
+        let nothing = self.form == Form::Empty && !(written(self) && written(other));
+        let same =
+            self.form == other.form && self.of == other.of && (nothing || self.with == other.with);
         same && self.turned != other.turned && !self.of.is_empty()
     }
 
@@ -71,9 +79,27 @@ impl Claim {
         same && counts(self) && counts(other) && self.with != other.with
     }
 
-    /// What this check asks to be a part of what it's given.
+    fn is_with_none(&self) -> bool {
+        self.form == Form::Equal && matches!(self.with.as_str(), "None" | "null" | "undefined")
+    }
+
+    /// Whether it says that something is none, or that nothing is in it: one
+    /// exact value, whatever way that's asked for.
+    pub(super) fn is_one_value(&self) -> bool {
+        let nothing = self.form == Form::Empty && self.with != ANY_FALSE;
+        (nothing || self.is_with_none()) && !self.turned
+    }
+
+    /// What it's about.
+    pub(super) fn thing(&self) -> &str {
+        &self.of
+    }
+
+    /// What this check asks to be a part of what it's given, without its
+    /// quote marks.
     pub(super) fn part(&self) -> Option<&str> {
-        (self.form == Form::Part && !self.turned).then(|| self.with.trim())
+        let part = self.with.trim().trim_matches(['"', '`']);
+        (self.form == Form::Part && !self.turned).then_some(part)
     }
 
     /// Whether this one only asks for something to be there, of what the
@@ -82,9 +108,7 @@ impl Claim {
         let any = match self.form {
             Form::True => !self.turned,
             Form::Empty => self.turned,
-            Form::Equal => {
-                self.turned && matches!(self.with.as_str(), "None" | "null" | "undefined")
-            }
+            Form::Equal => self.turned && self.is_with_none(),
             Form::Other | Form::Part | Form::Fine | Form::Called => false,
         };
         any && self.of == other.of && !self.of.is_empty()
@@ -311,27 +335,16 @@ impl Parts {
 
     /// What the method at `at` is called on: `a.b(c)` for the last word of
     /// `a.b(c).d`.
-    fn owned_by(&self, at: usize) -> Range<usize> {
+    pub(super) fn owned_by(&self, at: usize) -> Range<usize> {
         let mut from = at;
-        // As far back as a name goes, and no more.
-        let mut steps = 0..100;
-        while self.after(from, '.') {
-            let Some(mut start) = from.checked_sub(2) else {
-                break;
-            };
-            let mut depth = 0_usize;
-            for _ in steps.by_ref() {
-                match self.0.get(start) {
-                    Some(Part::Sign(')' | ']')) => depth += 1,
-                    Some(Part::Sign('(' | '[')) if depth > 0 => depth -= 1,
-                    Some(Part::Word(_)) if depth == 0 => break,
-                    Some(_) if depth > 0 => {}
-                    Some(_) | None => return at..at,
-                }
-                let Some(before) = start.checked_sub(1) else {
-                    break;
-                };
-                start = before;
+        let mut names = 0..100;
+        while let Some(mut start) = from.checked_sub(2).filter(|_| self.after(from, '.')) {
+            // One this long is nobody's.
+            if names.next().is_none() {
+                return at..at;
+            }
+            while let Some(open) = self.2.get(start).copied().flatten() {
+                start = open.saturating_sub(1);
             }
             if self.word(start).is_none() {
                 return at..at;
@@ -444,7 +457,7 @@ impl Parts {
     fn is_true(&self, language: Language, range: Range<usize>, turned: bool) -> Claim {
         let of = self.text(range);
         if language == Language::Python {
-            return Claim::new(Form::Empty, of, String::new(), !turned);
+            return Claim::new(Form::Empty, of, ANY_FALSE.to_owned(), !turned);
         }
         Claim::new(Form::True, of, String::new(), turned)
     }
@@ -523,10 +536,7 @@ impl Parts {
         if let Some(of) = self.length_of(&range) {
             return Claim::new(Form::Empty, self.text(of), String::new(), !turned);
         }
-        if let Some(of) = self
-            .before_field(&range, &["called"])
-            .filter(|_| language == Language::Python)
-        {
+        if let Some(of) = self.before_field(&range, &["called"]) {
             return Claim::new(Form::Called, self.text(of), String::from("0"), !turned);
         }
         if language == Language::Rust
@@ -535,14 +545,8 @@ impl Parts {
             && self.closes(range.start + 2) == Some(range.end)
         {
             let (of, with) = self.arguments(range.start + 2, range.end - 1);
-            if matches!(
-                self.text(with.clone()).as_str(),
-                " Ok(())" | " Ok( _)" | " Ok(..)"
-            ) {
+            if matches!(self.text(with).as_str(), " Ok(())" | " Ok( _)" | " Ok(..)") {
                 return Claim::new(Form::Fine, self.text(of), String::new(), turned);
-            }
-            if self.one_pattern(range.start + 1) {
-                return Claim::new(Form::Equal, self.text(of), self.text(with), turned);
             }
         }
         let Some((of, name, given)) = self.before_call(&range) else {
@@ -569,6 +573,14 @@ impl Parts {
         }
     }
 
+    /// The mock that a piece is the calls of.
+    fn mock_of(&self, calls: &Range<usize>) -> Option<Range<usize>> {
+        let script = self.before_field(calls, &["calls"]);
+        script
+            .and_then(|mock| self.before_field(&mock, &["mock"]))
+            .or_else(|| self.before_field(calls, &["mock_calls", "call_args_list"]))
+    }
+
     /// What it says that two things are the same.
     fn equal(
         &self,
@@ -589,7 +601,22 @@ impl Parts {
                 _ => {}
             }
             if is_nothing(language, &value) {
-                return Claim::new(Form::Empty, self.text(of.clone()), nothing, turned);
+                if let Some(mock) = self.mock_of(of) {
+                    return Claim::new(Form::Called, self.text(mock), String::from("0"), turned);
+                }
+                // What it's of is of one type in Rust.
+                let with = if language == Language::Rust {
+                    nothing
+                } else {
+                    value
+                };
+                return Claim::new(Form::Empty, self.text(of.clone()), with, turned);
+            }
+            if let Some((of, _, part)) = self
+                .before_call(of)
+                .filter(|(_, name, _)| value == "-1" && matches!(*name, "indexOf" | "find"))
+            {
+                return Claim::new(Form::Part, self.text(of), self.text(part), !turned);
             }
             if !value.starts_with(|c: char| c.is_ascii_digit()) {
                 continue;
@@ -598,8 +625,7 @@ impl Parts {
                 return Claim::new(Form::Called, self.text(mock), value, turned);
             }
             if let Some(of) = self.length_of(of) {
-                let calls = ["mock_calls", "call_args_list"];
-                if let Some(mock) = self.before_field(&of, &calls) {
+                if let Some(mock) = self.mock_of(&of) {
                     return Claim::new(Form::Called, self.text(mock), value, turned);
                 }
                 if value == "0" {

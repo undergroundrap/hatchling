@@ -482,7 +482,6 @@ impl Cell<Ready> {
                 self.connection(),
                 running,
             )));
-            registry.register(Box::new(crate::tools::ReadTool::new(self.connection())));
             registry.register(Box::new(crate::tools::SearchTool::new(self.connection())));
             crate::tools::register_changes(
                 registry,

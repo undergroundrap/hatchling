@@ -1791,13 +1791,14 @@ impl Tool for RunStopTool<'_> {
 /// Reads a file in the agent's own computer, a page at a time.
 pub struct ReadTool<'s> {
     stream: &'s UnixStream,
+    made: Arc<Made>,
 }
 
 impl<'s> ReadTool<'s> {
-    /// Build over the broker session.
+    /// Build over the broker session, noting in `made` each file it finds.
     #[must_use]
-    pub const fn new(stream: &'s UnixStream) -> Self {
-        Self { stream }
+    pub const fn new(stream: &'s UnixStream, made: Arc<Made>) -> Self {
+        Self { stream, made }
     }
 }
 
@@ -1841,7 +1842,11 @@ impl Tool for ReadTool<'_> {
             // broker says so.
             lines: lines.map(|lines| u32::try_from(lines).unwrap_or(u32::MAX)),
         };
-        Ok(room_answer(crate::room::ask(self.stream, op)))
+        let read = crate::room::ask(self.stream, op);
+        if let Ok(RoomResult::Page { path, .. }) = &read {
+            self.made.see(path);
+        }
+        Ok(room_answer(read))
     }
 }
 
@@ -2120,8 +2125,9 @@ const WAS_BYTES: u64 = 65_536;
 const WAS_PAGES: usize = 16;
 
 /// The text of the file at `path`, to be told what one in its place no longer
-/// checks (#935): none for a file that isn't there, is too long, or can't be
-/// read whole.
+/// checks (#935): none for one that's too long, or can't be read whole.
+/// Only asked for a file the run found there before: the owner's record of the
+/// run counts a read of one that isn't there as a tool that failed.
 fn text_there(stream: &UnixStream, path: &str) -> Option<String> {
     let mut text = String::new();
     for _ in 0..WAS_PAGES {
@@ -2149,10 +2155,11 @@ fn text_there(stream: &UnixStream, path: &str) -> Option<String> {
     None
 }
 
-/// Registers the tools that change a file, which share what the run wrote.
+/// Registers the tools that read and change a file, which share what the run
+/// wrote and what it found there.
 ///
 /// A change that checks less than before is told only of a file that was
-/// there already (#935). What they changed is noted in `made`, and in
+/// there already (#935). What was changed is noted in `made`, and in
 /// `running` as not run yet. With them goes the tool that shows whether the
 /// tests notice a break (#922).
 pub fn register_changes<'s>(
@@ -2161,6 +2168,7 @@ pub fn register_changes<'s>(
     running: &'s Running,
     made: Arc<Made>,
 ) {
+    registry.register(Box::new(ReadTool::new(stream, Arc::clone(&made))));
     registry.register(Box::new(WriteTool::new(stream, running, Arc::clone(&made))));
     registry.register(Box::new(EditTool::new(stream, running, made)));
     registry.register(Box::new(crate::try_breaks::TryBreaksTool::new(
@@ -2248,7 +2256,8 @@ impl Tool for WriteTool<'_> {
         }
         let path = string_argument(self.name(), &arguments, "path")?;
         let replace = optional_flag(self.name(), &arguments, "replace")?;
-        let read = replace && weaker_tests::reads(path) && !self.made.has(path);
+        let read =
+            replace && weaker_tests::reads(path) && self.made.saw(path) && !self.made.has(path);
         let old = read.then(|| text_there(self.stream, path)).flatten();
         let op = RoomOp::Write {
             path: path.to_owned(),
@@ -2263,8 +2272,12 @@ impl Tool for WriteTool<'_> {
             let new = told.get("replaced") == Some(&Value::Bool(false));
             let wrote = told.get("wrote").and_then(Value::as_str);
             self.running.unrun.changed(wrote.unwrap_or_default());
-            if let Some(path) = wrote.filter(|_| new) {
-                self.made.add(path);
+            if let Some(path) = wrote {
+                if new {
+                    self.made.add(path);
+                } else {
+                    self.made.see(path);
+                }
             }
             let note = wrote
                 .zip(old.as_deref())
@@ -2454,6 +2467,7 @@ impl Tool for EditTool<'_> {
             let places = told.get("places").and_then(Value::as_u64).unwrap_or(1);
             let edited = told.get("edited").and_then(Value::as_str);
             self.running.unrun.changed(edited.unwrap_or_default());
+            self.made.see(edited.unwrap_or_default());
             let note = edited
                 .filter(|path| !self.made.has(path))
                 .and_then(|path| weaker_tests::note(path, old, new, places));
@@ -6050,7 +6064,7 @@ pub(crate) mod tests {
     #[test]
     fn the_read_tools_metadata_is_stable() {
         let (a, _b) = socket_pair();
-        let read = ReadTool::new(&a);
+        let read = ReadTool::new(&a, Arc::default());
         assert_eq!(read.name(), "read");
         assert!(
             read.description()
@@ -6117,7 +6131,7 @@ pub(crate) mod tests {
             },
             page(1, "", false),
         ]);
-        let read = ReadTool::new(&agent);
+        let read = ReadTool::new(&agent, Arc::default());
         assert_eq!(
             read.execute(json!({ "path": "notes.txt" })).unwrap(),
             ToolOutput::Ok(json!({
@@ -6167,7 +6181,7 @@ pub(crate) mod tests {
         // What isn't a path or a whole number is the model's error, and
         // nothing is asked.
         let (unasked, _broker) = socket_pair();
-        let read = ReadTool::new(&unasked);
+        let read = ReadTool::new(&unasked, Arc::default());
         for (arguments, why) in [
             (json!({}), "'path'"),
             (json!({ "path": 7 }), "'path'"),
@@ -6724,10 +6738,11 @@ pub(crate) mod tests {
             .unwrap()
             .iter()
             .map(|asked| {
-                let SessionRequest::Room(RoomOp::Run { limit_secs, .. }) = asked else {
-                    return None;
-                };
-                *limit_secs
+                if let SessionRequest::Room(RoomOp::Run { limit_secs, .. }) = asked {
+                    *limit_secs
+                } else {
+                    None
+                }
             })
             .collect();
         assert_eq!(asked, started);
@@ -7844,17 +7859,15 @@ pub(crate) mod tests {
             line: 3,
             bytes: 42,
         };
-        let missing = || RoomResult::NoPage {
-            reason: String::from("there is no such file"),
-        };
         let (agent, serve) = room_broker(vec![
             edited("/workspace/test_a.py", 1),
             edited("/workspace/test_a.py", 2),
             edited("/workspace/test_a.py", 1),
-            missing(),
+            RoomResult::NoPage {
+                reason: String::from("the Room didn't answer"),
+            },
             made("/workspace/test_a.py", true),
             edited("/workspace/test_a.py", 1),
-            missing(),
             made("/workspace/./test_b.py", false),
             edited("/workspace/test_b.py", 1),
         ]);
@@ -7882,7 +7895,39 @@ pub(crate) mod tests {
         assert_eq!(note("edit", weaker("test_a.py")).as_deref(), Some(less));
         assert_eq!(note("write", whole("./test_b.py")), None);
         assert_eq!(note("edit", weaker("test_b.py")), None);
-        assert_eq!(serve.join().unwrap().len(), 9);
+        assert_eq!(serve.join().unwrap().len(), 8);
+    }
+
+    /// The Room's answer to a write.
+    fn stored(path: &str, replaced: bool) -> RoomResult {
+        RoomResult::Wrote {
+            path: format!("/workspace/{path}"),
+            bytes: 9,
+            replaced,
+        }
+    }
+
+    /// What the write tool says of `path` written over with one check, up to
+    /// what to do about it.
+    fn written(
+        tools: &hatchling_loop::ToolRegistry<'_>,
+        path: &str,
+        replace: bool,
+    ) -> Option<String> {
+        let arguments = json!({ "path": path, "text": "assert a == 1\n", "replace": replace });
+        match tools.get("write").unwrap().execute(arguments).unwrap() {
+            ToolOutput::Ok(told) => {
+                let note = told.get("note").and_then(Value::as_str)?;
+                note.split(". If").next().map(str::to_owned)
+            }
+            ToolOutput::Err(told) => Some(told),
+        }
+    }
+
+    /// Whether the read tool found the file at `path`.
+    fn found(tools: &hatchling_loop::ToolRegistry<'_>, path: &str) -> bool {
+        let read = tools.get("read").unwrap().execute(json!({ "path": path }));
+        matches!(read.unwrap(), ToolOutput::Ok(_))
     }
 
     /// #935: a test file written over whole is compared with what was there,
@@ -7905,16 +7950,12 @@ pub(crate) mod tests {
             cut,
             size,
         };
-        let stored = |path: &str, replaced: bool| RoomResult::Wrote {
-            path: String::from(path),
-            bytes: 9,
-            replaced,
-        };
-        let done = || stored("/workspace/test_a.py", true);
+        let done = || stored("test_a.py", true);
         let refused = RoomResult::NoChange {
             reason: String::from("the Room didn't answer"),
         };
         let mut replies = vec![
+            page("assert a == 1\n", true),
             page("assert a == 1\nassert b\n", true),
             page("assert c\n", false),
             done(),
@@ -7927,9 +7968,6 @@ pub(crate) mod tests {
             done(),
             page("assert a\nassert b\n", false),
             refused,
-            stored("/workspace/test_b.py", false),
-            stored("/workspace/test_b.py", true),
-            stored("/workspace/a.md", true),
         ];
         // One that never ends is given up.
         replies.extend((0..16).map(|_| page("assert b\n", true)));
@@ -7937,18 +7975,9 @@ pub(crate) mod tests {
         let (agent, serve) = room_broker(replies);
         let mut tools = hatchling_loop::ToolRegistry::new();
         register_changes(&mut tools, &agent, &UNTRACKED, Arc::default());
-        let write = |path: &str, replace: bool| {
-            let tool = tools.get("write").unwrap();
-            let arguments = json!({ "path": path, "text": "assert a == 1\n", "replace": replace });
-            match tool.execute(arguments).unwrap() {
-                ToolOutput::Ok(told) => {
-                    let note = told.get("note").and_then(Value::as_str)?;
-                    note.split(". If").next().map(str::to_owned)
-                }
-                ToolOutput::Err(told) => Some(told),
-            }
-        };
+        let write = |path: &str, replace: bool| written(&tools, path, replace);
         let less = |gone| Some(format!("This edit checks less than before: {gone} fewer"));
+        assert!(found(&tools, "test_a.py"));
         assert_eq!(write("test_a.py", true), less("2 checks"));
         assert_eq!(write("test_a.py", true), less("1 check"), "the longest");
         assert_eq!(write("test_a.py", true), None, "a line that's cut");
@@ -7956,10 +7985,6 @@ pub(crate) mod tests {
         assert_eq!(write("test_a.py", false), None, "no replace");
         let refused = write("test_a.py", true).unwrap();
         assert!(refused.contains("the Room didn't answer"), "{refused}");
-        // Its own, and what isn't read for checks: nothing is asked.
-        assert_eq!(write("test_b.py", false), None);
-        assert_eq!(write("test_b.py", true), None);
-        assert_eq!(write("a.md", true), None);
         assert_eq!(write("test_a.py", true), None, "too many pages");
         let asked = serve.join().unwrap();
         let read = |from| {
@@ -7969,8 +7994,68 @@ pub(crate) mod tests {
                 lines: Some(2000),
             })
         };
-        assert_eq!(asked.first(), Some(&read(1)));
-        assert_eq!(asked.get(1), Some(&read(3)), "past the lines it has");
+        assert_eq!(asked.get(1), Some(&read(1)));
+        assert_eq!(asked.get(2), Some(&read(3)), "past the lines it has");
+    }
+
+    /// #935: only a file the run found there is read before it's written over,
+    /// and none of its own. A read of one that isn't there would be a tool that
+    /// failed, in the owner's record of the run.
+    #[test]
+    fn a_file_never_seen_is_written_over_without_a_look() {
+        let page = |path: &str| RoomResult::Page {
+            path: format!("/workspace/{path}"),
+            from: 1,
+            text: String::from("assert a == 1\nassert b\n"),
+            more: false,
+            cut: false,
+            size: 9,
+        };
+        let (agent, serve) = room_broker(vec![
+            RoomResult::NoPage {
+                reason: String::from("there is no such file"),
+            },
+            stored("test_a.py", false),
+            stored("test_a.py", true),
+            stored("test_a.py", true),
+            page("a.md"),
+            stored("a.md", true),
+            stored("test_b.py", true),
+            page("test_b.py"),
+            stored("test_b.py", true),
+            page("test_c.py"),
+            page("test_c.py"),
+            stored("test_c.py", true),
+        ]);
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        register_changes(&mut tools, &agent, &UNTRACKED, Arc::default());
+        let less = || {
+            Some(String::from(
+                "This edit checks less than before: 1 check fewer",
+            ))
+        };
+        // One it looked for and didn't find, which is then its own.
+        assert!(!found(&tools, "test_a.py"));
+        for path in ["test_a.py", "./test_a.py", "test_a.py"] {
+            assert_eq!(written(&tools, path, true), None);
+        }
+        // What isn't read for checks.
+        assert!(found(&tools, "a.md"));
+        assert_eq!(written(&tools, "a.md", true), None);
+        // One written over unseen is known from then on.
+        assert_eq!(written(&tools, "test_b.py", true), None);
+        assert_eq!(written(&tools, "test_b.py", true), less());
+        // A read of it is enough.
+        assert!(found(&tools, "test_c.py"));
+        assert_eq!(written(&tools, "test_c.py", true), less());
+        let asked = serve.join().unwrap();
+        let reads = asked
+            .iter()
+            .map(|asked| u8::from(matches!(asked, SessionRequest::Room(RoomOp::Read { .. }))));
+        assert_eq!(
+            reads.collect::<Vec<_>>(),
+            [1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0]
+        );
     }
 
     /// What isn't a path, a text or a switch is the model's error, and so
