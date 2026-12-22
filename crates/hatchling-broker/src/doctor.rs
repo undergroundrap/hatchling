@@ -940,8 +940,8 @@ fn app_said(lookup: &dyn Fn(&str) -> Option<String>, uid: u32, source: &Source) 
         if app.socket.is_some() {
             let owner = match source {
                 // Its runner's own, or root's: who runs this runs it.
-                Source::Environment => crate::owner::of_shell(lookup, uid)?,
-                Source::File(_) => crate::owner::of_service(lookup, uid)?,
+                Source::Environment => crate::owner::of_shell(&|key| lookup(key), uid)?,
+                Source::File(_) => crate::owner::of_service(&|key| lookup(key), uid)?,
             };
             crate::api::refuse_the_agents(&config, PeerUid::from_kernel(owner))?;
         }
