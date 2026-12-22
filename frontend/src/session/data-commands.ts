@@ -98,7 +98,7 @@ export const KEEP_COMMANDS: readonly DataCommand[] = [
     BACKUP_COMMAND,
     {
         title: 'Restore',
-        note: 'Puts a backup back, in place of what’s here now.',
+        note: 'Puts a backup back, in place of what’s here now. That can’t be undone, so back up first if you may want it again.',
         command: 'sudo hatchling-broker restore <file>',
     },
 ];
@@ -106,17 +106,17 @@ export const KEEP_COMMANDS: readonly DataCommand[] = [
 export const RESET_COMMANDS: readonly DataCommand[] = [
     {
         title: 'New conversation',
-        note: 'Clears the conversation. Everything else stays.',
+        note: 'Clears the conversation, and the records of what the model was sent. Everything else stays, the files in your agent’s computer too.',
         command: 'sudo hatchling-broker reset conversation',
     },
     {
         title: 'Reset the agent',
-        note: 'Clears its conversation, memory, goals, schedules and work. Your API keys, sign-ins and security keys stay.',
+        note: 'Clears its conversation, memory, goals, schedules and work, the Library, and everything in its computer: the files you gave it too. Your API keys, sign-ins and security keys stay.',
         command: 'sudo hatchling-broker reset agent',
     },
     {
         title: 'Erase everything',
-        note: 'Also erases your API keys and sign-ins. Your security keys aren’t changed.',
+        note: 'Clears all of that, and erases your API keys, your sign-ins and what opens your vault. Your settings stay, and your security keys aren’t changed, but you set them up again.',
         command: 'sudo hatchling-broker reset everything',
     },
 ];

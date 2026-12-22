@@ -34,6 +34,7 @@ function keptOf(request: TaskApproval): Set<number> {
     keeping.set(request.id, { revision: request.revision, kept: all });
     return all;
 }
+function cardId(request: TaskApproval): string { return `task-approval-${request.id}`; }
 function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
     const feedback = ctx.approvals.state(request.id);
     const offline = ctx.delivery.connection.kind !== 'ready';
@@ -68,12 +69,20 @@ function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
         const label = some ? `Keep ${kept.length}` : request.approveLabel ?? 'Allow once';
         actions.append(button(label, () => decide('once', some ? kept : undefined), { id: `approval-once-${request.id}`, disabled: offline || blocked || busy || kept?.length === 0, variant: 'primary' }));
     }
+    // They're off while the answer is on its way: the card has the keyboard then.
+    for (const action of actions.children)
+        action.setAttribute('data-focus-next', `${cardId(request)} message-input main`);
     return actions;
 }
 /** Composer and history refer to the same adapter request, never duplicated state. */
+function dismissButton(ctx: AppContext, id: string): HTMLElement {
+    const node = button('Dismiss', () => ctx.approvals.dismiss(id), { variant: 'link', id: `dismiss-approval-${id}` });
+    node.dataset['focusNext'] = 'message-input main';
+    return node;
+}
 /** An answer that reached a closed request: what it was, that nothing was decided, and where the record is. */
 function unansweredNotices(ctx: AppContext): HTMLElement[] {
-    return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, 'Answer not taken. '), notice.detail, ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), button('Dismiss', () => ctx.approvals.dismiss(notice.id), { variant: 'link' }))));
+    return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, 'Answer not taken. '), notice.detail, ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id))));
 }
 export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const notices = unansweredNotices(ctx);
@@ -92,7 +101,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const feedback = ctx.approvals.state(request.id);
     const header = h('header', { class: 'task-approval-heading' }, h('img', { src: avatarSource(ctx), alt: '', width: 28, height: 28 }), h('span', {}, icon('shield', 14), 'Task approval needed'), button('Approvals history', () => openHistory(ctx), { variant: 'link', id: 'open-task-approval-history' }));
     const copy = h('div', { class: 'task-approval-copy' }, h('strong', { id: `approval-title-${request.id}` }, request.title), h('p', {}, request.description));
-    const card = h('section', { class: 'task-approval-card', 'data-task-approval': request.id, 'aria-labelledby': `approval-title-${request.id}`, 'aria-busy': feedback?.phase === 'submitting' || feedback?.phase === 'checking' }, header, h('div', { class: 'task-approval-request' }, h('span', { class: 'task-approval-icon' }, icon(glyph(request), 20)), copy));
+    const card = h('section', { class: 'task-approval-card', id: cardId(request), tabindex: -1, 'data-focus-next': `${pending.filter(item => item !== request).map(cardId).join(' ')} message-input main`.trim(), 'data-task-approval': request.id, 'aria-labelledby': `approval-title-${request.id}`, 'aria-busy': feedback?.phase === 'submitting' || feedback?.phase === 'checking' }, header, h('div', { class: 'task-approval-request' }, h('span', { class: 'task-approval-icon' }, icon(glyph(request), 20)), copy));
     if (request.fields?.length)
         card.append(reviewFields(request.fields));
     if (request.items?.length) {

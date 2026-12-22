@@ -143,8 +143,13 @@ class RefinementCases:
         column = dock.locator('.editor-reading-column').bounding_box()
         self.assertAlmostEqual(column['x'] + column['width']/2, self.page.viewport_size['width']/2, delta=8)
         dock.get_by_role('button', name='Close SOUL.md', exact=True).focus()
+        # The document itself has the keyboard, to be scrolled by it, and then the first button again.
+        self.page.keyboard.press('Tab')
+        expect(dock.locator('.dock-body')).to_be_focused()
         self.page.keyboard.press('Tab')
         expect(dock.get_by_role('button', name='Focus conversation', exact=True)).to_be_focused()
+        self.page.keyboard.press('Shift+Tab')
+        expect(dock.locator('.dock-body')).to_be_focused()
         dock.get_by_role('button', name='Restore split view', exact=True).click()
         expect(dock).to_have_attribute('aria-modal', 'false')
         self.assertFalse(self.page.locator('#app').evaluate('(el) => el.inert'))

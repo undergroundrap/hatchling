@@ -1,4 +1,4 @@
-import { h } from './dom.js';
+import { findAgain, h } from './dom.js';
 import { iconButton, button } from './ui.js';
 export interface DialogRef {
     element: HTMLDialogElement;
@@ -13,6 +13,8 @@ export class DialogManager {
         const label = `dialog-title-${nextDialogId}`;
         const dialog = h('dialog', { class: `dialog ${className}`, 'aria-labelledby': label });
         const body = h('div', { class: 'dialog-body' }, content);
+        const opener = document.activeElement;
+        const find = opener instanceof HTMLElement && opener !== document.body ? findAgain(document.body, opener) : null;
         let closed = false;
         const close = (): void => {
             if (closed)
@@ -20,6 +22,9 @@ export class DialogManager {
             closed = true;
             dialog.close();
             dialog.remove();
+            // The browser gives the keyboard back to what opened it, unless the page was drawn anew meanwhile.
+            if (find !== null && document.activeElement === document.body)
+                (find() ?? document.getElementById('main'))?.focus({ preventScroll: true });
             this.afterClose?.();
         };
         const header = h('header', { class: 'dialog-header' }, h('h2', { id: label }, title), iconButton('close', `Close ${title}`, close));
@@ -58,8 +63,10 @@ export class DialogManager {
         danger?: boolean;
         /** Closed without its action, by Cancel, Escape or another way (WO-059). */
         cancelled?: () => void;
+        /** What the owner is asked about, shown whole under the description (#526). */
+        detail?: HTMLElement;
     } = {}): void {
-        const content = h('div', { class: 'confirm-content' }, h('p', {}, description));
+        const content = h('div', { class: 'confirm-content' }, h('p', {}, description), options.detail);
         const ref = this.open(title, content, 'confirm-dialog');
         let acted = false;
         const cancelled = options.cancelled;

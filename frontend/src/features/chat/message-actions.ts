@@ -15,7 +15,7 @@ export function attachmentLabel(artifact: DeepReadonly<Artifact>): string {
     return extensionLabel(artifact.title) ?? labels[artifact.format] ?? artifact.format.toUpperCase();
 }
 export function nativeAttachment(ctx: AppContext, artifact: DeepReadonly<Artifact>): HTMLElement {
-    const open = h('button', { class: 'native-file-open', type: 'button', 'aria-label': `Open ${artifact.title}` }, h('span', { class: 'native-file-glyph' }, icon('file', 32), h('small', {}, artifact.format === 'archive' ? '?' : '')), h('span', { class: 'row-copy' }, h('strong', {}, artifact.title), h('span', { class: 'native-file-type' }, attachmentLabel(artifact))));
+    const open = h('button', { class: 'native-file-open', type: 'button', 'aria-label': `Open ${artifact.title}`, 'aria-description': attachmentLabel(artifact) }, h('span', { class: 'native-file-glyph', 'aria-hidden': 'true' }, icon('file', 32), h('small', {}, artifact.format === 'archive' ? '?' : '')), h('span', { class: 'row-copy' }, h('strong', {}, artifact.title), h('span', { class: 'native-file-type' }, attachmentLabel(artifact))));
     open.addEventListener('click', () => ctx.openArtifact(artifact.id));
     const more = menu(`File options for ${artifact.title}`, [{ label: 'Download', icon: 'download', action: () => { void ctx.run({ type: 'artifact.download', id: artifact.id }, true); } }]);
     return h('article', { class: 'native-file-card attachment-card', 'aria-label': artifact.title }, open, more);
@@ -62,7 +62,7 @@ function messageMetaMenu(label: string): HTMLElement {
     return details;
 }
 export function messageActions(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement {
-    const root = h('div', { class: 'message-actions message-reactions', 'aria-label': 'Message actions' });
+    const root = h('div', { class: 'message-actions message-reactions', role: 'group', 'aria-label': 'Message actions' });
     const reactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
     const react = (reaction: string): void => { void ctx.run({ type: 'message.react', id: message.id, reaction }, true); };
     const picker = menu(`React to message ${message.id}`, reactions.map(reaction => ({ label: reaction, icon: 'heart' as const, action: () => react(reaction) })));

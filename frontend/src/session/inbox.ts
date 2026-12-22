@@ -75,6 +75,8 @@ export interface InboxPort {
     current(): InboxState;
     /** Reads the inbox's list again. */
     refresh(): Promise<void>;
+    /** Reads it again for a page that shows it, as it opens or is looked at again: not before the app is connected, which reads it. */
+    opened(): Promise<void>;
     /** Takes the file `placedAs` out of the inbox. */
     remove(placedAs: string): Promise<CommandResult>;
 }

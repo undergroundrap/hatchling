@@ -61,6 +61,8 @@ on:
       - crates/hatchling-room/**
       - crates/hatchling-core/**
       - crates/hatchling-sys/**
+      # The speech program, a workspace of its own.
+      - speech/**
       # What --version says, and how a release build decides it.
       - crates/hatchling-broker/build.rs
       - crates/hatchling-broker/src/build_kind.rs
@@ -291,7 +293,7 @@ jobs:
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             a="builds/build-$target-a"; b="builds/build-$target-b"
             diff <(cd "$a" && ls) <(cd "$b" && ls) || { echo "$target: the builds hold different files"; status=1; }
-            programs=("$a"/*-"$target"); [ "${#programs[@]}" = 5 ] || { echo "$target: not 5 programs"; status=1; }
+            programs=("$a"/*-"$target"); [ "${#programs[@]}" = 6 ] || { echo "$target: not 6 programs"; status=1; }
             for file in "$a"/*-"$target"; do
               name=$(basename "$file")
               if cmp -s "$file" "$b/$name"; then
@@ -704,7 +706,7 @@ jobs:
         run: |
           target=x86_64-unknown-linux-gnu
           mkdir setup-files
-          for program in broker agent host browser; do
+          for program in broker agent host browser speech; do
             cp "downloads/build/hatchling-$program-$target" setup-files/
           done
           cp downloads/ui/hatchling-ui.tar.gz setup-files/
@@ -713,7 +715,7 @@ jobs:
             cp "downloads/room-image/room-system-x86_64.$suffix" setup-files/
           done
           (cd setup-files && sha256sum --text -- * | sed 's/ \*/  /' > SHA256SUMS && cat SHA256SUMS)
-          [ "$(wc -l < setup-files/SHA256SUMS)" = 12 ] || { echo "expected 12 files, including the five Room artifacts"; exit 1; }
+          [ "$(wc -l < setup-files/SHA256SUMS)" = 13 ] || { echo "expected 13 files, including the five Room artifacts"; exit 1; }
 
       - name: Install Inno Setup
         run: choco install innosetup --version=6.7.1 --no-progress -y
@@ -818,7 +820,7 @@ jobs:
           # person installs with, with no clone.
           scripts/release-installer.sh dist "$TAG"
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
-          [ "$(wc -l < dist/SHA256SUMS)" = 31 ] || { echo "expected 31 files: 26 existing release assets and 5 room image assets"; exit 1; }
+          [ "$(wc -l < dist/SHA256SUMS)" = 35 ] || { echo "expected 35 files: 30 of the programs, the app and the installer, and 5 of the room image"; exit 1; }
 
       - name: Attest every file's provenance
         # actions/attest-build-provenance v4.2.2

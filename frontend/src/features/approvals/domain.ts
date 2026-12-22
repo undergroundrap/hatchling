@@ -23,6 +23,12 @@ function reviewPurchase(ctx: AppContext, purchase: DeepReadonly<Purchase>): void
         card.focus({ preventScroll: true });
     }
 }
+interface Words {
+    readonly title: string;
+    readonly detail: string;
+}
+function purchaseWords(purchase: DeepReadonly<Purchase>): Words { return { title: `Review purchase · ${currency(purchase.total)}`, detail: `${purchase.merchant} · Review items, payment, delivery, and the exact total before deciding.` }; }
+function challengeWords(task: DeepReadonly<BrowserTask> | undefined): Words { return { title: `Site challenge · ${task?.site ?? ''}`, detail: `${task?.step ?? ''}. This permission is for one challenge attempt only.` }; }
 /** Existing, frozen-contract approvals retain their original commands and scope.
  * Purchases always open the full exact-quote review; never a generic Allow button. */
 export function domainApprovalNotice(ctx: AppContext): HTMLElement | null {
@@ -30,8 +36,7 @@ export function domainApprovalNotice(ctx: AppContext): HTMLElement | null {
     const task = ctx.state.browserTasks.find(item => challengePending(item) && browserChat(ctx, item.id) === ctx.ui.chatId);
     if (!purchase && !task)
         return null;
-    const title = purchase ? `Review purchase · ${currency(purchase.total)}` : `Site challenge · ${task?.site ?? ''}`;
-    const detail = purchase ? `${purchase.merchant} · Review items, payment, delivery, and the exact total before deciding.` : `${task?.step ?? ''}. This permission is for one challenge attempt only.`;
+    const { title, detail } = purchase ? purchaseWords(purchase) : challengeWords(task);
     const card = h('section', { class: 'task-approval-card domain-approval-card', 'aria-label': 'Task approval needed', 'data-domain-approval': purchase?.id ?? task?.id ?? '' }, h('header', { class: 'task-approval-heading' }, h('img', { src: avatarSource(ctx), alt: '', width: 28, height: 28 }), h('span', {}, icon('shield', 14), 'Task approval needed')), h('div', { class: 'task-approval-request' }, h('span', { class: 'task-approval-icon' }, icon(purchase ? 'cart' : 'globe', 20)), h('div', { class: 'task-approval-copy' }, h('strong', {}, title), h('p', {}, detail))));
     const offline = ctx.delivery.connection.kind !== 'ready';
     const actions = h('div', { class: 'task-approval-actions' });
@@ -47,12 +52,22 @@ export function domainApprovalNotice(ctx: AppContext): HTMLElement | null {
         if (task.attemptsRemaining > 0)
             actions.append(button('Allow challenge once', () => decide(true), { variant: 'primary', disabled: offline, id: 'allow-composer-challenge' }));
     }
+    for (const action of actions.children)
+        action.setAttribute('data-focus-next', 'message-input main');
     card.append(actions);
     return h('div', { class: 'task-approval-dock' }, card);
 }
-export function domainPendingCount(ctx: AppContext): number {
-    return ctx.state.purchases.filter(item => item.state === 'proposed' && purchaseChat(ctx, item.id)).length + ctx.state.browserTasks.filter(item => challengePending(item) && browserChat(ctx, item.id)).length;
+/** Those that wait in a chat, with their cards' words. */
+export function domainPending(ctx: AppContext): readonly (Words & {
+    readonly id: string;
+    readonly chatId: string;
+})[] {
+    return [
+        ...ctx.state.purchases.filter(item => item.state === 'proposed').map(item => ({ id: item.id, chatId: purchaseChat(ctx, item.id), ...purchaseWords(item) })),
+        ...ctx.state.browserTasks.filter(challengePending).map(item => ({ id: item.id, chatId: browserChat(ctx, item.id), ...challengeWords(item) })),
+    ].flatMap(({ chatId, ...item }) => chatId ? [{ ...item, chatId }] : []);
 }
+export function domainPendingCount(ctx: AppContext): number { return domainPending(ctx).length; }
 export function domainApprovalRecords(ctx: AppContext): HTMLElement[] {
     const records: HTMLElement[] = [];
     for (const purchase of ctx.state.purchases) {
