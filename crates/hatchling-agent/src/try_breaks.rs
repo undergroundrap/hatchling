@@ -49,11 +49,29 @@ impl<'s> TryBreaksTool<'s> {
     }
 }
 
+/// The script without its comments, and a tab for each four spaces a line
+/// begins with: what's left of what a command may be given is for the breaks.
+fn lean() -> String {
+    let mut lean = String::with_capacity(SCRIPT.len());
+    for line in SCRIPT.lines() {
+        let code = line.trim_start_matches(' ');
+        if code.starts_with('#') {
+            continue;
+        }
+        let spaces = line.len() - code.len();
+        lean.extend(std::iter::repeat_n('\t', spaces / 4));
+        lean.extend(std::iter::repeat_n(' ', spaces % 4));
+        lean.push_str(code);
+        lean.push('\n');
+    }
+    lean
+}
+
 /// What the script reads: itself, and the line that starts it. A JSON string
 /// is one of Python's too.
 fn script(folder: &str, breaks: &[Value], files: &[String], seconds: u32) -> String {
     let given = json!([folder, breaks, seconds, files]).to_string();
-    format!("{SCRIPT}\n\nmain(*json.loads({}))\n", json!(given))
+    format!("{}\n\nmain(*json.loads({}))\n", lean(), json!(given))
 }
 
 /// Whether the file at `path` holds tests by its own name, as `test_a.py`,
@@ -129,7 +147,7 @@ impl Tool for TryBreaksTool<'_> {
     }
 
     fn description(&self) -> &'static str {
-        "Find out whether your tests can fail. A test that passes whatever the code does shows nothing. Name the command that runs the tests you wrote, and what to break. For Python, name the files with the code in 'files', and small breaks are picked for you. For anything else, or to try one of your own, give them in 'breaks': take out the line a test is about, turn a comparison round, move a limit by one, return early. Each break is put into a copy of the folder, and the tests are run there; your files are not changed. You are told for each whether the tests caught it, and what they said last. The command must end with another code than 0 when a test fails: one that hides it makes every break look missed. If a break is not caught though the tests use that file, no test checks that line: fix the test and try the same break again. Only a break that no one could ever notice may stay. A break counts only if they failed for what it broke, not for a missing name or a wrong import."
+        "Find out whether your tests can fail. A test that passes whatever the code does shows nothing. Name the command that runs the tests you wrote, and what to break. For Python, name the files with the code in 'files', and small breaks are picked for you. For anything else, or to try one of your own, give them in 'breaks': take out the line a test is about, turn a comparison round, move a limit by one, return early. Each break is put into a copy of the folder, and the tests are run there; your files are not changed. You are told for each whether the tests caught it, and what they said last. The command must end with another code than 0 when a test fails: one that hides it makes every break look missed. If a break is not caught though the tests use that file, no test checks that line: fix the test and try the same break again. It is kept, and tried again by itself when you next break that file. Only a break that no one could ever notice may stay. A break counts only if they failed for what it broke, not for a missing name or a wrong import."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -262,10 +280,25 @@ mod tests {
             self.tried_in(self.app().to_str().unwrap(), breaks, seconds, tests)
         }
 
+        /// As [`Self::tried`], with what got past the tests before.
+        fn again(&self, breaks: &[Value], seconds: u32, tests: &[&str]) -> (String, i32) {
+            self.again_in(self.app().to_str().unwrap(), breaks, seconds, tests)
+        }
+
+        fn again_in(
+            &self,
+            folder: &str,
+            breaks: &[Value],
+            seconds: u32,
+            tests: &[&str],
+        ) -> (String, i32) {
+            self.run(&script(folder, breaks, &[], seconds), tests)
+        }
+
         /// Has the script pick the breaks for `files`.
         fn picked(&self, files: &[&str], tests: &[&str]) -> (String, i32) {
             let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
-            self.run(
+            self.run_once(
                 &script(self.app().to_str().unwrap(), &[], &files, 60),
                 tests,
             )
@@ -278,7 +311,14 @@ mod tests {
             seconds: u32,
             tests: &[&str],
         ) -> (String, i32) {
-            self.run(&script(folder, breaks, &[], seconds), tests)
+            self.run_once(&script(folder, breaks, &[], seconds), tests)
+        }
+
+        /// Runs the script with nothing kept from before, nor for later.
+        fn run_once(&self, script: &str, tests: &[&str]) -> (String, i32) {
+            let ended = self.run(script, tests);
+            let _ = std::fs::remove_dir_all(self.0.join(".hatchling"));
+            ended
         }
 
         fn run(&self, script: &str, tests: &[&str]) -> (String, i32) {
@@ -365,6 +405,177 @@ mod tests {
         let (said, code) = project.tried(&[change("a.py", "n > 3", "n > 2")], 60, &TESTS);
         assert!(said.contains("1 of 1 caught, 0 not"), "{said}");
         assert_eq!(code, 0);
+    }
+
+    /// What got past the tests is tried again by itself when its file is
+    /// broken next, before the others while it still gets past, and after them
+    /// once it was caught.
+    #[test]
+    fn what_got_past_the_tests_is_tried_again() {
+        let project = Project::new("again");
+        let limit = change("a.py", "n > 3", "n > 4");
+        let two = change("a.py", "return 2", "return 3");
+        let (said, _) = project.again(&[limit.clone(), two.clone()], 60, &TESTS);
+        assert!(said.contains("\n2. a.py: NOT CAUGHT."), "{said}");
+        // Another project's, and another file's, are left for those.
+        std::fs::create_dir(project.0.join("other")).unwrap();
+        for file in ["a.py", "t.py"] {
+            std::fs::copy(project.app().join(file), project.0.join("other").join(file)).unwrap();
+        }
+        let other = project.0.join("other");
+        let (said, _) = project.again_in(
+            other.to_str().unwrap(),
+            std::slice::from_ref(&limit),
+            60,
+            &TESTS,
+        );
+        assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
+        project.put("app/b.py", "x = 1\n");
+        let (said, _) = project.again(&[change("b.py", "1", "2")], 60, &TESTS);
+        assert!(said.contains("\n0 of 1 caught, 1 not"), "{said}");
+        // Its place in the file moved, and it's found.
+        let code = project.app().join("a.py");
+        let was = std::fs::read_to_string(&code).unwrap();
+        project.put("app/a.py", &format!("# more\n{was}"));
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        let before = "\n1. a.py, which got past the tests before: `return 3`: ";
+        assert!(said.contains(&format!("{before}NOT CAUGHT.")), "{said}");
+        assert!(said.contains("\n2. a.py: caught."), "{said}");
+        // Named, it's tried once.
+        project.put(
+            "app/t.py",
+            "import a\nassert a.big(4)\nassert a.two() == 2\n",
+        );
+        let (said, _) = project.again(&[two, limit.clone()], 60, &TESTS);
+        assert!(said.contains("\n2 of 2 caught, 0 not"), "{said}");
+        // Caught, it's still tried when the file is broken later.
+        project.put("app/t.py", "import a\nassert a.big(4)\n");
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        assert!(said.contains("\n1. a.py: caught."), "{said}");
+        let after = before.replace("1.", "2.");
+        assert!(said.contains(&format!("{after}NOT CAUGHT.")), "{said}");
+        // One that names the project's own folder is led to the copy.
+        let here = format!("HERE = '{}'\n", project.app().display());
+        project.put("app/a.py", &format!("{was}{here}"));
+        let named = change(
+            "a.py",
+            here.trim(),
+            &here.trim().replace("/app'", "/app/x'"),
+        );
+        let (said, _) = project.again(&[named], 60, &TESTS);
+        assert!(said.contains("\n0 of 2 caught, 2 not"), "{said}");
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        assert!(said.contains("\n1 of 3 caught, 2 not"), "{said}");
+        // One whose code is gone isn't, nor is it kept.
+        project.put("app/a.py", &was.replace("return 2", "return 1 + 1"));
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
+        project.put("app/a.py", &was);
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
+    }
+
+    /// A break nobody can notice isn't tried for ever, no more than a few are
+    /// tried again at a time, and what can't be read is as none kept.
+    #[test]
+    fn what_is_tried_again_has_an_end() {
+        let project = Project::new("again-end");
+        let two = change("a.py", "return 2", "return 3");
+        let limit = change("a.py", "n > 3", "n > 4");
+        for time in 1..=3 {
+            let (said, _) = project.again(std::slice::from_ref(&two), 60, &TESTS);
+            let given_up = said.contains("\n1 got past the tests 3 times now, and won't");
+            assert_eq!(given_up, time == 3, "{time}: {said}");
+        }
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        assert!(said.contains("\n1 of 1 caught, 0 not"), "{said}");
+        // The same line at two places is told apart by the lines before it.
+        let many = (0..7).fold(String::new(), |code, n| {
+            format!("{code}def f{n}():\n    return 2\n\n")
+        });
+        project.put(
+            "app/a.py",
+            &format!("def big(n):\n    return n > 3\n\n{many}"),
+        );
+        let breaks: Vec<Value> = (0..7)
+            .map(|n| {
+                let old = format!("f{n}():\n    return 2\n");
+                change("a.py", &old, &old.replace('2', "3"))
+            })
+            .collect();
+        let (said, _) = project.again(&breaks, 60, &TESTS);
+        assert!(said.contains("\n0 of 7 caught, 7 not"), "{said}");
+        let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+        assert!(said.contains("\n1 of 6 caught, 5 not"), "{said}");
+        let kept = project.0.join(".hatchling/breaks-that-got-past.json");
+        for text in ["[", "1", r#"[1, {"folder": "x", "past": 1}, {"past": 1}]"#] {
+            std::fs::write(&kept, text).unwrap();
+            let (said, _) = project.again(std::slice::from_ref(&limit), 60, &TESTS);
+            assert!(said.contains("\n1 of 1 caught, 0 not"), "{text}: {said}");
+            assert_eq!(std::fs::read_to_string(&kept).unwrap(), "[]");
+        }
+        assert_eq!(names(kept.parent().unwrap()), ["breaks-that-got-past.json"]);
+        // Where it can't be kept, that's said.
+        std::fs::remove_dir_all(kept.parent().unwrap()).unwrap();
+        project.put(".hatchling", "");
+        let (said, code) = project.again(&breaks[..1], 60, &TESTS);
+        assert!(
+            said.contains("\nThe breaks that got past couldn't be kept"),
+            "{said}"
+        );
+        assert_eq!(code, 0, "{said}");
+    }
+
+    /// A test here can't see what only another machine does, and that's told
+    /// of a break it missed in code that asks which one it's on.
+    #[test]
+    fn code_that_asks_for_the_machine_is_told() {
+        let project = Project::new("machine");
+        project.put(
+            "app/a.py",
+            "import os, platform
+
+def held():
+    def asked():
+        return os.environ['A']
+    if platform.machine() == 'none':
+        return asked()
+    return 1
+
+def two():
+    return 2
+
+GOES = os.name
+",
+        );
+        project.put("app/t.py", "import a\nassert a.held() == 1\n");
+        let breaks = [
+            change("a.py", "os.environ['A']", "'A'"),
+            change("a.py", "'none'", "'other'"),
+            change("a.py", "return 2", "return 3"),
+            change("a.py", "GOES = os.name", "GOES = 1"),
+            change("a.py", "return 1", "return 0"),
+        ];
+        let (said, _) = project.tried(&breaks, 60, &TESTS);
+        assert_eq!(said.matches("That code asks for").count(), 2, "{said}");
+        for (number, asked) in [(1, "os.environ"), (2, "os.environ, platform.machine")] {
+            let missed = format!("\n{number}. a.py: NOT CAUGHT");
+            let (_, rest) = said.split_once(&missed).unwrap();
+            let told = format!("That code asks for {asked}, so a test here");
+            let (between, _) = rest.split_once(&told).unwrap();
+            assert!(!between.contains("NOT CAUGHT"), "{said}");
+        }
+    }
+
+    /// What's sent is the script without its comments, and leaves breaks a
+    /// good part of what a command may be given.
+    #[test]
+    fn the_script_is_sent_lean() {
+        let lean = lean();
+        assert!(lean.contains("\n\ttotal = 0\n"), "{lean}");
+        assert!(lean.contains("\n\t\treturn None\n"), "{lean}");
+        assert!(!lean.lines().any(|line| line.trim_start().starts_with('#')));
+        assert!(lean.len() + 8 * 1024 < hatchling_core::room::STDIN_BYTES);
     }
 
     /// What can't be used is told of all at once, and nothing is tried.
