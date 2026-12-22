@@ -37,7 +37,7 @@ class Suite(unittest.TestCase):
         self.assertEqual(len(core), 15)
         self.assertEqual({f.suite for f in core}, {"conformance", "tasks"})
         self.assertEqual({f.suite for f in fx.select(every=True)}, {"conformance", "tasks", "long", "memory", "recall",
-                                                                         "coding"})
+                                                                         "coding", "proving"})
         self.assertEqual(len(fx.select(suites=["long"])), len(lj.LONG))
         self.assertGreaterEqual(len(lj.LONG), 7)
 
