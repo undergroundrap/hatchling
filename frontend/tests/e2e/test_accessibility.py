@@ -580,10 +580,26 @@ class AccessibilityTests(unittest.TestCase):
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => [...document.querySelectorAll('dialog button')].some(node => node.textContent === 'Add 2 memories')")
         self.assertEqual(self.page.evaluate('() => window.__keeps.asked.map(([, confirm]) => confirm)'), [False])
+        # A no gives the keyboard back to the button, and so does a refusal.
+        self.tab_to('.confirm-dialog .dialog-actions .button')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('.confirm-dialog') === null && !document.querySelector('.memory-import-dialog [type=submit]').hasAttribute('aria-disabled')")
+        self.assertEqual(self.on_review(), [True, None])
+        self.page.evaluate("() => { const port = window.__app.adapter.memoryDetails, save = port.saveDocument; port.saveDocument = async () => { port.saveDocument = save; return { kind: 'failed', message: 'Not connected.' }; }; }")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => [...document.querySelectorAll('.toast')].some(node => node.textContent.includes('Not connected.'))")
+        self.assertEqual(self.on_review(), [True, None])
+        self.page.evaluate("() => { window.__keeps.asked.length = 0; }")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => [...document.querySelectorAll('dialog button')].some(node => node.textContent === 'Add 2 memories')")
         self.page.evaluate("() => [...document.querySelectorAll('dialog button')].find(node => node.textContent === 'Add 2 memories').focus()")
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('.memory-import-dialog') === null")
         self.assertEqual(self.page.evaluate('() => window.__keeps.asked.at(-1)'), ['# Memory\n\n## About you\n\n- Lives in York. <!-- m:user/m1 -->\n\n## About you\n\n- Has a cat.\n- Likes tea.\n', True])
+
+    def on_review(self):
+        """Whether the import's button has the keyboard, and what it says of being busy."""
+        return self.page.evaluate("() => { const button = document.querySelector('.memory-import-dialog [type=submit]'); return [document.activeElement === button, button.getAttribute('aria-disabled')]; }")
 
     def test_every_memory_of_a_long_import_is_reached_with_the_keyboard(self):
         self.open()
@@ -599,6 +615,7 @@ class AccessibilityTests(unittest.TestCase):
         # Closed without a yes, nothing is saved and what was typed stays.
         self.page.keyboard.press('Escape')
         self.page.wait_for_function("() => document.querySelector('.import-review') === null")
+        self.assertEqual(self.on_review(), [True, None])
         self.assertEqual(self.page.evaluate('() => window.__keeps.asked.map(([, confirm]) => confirm)'), [False])
         self.assertIn('Has two cats.', self.page.evaluate("() => document.querySelector('.memory-import-dialog #field-body').value"))
 

@@ -177,6 +177,29 @@ test('what’s set up is read as the page opens and at times; memory and the inb
     assert.ok(!text(root).includes('99'));
     assert.deepEqual([made.asked, seeing.size], [[], 0]);
 });
+test('memory is measured each minute the page is looked at, and not once it’s hidden or gone', async (t) => {
+    seeing.clear();
+    const made = install(), root = shown(t, made);
+    await flush();
+    const minute = async () => {
+        made.asked.length = 0;
+        for (let second = 0; second < 60; second++) {
+            t.mock.timers.tick(1000);
+            await flush();
+        }
+        return made.asked.filter(asked => asked !== 'setup');
+    };
+    assert.deepEqual([await minute(), await minute()], [['memory'], ['memory']]);
+    page.hidden = true;
+    const unseen = await minute();
+    page.hidden = false;
+    assert.deepEqual(unseen, []);
+    root.isConnected = false;
+    assert.deepEqual([await minute(), made.asked], [[], []]);
+    const nested = liveDataControls(made.ctx, { ...made.nested, detail: 'data-backup' });
+    assert.deepEqual(await minute(), [], 'a page that shows no memory measures none');
+    nested.isConnected = false;
+});
 test('a read that failed is made good as the owner comes back', async (t) => {
     seeing.clear();
     const made = install({ usage: { kind: 'failed' } }), root = shown(t, made);

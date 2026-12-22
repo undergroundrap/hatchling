@@ -5,7 +5,7 @@ body { font: calc(15px * var(--ui-scale, 1))/1.5 var(--font-ui); -webkit-font-sm
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button, a, input, select, textarea, summary { -webkit-tap-highlight-color: transparent; }
-button:disabled { cursor: not-allowed; opacity: .55; }
+button:disabled, button[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 button { border: 0; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }

@@ -146,6 +146,18 @@ export function readable(text: string): string {
     const shown = text.replace(REFERENCE, '');
     return shown.trim() === '# Memory' ? `${shown.trimEnd()}\n\n${NOTHING_KEPT}\n` : shown;
 }
+/** `text` as the broker trims it: Rust's `trim`, which takes every White_Space character and no other. */
+export function trimmed(text: string): string {
+    return text.replace(/^\p{White_Space}+/u, '').replace(/(?<!\p{White_Space})\p{White_Space}+$/u, '');
+}
+/**
+ * What two memories of the same words have in common, however they're
+ * spaced, case and all: the broker keeps one of them (`same_words` in
+ * memory_keep.rs, Rust's `split_whitespace`).
+ */
+export function sameWordsKey(words: string): string {
+    return trimmed(words).split(/\p{White_Space}+/u).join(' ');
+}
 /** One memory of the document: its whole words, and its id, null where its bullet names none. */
 export interface DocumentBullet {
     readonly id: string | null;
@@ -172,7 +184,7 @@ export function documentBullets(text: string): readonly DocumentBullet[] {
     }
     return bullets.map((bullet) => {
         const reference = /<!-- m:([a-z]+\/[A-Za-z0-9_-]{1,128}) -->$/u.exec(bullet);
-        return { id: reference?.[1] ?? null, words: bullet.slice(0, reference?.index).trim() };
+        return { id: reference?.[1] ?? null, words: trimmed(bullet.slice(0, reference?.index)) };
     });
 }
 /** The memory each bullet of the document is, in order, by its id: null for one that names none. */
@@ -248,8 +260,9 @@ export interface MemoryDetailsPort {
     opened(): Promise<void>;
     /**
      * Reads again how much is kept, and what the agent forgot: for a page that
-     * shows them, as it opens and as the owner comes back to it. From then on
-     * both are read again once the app changes a memory, or connects again.
+     * shows them, as it opens, as the owner comes back to it, and now and
+     * then while it stays. From then on both are read again once the app
+     * changes a memory, or connects again.
      */
     measure(): Promise<void>;
     /** The owner asked to try again: read what's kept, the mode and the memory loop, now. */

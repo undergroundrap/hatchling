@@ -27,6 +27,8 @@ import { onThisInstall } from './security.js';
 export const DATA_TITLES = { 'data-backup': 'Download your agent data', 'data-reset': 'Reset Hatchling', 'data-space': 'Free up disk space' } as const;
 /** How often what's set up is read again, in seconds: a backup, a tier and a disk's use come with no event. */
 const READ_EVERY = 15;
+/** How often memory is measured again while the page is looked at, in seconds. */
+const MEASURE_EVERY = 60;
 const GROW = 'https://github.com/undergroundrap/hatchling/blob/main/docs/storage.md#give-the-agents-room-disk-more-room';
 /** Where the model in use answers: null until it's been read, or with none set up. */
 function modelAt(ctx: AppContext): string | null {
@@ -195,34 +197,40 @@ function storeRow(kept: Kept): {
 }
 /**
  * Shows now, then each second while `root` is on screen. What's set up is
- * read again now and at times, since nothing tells of a change; and `look`
- * reads the rest, now and as the owner comes back to this window.
+ * read again now and at times, since nothing tells of a change. A page that
+ * shows what's `kept` reads memory and the inbox too, now and as the owner
+ * comes back to this window; and memory each minute, since the agent keeps
+ * some without the app being told, but no oftener: it reads all of it.
  */
-function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, look?: () => readonly (Promise<void> | undefined)[]): void {
+function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = false): void {
     /** Reads what `asked` asks for, unless its last answer is still to come or nobody is looking. */
-    const reader = (asked: () => readonly (Promise<void> | undefined)[]): (() => void) => {
+    const reader = (asked: () => Promise<void> | undefined): (() => void) => {
         let reading = false;
         return () => {
             if (reading || document.hidden)
                 return;
             reading = true;
-            void Promise.allSettled(asked()).then(() => {
+            void Promise.allSettled([asked()]).then(() => {
                 reading = false;
                 if (root.isConnected)
                     show();
             });
         };
     };
-    const readSetup = reader(() => [ctx.setup?.refresh()]);
+    const readSetup = reader(() => ctx.setup?.refresh());
+    const readMemory = reader(() => ctx.memoryDetails?.measure());
+    const readInbox = reader(() => ctx.inbox?.opened());
     show();
     readSetup();
     let stopSeeing = (): void => undefined;
-    if (look !== undefined) {
-        const readRest = reader(look);
-        readRest();
+    if (kept) {
+        readMemory();
+        readInbox();
         stopSeeing = whenBackInView(() => {
-            if (root.isConnected)
-                readRest();
+            if (!root.isConnected)
+                return;
+            readMemory();
+            readInbox();
         });
     }
     let seconds = 0;
@@ -236,6 +244,8 @@ function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, look?: () 
         seconds++;
         if (seconds % READ_EVERY === 0)
             readSetup();
+        if (kept && seconds % MEASURE_EVERY === 0)
+            readMemory();
     }, 1000);
 }
 /** Data controls, or the page within it that `nested` is at. */
@@ -279,7 +289,7 @@ export function liveDataControls(ctx: AppContext, nested: SettingsNavigation): H
         const forgotten = ctx.memoryDetails?.forgotten();
         recover.hidden = forgotten?.kind !== 'read' || forgotten.entries.length === 0;
         space.hidden = !onWindowsSetup(ctx);
-    }, () => [ctx.memoryDetails?.measure(), ctx.inbox?.opened()]);
+    }, true);
     return root;
 }
 /** How the commands are run, and why they aren't buttons. */
