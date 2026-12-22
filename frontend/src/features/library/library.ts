@@ -92,8 +92,14 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
             }, { label: filter === 'trash' ? 'Restore' : 'Move to Trash', danger: filter !== 'trash' });
         }, { variant: filter === 'trash' ? 'primary' : 'danger', disabled: ctx.ui.selectedArtifacts.size === 0 })));
     page.append(h('div', { class: 'section-heading library-section-label' }, h('h2', {}, filter === 'trash' ? 'Recoverable for 30 days' : libraryNames[filter]), h('span', { class: 'muted tiny' }, `${items.length} ${items.length === 1 ? 'item' : 'items'}${ctx.state.mode === 'live' ? '' : ' · sample workspace'}`)));
-    if (!items.length)
-        page.append(emptyState(filter === 'trash' ? 'trash' : 'library', 'Nothing here yet.', ctx.state.mode === 'live' ? 'What Hatchling builds for you, when you approve a build, shows here.' : 'Create an artifact using the button above.'));
+    if (!items.length && ctx.state.mode === 'live') {
+        // Builds don't reach the app yet (#1383): what the agent gave is on the page's "All", whatever its kind.
+        const empty = emptyState('library', 'Nothing here.', 'Files and folders the agent gives you in the chat show in All artifacts.');
+        empty.append(button('Go to All artifacts', () => ctx.navigate('library', 'all'), { variant: 'ghost' }));
+        page.append(empty);
+    }
+    else if (!items.length)
+        page.append(emptyState(filter === 'trash' ? 'trash' : 'library', 'Nothing here yet.', 'Create an artifact using the button above.'));
     else
         page.append(h('div', { class: ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list' }, ...items.map((item) => artifactCard(ctx, item))));
     return page;

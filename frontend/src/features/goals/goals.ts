@@ -47,11 +47,12 @@ export function renderGoals(ctx: AppContext): HTMLElement {
         page.append(emptyState('goal', closed ? 'No open goals.' : 'No goals yet.', closed ? 'The ones you closed are in Closed goals, from the menu. Set a new one below.' : 'Set one below: what you’re working toward, in a line. Your digests can include it.'));
     }
     if (ctx.ui.goalFilter === 'active') {
-        page.append(h('section', { class: 'goal-categories', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...categories.map((category) => {
-            const node = button(category.label, () => createGoal(ctx, category.name), { icon: category.icon, variant: 'ghost', className: 'goal-category' });
+        const row = (label: string, symbol: IconName, action: () => void): HTMLElement => {
+            const node = button(label, action, { icon: symbol, variant: 'ghost', className: 'goal-category' });
             node.append(icon('chevron', 16));
             return node;
-        })));
+        };
+        page.append(h('section', { class: 'goal-categories', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'goal', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
     }
     return page;
 }
@@ -122,21 +123,23 @@ function editGoal(ctx: AppContext, goal: DeepReadonly<Goal>): void {
 function createGoal(ctx: AppContext, initialCategory?: GoalCategory): void {
     const body = h('div', { class: 'goal-wizard' });
     const ref = ctx.dialogs.open('A little direction', body);
-    let category: GoalCategory = initialCategory ?? 'Interests';
+    // Connected to Hatchling a goal keeps its title and detail only (#1383):
+    // it's asked for no category, and no due date. The second answer sets it.
+    const live = ctx.state.mode === 'live';
+    let category: GoalCategory = initialCategory ?? (live ? 'Something else' : 'Interests');
     let title = '';
     let description = '';
-    let step = initialCategory ? 1 : 0;
-    // Connected to Hatchling a goal has no due date to keep: the second
-    // answer sets it.
-    const last = ctx.state.mode === 'live' ? 2 : 3;
+    const first = live ? 1 : 0;
+    let step = initialCategory ? 1 : first;
+    const last = live ? 2 : 3;
     const render = (): void => {
-        body.replaceChildren(h('p', { class: 'eyebrow' }, step === 0 ? 'START WITH WHAT MATTERS' : category));
+        body.replaceChildren(h('p', { class: 'eyebrow' }, live || step === 0 ? 'START WITH WHAT MATTERS' : category));
         if (step === 0) {
             body.append(h('h3', {}, 'Which part of life is this for?'), h('div', { class: 'category-picker' }, ...categories.map((item) => button(item.label, () => { category = item.name; step = 1; render(); }, { icon: item.icon }))));
             return;
         }
         const question = step === 1 ? 'What would you like to work toward?' : step === 2 ? 'What would a useful result look like?' : 'Is there a date you’re working toward?';
-        const form = h('form', { class: 'stack' }, h('h3', {}, question), step === 2 ? textareaField('Your answer', 'answer', description, 4) : field(step === 3 ? 'Optional due date' : 'Your answer', 'answer', step === 1 ? title : '', { type: step === 3 ? 'date' : 'text', required: step === 1 }), h('div', { class: 'action-row' }, button('Back', () => { step--; render(); }), h('button', { class: 'button primary', type: 'submit' }, step === last ? 'Create goal' : 'Continue')));
+        const form = h('form', { class: 'stack' }, h('h3', {}, question), step === 2 ? textareaField('Your answer', 'answer', description, 4) : field(step === 3 ? 'Optional due date' : 'Your answer', 'answer', step === 1 ? title : '', { type: step === 3 ? 'date' : 'text', required: step === 1 }), h('div', { class: 'action-row' }, step === first ? null : button('Back', () => { step--; render(); }), h('button', { class: 'button primary', type: 'submit' }, step === last ? 'Create goal' : 'Continue')));
         if (step === 3)
             form.append(h('p', { class: 'muted text-small' }, 'No reminder or recurring job will be created unless you approve it separately.'));
         form.addEventListener('submit', (event) => {
