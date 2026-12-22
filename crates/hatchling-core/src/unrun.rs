@@ -62,9 +62,7 @@ impl Unrun {
 
     /// Notes that the file at `path` was changed, if it's one that runs.
     pub fn changed(&mut self, path: &str) {
-        let runs = path
-            .rsplit_once('.')
-            .is_some_and(|(_, ending)| SCRIPTS.contains(&ending));
+        let runs = is_script(path);
         let path = short(path);
         if !runs || self.files.contains(&path) {
             return;
@@ -88,6 +86,13 @@ impl Unrun {
             self.files.retain(|file| !undoes(command, file));
         }
     }
+}
+
+/// Whether the file at `path` is a script the Room can run, by its ending.
+#[must_use]
+pub fn is_script(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ending)| SCRIPTS.contains(&ending))
 }
 
 /// The last part of a path.

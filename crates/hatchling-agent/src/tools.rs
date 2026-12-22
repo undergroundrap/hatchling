@@ -1578,23 +1578,7 @@ impl Tool for RunTool<'_> {
     }
 
     fn execute(&self, arguments: Value) -> Result<ToolOutput, LoopError> {
-        let failed = |reason: &str| LoopError::ToolFailed {
-            tool: self.name().to_owned(),
-            reason: reason.to_owned(),
-        };
-        let argv = arguments
-            .get("command")
-            .and_then(Value::as_array)
-            .and_then(|parts| {
-                parts
-                    .iter()
-                    .map(|part| part.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<String>>>()
-            })
-            .filter(|argv| !argv.is_empty())
-            .ok_or_else(|| {
-                failed("'command' must be a list of strings: the program, then its arguments")
-            })?;
+        let argv = command_of(self.name(), &arguments)?;
         let quoted = quoted_argument(&argv);
         let takes = optional_seconds(self.name(), &arguments, "takes_seconds")?;
         let limit = optional_seconds(self.name(), &arguments, "limit_seconds")?;
@@ -1607,20 +1591,31 @@ impl Tool for RunTool<'_> {
             limit_secs: limit.or_else(|| takes.map(limit_for)),
         };
         let result = crate::room::ask(self.stream, op);
-        if let Ok(
-            RoomResult::Running { .. }
-            | RoomResult::Ended { .. }
-            | RoomResult::Lost { .. }
-            | RoomResult::Failed { job: Some(_), .. },
-        ) = &result
-        {
-            self.running.unrun.started(&started);
-        }
+        self.running.started(&started, &result);
         Ok(with_quoted_note(
             job_answer(self.running, takes, result),
             quoted,
         ))
     }
+}
+
+/// The program and its arguments that `tool` was given as `command`.
+pub(crate) fn command_of(tool: &str, arguments: &Value) -> Result<Vec<String>, LoopError> {
+    let parts = arguments.get("command").and_then(Value::as_array);
+    parts
+        .and_then(|parts| {
+            parts
+                .iter()
+                .map(|part| part.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+        })
+        .filter(|argv| !argv.is_empty())
+        .ok_or_else(|| LoopError::ToolFailed {
+            tool: tool.to_owned(),
+            reason: String::from(
+                "'command' must be a list of strings: the program, then its arguments",
+            ),
+        })
 }
 
 /// The place in `argv` of the first argument after the program wrapped
@@ -1875,7 +1870,11 @@ fn page_told(path: &str, from: u64, text: &str, more: bool, cut: bool, size: u64
 }
 
 /// The string argument `key` of `tool`'s `arguments`, when it is given.
-fn optional_string(tool: &str, arguments: &Value, key: &str) -> Result<Option<String>, LoopError> {
+pub(crate) fn optional_string(
+    tool: &str,
+    arguments: &Value,
+    key: &str,
+) -> Result<Option<String>, LoopError> {
     match arguments.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
@@ -1888,7 +1887,11 @@ fn optional_string(tool: &str, arguments: &Value, key: &str) -> Result<Option<St
 
 /// The whole number of seconds `key` of `tool`'s `arguments`, when it is
 /// given.
-fn optional_seconds(tool: &str, arguments: &Value, key: &str) -> Result<Option<u32>, LoopError> {
+pub(crate) fn optional_seconds(
+    tool: &str,
+    arguments: &Value,
+    key: &str,
+) -> Result<Option<u32>, LoopError> {
     match arguments.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -1913,7 +1916,7 @@ fn limit_for(takes: u32) -> u32 {
 /// What the model is told of an op on a program, with what the reply
 /// says of the program noted in `running` first. `takes` is how long the
 /// model says it takes, when it says so now.
-fn job_answer(
+pub(crate) fn job_answer(
     running: &Running,
     takes: Option<u32>,
     result: Result<RoomResult, crate::Error>,
@@ -2075,7 +2078,8 @@ fn change_asked(stream: &UnixStream, tool: &str, op: RoomOp) -> Result<ToolOutpu
 ///
 /// An edit that checks less than before is told only of a file that was
 /// there already (#935). What they changed is noted in `made`, and in
-/// `running` as not run yet.
+/// `running` as not run yet. With them goes the tool that shows whether the
+/// tests notice a break (#922).
 pub fn register_changes<'s>(
     registry: &mut hatchling_loop::ToolRegistry<'s>,
     stream: &'s UnixStream,
@@ -2084,6 +2088,9 @@ pub fn register_changes<'s>(
 ) {
     registry.register(Box::new(WriteTool::new(stream, running, Arc::clone(&made))));
     registry.register(Box::new(EditTool::new(stream, running, made)));
+    registry.register(Box::new(crate::try_breaks::TryBreaksTool::new(
+        stream, running,
+    )));
 }
 
 /// Writes a file in the agent's own computer, whole.
@@ -3294,7 +3301,7 @@ impl Tool for KillSubagentTool<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use hatchling_core::SessionRequest;
     use std::os::unix::net::UnixStream;
@@ -5855,7 +5862,11 @@ mod tests {
 
     /// A broker stand-in for the Room's tools: it answers each request
     /// with the next of `replies`, and gives back what it was asked.
-    fn room_broker(
+    #[allow(
+        clippy::redundant_pub_crate,
+        reason = "crate-visible on purpose: another tool's tests share it"
+    )]
+    pub(crate) fn room_broker(
         replies: Vec<RoomResult>,
     ) -> (UnixStream, std::thread::JoinHandle<Vec<SessionRequest>>) {
         use hatchling_core::framing::{read_frame, write_frame};

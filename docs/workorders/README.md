@@ -115,6 +115,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [071](workorder-071-room-image-version.md) | The Room image names the requests it knows, and one older than the broker is named | yes | CLOSED |
 | [072](workorder-072-compressed-soak.md) | A compressed soak: a month of use in an hour, watching what grows | no | CLOSED |
 | [073](workorder-073-what-changed-after-the-last-run.md) | An answer's line says what changed after the last command | yes | IN-PROGRESS |
+| [074](workorder-074-tests-that-can-fail.md) | The agent sees its tests fail before it trusts them | no | IN-PROGRESS |
 
 ## Candidates
 

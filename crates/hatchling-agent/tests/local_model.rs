@@ -528,6 +528,7 @@ const OFFERED: &[&str] = &[
     "skill_read",
     "spawn_subagent",
     "subagent_result",
+    "try_breaks",
     "web_fetch",
     "web_search",
     "write",
