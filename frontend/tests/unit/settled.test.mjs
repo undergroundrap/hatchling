@@ -4,7 +4,7 @@
 // the test's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-let now = 1000, frames = [], heard = [], box = { left: 0, top: 100 }, page = [], over = [], dialogs = [];
+let now = 1000, frames = [], heard = [], box = { left: 0, top: 100 }, page = [], over = [], dialogs = [], hits = 0;
 class FakeNode {
 }
 class FakeElement extends FakeNode {
@@ -27,16 +27,16 @@ const heardBy = where => ({ addEventListener: (name, handler, { signal, capture 
         ears.add(ear);
         signal.addEventListener('abort', () => { ears.delete(ear); });
     } });
-const tell = what => {
+const tell = (what, event) => {
     for (const ear of [...ears])
         if (ear.what === what)
-            ear.handler();
+            ear.handler(event);
 };
 const inside = ({ left, top, right, bottom }, x, y) => x >= left && x < right && y >= top && y < bottom;
 globalThis.Node = FakeNode;
 globalThis.document = { documentElement: 'all of it', querySelectorAll: sought => sought === 'dialog:modal' ? dialogs : page, ...heardBy('document'),
     // What's over it comes first; then the answer that's there, and what's around it.
-    elementFromPoint: (x, y) => over.find(each => inside(each, x, y)) ?? page.flatMap(row => row.children).find(answer => inside(answer.getBoundingClientRect(), x, y)) ?? null };
+    elementFromPoint: (x, y) => ++hits && (over.find(each => inside(each, x, y)) ?? page.flatMap(row => row.children).find(answer => inside(answer.getBoundingClientRect(), x, y)) ?? null) };
 globalThis.window = heardBy('window');
 /** The page isn't zoomed in on until a test does. */
 globalThis.visualViewport = { offsetLeft: 0, offsetTop: 0, scale: 1, ...heardBy('view') };
@@ -60,7 +60,9 @@ function pass(time) {
             look(now);
     }
 }
-const around = new FakeElement('around');
+const around = new FakeElement('around'), elsewhere = new FakeElement('elsewhere');
+/** A press on something else, out of the way unless it's said where. */
+const pressed = (event = {}) => { tell('window pointerdown', { target: elsewhere, clientX: 500, clientY: 500, timeStamp: now, ...event }); };
 /** A row with one answer to `what`, drawn in place of what was on the page. */
 function draw(what, id = 'yes') {
     const row = new FakeElement(), answer = new FakeElement(id);
@@ -173,8 +175,8 @@ test('a press never goes through what lay over an answer a moment ago', t => {
     const all = { left: -900, top: -900, right: 900, bottom: 900 }, item = { left: 26, top: 106, right: 54, bottom: 134 };
     // By a press or a key, it's looked at before that's heard of by what it closes; and what goes by itself was seen as it came, and as it went.
     const ways = {
-        'closed by the press before': cover => { over = [cover]; tell('window pointerdown'); over = []; },
-        'closed by Escape': cover => { over = [cover]; tell('window keydown'); over = []; },
+        'closed by the press before': cover => { over = [cover]; pressed(); over = []; },
+        ...Object.fromEntries(['Escape', 'Enter', ' '].map(key => [`closed by the key '${key}'`, cover => { over = [cover]; tell('window keydown', { key }); over = []; }])),
         'gone by itself': cover => { over = [cover]; tell('drawn'); pass(3000); over = []; tell('drawn'); },
     };
     for (const [how, goes] of Object.entries(ways)) {
@@ -195,7 +197,7 @@ test('a press never goes through what lay over an answer a moment ago', t => {
     const row = draw('a');
     pass(1200);
     over = [{ ...item, right: 34 }];
-    tell('window pointerdown');
+    pressed();
     over = [];
     pass(100);
     assert.deepEqual([counts(row), counts(row, 120, { clientX: 72 })], [false, true]);
@@ -204,6 +206,66 @@ test('a press never goes through what lay over an answer a moment ago', t => {
     tell('drawn');
     pass(100);
     assert.equal(counts(row, 120, { clientX: 42 }), true);
+});
+test('a press is never the other half of one on something too small to have been seen over an answer', t => {
+    start(t);
+    const row = draw('a');
+    pass(1200);
+    pressed({ clientX: 43, clientY: 120 });
+    pass(100);
+    assert.deepEqual([counts(row), counts(row, 120, { clientX: 51 }), counts(row, 120, { clientX: 52 }), counts(row, 120, { detail: 0 })], [false, false, true, true]);
+    // One that was held up on its way is judged by when it was made.
+    assert.equal(counts(row, 120, { timeStamp: now + 420 }), true);
+    pass(380);
+    assert.equal(counts(row), false);
+    pass(40);
+    assert.equal(counts(row), true);
+    // A box that's ticked further off, or a first press on the answers themselves, holds up none.
+    pressed({ clientX: 40, clientY: 80 });
+    assert.equal(counts(row), true);
+    for (const target of [row, row.children[0]]) {
+        pressed({ target, clientX: 40, clientY: 120 });
+        assert.equal(counts(row), true);
+    }
+});
+test('what lies over an answer is looked for now and then, where it stands on each frame, and no key that does nothing by itself asks for either', t => {
+    start(t);
+    const row = draw('a'), each = 12;
+    pass(1200);
+    hits = 0;
+    for (const key of ['a', 'Tab', 'ArrowDown', 'Backspace'])
+        tell('window keydown', { key });
+    assert.deepEqual([hits, frames], [0, []]);
+    for (const key of ['Enter', ' ', 'Escape']) {
+        hits = 0;
+        tell('window keydown', { key });
+        assert.equal(hits, each, key);
+        pass(1200);
+    }
+    hits = 0;
+    tell('drawn');
+    for (let step = 0; step < 50; step++) {
+        box = { left: 0, top: box.top + 10 };
+        pass(20);
+    }
+    assert.equal(hits, 10 * each, 'ten times in a second');
+    pass(1200);
+    // There for no more than a frame between two of those, a place is still one.
+    tell('drawn');
+    pass(40);
+    box = { left: 0, top: box.top - 10 };
+    pass(20);
+    box = { left: 0, top: box.top + 10 };
+    pass(20);
+    assert.equal(counts(row, box.top + 38), false);
+    pass(700);
+    assert.equal(counts(row, box.top + 38), true);
+    // What lies there to stay isn't gone in between: it's looked at until nothing has changed for the half second.
+    over = [{ left: 0, top: box.top, right: 30, bottom: box.top + 40 }];
+    tell('drawn');
+    pass(700);
+    assert.deepEqual(frames, []);
+    over = [];
 });
 test('an answer behind a dialog takes no press or key meant for that', t => {
     start(t);
@@ -240,10 +302,14 @@ test('zoomed in on, an answer stands where it is on the screen', t => {
     assert.equal(counts(row, 115), true);
     // What's over it is looked for where that is on the page.
     over = [{ left: 0, top: 130, right: 80, bottom: 140 }];
-    tell('window pointerdown');
+    pressed();
     over = [];
     pass(100);
     assert.equal(counts(row, 135), false);
+    // How far one press is from another is told on the screen too.
+    pass(700);
+    pressed({ clientX: 36, clientY: 115 });
+    assert.deepEqual([counts(row, 115), counts(row, 115, { clientX: 41 })], [false, true]);
 });
 test('what left the page is let go of, and nothing is listened for once all has', t => {
     start(t);

@@ -7,8 +7,9 @@
  * holds for all of that: a press counts when the answer under it could be
  * pressed right there for the half second before. By the keyboard, which has
  * no place on the page, it counts when the answer was there for that long,
- * wherever it stood, and behind no dialog. Nothing is said of a press that
- * doesn't count, and the answers aren't drawn off for it.
+ * wherever it stood, and behind no dialog. And a press right where one on
+ * something else was a moment ago is the other half of that one. Nothing is
+ * said of a press that doesn't count, and the answers aren't drawn off for it.
  *
  * What the page isn't told of isn't known here: a list or a menu that the
  * browser itself draws over the page, or another window.
@@ -16,6 +17,12 @@
 const SETTLE_MS = 500;
 /** The most there is between two points of an answer that are looked at for what lies over it, and how far in the first is. */
 const STEP = 24, EDGE = 4;
+/** How long what lies over them is taken for what it was while frames go by. Looking for it takes a phone long; where they stand is looked at on each. */
+const COVER_MS = 100;
+/** How near to a press on something else one on an answer still is its other half. */
+const NEAR = 8;
+/** The keys that press or close something by themselves. What another one does is seen when it changes the page. */
+const PRESSING: ReadonlySet<string> = new Set(['Enter', ' ', 'Escape']);
 type Point = readonly [
     x: number,
     y: number
@@ -57,8 +64,8 @@ function isReached(answer: Element, x: number, y: number): boolean {
     const { offsetLeft, offsetTop, scale } = view();
     return answer.contains(document.elementFromPoint(x / scale + offsetLeft, y / scale + offsetTop));
 }
-/** Notes where each of `answers` stands now, and what's over it: whether that's another place than before. */
-function look(answers: HTMLElement): boolean {
+/** Notes where each of `answers` stands now, and what's over it, or was when that was last looked for: whether that's another place than before. */
+function look(answers: HTMLElement, isWhole = true): boolean {
     let isMoved = false;
     const isShut = [...document.querySelectorAll('dialog:modal')].some(dialog => !dialog.contains(answers));
     for (const answer of answers.children) {
@@ -67,7 +74,7 @@ function look(answers: HTMLElement): boolean {
             continue;
         const on = answer.getBoundingClientRect(), [left, top] = onScreen(on.left, on.top), [right, bottom] = onScreen(on.right, on.bottom);
         const box = isShut ? null : { left, top, right, bottom };
-        const covered = box === null ? [] : pointsOf(box).flatMap(([x, y], place) => isReached(answer, x, y) ? [] : [place]);
+        const covered = box === null ? [] : isWhole ? pointsOf(box).flatMap(([x, y], place) => isReached(answer, x, y) ? [] : [place]) : last?.covered ?? [];
         if (last?.box && box ? Math.max(Math.abs(last.box.left - left), Math.abs(last.box.top - top), Math.abs(last.box.right - right), Math.abs(last.box.bottom - bottom)) < 1 && String(last.covered) === String(covered) : last?.box === box)
             continue;
         const now = performance.now();
@@ -79,8 +86,13 @@ function look(answers: HTMLElement): boolean {
     }
     return isMoved;
 }
-/** Until when each frame is looked at, and whether the next one is asked for. */
-let until = 0, isAsked = false;
+/** Until when each frame is looked at, whether the next one is asked for, and which one last looked for what lies over them. */
+let until = 0, isAsked = false, whole = 0;
+/** The last press on something else than an answer. */
+let elsewhere: {
+    readonly at: number;
+    readonly point: Point;
+} | null = null;
 /** Looks from now on until they've stood still for the half second: they glide to a new place. */
 function lookOn(): void {
     until = performance.now() + SETTLE_MS;
@@ -90,15 +102,23 @@ function lookOn(): void {
     requestAnimationFrame(lookOnce);
 }
 /** Looks before what's pressed is heard of by what it closes, and from then on. */
-function lookNow(): void {
+function lookNow(event: PointerEvent | KeyboardEvent): void {
+    if ('key' in event) {
+        if (!PRESSING.has(event.key))
+            return;
+    }
+    else if (![...watched.keys()].some(answers => event.target instanceof Node && answers.contains(event.target)))
+        elsewhere = { at: event.timeStamp, point: onScreen(event.clientX, event.clientY) };
     for (const answers of watched.keys())
         look(answers);
     lookOn();
 }
 function lookOnce(): void {
     isAsked = false;
-    const now = performance.now();
+    const now = performance.now(), isWhole = now - whole >= COVER_MS;
     let isMoved = false;
+    if (isWhole)
+        whole = now;
     for (const [answers, sizes] of watched) {
         if (!answers.isConnected) {
             sizes?.disconnect();
@@ -112,7 +132,7 @@ function lookOnce(): void {
                 around.observe(node);
             watched.set(answers, around);
         }
-        isMoved = look(answers) || isMoved;
+        isMoved = look(answers, isWhole) || isMoved;
     }
     if (watched.size === 0) {
         stopListening?.();
@@ -131,8 +151,8 @@ let stopListening: (() => void) | null = null;
 function listen(): () => void {
     const ear = new AbortController(), on = { capture: true, passive: true, signal: ear.signal };
     document.addEventListener('scroll', lookOn, on);
-    for (const name of ['pointerdown', 'keydown'])
-        window.addEventListener(name, lookNow, on);
+    window.addEventListener('pointerdown', lookNow, on);
+    window.addEventListener('keydown', lookNow, on);
     for (const name of ['scroll', 'resize'])
         globalThis.visualViewport?.addEventListener(name, lookOn, on);
     const drawn = new MutationObserver(lookOn);
@@ -153,6 +173,9 @@ function watch(answers: HTMLElement): void {
 /** Whether `event` was meant for `answer`, which stood in `places`. */
 function isMeant(answer: Element, places: readonly Place[], event: MouseEvent): boolean {
     const start = event.timeStamp - SETTLE_MS, [x, y] = onScreen(event.clientX, event.clientY);
+    // What was pressed there may have been smaller than what's seen between two points.
+    if (event.detail !== 0 && elsewhere && event.timeStamp - elsewhere.at < SETTLE_MS && Math.hypot(x - elsewhere.point[0], y - elsewhere.point[1]) <= NEAR)
+        return false;
     return places.every(({ box, covered }, index) => {
         if ((places[index + 1]?.from ?? Infinity) <= start)
             return true;

@@ -23,10 +23,12 @@ class El {
     made = [];
     offsetWidth = 44;
     offsetHeight = 44;
-    constructor(dataset = {}, top = 0, left = 0, user = false) {
-        Object.assign(this, { dataset, top, left, classList: { contains: name => name === 'user' && user } });
+    constructor(dataset = {}, top = 0, left = 0, user = false, height = 40) {
+        Object.assign(this, { dataset, top, left, height, classList: { contains: name => name === 'user' && user } });
     }
-    getBoundingClientRect() { order.push('read'); return { top: this.top, left: this.left, bottom: this.top + 40 }; }
+    getBoundingClientRect() { order.push('read'); return { top: this.top, left: this.left, bottom: this.top + this.height }; }
+    /** A waiting card's dock ends at 550. */
+    closest(sought) { assert.equal(sought, '.task-approval-dock'); return (this.dataset.motion ?? '').startsWith('ask-') ? new El({}, 510) : null; }
     animate(frames, options) {
         order.push('move');
         const animation = { frames, options, currentTime: 0, stopped: false, cancel() { this.stopped = true; } };
@@ -34,11 +36,11 @@ class El {
         return animation;
     }
 }
-/** A page of rows and messages, each [name, top] or [name, top, left]. */
+/** A page of rows and messages, each [name, top], [name, top, left] or [name, top, left, height]. */
 function drawn({ page = 'goals ', rows = [], messages = [], chat, mark = 100, turning = [] }) {
     const main = new El({ scroll: page });
     main.lastElementChild = new El();
-    return { main, body: main.lastElementChild, mark: new El({}, mark), rows: rows.map(([name, top, left]) => new El({ motion: name }, top, left)), messages: messages.map(([name, user = false]) => new El(name.startsWith('out') ? { outboxId: name } : { messageId: name }, 0, 0, user)), chat: chat === undefined ? null : new El({ chatId: chat }), turning };
+    return { main, body: main.lastElementChild, mark: new El({}, mark), rows: rows.map(([name, top, left, height]) => new El({ motion: name }, top, left, false, height)), messages: messages.map(([name, user = false]) => new El(name.startsWith('out') ? { outboxId: name } : { messageId: name }, 0, 0, user)), chat: chat === undefined ? null : new El({ chatId: chat }), turning };
 }
 function app(first) {
     let at = first;
@@ -66,6 +68,16 @@ test('another page comes into view, and its rows in sight one after the other', 
 test('a list of its own on the same page is another page', () => {
     const page = start({ page: 'memory all', rows: [['a', 10]] })({ page: 'memory logs', rows: [['a', 400]] });
     assert.deepEqual(page.rows[0].made[0].frames[0], { opacity: 0, transform: 'translateY(10px)' });
+});
+test('a waiting card that grows or shrinks upwards keeps its answers where they are', () => {
+    const next = start({ rows: [['ask-a', 300, 0, 200]] });
+    assert.deepEqual(moved(next({ rows: [['ask-a', 257, 0, 243]] })), []);
+    assert.deepEqual(moved(next({ rows: [['ask-a', 300, 0, 200]] })), []);
+    assert.deepEqual(next({ rows: [['ask-a', 270, 0, 200]] }).rows[0].made[0].frames, [{ transform: 'translate(0px, 30px)' }, { transform: 'none' }], 'its foot moves');
+    // More of it than there's room for: its answers are at the dock's foot, whatever is below that.
+    const long = start({ rows: [['ask-a', 150, 0, 500]] });
+    assert.deepEqual(moved(long({ rows: [['ask-a', 193, 0, 500]] })), []);
+    assert.deepEqual(moved(long({ rows: [['ask-a', 193, 0, 900]] })), []);
 });
 test('when a row goes the others glide to their places, both ways', () => {
     const page = start({ rows: [['a', 10], ['b', 60], ['c', 60, 300]] })({ rows: [['b', 10], ['c', 10, 0]] });
