@@ -1,7 +1,8 @@
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, toggle } from '../../components/ui.js';
+import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, textareaField, toggle } from '../../components/ui.js';
+import type { ScheduleEditing } from '../../session/schedule-edit.js';
 import { attentionSection } from '../context/schedules.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
 const KEEPS_RUNNING_SAID = 'Keeps running while Hatchling is paused for your being away.';
@@ -19,6 +20,28 @@ export function keepRunningItem(ctx: AppContext, id: string): {
     const on = !kept;
     return [{ label: on ? 'Keep running while I’m away' : 'Pause it with everything else while I’m away', icon: on ? 'play' : 'pause', action: () => { void mark(id, on).then(result => { ctx.toast(result.message, !result.ok); ctx.render(); }); } }];
 }
+/** The way to change a schedule, for its card's menu and its details: none for one that can't be changed. */
+export function editItem(ctx: AppContext, id: string): {
+    label: string;
+    icon: 'edit';
+    action: () => void;
+}[] {
+    if (ctx.state.mode !== 'live')
+        return [{ label: 'Edit schedule', icon: 'edit', action: () => createJob(ctx, id) }];
+    const editing = ctx.scheduleEdits?.editing(id);
+    if (editing === undefined)
+        return [];
+    if (editing.kind === 'feed')
+        return [{ label: 'Change it on the Feed page', icon: 'edit', action: () => { ctx.ui.feedPromptOpen = true; ctx.navigate('feed'); } }];
+    return [{ label: 'Edit schedule', icon: 'edit', action: () => {
+                // As it is now: the page may have been drawn before it changed.
+                const now = ctx.scheduleEdits?.editing(id);
+                if (now?.kind === 'form')
+                    createJob(ctx, id, now);
+                else
+                    ctx.toast(now?.kind === 'waits' ? now.why : 'This schedule can’t be changed any more.', true);
+            } }];
+}
 /** The card's note that a schedule keeps running while the owner is away: none for one that doesn't. */
 export function keepsRunningNote(ctx: AppContext, id: string): HTMLElement | null {
     return ctx.attention?.keepsRunning?.(id) === true ? h('p', { class: 'text-small muted' }, KEEPS_RUNNING_SAID) : null;
@@ -30,11 +53,11 @@ export function renderSchedule(ctx: AppContext): HTMLElement {
         page.append(attention);
     const jobs = ctx.state.jobs.filter((job) => ctx.ui.scheduleFilter === 'all' || job.kind === ctx.ui.scheduleFilter);
     for (const job of jobs)
-        page.append(h('article', { class: 'job-card' }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), pill(job.health, job.health === 'ok' ? 'success' : job.health === 'errored' ? 'failed' : ''), menu(`Manage ${job.title}`, [...(ctx.state.mode === 'live' ? [] : [{ label: 'Edit schedule', icon: 'edit' as const, action: () => createJob(ctx, job.id) }, { label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, h('div', {}, h('span', { class: 'eyebrow' }, 'Last occurrence'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
+        page.append(h('article', { class: 'job-card' }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), pill(job.health, job.health === 'ok' ? 'success' : job.health === 'errored' ? 'failed' : ''), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, h('div', {}, h('span', { class: 'eyebrow' }, 'Last occurrence'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
     // Beside something that needs the owner, it isn't said that there's none.
     if (!jobs.length && !attention)
         page.append(emptyState('clock', 'No scheduled work in this view.'));
-    page.append(h('div', { class: 'notice muted' }, icon('clock', 20), ctx.state.mode === 'live' ? 'Hatchling runs these whether or not this page is open. Results arrive in your chat.' : 'Schedules are local fixtures. This frontend does not execute background work when the page is closed.'), ...(ctx.state.mode === 'live' ? [] : [button('Notification preferences', () => notificationPreferences(ctx), { icon: 'bell' })]));
+    page.append(h('div', { class: 'notice muted' }, icon('clock', 20), ctx.state.mode === 'live' ? 'Hatchling runs these whether or not this page is open. Results arrive in your chat, unless one sends them elsewhere.' : 'Schedules are local fixtures. This frontend does not execute background work when the page is closed.'), ...(ctx.state.mode === 'live' ? [] : [button('Notification preferences', () => notificationPreferences(ctx), { icon: 'bell' })]));
     return page;
 }
 /** How often time-based work repeats, as the form offers it. */
@@ -87,36 +110,67 @@ export function composeWhen(repeat: Repeat, fields: {
         case 'cron': return { when: `cron ${fields.cron.trim()}`, words: `on the cron schedule ${fields.cron.trim()}` };
     }
 }
-/** One editor for the compact context pane and the full workspace. Recurrence is always reapproved. */
-export function createJob(ctx: AppContext, id?: string): void {
+/** The form's fields for the timing `text`, as `composeWhen` writes it: those it doesn't say are left out. */
+export function readWhen(text: string): {
+    repeat: Repeat;
+    date?: string;
+    time?: string;
+    minutes?: string;
+    day?: string;
+    cron?: string;
+} {
+    const [kind = '', first = '', second = ''] = text.split(' ');
+    switch (kind) {
+        case 'once': return { repeat: 'once', date: first, time: second };
+        case 'every': return { repeat: 'minutes', minutes: first };
+        case 'daily':
+        case 'weekdays': return { repeat: kind, time: first };
+        case 'weekly': return { repeat: 'weekly', day: first, time: second };
+        default: return { repeat: 'cron', cron: text.slice(kind.length + 1) };
+    }
+}
+/** One editor for the compact context pane and the full workspace. Recurrence is always reapproved. Connected to Hatchling, `editing` is the schedule being changed, as it is. */
+export function createJob(ctx: AppContext, id?: string, editing?: Extract<ScheduleEditing, {
+    kind: 'form';
+}>): void {
     const existing = ctx.state.jobs.find((job) => job.id === id);
     let kind: 'time' | 'hook' = existing?.kind ?? 'time';
     let recurring = existing?.recurring ?? false;
-    let repeat: Repeat = existing?.recurring ? 'daily' : 'once';
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const draft = { title: existing?.title ?? '', schedule: existing?.schedule ?? '', source: existing?.source ?? 'GitHub', event: existing?.event ?? 'Pull request opened', date: tomorrow(), time: '09:00', minutes: '15', day: 'mon', cron: '' };
+    const { repeat: repeated, ...timed } = editing === undefined ? { repeat: undefined } : readWhen(editing.when);
+    let repeat: Repeat = repeated ?? (existing?.recurring ? 'daily' : 'once');
+    let saving = false;
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const zone = editing?.zone ?? here;
+    const draft = { title: editing?.task ?? existing?.title ?? '', schedule: existing?.schedule ?? '', source: existing?.source ?? 'GitHub', event: existing?.event ?? 'Pull request opened', date: tomorrow(), time: '09:00', minutes: '15', day: 'mon', cron: '', channel: editing?.channel ?? '', ...timed };
     const body = h('div', { class: 'stack' });
+    const problem = h('p', { class: 'notice text-small', role: 'alert', hidden: true });
     const ref = ctx.dialogs.open(existing ? 'Edit schedule' : 'Arrange a useful result', body);
     const render = (): void => {
         const repeats = (): boolean => kind === 'time' ? repeat !== 'once' : recurring;
-        const approvalLabel = (): string => repeats() ? (existing ? 'Save and approve this recurrence' : 'Create and approve this recurrence') : (existing ? 'Save one run only' : 'Create one run only');
-        const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), field('What should happen?', 'title', draft.title, { required: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
+        const approvalLabel = (): string => saving ? 'Saving…' : repeats() ? (existing ? 'Save and approve this recurrence' : 'Create and approve this recurrence') : (existing ? 'Save one run only' : 'Create one run only');
+        const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), draft.title.includes('\n')
+            // A line of its own can't keep the lines of a longer task.
+            ? textareaField('What should happen?', 'title', draft.title)
+            : field('What should happen?', 'title', draft.title, { required: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
         const approval = h('button', { class: 'button primary', type: 'submit' }, approvalLabel());
         if (kind === 'time') {
             const repeatField = selectField('Repeat', 'repeat', REPEATS, repeat);
-            repeatField.addEventListener('change', () => { repeat = REPEATS.find((item) => item.value === valueOf(form, 'repeat'))?.value ?? 'once'; render(); });
+            repeatField.addEventListener('change', () => { repeat = REPEATS.find((item) => item.value === valueOf(form, 'repeat'))?.value ?? 'once'; render(); document.getElementById('field-repeat')?.focus(); });
             form.append(repeatField);
             if (repeat === 'once')
                 form.append(h('div', { class: 'field-grid' }, field('Date', 'date', draft.date, { type: 'date', required: true }), field('Time', 'time', draft.time, { type: 'time', required: true })));
             else if (repeat === 'minutes')
-                form.append(selectField('Every', 'minutes', ['5', '10', '15', '30'].map((value) => ({ value, label: `${value} minutes` })), draft.minutes));
+                form.append(selectField('Every', 'minutes', [...new Set(['5', '10', '15', '30', draft.minutes])].map((value) => ({ value, label: value === '1' ? '1 minute' : `${value} minutes` })), draft.minutes));
             else if (repeat === 'weekly')
                 form.append(h('div', { class: 'field-grid' }, selectField('Day', 'day', DAYS, draft.day), field('Time', 'time', draft.time, { type: 'time', required: true })));
             else if (repeat === 'cron')
                 form.append(field('Cron expression · minute hour day month weekday', 'cron', draft.cron, { required: true, placeholder: '0 8 * * 1-5' }));
             else
                 form.append(field('Time', 'time', draft.time, { type: 'time', required: true }));
-            form.append(h('p', { class: 'muted text-small' }, `Times are in ${zone}, this browser's time zone.`), h('p', { class: 'notice text-small' }, 'The timing and repeat above are the only work you authorize. Routine or unchanged results stay silent.'), approval);
+            form.append(h('p', { class: 'muted text-small' }, zone === here ? `Times are in ${zone}, this browser's time zone.` : `Times are in ${zone}, the time zone it was made in.`));
+            if (editing !== undefined)
+                form.append(...(editing.channels.length > 1 ? [selectField('Where its results go', 'channel', editing.channels.map((channel) => ({ value: channel.id, label: channel.label })), draft.channel), h('p', { class: 'muted text-small' }, 'A follow-up that a run of this has asked for already still goes where this went then.')] : [h('p', { class: 'muted text-small' }, `Where its results go: ${editing.channels.map((channel) => channel.label).join()}.`)]));
+            form.append(h('p', { class: 'notice text-small' }, 'The timing and repeat above are the only work you authorize. Routine or unchanged results stay silent.'), approval);
         }
         else {
             form.append(field('Delivery timing', 'schedule', draft.schedule, { required: true, placeholder: 'When the chosen event arrives' }), selectField('Connected source', 'source', ctx.state.connectors.filter((item) => item.state === 'connected').map((item) => ({ value: item.name, label: item.name })), draft.source), selectField('Event', 'event', [{ value: 'Pull request opened', label: 'Pull request opened' }, { value: 'New message', label: 'New message' }, { value: 'File changed', label: 'File changed' }], draft.event));
@@ -125,7 +179,7 @@ export function createJob(ctx: AppContext, id?: string): void {
         const remember = (): void => {
             draft.title = valueOf(form, 'title');
             if (kind === 'time') {
-                for (const name of ['date', 'time', 'minutes', 'day', 'cron'] as const) {
+                for (const name of ['date', 'time', 'minutes', 'day', 'cron', 'channel'] as const) {
                     if (form.elements.namedItem(name))
                         draft[name] = valueOf(form, name);
                 }
@@ -142,7 +196,37 @@ export function createJob(ctx: AppContext, id?: string): void {
             event.preventDefault();
             remember();
             const timing = kind === 'time' ? composeWhen(repeat, draft) : { when: draft.schedule, words: draft.schedule };
+            const save = async (from: Extract<ScheduleEditing, {
+                kind: 'form';
+            }>): Promise<void> => {
+                saving = true;
+                problem.hidden = true;
+                approval.textContent = approvalLabel();
+                const saved = await from.save({ task: draft.title, when: timing.when, channel: draft.channel });
+                saving = false;
+                const again = body.querySelector('button[type="submit"]');
+                if (again)
+                    again.textContent = approvalLabel();
+                // Not made, or not known: the form stays, with what was typed, and says why, as it lies over the app's own notes.
+                if (!saved.ok && body.isConnected) {
+                    problem.textContent = saved.message;
+                    problem.hidden = false;
+                    problem.scrollIntoView({ block: 'nearest' });
+                    return;
+                }
+                if (saved.ok) {
+                    // Drawn first, so the closed form gives the keyboard to a card that stays.
+                    ctx.render();
+                    ref.close();
+                }
+                ctx.toast(saved.message, !saved.ok);
+            };
             const submit = (): void => {
+                if (editing !== undefined) {
+                    if (!saving)
+                        void save(editing);
+                    return;
+                }
                 const fields = { title: draft.title, kind, schedule: timing.when, recurring: repeats(), source: kind === 'hook' ? draft.source : '', event: kind === 'hook' ? draft.event : '' };
                 void ctx.run(existing ? { type: 'job.update', id: existing.id, ...fields } : { type: 'job.create', ...fields }).then((result) => {
                     if (result.ok)
@@ -154,7 +238,7 @@ export function createJob(ctx: AppContext, id?: string): void {
             else
                 submit();
         });
-        body.replaceChildren(form);
+        body.replaceChildren(form, problem);
     };
     render();
 }

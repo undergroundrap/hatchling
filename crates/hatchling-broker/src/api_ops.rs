@@ -44,8 +44,8 @@ use hatchling_core::ui::{
     ControlRefusal, Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
     FileOutRefusal, FolderEntry, GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile,
     LibraryFolder, LibraryStanding, PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp,
-    RoomDiskView, RunsOp, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction,
-    UiActionResult, UiEventBody, VaultProtection,
+    RoomDiskView, RunsOp, SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp,
+    UiAction, UiActionResult, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -57,7 +57,7 @@ use crate::call_line::Came;
 use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
 use crate::file_in::{Ready, Sending};
-use crate::schedule_ops::{held_grants, list_for_the_owner, list_schedules};
+use crate::schedule_ops::{change_schedule, held_grants, list_for_the_owner, list_schedules};
 use crate::skills::Skills;
 use crate::{Config, Error, handle_schedule_op, handle_skill_op};
 
@@ -72,6 +72,9 @@ enum Owned<'a> {
     SignIns(&'a SignInOp),
     /// Their model usage.
     Usage,
+    /// A change of one of their schedules (WO-076): which, the plan as their
+    /// app showed it, and as they want it.
+    Edit(&'a str, &'a SchedulePlan, &'a SchedulePlan),
     /// Their goals.
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
@@ -363,6 +366,7 @@ impl<'a> Ops<'a> {
             UiAction::StopRun { chat_id } => self.stop_run(owns, chat_id),
             UiAction::InvokeSkill { op } => self.skill(owns, op),
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
+            UiAction::ChangeSchedule { id, was, to } => self.owned(owns, Owned::Edit(id, was, to)),
             UiAction::ManageGrants { op } => self.owned(owns, Owned::Grants(op)),
             UiAction::ManageProfiles { op } => self.owned(owns, Owned::Profiles(op)),
             UiAction::ManageSignIns { op } => self.owned(owns, Owned::SignIns(op)),
@@ -492,6 +496,9 @@ impl<'a> Ops<'a> {
                     self.key,
                     op,
                 ),
+            },
+            Owned::Edit(id, was, to) => UiActionResult::ScheduleChange {
+                outcome: change_schedule(self.config, self.key, id, was, to, Timestamp::now()),
             },
             Owned::Goals(op) => UiActionResult::Goals {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
@@ -4564,6 +4571,72 @@ mod tests {
                 reason: ScheduleRefusal::ExceedsGrants
             }
         );
+    }
+
+    /// A schedule is changed by the whole owner and by no caller with less,
+    /// as it's cancelled (WO-076): one holding every permission the schedule
+    /// has is refused all the same, and it stays as it was.
+    #[test]
+    fn only_the_whole_owner_changes_a_schedule() {
+        use hatchling_core::ui::ScheduleChange;
+        let dir = scratch("change");
+        let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        assert!(held.len() > 1, "{held:?}");
+        let owner = caller(&held);
+        let mut replies = Replies::default();
+        let made = ops.handle(&owner, &create(vec![local_send()]), &mut replies);
+        let UiActionResult::Schedule {
+            outcome: ScheduleResult::Created { id },
+        } = made.0
+        else {
+            unreachable!("{made:?}");
+        };
+        let plan = |task: &str| SchedulePlan {
+            when: ScheduleSpec::Cron {
+                expr: String::from("0 8 * * *"),
+                tz: String::from("UTC"),
+            },
+            task: String::from(task),
+            channel: String::from("local"),
+        };
+        let change = UiAction::ChangeSchedule {
+            id,
+            was: Box::new(plan("Summarize my day.")),
+            to: Box::new(plan("Summarize my week.")),
+        };
+        let task = || {
+            let list = list_for_the_owner(&config, &key, &ops.owner_grants(), None);
+            let ScheduleResult::Listed { schedules, .. } = list else {
+                unreachable!("{list:?}");
+            };
+            schedules.first().and_then(|shown| shown.task.clone())
+        };
+        for less in [caller(&[local_send()]), caller(&[])] {
+            assert_eq!(
+                ops.handle(&less, &change, &mut replies),
+                (
+                    UiActionResult::Refused {
+                        reason: ActionRefusal::NotGranted
+                    },
+                    ApiOutcome::Refused
+                )
+            );
+            assert_eq!(task().as_deref(), Some("Summarize my day."));
+        }
+        assert_eq!(
+            ops.handle(&owner, &change, &mut replies),
+            (
+                UiActionResult::ScheduleChange {
+                    outcome: ScheduleChange::Changed { owed: false }
+                },
+                ApiOutcome::Served
+            )
+        );
+        assert_eq!(task().as_deref(), Some("Summarize my week."));
     }
 
     /// Only the owner manages their goals.

@@ -47,7 +47,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::PROTOCOL_VERSION;
 use crate::messages::{
-    BuildFailure, DeliveryRefusal, ScheduleOp, ScheduleResult, SkillOp, SkillResult,
+    BuildFailure, DeliveryRefusal, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
+    SkillOp, SkillResult,
 };
 use crate::subagent::{
     ActivityEvent, ChildVerdict, FileInEnded, FileOutEnded, HarnessOutcome, SubagentEvent, ToolUse,
@@ -202,7 +203,8 @@ pub use surfaces::{
 /// (#1383); where an idea was answered, `answered_in` (#612); the frame
 /// `action_part`, which begins an answer too long for one frame, where such
 /// an answer was refused as `too_big` before; and the newest event the
-/// stream keeps for a connection, the welcome's `kept_to`.
+/// stream keeps for a connection, the welcome's `kept_to`. The action
+/// `change_schedule`, answered `schedule_change` (WO-076).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -2652,6 +2654,64 @@ pub enum CodeRefusal {
     TooLong,
 }
 
+/// What the owner may change of a schedule (v50, WO-076): all three of
+/// them, always, so a change is one step and says what it was made from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SchedulePlan {
+    /// When it runs.
+    pub when: ScheduleSpec,
+    /// What a run of it is asked.
+    pub task: String,
+    /// The place its answers go, a channel by name.
+    pub channel: String,
+}
+
+/// What became of a change to a schedule (v50, WO-076). Whatever isn't
+/// `changed` changed nothing, but for `failed`. The same change is safe to
+/// ask for again.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum ScheduleChange {
+    /// It's as the owner wants it, whether this changed it or it was so
+    /// already.
+    Changed {
+        /// Whether a run that was due when its time changed is still to
+        /// come: it runs now, once, and the new times follow.
+        owed: bool,
+    },
+    /// It isn't what the app showed any more.
+    Stale,
+    /// There's no such schedule: removed, or it ran its one time.
+    NotFound,
+    /// A run of it is going.
+    Running,
+    /// Its last run ended, and what it answered isn't delivered yet: it
+    /// waits while Hatchling is paused, say.
+    AnswerWaits,
+    /// Hatchling is paused and a run of it is due, so its time can't be
+    /// changed until the owner resumes. Its words and its place can.
+    DueWhilePaused,
+    /// It's on hold: the owner retries or resolves that first.
+    Held,
+    /// It isn't one the owner may change: an agent's, a follow-up's, a
+    /// feed's, a space's, one of their own pages', or one whose task isn't
+    /// shown.
+    NotChangeable,
+    /// The plan was refused, as a new schedule's would be.
+    Refused {
+        /// Why.
+        reason: ScheduleRefusal,
+    },
+    /// Scheduling is off.
+    Off,
+    /// The broker's store failed, and its log says how: it's the old
+    /// schedule or the new one, whole.
+    Failed,
+}
+
 /// A user action.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2719,6 +2779,17 @@ pub enum UiAction {
     ManageSchedule {
         /// The schedule operation, as the session protocol defines it.
         op: ScheduleOp,
+    },
+    /// Change a schedule whose task the owner wrote, in place (v50,
+    /// WO-076): the owner's alone. It isn't a [`ScheduleOp`], as those are
+    /// the agent's to send too, and no session has it.
+    ChangeSchedule {
+        /// The schedule.
+        id: String,
+        /// The plan as the app showed it: one changed since is `stale`.
+        was: Box<SchedulePlan>,
+        /// The plan as the owner wants it.
+        to: Box<SchedulePlan>,
     },
     /// Invoke a skill.
     InvokeSkill {
@@ -3066,6 +3137,11 @@ pub enum UiActionResult {
     Schedule {
         /// The result, as the session protocol defines it.
         outcome: ScheduleResult,
+    },
+    /// What became of a [`UiAction::ChangeSchedule`] (v50).
+    ScheduleChange {
+        /// The result.
+        outcome: ScheduleChange,
     },
     /// A standing grants operation's result.
     Grants {
@@ -6018,6 +6094,131 @@ mod tests {
             },
             &json!({"type": "action_part", "request_id": "r1", "result": {"result": "feed", "posts": []}}),
         );
+    }
+
+    fn plan(task: &str, channel: &str) -> SchedulePlan {
+        SchedulePlan {
+            when: ScheduleSpec::Cron {
+                expr: s("0 8 * * *"),
+                tz: s("Europe/Berlin"),
+            },
+            task: task.to_owned(),
+            channel: channel.to_owned(),
+        }
+    }
+
+    /// v50 (WO-076): a change names the schedule, the plan the app showed
+    /// and the one the owner wants, each whole; and each answer has a word.
+    #[test]
+    fn a_change_of_a_schedule_travels_whole() {
+        let action = UiAction::ChangeSchedule {
+            id: s("sch-1"),
+            was: Box::new(plan("Read the news", "local")),
+            to: Box::new(plan("Read the mail", "signal")),
+        };
+        let when = json!({"every": "cron", "expr": "0 8 * * *", "tz": "Europe/Berlin"});
+        pinned(
+            &action,
+            &json!({"action": "change_schedule", "id": "sch-1",
+                "was": {"when": when, "task": "Read the news", "channel": "local"},
+                "to": {"when": when, "task": "Read the mail", "channel": "signal"}}),
+        );
+        // Every part of a plan is said, and nothing else is one.
+        for part in ["when", "task", "channel"] {
+            let mut short = serde_json::to_value(plan("t", "local")).unwrap();
+            assert!(short.as_object_mut().unwrap().remove(part).is_some());
+            assert!(
+                serde_json::from_value::<SchedulePlan>(short).is_err(),
+                "{part}"
+            );
+        }
+        let mut more = serde_json::to_value(plan("t", "local")).unwrap();
+        more.as_object_mut().unwrap().insert(s("grants"), json!([]));
+        assert!(serde_json::from_value::<SchedulePlan>(more).is_err());
+        for (outcome, wire) in [
+            (
+                ScheduleChange::Changed { owed: true },
+                json!({"result": "changed", "owed": true}),
+            ),
+            (ScheduleChange::Stale, json!({"result": "stale"})),
+            (ScheduleChange::NotFound, json!({"result": "not_found"})),
+            (ScheduleChange::Running, json!({"result": "running"})),
+            (
+                ScheduleChange::AnswerWaits,
+                json!({"result": "answer_waits"}),
+            ),
+            (
+                ScheduleChange::DueWhilePaused,
+                json!({"result": "due_while_paused"}),
+            ),
+            (ScheduleChange::Held, json!({"result": "held"})),
+            (
+                ScheduleChange::NotChangeable,
+                json!({"result": "not_changeable"}),
+            ),
+            (
+                ScheduleChange::Refused {
+                    reason: ScheduleRefusal::ChannelNotGranted,
+                },
+                json!({"result": "refused", "reason": "channel-not-granted"}),
+            ),
+            (ScheduleChange::Off, json!({"result": "off"})),
+            (ScheduleChange::Failed, json!({"result": "failed"})),
+        ] {
+            pinned(
+                &UiActionResult::ScheduleChange { outcome },
+                &json!({"result": "schedule_change", "outcome": wire}),
+            );
+        }
+    }
+
+    /// The longest change fits one frame: both plans' words at a schedule's
+    /// most, 4 KiB, each byte of them one that's written as six.
+    #[test]
+    fn the_longest_change_of_a_schedule_fits_a_frame() {
+        let longest = || {
+            let mut plan = plan(&"\u{1}".repeat(4096), &"c".repeat(256));
+            plan.when = ScheduleSpec::Cron {
+                expr: "9".repeat(1024),
+                tz: "z".repeat(256),
+            };
+            plan
+        };
+        let request = UiRequest::Action {
+            request_id: "r".repeat(64),
+            action: UiAction::ChangeSchedule {
+                id: "s".repeat(64),
+                was: Box::new(longest()),
+                to: Box::new(longest()),
+            },
+        };
+        assert!(crate::fits_one_frame(&request));
+    }
+
+    /// No session can ask for a change (WO-076): it isn't one of the
+    /// schedule operations a cell sends, however it's written.
+    #[test]
+    fn a_change_of_a_schedule_is_no_session_op() {
+        use crate::messages::SessionRequest;
+        let reads = |request| serde_json::from_value::<SessionRequest>(request).is_ok();
+        for name in [
+            "change_schedule",
+            "change-schedule",
+            "change",
+            "update",
+            "edit",
+        ] {
+            for kind in ["schedule", "change_schedule"] {
+                let asked = json!({"kind": kind, "op": name, "id": "sch-1",
+                    "was": plan("a", "local"), "to": plan("b", "local")});
+                assert!(!reads(asked), "{kind} {name}");
+            }
+        }
+        // One a session has reads, so the shape above is a session's.
+        assert!(reads(
+            json!({"kind": "schedule", "op": "cancel", "id": "sch-1"})
+        ));
+        assert_eq!(PROTOCOL_VERSION, 46);
     }
 
     /// v50: a goal's category, its own word of a closed list; an op or a

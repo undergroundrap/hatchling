@@ -4,6 +4,7 @@ import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
+import type { ScheduleEditPort } from '../session/schedule-edit.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { ModelPort } from '../session/model.js';
@@ -101,6 +102,8 @@ export interface AppContext {
     readonly memoryDetails: MemoryDetailsPort | undefined;
     /** Scheduled work that needs the owner, when the app is connected to Hatchling. */
     readonly attention: AttentionPort | undefined;
+    /** Changing a schedule the owner wrote, when the app is connected to Hatchling. */
+    readonly scheduleEdits: ScheduleEditPort | undefined;
     readonly delivery: ChatDelivery;
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;

@@ -1355,6 +1355,61 @@ mod tests {
         );
     }
 
+    /// A change of a schedule is activity by its kind and how it was
+    /// answered: never what the schedule says, before or after (WO-076).
+    #[test]
+    fn a_change_of_a_schedule_is_activity_without_its_words() {
+        let dir = scratch("change-activity");
+        let config = config_in(&dir);
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let log = config.scheduler.activity_log();
+        let (api, _socket) = api_with(
+            Box::new(PeerProvider::new(
+                real_uid(),
+                crate::schedule_ops::held_grants(&config),
+            )),
+            log.clone(),
+            "change",
+        );
+        let ops = Ops::new(&config, &key, &skills, None, Arc::clone(api.bus()));
+        let plan = |task: &str| hatchling_core::ui::SchedulePlan {
+            when: ScheduleSpec::Cron {
+                expr: String::from("0 8 * * *"),
+                tz: String::from("UTC"),
+            },
+            task: task.to_owned(),
+            channel: String::from("local"),
+        };
+        session(&api, &ops, |client| {
+            write(client, &hello(None));
+            assert!(matches!(read(client), UiResponse::Welcome { .. }));
+            let change = UiAction::ChangeSchedule {
+                id: String::from("sch-none"),
+                was: Box::new(plan("first words")),
+                to: Box::new(plan("second words")),
+            };
+            write(client, &action("c", change));
+            assert!(matches!(
+                read(client),
+                UiResponse::ActionResult {
+                    result: UiActionResult::ScheduleChange { .. },
+                    ..
+                }
+            ));
+        });
+        let label = format!("uid {}", real_uid());
+        assert_eq!(
+            recorded(&log),
+            [
+                (label.clone(), ApiRequest::Hello, ApiOutcome::Served),
+                (label, ApiRequest::ManageSchedule, ApiOutcome::Served),
+            ]
+        );
+        let kept = std::fs::read_to_string(&log).unwrap();
+        assert!(!kept.contains("words"), "{kept}");
+    }
+
     /// A caller holding less than the owner is sent the activity feed and
     /// nothing said in the chat, kept or new; the owner is sent both.
     #[test]

@@ -817,7 +817,7 @@
         },
         {
           "const": "manage_schedule",
-          "description": "[`UiAction::ManageSchedule`].",
+          "description": "[`UiAction::ManageSchedule`], and [`UiAction::ChangeSchedule`].",
           "type": "string"
         },
         {
@@ -9944,6 +9944,164 @@
         }
       ]
     },
+    "ScheduleChange": {
+      "description": "What became of a change to a schedule (v50, WO-076). Whatever isn't\n`changed` changed nothing, but for `failed`. The same change is safe to\nask for again.",
+      "oneOf": [
+        {
+          "description": "It's as the owner wants it, whether this changed it or it was so\nalready.",
+          "properties": {
+            "owed": {
+              "description": "Whether a run that was due when its time changed is still to\ncome: it runs now, once, and the new times follow.",
+              "type": "boolean"
+            },
+            "result": {
+              "const": "changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "owed"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It isn't what the app showed any more.",
+          "properties": {
+            "result": {
+              "const": "stale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "There's no such schedule: removed, or it ran its one time.",
+          "properties": {
+            "result": {
+              "const": "not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A run of it is going.",
+          "properties": {
+            "result": {
+              "const": "running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its last run ended, and what it answered isn't delivered yet: it\nwaits while Hatchling is paused, say.",
+          "properties": {
+            "result": {
+              "const": "answer_waits",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Hatchling is paused and a run of it is due, so its time can't be\nchanged until the owner resumes. Its words and its place can.",
+          "properties": {
+            "result": {
+              "const": "due_while_paused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It's on hold: the owner retries or resolves that first.",
+          "properties": {
+            "result": {
+              "const": "held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It isn't one the owner may change: an agent's, a follow-up's, a\nfeed's, a space's, one of their own pages', or one whose task isn't\nshown.",
+          "properties": {
+            "result": {
+              "const": "not_changeable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The plan was refused, as a new schedule's would be.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/ScheduleRefusal",
+              "description": "Why."
+            },
+            "result": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Scheduling is off.",
+          "properties": {
+            "result": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The broker's store failed, and its log says how: it's the old\nschedule or the new one, whole.",
+          "properties": {
+            "result": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ScheduleGrant": {
       "description": "One capability a scheduled run may hold. The vocabulary mirrors the\nbroker's own grants, so \"subset of the creator's\" is an exact set\ncomparison.",
       "oneOf": [
@@ -10447,6 +10605,30 @@
           "type": "object"
         }
       ]
+    },
+    "SchedulePlan": {
+      "additionalProperties": false,
+      "description": "What the owner may change of a schedule (v50, WO-076): all three of\nthem, always, so a change is one step and says what it was made from.",
+      "properties": {
+        "channel": {
+          "description": "The place its answers go, a channel by name.",
+          "type": "string"
+        },
+        "task": {
+          "description": "What a run of it is asked.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/ScheduleSpec",
+          "description": "When it runs."
+        }
+      },
+      "required": [
+        "when",
+        "task",
+        "channel"
+      ],
+      "type": "object"
     },
     "ScheduleRefusal": {
       "description": "Why a create was refused. Each names a fault in the request itself,\nso saying which leaks nothing the cell did not send.",
@@ -16421,6 +16603,34 @@
           "type": "object"
         },
         {
+          "description": "Change a schedule whose task the owner wrote, in place (v50,\nWO-076): the owner's alone. It isn't a [`ScheduleOp`], as those are\nthe agent's to send too, and no session has it.",
+          "properties": {
+            "action": {
+              "const": "change_schedule",
+              "type": "string"
+            },
+            "id": {
+              "description": "The schedule.",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/SchedulePlan",
+              "description": "The plan as the owner wants it."
+            },
+            "was": {
+              "$ref": "#/$defs/SchedulePlan",
+              "description": "The plan as the app showed it: one changed since is `stale`."
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "was",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Invoke a skill.",
           "properties": {
             "action": {
@@ -17477,6 +17687,24 @@
             },
             "result": {
               "const": "schedule",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What became of a [`UiAction::ChangeSchedule`] (v50).",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/ScheduleChange",
+              "description": "The result."
+            },
+            "result": {
+              "const": "schedule_change",
               "type": "string"
             }
           },

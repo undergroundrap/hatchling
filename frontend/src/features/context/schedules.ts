@@ -3,7 +3,7 @@ import type { DeepReadonly, ScheduledJob } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton, pill } from '../../components/ui.js';
-import { createJob } from '../schedule/schedule.js';
+import { createJob, editItem } from '../schedule/schedule.js';
 /** Which heading a schedule sits under: one that runs once, by its day of the week, or more often; or on an event. */
 export function scheduleGroup(job: DeepReadonly<ScheduledJob>): 'Reminders' | 'Daily' | 'Weekly' | 'Events' {
     if (job.kind === 'hook')
@@ -41,7 +41,12 @@ export function attentionSection(ctx: AppContext): HTMLElement | null {
         return null;
     const section = h('section', { class: 'schedule-section attention-section', 'aria-label': 'Scheduled work that needs you' }, h('div', { class: 'context-section-heading' }, h('h3', {}, 'Needs you')));
     for (const item of items) {
-        const actions = h('div', { class: 'action-row' }, ...item.actions.map(action => button(ACTION_LABELS[action], () => { void port.act(item.id, action).then(result => { ctx.toast(result.message); }); }, { variant: action === 'dismiss' ? 'ghost' : 'primary' })));
+        const actions = h('div', { class: 'action-row' }, ...item.actions.map(action => {
+            const act = button(ACTION_LABELS[action], () => { void port.act(item.id, action).then(result => { ctx.toast(result.message); }); }, { variant: action === 'dismiss' ? 'ghost' : 'primary' });
+            // Dealt with, the item goes with its buttons: the keyboard goes on from the page.
+            act.setAttribute('data-focus-next', 'main');
+            return act;
+        }));
         section.append(h('article', { class: 'context-job errored attention-item', 'data-attention': item.id }, h('span', { class: 'schedule-symbol event' }, icon('warning', 20)), h('span', { class: 'context-job-copy' }, h('strong', {}, item.title), h('span', {}, item.detail), item.when === '' ? null : h('span', { class: 'muted text-small' }, `Due ${item.when}`), item.result === null ? null : h('details', {}, h('summary', {}, 'The result'), h('p', { class: 'text-small' }, item.result)), actions)));
     }
     return section;
@@ -76,7 +81,7 @@ export function openJobDetail(ctx: AppContext, id: string): void {
     const job = ctx.state.jobs.find((item) => item.id === id);
     if (!job)
         return;
-    const content = h('div', { class: 'stack' }, h('div', { class: 'split-row' }, h('strong', {}, job.schedule), pill(job.health === 'disabled' ? 'Paused' : job.health === 'errored' ? 'Needs attention' : 'Scheduled')), h('p', {}, job.limit), h('dl', { class: 'schedule-detail-dates' }, h('dt', {}, 'Last run'), h('dd', {}, job.lastRun), h('dt', {}, 'Next run'), h('dd', {}, job.nextRun)), h('p', { class: 'notice muted' }, ctx.state.mode === 'live' ? 'Hatchling runs this whether or not this page is open. Results arrive in your chat.' : 'Scripted schedule. No background job runs when this frontend is closed.'));
+    const content = h('div', { class: 'stack' }, h('div', { class: 'split-row' }, h('strong', {}, job.schedule), pill(job.health === 'disabled' ? 'Paused' : job.health === 'errored' ? 'Needs attention' : 'Scheduled')), h('p', {}, job.limit), h('dl', { class: 'schedule-detail-dates' }, h('dt', {}, 'Last run'), h('dd', {}, job.lastRun), h('dt', {}, 'Next run'), h('dd', {}, job.nextRun)), h('p', { class: 'notice muted' }, ctx.state.mode === 'live' ? 'Hatchling runs this whether or not this page is open. Results arrive in your chat, unless it sends them elsewhere.' : 'Scripted schedule. No background job runs when this frontend is closed.'));
     const ref = ctx.dialogs.open(job.title, content, 'schedule-detail');
-    content.append(h('div', { class: 'action-row' }, ...(ctx.state.mode === 'live' ? [] : [button('Edit schedule', () => { ref.close(); createJob(ctx, id); }, { icon: 'edit' }), button(job.health === 'disabled' ? 'Resume' : 'Pause', () => { void ctx.run({ type: 'job.toggle', id }); ref.close(); }, { icon: job.health === 'disabled' ? 'play' : 'pause' }), button('Run sample now', () => ctx.dialogs.confirm('Run this sample job?', 'Create one local demonstration result. This does not authorize a new recurrence.', () => { void ctx.run({ type: 'job.run', id }); ref.close(); }, { label: 'Run sample' }), { icon: 'play', disabled: job.health !== 'ok' })]), button('Remove schedule', () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future sample runs stop. Previously delivered results remain in the ledger.', () => { void ctx.run({ type: 'job.delete', id }); ref.close(); }, { danger: true, label: 'Remove schedule' }), { icon: 'trash', variant: 'danger' })));
+    content.append(h('div', { class: 'action-row' }, ...editItem(ctx, id).map(({ label, icon: shown, action }) => button(label, () => { ref.close(); action(); }, { icon: shown })), ...(ctx.state.mode === 'live' ? [] : [button(job.health === 'disabled' ? 'Resume' : 'Pause', () => { void ctx.run({ type: 'job.toggle', id }); ref.close(); }, { icon: job.health === 'disabled' ? 'play' : 'pause' }), button('Run sample now', () => ctx.dialogs.confirm('Run this sample job?', 'Create one local demonstration result. This does not authorize a new recurrence.', () => { void ctx.run({ type: 'job.run', id }); ref.close(); }, { label: 'Run sample' }), { icon: 'play', disabled: job.health !== 'ok' })]), button('Remove schedule', () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future sample runs stop. Previously delivered results remain in the ledger.', () => { void ctx.run({ type: 'job.delete', id }); ref.close(); }, { danger: true, label: 'Remove schedule' }), { icon: 'trash', variant: 'danger' })));
 }

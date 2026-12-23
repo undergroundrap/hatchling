@@ -116,6 +116,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [072](workorder-072-compressed-soak.md) | A compressed soak: a month of use in an hour, watching what grows | no | CLOSED |
 | [073](workorder-073-what-changed-after-the-last-run.md) | An answer's line says what changed after the last command | yes | IN-PROGRESS |
 | [074](workorder-074-tests-that-can-fail.md) | The agent sees its tests fail before it trusts them | no | IN-PROGRESS |
+| [076](workorder-076-change-a-schedule.md) | Change a schedule, in place, from the app | yes | IN-PROGRESS |
 
 ## Candidates
 

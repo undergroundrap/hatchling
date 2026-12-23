@@ -242,12 +242,12 @@ Every enum is *internally tagged*: one field names the variant, beside the varia
 | --- | --- |
 | `UiRequest`, `UiResponse` | `type` |
 | `UiAction` | `action` |
-| `UiActionResult`, `ScheduleResult` | `result` |
+| `UiActionResult`, `ScheduleResult`, `ScheduleChange` | `result` |
 | `ScheduleOp` | `op` |
 | `ScheduleSpec` | `every` |
 | `ScheduleGrant` | `grant` |
 
-Variant names are `snake_case` for the `Ui*` types, and kebab-case for the schedule types (`channel-send`, `create-feed`, `missing-timezone`).
+Variant names are `snake_case` for the `Ui*` types and `ScheduleChange`, and kebab-case for the schedule types (`channel-send`, `create-feed`, `missing-timezone`).
 
 <!-- serde-tags:begin -->
 | Rust | JSON |
@@ -272,6 +272,7 @@ Variant names are `snake_case` for the `Ui*` types, and kebab-case for the sched
 | `UiAction::ManageMemory` | `{"action":"manage_memory","op":{"op":"forget","id":"user/kept-1"}}` |
 | `UiAction::ManageSkills` | `{"action":"manage_skills","op":{"op":"enable","name":"notes","digest":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}}` |
 | `UiAction::GiveCode` | `{"action":"give_code","session_id":"browser-1","request_id":"code-1","code":"481516"}` |
+| `UiAction::ChangeSchedule` | `{"action":"change_schedule","id":"sch-1","was":{"when":{"every":"cron","expr":"0 9 * * 1-5","tz":"Europe/Berlin"},"task":"Summarize my open goals.","channel":"local"},"to":{"when":{"every":"cron","expr":"0 8 * * 1-5","tz":"Europe/Berlin"},"task":"Summarize my open goals.","channel":"local"}}` |
 | `ScheduleOp::Create` | `{"op":"create","when":{"every":"cron","expr":"0 9 * * 1-5","tz":"Europe/Berlin"},"task":"Summarize my open goals.","grants":[{"grant":"goals","action":"query-goals"},{"grant":"channel-send","channel":"local"}],"channel":"local"}` |
 | `ScheduleOp::List` | `{"op":"list","after":"sch-1"}` |
 | `ScheduleOp::Cancel` | `{"op":"cancel","id":"sch-1"}` |
@@ -282,6 +283,7 @@ Variant names are `snake_case` for the `Ui*` types, and kebab-case for the sched
 | `ScheduleResult::Listed` | `{"result":"listed","schedules":[{"id":"sch-1","kind":"task","when":{"every":"cron","expr":"0 9 * * 1-5","tz":"Europe/Berlin"},"channel":"local","grants":[{"grant":"channel-send","channel":"local"}],"next_due":1791622800}],"next":"sch-1"}` |
 | `ScheduleResult::Refused` | `{"result":"refused","reason":"missing-timezone"}` |
 | `UiActionResult::Schedule` | `{"result":"schedule","outcome":{"result":"cancelled"}}` |
+| `UiActionResult::ScheduleChange` | `{"result":"schedule_change","outcome":{"result":"changed","owed":false}}` |
 | `UiActionResult::Refused` | `{"result":"refused","reason":"not_granted"}` |
 <!-- serde-tags:end -->
 
@@ -315,10 +317,17 @@ The API's caller grants (`HATCHLING_API_GRANTS`) are written as labels: `kind:fi
   - Nothing says how many other schedules exist, but for one case. The owner's whole grant set also lists a schedule that's on hold (`held`) when it names a grant the owner's connection doesn't hold, as one taken out of the configuration since: `grants` shows the rest, and `grants_not_shown` (v50) counts what's missing, left out when it's 0. The owner is told how many are on hold, and has to be able to find each. A caller with less isn't told of one.
   - A caller with no grants at all is refused `not_granted`. With the scheduler off, the answer is `denied`.
 - **Cancelling** needs the owner's whole grant set, since a cancel can undo any schedule. It takes a hook's id (`hk-…`) too, on hold or not, also when its record can't be read. A cell's cancel of what's on hold is refused (`denied`): only the owner lets that go.
+- **Changing one** (v50, [WO-076](workorders/workorder-076-change-a-schedule.md)): an action of its own, `change_schedule`, with the schedule's `id`, what it said when you read it (`was`) and what it should say (`to`). Each is the whole plan: `when`, `task` and `channel`. It keeps its id, its hooks, whether it `keeps_running`, and its grants, but for one: when it can't send to the new `channel` yet, its `channel-send` for the old one becomes one for the new. A grant the broker doesn't hold now is never given to it. Only a schedule whose task the owner wrote or approved can be changed, and not one that posts on the Feed or Ideas page. The answer is a `schedule_change`, whose `outcome` says what became of it:
+  - `changed`. With `"owed":true` a run was due when its time changed: it happens now, once, with the new words, and the new times follow. The same change asked again is `changed` too, and nothing is written, so an answer that got lost is safe to ask for again.
+  - `stale`: it no longer says `was`, as when another device changed it. List it again.
+  - `running`: a run of it is going. `answer_waits`: its last run has ended and the answer isn't delivered yet, which waits for a resume while Hatchling is paused. `held`: it's on hold, so `resolve` or `retry` it first.
+  - `due_while_paused`: Hatchling is paused and a run is due, so its time can't change until you resume. Its task and channel can.
+  - `refused`, with the `reason` creating it would be refused with. `not_found`, `not_changeable` and `off` say what they are.
+  - `failed`: the broker's store failed, and its log says how. It's the old schedule or the new one, whole. Every other answer but `changed` changed nothing.
 - **A fire of unknown outcome** (WO-025): a run a broker had claimed or started when it stopped is never run again on its own. The next broker holds it, and `list` shows it on its schedule as `held` (`{"due":…,"started":true}`); the schedule's later fires are held until the owner acts. With `"stopped":true` it's held because its own run was stopped for a secret, or, not `started`, because the run that asked for it was stopped, whoever stopped it. Hatchling tells the owner in the chat when one is held, when it starts, and each week while one is. `{"op":"resolve","id":"sch-1"}` marks it resolved, after looking at what it did, and the schedule resumes; `{"op":"retry","id":"sch-1"}` runs it again now, as a new attempt under the grants the creator holds then.
 - **Hooks on hold** (v50): a hook whose run was stopped for a secret starts nothing until the owner looks. `{"op":"list-held-hooks"}` lists them, a page at a time, in id order: `{"result":"held-hooks","hooks":[{"id":"hk-…","source":{…}}]}`, each with the event it starts on and never its task, which an agent wrote. If some can't be read, those that can are listed first, the last page still has a `next`, and asking for that answers `schedule-error`: until all can be read, nothing that starts on an event runs. They're listed, and let go, whether or not the schedules can be read. `{"op":"resolve","id":"hk-…"}` lets it start again on its next event. One that starts after a run of a schedule since removed has no next event. A hook can't be run again: the event is gone. They're counted with the schedules on hold in what the chat and `hatchling-broker doctor` say.
 - **Parked results:** a result that couldn't be delivered is kept for the owner. `{"op":"list-parked"}` lists them, a page at a time, oldest first, each with its `id`; `{"op":"dismiss","id":"parked-0"}` removes one. At 64 kept, a result isn't parked: it stays with its schedule, whose next fire is refused until it is delivered, or a dismissal makes room to park it. Cancelling a schedule parks an answer still waiting with it; at 64, the schedule goes all the same, the answer with it, and the log says so. A hook's answer that can't be parked while paused is held in memory and tried again, so stopping Hatchling before there's room loses it.
 - **Keeping running while away** (v47, [WO-070](workorders/workorder-070-pause.md)): `{"op":"keep-running","id":"sch-1","on":true}` marks a schedule whose task the owner wrote (one they approved from a proposal included) to keep running while Hatchling is paused for their being away, and `"on":false` unmarks it, answered `{"result":"keeps-running","on":…}`. Any other is `not-found`: an agent's (a follow-up or a space's task included), a feed, or one stored before the broker recorded who wrote its task. While the away pause is on, a marked schedule still fires and its run isn't stopped; no other fires, and no hook starts. Lifting it leaves a marked schedule as it is: one due then runs at the next tick, and isn't listed as missed. The owner's own pause pauses it as any.
-- `resolve`, `retry`, `list-parked`, `list-held-hooks`, `dismiss` and `keep-running` are the owner's alone: they need the owner's whole grant set here, and a cell's session is refused them (`denied`).
+- `resolve`, `retry`, `list-parked`, `list-held-hooks`, `dismiss` and `keep-running` are the owner's alone: they need the owner's whole grant set here, and a cell's session is refused them (`denied`). So is `change_schedule`, which a cell's session has no request for.
 
 Every refusal is typed: the reason names what was wrong with the request, and never anything the caller couldn't already see.

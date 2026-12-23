@@ -20,6 +20,7 @@ import { LiveProfiles } from './profiles.js';
 import { LiveSignIns } from './sign-ins.js';
 import type { CodePort } from '../../session/codes.js';
 import type { AttentionPort } from '../../session/attention.js';
+import type { ScheduleEditPort } from '../../session/schedule-edit.js';
 import type { ConversationPort } from '../../session/conversations.js';
 import type { UsagePort } from '../../session/usage.js';
 import type { SetupPort } from '../../session/setup.js';
@@ -34,6 +35,7 @@ import type { ReviewPort } from '../../session/review.js';
 import type { RunsPort } from '../../session/runs.js';
 import type { MemoryDetailsPort } from '../../session/memory.js';
 import { LiveChatSession } from './session.js';
+import { ScheduleEdits } from './schedule-edit.js';
 import { LiveSchedules } from './schedules.js';
 import { LiveUsage } from './usage.js';
 import { LiveSetup } from './setup.js';
@@ -129,6 +131,8 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly #ideas: LiveIdeas;
     /** Scheduled work that needs the owner: straight to the broker, never as a Command. */
     readonly attention: AttentionPort;
+    /** Changing a schedule the owner wrote: straight to the broker, never as a Command (WO-076). */
+    readonly scheduleEdits: ScheduleEditPort;
     /** Files the owner gives the agent: straight to the broker in parts, never as a Command (WO-041). */
     readonly inbox: InboxPort;
     /** A call with the agent: straight to the broker, never as a Command (WO-049). */
@@ -157,6 +161,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#profiles = new LiveProfiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#schedules = new LiveSchedules(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.attention = this.#schedules;
+        this.scheduleEdits = new ScheduleEdits(this.#client, this.#schedules, () => `live-command-${++this.#serial}`);
         this.signIns = new LiveSignIns(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.codes = { give: (sessionId, code) => this.#surfaces.giveCode(sessionId, code) };
         this.conversations = { start: (chatId, idea) => this.#newConversation(chatId, idea) };
@@ -295,7 +300,7 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'memory.save':
                 return { ok: false, message: 'Tell the agent in the chat: it asks to remember it, and you approve its words.' };
             case 'job.update':
-                return { ok: false, message: 'A schedule can’t be changed in place yet. Remove it and add the new one.' };
+                return { ok: false, message: 'Only you change a schedule, on the Schedule page: open its menu, then Edit schedule.' };
             case 'job.toggle':
             case 'job.run':
                 return { ok: false, message: 'A schedule can’t be paused or run early yet. Remove it to stop it.' };

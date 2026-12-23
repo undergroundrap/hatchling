@@ -18,15 +18,15 @@ const GONE = 'This schedule was already gone.';
 const NOT_MARKABLE = 'Only a schedule whose task you wrote can keep running while you’re away, and this one isn’t, or is gone.';
 /** A keep-running mark refused this connection. */
 const NOT_THE_OWNERS = 'Only you can choose what keeps running while you’re away, from your own app, and only while scheduling is on.';
-const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
+export const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
 const FAILED = "Hatchling couldn't change its schedules, so nothing changed. `hatchling-broker doctor`, run as root, checks the install.";
-const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
+export const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
 /** A schedule request this connection hasn't the grants for. */
-const NOT_GRANTED = 'This connection may not change schedules.';
+export const NOT_GRANTED = 'This connection may not change schedules.';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 /** Why the broker refused a schedule, in words. */
-const REFUSED: Readonly<Record<ScheduleRefusal, string>> = {
+export const REFUSED: Readonly<Record<ScheduleRefusal, string>> = {
     'exceeds-grants': 'This connection may not give a schedule those permissions.',
     'missing-timezone': 'The schedule needs a time zone.',
     'unknown-timezone': 'Hatchling doesn’t know this browser’s time zone.',
@@ -97,32 +97,43 @@ export function whenSpec(text: string, tz: string): ScheduleSpec | string {
             return 'Pick when it should happen.';
     }
 }
-/** `spec` in words: the form's own timings read back, any other cron as itself. */
-export function describeWhen(spec: ScheduleSpec): string {
+/** `spec` as the form writes its timing (see `whenSpec`): one the form has no words for, as its cron. */
+export function whenText(spec: ScheduleSpec): string {
+    // The form takes no seconds.
     if (spec.every === 'once')
-        return `Once, ${spec.at.replace('T', ' at ')} (${spec.tz})`;
+        return `once ${spec.at.slice(0, 16).replace('T', ' ')}`;
     const fields = spec.expr.split(' ');
     const at = (index: number): string => fields[index] ?? '';
     const [minute, hour, dom, month, dow] = [at(0), at(1), at(2), at(3), at(4)];
-    const time = /^\d+$/.test(minute) && /^\d+$/.test(hour) ? `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}` : null;
+    if (fields.length === 5 && dom === '*' && month === '*') {
+        const step = /^\*(?:\/(\d+))?$/.exec(minute);
+        if (step && hour === '*' && dow === '*')
+            return `every ${step[1] ?? '1'} minutes`;
+        if (/^\d+$/.test(minute) && /^\d+$/.test(hour)) {
+            const time = `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
+            const day = /^[0-6]$/.test(dow) ? DAYS[Number(dow)] : undefined;
+            if (dow === '*' || dow === '1-5')
+                return `${dow === '*' ? 'daily' : 'weekdays'} ${time}`;
+            if (day !== undefined)
+                return `weekly ${day} ${time}`;
+        }
+    }
+    return `cron ${spec.expr}`;
+}
+/** `spec` in words: the form's own timings read back, any other cron as itself. */
+export function describeWhen(spec: ScheduleSpec): string {
     const zone = ` (${spec.tz})`;
-    if (fields.length === 5 && hour === '*' && dom === '*' && month === '*' && dow === '*') {
-        if (minute === '*')
-            return `Every minute${zone}`;
-        const step = /^\*\/(\d+)$/.exec(minute);
-        if (step)
-            return `Every ${step[1]} minutes${zone}`;
+    if (spec.every === 'once')
+        return `Once, ${spec.at.replace('T', ' at ')}${zone}`;
+    const text = whenText(spec);
+    const [kind, first = '', time = ''] = text.split(' ');
+    switch (kind) {
+        case 'every': return `${first === '1' ? 'Every minute' : `Every ${first} minutes`}${zone}`;
+        case 'daily': return `Every day at ${first}${zone}`;
+        case 'weekdays': return `Weekdays at ${first}${zone}`;
+        case 'weekly': return `Every ${DAY_NAMES[DAYS.findIndex(day => day === first)]} at ${time}${zone}`;
+        default: return `${text}${zone}`;
     }
-    if (fields.length === 5 && time !== null && dom === '*' && month === '*') {
-        if (dow === '*')
-            return `Every day at ${time}${zone}`;
-        if (dow === '1-5')
-            return `Weekdays at ${time}${zone}`;
-        const day = /^[0-6]$/.test(dow) ? DAY_NAMES[Number(dow)] : undefined;
-        if (day !== undefined)
-            return `Every ${day} at ${time}${zone}`;
-    }
-    return `cron ${spec.expr}${zone}`;
 }
 /** What `grants` let a scheduled run do, in words. */
 export function grantsInWords(grants: readonly ScheduleGrant[]): string {

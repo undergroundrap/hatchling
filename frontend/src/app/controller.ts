@@ -13,6 +13,7 @@ import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
+import type { ScheduleEditPort } from '../session/schedule-edit.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { SetupPort } from '../session/setup.js';
@@ -117,6 +118,9 @@ export class App implements AppContext {
     get attention(): AttentionPort | undefined {
         return this.adapter.attention;
     }
+    get scheduleEdits(): ScheduleEditPort | undefined {
+        return this.adapter.scheduleEdits;
+    }
     readonly dock: ArtifactDock;
     private readonly disposeTooltips: () => void;
     private readonly disposeMenus: () => void;
@@ -156,6 +160,7 @@ export class App implements AppContext {
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
+        readonly scheduleEdits?: ScheduleEditPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);

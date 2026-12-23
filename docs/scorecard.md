@@ -52,7 +52,7 @@ What Hatchling really does on a fresh install, one row at a time.
 | Your memory as one file, read and edited | ⬜ | |
 | Forget a memory | ⬜ | |
 | Goals: add, edit, close | ⬜ | No progress log, briefings or subgoals |
-| Scheduled work, with your approval | ⬜ | No edit or run now |
+| Scheduled work, with your approval | ⬜ | Edited in place, in the app. No run now |
 | Pause everything that runs without you | 🔵 | Kept over a restart, with the chat still answering; resuming listed the runs a schedule missed and ran none. At the terminal, on a fresh install of 0.13.0's build. Pausing by itself when you've been away isn't driven yet |
 | What a stop interrupted | 🔵 | With a command running when the machine was cut off, and when it was restarted: your message is there, shown as not answered, the next run is told which command was lost, and nothing runs twice. On a fresh install of 0.13.0's build |
 | Feed: a daily post, with your prompt | ⬜ | From goals and memory |

@@ -106,6 +106,18 @@ pub fn holds(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Holds {
     }
 }
 
+/// Does `what`, given what the pause holds back, while no pause begins or
+/// is lifted. Neither can `what` begin or lift one: it would wait for
+/// itself.
+pub(crate) fn while_it_holds<T>(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    what: impl FnOnce(Holds) -> T,
+) -> T {
+    let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+    what(holds(scheduler, key))
+}
+
 /// Pauses Hatchling at `now`, `by` the owner or their being away, and the
 /// pause as it then stands.
 ///

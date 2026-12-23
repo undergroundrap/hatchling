@@ -699,12 +699,25 @@ test('scheduled work: made with the welcome\'s grants, listed, removed, and what
     const hook = await adapter.execute({ type: 'job.create', title: 'x', kind: 'hook', schedule: 'when it arrives', recurring: false, source: 'GitHub', event: 'New message' });
     assert.equal(hook.ok, false);
     assert.match(hook.message, /at a time instead/);
-    for (const command of [{ type: 'job.update', id: 'sch-1', title: 'x', kind: 'time', schedule: 'daily 08:00', recurring: true, source: '', event: '' }, { type: 'job.toggle', id: 'sch-1' }, { type: 'job.run', id: 'sch-1' }]) {
+    // What the agent's side could ask as a Command never changes one: that's the owner's, on its page.
+    const update = await adapter.execute({ type: 'job.update', id: 'sch-1', title: 'x', kind: 'time', schedule: 'daily 08:00', recurring: true, source: '', event: '' });
+    assert.equal(update.ok, false);
+    assert.match(update.message, /^Only you change a schedule/);
+    for (const command of [{ type: 'job.toggle', id: 'sch-1' }, { type: 'job.run', id: 'sch-1' }]) {
         const result = await adapter.execute(command);
         assert.equal(result.ok, false, command.type);
         assert.match(result.message, /Remove it/, command.type);
     }
     assert.equal(transport.sent.length, sent, 'nothing sent for what isn\'t there');
+    const saving = adapter.scheduleEdits.editing('sch-1').save({ task: 'Stretch twice', when: 'weekdays 08:00', channel: 'local' });
+    const change = transport.last();
+    const was = { when: create.action.op.when, task: 'Stretch', channel: 'local' };
+    assert.deepEqual(change.action, { action: 'change_schedule', id: 'sch-1', was, to: { ...was, task: 'Stretch twice' } });
+    answer(transport, change.request_id, { result: 'schedule_change', outcome: { result: 'changed', owed: false } });
+    await flush();
+    await lists([{ id: 'sch-1', kind: 'task', when: create.action.op.when, channel: 'local', grants: [local], next_due: 1790000000, task: 'Stretch twice' }]);
+    assert.deepEqual(await saving, { ok: true, message: 'Changed.' });
+    assert.equal(adapter.getSnapshot().jobs[0].title, 'Stretch twice');
     const marking = adapter.attention.keepRunning('sch-1', true);
     const mark = transport.last();
     assert.deepEqual(mark.action, { action: 'manage_schedule', op: { op: 'keep-running', id: 'sch-1', on: true } });

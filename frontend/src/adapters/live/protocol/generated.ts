@@ -4120,6 +4120,43 @@ export type RunsResult = {
     readonly result: 'failed';
 };
 /**
+ * What became of a change to a schedule (v50, WO-076). Whatever isn't
+ * `changed` changed nothing, but for `failed`. The same change is safe to
+ * ask for again.
+ */
+export type ScheduleChange = {
+    /**
+     * Whether a run that was due when its time changed is still to
+     * come: it runs now, once, and the new times follow.
+     */
+    readonly owed: boolean;
+    readonly result: 'changed';
+} | {
+    readonly result: 'stale';
+} | {
+    readonly result: 'not_found';
+} | {
+    readonly result: 'running';
+} | {
+    readonly result: 'answer_waits';
+} | {
+    readonly result: 'due_while_paused';
+} | {
+    readonly result: 'held';
+} | {
+    readonly result: 'not_changeable';
+} | {
+    /**
+     * Why.
+     */
+    readonly reason: ScheduleRefusal;
+    readonly result: 'refused';
+} | {
+    readonly result: 'off';
+} | {
+    readonly result: 'failed';
+};
+/**
  * One capability a scheduled run may hold. The vocabulary mirrors the
  * broker's own grants, so "subset of the creator's" is an exact set
  * comparison.
@@ -4330,6 +4367,24 @@ export type ScheduleOp = {
      * The timing's value.
      */
     readonly value: string;
+};
+/**
+ * What the owner may change of a schedule (v50, WO-076): all three of
+ * them, always, so a change is one step and says what it was made from.
+ */
+export type SchedulePlan = {
+    /**
+     * The place its answers go, a channel by name.
+     */
+    readonly channel: string;
+    /**
+     * What a run of it is asked.
+     */
+    readonly task: string;
+    /**
+     * When it runs.
+     */
+    readonly when: ScheduleSpec;
 };
 /**
  * Why a create was refused. Each names a fault in the request itself,
@@ -6728,6 +6783,20 @@ export type UiAction = {
      */
     readonly op: ScheduleOp;
 } | {
+    readonly action: 'change_schedule';
+    /**
+     * The schedule.
+     */
+    readonly id: string;
+    /**
+     * The plan as the owner wants it.
+     */
+    readonly to: SchedulePlan;
+    /**
+     * The plan as the app showed it: one changed since is `stale`.
+     */
+    readonly was: SchedulePlan;
+} | {
     readonly action: 'invoke_skill';
     /**
      * The skill operation, as the session protocol defines it.
@@ -7122,6 +7191,12 @@ export type UiActionResult = {
      */
     readonly outcome: ScheduleResult;
     readonly result: 'schedule';
+} | {
+    /**
+     * The result.
+     */
+    readonly outcome: ScheduleChange;
+    readonly result: 'schedule_change';
 } | {
     /**
      * The result.
