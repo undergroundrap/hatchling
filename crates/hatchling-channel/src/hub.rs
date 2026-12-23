@@ -88,6 +88,35 @@ pub enum IngressEvent {
 /// Delivers one reply, cleared by the output gate, to the ingress client.
 pub type Sink = Box<dyn FnMut(&Cleared) -> Result<(), Error> + Send>;
 
+/// Told the message being answered, by its text, each time that changes:
+/// none once nothing is. It's called with the hub locked, so it mustn't call
+/// the hub.
+pub type Watcher = Box<dyn Fn(Option<&str>) + Send>;
+
+/// The broker's word that it answers what's queued with runs, for as long
+/// as this is kept ([`LocalHub::answers`]).
+#[derive(Debug)]
+#[must_use = "dropped, nothing queued is said to be answered"]
+pub struct Answers(LocalHub);
+
+impl std::ops::Deref for Answers {
+    type Target = LocalHub;
+
+    fn deref(&self) -> &LocalHub {
+        &self.0
+    }
+}
+
+impl Drop for Answers {
+    /// Nothing answers any more, whatever ended it: a panic too.
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        state.answers = false;
+        state.answering = None;
+        state.tell();
+    }
+}
+
 /// Identifies an attached sink, so only its own connection detaches it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SinkId(u64);
@@ -122,6 +151,14 @@ struct HubState {
     fallback: Option<Sink>,
     attached: u64,
     arrivals: usize,
+    /// Whether what's queued is answered with runs ([`Answers`]).
+    answers: bool,
+    /// The message being answered now, from when it's taken until what was
+    /// started for it is over.
+    answering: Option<String>,
+    /// What the watcher was last told.
+    told: Option<String>,
+    watcher: Option<Watcher>,
 }
 
 impl HubState {
@@ -147,6 +184,28 @@ fn as_written(cleared: &Cleared) -> Result<(), Error> {
 }
 
 impl HubState {
+    /// What is being answered: the message taken, or the first that waits
+    /// for a run to take it, so between a message and its run, and between
+    /// two runs, it's not none.
+    fn now(&self) -> Option<&String> {
+        let next = self.inbound.front().filter(|_| self.answers);
+        self.answering
+            .as_ref()
+            .or_else(|| next.map(|(message, _)| &message.text))
+    }
+
+    /// Tells the watcher what is being answered, if that changed.
+    fn tell(&mut self) {
+        let now = self.now();
+        if now != self.told.as_ref() {
+            let now = now.cloned();
+            if let Some(watcher) = &self.watcher {
+                watcher(now.as_deref());
+            }
+            self.told = now;
+        }
+    }
+
     /// Holds `text`, taken off the queue, until it's settled. No more than
     /// the queue holds are: past it the oldest goes, as one never settled.
     fn hold(&mut self, text: &str) {
@@ -289,18 +348,22 @@ impl LocalHub {
         let mut state = self.state();
         let (msg, _) = state.inbound.pop_front()?;
         state.changes = state.changes.wrapping_add(1);
+        state.tell();
         drop(state);
         Some(msg)
     }
 
     /// Takes the oldest queued message, if any, with the number of the
     /// conversation it was sent in: held in hand until
-    /// [`settled`](Self::settle).
+    /// [`settled`](Self::settle), and the message being answered until
+    /// [`answered`](Self::answered).
     #[must_use]
     pub fn take_in_conversation(&self) -> Option<(Message, u64)> {
         let mut state = self.state();
         let taken = state.inbound.pop_front()?;
         state.hold(&taken.0.text);
+        state.answering = Some(taken.0.text.clone());
+        state.tell();
         drop(state);
         Some(taken)
     }
@@ -333,6 +396,40 @@ impl LocalHub {
                 state.changes = state.changes.wrapping_add(1);
             }
         }
+    }
+
+    /// Says that what's queued from now on, and what is already, is answered
+    /// with runs, until the word given back is dropped.
+    pub fn answers(&self) -> Answers {
+        let mut state = self.state();
+        state.answers = true;
+        state.tell();
+        drop(state);
+        Answers(self.clone())
+    }
+
+    /// The message last taken to be answered no longer is: its run ended,
+    /// however it did, or none was started for it.
+    pub fn answered(&self) {
+        let mut state = self.state();
+        state.answering = None;
+        state.tell();
+    }
+
+    /// Has `watcher` told what is being answered from now on, in place of
+    /// any earlier one, and at once of what is now, if only that nothing is.
+    pub fn watch(&self, watcher: Watcher) {
+        let mut state = self.state();
+        let now = state.now().cloned();
+        watcher(now.as_deref());
+        state.told = now;
+        state.watcher = Some(watcher);
+    }
+
+    /// Tells the watcher of what was queued. [`inject`](Self::inject)
+    /// doesn't by itself, so the message can be shown first.
+    pub fn tell_queued(&self) {
+        self.state().tell();
     }
 
     /// How many times what waits has changed: a count that differs from
@@ -807,6 +904,112 @@ mod tests {
         assert_eq!(hub.take_arrivals(), 0, "taking resets the count");
         assert_eq!(hub.inject(msg("three")), IngressEvent::Queued);
         assert_eq!(hub.take_arrivals(), 1);
+    }
+
+    /// A hub, and what its watcher was told, in order.
+    fn watched() -> (LocalHub, Arc<Mutex<Vec<Option<String>>>>) {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&told);
+        hub.watch(Box::new(move |now| {
+            kept.lock().unwrap().push(now.map(str::to_owned));
+        }));
+        assert_eq!(heard(&told), [None], "told at once that nothing is");
+        (hub, told)
+    }
+
+    /// What `told` holds, taken.
+    fn heard(told: &Mutex<Vec<Option<String>>>) -> Vec<Option<String>> {
+        std::mem::take(&mut *told.lock().unwrap())
+    }
+
+    /// A message is being answered from when it waits for a run until its
+    /// run is over, and no reply changes that (#1414).
+    #[test]
+    fn a_message_is_being_answered_until_its_run_is_over() {
+        let (hub, told) = watched();
+        let answers = hub.answers();
+        assert_eq!(heard(&told), [None::<String>; 0], "nothing was asked");
+        let _ = hub.inject(msg("one"));
+        let _ = hub.inject(msg("two"));
+        hub.tell_queued();
+        hub.tell_queued();
+        assert_eq!(heard(&told), [Some(String::from("one"))], "once");
+        assert!(hub.take_in_conversation().is_some());
+        hub.set_fallback(Box::new(|_| Ok(())));
+        hub.deliver(&msg("something else"), "s").unwrap();
+        assert_eq!(heard(&told), [None::<String>; 0], "it still is");
+        // The next that waits follows with nothing between them.
+        hub.answered();
+        assert_eq!(heard(&told), [Some(String::from("two"))]);
+        assert!(hub.take_in_conversation().is_some());
+        hub.answered();
+        hub.answered();
+        assert_eq!(heard(&told), [None]);
+        drop(answers);
+        assert_eq!(heard(&told), [None::<String>; 0]);
+    }
+
+    /// With nothing to answer it, a queued message isn't said to be being
+    /// answered; nor is one a session took for itself, or one left as what
+    /// answers ended (#1414).
+    #[test]
+    fn a_message_no_run_comes_of_isnt_being_answered() {
+        let (hub, told) = watched();
+        let _ = hub.inject(msg("alone"));
+        hub.tell_queued();
+        assert_eq!(heard(&told), [None::<String>; 0]);
+        let answers = hub.answers();
+        assert_eq!(heard(&told), [Some(String::from("alone"))]);
+        assert!(hub.take().is_some());
+        assert_eq!(heard(&told), [None], "a session has it");
+        let _ = hub.inject(msg("taken"));
+        let _ = hub.inject(msg("waits"));
+        assert!(hub.take_in_conversation().is_some());
+        assert_eq!(heard(&told), [Some(String::from("taken"))]);
+        drop(answers);
+        assert_eq!(heard(&told), [None], "neither is");
+        hub.tell_queued();
+        assert_eq!(heard(&told), [None::<String>; 0]);
+    }
+
+    /// One who was told at once that a message is answered is told when it
+    /// no longer is: a session took it, or nothing answers any more.
+    #[test]
+    fn what_a_watcher_is_told_at_once_is_taken_back() {
+        for ends in [true, false] {
+            let hub = LocalHub::new(OutputGate::disabled());
+            let answers = hub.answers();
+            let _ = hub.inject(msg("one"));
+            let (now, told) = std::sync::mpsc::channel();
+            hub.watch(Box::new(move |text| {
+                let _ = now.send(text.map(str::to_owned));
+            }));
+            assert_eq!(told.try_recv(), Ok(Some(String::from("one"))));
+            if ends {
+                drop(answers);
+            } else {
+                assert!(hub.take().is_some());
+            }
+            assert_eq!(told.try_recv(), Ok(None), "{ends}");
+        }
+    }
+
+    /// One who starts watching in the middle is told at once (#1414).
+    #[test]
+    fn a_watcher_is_told_what_is_already_being_answered() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let _answers = hub.answers();
+        let _ = hub.inject(msg("one"));
+        assert!(hub.take_in_conversation().is_some());
+        for _ in 0..2 {
+            let (now, told) = std::sync::mpsc::channel();
+            hub.watch(Box::new(move |text| {
+                let _ = now.send(text.map(str::to_owned));
+            }));
+            assert_eq!(told.try_recv(), Ok(Some(String::from("one"))));
+            assert!(told.try_recv().is_err());
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! Library, Activity log and app stream in a scratch directory.
 
 use std::cell::RefCell;
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use hatchling_core::room::{End, Found, JobId, Page, Stream};
@@ -38,7 +39,7 @@ impl Room {
 }
 
 impl Rooms for Room {
-    fn run(&self, _: &RoomRun) -> Result<RoomJobAnswer, String> {
+    fn run(&self, _: &RoomRun, _: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
         unreachable!("a file out runs nothing")
     }
     fn job(&self, _: &JobId, _: u32) -> Result<RoomJobAnswer, String> {
@@ -830,8 +831,8 @@ struct Bumping<'a> {
 }
 
 impl Rooms for Bumping<'_> {
-    fn run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String> {
-        self.room.run(run)
+    fn run(&self, run: &RoomRun, caller: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
+        self.room.run(run, caller)
     }
     fn job(&self, job: &JobId, wait: u32) -> Result<RoomJobAnswer, String> {
         self.room.job(job, wait)
