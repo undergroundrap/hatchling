@@ -9,7 +9,7 @@ import { button, iconButton } from '../../components/ui.js';
 import { clock, dayWords } from '../../presentation/format.js';
 import { avatarSource } from '../context/presence.js';
 import { reviewFields, reviewItems } from './fields.js';
-const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled' };
+const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled', decided: 'Already decided' };
 const selected = new WeakMap<AppContext, Map<string, string>>();
 /** The request each chat shows of those that wait in it, by the chat. */
 function selectedIn(ctx: AppContext): Map<string, string> {
@@ -92,7 +92,10 @@ function unansweredNotices(ctx: AppContext): HTMLElement[] {
     return ctx.approvals.notices(ctx.ui.chatId).map(notice => {
         const actions = h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id));
         onlyWhenMeant(actions, `notice ${notice.id} ${notice.detail}`);
-        return h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, notice.isUnconfirmed ? 'Answer not confirmed. ' : 'Answer not taken. '), notice.detail, notice.isUnconfirmed ? '' : ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), actions);
+        // Something may have been done for the decision before it: never said that nothing will be.
+        const [lead, after] = notice.isDecided ? ['Already decided. ', notice.known === undefined ? ' How isn’t known here: look at what was done before you ask again.' : ` What counts is: ${labels[notice.known]}.`]
+            : notice.isUnconfirmed ? ['Answer not confirmed. ', ''] : ['Answer not taken. ', ' Nothing will be done for it.'];
+        return h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, lead), notice.detail, after)), h('p', { class: 'task-approval-notice-request' }, notice.title), actions);
     });
 }
 /** The least room worth having for the words over the answers, and that of "More to read", which leaves as much of them in sight from one press to the next: a line, and the shade over it. */

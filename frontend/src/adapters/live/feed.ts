@@ -30,7 +30,9 @@ export interface FeedSchedules {
     summaries(): readonly ScheduleSummary[];
     /** Whether they were read. If not, what's among them isn't known. */
     listed(): ScheduleListView;
-    /** Read them again: whether they could be. */
+    /** Whether Hatchling runs no scheduled work at all. */
+    isOff(): boolean;
+    /** Read them again, and what else is kept with them. */
     retry(): Promise<boolean>;
     /** Make `op`'s schedule, and read the list again. */
     make(op: ScheduleOp): Promise<CommandResult>;
@@ -125,7 +127,7 @@ export class LiveFeed implements FeedPort {
             return { kind: 'failed', detail: this.#failed };
         if (!this.#read)
             return { kind: 'unread' };
-        const schedules = this.#schedules.listed();
+        const schedules = this.#schedules.isOff() ? 'off' : this.#schedules.listed();
         const summaries = schedules === 'read' ? this.#schedules.summaries() : [];
         const daily = dailies(summaries).at(-1);
         return {
@@ -143,8 +145,9 @@ export class LiveFeed implements FeedPort {
         return this.#reading.start(this.#readPosts());
     }
     async retry(): Promise<boolean> {
-        const [, isKnown] = await Promise.all([this.#reading.join(() => this.refresh()), this.#schedules.listed() === 'read' || this.#schedules.retry()]);
-        return isKnown && this.#failed === null;
+        await Promise.all([this.#reading.join(() => this.refresh()), this.#schedules.listed() === 'read' || this.#schedules.retry()]);
+        // The schedules alone: what else is read with them isn't on this page.
+        return this.#schedules.listed() === 'read' && this.#failed === null;
     }
     async #readPosts(): Promise<void> {
         const read = ++this.#reads;

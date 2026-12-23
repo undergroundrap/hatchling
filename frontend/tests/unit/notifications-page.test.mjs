@@ -143,6 +143,11 @@ test('a request that Hatchling may no longer have says so, on the page and on it
     }
     assert.match(cards, /This request waited for your answer until/u);
     assert.equal(needsYou(ctx).length, 2);
+    // Decided before: what was done for that isn't taken back, so it isn't said that nothing will be.
+    const decided = { id: 'n3', chatId: 'main', title: 'Read n3', detail: 'It was already decided.', isDecided: true };
+    assert.match(renderTaskApprovalQueue(context({ notices: [decided] })).textContent, /^Already decided\. It was already decided\. How isn’t known here: look at what was done before you ask again\.Read n3/u);
+    assert.match(renderTaskApprovalQueue(context({ notices: [{ ...decided, known: 'allowed-once' }] })).textContent, /What counts is: Allowed once\./u);
+    assert.match(taskApprovalRecord(ctx, approval('n3', { status: 'decided' })).textContent, /Already decided/u);
     // Asked what came of an answer, the card says that alone: that one more counts, and that none may, aren't said together.
     const feedback = { phase: 'error', revision: 1, detail: 'Hatchling has no record of your answer. If you answer again, only one counts.', isUnrecorded: true };
     for (const [state, doubted] of [[feedback, false], [{ phase: 'error', revision: 1, detail: 'Not connected.' }, true]]) {
@@ -208,7 +213,7 @@ test('without a connection it says that what’s shown is what was last read, an
     }
 });
 test('a message that waits for the owner’s word on a file is among what needs them, and leads to where it’s answered', () => {
-    const tray = { chatId: 'plans', asker: () => 'message', secrets: () => [{ name: 'keys\u202Etxt.exe' }], unsure: () => [], mayMiss: () => false };
+    const tray = { chatId: 'plans', asker: () => 'message', secrets: () => [{ name: 'keys\u202Etxt.exe' }], unsure: () => [], mayMiss: () => false, unsent: () => [] };
     const ctx = Object.assign(context({ approvals: [approval('a1')] }), { tray });
     ctx.ui.contextOpen = true;
     const page = renderNotifications(ctx);
@@ -229,6 +234,16 @@ test('a message that waits for the owner’s word on a file is among what needs 
     globalThis.innerWidth = 1200;
     tray.asker = () => null;
     assert.equal(needsYou(ctx).length, 1);
+    // One that never went is told of too, and leads to the same place: also beside a question about something else.
+    Object.assign(tray, { hasFiles: () => false, unsent: () => [{ chatId: 'plans', why: 'lost' }] });
+    put('main', 'file-tray-note');
+    ctx.did.length = 0;
+    const after = renderNotifications(ctx);
+    assert.match(byId(after, 'need-unsent-plans').textContent, /^Your message hasn’t been sentThe connection was lost/u);
+    assert.deepEqual([needsYou(ctx).length, press(after, 'need-unsent-plans'), ctx.did.filter(one => one !== 'shown')], [2, ['file-tray-note'], [['go', 'chat', 'plans']]]);
+    assert.doesNotMatch(after.textContent, /Nothing needs you/u);
+    tray.asker = () => 'press';
+    assert.deepEqual(needsYou(ctx).map(({ id }) => id), ['need-a1', 'need-files-plans', 'need-unsent-plans']);
 });
 test('what was last said still counts while it can’t be read again, or isn’t yet', () => {
     for (const kind of ['unread', 'failed']) {

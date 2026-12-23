@@ -687,7 +687,81 @@ test('the same item on the Schedule page and in the panel beside it has its own 
     const item = (id, actions) => ({ attention: { items: () => [{ id, title: 'Water the plants', detail: '', when: '', result: null, actions }] } });
     const names = ['page', 'panel'].map(where => findAll(attentionSection(context(READY, item('parked:a', ['dismiss'])), where), element => element.dataset.answers !== undefined).map(element => element.dataset.answers).join());
     assert.equal(new Set(names).size, 2, names.join(' '));
+    // Held again, for another time or another reason, it's asked anew: a press meant for what was there isn't one.
+    const named = more => findAll(attentionSection(context(READY, { attention: { items: () => [{ id: 'held:a', title: '', detail: 'It was cut short.', when: 'Mon 08:00', result: null, actions: ['retry'], ...more }] } }), 'page'), element => element.dataset.answers !== undefined)[0].dataset.answers;
+    assert.equal(new Set([named({}), named({ when: 'Tue 08:00' }), named({ detail: 'It was stopped.' })]).size, 3);
+    assert.equal(named({}), named({}));
     assert.equal(findAll(attentionSection(context(READY, item('unread:hooks', [])), 'page'), element => element.dataset.answers !== undefined).length, 0);
+});
+test('an answer to what waits is sent once, however often it\'s pressed and wherever, until it\'s known what came of it', async () => {
+    const asked = [], told = [];
+    let end;
+    const attention = { items: () => ['a', 'b'].map(id => ({ id: `held:${id}`, title: '', detail: '', when: '', result: null, actions: ['retry', 'resolve'] })), act: (...of) => { asked.push(of.join(' ')); return new Promise(resolve => { end = resolve; }); } };
+    const ctx = context(READY, { attention, toast: (...of) => told.push(of) });
+    const drawn = where => attentionSection(ctx, where), off = root => buttons(root).map(element => element.getAttribute('aria-disabled'));
+    const page = drawn('page');
+    press(named(page, 'Run again')[0]);
+    press(named(page, 'Run again')[0]);
+    press(named(page, 'Mark resolved')[0]);
+    press(named(drawn('panel'), 'Mark resolved')[0]);
+    assert.deepEqual([asked, ctx.shown.drawn], [['held:a retry'], 1]);
+    assert.deepEqual(off(drawn('panel')), ['true', 'true', null, null], 'the other item\'s aren\'t off');
+    press(named(drawn('page'), 'Mark resolved')[1]);
+    assert.deepEqual(asked, ['held:a retry', 'held:b resolve']);
+    end({ ok: true, message: 'Marked resolved.' });
+    await flush();
+    assert.deepEqual([told, off(drawn('page'))], [[['Marked resolved.', false]], ['true', 'true', null, null]]);
+    // What wasn't taken may be pressed again.
+    press(named(drawn('page'), 'Run again')[1]);
+    end({ ok: false, message: 'Not connected.' });
+    await flush();
+    assert.deepEqual([told[1], off(drawn('page'))[2], asked.length], [['Not connected.', true], null, 3]);
+});
+test('as an item that waits goes, the keyboard goes on to the next one\'s words, on the page and in the panel apart', () => {
+    const attention = { items: () => ['a', 'b', 'c'].map(id => ({ id: `parked:${id}`, title: '', detail: '', when: '', result: null, actions: ['dismiss'] })) };
+    for (const [where, prefix, last] of [['page', 'attention-', 'main'], ['panel', 'panel-attention-', 'context-tab-schedule main']]) {
+        const section = attentionSection(context(READY, { attention }), where);
+        const goes = named(section, 'Dismiss').map(element => element.getAttribute('data-focus-next'));
+        assert.deepEqual(goes, [['b', 'c'], ['c', 'a'], ['b', 'a']].map(ids => `${ids.map(id => `${prefix}parked:${id}`).join(' ')} ${last}`));
+        for (const id of ['a', 'b', 'c'])
+            assert.equal(byIdIn(section, `${prefix}parked:${id}`).getAttribute('tabindex'), '-1');
+    }
+});
+test('a list of what waits that couldn\'t be read can be asked for again, where it\'s named and there\'s a connection', async () => {
+    let asked = 0;
+    const roots = [];
+    const attention = { items: () => [], listed: () => 'read', missing: () => ['the results kept for you'], retry: () => { asked++; return Promise.resolve(false); } };
+    const ids = [renderSchedule, renderContextSchedules].map(render => {
+        const root = render(context(READY, { attention }));
+        const [button] = named(root, 'Try again');
+        press(button);
+        roots.push(root);
+        assert.equal(named(render(context(LOST, { attention })), 'Try again').length, 0);
+        return button.getAttribute('id');
+    });
+    await flush();
+    assert.deepEqual([asked, new Set(ids).size], [2, 2], 'each of its own');
+    for (const root of roots)
+        assert.match(text(root), /Tried again at .* still couldn’t be read/u);
+});
+test('where Hatchling runs no scheduled work, that\'s said, not that it couldn\'t be read, and none is offered', () => {
+    const off = { items: () => [], listed: () => 'failed', missing: () => [], isOff: () => true, retry: yes };
+    const feed = { current: () => ({ kind: 'read', schedules: 'off', setup: null, writing: false }), retry: yes };
+    const pages = { page: ctx => renderSchedule(ctx), panel: ctx => renderContextSchedules(ctx), feed: ctx => renderFeed(ctx), settings: ctx => permissionsTab(ctx, { ...NAV, detail: 'permission-scheduled' }) };
+    for (const [name, render] of Object.entries(pages)) {
+        for (const jobs of name === 'feed' ? [[]] : [[], [JOB]]) {
+            const root = render(context(READY, { attention: off, feed }, { jobs })), words = text(root);
+            assert.equal(words.split('Scheduled work isn’t turned on in Hatchling’s settings, so nothing runs at a set time.').length, 2, name);
+            assert.doesNotMatch(words, /couldn’t|Loading|Reading|Nothing’s scheduled|No scheduled work|Hatchling runs these|Tell Hatchling what/u, name);
+            assert.equal(/what it last read/u.test(words), jobs.length > 0, name);
+            assert.equal(buttons(root).filter(element => /New schedule|Add scheduled|Schedule something|Try again/u.test(`${text(element)}${element.getAttribute('aria-label') ?? ''}`)).length, 0, name);
+        }
+    }
+    // Without a connection, the page says that instead.
+    assert.doesNotMatch(text(renderSchedule(context(LOST, { attention: off }))), /turned on/u);
+    const on = context(READY, { attention: { ...off, isOff: () => false, listed: () => 'read' } });
+    assert.equal(named(renderSchedule(on), 'New schedule').length, 1);
+    assert.equal(named(renderContextSchedules(on), 'Add scheduled work').length, 1);
 });
 test('what takes a control\'s place never opens a phone\'s keyboard, unless it was being typed on', () => {
     const main = new FakeElement('main'), box = new TextArea('textarea');

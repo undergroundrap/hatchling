@@ -14,6 +14,9 @@ export interface ApprovalNotice {
     readonly detail: string;
     /** Whether the answer was taken isn't known. */
     readonly isUnconfirmed?: true;
+    /** It wasn't, as the request was decided before: `known` is how, once the request shows it. */
+    readonly isDecided?: true;
+    readonly known?: TaskApproval['status'];
 }
 const UNCONFIRMED = 'This request closed, and Hatchling didn’t say whether your answer reached it. It may have: look at what was done before you ask again.';
 const UNANSWERED = 'Hatchling has no record of your answer. If you answer again, only one counts.';
@@ -39,7 +42,12 @@ export class ApprovalReview {
     /** Whether something that waits may still be on its way. */
     get isComing(): boolean { return this.port?.caughtUp?.() === false; }
     /** The answers that reached a closed request, oldest first: each says nothing was decided, or that it isn't known. */
-    notices(chatId?: string): readonly ApprovalNotice[] { return [...this.unanswered.values()].filter(item => !chatId || item.chatId === chatId); }
+    notices(chatId?: string): readonly ApprovalNotice[] {
+        return [...this.unanswered.values()].filter(item => !chatId || item.chatId === chatId).map(notice => {
+            const known = notice.isDecided && this.requests.find(item => item.id === notice.id && isDecided(item));
+            return known ? { ...notice, known: known.status } : notice;
+        });
+    }
     dismiss(id: string): void {
         if (this.unanswered.delete(id))
             this.changed();
@@ -93,7 +101,7 @@ export class ApprovalReview {
             // The request closed under the answer, so it has left the queue as
             // a decided one does. The person is told nothing was decided,
             // never left to think their answer took.
-            this.unanswered.set(request.id, { id: request.id, chatId: request.chatId, title: request.description, detail: result.detail });
+            this.unanswered.set(request.id, { id: request.id, chatId: request.chatId, title: request.description, detail: result.detail, ...(result.isDecided ? { isDecided: true } : {}) });
         }
         else if (result.state === 'unknown') {
             const closed = this.requests.find(item => item.id === request.id);

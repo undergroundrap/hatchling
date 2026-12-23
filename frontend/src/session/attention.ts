@@ -13,6 +13,8 @@ export const HIDDEN_HOOK = 'Work that starts on an event (its task isn’t shown
 export const SCHEDULES_UNREAD_ID = 'unread:schedules';
 /** The list of schedules, among those that couldn't be read, in the page's words. */
 export const SCHEDULES_LIST = 'your scheduled work';
+/** What's said where Hatchling runs no scheduled work: it's off, not out of reach. */
+export const SCHEDULER_OFF = 'Scheduled work isn’t turned on in Hatchling’s settings, so nothing runs at a set time.';
 /** What the owner can do about an item. */
 export type AttentionAction = 'retry' | 'resolve' | 'dismiss';
 export interface AttentionItem {
@@ -35,6 +37,8 @@ export type AttentionView = 'unread' | 'read' | 'failed';
 export interface AttentionPort {
     /** Whether the schedules were read, as last asked. */
     listed?(): ScheduleListView;
+    /** Whether Hatchling runs no scheduled work at all, as last asked: there's nothing to read then. */
+    isOff?(): boolean;
     /** Read them, and what waits for the owner, again: whether all of it could be. */
     retry?(): Promise<boolean>;
     /** What needs the owner, oldest first. */

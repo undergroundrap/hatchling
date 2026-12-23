@@ -32,12 +32,12 @@ const REJECTIONS: Readonly<Record<DecisionRejection, string>> = {
     unknown: 'Hatchling no longer has this request, so nothing was decided.',
     stale_revision: 'This request changed after it was shown. Review the new version before deciding.',
     expired: 'This request expired before the decision arrived, so nothing was decided.',
-    already_decided: 'This request was already decided.',
+    already_decided: 'Hatchling says this request was already decided, so this answer changed nothing.',
     not_offered: 'This request can only be approved once, so nothing was decided.',
     invalid_keep: 'Choose at least one to keep, or Deny. Nothing was decided.',
 };
 /** What a broker rejection says about the request itself. */
-const CLOSES: Readonly<Partial<Record<DecisionRejection, ApprovalStatus>>> = { unknown: 'cancelled', expired: 'expired' };
+const CLOSES: Readonly<Partial<Record<DecisionRejection, ApprovalStatus>>> = { unknown: 'cancelled', expired: 'expired', already_decided: 'decided' };
 /** What the broker closing a request without a decision makes of its card. */
 const CLOSURES: Readonly<Record<ConfirmationClosure, ApprovalStatus>> = { expired: 'expired', withdrawn: 'cancelled' };
 /** The scopes in the order the card offers them. */
@@ -305,7 +305,12 @@ export class LiveApprovals implements TaskApprovalPort {
                 const closes = CLOSES[result.reason];
                 if (closes !== undefined)
                     this.#closed.set(requestId, closes);
-                return rejected(REJECTIONS[result.reason]);
+                if (result.reason !== 'already_decided')
+                    return rejected(REJECTIONS[result.reason]);
+                // What it kept of the decision, if anything, says how: this app wasn't told.
+                if (this.#client.decision(requestId) === undefined)
+                    void this.#remember();
+                return { ...rejected(REJECTIONS.already_decided), isDecided: true };
             }
             case 'refused':
                 return rejected(REFUSALS[result.reason]);

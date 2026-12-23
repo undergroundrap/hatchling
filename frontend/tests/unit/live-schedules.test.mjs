@@ -204,6 +204,14 @@ test('how the lists stand is told whenever it’s other than before, though the 
     assert.deepEqual(await stands(), ['failed', 'failed', ['the results kept for you'], 'failed', 1, 1]);
     assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 1, 1], 'other lists than before');
 });
+test('asked for again, it’s whole only when each of the lists was given', async () => {
+    const offline = { kind: 'unsent', detail: 'offline' };
+    const { schedules } = surface([listed([]), offline, heldHooks(), listed([]), kept([]), offline, listed([]), kept([]), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, schedule({ result: 'denied' })]);
+    assert.deepEqual([await schedules.retry(), schedules.missing()], [false, ['the results kept for you']]);
+    assert.deepEqual([await schedules.retry(), schedules.missing()], [false, ['what starts on an event']]);
+    assert.deepEqual([await schedules.retry(), schedules.isOff()], [true, false], 'one this app may not ask for isn’t missing');
+    assert.deepEqual([await schedules.retry(), schedules.isOff()], [false, true]);
+});
 test('a read overtaken by a later one says nothing, failed or whole', async () => {
     const { client, schedules, changes } = surface();
     const settle = [];
@@ -262,6 +270,7 @@ test('schedules Hatchling can\'t read are known not to be read, and asked for ag
     await schedules.refresh();
     assert.deepEqual([schedules.listed(), schedules.items().map(item => item.id), changes()], ['failed', [SCHEDULES_UNREAD_ID], 1]);
     assert.equal(await schedules.retry(), false);
+    assert.equal(schedules.isOff(), false);
     // What starts on an event couldn't be: the schedules were.
     assert.deepEqual([await schedules.retry(), schedules.listed()], [false, 'read']);
     const before = client.sent.length;

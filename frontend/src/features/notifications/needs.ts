@@ -8,7 +8,7 @@ import { waitingIn } from '../../session/review.js';
 import { attentionId } from '../context/schedules.js';
 import { domainPending } from '../approvals/domain.js';
 import { doubts, reviewInChat, waits } from '../approvals/surfaces.js';
-import { TRAY_NOTE_ID, waitingMessage, type WaitingMessage } from '../chat/file-in.js';
+import { TRAY_NOTE_ID, unsentMessages, waitingMessage, type WaitingMessage } from '../chat/file-in.js';
 import { reviewId } from '../memory/memory.js';
 export interface Need {
     /** Its id on the page. */
@@ -28,7 +28,7 @@ export function lead(ctx: AppContext, page: 'schedule' | 'memory' | 'library' | 
     ctx.navigate(page);
     (document.getElementById(on) ?? document.getElementById('main'))?.focus();
 }
-/** Takes the owner to what waits for their word on a file, over the message box of its chat. Not on to an answer: the same key once more would press it. */
+/** Takes the owner to what's said of a message and its files, over the message box of its chat. Not on to an answer: the same key once more would press it. */
 function openWaiting(ctx: AppContext, message: WaitingMessage): void {
     ctx.navigate('chat', message.chatId);
     if (innerWidth <= 1100) {
@@ -39,11 +39,12 @@ function openWaiting(ctx: AppContext, message: WaitingMessage): void {
 }
 /** All that waits, the work that stands still for it first. */
 export function needsYou(ctx: AppContext): readonly Need[] {
-    const message = waitingMessage(ctx);
+    const waiting = waitingMessage(ctx);
+    // A message that waits for the owner's word on its files, one of which holds a secret, or may; and one that never went.
+    const messages = [...(waiting === null ? [] : [waiting]), ...unsentMessages(ctx)];
     return [
         ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: doubts(request) ?? waits(request), asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
-        // A message that waits for the owner's word on its files: one of them holds a secret, or may.
-        ...(message === null ? [] : [{ id: `need-${message.id}`, icon: 'file' as const, title: message.title, detail: message.detail, asked: '', when: '', open: (): void => openWaiting(ctx, message) }]),
+        ...messages.map((message): Need => ({ id: `need-${message.id}`, icon: 'file', title: message.title, detail: message.detail, asked: '', when: '', open: () => openWaiting(ctx, message) })),
         ...domainPending(ctx).map((item): Need => ({ id: `need-${item.id}`, icon: 'shield', title: item.title, detail: item.detail, asked: '', when: '', open: () => ctx.navigate('chat', item.chatId) })),
         ...ctx.state.browserTasks.flatMap((task): Need[] => task.codeRequest === undefined ? [] : [{ id: `need-${task.codeRequest.id}`, icon: 'key', title: 'A site asks for a one-time code', detail: task.codeRequest.origin, asked: '', when: '', open: () => ctx.openBrowser(task.id) }]),
         ...(ctx.attention?.items() ?? []).map((item): Need => ({ id: `need-${item.id}`, icon: 'clock', title: item.title, detail: item.detail, asked: '', when: item.when === '' ? '' : `Due ${item.when}`, open: () => lead(ctx, 'schedule', attentionId(item.id)) })),

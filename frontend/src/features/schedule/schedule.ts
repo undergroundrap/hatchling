@@ -1,9 +1,9 @@
 import type { AppContext } from '../../app/context.js';
-import { listStanding } from '../connection/standing.js';
+import { isConnected, listStanding } from '../connection/standing.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, toggle } from '../../components/ui.js';
-import { attentionSection, attentionUnread, healthPill, isUnreadSaid } from '../context/schedules.js';
+import { attentionSection, attentionUnread, healthPill, isUnreadSaid, schedulerOff } from '../context/schedules.js';
 import { liveNotifications } from '../notifications/notifications.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
 const KEEPS_RUNNING_SAID = 'Keeps running while Hatchling is paused for your being away.';
@@ -26,18 +26,20 @@ export function keepsRunningNote(ctx: AppContext, id: string): HTMLElement | nul
     return ctx.attention?.keepsRunning?.(id) === true ? h('p', { class: 'text-small muted' }, KEEPS_RUNNING_SAID) : null;
 }
 export function renderSchedule(ctx: AppContext): HTMLElement {
-    const page = h('div', { class: 'page schedule-page reading-wide', 'data-scroll': 'schedule' }, h('header', { class: 'page-header' }, h('h1', {}, 'Scheduled work'), button('New schedule', () => createJob(ctx), { icon: 'plus', variant: 'primary' })), h('p', { class: 'page-intro muted' }, 'A clear time, a useful result, and a stopping point.'), ctx.state.mode === 'live' ? null : tabs([{ id: 'all', label: 'All work' }, { id: 'time', label: 'Time-based' }, { id: 'hook', label: 'Event hooks' }], ctx.ui.scheduleFilter, (id) => { ctx.ui.scheduleFilter = id; ctx.render(); }));
+    // Said of now: without a connection the page says that instead.
+    const off = isConnected(ctx) ? schedulerOff(ctx) : null;
+    const page = h('div', { class: 'page schedule-page reading-wide', 'data-scroll': 'schedule' }, h('header', { class: 'page-header' }, h('h1', {}, 'Scheduled work'), off === null ? button('New schedule', () => createJob(ctx), { icon: 'plus', variant: 'primary' }) : null), h('p', { class: 'page-intro muted' }, 'A clear time, a useful result, and a stopping point.'), ctx.state.mode === 'live' ? null : tabs([{ id: 'all', label: 'All work' }, { id: 'time', label: 'Time-based' }, { id: 'hook', label: 'Event hooks' }], ctx.ui.scheduleFilter, (id) => { ctx.ui.scheduleFilter = id; ctx.render(); }));
     const attention = attentionSection(ctx, 'page');
     const jobs = ctx.state.jobs.filter((job) => ctx.ui.scheduleFilter === 'all' || job.kind === ctx.ui.scheduleFilter);
     const port = ctx.attention;
     const listed = port?.listed?.() ?? 'read';
     // One the broker says it can't read is said among what needs the owner, with why: not twice.
-    const standing = port === undefined ? null : listStanding(ctx, { name: 'schedules', listed: isUnreadSaid(ctx) ? 'read' : listed, shown: jobs.length > 0, kind: 'ideas', again: () => port.retry?.() ?? Promise.resolve(false), detail: jobs.length ? 'These are the ones it last read.' : 'What’s scheduled isn’t shown until it can be read.' });
+    const standing = off ?? (port === undefined ? null : listStanding(ctx, { name: 'schedules', listed: isUnreadSaid(ctx) ? 'read' : listed, shown: jobs.length > 0, kind: 'ideas', again: () => port.retry?.() ?? Promise.resolve(false), detail: jobs.length ? 'These are the ones it last read.' : 'What’s scheduled isn’t shown until it can be read.' }));
     if (standing)
         page.append(standing);
     if (attention)
         page.append(attention);
-    const unread = attentionUnread(ctx);
+    const unread = attentionUnread(ctx, 'page');
     if (unread)
         page.append(unread);
     for (const job of jobs)
@@ -51,7 +53,8 @@ export function renderSchedule(ctx: AppContext): HTMLElement {
         empty.append(button('Schedule something', () => createJob(ctx), { id: 'schedule-first' }));
         page.append(empty);
     }
-    page.append(h('div', { class: 'notice muted' }, icon('clock', 20), ctx.state.mode === 'live' ? 'Hatchling runs these whether or not this page is open. Results arrive in your chat.' : 'Schedules are local fixtures. This frontend does not execute background work when the page is closed.'), ...(ctx.state.mode === 'live' ? [] : [button('Notification preferences', () => notificationPreferences(ctx), { icon: 'bell' })]));
+    if (off === null)
+        page.append(h('div', { class: 'notice muted' }, icon('clock', 20), ctx.state.mode === 'live' ? 'Hatchling runs these whether or not this page is open. Results arrive in your chat.' : 'Schedules are local fixtures. This frontend does not execute background work when the page is closed.'), ...(ctx.state.mode === 'live' ? [] : [button('Notification preferences', () => notificationPreferences(ctx), { icon: 'bell' })]));
     return page;
 }
 /** How often time-based work repeats, as the form offers it. */

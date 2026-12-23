@@ -6,6 +6,7 @@ import type { IconName, WebsiteGrant, WebsitePolicy } from '../../protocol/model
 import type { SettingsNavigation } from './settings-navigation.js';
 import { providerMark } from './connections.js';
 import { connectionNote, listStanding } from '../connection/standing.js';
+import { schedulerOff } from '../context/schedules.js';
 import type { KeptList } from '../../session/kept-lists.js';
 function navigationRow(label: string, count: number | null, action: () => void): HTMLElement {
     const node = h('button', { type: 'button', class: 'reference-setting-row permission-navigation' }, h('span', { class: 'setting-row-copy' }, label), count === null ? null : h('span', { class: 'permission-count' }, String(count)), icon('chevron', 16));
@@ -28,7 +29,7 @@ function scheduledStanding(ctx: AppContext): HTMLElement | null {
     if (port?.listed === undefined)
         return null;
     const shown = ctx.state.jobs.length > 0;
-    return connectionNote(ctx, shown || port.listed() === 'read', 'reconnect-settings') ?? listStanding(ctx, { name: 'schedules', listed: port.listed(), shown, kind: 'ideas', again: () => port.retry?.() ?? Promise.resolve(false), id: 'retry-settings-schedules', detail: shown ? 'These are the ones it last read.' : 'What’s scheduled isn’t shown until it can be read.' });
+    return connectionNote(ctx, shown || port.listed() === 'read', 'reconnect-settings') ?? schedulerOff(ctx) ?? listStanding(ctx, { name: 'schedules', listed: port.listed(), shown, kind: 'ideas', again: () => port.retry?.() ?? Promise.resolve(false), id: 'retry-settings-schedules', detail: shown ? 'These are the ones it last read.' : 'What’s scheduled isn’t shown until it can be read.' });
 }
 export function permissionsTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     if (nav.detail === 'websites')

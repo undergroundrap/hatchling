@@ -3,7 +3,8 @@
  * revision and scope, deduplicate attempts, and persist decisions server-side.
  * Neither an optimistic click nor a lost response is an approval. */
 export type ApprovalDecision = 'once' | 'task' | 'day' | 'always' | 'deny';
-export type ApprovalStatus = 'pending' | 'allowed-once' | 'allowed-task' | 'allowed-day' | 'allowed-always' | 'denied' | 'expired' | 'cancelled';
+/** `decided`: it was, and how isn't known. */
+export type ApprovalStatus = 'pending' | 'allowed-once' | 'allowed-task' | 'allowed-day' | 'allowed-always' | 'denied' | 'expired' | 'cancelled' | 'decided';
 /** One field of what a request asks, and who stated it: the broker resolved it, or the agent wrote it. */
 export interface ReviewField {
     readonly label: string;
@@ -63,6 +64,8 @@ export interface ApprovalAttempt {
 export interface ApprovalResult {
     readonly state: 'accepted' | 'rejected' | 'unknown';
     readonly detail: string;
+    /** This answer was rejected because the request was decided before it came: something may have been done for that decision. */
+    readonly isDecided?: true;
 }
 export type ApprovalScenario = 'network' | 'multiple' | 'batch' | 'expired' | 'failed' | 'unknown' | 'lapsed';
 export interface TaskApprovalPort {

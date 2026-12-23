@@ -1005,6 +1005,7 @@ test('with no record of an answer that may still be on its way over the connecti
     answer(transport, transport.sent.filter(frame => frame.action?.action === 'list_decisions').at(-1).request_id, { result: 'decisions', decisions: [] });
     await checked;
     assert.equal(review.state('late').detail, 'Hatchling has no record of your answer. If you answer again, only one counts.');
+    const asksOf = ({ sent }) => sent.filter(frame => frame.action?.action === 'list_decisions').length, asks = asksOf(transport);
     // Answered again, the other way; the first gets there before it.
     const second = review.respond(review.pending()[0], 'deny');
     await flush();
@@ -1013,6 +1014,8 @@ test('with no record of an answer that may still be on its way over the connecti
     answer(transport, press.request_id, { result: 'decision_rejected', confirmation_id: 'late', reason: 'already_decided' });
     await second;
     assert.deepEqual([stands(adapter)['late'], review.state('late')], [['allowed-once', undefined], undefined], 'the card says which');
+    assert.deepEqual(review.notices().map(({ isDecided, known }) => [isDecided, known]), [[true, 'allowed-once']], 'and so does what’s said of the second answer');
+    assert.equal(asksOf(transport), asks, 'nothing more to ask');
     review.dispose();
 });
 test('a request that isn’t offered again is in doubt once all is in, also when nothing newer comes: a broker that started again, with lower numbers or without a word', async (t) => {
@@ -2140,7 +2143,7 @@ test('the broker\'s answers to a decision map to what the person sees', async ()
         [{ result: 'decision_rejected', confirmation_id: 'confirm-1', reason: 'expired' }, 'rejected', /expired/, 'expired'],
         [{ result: 'decision_rejected', confirmation_id: 'confirm-1', reason: 'unknown' }, 'rejected', /no longer has this request/, 'cancelled'],
         [{ result: 'decision_rejected', confirmation_id: 'confirm-1', reason: 'stale_revision' }, 'rejected', /changed after it was shown/, 'pending'],
-        [{ result: 'decision_rejected', confirmation_id: 'confirm-1', reason: 'already_decided' }, 'rejected', /already decided/, 'pending'],
+        [{ result: 'decision_rejected', confirmation_id: 'confirm-1', reason: 'already_decided' }, 'rejected', /already decided, so this answer changed nothing/, 'decided'],
         [{ result: 'refused', reason: 'not_connected' }, 'rejected', /not connected to its broker/, 'pending'],
         [{ result: 'refused', reason: 'bad_request' }, 'rejected', /could not read the decision/, 'pending'],
         [{ result: 'refused', reason: 'unavailable' }, 'rejected', /cannot take decisions/, 'pending'],
@@ -2210,6 +2213,26 @@ test('an answer to a request the broker closed under it is told as undecided, wh
         assert.equal(adapter.taskApprovals.getSnapshot()[0].status, 'expired');
         review.dispose();
     }
+});
+test('one the broker says was decided doesn’t wait any more, though it kept no record: how isn’t known, and is said once it is', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(confirmation(1, 1));
+    const review = new ApprovalReview(adapter.taskApprovals, () => { }, 60000);
+    const listed = () => transport.sent.filter(frame => frame.action?.action === 'list_decisions'), before = listed().length;
+    const answering = review.respond(review.pending()[0], 'deny');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'decision_rejected', confirmation_id: 'confirm-1', reason: 'already_decided' });
+    await answering;
+    const stands = () => [review.pending().length, adapter.taskApprovals.getSnapshot()[0].status, review.notices().map(({ isDecided, known }) => [isDecided, known])];
+    assert.deepEqual(stands(), [0, 'decided', [[true, undefined]]]);
+    // The broker is asked what it kept: nothing, and then how it was decided.
+    assert.equal(listed().length, before + 1);
+    answer(transport, listed().at(-1).request_id, { result: 'decisions', decisions: [] });
+    await flush();
+    assert.deepEqual(stands(), [0, 'decided', [[true, undefined]]]);
+    transport.deliver(sampleEvent(2, 2, { kind: 'confirmation_decided', confirmation_id: 'confirm-1', revision: 1, decision: 'approve' }));
+    assert.deepEqual(stands(), [0, 'allowed-once', [[true, 'allowed-once']]], 'the owner said no: they’re told that the yes counts');
+    review.dispose();
 });
 test('a request says until when it waits, in the words of the day it was offered', () => {
     assert.equal(expiryWords('2026-10-07T09:10:00Z', '2026-10-07T09:00:00Z'), '09:10');

@@ -46,13 +46,17 @@ class FakeSchedules {
     /** How the list was last read, what reading it again makes of it, and how often it was. */
     known = 'read';
     then = 'read';
+    /** Whether all that's read with them could be. */
+    isWhole = true;
     retries = 0;
     summaries() { return this.list; }
     listed() { return this.known; }
+    off = false;
+    isOff() { return this.off; }
     retry() {
         this.retries++;
         this.known = this.then;
-        return Promise.resolve(this.known === 'read');
+        return Promise.resolve(this.isWhole);
     }
     make(op) {
         this.made.push(op);
@@ -198,12 +202,21 @@ test('without the schedules the prompt isn\'t known: that\'s said, and nothing i
         assert.equal((await live.save('What moved.', '08:30')).ok, false);
     }
 });
+test('where Hatchling runs no scheduled work, that’s how the schedules stand, not that they couldn’t be read', async () => {
+    const { client, live, schedules } = surface([feed([])]);
+    Object.assign(schedules, { off: true, known: 'failed', list: [daily('sch-1')] });
+    client.set('ready');
+    await flush();
+    assert.deepEqual(live.current(), { kind: 'read', schedules: 'off', setup: null, writing: false });
+});
 test('asking for the feed again reads the posts, and the schedules when they aren\'t known; whether both could be is told', async () => {
     const { client, live, schedules } = surface([feed([]), feed([]), feed([]), { kind: 'unsent', detail: 'Not connected.' }]);
     schedules.known = 'failed';
     schedules.then = 'failed';
     assert.equal(await live.retry(), false);
     schedules.then = 'read';
+    // The prompt is known then, though what waits for the owner may not be: that isn't on this page.
+    schedules.isWhole = false;
     // Asked for twice at once, the posts are read once.
     assert.deepEqual(await Promise.all([live.retry(), live.retry()]), [true, true]);
     assert.deepEqual([client.sent.length, schedules.retries], [2, 2]);

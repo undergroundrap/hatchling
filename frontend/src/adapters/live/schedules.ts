@@ -302,6 +302,9 @@ export class LiveSchedules implements AttentionPort {
     named(): ScheduleNames {
         return this.#named;
     }
+    isOff(): boolean {
+        return this.#named === 'off';
+    }
     /** The same, as the broker listed them. */
     summaries(): readonly ScheduleSummary[] {
         return this.#summaries;
@@ -312,7 +315,7 @@ export class LiveSchedules implements AttentionPort {
     }
     async retry(): Promise<boolean> {
         await this.#reading.join(() => this.refresh());
-        return this.#listed === 'read' && !this.#unread.hooks;
+        return this.#listed === 'read' && !this.#unread.hooks && this.#missing.length === 0;
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;
