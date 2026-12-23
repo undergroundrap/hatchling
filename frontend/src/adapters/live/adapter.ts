@@ -138,6 +138,7 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly #agentFiles: LiveAgentFiles;
     readonly #listeners = new Set<() => void>();
     #settings: Settings = { ...SETTINGS, ...rememberedPreferences() };
+    #isOpen = false;
     #clock = '';
     #revision = 0;
     #serial = 0;
@@ -183,7 +184,13 @@ export class LiveAdapter implements ProtocolAdapter {
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
         this.#snapshot = this.#build();
         // Registered first, so the snapshot is current before any view hears of a change.
-        this.#client.subscribe(() => this.#publish());
+        this.#client.subscribe(() => {
+            const isOpen = this.#client.connection().kind === 'ready';
+            if (isOpen && !this.#isOpen)
+                this.#surfaces.reopened();
+            this.#isOpen = isOpen;
+            this.#publish();
+        });
         this.#client.connect();
     }
     getSnapshot(): DeepReadonly<AppState> {
@@ -434,6 +441,8 @@ export class LiveAdapter implements ProtocolAdapter {
                 return undefined;
             case 'chat_message':
                 this.#chats.apply(body, event.ts);
+                if (body.author === 'user')
+                    this.#inbox.told(body.chat_id, this.#surfaces.turn() !== 'idle');
                 this.#activity.chat(body, event.ts);
                 this.#memory.observe(event);
                 this.#usage.observe(body);

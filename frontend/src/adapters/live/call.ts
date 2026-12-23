@@ -39,6 +39,7 @@ const ENDED: Readonly<Record<CallOver, string>> = {
     long_silence: 'The call ended: nobody had said anything for ten minutes.',
     too_long: 'The call ended: one lasts an hour at most. You can call again.',
 };
+const START = { action: 'start_call', chat_id: wireChat(MAIN_CHAT) } as const;
 /** A call, from the owner asking for it. */
 interface Calling {
     /** The broker's id for it, once it started. */
@@ -102,6 +103,12 @@ export class LiveCall implements CallPort {
     start(): void {
         if (this.#sound === undefined || this.#calling !== undefined)
             return;
+        // Before the owner is asked for the microphone.
+        const why = this.#client.held(START);
+        if (why !== '') {
+            this.#show({ kind: 'over', detail: why, asked: false });
+            return;
+        }
         const calling: Calling = { id: undefined, seq: 0, waiting: 0, behind: false, hushing: 0, unmuting: false };
         this.#calling = calling;
         this.#show(ASKING);
@@ -123,7 +130,7 @@ export class LiveCall implements CallPort {
         await this.#asked;
         if (calling !== this.#calling)
             return;
-        const asked = this.#client.request(this.#nextId(), { action: 'start_call', chat_id: wireChat(MAIN_CHAT) });
+        const asked = this.#client.request(this.#nextId(), START);
         this.#asked = asked;
         const reply = await asked;
         const started = reply.kind === 'answered' && reply.result.result === 'call_started' ? reply.result.call_id : undefined;
@@ -143,7 +150,7 @@ export class LiveCall implements CallPort {
     /** Why `reply` isn't what was asked for. */
     #why(reply: Reply): string {
         if (reply.kind !== 'answered')
-            return reply.kind === 'unsent' ? REFUSED.not_connected : CUT_OFF;
+            return reply.kind === 'unknown' ? CUT_OFF : reply.held === true ? reply.detail : REFUSED.not_connected;
         if (reply.result.result === 'call_refused')
             return NOT_STARTED[reply.result.reason];
         return reply.result.result === 'refused' ? REFUSED[reply.result.reason] : 'Hatchling answered with something else, so the call ended.';

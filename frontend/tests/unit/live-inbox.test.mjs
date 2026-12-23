@@ -494,3 +494,32 @@ test('a send says which message its file came as, and one that hasn\'t begun can
     lost.transport.deliver(fileIn({ message_id: 'file-1' }));
     assert.equal(lost.inbox.placed(id), 'file-1');
 });
+test('what was missed is in once the list asked for on this connection is answered, and not by one asked for before', async () => {
+    const { transport, inbox } = connected(() => undefined);
+    const answer = frame => transport.deliver({ type: 'action_result', request_id: frame.request_id, result: { result: 'inbox', files: [] } });
+    const asked = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'list_inbox');
+    assert.equal(inbox.caughtUp(), false);
+    answer(asked()[0]);
+    await settle();
+    assert.equal(inbox.caughtUp(), true);
+    // Asked again by the page as the connection goes and comes back at once.
+    void inbox.refresh();
+    transport.drop();
+    assert.equal(inbox.caughtUp(), false);
+    await settle();
+    assert.equal(inbox.caughtUp(), false);
+});
+test('a file is untold until a run starts with something the owner says', async () => {
+    const { transport, inbox } = connected();
+    const say = (id, author) => transport.deliver(sampleEvent(++seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: id, author, text: 'Words' }));
+    const agent = state => transport.deliver(sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' }));
+    transport.deliver(fileIn({ message_id: 'file-7' }));
+    assert.deepEqual([inbox.untold('main'), inbox.untold('other')], [['file-7'], []]);
+    say('m1', 'agent');
+    agent('working');
+    say('m2', 'user');
+    assert.deepEqual(inbox.untold('main'), ['file-7'], 'it joined a run that was told nothing of it');
+    agent('idle');
+    say('m3', 'user');
+    assert.deepEqual(inbox.untold('main'), []);
+});

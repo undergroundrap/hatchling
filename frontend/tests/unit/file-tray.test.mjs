@@ -6,7 +6,12 @@ import assert from 'node:assert/strict';
 globalThis.requestAnimationFrame = () => 0;
 // The app's waits for an answer don't keep the test going once it's done.
 const realTimeout = globalThis.setTimeout;
-globalThis.setTimeout = (...given) => realTimeout(...given).unref();
+/** What's asked to run later, and after how long. */
+const later = [];
+globalThis.setTimeout = (run, ms, ...given) => {
+    later.push({ run, ms });
+    return realTimeout(run, ms, ...given).unref();
+};
 const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
@@ -58,6 +63,10 @@ function app(options = {}) {
                 return { result: 'inbox_file_removed', name: action.name };
             case 'list_inbox':
                 return { result: 'inbox', files: inbox.map(name => ({ name, bytes: 3 })) };
+            case 'keep_going':
+            case 'start_call':
+                order.push(action.action);
+                return action.action === 'start_call' ? { result: 'call_started', call_id: 'call-1' } : { result: 'message_accepted', message_id: 'going' };
             case 'send_message':
                 if (options.message?.() !== undefined)
                     return options.message();
@@ -93,7 +102,7 @@ function app(options = {}) {
     const drafts = new Map();
     const saved = chatId => drafts.get(chatId) ?? '';
     const context = {
-        ui, delivery, toast: message => toasts.push(message), endOfChat() { },
+        ui, delivery, call: options.call, toast: message => toasts.push(message), endOfChat() { },
         get state() { return adapter.getSnapshot(); },
         completeQueuedDraft: (chatId, text) => {
             if (chatId === ui.chatId)
@@ -185,9 +194,13 @@ test('a file whose end wasn’t confirmed stops the message, and is never sent a
     one.send('Read it');
     await flush();
     assert.deepEqual([one.tray.stop('main'), one.tray.sends('main')[0].state, one.tray.hasFiles('main')], ['failed', 'unknown', false]);
-    assert.equal(one.send('Read it'), false, 'the message goes by itself');
+    assert.equal(one.send('Read it'), true, 'it may be in, and hold a secret: the owner’s word is waited for');
     await flush();
-    assert.deepEqual(one.order, ['begin a.txt']);
+    assert.deepEqual([one.tray.stage('main'), one.tray.secrets('main'), one.tray.unsure('main').map(send => send.name)], ['secret', [], ['a.txt']]);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order, one.tray.sends('main').length], [['begin a.txt', 'message Read it'], 1]);
+    assert.equal(one.send('And this'), false, 'once said of it, it stops nothing');
 });
 test('a file too large is said at once, isn’t beside the message, and doesn’t stop it', async () => {
     const one = app();
@@ -303,6 +316,7 @@ test('held back, files that haven’t begun are beside the message again, and on
 });
 test('a message changed while its files go isn’t sent, and one from a chat that isn’t open is', async () => {
     const one = app({ isHeld: action => action.action === 'end_file_in' });
+    await flush();
     one.tray.add('main', [file('a.txt')]);
     one.send('First words');
     one.ui.draft = 'First words\nAbout this post';
@@ -485,7 +499,8 @@ test('a message in the outbox waits for the owner’s word too, and goes on by i
         assert.equal(one.tray.stage('main'), 'secret', 'it’s held back in the outbox, not here');
         assert.equal(one.send('Third'), false, 'it goes after the one that waits');
         assert.equal(one.tray.add('main', [file('b.txt')]), true);
-        assert.deepEqual([one.send('With a file'), one.tray.stop('main')], [true, 'blocked']);
+        assert.deepEqual([one.send('With a file'), one.tray.stop('main')], [true, 'asked']);
+        assert.match(one.toasts.at(-1), /the question is above the message box/u);
         if (end === 'anyway')
             one.tray.anyway();
         else if (end === 'removed')
@@ -511,7 +526,7 @@ test('a message that failed isn’t sent again past a secret given since', async
     assert.deepEqual([one.tray.stage('main'), one.order.includes('message First'), one.delivery.entries('main')[0].phase], ['secret', false, 'queued']);
     one.tray.anyway();
     await flush();
-    assert.deepEqual([one.tray.stage('main'), one.delivery.entries('main')[0].phase === 'queued'], [null, false], 'it’s let go on');
+    assert.deepEqual([one.tray.stage('main'), one.order.at(-1)], [null, 'message First'], 'it’s let go on');
 });
 test('a connection lost after a file went in is said with the next message, once, though nothing was on its way', async () => {
     const one = app();
@@ -591,7 +606,7 @@ test('a message waiting for its files doesn’t go into a new conversation, whoe
             one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'new-1', author: 'system', text: 'New conversation. The agent is given nothing said before this.' });
         one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
         await flush();
-        assert.deepEqual([one.tray.stop('main'), one.ui.draft, one.order.at(-1), one.toasts], ['conversation', 'Read it', 'placed a.txt', ['You asked for a new conversation, so your message hasn’t been sent. It’s still here.']]);
+        assert.deepEqual([one.tray.stop('main'), one.ui.draft, one.order.at(-1), one.toasts], ['conversation', 'Read it', 'placed a.txt', ['A new conversation was started, so your message hasn’t been sent. It’s still here.']]);
     }
 });
 test('leaving the page is warned of while a file would be lost with it', async () => {
@@ -627,6 +642,324 @@ test('the owner is told of the question when they aren’t looking at its chat, 
         assert.equal(one.tray.stage('main'), 'secret');
         await one.inbox.remove('0001-secret-1.txt');
         assert.equal(one.toasts.length, count, JSON.stringify(where));
-        assert.ok(one.toasts.every(words => /waits in the chat for your word/u.test(words)));
+        assert.ok(one.toasts.every(words => /^Your message waits for your word, in the chat: a file/u.test(words)));
     }
+});
+const say = (one, id, author, text, fields = {}) => one.tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author, text, ...fields });
+/** One with a file that holds a secret in, and nothing sent after it. */
+async function held(options) {
+    const one = app(options);
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    assert.equal(one.tray.waits('main'), 'secret');
+    return one;
+}
+test('Keep going, a call, and a message sent any other way are held back like a message, and the owner is asked', async () => {
+    const presses = {
+        'keep_going': one => {
+            say(one, 'a1', 'agent', 'Some of it.', { run: 'run-1', out_of_steps: true });
+            const offer = one.adapter.getSnapshot().messages.find(message => message.kind === 'choice' && message.options.includes('Keep going'));
+            return one.adapter.execute({ type: 'message.choose', id: offer.id, option: 'Keep going' });
+        },
+        'message By another way': one => one.adapter.execute({ type: 'chat.send', chatId: 'main', text: 'By another way' }),
+    };
+    for (const [what, press] of Object.entries(presses)) {
+        const one = await held();
+        const before = one.order.length;
+        const refused = await press(one);
+        assert.equal(refused.ok, false);
+        assert.match(refused.message, /^Not yet: a file you gave Hatchling holds a secret.*above the message box\.$/u);
+        assert.deepEqual([one.order.length, one.tray.stage('main'), one.tray.asker('main'), one.tray.holdsBox('main')], [before, 'secret', 'press', false]);
+        one.tray.hold();
+        assert.equal(one.tray.stage('main'), null, 'not now');
+        assert.equal((await press(one)).ok, false);
+        assert.equal(one.tray.stage('main'), 'secret', 'asked again');
+        one.tray.anyway();
+        assert.equal(one.tray.stage('main'), null);
+        assert.equal(one.order.length, before, 'the owner presses it again: nothing goes by itself');
+        assert.equal((await press(one)).ok, true);
+        assert.equal(one.order.at(-1), what);
+    }
+    // What was pressed gives way to a message, which is asked about instead.
+    const one = await held();
+    await presses['message By another way'](one);
+    assert.equal(one.send('Read it'), true);
+    assert.deepEqual([one.tray.asker('main'), one.tray.holdsBox('main')], ['message', true]);
+});
+test('while a file is still going, nothing starts the agent, and nothing is asked', async () => {
+    const one = app({ isHeld: action => action.action === 'end_file_in' });
+    await flush();
+    one.delivery.enqueue('main', 'Zero', []);
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.delivery.enqueue('main', 'First', []);
+    await flush();
+    const refused = await one.adapter.execute({ type: 'chat.send', chatId: 'main', text: 'By another way' });
+    assert.match(refused.message, /^Not yet: a file is still going/u);
+    assert.equal(one.tray.stops('main', true), null, 'a call that’s on is still heard: a file that isn’t in is told to nobody');
+    assert.deepEqual([one.order, one.delivery.entries('main').at(-1).phase, one.tray.stage('main')], [['message Zero', 'begin secret.txt'], 'queued', 'files']);
+    one.go();
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main'), one.tray.asker('main')], ['placed secret.txt', 'secret', 'outbox'], 'then it’s asked about');
+    one.tray.anyway();
+    await flush();
+    assert.equal(one.order.at(-1), 'message First');
+});
+test('a message sent again waits for a file still going, and goes by itself once it’s in and holds no secret', async () => {
+    let isRefused = true;
+    const one = app({ isHeld: action => action.action === 'end_file_in', message: () => isRefused ? { result: 'refused', reason: 'unavailable' } : undefined });
+    one.delivery.enqueue('main', 'First', []);
+    await flush();
+    isRefused = false;
+    one.tray.add('main', [file('a.txt')]);
+    one.send('');
+    await flush();
+    one.delivery.retry(one.delivery.entries('main')[0].id);
+    await flush();
+    assert.deepEqual([one.order, one.delivery.entries('main')[0].phase], [['begin a.txt'], 'queued']);
+    one.go();
+    await flush();
+    assert.deepEqual(one.order.slice(1), ['placed a.txt', 'message First']);
+});
+test('after a reconnect nothing goes until what was missed is in: a secret given elsewhere stops it', async () => {
+    const options = {};
+    const one = app(options);
+    await flush();
+    one.drop();
+    await flush();
+    one.delivery.enqueue('main', 'Queued here', []);
+    options.isHeld = action => action.action === 'list_inbox';
+    one.reconnect();
+    await flush();
+    assert.deepEqual([one.order, one.tray.waits('main')], [[], 'history']);
+    assert.match((await one.adapter.execute({ type: 'chat.send', chatId: 'main', text: 'By another way' })).message, /^Not yet: the app is catching up/u);
+    one.files.push('0009-secret.txt');
+    one.tell({ kind: 'file_in', chat_id: 'local', message_id: 'file-9', name: 'secret.txt', placed_as: '0009-secret.txt', bytes: 3, holds_secret: true });
+    one.go();
+    await flush();
+    assert.deepEqual([one.order, one.tray.asker('main')], [[], 'outbox']);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual(one.order, ['message Queued here']);
+    // One told of long ago is told again, before the message that followed it: nothing's asked meanwhile.
+    const old = app(options);
+    old.go();
+    await flush();
+    old.drop();
+    await flush();
+    old.delivery.enqueue('main', 'Queued here', []);
+    options.isHeld = action => action.action === 'list_inbox';
+    old.reconnect();
+    old.files.push('0009-secret.txt');
+    old.tell({ kind: 'file_in', chat_id: 'local', message_id: 'file-9', name: 'secret.txt', placed_as: '0009-secret.txt', bytes: 3, holds_secret: true });
+    await flush();
+    assert.deepEqual([old.tray.stage('main'), old.tray.waits('main')], [null, 'history']);
+    say(old, 'after', 'user', 'Said after it');
+    old.go();
+    await flush();
+    assert.deepEqual([old.order, old.toasts], [['message Queued here'], []]);
+    // With nothing missed, it goes by itself.
+    const two = app({ isHeld: action => action.action === 'list_inbox' });
+    two.delivery.enqueue('main', 'Early', []);
+    await flush();
+    assert.deepEqual(two.order, []);
+    two.go();
+    await flush();
+    assert.deepEqual(two.order, ['message Early']);
+});
+/** One whose file with a secret had its end lost with the connection. */
+async function unsure() {
+    const options = { isHeld: action => action.action === 'end_file_in' };
+    const one = app(options);
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('Read');
+    await flush();
+    one.held.length = 0;
+    one.drop();
+    await flush();
+    options.isHeld = undefined;
+    assert.deepEqual([one.tray.sends('main')[0].state, one.tray.stop('main')], ['unknown', 'failed']);
+    assert.equal(one.send('Read'), true, 'not the outbox’s to send');
+    one.reconnect();
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.tray.unsure('main').map(send => send.name), one.order], ['secret', ['secret.txt'], ['begin secret.txt']]);
+    return one;
+}
+const isIn = (one, isSecret) => {
+    one.files.push('0001-secret.txt');
+    one.tell({ kind: 'file_in', chat_id: 'local', message_id: 'file-1', name: 'secret.txt', placed_as: '0001-secret.txt', bytes: 3, holds_secret: isSecret });
+};
+test('a file nobody knows is in is asked about, and then as what it turns out to be', async () => {
+    const secret = await unsure();
+    isIn(secret, true);
+    await flush();
+    assert.deepEqual([secret.tray.stage('main'), secret.tray.unsure('main'), secret.tray.secrets('main').length], ['secret', [], 1]);
+    const plain = await unsure();
+    isIn(plain, false);
+    await flush();
+    assert.equal(plain.order.at(-1), 'message Read', 'it holds none: there’s nothing to ask');
+    const away = await unsure();
+    away.tray.remove(away.tray.sends('main')[0].id);
+    away.tray.step();
+    await flush();
+    assert.deepEqual([away.tray.stop('main'), away.ui.draft, away.order], ['dismissed', 'Read', ['begin secret.txt']], 'taking its card away is no word on it');
+    // Allowed before it was known, it's the same file since.
+    const allowed = await unsure();
+    allowed.tray.anyway();
+    allowed.tray.hold();
+    await flush();
+    isIn(allowed, true);
+    await flush();
+    assert.equal(allowed.tray.waits('main'), null);
+});
+test('a message said into a run already working tells the agent of no file: it’s kept for the next', async () => {
+    const one = app({ isLong: true });
+    one.delivery.enqueue('main', 'M1', []);
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    say(one, 't2', 'user', 'From a call, or another tab');
+    await flush();
+    assert.equal(one.tray.waits('main'), 'secret');
+    one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
+    say(one, 't3', 'user', 'Another, that starts a run');
+    await flush();
+    assert.equal(one.tray.waits('main'), null);
+});
+test('after a loss the chat’s order says nothing: what it tells again after a file isn’t a message sent since', async () => {
+    const one = await held();
+    one.drop();
+    await flush();
+    one.reconnect();
+    say(one, 'r1', 'user', 'Said long before');
+    say(one, 'r2', 'agent', 'And answered');
+    await flush();
+    assert.equal(one.tray.waits('main'), 'secret');
+    one.send('Go on');
+    assert.equal(one.tray.stop('main'), 'lost');
+    one.send('Go on');
+    await flush();
+    assert.equal(one.tray.stage('main'), 'secret');
+    one.tray.anyway();
+    await flush();
+    assert.equal(one.order.at(-1), 'message Go on');
+});
+test('once allowed, a file isn’t asked about again, after a loss either', async () => {
+    const one = await held({ isLate: true });
+    one.drop();
+    await flush();
+    one.reconnect();
+    await flush();
+    one.send('Read');
+    one.send('Read');
+    await flush();
+    one.tray.anyway();
+    await flush();
+    one.delivery.enqueue('main', 'Next', []);
+    await flush();
+    assert.deepEqual([one.order.slice(-2), one.tray.stage('main')], [['message Read', 'message Next'], null]);
+});
+test('a message taken whose word never came is waited for a moment, not for good', async () => {
+    const now = Date.now;
+    try {
+        for (const kind of ['chat.send', 'chat.attach']) {
+            const one = app({ isLate: true });
+            await flush();
+            if (kind === 'chat.attach')
+                one.delivery.port.send = () => {
+                    one.tell({ kind: 'attachment', chat_id: 'local', message_id: 'att-1', author: 'user', text: 'Plan', artifact_id: 'art-1', revision: 1 });
+                    say(one, 'since', 'agent', 'Got it.');
+                    return Promise.resolve({ state: 'accepted', messageId: 'att-1' });
+                };
+            one.delivery.enqueue('main', kind === 'chat.send' ? 'First' : '', kind === 'chat.send' ? [] : ['art-1']);
+            await flush();
+            one.tray.add('main', [file('a.txt')]);
+            later.length = 0;
+            one.send('Second');
+            await flush();
+            if (kind === 'chat.attach') {
+                assert.equal(one.tray.stage('main'), null, 'the chat shows it, and what was said after it');
+                continue;
+            }
+            assert.equal(one.tray.stage('main'), 'answer');
+            const wake = later.filter(({ ms }) => ms === 5000);
+            assert.equal(wake.length, 1, 'once, however often it’s looked at');
+            Date.now = () => now() + 5000;
+            wake[0].run();
+            await flush();
+            assert.equal(one.order.at(-1), 'message Second');
+            Date.now = now;
+        }
+    }
+    finally {
+        Date.now = now;
+    }
+});
+test('an old conversation’s start, told again with the history, stops no message', async () => {
+    const one = app();
+    const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');
+    start('n1');
+    await flush();
+    one.drop();
+    await flush();
+    one.tray.add('main', [file('a.txt')]);
+    one.send('Look');
+    one.reconnect();
+    start('n1-again');
+    await flush();
+    assert.deepEqual([one.order, one.toasts], [['begin a.txt', 'placed a.txt', 'message Look'], []]);
+});
+test('what the agent was doing before the connection was lost isn’t waited for: a broker that started again says nothing of it', async () => {
+    const one = app({ isLong: true });
+    one.delivery.enqueue('main', 'M1', []);
+    await flush();
+    assert.equal(one.adapter.getSnapshot().turn, 'working');
+    one.drop();
+    await flush();
+    one.reconnect();
+    say(one, 'n', 'system', 'Hatchling started again.');
+    say(one, 'since', 'agent', 'Kept.');
+    await flush();
+    one.tray.add('main', [file('a.txt')]);
+    one.send('M2');
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main')], ['message M2', null]);
+});
+test('a step heard after a reconnect says the agent works still, and one heard late, after it was said to be done, doesn’t', async () => {
+    const one = app();
+    const turn = () => one.adapter.getSnapshot().turn;
+    const step = () => one.tell({ kind: 'agent_step', tool: null, tokens: 9 });
+    one.tell({ kind: 'agent_status', state: 'working', detail: '' });
+    one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
+    step();
+    assert.equal(turn(), 'idle');
+    one.tell({ kind: 'agent_status', state: 'working', detail: '' });
+    one.drop();
+    one.reconnect();
+    assert.equal(turn(), 'idle');
+    step();
+    assert.equal(turn(), 'working');
+    one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
+    step();
+    assert.equal(turn(), 'idle');
+});
+test('a call that’s on is asked about, while it’s on', async () => {
+    let view = { kind: 'on', phase: 'listening', muted: false, unsent: null };
+    const one = app({ call: { takes: chatId => chatId === 'main', current: () => view } });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    assert.deepEqual([one.tray.asker('main'), one.tray.holds], ['call', false]);
+    one.tray.hold();
+    assert.equal(one.tray.asker('main'), 'call', 'its way out is ending the call');
+    assert.equal(one.tray.stops('main', true), 'secret');
+    view = { kind: 'none' };
+    one.tray.step();
+    assert.deepEqual([one.tray.stage('main'), one.tray.stops('main', true)], [null, 'secret']);
 });

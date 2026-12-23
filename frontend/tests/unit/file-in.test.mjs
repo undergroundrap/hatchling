@@ -66,6 +66,7 @@ function stand(overrides = {}) {
         retry: id => asked.push(['retry', id]),
         dismiss: id => asked.push(['dismiss', id]),
         given: () => undefined,
+        untold: () => [], caughtUp: () => true, guard() { },
         current: () => ({ kind: 'unread' }),
         refresh: () => { asked.push(['refresh']); return Promise.resolve(); },
         remove: name => { asked.push(['remove', name]); return Promise.resolve({ ok: true, message: 'Removed from the agent’s inbox.' }); },
@@ -103,7 +104,7 @@ test('only a live install offers a file, and only in the main chat', () => {
 /** An app whose files go through a tray, over `inbox`: what the tray needs, as `needs` says, is changed as the test goes. */
 function trayed(inbox = stand(), needs = {}) {
     const state = { connected: true, working: false, ...needs };
-    const tray = new FileTray({ chats: () => ['main'], untold: () => state.untold ?? [], taken: () => 0, queued: () => state.queued === true, conversation: () => '', resume() { }, asks() { }, inbox, connected: () => state.connected, working: () => state.working, draft: () => ctx.ui.draft.trim(), deliver: (chatId, words) => { inbox.asked.push(['message', chatId, words]); return true; }, changed() { }, stopped() { } });
+    const tray = new FileTray({ caughtUp: () => state.caughtUp !== false, calling: () => state.calling === true, chats: () => ['main'], untold: () => state.untold ?? [], taken: () => 0, queued: () => state.queued === true, conversation: () => '', resume() { }, asks() { }, inbox, connected: () => state.connected, working: () => state.working, draft: () => ctx.ui.draft.trim(), deliver: (chatId, words) => { inbox.asked.push(['message', chatId, words]); return true; }, changed() { }, stopped() { } });
     const ctx = context(inbox, 'live', tray);
     return { ctx, tray, inbox, state };
 }
@@ -230,6 +231,37 @@ test('the note under the cards says where the files and the message are, and wha
     assert.ok(!inbox.asked.some(([what]) => what === 'message'));
     buttonNamed(drawn(ctx).note, 'Send now').fire('click');
     assert.deepEqual([inbox.asked.at(-1), drawn(ctx).note], [['message', 'main', 'Read these'], undefined]);
+});
+test('what waits says what it is: something pressed, and a call; and files nobody knows are in are said as that', () => {
+    const file = { name: 'a.txt', placedAs: '0001-a.txt', bytes: 1, holdsSecret: true, removed: false };
+    const lost = { id: 's1', chatId: 'main', name: 'b.txt', bytes: 1, state: 'unknown', detail: 'Not confirmed.' };
+    let sends = [];
+    const inbox = stand({ given: () => file, sends: () => sends });
+    const { ctx, tray, state } = trayed(inbox, { untold: ['file-1'] });
+    assert.equal(tray.stops('main', false), 'secret');
+    assert.match(words(drawn(ctx).note), /a\.txt.* holds a secret.*Nothing was started\. If you go on, press it again: Hatchling is told of the file/u);
+    assert.deepEqual(drawn(ctx).presses, ['Remove the file', 'Go on anyway', 'Not now']);
+    sends = [lost];
+    assert.match(words(drawn(ctx).note), /a\.txt.*b\.txt each hold a secret Hatchling keeps, or couldn’t be checked, or may be in the agent’s inbox without Hatchling having said so\./u);
+    state.untold = [];
+    file.removed = true;
+    assert.match(words(drawn(ctx).note), /b\.txt may be in the agent’s inbox: Hatchling didn’t say, nor whether it holds a secret\./u);
+    assert.deepEqual(drawn(ctx).presses, ['Go on anyway', 'Not now']);
+    buttonNamed(drawn(ctx).note, 'Not now').fire('click');
+    assert.equal(drawn(ctx).note, undefined);
+    state.calling = true;
+    tray.step();
+    assert.match(words(drawn(ctx).note), /In your call it hears only silence till you say\. Once it hears you again, Hatchling is told/u);
+    assert.deepEqual(drawn(ctx).presses, ['Go on anyway']);
+});
+test('while what was missed isn’t in yet, the message says it waits for that', () => {
+    const { ctx, tray, state } = trayed(stand(), { caughtUp: false });
+    tray.add('main', [new File(['a'], 'a.txt')]);
+    tray.send('main', '');
+    assert.equal(words(find(drawn(ctx).note, element => element.tagName === 'p')), 'Catching up with Hatchling. Your file goes once that’s done.');
+    state.caughtUp = true;
+    tray.step();
+    assert.equal(tray.stage('main'), null);
 });
 test('a message in the outbox is asked about where files are, and held back in the outbox only', () => {
     const file = { name: 'a.txt', placedAs: '0001-a.txt', bytes: 1, holdsSecret: true, removed: false };

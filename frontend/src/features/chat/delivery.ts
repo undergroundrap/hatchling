@@ -7,6 +7,8 @@ export interface OutboxItem {
     phase: PendingPhase | 'accepted';
     detail: string;
     messageId: string | null;
+    /** When the broker took it, by this computer's clock. */
+    acceptedAt?: number;
     checking: boolean;
     generation: number;
 }
@@ -16,7 +18,7 @@ const unknownDetail = 'Delivery is not confirmed. It may have arrived, so it wil
  * Serial per chat, independent across chats; never retry a dispatched unknown automatically. */
 export class ChatDelivery {
     readonly port: ChatSessionPort | undefined;
-    /** Whether what's queued in a chat waits for the owner's word on a file given to the agent (#612). */
+    /** Whether what's queued in a chat waits: for a file on its way to the agent, or the owner's word on one that's there (#612). */
     waits: (chatId: string) => boolean = () => false;
     private readonly items: OutboxItem[] = [];
     private readonly drafts = new Map<string, SavedDraft>();
@@ -347,6 +349,7 @@ export class ChatDelivery {
             return; // A late failure must not overwrite an authoritative acceptance.
         if (outcome.state === 'accepted') {
             item.phase = 'accepted';
+            item.acceptedAt = Date.now();
             item.messageId = outcome.messageId;
             item.detail = '';
         }

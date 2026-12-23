@@ -11,7 +11,7 @@ import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.
 import type { CommandResult } from '../../protocol/models.js';
 import type { FileSend, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
 import { isInboxName } from '../../session/inbox.js';
-import { MAIN_CHAT, wireChat } from './chat.js';
+import { MAIN_CHAT, appChat, wireChat } from './chat.js';
 /** A file the broker put in the inbox, as the stream says. */
 export type FileIn = Extract<UiEventBody, {
     kind: 'file_in';
@@ -139,6 +139,11 @@ export class LiveInbox implements InboxPort {
     readonly #given = new Map<string, Kept>();
     #state: InboxState = { kind: 'unread' };
     #ready = false;
+    /** Times the connection opened, and whether the list asked for since the last was answered. */
+    #opened = 0;
+    #caughtUp = false;
+    /** The files put that no run is told of yet, by the message that says each was, and its chat. */
+    readonly #untold = new Map<string, string>();
     #fresh = false;
     /** The read of the list under way, and whether another is wanted after it. */
     #reading: Promise<void> | null = null;
@@ -213,11 +218,34 @@ export class LiveInbox implements InboxPort {
         return this.#fresh;
     }
     /**
+     * Whether what was missed while the connection was down is in. The app asks
+     * for that, then for the list, and the broker takes them in order: but it
+     * writes the first beside its answer to the second, so this is likely, and
+     * not certain, until its welcome says how far the stream had come.
+     */
+    caughtUp(): boolean {
+        return this.#caughtUp;
+    }
+    untold(chatId: string): readonly string[] {
+        return [...this.#untold].flatMap(([id, chat]) => chat === chatId ? [id] : []);
+    }
+    /** The owner said something in the chat the broker calls `wire`: a run starts with it, told of the files put before, but for one that joins a run, as the agent was working. */
+    told(wire: string, isWorking: boolean): void {
+        if (!isWorking)
+            for (const id of this.untold(appChat(wire)))
+                this.#untold.delete(id);
+    }
+    guard(ask: (chatId: string, isSound: boolean) => string): void {
+        // A call is in the main chat.
+        this.#client.guard((wire, isSound) => ask(wire === null ? MAIN_CHAT : appChat(wire), isSound));
+    }
+    /**
      * The stream's word that a file was put: the chat shows it, and a send
      * not confirmed is settled by it. The client tells the app once the event
      * is applied; nothing is drawn from here.
      */
     observe(event: FileIn): void {
+        this.#untold.set(event.message_id, appChat(event.chat_id));
         this.#keep(event.message_id, { name: event.name, placedAs: event.placed_as, bytes: event.bytes, holdsSecret: event.holds_secret, removed: false });
         for (const send of this.#sends)
             if (send.uploadId === event.message_id)
@@ -249,7 +277,10 @@ export class LiveInbox implements InboxPort {
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;
+        const opened = this.#opened;
         const reply = await this.#client.request(this.#nextId(), { action: 'list_inbox' });
+        if (reply.kind === 'answered' && opened === this.#opened)
+            this.#caughtUp = true;
         if (reply.kind !== 'answered')
             this.#state = { kind: 'failed', detail: reply.detail };
         else if (reply.result.result === 'inbox') {
@@ -381,10 +412,12 @@ export class LiveInbox implements InboxPort {
     /** Read the inbox each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            this.#opened++;
             void this.refresh();
+        }
         if (!ready)
-            this.#fresh = false;
+            this.#fresh = this.#caughtUp = false;
         this.#ready = ready;
     }
 }

@@ -78,6 +78,12 @@ export interface InboxPort {
     dismiss(id: string): void;
     /** The file the chat's message `messageId` showed as put. */
     given(messageId: string): GivenFile | undefined;
+    /** The files put in `chatId` that no run is told of yet, by the message that says each was. */
+    untold(chatId: string): readonly string[];
+    /** Whether the app has heard what was said while it wasn't connected. */
+    caughtUp(): boolean;
+    /** Has `ask` say why nothing may start the agent in a chat now, or give it what's said in a call (`isSound`): asked by whatever would, wherever it was pressed. Empty when it may. */
+    guard(ask: (chatId: string, isSound: boolean) => string): void;
     current(): InboxState;
     /** Whether that list was read on this connection: not since it was lost, until it's read again. */
     fresh(): boolean;
