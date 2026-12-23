@@ -409,7 +409,7 @@ fn a_run_stays_listed_while_its_head_does() {
     }
     stuck.frees();
     assert_eq!(traces.forget_chat_before("local", 2000).unwrap(), 1);
-    assert_eq!(names(&traces), [String::new(); 0]);
+    assert_eq!(names(&traces), [""; 0]);
     assert_eq!(parts(&config), 0);
 }
 
