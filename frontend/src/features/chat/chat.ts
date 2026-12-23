@@ -28,6 +28,7 @@ import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
 import { button, emptyState, iconButton, menu, pill } from '../../components/ui.js';
 import { modelChip } from './model-chip.js';
+import { whySentBack } from './model-wait.js';
 import { purchaseCard } from './purchase-card.js';
 export function renderChat(ctx: AppContext): HTMLElement {
     const chat = ctx.state.chats.find((item) => item.id === ctx.ui.chatId);
@@ -403,6 +404,11 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const said = files.find(part => part.id === 'file-tray-note') ?? (wordless.hidden ? undefined : wordless);
         if (said !== undefined)
             input.setAttribute('aria-describedby', said.id);
+    }
+    const back = whySentBack(ctx);
+    if (back !== null) {
+        area.append(h('div', { class: 'composer-hint', id: 'sent-back', role: 'status' }, icon('warning', 14), h('span', {}, back)));
+        input.setAttribute('aria-describedby', [input.getAttribute('aria-describedby'), 'sent-back'].filter(Boolean).join(' '));
     }
     area.append(form);
     // The chat in view's own last answer (WO-056), never another chat's.

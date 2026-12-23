@@ -373,3 +373,15 @@ test('whoever listens is told of the connection until they stop', async (t) => {
     h.emit('offline');
     assert.equal(seen.length, told);
 });
+test('messages from before a reload, taken up while the model is being changed, are for that model too', async (t) => {
+    const command = { type: 'chat.send', chatId: 'main', text: 'kept' };
+    const h = cleanup(t, harness({ recovery: { version: 1, drafts: [], outbox: [{ id: 'old', batchId: 'old', command, phase: 'queued', detail: '' }] } }));
+    h.delivery.choosing = () => true;
+    h.delivery.resumeRecovered();
+    await tick();
+    assert.deepEqual(h.calls, []);
+    h.delivery.choosing = () => false;
+    assert.deepEqual(h.delivery.choiceEnded(false), [{ chatId: 'main', text: 'kept', files: [] }]);
+    await tick();
+    assert.deepEqual([h.calls, h.delivery.count('main')], [[], 0]);
+});

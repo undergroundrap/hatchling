@@ -51,6 +51,7 @@ function section(model, yes = true) {
     const port = {
         current: () => ({ kind: 'read', model }),
         refresh: () => Promise.resolve(),
+        settling: () => () => { },
         check: () => Promise.resolve({ kind: 'read', model }),
         choose: () => Promise.resolve({ ok: true, message: '' }),
         switchServer: (server, endpoint) => { switched.push([server, endpoint]); return Promise.resolve({ ok: true, message: 'Switched.' }); },

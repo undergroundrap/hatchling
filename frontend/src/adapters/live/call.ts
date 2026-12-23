@@ -141,7 +141,7 @@ export class LiveCall implements CallPort {
             return;
         }
         if (started === undefined) {
-            this.#over(calling, this.#why(reply), reply.kind === 'unsent' && reply.held === true);
+            this.#over(calling, this.#why(reply), reply.kind === 'unsent' && reply.held === 'file');
             return;
         }
         calling.id = started;
@@ -150,7 +150,7 @@ export class LiveCall implements CallPort {
     /** Why `reply` isn't what was asked for. */
     #why(reply: Reply): string {
         if (reply.kind !== 'answered')
-            return reply.kind === 'unknown' ? CUT_OFF : reply.held === true ? reply.detail : REFUSED.not_connected;
+            return reply.kind === 'unknown' ? CUT_OFF : reply.held !== undefined ? reply.detail : REFUSED.not_connected;
         if (reply.result.result === 'call_refused')
             return NOT_STARTED[reply.result.reason];
         return reply.result.result === 'refused' ? REFUSED[reply.result.reason] : 'Hatchling answered with something else, so the call ended.';

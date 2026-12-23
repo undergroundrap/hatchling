@@ -33,7 +33,7 @@ globalThis.FormData = class {
     get(name) { return held(findAll(this.form, element => element.getAttribute('name') === name)[0]); }
 };
 globalThis.requestAnimationFrame = () => 0;
-globalThis.document = { createElement: tag => new FakeElement(tag), createDocumentFragment: () => new FakeElement('fragment'), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: () => null, querySelectorAll: () => [], activeElement: null, body: null };
+globalThis.document = { createElement: tag => new FakeElement(tag), createDocumentFragment: () => new FakeElement('fragment'), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => ({ id }), querySelectorAll: () => [], activeElement: null, body: null };
 const { generalTab } = await import('../../dist/app/features/settings/general.js');
 const { generalReads } = await import('../../dist/app/features/settings/general-standing.js');
 const { securityTab } = await import('../../dist/app/features/settings/security.js');
@@ -74,7 +74,7 @@ function context(parts = {}, connection = { kind: 'ready', detail: '' }) {
         asked, state_: state,
         delivery: { connection, port: {}, reconnect() { } },
         state: { mode: 'live', settings: { theme: 'dark', accent: 'white', avatar: '', interfaceSize: 'comfortable' }, jobs: [] },
-        model: port('model', { check: () => Promise.resolve(state.model) }), setup: port('setup'), usage: port('usage'),
+        model: port('model', { check: () => Promise.resolve(state.model), settling: () => () => { } }), setup: port('setup'), usage: port('usage'),
         memoryDetails: { mode: () => state.mode, listed: () => state.listed, refused: () => state.refused, retry: () => { asked.push('memory'); return Promise.resolve(); } },
         dialogs: { closeAll() { }, confirm() { } }, toast() { }, navigate() { }, run: () => Promise.resolve({ ok: true }),
     };
@@ -497,6 +497,8 @@ test('while one change to the model is on its way none of the card\'s buttons ca
         choose(page, 'field-model', 'third');
         ask('switch-to-other')(draw());
         assert.equal(drawn.length, heard, 'Settings closed hears no more');
+        answerSwitch({ ok: true, message: 'Switched.' });
+        await settle();
     }
 });
 test('a model that changes between the reading and the sending, as far as the app knows, is sent nothing', async () => {

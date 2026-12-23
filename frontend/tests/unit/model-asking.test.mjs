@@ -7,12 +7,16 @@ import { askForModel, askToSwitch, askToThink, forgetUnsent, modelAsked, modelUn
 import { chipChoices } from '../../dist/app/features/chat/model-chip.js';
 const LOCAL = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], server: 'first', servers: [{ label: 'first', endpoint: 'http://127.0.0.1:11434/v1', name: 'gemma4:12b' }, { label: 'router', endpoint: 'https://openrouter.ai/api/v1', name: 'glm' }] };
 const ROUTER = { ...LOCAL, endpoint: 'https://openrouter.ai/api/v1', configured: 'glm', available: undefined, server: 'router', switched: true };
+/** The buttons on the page now. */
+const shownIds = new Set(['b']);
+globalThis.document = { getElementById: id => shownIds.has(id) ? { id } : null };
+const ROUTER_SERVER = LOCAL.servers[1];
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const answer = model => ({ kind: 'answered', result: { result: 'model', model } });
 /** The live model, read once as `LOCAL`; each request waits in `asked` until it's answered. */
 async function live() {
     const asked = [], toasts = [];
-    const client = { subscribe() { }, connection: () => ({ kind: 'ready' }), request: (_id, action) => new Promise(resolve => { asked.push({ action, answer: resolve }); }) };
+    const client = { subscribe() { }, connection: () => ({ kind: 'ready' }), hold: () => () => { }, request: (_id, action) => new Promise(resolve => { asked.push({ action, answer: resolve }); }) };
     const port = new LiveModel(client, () => { }, () => 'r');
     const ctx = { toast: (message, isFailed) => { toasts.push([message, isFailed]); }, render() { }, dialogs: { confirm: (title, description, confirmed) => { confirmed(); } } };
     const next = async (with_) => { asked.shift().answer(with_); await settle(); };
@@ -24,7 +28,7 @@ const from = { button: 'b', beside: true }, LET_GO = ['That wasn’t sent: anoth
 test('a switch agreed to while a choice is being checked isn\'t sent, so the choice never lands on the new server', async () => {
     const { port, ctx, shown, next, toasts, actions } = await live();
     const chosen = askForModel(ctx, port, shown, 'qwen3.5:9b', from);
-    assert.equal(await askToSwitch(ctx, port, 'router', 'https://openrouter.ai/api/v1', { ...from, button: 's' }), false);
+    assert.equal(await askToSwitch(ctx, port, ROUTER_SERVER, { ...from, button: 's' }), false);
     assert.equal(await askToThink(ctx, port, shown, 'high', { ...from, button: 't' }), false);
     assert.deepEqual(toasts, [LET_GO, LET_GO]);
     assert.deepEqual(actions(), [{ action: 'read_model' }]);
@@ -36,7 +40,7 @@ test('a switch agreed to while a choice is being checked isn\'t sent, so the cho
 });
 test('nor is a choice sent while a switch is on its way', async () => {
     const { port, ctx, shown, next, toasts, actions } = await live();
-    const switched = askToSwitch(ctx, port, 'router', 'https://openrouter.ai/api/v1', from);
+    const switched = askToSwitch(ctx, port, ROUTER_SERVER, from);
     assert.equal(await askForModel(ctx, port, shown, 'qwen3.5:9b', { ...from, button: 'c' }), false);
     assert.deepEqual(toasts, [LET_GO]);
     assert.deepEqual(actions().map(({ action }) => action), ['switch_model_server']);
@@ -83,6 +87,15 @@ test('why nothing was sent is said until the model is read again, the next press
         else
             forgetUnsent(port);
         assert.equal(modelUnsent(port), null, over);
+        if (over === 'pressed')
+            await next({ kind: 'unsent', detail: 'Not connected.' });
     }
+    // Settings closed, or on another section, while it was being read: a toast says it, as nothing is beside the button any more.
+    const { port, ctx, shown, next, toasts } = await live();
+    void askForModel(ctx, port, shown, 'qwen3.5:9b', from);
+    shownIds.delete('b');
+    await next({ kind: 'unsent', detail: 'Not connected.' });
+    shownIds.add('b');
+    assert.deepEqual([modelUnsent(port), toasts], [null, [['Nothing was sent, as Hatchling didn’t say which model it uses now. Try again once it answers.', true]]]);
     assert.deepEqual([modelAsked(undefined), modelUnsent(undefined)], [null, null]);
 });

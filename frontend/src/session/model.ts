@@ -73,6 +73,8 @@ export interface ModelPort {
     refresh(): Promise<void>;
     /** Read it again before a choice is sent, and say what came: what was read before stays when it can't be. */
     check(): Promise<ModelState>;
+    /** A choice sets out: what would start the agent waits until what this returns is called, with whether the choice was taken. */
+    settling(): (isTaken: boolean) => void;
     /** Use `name` from the next run on; null goes back to the installed model. */
     choose(name: string | null): Promise<CommandResult>;
     /** Switch to the server the operator set up named `server`, `first` back to the first (WO-066); `endpoint` is where the owner was told it answers, and the broker refuses a server that has moved since. */

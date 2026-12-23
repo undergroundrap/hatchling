@@ -7,10 +7,13 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, menu } from '../../components/ui.js';
 import type { IconName } from '../../protocol/models.js';
-import { onThisMachine, REASONING, THINKING, whereShort } from '../../session/model.js';
+import { onThisMachine, REASONING, whereShort } from '../../session/model.js';
 import type { ModelPort, ModelView, Reasoning } from '../../session/model.js';
-import { askForModel, askToSwitch, askToThink } from '../settings/model-asking.js';
+import { askForModel, askToSwitch, askToThink, modelAsked } from '../settings/model-asking.js';
+import type { ModelAsked } from '../settings/model-asking.js';
 import { inUse, otherServersOf, serverTitle, switchAsk, thinkingLabel } from '../settings/model.js';
+import { changingTo, modelWords } from './model-wait.js';
+const WAITS = 'Your next message waits until the model has changed.';
 /** The levels the menu offers; Settings has every one. */
 const OFFERED: readonly Reasoning[] = ['provider-default', 'disabled', 'low', 'medium', 'high'];
 /** A row of the menu. */
@@ -30,15 +33,19 @@ function thinks(model: ModelView): Reasoning {
 }
 /** The chip's words: the model, and how hard it thinks when that isn't left to it. */
 export function chipLabel(model: ModelView, name: string): string {
-    const level = thinks(model);
-    if (level === 'provider-default')
-        return name;
-    return `${name} · ${level === 'disabled' ? 'thinking off' : level === 'max' ? 'max' : THINKING[level]}`;
+    return modelWords(name, thinks(model));
 }
 /** What the chip says when it's pointed at: where the next message goes, and which model answered last when it was another. */
 export function chipTitle(model: ModelView, name: string, answered: string | null): string {
     const next = `Your next message goes to ${name}, ${whereShort(model.endpoint)}.`;
     return answered === null || answered === name ? next : `${next} The last answer was ${answered}’s.`;
+}
+/** What the chip says now, and what more when it's pointed at: the choice on its way, if one is, as the next message waits for it. */
+export function chipSays(model: ModelView, name: string, answered: string | null, asked: ModelAsked | null): {
+    readonly words: string;
+    readonly title: string;
+} {
+    return asked === null ? { words: chipLabel(model, name), title: chipTitle(model, name, answered) } : { words: changingTo(asked), title: WAITS };
 }
 /** The menu's rows: the server's models, the other servers, how hard the model thinks, and Settings. */
 export function chipChoices(ctx: AppContext, port: ModelPort, model: ModelView, name: string): ChipChoice[] {
@@ -53,7 +60,7 @@ export function chipChoices(ctx: AppContext, port: ModelPort, model: ModelView, 
     const servers = otherServersOf(model).map((server): ChipChoice => ({ label: `${serverTitle(model, server)}, ${whereShort(server.endpoint)}`, icon: onThisMachine(server.endpoint) ? 'laptop' : 'globe', action: () => {
             const ask = switchAsk(server);
             // To the server where the dialog said the words go, and only there.
-            ctx.dialogs.confirm(ask.title, ask.description, () => { void askToSwitch(ctx, port, server.label, server.endpoint, from).then(said); }, { label: 'Switch' });
+            ctx.dialogs.confirm(ask.title, ask.description, () => { void askToSwitch(ctx, port, server, from).then(said); }, { label: 'Switch' });
         } }));
     const level = thinks(model);
     const levels = model.endpoint === null ? [] : REASONING.filter(each => OFFERED.includes(each) || each === level).map((each): ChipChoice => ({ label: thinkingLabel(each), icon: 'check', checked: each === level, action: () => {
@@ -67,11 +74,13 @@ export function chipChoices(ctx: AppContext, port: ModelPort, model: ModelView, 
 export function modelChip(ctx: AppContext, answered: string | null): HTMLElement | null {
     const state = ctx.model?.current();
     const name = state?.kind === 'read' ? inUse(state.model) : null;
+    // On its way, a choice shows at once: the next message waits for it.
+    const asked = modelAsked(ctx.model);
     if (!ctx.model || state?.kind !== 'read' || name === null)
-        return answered === null ? null : button(answered, () => ctx.openSettings('general'), { variant: 'ghost', className: 'model-chip', title: `The model that answered: ${answered}. Change it in Settings.` });
-    const words = chipLabel(state.model, name);
+        return asked !== null ? button(changingTo(asked), () => ctx.openSettings('general'), { variant: 'ghost', className: 'model-chip', title: WAITS }) : answered === null ? null : button(answered, () => ctx.openSettings('general'), { variant: 'ghost', className: 'model-chip', title: `The model that answered: ${answered}. Change it in Settings.` });
+    const { words, title } = chipSays(state.model, name, answered, asked);
     const choices = chipChoices(ctx, ctx.model, state.model, name);
-    const details = menu(`Model: ${words}. Change it.`, choices);
+    const details = menu(asked === null ? `Model: ${words}. Change it.` : words, choices);
     // Named, so it stays open through the redraws of an answer being written.
     details.id = 'model-menu';
     details.classList.add('model-menu');
@@ -88,7 +97,6 @@ export function modelChip(ctx: AppContext, answered: string | null): HTMLElement
     });
     if (summary) {
         summary.setAttribute('aria-haspopup', 'menu');
-        const title = chipTitle(state.model, name, answered);
         summary.id = 'model-menu-trigger';
         summary.className = 'model-chip button ghost';
         summary.setAttribute('data-tooltip', title);

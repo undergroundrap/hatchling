@@ -15,7 +15,7 @@ function chip(model, yes = true) {
     const opened = [];
     let drawn = 0;
     const done = what => { sent.push(what); return Promise.resolve({ ok: what[1] !== 'refused', message: 'Said.' }); };
-    const port = { current: () => ({ kind: 'read', model }), check: () => Promise.resolve(port.current()), choose: name => done(['choose', name]), switchServer: (server, endpoint) => done(['switch', server, endpoint]), chooseReasoning: level => done(['think', level]) };
+    const port = { current: () => ({ kind: 'read', model }), check: () => Promise.resolve(port.current()), settling: () => () => { }, choose: name => done(['choose', name]), switchServer: (server, endpoint) => done(['switch', server, endpoint]), chooseReasoning: level => done(['think', level]) };
     const ctx = { toast: (message, failed) => toasts.push([message, failed]), render: () => { drawn++; }, openSettings: tab => opened.push(tab), dialogs: { confirm: (title, _description, confirmed, options) => {
                 asked.push([title, options.label]);
                 if (yes)

@@ -11,6 +11,15 @@ export interface OutboxItem {
     acceptedAt?: number;
     checking: boolean;
     generation: number;
+    /** Sent while a choice of a model was on its way: it's meant for that model. */
+    isForChoice?: boolean;
+}
+/** What's in `items`, for the message box: their words, and the files with them. */
+export function boxed(items: readonly Readonly<OutboxItem>[]): {
+    text: string;
+    files: string[];
+} {
+    return { text: items.flatMap(({ command }) => command.type === 'chat.send' ? [command.text] : []).join('\n\n'), files: items.flatMap(({ command }) => command.type === 'chat.attach' ? [command.artifactId] : []) };
 }
 /** What's known of a chat's messages: they're here, on their way, not here as there's no connection to have them over, or couldn't be read. */
 export type MessagesStanding = 'read' | 'loading' | 'away' | 'failed';
@@ -22,6 +31,8 @@ export class ChatDelivery {
     readonly port: ChatSessionPort | undefined;
     /** Whether what's queued in a chat waits: for a file on its way to the agent, or the owner's word on one that's there (#612). */
     waits: (chatId: string) => boolean = () => false;
+    /** Whether a choice of a model is on its way: what's queued waits for it, in every chat (`model-wait.ts`). */
+    choosing: () => boolean = () => false;
     private readonly items: OutboxItem[] = [];
     private readonly drafts = new Map<string, SavedDraft>();
     private readonly active = new Set<string>();
@@ -146,18 +157,42 @@ export class ChatDelivery {
             return false;
         const batchId = `${this.prefix}-${++this.serial}`;
         for (const [index, command] of commands.entries())
-            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0 });
+            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice: this.choosing() });
         this.publish();
         queueMicrotask(() => this.pump());
         return true;
     }
-    resumeRecovered(): void { this.pausedAfterRestore = false; this.publish(); this.pump(); }
+    resumeRecovered(): void {
+        this.pausedAfterRestore = false;
+        if (this.choosing())
+            for (const item of this.items)
+                item.isForChoice = true;
+        this.publish();
+        this.pump();
+    }
+    /** A choice of a model is settled: what waited for it goes. If it wasn't taken, what was sent for it is taken out of the outbox and returned, by chat. */
+    choiceEnded(isTaken: boolean): {
+        chatId: string;
+        text: string;
+        files: string[];
+    }[] {
+        const back = isTaken ? [] : this.items.filter(item => item.isForChoice === true && item.phase === 'queued');
+        for (const item of back)
+            this.items.splice(this.items.indexOf(item), 1);
+        for (const item of this.items)
+            item.isForChoice = false;
+        if (back.length > 0)
+            this.publish();
+        this.sync();
+        return [...new Set(back.map(item => item.command.chatId))].map(chatId => ({ chatId, ...boxed(back.filter(item => item.command.chatId === chatId)) }));
+    }
     sync(): void { queueMicrotask(() => this.pump()); }
     retry(id: string): void {
         const item = this.items.find(entry => entry.id === id);
         if (!item || item.phase !== 'failed')
             return;
         item.phase = 'queued';
+        item.isForChoice = this.choosing();
         item.detail = '';
         item.generation++;
         this.publish();
@@ -286,7 +321,7 @@ export class ChatDelivery {
         this.port?.preview?.(scenario, chatId);
     }
     private pump(): void {
-        if (this.disposed || this.pausedAfterRestore || this.connection.kind !== 'ready')
+        if (this.disposed || this.pausedAfterRestore || this.connection.kind !== 'ready' || this.choosing())
             return;
         const chats = new Set(this.items.filter(item => item.phase !== 'accepted').map(item => item.command.chatId));
         for (const chatId of chats) {

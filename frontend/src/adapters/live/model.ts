@@ -79,6 +79,9 @@ export class LiveModel implements ModelPort {
         }
         return read;
     }
+    settling(): (isTaken: boolean) => void {
+        return this.#client.hold();
+    }
     async #read(): Promise<ModelState> {
         const reply = await this.#client.request(this.#nextId(), { action: 'read_model' });
         if (reply.kind !== 'answered')

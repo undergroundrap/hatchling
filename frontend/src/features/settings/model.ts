@@ -157,7 +157,7 @@ function otherServers(ctx: AppContext, port: ModelPort, model: ModelView, refres
         const id = `switch-to-${server.label}`;
         return h('div', { class: 'model-server' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), ...cardButton(port, id, `Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
             // To the server where the dialog said the words go, and only there.
-            void askToSwitch(ctx, port, server.label, server.endpoint, { button: id, beside: true }).then(refresh);
+            void askToSwitch(ctx, port, server, { button: id, beside: true }).then(refresh);
         }, { label: 'Switch' })));
     });
     return h('div', { class: 'model-switch' }, h('p', { class: 'model-facts' }, 'Also set up. You don’t have to pick one for good: switch whenever the work calls for it.'), ...rows);

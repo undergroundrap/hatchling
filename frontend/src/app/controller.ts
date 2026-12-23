@@ -52,6 +52,7 @@ import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DeepReadonly, DownloadPayload, Message, ProtocolAdapter } from '../protocol/models.js';
 import { h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
+import { waitForModel } from '../features/chat/model-wait.js';
 import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
@@ -175,6 +176,8 @@ export class App implements AppContext {
     /** Tells when the page is given another width with nothing drawn, as the list beside it is dragged. */
     private readonly callSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.layCall(); }) : null;
     private readonly waiting = new WaitingCards();
+    /** Says that a choice of a model is on its way, to who hears the page. */
+    private readonly modelSaid = h('div', { id: 'model-said', class: 'sr-only', role: 'status' });
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
         readonly chatSession?: ChatSessionPort;
@@ -201,7 +204,7 @@ export class App implements AppContext {
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
-        dialogRoot.after(this.callRoot, this.waiting.root);
+        dialogRoot.after(this.callRoot, this.waiting.root, this.modelSaid);
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
@@ -215,7 +218,7 @@ export class App implements AppContext {
         this.disposeMenus = installFloatingMenus();
         const stopHearing = adapter.subscribe(this.frame.soon);
         const step = (): void => this.tray?.step();
-        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), this.delivery.subscribe(() => connectionSeen(this)), guardDrops(window)];
+        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), this.delivery.subscribe(() => connectionSeen(this)), guardDrops(window), waitForModel(this, this.modelSaid, this.frame.soon)];
         this.unsubscribe = () => {
             stopHearing();
             for (const stop of stopSteps)
@@ -945,6 +948,7 @@ export class App implements AppContext {
         window.removeEventListener('keydown', this.onStopSpeaking, true);
         this.callRoot.remove();
         this.waiting.root.remove();
+        this.modelSaid.remove();
         document.removeEventListener('click', this.closeMenus);
         this.dialogs.closeAll(true);
     }
