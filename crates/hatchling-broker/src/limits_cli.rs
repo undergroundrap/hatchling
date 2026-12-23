@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use hatchling_core::cli::EX_USAGE;
 use hatchling_core::framing::{read_frame, write_frame};
+use hatchling_core::ui::parts::Parts;
 use hatchling_core::ui::{
     ActionRefusal, UI_SCHEMA_VERSION, UiAction, UiActionResult, UiRequest, UiResponse, UsageLimits,
     UsageReport,
@@ -326,9 +327,10 @@ impl<'a> Session<'a> {
         match session.receive()? {
             UiResponse::Welcome { .. } => Ok(session),
             UiResponse::Incompatible { message, .. } => Err(message),
-            UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
-                Err(String::from("the broker didn't say hello"))
-            }
+            UiResponse::Event(_)
+            | UiResponse::ActionPart { .. }
+            | UiResponse::ActionResult { .. }
+            | UiResponse::Call { .. } => Err(String::from("the broker didn't say hello")),
         }
     }
 
@@ -344,19 +346,11 @@ impl<'a> Session<'a> {
             request_id: request_id.clone(),
             action,
         })?;
+        let mut parts = Parts::default();
+        // Nothing is subscribed to, but whatever else arrives isn't the answer.
         loop {
-            match self.receive()? {
-                UiResponse::ActionResult {
-                    request_id: answered,
-                    result,
-                } if answered == request_id => return Ok(result),
-                // Nothing is subscribed to, but whatever else arrives
-                // isn't the answer.
-                UiResponse::Welcome { .. }
-                | UiResponse::Incompatible { .. }
-                | UiResponse::Event(_)
-                | UiResponse::ActionResult { .. }
-                | UiResponse::Call { .. } => {}
+            if let Some(result) = parts.take(&request_id, self.receive()?) {
+                return Ok(result);
             }
         }
     }

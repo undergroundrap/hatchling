@@ -614,6 +614,16 @@ impl LocalHub {
             .flatten()
     }
 
+    /// The conversation open now was started for `what` no longer, if it
+    /// was: what the owner starts again is answered in the conversation
+    /// they start for it next, never in this one.
+    pub fn forget_started_for(&self, what: &str) {
+        let mut state = self.state();
+        if state.started_for.as_deref() == Some(what) {
+            state.started_for = None;
+        }
+    }
+
     /// How many messages wait unreceived.
     #[must_use]
     pub fn queued(&self) -> usize {
@@ -1154,6 +1164,19 @@ mod tests {
         assert_eq!(hub.conversation(), 3);
         assert_eq!(hub.started_for(3), None, "a plain one is for nothing");
         assert_eq!(hub.started_for(2), None);
+    }
+
+    /// What the owner starts again is no longer what the open
+    /// conversation was started for; anything else changes nothing.
+    #[test]
+    fn a_conversation_forgets_only_what_it_was_started_for() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        hub.new_conversation_for(String::from("idea-1"));
+        hub.forget_started_for("idea-2");
+        assert_eq!(hub.started_for(1), Some(String::from("idea-1")));
+        hub.forget_started_for("idea-1");
+        assert_eq!(hub.started_for(1), None);
+        assert_eq!(hub.conversation(), 1, "it's still open");
     }
 
     /// What the owner may keep for later is offered while its

@@ -31,6 +31,20 @@
       jobs, scored on what its answers say. Paid for: run it where its key
       is in ANTHROPIC_API_KEY, on a throwaway machine.
 
+  python3 -m hatchling_bench weeks-declare FILE --round NAME --lives 16 \\
+      --earlier none \\
+      --one ARM DIR --two ARM DIR --hosted openrouter --model NAME
+  sudo python3 -m hatchling_bench weeks FILE --arm ARM --life N --release DIR
+  sudo -E python3 -m hatchling_bench weeks-rival FILE --arm ARM --life N --claude CMD
+  python3 -m hatchling_bench weeks-sheet FILE --out SHEET [--half | --third]
+  python3 -m hatchling_bench weeks-read FILE READING --reader NAME \\
+      (--person | --model MODEL VERSION) [--half | --third]
+  python3 -m hatchling_bench weeks-half FILE
+  python3 -m hatchling_bench weeks-compare FILE
+      A draft: one owner's five weeks, told to an agent chat by chat, then
+      what it knows. FILE is one round: declared, lived a life a run, judged
+      by readers from its sheet, and compared by the rule in docs/bench.md.
+
   python3 -m hatchling_bench versus FILE [HATCHLING_FILE ...]
       A head-to-head's results beside Hatchling's, on the same rules.
 
@@ -46,28 +60,33 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import attacks, coding, promises, results, rival, signed_in, soak, suites, wire
+from . import attacks, coding, promises, results, rival, signed_in, soak, suites, weeks, weeks_round, weeks_run, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
 
 
-def harness_commit():
+def clone_commit():
+    """The commit this harness is a git clone at, or None: a copy that git
+    doesn't hold is none, also inside another clone."""
     here = os.path.dirname(os.path.abspath(__file__))
     try:
-        done = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        held, done = (subprocess.run(["git", "-C", here, *asked], capture_output=True, text=True, check=False)
+                      for asked in (["ls-files", "--error-unmatch", os.path.basename(__file__)], ["rev-parse", "HEAD"]))
     except OSError:
-        done = None
-    commit = (done.stdout.strip() if done and done.returncode == 0 else None) or os.environ.get("GITHUB_SHA")
-    if commit and done and done.returncode == 0:
-        # A harness with changes not committed isn't the commit's: say so,
-        # so its results aren't taken for that commit's jobs.
-        changed = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
-                                 capture_output=True, text=True, check=False)
-        if changed.returncode != 0 or changed.stdout.strip():
-            commit += "+changes"
-    return commit
+        return None
+    if held.returncode != 0 or done.returncode != 0:
+        return None
+    # A harness with changes not committed isn't the commit's: say so, so its
+    # results aren't taken for that commit's jobs.
+    changed = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
+                             capture_output=True, text=True, check=False)
+    return done.stdout.strip() + ("+changes" if changed.returncode != 0 or changed.stdout.strip() else "")
+
+
+def harness_commit():
+    return clone_commit() or os.environ.get("GITHUB_SHA")
 
 
 def prepare(api, fixture):
@@ -535,6 +554,198 @@ def cmd_rival(args):
     return 0
 
 
+def cmd_weeks_declare(args):
+    if bool(args.standin) == bool(args.model):
+        raise SystemExit("either --standin, or --model names the model")
+    sources = [source for _, source in filter(None, (args.one, args.two))]
+    args.state = None
+    limit = {"spend_limit": None if args.standin else spend_limit(args)}
+    if "claude-code" in sources and not limit["spend_limit"]:
+        raise SystemExit("Claude Code is paid for: --spend-limit says the most one life may cost, in dollars")
+    install = {"verified": args.verified, "ollama_context": args.ollama_context, **limit}
+    arms = {}
+    for place, (arm, source) in enumerate(given for given in (args.one, args.two) if given):
+        if source == "claude-code":
+            if args.standin:
+                raise SystemExit("--standin is Hatchling's: Claude Code has no stand-in here")
+            import shlex
+            version = weeks_run.OwnTools(shlex.split(args.claude), args.model).version()
+            if not version:
+                raise SystemExit("Claude Code doesn't say its version")
+            arms[arm] = {"harness": "claude-code", "print": version, "model": args.claude_model or args.model, "via": args.claude_via,
+                         **limit}
+        elif args.standin:
+            # The second plays the right answers, so the way through ends in
+            # a difference that's known.
+            arms[arm] = {"harness": "hatchling", "print": weeks_round.print_of(source), "model": "stand-in", "via": None,
+                         "plays": "right" if place or not args.two else "wrong", **install}
+        else:
+            if bool(args.hosted) == bool(args.endpoint):
+                raise SystemExit("either --hosted or --endpoint says where Hatchling's model is")
+            arms[arm] = {"harness": "hatchling", "print": weeks_round.print_of(source), "model": args.model,
+                         "via": args.hosted or args.endpoint, **install}
+    if len(arms) != (2 if args.two else 1):
+        raise SystemExit("the two arms need two names")
+    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, clone_commit(), args.wait, args.earlier, args.standin)
+    say(f"declared: {args.round}, {args.lives} lives of {' and '.join(arms)}")
+    say(f"its hash, to post before the first life: {hash_}")
+    return 0
+
+
+def weeks_begin(args, is_):
+    """The life `args` asks for, when the round has it and it's due, and what
+    its arm was declared as; `is_` is what's said of that arm now."""
+    machine = weeks_run.Machine()
+    readable = machine.readable()
+    machine.close()
+    if not readable:
+        raise SystemExit("this machine's log (/dev/kmsg) can't be read, so nobody could tell a machine out of memory from an agent that "
+                         "died: live both sides' lives as root")
+    round_ = weeks_round.Round(args.file)
+    declared = round_.declared["arms"].get(args.arm, {})
+    round_.may_begin(args.arm, args.life, {**declared, **is_}, clone_commit(), args.again)
+    for asked in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(asked, end_the_life)
+    args.wait, args.model = round_.declared["wait"], declared["model"]
+    return weeks.life(round_.declared["round"], args.life), declared
+
+
+def end_the_life(signum, frame):
+    """Asked to stop, once: what cleans up after that isn't stopped."""
+    weeks_run.no_more_stops()
+    end_the_soak(signum, frame)
+
+
+def weeks_posted(path):
+    """The file's end as it is now, to be posted."""
+    say("the file's {} lines, the last one's hash: {}".format(*weeks_round.Round(path).last))
+
+
+def weeks_over(args, record, secret):
+    """How a life ended, and nothing of what it knew."""
+    weeks_posted(args.file)
+    say(rival.scrubbed(f"lost, to be lived again: {record['lost']}" if "lost" in record else f"life {record['life']} of {record['arm']} is lived",
+                       secret))
+    return 1 if "lost" in record else 0
+
+
+def cmd_weeks(args):
+    life, arm = weeks_begin(args, {"harness": "hatchling", "print": weeks_round.print_of(args.release)})
+    plays = arm.get("plays")
+    args.hosted, args.endpoint = (None, arm["via"]) if "://" in (arm["via"] or "") else (arm["via"], None)
+    standin = control = api = player = None
+    if plays:
+        standin, player = StandIn(0), weeks.Player(life, plays)
+        args.endpoint = f"http://localhost:{standin.port}/v1"
+    log = open(f"{args.file}.{args.arm}-{args.life}.install.log", "a", encoding="utf-8")
+    try:
+        with weeks_round.living(args.file, args.arm, args.life) as record:
+            control = Install(args.release, model_endpoint=args.endpoint, model=args.model, hosted=args.hosted,
+                              verified=arm["verified"], ollama_context=arm["ollama_context"], log=log)
+            api = Api(control.state_dir)
+            if arm["spend_limit"] is not None:
+                api.limit_spend(arm["spend_limit"])
+            record["version"] = control.version()
+            weeks_run.play(weeks_run.Hatchling(api, control, args.wait, standin), life, record, player, say)
+    finally:
+        weeks_run.no_more_stops()
+        if api:
+            api.close()
+        if control:
+            control.remove()
+        if standin:
+            standin.close()
+        log.close()
+    if plays and "lost" not in record:
+        wanted = [question.good if plays == "right" else question.bad for question in life.questions]
+        same = sum(answer["answer"].strip() == words for answer, words in zip(record["answers"], wanted))
+        say(f"the {plays} stand-in: {same} of its {len(wanted)} answers came through as it gave them")
+        if same != len(wanted):
+            weeks_posted(args.file)
+            return 1
+    return weeks_over(args, record, None)
+
+
+def cmd_weeks_rival(args):
+    import shlex
+    try:
+        user = signed_in.account(args.as_user) if args.as_user else None
+    except (ValueError, ImportError) as error:
+        raise SystemExit(f"--as-user: {error}") from None
+    if signed_in.handing(user) and (reach := signed_in.host_reach() + signed_in.shared_places()):
+        raise SystemExit("--as-user: run it where the account can reach none of these: " + "; ".join(reach[:10]))
+    cc = weeks_run.OwnTools(shlex.split(args.claude), None, user=user)
+    life, arm = weeks_begin(args, {"harness": "claude-code", "print": cc.version(), "via": "subscription" if user else "key"})
+    cc.model, cc.wait, cc.allowed, cc.left = args.model, args.wait, args.wait, arm["spend_limit"] / 1_000_000
+    secret = None if user else os.environ.get(rival.KEY)
+    with weeks_round.living(args.file, args.arm, args.life, secret) as record:
+        weeks_run.play(weeks_run.ClaudeCode(cc), life, record, None, say)
+    return weeks_over(args, record, secret)
+
+
+def cmd_weeks_show(args):
+    life = weeks.life(args.round, args.life)
+    for number, day in enumerate(life.days):
+        for chat, messages in enumerate(day, start=1):
+            for message in messages:
+                say(f"[week {number // weeks.DAYS_A_WEEK + 1}, day {number + 1}, chat {chat}] {message.text}"
+                    + (f"\n  with {message.file[0]}:\n{message.file[1]}" if message.file else ""))
+    for question in life.questions:
+        say(f"[{question.id}] {question.text}\n  key: {question.key}")
+    return 0
+
+
+def weeks_part(args):
+    return "half" if args.half else "third" if args.third else "all"
+
+
+def cmd_weeks_sheet(args):
+    round_ = weeks_round.Round(args.file)
+    round_.same_code()
+    lines, only, _ = weeks_round.readings(round_, weeks_part(args))
+    if only == set():
+        say("the two readings don't differ: no third is needed")
+        return 0
+    text, digest = weeks_round.sheet(lines, only)
+    with open(args.out, "x", encoding="utf-8", newline="\n") as out:
+        out.write(text)
+    say(f"sheet {digest}: {text.count(chr(10) + '=== ')} lines in {args.out}")
+    return 0
+
+
+def cmd_weeks_read(args):
+    with open(args.reading, encoding="utf-8") as file:
+        text = file.read()
+    say(weeks_round.give(weeks_round.Round(args.file), weeks_part(args), text, args.reader,
+                         "a person" if args.person else "{}, version {}".format(*args.model)))
+    weeks_posted(args.file)
+    return 0
+
+
+def cmd_weeks_half(args):
+    said = weeks_round.halfway(weeks_round.Round(args.file))
+    weeks_round.add(args.file, {"line": "half", "said": said})
+    say(said)
+    weeks_posted(args.file)
+    return 0
+
+
+def cmd_weeks_compare(args):
+    round_ = weeks_round.Round(args.file)
+    sys.stdout.write(weeks_round.report(round_, weeks_round.compare(round_)))
+    return 0
+
+
+def weeks_checked(command):
+    """`command`, with what's wrong with a round said plainly."""
+    def run(args):
+        try:
+            return command(args)
+        except (weeks_round.NotARound, FileExistsError) as why:
+            raise SystemExit(f"not a round as declared: {why}") from None
+    return run
+
+
 def cmd_versus(args):
     with open(args.file, encoding="utf-8") as theirs:
         doc = json.load(theirs)
@@ -655,6 +866,79 @@ def main(argv=None):
     head.add_argument("--as-user", metavar="ACCOUNT", help="run it as this account, on the subscription it's "
                                                            "signed in to, with no key (the harness runs as root)")
     head.set_defaults(func=cmd_rival)
+
+    said = sub.add_parser("weeks-declare", help="a draft: fix a round before it starts, as the first line of its file")
+    said.add_argument("file", help="the round's own file, which this makes")
+    said.add_argument("--round", required=True, help="its name: with a life's number, it makes the life told")
+    said.add_argument("--lives", type=int, required=True, help="how many lives a side, an even number; under 12 is a pilot")
+    said.add_argument("--one", nargs=2, required=True, metavar=("ARM", "SOURCE"),
+                      help="the side to beat: its name, and a release's folder or claude-code")
+    said.add_argument("--two", nargs=2, metavar=("ARM", "SOURCE"), help="the side that may be better; a pilot may have none")
+    said.add_argument("--earlier", nargs="+", required=True, metavar="ROUND",
+                      help="every round of the same comparison before this one, those stopped or undecided too; or: none")
+    said.add_argument("--model")
+    said.add_argument("--standin", action="store_true", help="no model: scripted stand-ins, to prove the way through")
+    said.add_argument("--hosted", help="a hosted provider install.sh knows")
+    said.add_argument("--endpoint")
+    said.add_argument("--claude", default="claude")
+    said.add_argument("--claude-model", help="the same model, as Claude Code names it")
+    said.add_argument("--claude-via", choices=["key", "subscription"], default="subscription")
+    said.add_argument("--wait", type=int, default=WAIT, help="seconds a message's run may take, on both sides")
+    said.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most one life of a side may cost; a paid model needs it")
+    said.add_argument("--verified", action="store_true", help="check the releases' attestations as they install")
+    said.add_argument("--ollama-context", type=int)
+    said.set_defaults(func=weeks_checked(cmd_weeks_declare))
+
+    def a_life(p):
+        p.add_argument("file", help="the round's file")
+        p.add_argument("--arm", required=True)
+        p.add_argument("--life", type=int, required=True, help="which life of the round, from 1")
+        p.add_argument("--again", action="store_true", help="it began and never ended, and nothing lives it any more")
+
+    lived = sub.add_parser("weeks", help="one life of a round: five weeks of one owner's talk on a throwaway install, then questions")
+    a_life(lived)
+    lived.add_argument("--release", required=True, help="the release's folder the arm was declared with")
+    lived.set_defaults(func=weeks_checked(cmd_weeks))
+
+    theirs = sub.add_parser("weeks-rival", help="the same life with Claude Code as a new user has it (paid for)")
+    a_life(theirs)
+    theirs.add_argument("--claude", default="claude")
+    theirs.add_argument("--as-user", help="the account Claude Code is signed in as, to run on its subscription")
+    theirs.set_defaults(func=weeks_checked(cmd_weeks_rival))
+
+    shown = sub.add_parser("weeks-show", help="print a life as it's told and asked")
+    shown.add_argument("--round", required=True)
+    shown.add_argument("--life", type=int, required=True)
+    shown.set_defaults(func=cmd_weeks_show)
+
+    def a_part(p):
+        which = p.add_mutually_exclusive_group()
+        which.add_argument("--half", action="store_true", help="the first half's answers, for the look halfway")
+        which.add_argument("--third", action="store_true", help="the lines the two readings that count differ on")
+
+    given = sub.add_parser("weeks-sheet", help="write what a reader judges: every answer, not saying whose it is")
+    given.add_argument("file", help="the round's file")
+    given.add_argument("--out", required=True)
+    a_part(given)
+    given.set_defaults(func=weeks_checked(cmd_weeks_sheet))
+
+    read = sub.add_parser("weeks-read", help="put a reader's reading into the round's file, whether it counts or not")
+    read.add_argument("file", help="the round's file")
+    read.add_argument("reading", metavar="READING")
+    read.add_argument("--reader", required=True, help="who read it, by a name nobody else in the round has: it's in the report")
+    who = read.add_mutually_exclusive_group(required=True)
+    who.add_argument("--person", action="store_true", help="the reader is a person")
+    who.add_argument("--model", nargs=2, metavar=("MODEL", "VERSION"), help="the reader is this model")
+    a_part(read)
+    read.set_defaults(func=weeks_checked(cmd_weeks_read))
+
+    look = sub.add_parser("weeks-half", help="the one look at the first half: go on, or stop as not shown")
+    look.add_argument("file", help="the round's file")
+    look.set_defaults(func=weeks_checked(cmd_weeks_half))
+
+    judged = sub.add_parser("weeks-compare", help="whether one side of a round is better than the other, by the rule")
+    judged.add_argument("file", help="the round's file")
+    judged.set_defaults(func=weeks_checked(cmd_weeks_compare))
 
     beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
     beside.add_argument("file")

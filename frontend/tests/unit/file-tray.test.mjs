@@ -92,11 +92,12 @@ function app(options = {}) {
                 queueMicrotask(() => reply(frame));
         },
     }, 'test-ui');
-    const open = () => {
+    /** Opens the connection: `missed` more of what's said is still to come, and the welcome says so. */
+    const open = (missed = 0) => {
         handlers.opened();
-        deliver(SAMPLE_WELCOME);
+        deliver({ ...SAMPLE_WELCOME, ...seq + missed === 0 ? {} : { kept_to: seq + missed } });
     };
-    open();
+    open(options.missed);
     const delivery = new ChatDelivery(adapter, () => { });
     const ui = { route: 'chat', chatId: 'main', draft: '' };
     const drafts = new Map();
@@ -124,7 +125,7 @@ function app(options = {}) {
             held.splice(0).forEach(reply);
         },
         drop: () => handlers.closed('The network went away.'),
-        reconnect: () => { void adapter.chatSession.reconnect(); open(); },
+        reconnect: missed => { void adapter.chatSession.reconnect(); open(missed); },
         names: () => tray.staged('main').map(one => one.name),
         /** Writes `words` and sends, as the composer does. */
         send: words => {
@@ -768,7 +769,7 @@ test('after a reconnect nothing goes until what was missed is in: a secret given
     await flush();
     one.delivery.enqueue('main', 'Queued here', []);
     options.isHeld = action => action.action === 'list_inbox';
-    one.reconnect();
+    one.reconnect(1);
     await flush();
     assert.deepEqual([one.order, one.tray.waits('main')], [[], 'history']);
     assert.match((await one.adapter.execute({ type: 'chat.send', chatId: 'main', text: 'By another way' })).message, /^Not yet: the app is catching up/u);
@@ -788,7 +789,7 @@ test('after a reconnect nothing goes until what was missed is in: a secret given
     await flush();
     old.delivery.enqueue('main', 'Queued here', []);
     options.isHeld = action => action.action === 'list_inbox';
-    old.reconnect();
+    old.reconnect(2);
     old.files.push('0009-secret.txt');
     old.tell({ kind: 'file_in', chat_id: 'local', message_id: 'file-9', name: 'secret.txt', placed_as: '0009-secret.txt', bytes: 3, holds_secret: true });
     await flush();
@@ -798,11 +799,11 @@ test('after a reconnect nothing goes until what was missed is in: a secret given
     await flush();
     assert.deepEqual([old.order, old.toasts], [['message Queued here'], []]);
     // With nothing missed, it goes by itself.
-    const two = app({ isHeld: action => action.action === 'list_inbox' });
+    const two = app({ missed: 1 });
     two.delivery.enqueue('main', 'Early', []);
     await flush();
-    assert.deepEqual(two.order, []);
-    two.go();
+    assert.deepEqual(two.order, [], 'the list is in, and the last of what was said isn’t');
+    say(two, 'last', 'agent', 'Said before');
     await flush();
     assert.deepEqual(two.order, ['message Early']);
 });
@@ -944,7 +945,7 @@ test('an old conversation’s start, told again with the history, stops no messa
     await flush();
     one.tray.add('main', [file('a.txt')]);
     one.send('Look');
-    one.reconnect();
+    one.reconnect(1);
     start('n1-again');
     await flush();
     assert.deepEqual([one.order, one.toasts], [['begin a.txt', 'placed a.txt', 'message Look'], []]);
@@ -1080,9 +1081,9 @@ test('a message held back during a call leaves the call’s question at once', a
     one.tray.step();
     assert.deepEqual([one.tray.stop('main'), one.tray.asker('main')], ['changed', 'call']);
 });
-test('the list never answered, a message waits ten seconds, and then for the owner’s word: it never goes by itself', async () => {
+test('what was missed never told, a message waits ten seconds, and then for the owner’s word: it never goes by itself', async () => {
     const clock = [];
-    const one = app({ isHeld: action => action.action === 'list_inbox', wait: (run, ms) => { clock.push({ run, ms }); return () => undefined; } });
+    const one = app({ missed: 1, wait: (run, ms) => { clock.push({ run, ms }); return () => undefined; } });
     one.delivery.enqueue('main', 'Early', []);
     await flush();
     assert.deepEqual([one.order, one.tray.waits('main')], [[], 'history']);
@@ -1097,12 +1098,12 @@ test('the list never answered, a message waits ten seconds, and then for the own
     assert.equal(one.order.at(-1), 'message Next', 'said once');
     // Heard after all, with nothing in it to ask about: it goes.
     clock.length = 0;
-    const two = app({ isHeld: action => action.action === 'list_inbox', wait: (run, ms) => { clock.push({ run, ms }); return () => undefined; } });
+    const two = app({ missed: 1, wait: (run, ms) => { clock.push({ run, ms }); return () => undefined; } });
     clock.find(({ ms }) => ms === 10000).run();
     assert.equal(two.send('Typed'), true);
     await flush();
     assert.deepEqual([two.order, two.tray.asker('main')], [[], 'message']);
-    two.go();
+    say(two, 'last', 'agent', 'Said before');
     await flush();
     assert.deepEqual([two.order, two.tray.stop('main')], [['message Typed'], null]);
 });

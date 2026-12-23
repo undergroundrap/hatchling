@@ -47,6 +47,45 @@ test('a press beside a dialog closes it, and a drag from inside to beside it, or
     assert.equal(closes(words, words), false);
     assert.equal(closes(null, beside), false, 'a click no press began');
 });
+test('one that’s held stays, whatever closes the others, until what it waits for lets go', () => {
+    const shown = [];
+    const root = Object.assign(new FakeElement('div'), { append: dialog => shown.push(dialog), querySelectorAll: () => shown.filter(dialog => !dialog.closed) });
+    const manager = new DialogManager(root);
+    const [ref, other] = [manager.open('Held', new FakeElement('p')), manager.open('Other', new FakeElement('p'))];
+    let opened = 0;
+    ref.element.showModal = () => { opened++; };
+    const leave = () => {
+        const beside = { target: ref.element, clientX: 20, clientY: 200 };
+        ref.element.fire('cancel');
+        ref.element.fire('pointerdown', beside);
+        ref.element.fire('click', beside);
+        manager.closeAll();
+    };
+    ref.hold(true);
+    leave();
+    assert.equal(ref.element.closed, undefined);
+    assert.equal(other.element.closed, true, 'only the one that’s held');
+    // What the browser closes by itself is there again.
+    ref.element.fire('close');
+    assert.equal(opened, 1);
+    let kept = 0;
+    ref.element.fire('keydown', { key: 'Escape', preventDefault() { kept++; } });
+    assert.equal(kept, 1);
+    ref.hold(false);
+    ref.element.fire('keydown', { key: 'Escape', preventDefault() { kept++; } });
+    ref.element.fire('close');
+    assert.deepEqual([kept, opened], [1, 1]);
+    leave();
+    assert.equal(ref.element.closed, true);
+    // Its own code closes it, held or not, and so does the end of the app.
+    const [mine, last] = [manager.open('Mine', new FakeElement('p')), manager.open('Last', new FakeElement('p'))];
+    mine.hold(true);
+    mine.close();
+    assert.equal(mine.element.closed, true);
+    last.hold(true);
+    manager.closeAll(true);
+    assert.equal(last.element.closed, true);
+});
 /** The message box holding `value`, taller than it's shown. */
 const box = value => Object.assign(new FakeElement('textarea'), { value, scrollHeight: 600, scrollTop: 0, selectionEnd: 0, setSelectionRange(start, end) { this.selectionEnd = end; }, focus() { document.activeElement = this; } });
 test('given words to go on from, the message box has the keyboard at their end, in sight, and keeps it there when drawn again', () => {

@@ -8,9 +8,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hatchling_core::ui::{GoalOp, GoalResult, GoalState, GoalView};
+use hatchling_core::ui::{self, GoalOp, GoalResult, GoalState, GoalView};
 use hatchling_goals::{
-    FeedBody, FeedQuery, Goal, GoalChange, GoalEdit, GoalId, GoalOutcome, GoalStatus, StatusFilter,
+    FeedBody, FeedQuery, Goal, GoalCategory, GoalChange, GoalEdit, GoalId, GoalOutcome, GoalStatus,
+    StatusFilter,
 };
 use hatchling_memory::{MemoryPrincipal, SessionId};
 
@@ -36,18 +37,29 @@ pub fn handle_goal_op(config: &Config, op: &GoalOp) -> GoalResult {
         .map_or(0, |since| since.as_secs());
     let changed = match op {
         GoalOp::List => return list(config, &principal),
-        GoalOp::Create { title, detail } => {
+        GoalOp::Create {
+            title,
+            detail,
+            category,
+        } => {
+            let category = category.map(kept_category);
             return store()
-                .and_then(|store| store.create_goal(&principal, title, detail, now))
+                .and_then(|store| store.create_goal_in(&principal, title, detail, category, now))
                 .map_or_else(|error| failed(&error), |goal| saved(&goal));
         }
-        GoalOp::Update { id, title, detail } => {
+        GoalOp::Update {
+            id,
+            title,
+            detail,
+            category,
+        } => {
             let Ok(id) = id.parse::<GoalId>() else {
                 return GoalResult::NotFound;
             };
             let edit = GoalEdit {
                 title: title.as_deref(),
                 detail: detail.as_deref(),
+                category: category.map(kept_category),
             };
             store().and_then(|store| store.update_goal(&principal, &id, &edit, now))
         }
@@ -102,6 +114,32 @@ fn list(config: &Config, principal: &MemoryPrincipal) -> GoalResult {
     GoalResult::Listed { goals }
 }
 
+/// The app's category as the store keeps it.
+const fn kept_category(category: ui::GoalCategory) -> GoalCategory {
+    match category {
+        ui::GoalCategory::Health => GoalCategory::Health,
+        ui::GoalCategory::Relationships => GoalCategory::Relationships,
+        ui::GoalCategory::Money => GoalCategory::Money,
+        ui::GoalCategory::Career => GoalCategory::Career,
+        ui::GoalCategory::Interests => GoalCategory::Interests,
+        ui::GoalCategory::Productivity => GoalCategory::Productivity,
+        ui::GoalCategory::Other => GoalCategory::Other,
+    }
+}
+
+/// A kept category as the app is told it.
+const fn shown_category(category: GoalCategory) -> ui::GoalCategory {
+    match category {
+        GoalCategory::Health => ui::GoalCategory::Health,
+        GoalCategory::Relationships => ui::GoalCategory::Relationships,
+        GoalCategory::Money => ui::GoalCategory::Money,
+        GoalCategory::Career => ui::GoalCategory::Career,
+        GoalCategory::Interests => ui::GoalCategory::Interests,
+        GoalCategory::Productivity => ui::GoalCategory::Productivity,
+        GoalCategory::Other => ui::GoalCategory::Other,
+    }
+}
+
 /// `goal` as the app shows it.
 fn view(goal: &Goal) -> GoalView {
     GoalView {
@@ -121,6 +159,7 @@ fn view(goal: &Goal) -> GoalView {
         },
         created_at: goal.created_at_secs,
         updated_at: goal.updated_at_secs,
+        category: goal.category.map(shown_category),
     }
 }
 
@@ -177,6 +216,7 @@ mod tests {
         let op = GoalOp::Create {
             title: title.to_owned(),
             detail: String::from("what done looks like"),
+            category: None,
         };
         saved_goal(handle_goal_op(config, &op))
     }
@@ -207,6 +247,7 @@ mod tests {
             id: run.id.clone(),
             title: Some(String::from("Run a half marathon")),
             detail: None,
+            category: None,
         };
         let goal = saved_goal(handle_goal_op(&config, &update));
         assert_eq!(
@@ -238,6 +279,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The goals a feed's or a chat's run reads, as it is given them.
+    fn given(config: &Config) -> String {
+        let principal = MemoryPrincipal {
+            peer_uid: config.agent_uid.as_u32(),
+            session_id: SessionId::generate().unwrap(),
+        };
+        let query = FeedQuery::Goals {
+            status: StatusFilter::Any,
+            updated_since_secs: None,
+            after: None,
+        };
+        crate::goals_ops::read_feed(&config.goals, &config.memory, &principal, &query)
+            .unwrap()
+            .iter()
+            .map(|item| item.to_json().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn each_category_is_kept_and_listed_as_it_was_chosen_and_no_run_is_told() {
+        let (config, dir) = config("category");
+        let all = [
+            ui::GoalCategory::Health,
+            ui::GoalCategory::Relationships,
+            ui::GoalCategory::Money,
+            ui::GoalCategory::Career,
+            ui::GoalCategory::Interests,
+            ui::GoalCategory::Productivity,
+            ui::GoalCategory::Other,
+        ];
+        let mut chosen = std::collections::BTreeMap::new();
+        for category in all {
+            let op = GoalOp::Create {
+                title: String::from("a goal"),
+                detail: String::new(),
+                category: Some(category),
+            };
+            let goal = saved_goal(handle_goal_op(&config, &op));
+            assert_eq!(goal.category, Some(category));
+            chosen.insert(goal.id, Some(category));
+        }
+        let bare = create(&config, "no category");
+        assert_eq!(bare.category, None);
+        // Moved to one, with nothing else said; and its title changed after,
+        // with no category said.
+        let update = |title: Option<&str>, category| GoalOp::Update {
+            id: bare.id.clone(),
+            title: title.map(str::to_owned),
+            detail: None,
+            category,
+        };
+        let moved = update(None, Some(ui::GoalCategory::Money));
+        let goal = saved_goal(handle_goal_op(&config, &moved));
+        assert_eq!(
+            (goal.title.as_str(), goal.category),
+            ("no category", Some(ui::GoalCategory::Money))
+        );
+        let renamed = saved_goal(handle_goal_op(&config, &update(Some("saved up"), None)));
+        assert_eq!(renamed.category, Some(ui::GoalCategory::Money));
+        chosen.insert(bare.id.clone(), Some(ui::GoalCategory::Money));
+        let GoalResult::Listed { goals } = handle_goal_op(&config, &GoalOp::List) else {
+            unreachable!("they are listed");
+        };
+        let listed: std::collections::BTreeMap<_, _> = goals
+            .into_iter()
+            .map(|goal| (goal.id, goal.category))
+            .collect();
+        assert_eq!(listed, chosen);
+        let given = given(&config);
+        assert!(given.contains("saved up"), "{given}");
+        assert!(!given.contains("category"), "{given}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn open_goals_list_first_and_the_newest_first_within_each() {
         let (config, dir) = config("order");
@@ -248,6 +363,7 @@ mod tests {
             id: first.id.clone(),
             title: None,
             detail: Some(String::from("changed")),
+            category: None,
         };
         std::thread::sleep(std::time::Duration::from_millis(1100));
         assert!(matches!(
@@ -281,6 +397,7 @@ mod tests {
         let op = |title: &str| GoalOp::Create {
             title: title.to_owned(),
             detail: String::new(),
+            category: None,
         };
         assert_eq!(handle_goal_op(&config, &op("")), GoalResult::Rejected);
         assert_eq!(
@@ -291,6 +408,7 @@ mod tests {
             id: create(&config, "Kept").id,
             title: None,
             detail: None,
+            category: None,
         };
         assert_eq!(handle_goal_op(&config, &nothing), GoalResult::Rejected);
         assert_eq!(listed(&config).len(), 1);
@@ -299,6 +417,7 @@ mod tests {
                 id: String::from("not an id"),
                 title: Some(String::from("x")),
                 detail: None,
+                category: None,
             },
             GoalOp::Close {
                 id: String::from("not an id"),
@@ -329,6 +448,7 @@ mod tests {
         let create = GoalOp::Create {
             title: String::from("x"),
             detail: String::new(),
+            category: None,
         };
         assert_eq!(handle_goal_op(&config, &create), GoalResult::Failed);
         let _ = std::fs::remove_dir_all(&dir);

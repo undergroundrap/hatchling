@@ -44,8 +44,8 @@ use hatchling_core::ui::{
     ControlRefusal, Decision, FILE_IN_PART_BYTES, FOLDER_PAGE, FileIn, FileInRefusal,
     FileOutRefusal, FolderEntry, GoalOp, GrantOp, Handoff, InboxFile, KeptOp, LibraryFile,
     LibraryFolder, LibraryStanding, PauseView, PausedBy, ProfileOp, ProfileResult, ReviewOp,
-    RoomDiskView, RunsOp, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp, UiAction,
-    UiActionResult, UiEventBody, VaultProtection,
+    RoomDiskView, RunsOp, SchedulePlan, SetupState, SignInOp, SkillsOp, StoppedView, SuggestionOp,
+    UiAction, UiActionResult, UiEventBody, VaultProtection,
 };
 use hatchling_scheduler::{Creator, Timestamp};
 use hatchling_vault::OpensStores;
@@ -57,7 +57,7 @@ use crate::call_line::Came;
 use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
 use crate::file_in::{Ready, Sending};
-use crate::schedule_ops::{held_grants, list_for_the_owner, list_schedules};
+use crate::schedule_ops::{change_schedule, held_grants, list_for_the_owner, list_schedules};
 use crate::skills::Skills;
 use crate::{Config, Error, handle_schedule_op, handle_skill_op};
 
@@ -72,6 +72,9 @@ enum Owned<'a> {
     SignIns(&'a SignInOp),
     /// Their model usage.
     Usage,
+    /// A change of one of their schedules (WO-076): which, the plan as their
+    /// app showed it, and as they want it.
+    Edit(&'a str, &'a SchedulePlan, &'a SchedulePlan),
     /// Their goals.
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
@@ -363,6 +366,7 @@ impl<'a> Ops<'a> {
             UiAction::StopRun { chat_id } => self.stop_run(owns, chat_id),
             UiAction::InvokeSkill { op } => self.skill(owns, op),
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
+            UiAction::ChangeSchedule { id, was, to } => self.owned(owns, Owned::Edit(id, was, to)),
             UiAction::ManageGrants { op } => self.owned(owns, Owned::Grants(op)),
             UiAction::ManageProfiles { op } => self.owned(owns, Owned::Profiles(op)),
             UiAction::ManageSignIns { op } => self.owned(owns, Owned::SignIns(op)),
@@ -493,6 +497,9 @@ impl<'a> Ops<'a> {
                     op,
                 ),
             },
+            Owned::Edit(id, was, to) => UiActionResult::ScheduleChange {
+                outcome: change_schedule(self.config, self.key, id, was, to, Timestamp::now()),
+            },
             Owned::Goals(op) => UiActionResult::Goals {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
             },
@@ -527,7 +534,9 @@ impl<'a> Ops<'a> {
                     op @ (SuggestionOp::List
                     | SuggestionOp::Start { .. }
                     | SuggestionOp::Dismiss { .. }
-                    | SuggestionOp::Restore { .. }) => crate::suggestions::handle(self.config, op),
+                    | SuggestionOp::Restore { .. }) => {
+                        crate::suggestions::handle(self.config, self.hub, op)
+                    }
                 },
             },
             Owned::Review(op) => UiActionResult::Review {
@@ -1217,11 +1226,15 @@ impl Ops<'_> {
                 tracing::error!(%error, "handing over stays off: the Library couldn't finish a new conversation");
             }
         }
-        // The traces of the conversation left behind go with it (WO-060).
+        // The traces of the conversation left behind go with it (WO-060), and
+        // the owner is told when they didn't all go (#1427).
+        let mut text = String::from(NEW_CONVERSATION);
         if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.key) {
             let now = Timestamp::now().as_second();
             if let Err(error) = traces.forget_chat_before(LOCAL_CHAT, now) {
-                tracing::error!(%error, "the traces of the last conversation weren't forgotten");
+                tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
+                text.push(' ');
+                text.push_str(TRACES_STAYED);
             }
         }
         self.bus.push(
@@ -1234,7 +1247,7 @@ impl Ops<'_> {
                 out_of_steps: false,
                 remembered: None,
                 spoken: false,
-                text: String::from(NEW_CONVERSATION),
+                text,
             }),
         );
         (
@@ -1249,6 +1262,10 @@ impl Ops<'_> {
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// What the app shows with it when what earlier runs' models were sent
+/// couldn't all be removed (#1427).
+pub const TRACES_STAYED: &str = "Some of what earlier runs' models were sent may still be on this computer. Hatchling tries again at your next new conversation, and its log says why.";
 
 /// Which of the stream's events a caller is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2264,6 +2281,7 @@ fn control_answer(
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
     use std::sync::Mutex;
 
     use hatchling_core::messages::{
@@ -4533,7 +4551,7 @@ mod tests {
             (
                 UiActionResult::Suggestions {
                     outcome: hatchling_core::ui::SuggestionResult::Listed {
-                        suggestions: Vec::new()
+                        suggestions: Vec::new(),
                     }
                 },
                 ApiOutcome::Served
@@ -4568,6 +4586,72 @@ mod tests {
                 reason: ScheduleRefusal::ExceedsGrants
             }
         );
+    }
+
+    /// A schedule is changed by the whole owner and by no caller with less,
+    /// as it's cancelled (WO-076): one holding every permission the schedule
+    /// has is refused all the same, and it stays as it was.
+    #[test]
+    fn only_the_whole_owner_changes_a_schedule() {
+        use hatchling_core::ui::ScheduleChange;
+        let dir = scratch("change");
+        let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        assert!(held.len() > 1, "the owner has one permission");
+        let owner = caller(&held);
+        let mut replies = Replies::default();
+        let made = ops.handle(&owner, &create(vec![local_send()]), &mut replies);
+        let UiActionResult::Schedule {
+            outcome: ScheduleResult::Created { id },
+        } = made.0
+        else {
+            unreachable!("no schedule was made");
+        };
+        let plan = |task: &str| SchedulePlan {
+            when: ScheduleSpec::Cron {
+                expr: String::from("0 8 * * *"),
+                tz: String::from("UTC"),
+            },
+            task: String::from(task),
+            channel: String::from("local"),
+        };
+        let change = UiAction::ChangeSchedule {
+            id,
+            was: Box::new(plan("Summarize my day.")),
+            to: Box::new(plan("Summarize my week.")),
+        };
+        let task = || {
+            let list = list_for_the_owner(&config, &key, &ops.owner_grants(), None);
+            let ScheduleResult::Listed { schedules, .. } = list else {
+                unreachable!("no list came");
+            };
+            schedules.first().and_then(|shown| shown.task.clone())
+        };
+        for less in [caller(&[local_send()]), caller(&[])] {
+            assert_eq!(
+                ops.handle(&less, &change, &mut replies),
+                (
+                    UiActionResult::Refused {
+                        reason: ActionRefusal::NotGranted
+                    },
+                    ApiOutcome::Refused
+                )
+            );
+            assert_eq!(task().as_deref(), Some("Summarize my day."));
+        }
+        assert_eq!(
+            ops.handle(&owner, &change, &mut replies),
+            (
+                UiActionResult::ScheduleChange {
+                    outcome: ScheduleChange::Changed { owed: false }
+                },
+                ApiOutcome::Served
+            )
+        );
+        assert_eq!(task().as_deref(), Some("Summarize my week."));
     }
 
     /// Only the owner manages their goals.
@@ -5379,6 +5463,312 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// A new conversation whose last one's traces couldn't all be removed
+    /// says so, and the next one, once they could, doesn't (#1427).
+    #[test]
+    fn a_new_conversation_says_when_traces_are_left() {
+        use crate::trace_store::{TraceStore, run_name, tests::Stuck};
+        let dir = scratch("api-traces-left");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = Vec::new();
+        config.scheduler.trace = dir.0.join("schedules.trace");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
+        let traces = TraceStore::of(&config, &key).unwrap();
+        let mut recorded = crate::run_trace::Recorder::default();
+        recorded.call(b"ask", Some((200, b"said")), 1000, 1001);
+        traces
+            .keep("run-a", Some(LOCAL_CHAT), 1000, recorded, 1001)
+            .unwrap();
+        let new = || {
+            let new = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+            };
+            let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text)
+        };
+        let stuck = Stuck::request_of(&config, &run_name("run-a", 1000));
+        let left = format!("{NEW_CONVERSATION} {TRACES_STAYED}");
+        assert_eq!(new(), Some(left));
+        assert_eq!(traces.list().unwrap().len(), 1);
+        stuck.frees();
+        assert_eq!(new(), Some(String::from(NEW_CONVERSATION)));
+        assert_eq!(traces.list().unwrap(), []);
+    }
+
+    /// An idea started again isn't answered by the run it was started for
+    /// before, which is still at work: not while the owner's app asks for
+    /// its new conversation, nor when that one can't start. One started for
+    /// another idea is still that one's.
+    #[test]
+    fn an_idea_started_again_is_not_answered_by_the_run_before() {
+        use hatchling_core::ui::{SuggestionResult, SuggestionState};
+        const RUN: &str = "run-0123456789abcdef01234567";
+        let dir = scratch("api-idea-again");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = Vec::new();
+        config.scheduler.conversation = dir.0.join("conversation");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let owner = caller(&[local_send()]);
+        let ask = |config: &Config, action: UiAction| {
+            let ops = Ops::new(config, &key, &skills, Some(&hub), Arc::clone(&bus));
+            ops.handle(&owner, &action, &mut Replies::default())
+        };
+        let manage = |op| UiAction::ManageSuggestions { op };
+        let new = |idea: &str| UiAction::NewConversation {
+            chat_id: String::from(LOCAL_CHAT),
+            idea: Some(idea.to_owned()),
+        };
+        let states = || {
+            let UiActionResult::Suggestions {
+                outcome: SuggestionResult::Listed { suggestions },
+            } = ask(&config, manage(SuggestionOp::List)).0
+            else {
+                unreachable!("the ideas are listed");
+            };
+            suggestions
+                .into_iter()
+                .map(|kept| (kept.title, (kept.state, kept.answered_in.is_some())))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let stands = |title: &str| states().get(title).copied();
+        let plan = crate::suggestions::tests::started(&dir.0, "A run plan");
+        let list = crate::suggestions::tests::started(&dir.0, "A reading list");
+        assert_eq!(ask(&config, new(&plan)).1, ApiOutcome::Served);
+        // Another idea started doesn't take the conversation from this one.
+        let _ = ask(&config, manage(SuggestionOp::Start { id: list }));
+        assert_eq!(hub.started_for(1), Some(plan.clone()));
+        // The run works on; the owner starts the idea again.
+        let again = ask(&config, manage(SuggestionOp::Start { id: plan.clone() }));
+        assert_eq!(again.1, ApiOutcome::Served);
+        assert!(!crate::suggestions::conversation_answered(
+            &config,
+            &hub,
+            1,
+            Some(RUN)
+        ));
+        assert_eq!(
+            stands("A run plan"),
+            Some((SuggestionState::Started, false))
+        );
+        // Its new conversation can't start: the old one is still open.
+        std::fs::write(dir.0.join("file"), b"").unwrap();
+        let mut broken = config.clone();
+        broken.scheduler.conversation = dir.0.join("file").join("conversation");
+        assert_eq!(ask(&broken, new(&plan)).1, ApiOutcome::Refused);
+        assert_eq!(hub.conversation(), 1);
+        assert!(!crate::suggestions::conversation_answered(
+            &config,
+            &hub,
+            1,
+            Some(RUN)
+        ));
+        assert_eq!(
+            stands("A run plan"),
+            Some((SuggestionState::Started, false))
+        );
+        // Started, the new one answers it.
+        assert_eq!(ask(&config, new(&plan)).1, ApiOutcome::Served);
+        assert!(crate::suggestions::conversation_answered(
+            &config,
+            &hub,
+            2,
+            Some(RUN)
+        ));
+        assert_eq!(
+            stands("A run plan"),
+            Some((SuggestionState::Answered, true))
+        );
+    }
+
+    /// `result` as it's sent, each part in a frame, and put back together:
+    /// how many parts there were.
+    fn sent_whole(result: &UiActionResult) -> usize {
+        use hatchling_core::ui::parts::Parts;
+        let frames = crate::api::answer_frames("r".repeat(64), result.clone());
+        let count = frames.len();
+        let mut got = Parts::default();
+        for frame in frames {
+            assert!(hatchling_core::fits_one_frame(&frame));
+            if let Some(whole) = got.take(&"r".repeat(64), frame) {
+                assert_eq!(&whole, result);
+                return count;
+            }
+        }
+        unreachable!("the answer has no end");
+    }
+
+    /// `records` kept at `path`, a line each, as the broker keeps them.
+    fn keep_lines<T: serde::Serialize>(path: &Path, records: impl Iterator<Item = T>) {
+        let mut text = String::new();
+        for record in records {
+            text.push_str(&serde_json::to_string(&record).unwrap());
+            text.push('\n');
+        }
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// An Ideas page at the most and longest that's kept, and more goals of
+    /// the longest than a frame holds, each come whole: every card, and
+    /// every goal, the closed ones too.
+    #[test]
+    fn the_longest_ideas_and_goals_are_sent_whole() {
+        use hatchling_core::ui::{GoalResult, GoalState, SuggestionResult};
+        let dir = scratch("api-long-lists");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.root = dir.0.join("goals");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let owner = caller(&held);
+        let ask = |action: UiAction| ops.handle(&owner, &action, &mut Replies::default()).0;
+
+        let page = crate::suggestions::tests::full_page(&config, 2);
+        assert_eq!(page.len(), crate::suggestions::MAX_KEPT);
+        let ideas = ask(UiAction::ManageSuggestions {
+            op: SuggestionOp::List,
+        });
+        assert!(sent_whole(&ideas) > 1);
+        assert_eq!(
+            ideas,
+            UiActionResult::Suggestions {
+                outcome: SuggestionResult::Listed { suggestions: page }
+            }
+        );
+
+        let mut last = String::new();
+        for each in 0..20 {
+            let created = ask(UiAction::ManageGoals {
+                op: GoalOp::Create {
+                    title: "t".repeat(hatchling_goals::MAX_TITLE_BYTES),
+                    detail: "d".repeat(hatchling_goals::MAX_DETAIL_BYTES),
+                    category: None,
+                },
+            });
+            let UiActionResult::Goals {
+                outcome: GoalResult::Saved { goal },
+            } = created
+            else {
+                unreachable!("goal {each} is made");
+            };
+            last = goal.id;
+        }
+        let _ = ask(UiAction::ManageGoals {
+            op: GoalOp::Close {
+                id: last,
+                achieved: true,
+            },
+        });
+        let listed = ask(UiAction::ManageGoals { op: GoalOp::List });
+        assert!(sent_whole(&listed) > 1);
+        let UiActionResult::Goals {
+            outcome: GoalResult::Listed { goals },
+        } = listed
+        else {
+            unreachable!("the goals are listed");
+        };
+        assert_eq!(goals.len(), 20);
+        assert_eq!(
+            goals.last().map(|goal| goal.state),
+            Some(GoalState::Achieved)
+        );
+    }
+
+    /// The Feed, the decisions and the covered requests, at the most each
+    /// keeps and as long as a run writes, a log holds and an address is,
+    /// each come whole, the newest first.
+    #[test]
+    fn the_longest_logs_are_sent_whole() {
+        use hatchling_core::ui::{
+            ConfirmationField, CoveredRecord, CoveredVia, Decision, DecisionRecord, FeedPost,
+            FieldSource, GrantScope,
+        };
+        let dir = scratch("api-long-logs");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.web.grants = dir.0.join("sites");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let owner = caller(&held);
+        let ask = |action: UiAction| ops.handle(&owner, &action, &mut Replies::default()).0;
+        let at = String::from("2026-12-01T08:00:00Z");
+
+        let posts: Vec<FeedPost> = (0..crate::kept_log::MAX_KEPT)
+            .map(|each| FeedPost {
+                post_id: format!("post-{each:024}"),
+                written_at: at.clone(),
+                text: "\"".repeat(crate::run_launcher::MAX_RUN_OUTPUT_BYTES),
+            })
+            .collect();
+        keep_lines(&config.scheduler.feed_log(), posts.iter());
+        let feed = ask(UiAction::ReadFeed {});
+        assert!(sent_whole(&feed) > 1);
+        assert_eq!(
+            feed,
+            UiActionResult::Feed {
+                posts: posts.into_iter().rev().collect()
+            }
+        );
+
+        let decisions: Vec<DecisionRecord> = (0..crate::kept_log::MAX_KEPT)
+            .map(|each| DecisionRecord {
+                confirmation_id: format!("req-{each}"),
+                summary: String::from("Remember these about you?"),
+                fields: vec![
+                    ConfirmationField {
+                        label: String::from("What it would remember"),
+                        value: "v".repeat(8000),
+                        source: FieldSource::Agent,
+                    };
+                    crate::approval_board::MAX_BATCH
+                ],
+                decision: Decision::Approve,
+                decided_at: at.clone(),
+            })
+            .collect();
+        keep_lines(&config.scheduler.decisions_log(), decisions.iter());
+        let listed = ask(UiAction::ListDecisions {});
+        assert!(sent_whole(&listed) > 1);
+        assert_eq!(
+            listed,
+            UiActionResult::Decisions {
+                decisions: decisions.into_iter().rev().collect()
+            }
+        );
+
+        let covered: Vec<CoveredRecord> = (0..crate::covered::MAX_KEPT)
+            .map(|each| CoveredRecord {
+                key: String::from("web.visit:https://a.example"),
+                scope: GrantScope::Always,
+                url: Some("u".repeat(hatchling_egress::web::MAX_URL_BYTES)),
+                via: CoveredVia::Browser,
+                task: format!("run-{each:024}"),
+                count: 1,
+                at: at.clone(),
+            })
+            .collect();
+        keep_lines(&crate::covered::log_path(&config).unwrap(), covered.iter());
+        let listed = ask(UiAction::ListCovered {});
+        assert!(sent_whole(&listed) > 1);
+        assert_eq!(
+            listed,
+            UiActionResult::Covered {
+                covered: covered.into_iter().rev().collect()
+            }
+        );
     }
 
     /// A message sent is kept sealed while it waits its turn (#1193): held

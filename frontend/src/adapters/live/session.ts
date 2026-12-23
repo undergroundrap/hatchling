@@ -92,6 +92,7 @@ export class LiveChatSession implements ChatSessionPort {
             case 'decision_rejected':
             case 'conversation_started':
             case 'schedule':
+            case 'schedule_change':
             case 'setup':
             case 'paused':
             case 'resumed':

@@ -49,9 +49,15 @@ function placeIn(root: HTMLElement, active: HTMLElement): () => HTMLElement | nu
         return are.length === were.length ? are[were.indexOf(active)] ?? null : null;
     };
 }
-/** Finds `active` once `root` is drawn again, by its id or its place. */
+/** Finds `active` once `root` is drawn again, by its id, or the key it's known by itself, or its place. */
 export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLElement | null {
-    return active.id === '' ? placeIn(root, active) : () => document.getElementById(active.id);
+    if (active.id !== '')
+        return () => document.getElementById(active.id);
+    const key = KEYS.find(each => active.hasAttribute(each));
+    if (key === undefined)
+        return placeIn(root, active);
+    const known = active.getAttribute(key);
+    return () => [...root.querySelectorAll<HTMLElement>(`[${key}]`)].find(each => each.getAttribute(key) === known) ?? null;
 }
 /** What in `root` keeps its place through a redraw, by its key. */
 function scrolledIn(root: HTMLElement): HTMLElement[] {

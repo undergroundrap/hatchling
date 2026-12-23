@@ -32,12 +32,16 @@ class ApiError(Exception):
     """The broker refused, closed, or never answered."""
 
 
+class Unreached(ApiError):
+    """It closed, or never answered: it didn't say no."""
+
+
 def _readn(sock, n):
     data = b""
     while len(data) < n:
         chunk = sock.recv(n - len(data))
         if not chunk:
-            raise ApiError("the broker closed the connection")
+            raise Unreached("the broker closed the connection")
         data += chunk
     return data
 
@@ -69,7 +73,7 @@ def connect_as(path, uid, gid):
             parent.close()
             _, status = os.waitpid(pid, 0)
         if status != 0 or not fds:
-            raise ApiError(f"couldn't connect to {path} as uid {uid}")
+            raise Unreached(f"couldn't connect to {path} as uid {uid}")
         return socket.socket(fileno=fds[0])
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
@@ -137,6 +141,27 @@ def nonce_for(install, fixture, draws=100):
     return nonce
 
 
+def whole(parts, last):
+    """The answer that came as `parts` and ended in `last`: `last` alone
+    when it says something else than they did. A list of the answer, or of
+    a value directly in it, goes on in the next part where it ended."""
+    if any(part.get("result") != last.get("result") for part in parts):
+        return last
+    answer = {}
+    for part in [*parts, last]:
+        for key, value in part.items():
+            kept = answer.get(key)
+            if isinstance(kept, list) and isinstance(value, list):
+                answer[key] = kept + value
+            elif isinstance(kept, dict) and isinstance(value, dict):
+                answer[key] = {**kept, **{inner: kept[inner] + more
+                                          if isinstance(kept.get(inner), list) and isinstance(more, list) else more
+                                          for inner, more in value.items()}}
+            else:
+                answer[key] = value
+    return answer
+
+
 class Api:
     """One welcomed, subscribed connection to an install's UI socket."""
 
@@ -184,17 +209,17 @@ class Api:
         except socket.timeout:
             return None
         if not head:
-            raise ApiError("the broker closed the connection")
+            raise Unreached("the broker closed the connection")
         # The rest of a frame that has begun comes at once; one that stalls
         # or claims more than a frame may hold is the broker gone wrong.
         self.sock.settimeout(30)
         try:
             n = struct.unpack(">I", _readn(self.sock, 4))[0]
             if n > MAX_FRAME:
-                raise ApiError(f"a frame of {n} bytes, more than {MAX_FRAME}")
+                raise Unreached(f"a frame of {n} bytes, more than {MAX_FRAME}")
             frame = json.loads(_readn(self.sock, n))
         except socket.timeout:
-            raise ApiError("a frame stalled partway") from None
+            raise Unreached("a frame stalled partway") from None
         self.note(frame)
         return frame
 
@@ -225,10 +250,10 @@ class Api:
                     backend = (answer or {}).get("backend")
                     if not (answer and answer.get("type") == "incompatible" and isinstance(backend, int)
                             and OLDEST <= backend != version):
-                        raise ApiError(f"the broker didn't welcome the harness: {answer}")
+                        raise Unreached(f"the broker didn't welcome the harness: {answer}")
                     version = backend
                 else:
-                    raise ApiError("the broker didn't welcome the harness")
+                    raise Unreached("the broker didn't welcome the harness")
                 del token
                 self.welcome = answer
                 self.send({"type": "subscribe", "after_seq": None})
@@ -264,15 +289,18 @@ class Api:
         request_id = f"bench-{self._seq}"
         self.send({"type": "action", "request_id": request_id, "action": action})
         deadline = time.monotonic() + timeout
+        parts = []
         while time.monotonic() < deadline:
             frame = self.receive(max(0.1, deadline - time.monotonic()))
             if frame is None:
                 break
+            if frame.get("type") == "action_part" and frame.get("request_id") == request_id:
+                parts.append(frame["result"])
             if frame.get("type") == "action_result" and frame.get("request_id") == request_id:
-                return frame["result"]
+                return whole(parts, frame["result"])
             if frame.get("type") == "event":
                 self.events.append(frame.get("body", {}))
-        raise ApiError(f"no answer to {action.get('action')} within {timeout}s")
+        raise Unreached(f"no answer to {action.get('action')} within {timeout}s")
 
     def next_event(self, timeout):
         if self.events:

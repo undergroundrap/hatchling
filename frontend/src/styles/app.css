@@ -79,6 +79,8 @@ hr { border: 0; border-top: 1px solid var(--border); }
 .info-row .button { flex-shrink: 0; }
 .form-field { display: flex; flex-direction: column; gap: 7px; font-size: calc(13px * var(--ui-scale, 1)); font-weight: 500; min-width: 0; }
 .form-field > textarea { width: 100%; line-height: 1.6; }
+/* What was sent, while it's being saved: read-only until it's answered. */
+form[aria-busy="true"] .form-field { opacity: .6; }
 .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .empty-state { text-align: center; color: var(--muted); padding: 100px 20px; }
 .empty-state svg { margin-bottom: 18px; }

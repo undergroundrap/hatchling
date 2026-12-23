@@ -58,6 +58,7 @@ fn answer_one(stream: &UnixStream, answer: SkillsResult) -> Result<Option<Skills
         schema_version: UI_SCHEMA_VERSION,
         session_protocol: hatchling_core::PROTOCOL_VERSION,
         grants: Vec::new(),
+        kept_to: None,
     };
     write_frame(stream, &serde_json::to_vec(&welcome)?)?;
     let request: UiRequest = serde_json::from_slice(&read_frame(stream)?)?;

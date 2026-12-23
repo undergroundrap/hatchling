@@ -9,6 +9,7 @@ import { HatchlingClock } from './clock.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
+import { wholeAnswer } from './protocol/parts.js';
 import type { Standing } from './protocol/reconcile.js';
 import { hello, readHandshake } from './protocol/version.js';
 import { STARTS, silence } from './starts.js';
@@ -65,11 +66,11 @@ const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting 
  */
 export const GREETING_MS = 15000;
 /**
- * How long nothing comes before what Hatchling kept is taken to be all in, in
- * milliseconds: the stream has no mark of where that ends. An event's time
- * doesn't say it: this device's clock may be behind Hatchling's.
+ * How long after its welcome what Hatchling kept is taken to be all in, in
+ * milliseconds, though the newest it named hasn't come: one it let go of just
+ * then never does.
  */
-export const QUIET_MS = 1500;
+export const LATE_MS = 8000;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
@@ -124,6 +125,8 @@ export class LiveClient {
     readonly #listeners = new Set<() => void>();
     readonly #replies = new Map<string, Promise<Reply>>();
     readonly #settlers = new Map<string, (reply: Reply) => void>();
+    /** What has come of each answer too long for one frame. */
+    readonly #parts = new Map<string, UiActionResult[]>();
     #phase: 'idle' | 'greeting' | 'open' | 'ended' = 'idle';
     #generation = 0;
     /** Stops the bound on a greeting: called once it's welcomed or ended. */
@@ -135,14 +138,14 @@ export class LiveClient {
     readonly #clock = new HatchlingClock();
     /** Whether what the broker kept is all in, on this connection. */
     #isCaughtUp = false;
-    /** When this connection last said something that may be kept, by the page's count. */
-    #heardAt = 0;
-    /** Stops the wait for a quiet moment. */
-    #quiet: () => void = () => undefined;
+    /** Stops the bound on the wait for it. */
+    #late: () => void = () => undefined;
     /** Why the agent may not be started now, or given what's said in a call (`isSound`): empty when it may. */
     #guard: (chatId: string | null, isSound: boolean) => string = () => '';
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
+    /** The newest event the broker's stream still kept for this app as it was last welcomed: none, where it named none. One after it comes as it happens. Not welcomed yet, any there may be. */
+    #keptTo = Infinity;
     /**
      * `sink` receives each event once, in order, before listeners hear of it.
      * It returns a sentence, having changed nothing, when an event breaks the
@@ -167,6 +170,10 @@ export class LiveClient {
     /** The grants this connection holds: none until the broker welcomes it, or from a broker too old to say. */
     grants(): readonly ScheduleGrant[] {
         return this.#grants;
+    }
+    /** Whether the app has every event the broker's stream still kept for it when it was last welcomed: not before its first welcome. */
+    hasKept(): boolean {
+        return (this.#ledger.afterSeq() ?? -1) >= this.#keptTo;
     }
     subscribe(listener: () => void): () => void {
         this.#listeners.add(listener);
@@ -229,7 +236,7 @@ export class LiveClient {
         const standing = this.#ledger.standing(confirmationId);
         return standing === 'held' && this.#phase !== 'open' ? 'unsure' : standing;
     }
-    /** Whether this connection has said all that the broker kept, as far as that shows. */
+    /** Whether this connection has said all that the broker kept: the newest it named as it welcomed the app has come, or is waited for no more. Some of it may then still come. */
     caughtUp(): boolean {
         return this.#isCaughtUp;
     }
@@ -320,35 +327,52 @@ export class LiveClient {
             this.#phase = 'open';
             this.#clock.opened();
             this.#grants = handshake.grants;
-            this.#heardAt = performance.now();
-            this.#awaitQuiet(QUIET_MS);
+            this.#ledger.welcomed(handshake.keptTo);
+            this.#keptTo = handshake.keptTo ?? -1;
+            this.#awaitRest();
+            const after = this.#ledger.reconnected();
             // What was missed is asked for first: who hears that it's open asks after that.
-            this.#follow(this.#ledger.reconnected());
+            this.#follow(after);
+            this.#reached(after ?? -1);
             this.#update(READY);
             return;
         }
         switch (response.type) {
             case 'event': {
-                const isOther = this.#hear(response);
+                if (!this.#isCaughtUp)
+                    this.#awaitRest();
+                const isOther = this.#ledger.heard(response);
                 const mark = this.#ledger.afterSeq();
                 if (mark !== null && response.seq <= mark) {
-                    if (isOther)
+                    if (this.#reached(response.seq) || isOther)
                         this.#notify();
                     return;
                 }
-                this.#clock.heard(Date.parse(response.ts), this.#isCaughtUp, { page: performance.now(), device: Date.now() });
+                // Told by its number, and not by whether all that was kept is in: that may only be waited for no more, and some of it still come.
+                this.#clock.heard(Date.parse(response.ts), response.seq > this.#keptTo, { page: performance.now(), device: Date.now() });
                 const broken = this.#sink(response);
                 if (broken !== undefined) {
                     this.#fail(broken);
                     return;
                 }
                 this.#ledger.apply(response);
+                this.#reached(response.seq);
                 this.#notify();
                 return;
             }
-            case 'action_result':
-                this.#settle(response.request_id, reply(response.result));
+            case 'action_part':
+                // One of an answer nothing waits for is dropped, as the answer is.
+                if (this.#settlers.has(response.request_id))
+                    this.#parts.set(response.request_id, [...this.#parts.get(response.request_id) ?? [], response.result]);
                 return;
+            case 'action_result': {
+                const whole = wholeAnswer(this.#parts.get(response.request_id) ?? [], response.result);
+                if (whole === undefined)
+                    this.#fail(UNREADABLE);
+                else
+                    this.#settle(response.request_id, reply(whole));
+                return;
+            }
             case 'call':
                 this.#calls(response);
                 return;
@@ -358,24 +382,29 @@ export class LiveClient {
                 return;
         }
     }
-    /** What an event says beside its own words, one that was applied before too. Returns whether anything is other than it was. */
-    #hear(event: UiEvent): boolean {
-        // How far a reply has got is told twice a second while it's written, and only the last is kept: it doesn't put off the quiet.
-        if (event.body.kind !== 'agent_step' || event.body.estimated !== true)
-            this.#heardAt = performance.now();
-        return this.#ledger.heard(event);
+    /** This connection has said everything up to `seq`. Returns whether that's all that was kept, only now. */
+    #reached(seq: number): boolean {
+        if (this.#isCaughtUp || seq < this.#keptTo)
+            return false;
+        this.#allIn();
+        return true;
     }
-    #awaitQuiet(ms: number): void {
-        this.#quiet = this.#transport.wait(() => {
-            const left = this.#heardAt + QUIET_MS - performance.now();
-            if (left > 0) {
-                this.#awaitQuiet(left);
-                return;
-            }
-            this.#isCaughtUp = true;
-            this.#ledger.settled();
+    /**
+     * Waits for the rest of what was kept, from the last of it to come: a long
+     * one takes a slow device a while. It ends, as whatever comes after the
+     * newest that was kept says that's in.
+     */
+    #awaitRest(): void {
+        this.#late();
+        this.#late = this.#transport.wait(() => {
+            this.#allIn();
             this.#notify();
-        }, ms);
+        }, LATE_MS);
+    }
+    #allIn(): void {
+        this.#late();
+        this.#isCaughtUp = true;
+        this.#ledger.settled();
     }
     /** End the connection from this side, saying why. */
     #fail(detail: string): void {
@@ -391,7 +420,7 @@ export class LiveClient {
     #lost(connection: ConnectionState, phase: 'idle' | 'ended'): void {
         this.#generation++;
         this.#greeting();
-        this.#quiet();
+        this.#late();
         this.#isCaughtUp = false;
         this.#phase = phase;
         for (const requestId of [...this.#settlers.keys()])
@@ -402,6 +431,7 @@ export class LiveClient {
     #settle(requestId: string, reply: Reply): void {
         this.#settlers.get(requestId)?.(reply);
         this.#settlers.delete(requestId);
+        this.#parts.delete(requestId);
         this.#replies.delete(requestId);
     }
     #update(connection: ConnectionState): void {

@@ -17,6 +17,7 @@
 //! - [`schedule`]: timing, the stored record, and create-time validation,
 //!   including subset-closed grants (a schedule's grants are a subset of
 //!   its creator's).
+//! - [`mod@change`]: the owner's change of a schedule in place (WO-076).
 //! - [`dispatcher`]: the state machine that fires due schedules (with
 //!   overlap and missed-fire policies, and a fire-time grant re-check),
 //!   delivers their output, and parks what it cannot deliver. It fires
@@ -34,6 +35,7 @@
 //! and delivery path; the cell never sees any of it.
 
 pub mod background;
+pub mod change;
 pub mod clock;
 pub mod cron;
 pub mod dispatcher;

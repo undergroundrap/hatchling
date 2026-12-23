@@ -36,14 +36,14 @@ export class HatchlingClock {
             return;
         }
         const earliest = this.#holds(now) ? this.clock(now.page) - APART_MS : now.device - BEHIND_MS;
-        const isAgreed = this.#doubt !== null && Math.abs(this.#doubt.ahead - ahead) <= APART_MS;
-        if (at >= earliest || isAgreed && now.page - (this.#doubt?.page ?? 0) >= APART_MS) {
+        const agreed = this.#doubt !== null && Math.abs(this.#doubt.ahead - ahead) <= APART_MS ? this.#doubt : null;
+        if (at >= earliest || agreed !== null && now.page - agreed.page >= APART_MS) {
             this.#ahead = ahead;
             this.#skew = at - now.device;
             this.#doubt = null;
             return;
         }
-        if (!isAgreed)
+        if (agreed === null)
             this.#doubt = { ahead, page: now.page };
         this.#ahead = Math.max(this.#ahead, ahead);
     }
