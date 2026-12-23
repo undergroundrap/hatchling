@@ -9,6 +9,8 @@ import type { CommandResult, FeedPost } from '../../protocol/models.js';
 import type { FeedPort, FeedSetup, FeedState, UntitledPost } from '../../session/feed.js';
 import type { LiveClient } from './client.js';
 import type { FeedPost as KeptPost, ScheduleGrant, ScheduleNotice, ScheduleOp, ScheduleSummary } from './protocol/generated.js';
+import type { ScheduleListView } from '../../session/attention.js';
+import { Reading } from './reading.js';
 import { browserTimeZone, describeWhen } from './schedules.js';
 /** The page as a schedule's delivery target: the broker's `FEED_PAGE`. */
 export const FEED_PAGE = 'feed';
@@ -21,10 +23,17 @@ const NO_PROMPT = 'Write your feed prompt first: it says what each post is about
 const NO_TIME = 'Pick a time.';
 const WRITING = 'Writing your post now. It appears here when it’s done, in a minute or two.';
 const STOPPED = 'Stopped. Your posts stay here.';
+const NOT_KNOWN = 'Hatchling hasn’t read your feed prompt, so nothing was changed. Try again once it’s on the page.';
 const NOTHING_TO_STOP = 'There’s no daily post to stop.';
 /** The schedules the page's are among: the live schedule list. */
 export interface FeedSchedules {
     summaries(): readonly ScheduleSummary[];
+    /** Whether they were read. If not, what's among them isn't known. */
+    listed(): ScheduleListView;
+    /** Whether Hatchling runs no scheduled work at all. */
+    isOff(): boolean;
+    /** Read them again, and what else is kept with them. */
+    retry(): Promise<boolean>;
     /** Make `op`'s schedule, and read the list again. */
     make(op: ScheduleOp): Promise<CommandResult>;
     cancel(id: string): Promise<CommandResult>;
@@ -90,6 +99,10 @@ export class LiveFeed implements FeedPort {
     #kept: readonly KeptPost[] = [];
     #failed: string | null = null;
     #read = false;
+    #fresh = false;
+    readonly #reading = new Reading();
+    /** Reads begun: the last one says what's so, and one it overtook nothing. */
+    #reads = 0;
     #ready = false;
     /** `zone` and `now` are the browser's, unless a test says. */
     constructor(client: LiveClient, schedules: FeedSchedules, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone, now: () => Date = () => new Date()) {
@@ -114,16 +127,33 @@ export class LiveFeed implements FeedPort {
             return { kind: 'failed', detail: this.#failed };
         if (!this.#read)
             return { kind: 'unread' };
-        const summaries = this.#schedules.summaries();
+        const schedules = this.#schedules.isOff() ? 'off' : this.#schedules.listed();
+        const summaries = schedules === 'read' ? this.#schedules.summaries() : [];
         const daily = dailies(summaries).at(-1);
         return {
             kind: 'read',
+            schedules,
             setup: daily === undefined ? null : setupOf(daily),
             writing: summaries.some(summary => summary.channel === FEED_PAGE && summary.when.every === 'once'),
         };
     }
-    async refresh(): Promise<void> {
+    /** Whether the posts were read since the app connected. */
+    fresh(): boolean {
+        return this.#fresh;
+    }
+    refresh(): Promise<void> {
+        return this.#reading.start(this.#readPosts());
+    }
+    async retry(): Promise<boolean> {
+        await Promise.all([this.#reading.join(() => this.refresh()), this.#schedules.listed() === 'read' || this.#schedules.retry()]);
+        // The schedules alone: what else is read with them isn't on this page.
+        return this.#schedules.listed() === 'read' && this.#failed === null;
+    }
+    async #readPosts(): Promise<void> {
+        const read = ++this.#reads;
         const reply = await this.#client.request(this.#nextId(), { action: 'read_feed' });
+        if (read !== this.#reads)
+            return;
         if (reply.kind !== 'answered')
             this.#failed = reply.detail;
         else if (reply.result.result === 'feed') {
@@ -131,14 +161,15 @@ export class LiveFeed implements FeedPort {
             this.#posts = this.#kept.map(postOf);
             this.#failed = null;
             this.#read = true;
+            this.#fresh = true;
         }
         else
             this.#failed = reply.result.result === 'refused' ? REFUSED : UNEXPECTED;
         this.#changed();
     }
-    /** The owner opened a page that shows it: read it again when there is a connection to read it over. */
+    /** The owner opened a page that shows it: read it again when there is a connection to read it over, unless it's being read. */
     opened(): void {
-        if (this.#ready)
+        if (this.#ready && !this.#reading.isUnderWay)
             void this.refresh();
     }
     /** A run ended: the page may have a new post. */
@@ -153,6 +184,9 @@ export class LiveFeed implements FeedPort {
         const at = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
         if (at === null)
             return { ok: false, message: NO_TIME };
+        // Not known, the earlier one couldn't be found, and there'd be two a day.
+        if (this.#schedules.listed() !== 'read')
+            return { ok: false, message: NOT_KNOWN };
         const earlier = dailies(this.#schedules.summaries());
         const made = await this.#schedules.make({ op: 'create', when: { every: 'cron', expr: `${Number(at[2])} ${Number(at[1])} * * *`, tz: this.#zone() }, task, grants: feedGrants(this.#client.grants()), channel: FEED_PAGE });
         if (!made.ok)
@@ -164,6 +198,8 @@ export class LiveFeed implements FeedPort {
         return { ok: true, message: `Saved. Hatchling writes your post every day at ${time}.` };
     }
     async writeNow(): Promise<CommandResult> {
+        if (this.#schedules.listed() !== 'read')
+            return { ok: false, message: NOT_KNOWN };
         const daily = dailies(this.#schedules.summaries()).at(-1);
         if (daily === undefined || !daily.task)
             return { ok: false, message: NO_PROMPT };
@@ -173,6 +209,8 @@ export class LiveFeed implements FeedPort {
         return made.ok ? { ok: true, message: WRITING } : made;
     }
     async stop(): Promise<CommandResult> {
+        if (this.#schedules.listed() !== 'read')
+            return { ok: false, message: NOT_KNOWN };
         const daily = dailies(this.#schedules.summaries());
         if (daily.length === 0)
             return { ok: false, message: NOTHING_TO_STOP };
@@ -186,8 +224,13 @@ export class LiveFeed implements FeedPort {
     /** Read it each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            this.#failed = null;
             void this.refresh();
+        }
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
 }

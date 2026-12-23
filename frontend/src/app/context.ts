@@ -5,6 +5,7 @@ import type { InboxPort } from '../session/inbox.js';
 import type { FileTray } from '../features/chat/file-tray.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
+import type { KeptListsPort } from '../session/kept-lists.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { ModelPort } from '../session/model.js';
@@ -108,6 +109,8 @@ export interface AppContext {
     readonly attention: AttentionPort | undefined;
     /** What happened while the owner was away, when the app is connected to Hatchling. */
     readonly happenings: HappeningsPort | undefined;
+    /** How the lists Settings shows were read, when the app is connected to Hatchling. */
+    readonly keptLists: KeptListsPort | undefined;
     readonly delivery: ChatDelivery;
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;

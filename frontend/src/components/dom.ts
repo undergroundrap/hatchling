@@ -57,6 +57,27 @@ export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLEle
 function scrolledIn(root: HTMLElement): HTMLElement[] {
     return [...root.querySelectorAll<HTMLElement>('[data-scroll]')];
 }
+/** Whether something is typed in it. */
+function isTextField(element: HTMLElement | null): boolean { return element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement; }
+/** Whether going there would bring up a phone's keyboard, over what the owner was reading. A narrow window with a keyboard of its own is none. */
+export function opensKeyboard(element: HTMLElement | null): boolean {
+    return isTextField(element) && matchMedia('(pointer: coarse)').matches;
+}
+/** What a control names to go on from: by its id, or, for one that has another or none, by the name it goes by for that. */
+function named(name: string): HTMLElement | null {
+    return name === '' ? null : document.getElementById(name) ?? document.querySelector<HTMLElement>(`[data-focus-name="${name}"]`);
+}
+/** Gives the keyboard, if `leaving` has it, to the first that's there of those it names to go on from. */
+export function handKeyboardOn(leaving: HTMLElement): void {
+    if (document.activeElement !== leaving)
+        return;
+    for (const id of (leaving.dataset['focusNext'] ?? '').split(' ')) {
+        const next = named(id);
+        next?.focus({ preventScroll: true });
+        if (next !== null && document.activeElement === next)
+            return;
+    }
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const isMoved = content.some(node => node.contains(active));
@@ -79,7 +100,8 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
     }
     if (find !== null) {
         // One that's out of reach doesn't take it.
-        const target = [find(), ...next.map(id => id === '' ? null : document.getElementById(id))].find((found) => {
+        const goOn = next.map(named);
+        const target = [find(), ...(isTextField(held) ? goOn : goOn.filter(found => !opensKeyboard(found)))].find((found) => {
             found?.focus({ preventScroll: true });
             return found !== null && document.activeElement === found;
         });

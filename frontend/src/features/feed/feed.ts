@@ -1,4 +1,5 @@
-import { appendContentState, listFailed, listUnread } from '../../components/content-state.js';
+import { appendContentState } from '../../components/content-state.js';
+import { isConnected, listStanding } from '../connection/standing.js';
 import { loadingImage } from '../../components/loading-image.js';
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, FeedPost } from '../../protocol/models.js';
@@ -6,6 +7,7 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { pictogram } from '../../components/pictograms.js';
 import { button, emptyState, field, iconButton, inlineText, markdown, menu, textareaField } from '../../components/ui.js';
+import { SCHEDULER_OFF } from '../../session/attention.js';
 import type { FeedPort, FeedSetup } from '../../session/feed.js';
 import { discussPost } from './discuss.js';
 import { revealedText } from '../approvals/fields.js';
@@ -54,19 +56,24 @@ function renderLiveFeed(ctx: AppContext, port: FeedPort): HTMLElement {
     const page = h('div', { class: 'page feed-page', 'data-scroll': 'feed' }, h('header', { class: 'feed-header' }, h('div', { class: 'feed-header-inner' }, h('h1', {}, 'Feed'), options)));
     const stream = h('div', { class: 'feed-stream' });
     page.append(stream);
-    if (state.kind === 'unread') {
-        stream.append(listUnread('your feed', 'feed'));
+    const hasPosts = ctx.state.posts.length > 0;
+    const standing = listStanding(ctx, { name: 'feed', listed: state.kind, shown: hasPosts, kind: 'feed', again: () => port.retry(), detail: state.kind === 'failed' ? `${state.detail}${hasPosts ? ' The posts here are those it last read.' : ''}` : '' });
+    if (standing !== null)
+        stream.append(standing);
+    if (state.kind !== 'read' && !hasPosts)
         return page;
-    }
-    if (state.kind === 'failed') {
-        stream.append(listFailed('feed', state.detail, () => { void port.refresh(); }));
-        return page;
-    }
-    if (!setup)
+    const isWriting = state.kind === 'read' && state.writing;
+    // Without the schedules the prompt isn't known. A form would look like there's none, and saving it could make a second post a day.
+    const prompt = state.kind !== 'read' || state.schedules === 'read' || !isConnected(ctx) ? null
+        : state.schedules === 'off' ? h('p', { class: 'notice muted', 'data-motion': 'scheduler-off' }, `${SCHEDULER_OFF} That’s how a daily post is written.`)
+            : listStanding(ctx, { name: 'feed prompt', listed: state.schedules, shown: false, kind: 'feed', again: () => port.retry(), id: 'retry-prompt', title: 'Hatchling couldn’t read your feed prompt', detail: 'You can see it and change it here once it’s read. If you set up a daily post, it’s still set up.' });
+    if (prompt !== null)
+        stream.append(prompt);
+    else if (state.kind === 'read' && state.schedules === 'read' && setup === null)
         stream.append(promptForm(ctx, port, null));
-    else if (ctx.ui.feedPromptOpen || !ctx.state.posts.length)
+    else if (setup !== null && (ctx.ui.feedPromptOpen || !hasPosts))
         stream.append(promptCard(ctx, port, setup));
-    if (state.writing)
+    if (isWriting)
         stream.append(h('p', { class: 'notice feed-writing', role: 'status' }, icon('refresh', 16), ' Writing your post now. It appears here when it’s done.'));
     let previousDate = '';
     for (const post of ctx.state.posts) {
@@ -76,7 +83,7 @@ function renderLiveFeed(ctx: AppContext, port: FeedPort): HTMLElement {
         }
         stream.append(postRow(ctx, post));
     }
-    if (setup && !ctx.state.posts.length && !state.writing)
+    if (setup && !hasPosts && !isWriting)
         stream.append(emptyState('feed', 'No posts yet.', `Your first arrives ${setup.when.replace(/^Every day/, 'every day').replace(/^Weekdays/, 'weekdays')}, or write one now.`));
     stream.append(h('p', { class: 'sample-footnote' }, 'Written from your own records, on your own machine, and kept here.'));
     return page;

@@ -43,12 +43,14 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
     const ref = ctx.dialogs.open('Settings', layout, 'settings-dialog');
     // The skills can arrive after the Skills pane was drawn (#625): draw it
     // again when they change, while the dialog is open.
-    const stopWatching = watchSkills(ctx.adapter, () => ctx.state.skills, () => {
+    // How the lists here were read counts too, and whether there's a connection to read them over.
+    const lists = (): readonly unknown[] => [ctx.state.skills, ctx.state.websitePermissions, ctx.state.signedInSites, ctx.keptLists && [ctx.keptLists.listed('skills'), ctx.keptLists.listed('sites'), ctx.keptLists.listed('signed-in')], ctx.attention?.listed?.(), ctx.attention?.isOff?.(), ctx.state.jobs.length, ctx.delivery.connection];
+    const stopWatching = watchSkills(ctx.adapter, lists, () => {
         if (!ref.element.isConnected) {
             stopWatching();
             return;
         }
-        if (active === 'skills')
+        if (active === 'skills' || (active === 'permissions' && ctx.state.mode === 'live'))
             refresh();
     });
     ref.element.addEventListener('close', stopWatching);

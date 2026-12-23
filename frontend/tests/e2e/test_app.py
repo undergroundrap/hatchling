@@ -212,7 +212,10 @@ class FrontendTests(TouchupCases, ReleaseCases, NavigationCases, PolishCases, Co
         self.scenario('purchase')
         card = self.page.get_by_role('article', name='Purchase review')
         expect(card).to_contain_text('Visa .... 4242')
+        # An answer counts once it has stood where it is for half a second.
+        self.page.wait_for_timeout(600)
         card.get_by_role('button', name='Approve $79.44', exact=True).click()
+        self.page.wait_for_timeout(600)
         card.get_by_role('button', name='Simulate price +$5', exact=True).click()
         expect(card.get_by_role('button', name='Approve $84.44', exact=True)).to_be_visible()
         expect(card.get_by_role('button', name='Submit sample order once', exact=True)).to_have_count(0)
@@ -220,7 +223,11 @@ class FrontendTests(TouchupCases, ReleaseCases, NavigationCases, PolishCases, Co
 
     def test_11_unknown_payment_exposes_takeover_not_retry(self):
         self.scenario('unknown-payment')
-        self.page.get_by_role('button', name='Approve $79.44', exact=True).click()
+        # An answer counts once it has stood where it is for half a second: a second press on the one before is no yes to this.
+        self.page.wait_for_timeout(600)
+        self.page.get_by_role('button', name='Approve $79.44', exact=True).dblclick()
+        expect(self.page.locator('[data-payment-state="approved"]')).to_be_visible()
+        self.page.wait_for_timeout(600)
         self.page.get_by_role('button', name='Submit sample order once', exact=True).click()
         expect(self.page.locator('[data-payment-state="unknown"]')).to_be_visible(timeout=4000)
         expect(self.page.get_by_role('button', name='Take over and check', exact=True)).to_be_visible()
@@ -229,10 +236,13 @@ class FrontendTests(TouchupCases, ReleaseCases, NavigationCases, PolishCases, Co
     def test_12_challenge_permission_and_persistent_handoff(self):
         self.scenario('captcha')
         expect(self.page.get_by_role('button', name='Allow this challenge', exact=True)).to_be_visible()
+        # An answer counts once it has stood where it is for half a second.
+        self.page.wait_for_timeout(600)
         self.page.get_by_role('button', name='Allow this challenge', exact=True).click()
         expect(self.page.get_by_role('button', name='Allow this challenge', exact=True)).to_have_count(0)
         self.scenario('persistent-captcha')
         expect(self.page.get_by_role('button', name='Allow this challenge', exact=True)).to_have_count(0)
+        self.page.wait_for_timeout(600)
         self.page.get_by_role('button', name='Solve it myself', exact=True).click()
         self.page.get_by_role('button', name='Complete sample challenge yourself', exact=True).click()
         self.page.get_by_role('button', name='Hand control back', exact=True).click()

@@ -9,6 +9,12 @@ import type { CommandResult } from '../protocol/models.js';
 export const HIDDEN_TASK = 'Scheduled work (its task isn’t shown: you didn’t write it here)';
 /** The same, for work that starts on an event. */
 export const HIDDEN_HOOK = 'Work that starts on an event (its task isn’t shown: you didn’t write it here)';
+/** The item that says the schedules can't be read. */
+export const SCHEDULES_UNREAD_ID = 'unread:schedules';
+/** The list of schedules, among those that couldn't be read, in the page's words. */
+export const SCHEDULES_LIST = 'your scheduled work';
+/** What's said where Hatchling runs no scheduled work: it's off, not out of reach. */
+export const SCHEDULER_OFF = 'Scheduled work isn’t turned on in Hatchling’s settings, so nothing runs at a set time.';
 /** What the owner can do about an item. */
 export type AttentionAction = 'retry' | 'resolve' | 'dismiss';
 export interface AttentionItem {
@@ -26,17 +32,21 @@ export interface AttentionItem {
 }
 /** Whether the list of schedules was read: not yet, read, or couldn't be. One that couldn't be leaves those last read. */
 export type ScheduleListView = 'unread' | 'read' | 'failed';
-/** Whether that's all there is: not asked yet, all of it read, or some of it not read. */
+/** Whether that's all there is: not read yet since the app connected, all of it read, or some of it not read. */
 export type AttentionView = 'unread' | 'read' | 'failed';
 export interface AttentionPort {
     /** Whether the schedules were read, as last asked. */
     listed?(): ScheduleListView;
-    /** Read them again. */
-    refresh?(): Promise<void>;
+    /** Whether Hatchling runs no scheduled work at all, as last asked: there's nothing to read then. */
+    isOff?(): boolean;
+    /** Read them, and what waits for the owner, again: whether all of it could be. */
+    retry?(): Promise<boolean>;
     /** What needs the owner, oldest first. */
     items(): readonly AttentionItem[];
     /** How that list was last read, so that none in it isn't taken for nothing waiting. */
     view(): AttentionView;
+    /** The lists some of it comes from that couldn't be read, in the page's words. What they last gave is still among the items. */
+    missing?(): readonly string[];
     /** The owner opened a page that shows it: read it again. */
     opened(): void;
     /** Do `action` about the item `id`. */

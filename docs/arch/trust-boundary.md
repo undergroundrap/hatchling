@@ -171,7 +171,15 @@ unless one is named), and up to 32 KiB on its standard input. A job gets a
 fixed environment (`PATH`, `HOME=/session/home`, `TMPDIR=/session`,
 `LANG=C.UTF-8`) and a process group of its own. Its home goes with the
 session, so nothing a job leaves there is read by a later session's jobs.
-At most four jobs run at once.
+At most four jobs run at once, for every run together. One asked for when
+all four places are taken waits in line, first come first served, for as
+long as its asker said it would wait, at most a minute for an agent
+session, and has a place when its turn comes. Its time limit counts from
+then, not from when its program starts. One that gets no place in that
+time never starts, and neither does one asked for when 16 already wait:
+the answer says how many run at once and how many of them are the asker's
+own run's, and nothing more of the others. Whose a job is comes from its
+name, which the broker gives it.
 
 A job is over when its first process ends. Whatever that process left in
 its process group is killed with it, and a pipe held open outside the
@@ -399,8 +407,9 @@ change starts the session, and later ones use it.
 A job has a limit: 120 seconds unless its caller names one, and never
 more than 600. A job still running at its limit is stopped, which kills
 its process group; a stop can also be asked for. Whoever asks for a job
-waits for it only as long as they say, and is then told it is running: it
-runs on to its limit. The spawner keeps what is known of the last 64 jobs
+waits for it only as long as they say, for a place and then for its end.
+Then they are told it is running, and it runs on to its limit, or that it
+got no place, and it never starts. The spawner keeps what is known of the last 64 jobs
 that are over, across sessions: how each ended, why it was stopped if it
 was, how long it ran by the spawner's own clock, and its kept output. A
 name the spawner knows is never run again: asking by it answers with that
@@ -476,8 +485,12 @@ the day it becomes the record of what ran with nobody watching.
 
 A session ends:
 
-- after one hour, whatever it is doing;
-- after fifteen minutes with no job, page, search, write or edit in hand;
+- after one hour, whatever it is doing. A job the supervisor wasn't given
+  by then, in line or just out of it, never ran, so it is asked for again
+  of the next session, in what is left of its asker's wait; those asked
+  for again get their places in no set order;
+- after fifteen minutes with no job, page, search, write or edit in hand
+  (a job waiting for a place is in hand);
 - when a job that was stopped hasn't ended five seconds later;
 - when the supervisor isn't ready within 30 seconds, doesn't answer an
   ask within ten, closes, says something that can't be read, answers
@@ -490,8 +503,13 @@ A session ends:
 
 A connection that asked for a job and then closes, or sends more, is let
 go. Its job, once the supervisor has it, runs on to its end or its limit;
-one not yet given to the supervisor is dropped with it. A page whose
-asker has gone before the supervisor was asked for it isn't asked for.
+one not yet given to the supervisor is dropped with it, and one whose
+connection has closed by the time it is looked at is never taken in. The
+broker closes its own when the agent session it asks for is closed, or
+sends more, so a job still in line when its run ends never starts. It
+closes it before it asks after the job on another connection: a job the
+spawner then doesn't know never starts either. A page whose asker has gone
+before the supervisor was asked for it isn't asked for.
 
 It always ends the same way: the launcher is stopped and confirmed
 exited, the cgroup drains, and the verified image mapper closes. A

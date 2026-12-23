@@ -1,4 +1,5 @@
-import { appendContentState, listFailed, listUnread } from '../../components/content-state.js';
+import { appendContentState } from '../../components/content-state.js';
+import { listStanding } from '../connection/standing.js';
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { pictogram } from '../../components/pictograms.js';
@@ -18,16 +19,15 @@ export function renderIdeas(ctx: AppContext): HTMLElement {
     const port = ctx.state.mode === 'live' ? ctx.ideas : undefined;
     if (port) {
         const state = port.current();
-        if (state.kind === 'unread') {
-            page.append(listUnread('your ideas', 'ideas'));
+        const hasIdeas = ctx.state.ideas.length > 0;
+        const standing = listStanding(ctx, { name: 'ideas', listed: state.kind, shown: hasIdeas, kind: 'ideas', again: () => port.opened().then(() => port.current().kind === 'read'), detail: state.kind === 'failed' ? `${state.detail}${hasIdeas ? ' These are the ideas it last read.' : ''}` : '' });
+        if (standing !== null)
+            page.append(standing);
+        if (state.kind !== 'read' && !hasIdeas)
             return page;
-        }
-        if (state.kind === 'failed') {
-            page.append(listFailed('ideas', state.detail, () => port.opened()));
-            return page;
-        }
-        page.append(h('div', { class: 'action-row' }, button(state.suggesting ? 'Thinking of ideas…' : 'Suggest ideas', () => { void port.suggestNow().then((result) => { ctx.toast(result.message, !result.ok); ctx.render(); }); }, { icon: 'spark', variant: 'primary', disabled: state.suggesting })));
-        if (state.suggesting)
+        const isSuggesting = state.kind === 'read' && state.suggesting;
+        page.append(h('div', { class: 'action-row' }, button(isSuggesting ? 'Thinking of ideas…' : 'Suggest ideas', () => { void port.suggestNow().then((result) => { ctx.toast(result.message, !result.ok); ctx.render(); }); }, { icon: 'spark', variant: 'primary', disabled: isSuggesting })));
+        if (isSuggesting)
             page.append(h('p', { class: 'notice', role: 'status' }, 'Hatchling is reading your goals and what you’ve asked it to remember. Its ideas appear here when they’re ready.'));
     }
     const active = ctx.state.ideas.some((idea) => !['suggested', 'dismissed'].includes(idea.state));

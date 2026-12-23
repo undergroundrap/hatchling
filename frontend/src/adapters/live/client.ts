@@ -8,7 +8,9 @@ import type { ConnectionState } from '../../session/chat-session.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
+import type { Standing } from './protocol/reconcile.js';
 import { hello, readHandshake } from './protocol/version.js';
+import { STARTS, silence } from './starts.js';
 /** What the transport reports. A connection ends with exactly one `closed`. */
 export interface TransportHandlers {
     opened(): void;
@@ -46,6 +48,8 @@ export type Reply = {
 } | {
     readonly kind: 'unsent';
     readonly detail: string;
+    /** The app held it back, for what `detail` says: the connection is there. */
+    readonly held?: true;
 } | {
     readonly kind: 'unknown';
     readonly detail: string;
@@ -59,6 +63,12 @@ const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting 
  * waits for the app's hello.
  */
 export const GREETING_MS = 15000;
+/**
+ * How long nothing comes before what Hatchling kept is taken to be all in, in
+ * milliseconds: the stream has no mark of where that ends. An event's time
+ * doesn't say it: this device's clock may be behind Hatchling's.
+ */
+export const QUIET_MS = 1500;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
@@ -120,6 +130,16 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
+    /** How far the newest event's time was ahead of this page's own count of time as it came, in milliseconds. */
+    #ahead = Number.NEGATIVE_INFINITY;
+    /** Whether what the broker kept is all in, on this connection. */
+    #isCaughtUp = false;
+    /** When this connection last said something that may be kept, by the page's count. */
+    #heardAt = 0;
+    /** Stops the wait for a quiet moment. */
+    #quiet: () => void = () => undefined;
+    /** Why the agent may not be started now, or given what's said in a call (`isSound`): empty when it may. */
+    #guard: (chatId: string | null, isSound: boolean) => string = () => '';
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
     /**
@@ -198,7 +218,31 @@ export class LiveClient {
     /** Ask again for every event after the last one applied. Never resends an action. */
     resync(): void {
         if (this.#phase === 'open')
-            this.#transport.send(encodeRequest({ type: 'subscribe', after_seq: this.#ledger.afterSeq() }));
+            this.#follow(this.#ledger.afterSeq());
+    }
+    #follow(after: number | null): void {
+        this.#transport.send(encodeRequest({ type: 'subscribe', after_seq: after }));
+    }
+    /** What's known of a request that waits: without a connection, no more than that it was held. */
+    standing(confirmationId: string): Standing | undefined {
+        const standing = this.#ledger.standing(confirmationId);
+        return standing === 'held' && this.#phase !== 'open' ? 'unsure' : standing;
+    }
+    /** Whether this connection has said all that the broker kept, as far as that shows. */
+    caughtUp(): boolean {
+        return this.#isCaughtUp;
+    }
+    /**
+     * The time by the newest event's clock and the time since it came, in
+     * milliseconds. That event may be wrong, so nothing that may still wait is
+     * taken off the page by this alone. It goes on while the connection is lost.
+     */
+    clock(): number {
+        return performance.now() + this.#ahead;
+    }
+    /** Runs `run` after `ms`, unless what's returned is called first. */
+    wait(run: () => void, ms: number): () => void {
+        return this.#transport.wait(run, ms);
     }
     /** The decision the broker recorded for a confirmation, if it has. */
     decision(confirmationId: string): Decision | undefined {
@@ -208,9 +252,19 @@ export class LiveClient {
     decide(confirmationId: string, decision: Decision, keep?: readonly number[]): UiAction | undefined {
         return this.#ledger.decide(confirmationId, decision, keep);
     }
+    /** Has `ask` say why nothing may start the agent in a chat now, or give it what's said in a call, whose chat isn't named: every action that would is asked about (`starts.ts`), and only here. */
+    guard(ask: (chatId: string | null, isSound: boolean) => string): void {
+        this.#guard = ask;
+    }
+    /** Why `action` is held back now, if it is: it would start the agent, which the app has a reason not to do yet. */
+    held(action: UiAction): string {
+        return STARTS[action.action] === 'starts' ? this.#guard('chat_id' in action ? action.chat_id ?? null : null, false) : '';
+    }
     /**
      * Send an action under the caller's request id. While one is waiting, the
-     * same id gets the same answer and nothing is sent twice.
+     * same id gets the same answer and nothing is sent twice. One that would
+     * start the agent isn't sent while the app has a reason not to, and what's
+     * said in a call is silence then: a call that's sent nothing is over.
      */
     request(requestId: string, action: UiAction): Promise<Reply> {
         const waiting = this.#replies.get(requestId);
@@ -218,10 +272,18 @@ export class LiveClient {
             return waiting;
         if (this.#phase !== 'open')
             return Promise.resolve({ kind: 'unsent', detail: NOT_CONNECTED });
+        const why = this.held(action);
+        if (why !== '')
+            return Promise.resolve({ kind: 'unsent', detail: why, held: true });
+        const asked = action.action === 'call_sound' && this.#guard(null, true) !== '' ? { ...action, data: silence(action.data) } : action;
         const reply = new Promise<Reply>(resolve => { this.#settlers.set(requestId, resolve); });
         this.#replies.set(requestId, reply);
-        this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action }));
+        this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action: asked }));
         return reply;
+    }
+    /** Calls `run` after `ms`, by the clock the app's waits on Hatchling are timed by, unless the returned cancel comes first. */
+    after(run: () => void, ms: number): () => void {
+        return this.#transport.wait(run, ms);
     }
     /** How many actions aren't answered yet. The broker takes them in order. */
     waiting(): number {
@@ -248,15 +310,25 @@ export class LiveClient {
             this.#greeting();
             this.#phase = 'open';
             this.#grants = handshake.grants;
+            this.#heardAt = performance.now();
+            this.#awaitQuiet(QUIET_MS);
+            // What was missed is asked for first: who hears that it's open asks after that.
+            this.#follow(this.#ledger.reconnected());
             this.#update(READY);
-            this.resync();
             return;
         }
         switch (response.type) {
             case 'event': {
+                const isOther = this.#hear(response);
                 const mark = this.#ledger.afterSeq();
-                if (mark !== null && response.seq <= mark)
+                if (mark !== null && response.seq <= mark) {
+                    if (isOther)
+                        this.#notify();
                     return;
+                }
+                const at = Date.parse(response.ts);
+                if (!Number.isNaN(at))
+                    this.#ahead = at - performance.now();
                 const broken = this.#sink(response);
                 if (broken !== undefined) {
                     this.#fail(broken);
@@ -278,6 +350,25 @@ export class LiveClient {
                 return;
         }
     }
+    /** What an event says beside its own words, one that was applied before too. Returns whether anything is other than it was. */
+    #hear(event: UiEvent): boolean {
+        // How far a reply has got is told twice a second while it's written, and only the last is kept: it doesn't put off the quiet.
+        if (event.body.kind !== 'agent_step' || event.body.estimated !== true)
+            this.#heardAt = performance.now();
+        return this.#ledger.heard(event);
+    }
+    #awaitQuiet(ms: number): void {
+        this.#quiet = this.#transport.wait(() => {
+            const left = this.#heardAt + QUIET_MS - performance.now();
+            if (left > 0) {
+                this.#awaitQuiet(left);
+                return;
+            }
+            this.#isCaughtUp = true;
+            this.#ledger.settled();
+            this.#notify();
+        }, ms);
+    }
     /** End the connection from this side, saying why. */
     #fail(detail: string): void {
         this.#lost({ kind: 'unavailable', detail }, 'idle');
@@ -292,6 +383,8 @@ export class LiveClient {
     #lost(connection: ConnectionState, phase: 'idle' | 'ended'): void {
         this.#generation++;
         this.#greeting();
+        this.#quiet();
+        this.#isCaughtUp = false;
         this.#phase = phase;
         for (const requestId of [...this.#settlers.keys()])
             this.#settle(requestId, { kind: 'unknown', detail: UNANSWERED });

@@ -455,8 +455,9 @@ impl Rooms for Bumping<'_> {
     fn run(
         &self,
         run: &crate::room_job::RoomRun,
+        caller: Option<&std::os::unix::net::UnixStream>,
     ) -> Result<crate::room_job::RoomJobAnswer, String> {
-        self.tree.run(run)
+        self.tree.run(run, caller)
     }
     fn job(
         &self,

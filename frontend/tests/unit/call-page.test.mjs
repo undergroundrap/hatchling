@@ -38,7 +38,7 @@ globalThis.HTMLTextAreaElement = class {
 };
 globalThis.innerWidth = 390;
 globalThis.matchMedia = () => ({ matches: true, addEventListener() { }, removeEventListener() { } });
-globalThis.document = { activeElement: null, hidden: false, body: { classList: { contains: () => false } }, addEventListener() { }, removeEventListener() { }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => root.all.find(node => node.id === id) ?? null };
+globalThis.document = { activeElement: null, hidden: false, body: { classList: { contains: () => false } }, addEventListener() { }, removeEventListener() { }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => root.all.find(node => node.id === id) ?? null, querySelector: () => null };
 /** What the page asked of the browser's audio. */
 let audio;
 class FakeTrack {
@@ -456,6 +456,10 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
     assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
     assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
+    const held = page(on({ phase: 'listening' }));
+    held.tray = { waits: () => 'secret' };
+    assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word/u);
+    assert.doesNotMatch(text(callNote(held)), /Listening/u);
     assert.match(text(callNote(page(on({ unsent: 'delete it' })))), /Not sent.*delete it/u);
     assert.match(text(callNote(page(on({ unsent: '' })))), /couldn’t be made out/u);
     assert.doesNotMatch(text(callNote(page(on({})))), /say it again/u);

@@ -13,13 +13,22 @@
 button[data-tooltip] { position: relative; }
 [data-tooltip]::after { display: none; content: attr(data-tooltip); position: absolute; z-index: 100; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); padding: 6px 9px; border-radius: 7px; background: var(--tooltip-bg); color: var(--text); font-size: calc(12px * var(--ui-scale, 1)); line-height: calc(16px * var(--ui-scale, 1)); font-weight: 400; white-space: nowrap; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s .25s; }
 [data-tooltip]:hover::after, [data-tooltip]:focus-visible::after { display: block; opacity: 1; visibility: visible; }
-/* Rail: center the primary destinations, keep the two utility controls at the bottom. */
-.icon-rail { width: var(--rail-width); flex-basis: var(--rail-width); padding: 0 0 6px; gap: 0; border-color: var(--border); }
-.rail-primary { position: absolute; top: 30%; gap: 12px; }
+/* Rail: center the primary destinations, keep the two utility controls at the bottom. It's one column,
+   so that neither covers the other: what's above the destinations gives way first, then they scroll, and
+   the bell stays in sight below them. */
+.icon-rail { --rail-lead: 30dvh; --rail-top: 10px; width: var(--rail-width); flex-basis: var(--rail-width); padding: 0 0 6px; gap: 0; border-color: var(--border); overflow: hidden auto; }
+.icon-rail::before { content: ''; flex: 0 100000 var(--rail-lead); min-height: var(--rail-top); }
+/* The app's picture is above them. */
+.icon-rail:has(> .rail-avatar) { --rail-top: 58px; }
+.rail-primary { flex: 0 1 auto; align-items: center; width: 100%; min-height: 44px; gap: 12px; overflow: hidden auto; overscroll-behavior: contain; }
+.rail-primary > .icon-button { flex: none; }
+.rail-bottom { flex: none; }
+/* The ring is drawn inside its button: what scrolls would cut one around it. */
+.icon-rail :is(button, summary):focus-visible { outline-offset: -2px; }
 .icon-rail .icon-button { width: 44px; height: 44px; border-radius: 50%; color: var(--text); }
 .icon-rail .icon-button svg { width: 24px; height: 24px; }
 .rail-primary .icon-button.active, .rail-primary .icon-button:hover { background: var(--surface-raised); }
-.rail-bottom { margin-top: auto; gap: 12px; }
+.rail-bottom { margin-top: auto; padding-top: 12px; gap: 12px; }
 .rail-more .menu-popover { left: 54px; bottom: 0; top: auto; }
 .rail-more summary { position: relative; }
 .icon-rail [data-tooltip]::after { left: calc(100% + 10px); top: 50%; bottom: auto; transform: translateY(-50%); }
@@ -269,7 +278,8 @@ button[data-tooltip] { position: relative; }
   :root { --rail-width: 56px; --nav-width: 250px; }
   .icon-rail { padding-bottom: 8px; }
   .icon-rail .icon-button { width: 40px; height: 40px; border-radius: 50%; }
-  .rail-primary { top: 28%; gap: 12px; }
+  .icon-rail { --rail-lead: 28dvh; }
+  .rail-primary { gap: 12px; }
   .rail-bottom { gap: 12px; }
   .navigation-panel { position: fixed; left: var(--rail-width); top: 0; bottom: 0; z-index: 45; width: min(var(--nav-width), calc(100vw - var(--rail-width))); padding: 8px 12px 0; }
   .side-chat-heading { padding-top: 0; }
@@ -295,7 +305,8 @@ button[data-tooltip] { position: relative; }
   .search-results { max-height: calc(100dvh - 180px); }
 }
 @media (max-height: 650px) {
-  .rail-primary { top: max(10px, calc((100dvh - 400px) / 2)); gap: 6px; }
+  .icon-rail { --rail-lead: calc((100dvh - 400px) / 2); }
+  .icon-rail > .rail-primary, .icon-rail > .rail-bottom { gap: 6px; }
   .agent-profile { padding-top: 32px; flex-basis: 226px; }
 }
 @media (prefers-reduced-motion: reduce) {

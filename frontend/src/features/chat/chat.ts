@@ -36,7 +36,8 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const history = ctx.delivery.history(chat.id);
     const messages = messagesOf(ctx, chat.id);
     const part = ctx.chatParts.of(chat.id, messages);
-    const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), ...above(ctx, chat.id, part), ...messageRows(ctx, messages, part), ...below(ctx, chat.id, part));
+    const rows = [...messageRows(ctx, messages, part), ...below(ctx, chat.id, part)];
+    const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), ...above(ctx, chat.id, part), ...rows);
     const stream = h('div', { class: `chat-scroll${messages.length === 0 ? ' has-history-state' : ''}`, 'data-scroll': `chat-${ctx.ui.chatId}`, role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite', 'aria-busy': history.phase === 'loading' }, column);
     scrolledByKeyboard(stream);
     // The browser knows only the ends of what's drawn. A key for something else than the chat is left alone: a field, or a box in it that scrolls by itself.
@@ -56,7 +57,7 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const call = callButton(ctx, 'top');
     if (call)
         header.append(call);
-    const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}` }, header, h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
+    const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}`, 'data-scroll': `view-${chat.id}` }, header, h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
     if (chat.channelId === null && offersFiles(ctx)) {
         const isLive = ctx.state.mode === 'live';
         takeDrops(view, isLive ? 'Drop files here to give them to Hatchling' : 'Drop files here to attach them', files => isLive ? addFiles(ctx, chat.id, files) : importFiles(ctx, chat.id, files), () => ctx.toast('A folder can’t be added. Choose the files in it, or put it in an archive first.', true));
@@ -64,13 +65,26 @@ export function renderChat(ctx: AppContext): HTMLElement {
     // On a call the picture is the call's own.
     if (offersAgent(ctx) && ctx.call?.current().kind !== 'on')
         view.append(floatingAgent(ctx));
+    if (part.later === 0)
+        nameLast(rows);
     const jump = iconButton('arrow', 'See more: jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');
     jump.replaceChildren(h('span', {}, 'See more'), icon('chevron', 13));
     jump.removeAttribute('data-tooltip');
-    jump.hidden = true;
+    jump.id = 'jump-to-latest';
+    jump.dataset['focusNext'] = 'last-message main';
+    // As it was, until the chat's place is known: the keyboard can be on it.
+    jump.hidden = document.querySelector<HTMLElement>('#jump-to-latest')?.hidden ?? true;
     // Anchor to the actual composer, including multiline drafts and attachment chips.
     view.querySelector('.composer-area')?.append(jump);
     return view;
+}
+/** Where the keyboard goes on from once the chat's own end is in sight: what's there to read, and never a message about to be sent. */
+function nameLast(rows: readonly HTMLElement[]): void {
+    const last = rows.at(-1);
+    // Not by an id: it has its own, or what's in it is known by the message's.
+    last?.setAttribute('data-focus-name', 'last-message');
+    last?.setAttribute('data-focus-next', 'last-message main');
+    last?.setAttribute('tabindex', '-1');
 }
 /** The chat's messages, all of them: none while its history isn't known. */
 function messagesOf(ctx: AppContext, chatId: string): readonly DeepReadonly<Message>[] {
@@ -110,8 +124,11 @@ export function growChat(ctx: AppContext, column: HTMLElement, way: 'earlier' | 
     }
     else {
         more.before(...rows);
-        if (part.later === 0)
-            more.replaceWith(...below(ctx, chatId, part));
+        if (part.later === 0) {
+            const waiting = below(ctx, chatId, part);
+            more.replaceWith(...waiting);
+            nameLast([...rows, ...waiting]);
+        }
     }
     return rows;
 }
@@ -256,7 +273,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     });
     /** Whether there are files to give with the message, and where they are once it's sent. */
     const hasGiven = (): boolean => ctx.tray?.hasFiles(ctx.ui.chatId) === true;
-    const isGoing = (ctx.tray?.stage(ctx.ui.chatId) ?? null) !== null;
+    const isGoing = ctx.tray?.holdsBox(ctx.ui.chatId) === true;
     input.readOnly = isGoing;
     const send = async (): Promise<void> => {
         const chatId = ctx.ui.chatId;

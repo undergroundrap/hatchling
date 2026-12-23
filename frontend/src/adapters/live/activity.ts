@@ -26,7 +26,7 @@
 // recorded them as it answered, so they say what the run really did, whatever
 // its answer says.
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
-import type { ActivityEvent, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
+import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
 import { between, clockTime, count, quoted } from './text.js';
 interface Ending {
@@ -333,6 +333,8 @@ interface Task {
     lastAt: string;
     readonly ask: string;
     answer: string | null;
+    /** Whether the agent is done with it, though no answer to it is known: it was stopped, it failed, or its answer didn't come this way. */
+    isOver: boolean;
     /** The step its run last started, as the broker said: a tool, or its model. */
     step: ToolUse | 'model' | null;
     /** The model its run waits for while that model's server loads it (#775). */
@@ -352,15 +354,25 @@ function firstWords(text: string, most: number): string {
 function ownApp(caller: string): boolean {
     return caller === 'ui' || caller.startsWith('ui,');
 }
+/** How the broker's working status names the message `text`: its first line, cut. */
+const NAMED_CHARS = 80;
+function named(text: string): string {
+    const lines = text.trim().split('\n');
+    const line = [...lines.slice(0, 1).join('').trimEnd()];
+    return `${line.slice(0, NAMED_CHARS).join('')}${line.length > NAMED_CHARS || lines.length > 1 ? '…' : ''}`;
+}
 /** What a working task's run is doing. */
 function stepWords(task: Task): string {
     return task.busy ? BUSY : task.loading !== null ? loadingWords(task.loading) : task.step === null ? WORKING : task.step === 'model' ? THINKING : DOING[task.step];
 }
-function projectTask(task: Task): ActivityThread {
-    const done = task.answer !== null;
+/** A task, while the agent is at work or, `isIdle`, on nothing: then one with no answer isn't waited for either. */
+function projectTask(task: Task, isIdle: boolean): ActivityThread {
+    const isUnsettled = task.answer === null && (task.isOver || isIdle);
+    const done = task.answer !== null || isUnsettled;
+    const open = !isUnsettled ? { title: stepWords(task), summary: 'The agent is working on it.' } : task.isOver ? { title: 'Over', summary: 'It’s over. The chat says what came of it.' } : { title: 'Not answered', summary: 'The agent isn’t working on it.' };
     const said = task.answer === null ? '' : firstWords(task.answer, TASK_SUMMARY_WORDS);
     // A short answer is still said in a few words of Hatchling's own.
-    const summary = task.answer === null ? 'The agent is working on it.' : said.split(' ').length < 4 ? `The agent answered: ${said}` : said;
+    const summary = task.answer === null ? open.summary : said.split(' ').length < 4 ? `The agent answered: ${said}` : said;
     const laneId = `${task.id}:agent`;
     const rows: ActivityRow[] = task.answer === null ? [] : [{ id: `${task.id}:answer`, workId: task.id, laneId, title: 'Answered', subtitle: summary, icon: 'check', report: `The agent answered:\n\n${quoted(task.answer)}`, startedAt: task.startedAt, endedAt: task.lastAt, durationMs: between(task.startedAt, task.lastAt), outputFailed: false, status: 'success', phase: 'action' }];
     return {
@@ -368,8 +380,9 @@ function projectTask(task: Task): ActivityThread {
         chatId: 'main',
         name: firstWords(task.ask, TASK_NAME_WORDS),
         subtitle: summary,
-        statusTitle: done ? 'Answered' : stepWords(task),
-        state: done ? 'completed' : 'running',
+        statusTitle: task.answer === null ? open.title : 'Answered',
+        // Nothing says that it was completed: the app shows its title then.
+        state: isUnsettled ? 'interrupted' : done ? 'completed' : 'running',
         verdict: null,
         summary,
         finishMessage: summary,
@@ -751,10 +764,8 @@ function projectCrossings(crossings: Crossings): ActivityThread {
     };
 }
 /** One thread, whichever kind it is. */
-function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Task | Trail): ActivityThread {
+function projectAny(thread: Run | Calls | Harnessed | Crossings | Handed | Stopped | Called | Trail): ActivityThread {
     switch (thread.kind) {
-        case 'task':
-            return projectTask(thread);
         case 'trail':
             return projectTrail(thread);
         case 'run':
@@ -784,7 +795,19 @@ export class ActivityBook {
     readonly #harnessed = new Map<string, Harnessed>();
     readonly #tasks = new Map<string, Task>();
     readonly #trails = new Map<string, Trail>();
-    /** The tasks no answer has come for, oldest first: the next answer is the first one's. */
+    /** What the agent works on, as the broker names the message; none while it works on nothing, and not known until the broker says. */
+    #doing: string | null | undefined;
+    /** Whether each run answered the owner, by its cell, as its summary says: any other is background work. */
+    readonly #answers = new Map<string, boolean>();
+    /** The replies whose run hasn't said yet what it was, by its cell, each with the task it's the answer to if it was the owner's. */
+    readonly #unsorted = new Map<string, {
+        readonly asked: Task;
+        readonly text: string;
+        readonly ts: string;
+    }>();
+    /** The task it was done with last, with no answer known: its answer may still come. */
+    #left: Task | undefined;
+    /** The tasks the agent isn't done with, oldest first: it takes them in turn. */
     readonly #waiting: Task[] = [];
     /** The tasks another's run took into it: its answer is theirs, and they are no threads of their own. */
     readonly #joined = new Set<Task>();
@@ -801,6 +824,11 @@ export class ActivityBook {
      */
     apply(event: ActivityEvent): void {
         if (event.event === 'run_summary') {
+            this.#answers.set(event.cell_id, event.chat);
+            const reply = this.#unsorted.get(event.cell_id);
+            this.#unsorted.delete(event.cell_id);
+            if (event.chat && reply !== undefined)
+                this.#answer(reply.asked, reply.text, reply.ts);
             // A run's summary is written once, when its session ends: one seen
             // again in a replay changes nothing.
             if (!this.#trails.has(event.event_id))
@@ -874,23 +902,75 @@ export class ActivityBook {
     }
     /**
      * Apply one chat message on the main chat: the owner's starts a task, and
-     * the agent's next reply answers the oldest one waiting, as the broker
-     * answers them in turn. A reply with no task waiting (a scheduled run's,
-     * a notice) isn't a task's answer. A message seen again in a replay
-     * changes nothing.
+     * a reply answers one if a run that answered the owner wrote it. The
+     * reply names its run, and that run's summary says which kind it was: it
+     * may come a moment after the reply, which waits for it. A scheduled
+     * run's reply is no task's answer. Hatchling's own notice names no run,
+     * the one that a run failed or was stopped too, so it answers nothing: the
+     * broker's status says when the agent is done. A reply that names no run
+     * is an answer only while no run is at work. A message seen again in a
+     * replay changes nothing.
      */
     chat(message: ChatMessage, ts: string): void {
         if (message.chat_id !== 'local' || this.#tasks.has(message.message_id))
             return;
         if (message.author === 'user') {
-            this.#waiting.push(this.#begin<Task>(this.#tasks, { kind: 'task', id: message.message_id, startedAt: ts, lastAt: ts, ask: message.text, answer: null, step: null, loading: null, busy: false }));
+            this.#waiting.push(this.#begin<Task>(this.#tasks, { kind: 'task', id: message.message_id, startedAt: ts, lastAt: ts, ask: message.text, answer: null, isOver: false, step: null, loading: null, busy: false }));
+            this.#reach(ts, false);
             return;
         }
-        const asked = this.#waiting.shift();
-        if (asked === undefined)
+        // Shown again after a restart, an answer follows what it answers, and what came before that has none here.
+        const waiting = this.#waiting.at(this.#doing === null ? -1 : 0);
+        const run = message.run ?? null;
+        const asked = waiting ?? (run === null ? undefined : this.#left);
+        if (asked === undefined || message.author !== 'agent')
             return;
-        asked.answer = message.text;
+        const isAnswer = run === null ? typeof this.#doing !== 'string' : this.#answers.get(run);
+        if (isAnswer === true)
+            this.#answer(asked, message.text, ts);
+        else if (isAnswer === undefined && run !== null)
+            this.#unsorted.set(run, { asked, text: message.text, ts });
+    }
+    /** `text` is the answer to `asked`: the agent is done with it, and with any it had before it. */
+    #answer(asked: Task, text: string, ts: string): void {
+        if (asked.answer !== null)
+            return;
+        this.#pass(this.#waiting.indexOf(asked), ts);
+        if (this.#waiting[0] === asked)
+            this.#waiting.shift();
+        asked.isOver = false;
+        asked.answer = text;
         asked.lastAt = ts;
+    }
+    /** The agent is done with the first `count` that wait, and what came of them isn't known here. */
+    #pass(count: number, ts: string): void {
+        for (const task of this.#waiting.splice(0, Math.max(count, 0))) {
+            task.isOver = true;
+            task.lastAt = ts;
+            this.#left = task;
+        }
+    }
+    /** The agent works on the message the broker names: it's done with those before it. The last of several alike, `isNewest`, or the first. */
+    #reach(ts: string, isNewest: boolean): void {
+        const isIt = ({ ask }: Task): boolean => named(ask) === this.#doing;
+        this.#pass(isNewest ? this.#waiting.findLastIndex(isIt) : this.#waiting.findIndex(isIt), ts);
+    }
+    /**
+     * What the agent does now, as the broker said: works on the message
+     * `detail` names, until the run that answers it is over, or nothing. It's
+     * the last word on a task, however its run ended (#1414).
+     */
+    status(state: AgentState, detail: string, ts: string): void {
+        const was = this.#doing;
+        if (state === 'idle') {
+            this.#doing = null;
+            this.#pass(this.#waiting.length, ts);
+        }
+        else if (state === 'working') {
+            this.#doing = detail;
+            // What waited while it did nothing was left by an earlier stop.
+            this.#reach(ts, was === null);
+        }
     }
     /**
      * The run answering the oldest waiting task took the owner's next `count`
@@ -929,6 +1009,6 @@ export class ActivityBook {
     }
     /** Fresh thread objects, newest first. */
     threads(): ActivityThread[] {
-        return this.#order.filter((thread) => thread.kind !== 'task' || !this.#joined.has(thread)).reverse().map(projectAny);
+        return this.#order.filter((thread) => thread.kind !== 'task' || !this.#joined.has(thread)).reverse().map(thread => thread.kind === 'task' ? projectTask(thread, this.#doing === null) : projectAny(thread));
     }
 }

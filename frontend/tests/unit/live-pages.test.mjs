@@ -65,6 +65,9 @@ class FakeElement extends FakeNode {
     }
     after(...nodes) {
         const around = this.parentElement;
+        // As in a browser: what stands in nothing takes nothing beside it.
+        if (around === null)
+            return;
         const rest = around.childNodes.splice(around.childNodes.indexOf(this) + 1);
         around.append(...nodes);
         around.childNodes.push(...rest);
@@ -105,14 +108,14 @@ Object.assign(globalThis, {
     Node: FakeNode, Element: FakeElement, HTMLElement: FakeElement, HTMLInputElement: FakeElement, HTMLTextAreaElement: FakeElement, HTMLButtonElement: FakeElement, HTMLDetailsElement: FakeElement, HTMLSelectElement: FakeElement, SVGElement: FakeElement,
     innerWidth: 1200, innerHeight: 900, localStorage: storage, sessionStorage: storage, location: { href: 'http://localhost/', hash: '', protocol: 'http:' },
     matchMedia: () => ({ matches: false, addEventListener() { } }), addEventListener() { }, removeEventListener() { }, requestAnimationFrame: () => 0, cancelAnimationFrame() { },
-    document: { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), addEventListener() { }, removeEventListener() { }, querySelectorAll: () => [], querySelector: () => null, getElementById: () => null, activeElement: null, body: new FakeElement('body'), documentElement: new FakeElement('html') },
+    document: { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), elementFromPoint: () => null, createDocumentFragment: () => new FakeElement('fragment'), addEventListener() { }, removeEventListener() { }, querySelectorAll: () => [], querySelector: () => null, getElementById: () => null, activeElement: null, body: new FakeElement('body'), documentElement: new FakeElement('html') },
 });
 globalThis.IntersectionObserver = globalThis.ResizeObserver = globalThis.MutationObserver = class {
     observe() { }
     disconnect() { }
     unobserve() { }
 };
-globalThis.CSS = { escape: words => words };
+globalThis.CSS = { escape: words => words, supports: () => false };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => { } }, onLine: true } });
 globalThis.window = globalThis;
 // The pages' clocks don't keep the test going once it's done.
@@ -259,6 +262,8 @@ const { ContentLoading } = await load('app/content-loading');
 const { openSettings } = await load('features/settings/settings');
 const { searchWorkspace } = await load('features/search/search-model');
 const { FileTray } = await load('features/chat/file-tray');
+const { App } = await load('app/controller');
+const { outboxRow } = await load('features/chat/reliability-ui');
 const { openGoal } = await load('features/goals/goals');
 /** The page's context over the live `adapter`: what it opens is kept in `opened`, by its title. */
 function contextOf(adapter) {
@@ -393,6 +398,20 @@ test('a long chat has its latest part drawn, and the rows of a redraw don\'t gro
     assert.deepEqual([long.rows.length, long.more, long.made <= 40, long.rows.at(-1).getAttribute('data-message-id')], [40, true, true, 'said-1499']);
     assert.deepEqual(long.sent, []);
 });
+test('a task that’s over with nothing known of how isn’t called complete, nor shown with a check (#1415)', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const thread = { id: 'task-1', chatId: 'main', name: 'Sort the notes', subtitle: 'It’s over.', summary: 'It’s over.', finishMessage: '', statusTitle: 'Over', state: 'completed', verdict: null, time: '09:00', startedAt: null, endedAt: null, evidenceArtifactId: null, pendingSteps: [], lanes: [{ id: 'l1', name: 'Main agent', parentId: null, rows: [] }] };
+    const shown = (id, more) => {
+        Object.defineProperty(ctx, 'state', { configurable: true, get: () => ({ ...adapter.getSnapshot(), threads: [{ ...thread, id, ...more }] }) });
+        openActivity(ctx, id);
+        const [, root] = ctx.opened.at(-1);
+        const entry = root.querySelector('#timeline-summary');
+        return [/Complete/u.test(root.textContent), entry.textContent.startsWith('Over'), entry.getAttribute('data-status'), entry.getAttribute('aria-pressed')];
+    };
+    assert.deepEqual(shown('t1', {}), [true, false, 'success', 'true']);
+    assert.deepEqual(shown('t2', { state: 'interrupted' }), [false, true, 'interrupted', 'true']);
+});
 test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
     const { adapter } = await live();
     const ctx = contextOf(adapter);
@@ -400,7 +419,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), turn: 'working' }) });
     const sent = [];
     ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
-    ctx.tray = new FileTray({ inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
+    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
     const composer = () => {
         const form = PAGES.chat(ctx).querySelector('#composer');
         const part = name => elements(form).find(element => element.getAttribute('aria-label') === name);
@@ -468,12 +487,16 @@ test('more of a long chat is added to what is there, and nothing that is there i
     assert.ok(key('Home', { target: inBox(stream) }));
     assert.deepEqual(asked, ['earlier', 'later', 'end earlier', 'end later', 'end earlier']);
     const there = [...column.children];
+    // Where the keyboard goes on from: only the chat's own end, and with no way there drawn yet, nothing.
+    const lastNamed = () => column.children.filter(row => row.getAttribute('data-focus-name') === 'last-message').map(row => column.children.indexOf(row) - column.children.length);
+    assert.deepEqual(lastNamed(), []);
     assert.deepEqual(growChat(ctx, column, 'earlier').map(row => row.getAttribute('data-message-id')), named(0, 30));
     assert.deepEqual(ids().filter(id => id.startsWith('long-')), named(0, 70), 'no way further up is left');
     assert.ok(!ids().includes('chat-earlier') && !key('Home'), 'the browser knows the chat\'s own top');
     waiting = [{ id: 'unsent-1', batchId: 'unsent-1', command: { type: 'chat.send', chatId: 'main', text: 'Not sent yet' }, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0 }];
     assert.deepEqual(growChat(ctx, column, 'later').map(row => row.getAttribute('data-message-id')), named(70, 100));
     assert.deepEqual([ids().filter(id => id.startsWith('long-')), ids().includes('chat-later'), ids().at(-1)], [named(0, 100), false, waiting[0].id], 'what waits to be sent comes after the last');
+    assert.deepEqual(lastNamed(), [-1]);
     assert.ok(there.slice(1, -1).every(row => column.childNodes.includes(row)), 'the rows are the same ones');
     assert.deepEqual([growChat(ctx, column, 'later'), growChat(ctx, column, 'earlier')], [[], []]);
     // With more still further up, the way there stays above what was added.
@@ -495,7 +518,7 @@ test('more of a long chat is added to what is there, and nothing that is there i
 });
 test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
     const { adapter, event } = await live();
-    event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits' });
+    event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits', expires_at: '2026-12-20T10:00:00Z' });
     const ctx = contextOf(adapter);
     const having = (root, name, wanted) => elements(root).filter(element => wanted === undefined ? element.hasAttribute(name) : element.getAttribute(name) === wanted).length;
     const places = {
@@ -514,6 +537,49 @@ test('what needs the owner is the same number on the page, on the way to it, and
     // Each has an id of its own, for the keyboard to find it again.
     const ids = elements(page).map(element => element.getAttribute('id')).filter(id => id !== null);
     assert.equal(new Set(ids).size, ids.length, ids.join(' '));
+});
+test('a message in the outbox says it waits for the owner’s word on a file, and the next one can be written', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const item = { id: 'one', command: { type: 'chat.send', chatId: 'main', text: 'Read it' }, phase: 'queued', detail: '', messageId: null };
+    for (const [stage, title] of [['secret', 'waiting for your word'], ['files', 'waiting for a file to go in'], ['history', 'catching up with Hatchling'], [null, 'waiting its turn']]) {
+        ctx.tray = { stage: chatId => chatId === 'main' ? stage : null, waits: () => stage, asker: () => 'outbox', unsure: () => [], mayMiss: () => false, holdsBox: () => false, hasFiles: () => false, withWords: () => false, count: () => 1, staged: () => [], sends: () => [], secrets: () => [], stop: () => null };
+        assert.equal(outboxRow(ctx, item).getAttribute('aria-label'), `Message: Queued · ${title}`);
+        assert.equal(PAGES.chat(ctx).querySelector('#composer').querySelector('textarea').readOnly, false);
+    }
+});
+test('files are taken where they can be given: not in a messaging app’s chat', async () => {
+    const { adapter } = await live();
+    for (const [channelId, isTaken] of [[null, true], ['whatsapp', false]]) {
+        const ctx = contextOf(adapter);
+        Object.defineProperty(ctx, 'state', { get: () => { const state = adapter.getSnapshot(); return { ...state, mode: 'scripted', channels: [{ id: 'whatsapp', name: 'WhatsApp' }], chats: state.chats.map(chat => ({ ...chat, channelId })) }; } });
+        assert.equal(PAGES.chat(ctx).dataset.drop !== undefined, isTaken);
+    }
+});
+test('the app has the files go on as it hears of them, and warns before one is lost by leaving', async () => {
+    const { adapter } = await live();
+    const listeners = new Map();
+    globalThis.addEventListener = (name, run) => { listeners.set(name, [...listeners.get(name) ?? [], run]); };
+    const app = new App(adapter, new FakeElement('div'), new FakeElement('div'), new FakeElement('div'));
+    const leaves = () => {
+        const event = { isStopped: false, preventDefault() { this.isStopped = true; } };
+        listeners.get('beforeunload').forEach(run => run(event));
+        return event.isStopped;
+    };
+    assert.equal(leaves(), false);
+    app.tray.add('main', [new File(['x'], 'a.txt')]);
+    assert.equal(leaves(), true);
+    // What only the adapter tells of, as how a file's send ended, is a step too.
+    let steps = 0;
+    app.tray.step = () => { steps++; };
+    void adapter.inbox.give('main', new File(['x'], 'b.txt'));
+    assert.ok(steps > 0);
+    // A new conversation holds the message back before it's asked for.
+    const order = [];
+    app.tray.moved = chatId => order.push(chatId);
+    adapter.conversations.start = async (...given) => { order.push(given); return { ok: true, message: '' }; };
+    await app.conversations.start('main', 'idea');
+    assert.deepEqual(order, ['main', ['main', 'idea']]);
 });
 test('only the demo and Hatchling’s own fixed texts ask for links', () => {
     // Another caller that asks has to be looked at, and added here and to the list in the threat note.

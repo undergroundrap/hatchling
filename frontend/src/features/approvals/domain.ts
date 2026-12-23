@@ -1,6 +1,7 @@
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, BrowserTask, Purchase } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { icon } from '../../components/icons.js';
 import { button } from '../../components/ui.js';
 import { currency } from '../../presentation/format.js';
@@ -54,6 +55,7 @@ export function domainApprovalNotice(ctx: AppContext): HTMLElement | null {
     }
     for (const action of actions.children)
         action.setAttribute('data-focus-next', 'message-input main');
+    onlyWhenMeant(actions, purchase ? `review ${purchase.id} ${purchase.revision}` : `challenge ${task?.id ?? ''} ${detail} in chat`);
     card.append(actions);
     return h('div', { class: 'task-approval-dock' }, card);
 }

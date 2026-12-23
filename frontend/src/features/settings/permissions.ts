@@ -5,10 +5,31 @@ import { button, textareaField, toggle } from '../../components/ui.js';
 import type { IconName, WebsiteGrant, WebsitePolicy } from '../../protocol/models.js';
 import type { SettingsNavigation } from './settings-navigation.js';
 import { providerMark } from './connections.js';
+import { connectionNote, listStanding } from '../connection/standing.js';
+import { schedulerOff } from '../context/schedules.js';
+import type { KeptList } from '../../session/kept-lists.js';
 function navigationRow(label: string, count: number | null, action: () => void): HTMLElement {
     const node = h('button', { type: 'button', class: 'reference-setting-row permission-navigation' }, h('span', { class: 'setting-row-copy' }, label), count === null ? null : h('span', { class: 'permission-count' }, String(count)), icon('chevron', 16));
     node.addEventListener('click', action);
     return node;
+}
+/** `count` of the list `listed` tells of: none until it's read, since it isn't known. */
+function known(listed: string | undefined, count: number): number | null { return (listed ?? 'read') === 'read' ? count : null; }
+/** Where the list `list` stands, over what it was when it was last read. Connected to Hatchling only. */
+function keptStanding(ctx: AppContext, list: KeptList, name: string, shown: boolean): HTMLElement | null {
+    const port = ctx.keptLists;
+    if (port === undefined)
+        return null;
+    const listed = port.listed(list);
+    return connectionNote(ctx, shown || listed === 'read', 'reconnect-settings') ?? listStanding(ctx, { name, listed, shown, kind: 'ideas', again: () => port.retry(list), detail: shown ? 'These are the ones it last read.' : 'Hatchling didn’t give this list just now, so what’s on it isn’t known.' });
+}
+/** Where the schedules stand, over the ones listed: a list that couldn't be read isn't an empty one. */
+function scheduledStanding(ctx: AppContext): HTMLElement | null {
+    const port = ctx.attention;
+    if (port?.listed === undefined)
+        return null;
+    const shown = ctx.state.jobs.length > 0;
+    return connectionNote(ctx, shown || port.listed() === 'read', 'reconnect-settings') ?? schedulerOff(ctx) ?? listStanding(ctx, { name: 'schedules', listed: port.listed(), shown, kind: 'ideas', again: () => port.retry?.() ?? Promise.resolve(false), id: 'retry-settings-schedules', detail: shown ? 'These are the ones it last read.' : 'What’s scheduled isn’t shown until it can be read.' });
 }
 export function permissionsTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     if (nav.detail === 'websites')
@@ -23,7 +44,7 @@ export function permissionsTab(ctx: AppContext, nav: SettingsNavigation): HTMLEl
     if (nav.detail === 'permission-artifacts')
         return h('div', { class: 'settings-stack' }, h('div', { class: 'settings-group' }, h('p', {}, ctx.state.mode === 'live' ? `Shared: ${ctx.state.artifacts.filter(item => item.publishedVersion).length}.` : ctx.state.publications.length ? `${ctx.state.publications.length} approved local snapshots.` : 'No published artifacts.'), h('p', { class: 'settings-note' }, 'Every publish and every update requires a fresh approval. Interactive apps cannot publish.')), ...ctx.state.publications.map(item => navigationRow(item.title, null, () => { ctx.dialogs.closeAll(); ctx.navigate('published', item.id); })));
     if (nav.detail === 'permission-scheduled')
-        return h('div', { class: 'settings-stack' }, h('p', {}, 'Recurring work requires approval of the exact schedule. A one-time yes authorizes one run only.'), ...ctx.state.jobs.map(item => h('div', { class: 'settings-group' }, h('strong', {}, item.title), h('p', { class: 'setting-description' }, item.schedule, ' · ', item.health))), button('Open scheduled work', () => { ctx.dialogs.closeAll(); ctx.navigate('schedule'); }, { variant: 'link' }));
+        return h('div', { class: 'settings-stack' }, h('p', {}, 'Recurring work requires approval of the exact schedule. A one-time yes authorizes one run only.'), scheduledStanding(ctx), ...ctx.state.jobs.map(item => h('div', { class: 'settings-group' }, h('strong', {}, item.title), h('p', { class: 'setting-description' }, item.schedule, ' · ', item.health))), button('Open scheduled work', () => { ctx.dialogs.closeAll(); ctx.navigate('schedule'); }, { variant: 'link' }));
     if (nav.detail === 'permission-advanced')
         return advanced(ctx, nav);
     const root = h('div', { class: 'settings-stack permissions-stack' });
@@ -53,8 +74,8 @@ export function permissionsTab(ctx: AppContext, nav: SettingsNavigation): HTMLEl
     if (!(ctx.state.mode === 'live'))
         root.append(defaults('connectors', 'Connector defaults', ['Before actions that may share your information or make important changes', 'Before any action']), defaults('websites', 'Web access defaults', ['When your information may be shared or the website is unfamiliar', 'Ask before accessing any website']));
     else
-        root.append(h('p', { class: 'settings-intro' }, 'The sites and sign-ins you’ve let the agent use, and what it does on a schedule. Look through them, and take back what you like.'));
-    const manage = h('div', { class: 'settings-group reference-list' }, ctx.state.mode === 'live' ? null : navigationRow('Connectors', ctx.state.connectors.filter(item => item.state === 'connected').length, () => nav.open('permission-connectors')), navigationRow('Websites', ctx.state.websitePermissions.filter(item => item.policy === 'allow').length, () => nav.open('websites')), ctx.state.mode === 'live' ? navigationRow('Signed-in sites', ctx.state.signedInSites.length, () => nav.open('signed-in')) : null, ctx.state.mode === 'live' ? null : navigationRow('Artifacts', ctx.state.publications.length, () => nav.open('permission-artifacts')), navigationRow('Scheduled tasks', ctx.state.jobs.filter(item => item.health === 'ok').length, () => nav.open('permission-scheduled')), ctx.state.mode === 'live' ? null : navigationRow('Direct network protocols', null, () => nav.open('network')));
+        root.append(...[connectionNote(ctx, [ctx.keptLists?.listed('sites'), ctx.keptLists?.listed('signed-in'), ctx.attention?.listed?.()].includes('read'), 'reconnect-settings')].filter(note => note !== null), h('p', { class: 'settings-intro' }, 'The sites and sign-ins you’ve let the agent use, and what it does on a schedule. Look through them, and take back what you like.'));
+    const manage = h('div', { class: 'settings-group reference-list' }, ctx.state.mode === 'live' ? null : navigationRow('Connectors', ctx.state.connectors.filter(item => item.state === 'connected').length, () => nav.open('permission-connectors')), navigationRow('Websites', known(ctx.keptLists?.listed('sites'), ctx.state.websitePermissions.filter(item => item.policy === 'allow').length), () => nav.open('websites')), ctx.state.mode === 'live' ? navigationRow('Signed-in sites', known(ctx.keptLists?.listed('signed-in'), ctx.state.signedInSites.length), () => nav.open('signed-in')) : null, ctx.state.mode === 'live' ? null : navigationRow('Artifacts', ctx.state.publications.length, () => nav.open('permission-artifacts')), navigationRow('Scheduled tasks', known(ctx.attention?.listed?.(), ctx.state.jobs.filter(item => item.health === 'ok').length), () => nav.open('permission-scheduled')), ctx.state.mode === 'live' ? null : navigationRow('Direct network protocols', null, () => nav.open('network')));
     root.append(h('section', {}, h('h3', { class: 'settings-section-title' }, 'Manage permissions'), manage), ...(ctx.state.mode === 'live' ? [] : [button('Advanced approval settings', () => nav.open('permission-advanced'), { variant: 'link' }), button('Reset permission defaults', () => ctx.dialogs.confirm('Reset permission defaults?', 'Remove website grants, disable direct network protocols and standing challenge permission, and restore confirmation defaults? Purchase approvals remain mandatory.', () => { void ctx.run({ type: 'permission.reset' }).then(nav.refresh); }, { label: 'Reset defaults' }), { variant: 'ghost' })]));
     return root;
 }
@@ -101,7 +122,7 @@ function liveWebsites(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
         group.append(h('div', { class: 'reference-setting-row website-permission' }, h('span', { class: 'website-icon' }, icon('globe', 18)), h('span', { class: 'setting-row-copy' }, item.host, item.grant ? h('span', { class: 'setting-description' }, grantWords(item.grant)) : null), revoke));
     }
     const empty = h('p', { class: 'settings-note' }, 'No sites yet. When the agent asks to read a site, choose Allow for 24 hours or Allow always on its request to keep it here.');
-    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, "Websites you've allowed"), ctx.state.websitePermissions.length ? group : empty));
+    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, "Websites you've allowed"), keptStanding(ctx, 'sites', 'allowed sites', ctx.state.websitePermissions.length > 0), ctx.state.websitePermissions.length ? group : (ctx.keptLists?.listed('sites') ?? 'read') === 'read' ? empty : null));
 }
 /** The day of a time the broker gave, on the person's calendar; what it gave, when it isn't one. */
 function dayOf(at: string): string {
@@ -122,7 +143,7 @@ function signedIn(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
         }
     }
     const empty = h('p', { class: 'settings-note' }, 'No signed-in sites yet. Take control of the agent’s browser, sign in to a site, and choose Keep me signed in.');
-    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, 'Signed-in sites'), ctx.state.signedInSites.length ? group : empty), h('p', { class: 'settings-note' }, 'A secret is never typed in the app. To add a site password, run hatchling-broker sign-in add in your own terminal.'));
+    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, 'Signed-in sites'), keptStanding(ctx, 'signed-in', 'signed-in sites', ctx.state.signedInSites.length > 0), ctx.state.signedInSites.length ? group : (ctx.keptLists?.listed('signed-in') ?? 'read') === 'read' ? empty : null), h('p', { class: 'settings-note' }, 'A secret is never typed in the app. To add a site password, run hatchling-broker sign-in add in your own terminal.'));
 }
 function network(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     const group = h('div', { class: 'settings-group reference-list network-permissions' });

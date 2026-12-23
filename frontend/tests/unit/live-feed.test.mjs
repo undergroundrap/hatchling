@@ -43,7 +43,21 @@ class FakeSchedules {
     cancelled = [];
     makes = [];
     cancels = [];
+    /** How the list was last read, what reading it again makes of it, and how often it was. */
+    known = 'read';
+    then = 'read';
+    /** Whether all that's read with them could be. */
+    isWhole = true;
+    retries = 0;
     summaries() { return this.list; }
+    listed() { return this.known; }
+    off = false;
+    isOff() { return this.off; }
+    retry() {
+        this.retries++;
+        this.known = this.then;
+        return Promise.resolve(this.isWhole);
+    }
     make(op) {
         this.made.push(op);
         return Promise.resolve(this.makes.shift() ?? { ok: true, message: '', id: `sch-${this.made.length}` });
@@ -106,11 +120,11 @@ test('the page is read each time the connection opens, and is unread until then'
     await flush();
     assert.deepEqual(client.sent, [{ action: 'read_feed' }], 'once while it stays open');
     assert.deepEqual(live.posts().map(post => post.title), ['Newer', 'Older']);
-    assert.deepEqual(live.current(), { kind: 'read', setup: null, writing: false });
+    assert.deepEqual(live.current(), { kind: 'read', schedules: 'read', setup: null, writing: false });
     assert.equal(changes(), 1);
     // The daily schedule that stands is the newest; a one-off is being written.
     schedules.list = [daily('sch-1', '0 7 * * *'), { ...daily('sch-x'), channel: 'local' }, daily('sch-2'), oneOff('sch-3')];
-    assert.deepEqual(live.current(), { kind: 'read', setup: setupOf(daily('sch-2')), writing: true });
+    assert.deepEqual(live.current(), { kind: 'read', schedules: 'read', setup: setupOf(daily('sch-2')), writing: true });
     client.set('offline');
     client.set('ready');
     await flush();
@@ -173,6 +187,43 @@ test('a post asked for now is a one-off of the daily schedule, a few seconds out
     schedules.makes.push({ ok: false, message: 'That time has passed.' });
     assert.deepEqual(await live.writeNow(), { ok: false, message: 'That time has passed.' });
 });
+test('without the schedules the prompt isn\'t known: that\'s said, and nothing is changed', async () => {
+    for (const known of ['unread', 'failed']) {
+        const { client, live, schedules } = surface([feed([])]);
+        schedules.list = [daily('sch-1'), oneOff('sch-2')];
+        schedules.known = known;
+        client.set('ready');
+        await flush();
+        assert.deepEqual(live.current(), { kind: 'read', schedules: known, setup: null, writing: false });
+        // Saved now, there'd be a second post a day beside the one it can't see.
+        for (const change of [() => live.save('What moved.', '08:30'), () => live.writeNow(), () => live.stop()])
+            assert.match((await change()).message, /hasn’t read your feed prompt, so nothing was changed/u);
+        assert.deepEqual([schedules.made, schedules.cancelled], [[], []]);
+        assert.equal((await live.save('What moved.', '08:30')).ok, false);
+    }
+});
+test('where Hatchling runs no scheduled work, that’s how the schedules stand, not that they couldn’t be read', async () => {
+    const { client, live, schedules } = surface([feed([])]);
+    Object.assign(schedules, { off: true, known: 'failed', list: [daily('sch-1')] });
+    client.set('ready');
+    await flush();
+    assert.deepEqual(live.current(), { kind: 'read', schedules: 'off', setup: null, writing: false });
+});
+test('asking for the feed again reads the posts, and the schedules when they aren\'t known; whether both could be is told', async () => {
+    const { client, live, schedules } = surface([feed([]), feed([]), feed([]), { kind: 'unsent', detail: 'Not connected.' }]);
+    schedules.known = 'failed';
+    schedules.then = 'failed';
+    assert.equal(await live.retry(), false);
+    schedules.then = 'read';
+    // The prompt is known then, though what waits for the owner may not be: that isn't on this page.
+    schedules.isWhole = false;
+    // Asked for twice at once, the posts are read once.
+    assert.deepEqual(await Promise.all([live.retry(), live.retry()]), [true, true]);
+    assert.deepEqual([client.sent.length, schedules.retries], [2, 2]);
+    assert.equal(await live.retry(), true);
+    assert.equal(schedules.retries, 2, 'known, they aren\'t read again');
+    assert.equal(await live.retry(), false);
+});
 test('stopping removes the daily post; the posts stay, and a failed removal says so', async () => {
     const { live, schedules } = surface();
     assert.deepEqual(await live.stop(), { ok: false, message: 'There’s no daily post to stop.' });
@@ -194,6 +245,39 @@ test('a page that shows the posts has them read again, over a connection alone, 
     live.opened();
     await flush();
     assert.deepEqual([live.kept(), live.posts().map(post => post.title)], [posts, ['One']]);
+});
+test('the posts are fresh once read over this connection, and a read under way is joined', async () => {
+    const { client, live } = surface([feed([]), { kind: 'unknown', detail: 'No answer came.' }, feed([]), { kind: 'unknown', detail: 'No answer came.' }, feed([])]);
+    assert.equal(live.fresh(), false);
+    client.set('ready');
+    live.opened();
+    await flush();
+    assert.deepEqual([client.sent.length, live.fresh()], [1, true]);
+    client.set('offline');
+    assert.equal(live.fresh(), false);
+    client.set('ready');
+    assert.deepEqual([live.current().kind, live.fresh()], ['read', false], 'what it last said is shown, and isn’t called read');
+    await flush();
+    assert.deepEqual([live.current().kind, live.fresh()], ['failed', false]);
+    live.opened();
+    await flush();
+    assert.deepEqual([live.current().kind, live.fresh()], ['read', true]);
+    await live.refresh();
+    client.set('offline');
+    assert.equal(live.current().kind, 'failed');
+    client.set('ready');
+    assert.deepEqual([live.current().kind, live.fresh()], ['read', false], 'that it failed was of the connection before');
+});
+test('a read overtaken by a later one says nothing', async () => {
+    const { client, live } = surface();
+    const settle = [];
+    client.request = () => new Promise(resolve => { settle.push(resolve); });
+    const [first, second] = [live.refresh(), live.refresh()];
+    settle[1](feed([]));
+    await second;
+    settle[0]({ kind: 'unknown', detail: 'No answer came.' });
+    await first;
+    assert.equal(live.current().kind, 'read');
 });
 test('the browser\'s own zone and clock, unless a test says', async () => {
     const client = new FakeClient();
