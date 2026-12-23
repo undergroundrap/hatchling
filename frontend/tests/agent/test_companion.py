@@ -87,6 +87,7 @@ class CompanionTests(unittest.TestCase):
         _,state=self.cli('inspect')
         code,result=self.cli('execute',{'key':'cli-review','expectedRevision':state['revision'],'action':{'type':'settings.name','value':'Must be reviewed'}})
         self.assertEqual(code,0);self.assertEqual(result['status'],'pending')
+        self.page.wait_for_timeout(600)
         self.page.get_by_role('button',name='Decline',exact=True).click()
         _,outcome=self.cli('result',{'id':result['id']});self.assertEqual(outcome['status'],'cancelled')
 

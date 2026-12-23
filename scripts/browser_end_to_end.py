@@ -101,6 +101,8 @@ def drive(page):
     allow = page.locator("[id^='approval-once-']").first
     expect(allow).to_be_enabled(timeout=STEP_TIMEOUT_MS)
     screenshot(page, "browser-1-asked.png")
+    # An answer counts once it has stood where it is for half a second.
+    page.wait_for_timeout(600)
     allow.click()
     # Its browser shows in the chat: open it.
     open_browser = page.locator(".open-browser-button").first
@@ -212,6 +214,8 @@ def allowing(page, task, answers):
             card = page.locator(f"section[data-task-approval='{request}']")
             allowed.append(card.inner_text() if card.count() else "")
             screenshot(page, f"browser-7-asked-{len(allowed)}.png")
+            # An answer counts once it has stood where it is for half a second.
+            page.wait_for_timeout(600)
             allow.click()
         page.wait_for_timeout(500)
     raise ValueError(f"The agent didn't answer; the owner allowed {len(allowed)} cards")
@@ -289,6 +293,8 @@ def out_of_memory(page):
     # Signed in to the site: the owner is asked before its first page.
     allow = page.locator("[id^='approval-once-']:enabled, [id^='approval-task-']:enabled").first
     expect(allow).to_be_visible(timeout=STEP_TIMEOUT_MS)
+    # An answer counts once it has stood where it is for half a second.
+    page.wait_for_timeout(600)
     allow.click()
     # Once its page is in the chat: a browser that had yet to show one could
     # fail to start instead.

@@ -138,6 +138,8 @@ class PolishCases:
         # Synthetic DOM clicks are not a user grant.
         self.page.get_by_role('button',name='Approve this change',exact=True).evaluate('(el)=>el.click()')
         self.assertEqual(self.agent_call('result',result['id'])['status'],'pending')
+        # An answer counts once it has stood where it is for half a second.
+        self.page.wait_for_timeout(600)
         self.page.get_by_role('button',name='Approve this change',exact=True).click()
         expect(self.page.get_by_role('dialog',name='Review agent action',exact=True)).to_have_count(0)
         self.assertEqual(self.agent_call('result',result['id'])['status'],'done')
@@ -148,6 +150,7 @@ class PolishCases:
         self.agent_enabled()
         before=self.agent_call('read',{'resource':'document','id':'identity-profile'})['body']
         first=self.action('no',{'type':'settings.name','value':'Nope'})
+        self.page.wait_for_timeout(600)
         self.page.get_by_role('button',name='Decline',exact=True).click()
         self.assertEqual(self.agent_call('result',first['id'])['status'],'cancelled')
         second=self.action('escape',{'type':'settings.name','value':'Nope'})
@@ -182,6 +185,7 @@ class PolishCases:
         self.agent_enabled();self.scenario('fix-ci')
         request=self.action('stale-review',{'type':'settings.name','value':'Too late'})
         self.page.clock.fast_forward(2500)
+        self.page.wait_for_timeout(700)
         self.page.get_by_role('button',name='Approve this change',exact=True).click()
         self.assertEqual(self.agent_call('result',request['id'])['status'],'stale')
         self.assertIn('Name:** hatchling',self.agent_call('read',{'resource':'document','id':'identity-profile'})['body'])

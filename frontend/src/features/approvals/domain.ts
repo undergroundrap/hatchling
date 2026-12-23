@@ -1,6 +1,7 @@
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, BrowserTask, Purchase } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { icon } from '../../components/icons.js';
 import { button } from '../../components/ui.js';
 import { currency } from '../../presentation/format.js';
@@ -15,7 +16,7 @@ function reviewPurchase(ctx: AppContext, purchase: DeepReadonly<Purchase>): void
     ctx.ui.contextOpen = innerWidth > 1100 && ctx.ui.contextOpen;
     ctx.navigate('chat', chatId);
     const message = ctx.state.messages.find(item => item.kind === 'purchase' && item.purchaseId === purchase.id);
-    const row = [...document.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.dataset['messageId'] === message?.id);
+    const row = message ? ctx.showMessage(message.id) : null;
     row?.scrollIntoView({ block: 'center', behavior: 'instant' });
     const card = row?.querySelector<HTMLElement>('.purchase-card');
     if (card) {
@@ -54,6 +55,7 @@ export function domainApprovalNotice(ctx: AppContext): HTMLElement | null {
     }
     for (const action of actions.children)
         action.setAttribute('data-focus-next', 'message-input main');
+    onlyWhenMeant(actions, purchase ? `review ${purchase.id} ${purchase.revision}` : `challenge ${task?.id ?? ''} ${detail} in chat`);
     card.append(actions);
     return h('div', { class: 'task-approval-dock' }, card);
 }

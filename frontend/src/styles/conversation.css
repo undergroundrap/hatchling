@@ -177,3 +177,4 @@ body.has-browser-session .message-row.user { max-width: 82%; margin-left: auto; 
 body.has-browser-session .message-actions.message-reactions { position: absolute; left: auto; right: 6px; top: -28px; bottom: auto; height: 26px; margin: 0; }
 body.has-browser-session .kind-browser .message-actions { top: 145px; left: 328px; right: auto; }
 .browser-message-time { display: block; align-self: center; width: 100%; text-align: center; font-size: calc(12px * var(--ui-scale, 1)); line-height: calc(18px * var(--ui-scale, 1)); color: var(--context-muted); margin: 12px 0 22px; }
+.chat-more { display: flex; justify-content: center; padding: 8px 0 16px; }

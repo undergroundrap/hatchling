@@ -5,6 +5,7 @@ import { isRecord, parseCommand } from '../protocol/codec.js';
 import { containsSensitiveValue } from '../protocol/rules.js';
 import { executeView } from './views.js';
 import { h } from '../components/dom.js';
+import { onlyWhenMeant } from '../components/settled.js';
 import { button } from '../components/ui.js';
 import type { DialogRef } from '../components/dialog.js';
 declare global {
@@ -145,7 +146,10 @@ export function installAgentControl(ctx: AppContext): () => void {
                 record(id, 'cancelled', 'The review was dismissed.');
             }
         }, { once: true });
-        body.append(h('div', { class: 'dialog-actions' }, cancel, approve));
+        // The agent opens it, whatever the owner was about to press.
+        const answers = h('div', { class: 'dialog-actions' }, cancel, approve);
+        onlyWhenMeant(answers, id);
+        body.append(answers);
         pending = { id, ref };
         cancel.focus();
         return record(id, 'pending', 'Waiting for a user review in the frontend. Poll result(id); do not repeat the action.');

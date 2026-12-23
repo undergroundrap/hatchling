@@ -2,7 +2,7 @@ import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button } from '../../components/ui.js';
+import { button, emptyState } from '../../components/ui.js';
 import { currency, maskCard } from '../../presentation/format.js';
 import { secureHandoff, walletExamples } from './trust-tabs.js';
 import type { SettingsNavigation } from './settings-navigation.js';
@@ -25,7 +25,7 @@ export function connectorsTab(ctx: AppContext, nav: SettingsNavigation): HTMLEle
     // Connected to Hatchling, no connector exists yet: say so, rather than
     // offer sample services to connect.
     if (ctx.state.mode === 'live' && !ctx.state.connectors.length)
-        return h('div', { class: 'settings-stack' }, h('p', { class: 'settings-intro' }, `No apps are connected to ${ctx.state.settings.name}. Connectors for mail, calendar and GitHub are coming, each with only the permissions you grant it, and each shown here with what it may do.`));
+        return h('div', { class: 'settings-stack' }, emptyState('link', 'No apps are connected.', 'Connectors for mail, calendar and GitHub are coming. Each will have only the permissions you give it, and show here with what it may do.'));
     if (nav.detail === 'connector') {
         const item = ctx.state.connectors.find(entry => entry.id === nav.id);
         if (!item)
@@ -76,7 +76,7 @@ export function connectorsTab(ctx: AppContext, nav: SettingsNavigation): HTMLEle
 export function walletTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     // Connected to Hatchling, nothing can be bought: say so plainly.
     if (ctx.state.mode === 'live' && !ctx.state.providers.length)
-        return h('div', { class: 'settings-stack reference-wallet' }, h('p', { class: 'settings-intro' }, `${ctx.state.settings.name} can't make purchases: payments aren't part of this build. When they come, each purchase will need your yes on its exact quote, and nothing will be charged without it.`));
+        return h('div', { class: 'settings-stack reference-wallet' }, emptyState('wallet', 'Hatchling can’t buy anything.', 'Payments aren’t part of this version. When they come, each purchase will need your yes on its exact price, and nothing will be charged without it.'));
     if (nav.detail === 'wallet-examples')
         return walletExamples(ctx, nav.refresh);
     if (nav.detail === 'wallet-provider') {
