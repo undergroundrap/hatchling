@@ -57,7 +57,7 @@ interface Draft {
     from: Changing | null;
     /** Whether it's Add a note that gives it back, not a memory's Edit. */
     isNew: boolean;
-    /** Whether the owner asked here to forget the memory it changes. */
+    /** Whether the owner asked here to forget the memory it changes, and wrote nothing in it since. */
     isForgotten: boolean;
     /** A save sent and not confirmed: it may have been one. */
     tried: Asked | null;
@@ -399,6 +399,8 @@ function openForm(ctx: AppContext, port: MemoryDetailsPort, draft: Draft, said: 
         select?.setAttribute('aria-describedby', hint.id);
     input?.addEventListener('input', () => {
         draft.words = input.value;
+        // Written on after a Forget that failed, the words are wanted.
+        draft.isForgotten = false;
         room.textContent = roomFor(typed(input.value));
         fixKind();
     });

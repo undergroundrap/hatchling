@@ -698,6 +698,20 @@ test('a forget that failed keeps the words under Edit, and they go once the memo
     made.add();
     assert.equal(made.named('body').value, '');
 });
+test('words written on after a forget that failed are given back when the memory goes', async () => {
+    const made = await opened({ id: 'user/m1' });
+    made.lists([['user/m1', 'Lives in York.']]);
+    made.type('Lives in Leeds.');
+    made.close();
+    await made.forget('user/m1', async () => ({ ok: false, message: 'Not connected.' }));
+    await made.edit('user/m1');
+    made.type('Lives in Leeds, by the river.');
+    made.close();
+    made.lists([]);
+    assert.equal(hasUnsavedNotes(made.ctx), true);
+    made.add();
+    assert.equal(made.named('body').value, 'Lives in Leeds, by the river.');
+});
 test('a change whose save was lost goes with the memory it was saved to', async () => {
     for (const id of [null, 'user/m1']) {
         const made = await opened({ id });
