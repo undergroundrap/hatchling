@@ -62,8 +62,14 @@ export type InboxState = {
 export interface InboxPort {
     /** Whether a file may be given in `chatId`: the main chat alone. */
     takes(chatId: string): boolean;
-    /** Sends `file` in `chatId`, after any other the app is sending. */
-    give(chatId: string, file: File): void;
+    /** The most bytes a file may hold: a larger one is refused before any of it is sent. */
+    readonly limit: number;
+    /** Sends `file` in `chatId`, after any other the app is sending: the send's id. */
+    give(chatId: string, file: File): string;
+    /** Takes back the file of a send that hasn't begun, which is then no send: none once it has. */
+    takeBack(id: string): File | undefined;
+    /** The chat's message that says the file of the send `id` was put, once it was. */
+    placed(id: string): string | undefined;
     /** The files being sent in `chatId`, or that ended without being put, oldest first. */
     sends(chatId: string): readonly FileSend[];
     /** Sends a file that wasn't put again, from its start. */

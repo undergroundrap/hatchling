@@ -37,7 +37,7 @@ export function renderGoals(ctx: AppContext): HTMLElement {
         const matches = goals.filter((goal) => goal.kind === kind);
         if (!matches.length)
             continue;
-        const group = h('section', { class: 'goal-group', 'aria-label': kind === 'tracking' ? 'Tracking' : 'Your goals' }, h('h2', { class: 'tracking-heading' }, h('span', { class: 'tracking-status', 'aria-hidden': 'true' }), kind === 'tracking' ? 'Tracking' : 'Your goals'));
+        const group = h('section', { class: 'goal-group', 'aria-label': kind === 'tracking' ? 'Tracking' : 'Your goals' }, h('h2', { class: 'tracking-heading', 'data-motion': `goals-${kind}` }, h('span', { class: 'tracking-status', 'aria-hidden': 'true' }), kind === 'tracking' ? 'Tracking' : 'Your goals'));
         group.append(...matches.map((goal) => goalRow(ctx, goal)));
         page.append(group);
     }
@@ -64,7 +64,7 @@ export function renderGoals(ctx: AppContext): HTMLElement {
             node.append(icon('chevron', 16));
             return node;
         };
-        page.append(h('section', { class: 'goal-categories', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'plus', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
+        page.append(h('section', { class: 'goal-categories', 'data-motion': 'goals-new', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'plus', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
     }
     return page;
 }
@@ -79,7 +79,7 @@ function goalRow(ctx: AppContext, goal: DeepReadonly<Goal>): HTMLElement {
     });
     const main = button(goal.title, () => openGoal(ctx, goal.id), { variant: 'ghost', className: 'row-title-button' });
     const pulse = h('p', { class: 'goal-pulse', 'data-pulse-kind': goal.pulseKind }, goal.pulse);
-    return h('article', { class: 'goal-row', 'data-goal': goal.id }, checkbox, h('div', { class: 'row-copy' }, main, pulse), goal.attention ? h('span', { class: 'goal-attention', role: 'img', title: 'Needs your attention', 'aria-label': 'Needs your attention' }, icon('warning', 16)) : null);
+    return h('article', { class: 'goal-row', 'data-goal': goal.id, 'data-motion': `goal-${goal.id}` }, checkbox, h('div', { class: 'row-copy' }, main, pulse), goal.attention ? h('span', { class: 'goal-attention', role: 'img', title: 'Needs your attention', 'aria-label': 'Needs your attention' }, icon('warning', 16)) : null);
 }
 function lifecycle(ctx: AppContext, goal: DeepReadonly<Goal>): void {
     const port = ctx.goals;

@@ -169,7 +169,7 @@ function artifactCard(ctx: AppContext, item: DeepReadonly<Artifact>): HTMLElemen
             } },
         ...(ctx.state.mode === 'live' ? [] : [{ label: 'Move to Trash', icon: 'trash' as const, danger: true, action: () => ctx.dialogs.confirm('Move to Trash?', 'You can restore this artifact for 30 days. Published snapshots stay unchanged.', () => { void ctx.run({ type: 'artifact.trash', id: item.id }); }, { label: 'Move to Trash', danger: true }) }]),
     ];
-    return libraryCard({ title: item.title, sub, preview, previewClass: `preview-${item.format}`, typeIcon: artifactIcon(item.format), typeClass: item.format, openLabel: `Open ${item.title}`, menuLabel: `Actions for ${item.title}`, actions, selecting, selected: selecting && ctx.ui.selectedArtifacts.has(item.id), onOpen: open, attributes: { 'data-artifact': item.id } });
+    return libraryCard({ title: item.title, sub, preview, previewClass: `preview-${item.format}`, typeIcon: artifactIcon(item.format), typeClass: item.format, openLabel: `Open ${item.title}`, menuLabel: `Actions for ${item.title}`, actions, selecting, selected: selecting && ctx.ui.selectedArtifacts.has(item.id), onOpen: open, attributes: { 'data-artifact': item.id, 'data-motion': `artifact-${item.id}` } });
 }
 export function openShare(ctx: AppContext, id: string): void {
     const item = ctx.state.artifacts.find((entry) => entry.id === id);
