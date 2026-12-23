@@ -13,6 +13,7 @@ export type Attachment = Extract<UiEventBody, {
     readonly kind: 'attachment';
 }>;
 import type { FileIn } from './inbox.js';
+import { NEW_CONVERSATION } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isLibraryName, sizeWords } from '../../session/inbox.js';
 import { clockTime } from './text.js';
 /** The main chat's id: always present, whatever the history holds. */
@@ -40,8 +41,6 @@ function message(entry: ChatMessage, at: string): Message {
             return { ...base, kind: 'notice', role: 'agent', text: entry.text, evidenceId: null };
     }
 }
-/** How the broker's notice of a new conversation starts: what came before it isn't carried on from. */
-export const NEW_CONVERSATION = 'New conversation.';
 /** What the chat asks first under the last answer, when its run stopped at a limit (#531): steps, room, time or tokens. */
 export const GOING_ASK = 'The agent stopped before it finished. Have it carry on from where it stopped?';
 /** The one choice it offers. */
