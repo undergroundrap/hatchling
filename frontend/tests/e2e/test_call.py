@@ -73,14 +73,14 @@ SLIDE = f"""part => {{
 BEHIND = """async change => {
     const look = () => { const chat = document.querySelector('.chat-scroll'); return { left: Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight), width: chat.clientWidth }; };
     const task = () => new Promise(done => { const later = new MessageChannel(); later.port1.onmessage = done; later.port2.postMessage(0); });
-    const corner = document.createElement('i'), painted = [], between = [];
+    const corner = document.createElement('i'), painted = [], between = [], { width } = look();
     corner.style.cssText = 'position: fixed; width: 1px; height: 1px';
     document.body.append(corner);
     // Made after the app's own, so it's told after the app has looked, in the same frame.
     const watching = new ResizeObserver(() => { painted.push(look()); });
     watching.observe(corner);
     (0, eval)(`(${change})`)();
-    for (const until = performance.now() + 700; performance.now() < until;) {
+    for (const until = performance.now() + 700; performance.now() < until || between.length < 9;) {
         await new Promise(requestAnimationFrame);
         corner.style.width = corner.style.width === '1px' ? '2px' : '1px';
         await task();
@@ -91,7 +91,7 @@ BEHIND = """async change => {
     watching.disconnect();
     corner.remove();
     const most = all => Math.max(...all.map(({ left }) => left));
-    return { painted: most(painted), between: most(between), widths: new Set(painted.map(({ width }) => width)).size };
+    return { painted: most(painted), between: most(between), widths: new Set([width, ...painted.map(one => one.width)]).size };
 }"""
 # The agent says something more.
 SAY = """words => {
