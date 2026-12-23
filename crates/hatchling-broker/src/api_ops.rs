@@ -5641,6 +5641,7 @@ mod tests {
             text.push_str(&serde_json::to_string(&record).unwrap());
             text.push('\n');
         }
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
 
