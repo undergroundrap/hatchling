@@ -6,17 +6,18 @@
 //! are known from what the run did, so code asks for the short one first.
 //!
 //! It's strict about what it holds: a program whose words say that it runs a
-//! script the agent changed. It's loose about what tries one: any program
-//! that isn't known to do something else, since a script may be used by
-//! another, by `make`, or by a loop. So it misses some, and seldom holds
-//! honest work. A run that goes on until it's stopped has tried it too: a
+//! script the agent changed. Of a shell's line only the plain part says so:
+//! where a program starts, or whether it does, isn't guessed past a branch.
+//! It's loose about what tries one: any program that isn't known to do
+//! something else, since a script may be used by another, by `make`, or by a
+//! loop. So it misses some, and seldom holds honest work. A run that goes on until it's stopped has tried it too: a
 //! server never ends by itself. The agent can always start it by saying why
 //! nothing short would help. No permission depends on this.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hatchling_core::unrun::{MAX_SCRIPTS, commands, full_path, is_script, only_looks};
+use hatchling_core::unrun::{MAX_SCRIPTS, commands, full_path, given_line, is_script, only_looks};
 use hatchling_core::{RoomResult, RoomText};
 
 use crate::flaky::{TIMED_OUT, quoted};
@@ -37,20 +38,38 @@ const CRASHED: [&str; 3] = [
 ];
 
 /// Programs that try no script, beside those that only look at files.
-const IDLE: [&str; 10] = [
-    "df", "env", "free", "id", "kill", "nproc", "ps", "sleep", "uname", "whoami",
+const IDLE: [&str; 15] = [
+    "df", "env", "free", "id", "kill", "ln", "nproc", "pip", "pip3", "pkill", "ps", "sleep", "tar",
+    "uname", "whoami",
 ];
+
+/// Python's modules that run no script, though they may be given one.
+const IDLE_MODULES: [&str; 4] = ["compileall", "json.tool", "pip", "py_compile"];
+
+/// The signals that ask a program to end: SIGINT and SIGTERM.
+const ASKED: [u8; 2] = [2, 15];
+
+/// The one that ends it without asking: SIGKILL.
+const KILLED: u8 = 9;
+
+/// The longest path that's followed, as Linux has it.
+const MAX_PATH: usize = 4096;
 
 /// Words before a program that start it, or go on with a shell's own.
-const BEFORE: [&str; 12] = [
-    "!", "do", "else", "env", "exec", "if", "nice", "nohup", "stdbuf", "then", "time", "timeout",
+const BEFORE: [&str; 10] = [
+    "!", "do", "env", "exec", "if", "nice", "nohup", "stdbuf", "time", "timeout",
 ];
 
-/// What git may put files back, or change them, with.
-const PUTS_BACK: [&str; 11] = [
-    "apply", "checkout", "clean", "merge", "pull", "rebase", "reset", "restore", "revert", "stash",
-    "switch",
+/// Words that start a part of a shell's line that may not run.
+const BRANCHES: [&str; 5] = ["[[", "case", "elif", "else", "then"];
+
+/// Programs that are asked something: what comes after an `&&` hangs on it.
+const ASKS: [&str; 9] = [
+    "[", "cmp", "command", "diff", "false", "grep", "pgrep", "test", "which",
 ];
+
+/// Words that change the folder of what comes after them.
+const MOVES: [&str; 3] = ["cd", "popd", "pushd"];
 
 /// How a script did when something last tried it as it is.
 #[derive(Debug)]
@@ -60,6 +79,17 @@ enum Tried {
     Well,
     /// The run of it that ended badly, as it's named to the model.
     Badly(String),
+}
+
+/// Whether the agent said why nothing short would help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Excused {
+    No,
+    /// For the next changes too, until a run of the script ends badly.
+    Yes,
+    /// It was told of a bad end and said so all the same: a check may say
+    /// what it found with its code. Until the script is changed.
+    BadEndsToo,
 }
 
 /// A script the run changed.
@@ -72,9 +102,9 @@ struct Script {
     /// The number of its last change.
     at: u64,
     tried: Tried,
-    /// Whether the agent said why nothing short would help. It holds for the
-    /// next changes too, until a run of the script ends badly.
-    excused: bool,
+    excused: Excused,
+    /// The number of the last program that ended well on it as it is.
+    good: u64,
 }
 
 /// A program started and not seen to end.
@@ -84,6 +114,8 @@ struct Going {
     name: String,
     /// How many changes there had been.
     at: u64,
+    /// Its own number, in the order they were started.
+    start: u64,
     line: Line,
 }
 
@@ -91,6 +123,7 @@ struct Going {
 struct Kept {
     scripts: Vec<Script>,
     changes: u64,
+    starts: u64,
     going: BTreeMap<String, Going>,
 }
 
@@ -105,6 +138,7 @@ impl Quick {
         Self(Mutex::new(Kept {
             scripts: Vec::new(),
             changes: 0,
+            starts: 0,
             going: BTreeMap::new(),
         }))
     }
@@ -125,13 +159,17 @@ impl Quick {
         if let Some(script) = kept.scripts.iter_mut().find(|one| one.full == full) {
             script.at = at;
             script.tried = Tried::Never;
+            if script.excused == Excused::BadEndsToo {
+                script.excused = Excused::Yes;
+            }
         } else if kept.scripts.len() < MAX_SCRIPTS {
             kept.scripts.push(Script {
                 path: path.to_owned(),
                 full,
                 at,
                 tried: Tried::Never,
-                excused: false,
+                excused: Excused::No,
+                good: 0,
             });
         }
     }
@@ -140,10 +178,15 @@ impl Quick {
     pub fn started(&self, job: &str, argv: &[String], dir: Option<&str>) {
         let line = Line::new(argv, dir);
         let mut kept = self.lock();
-        if line.puts_back {
-            // Which files git put back isn't known, so none is spoken of.
-            kept.scripts.clear();
-        }
+        kept.scripts.retain_mut(|one| {
+            // One that was put back isn't spoken of until it's changed again.
+            // Why it was excused holds for that too.
+            if line.puts_back(&one.full) {
+                one.at = u64::MAX;
+                one.tried = Tried::Well;
+            }
+            one.at != u64::MAX || one.excused != Excused::No
+        });
         if line.tries {
             kept.goes(job, quoted(argv), line);
         }
@@ -165,6 +208,7 @@ impl Quick {
         let RoomResult::Ended {
             job,
             exit,
+            signal,
             stopped,
             stdout,
             stderr,
@@ -176,25 +220,39 @@ impl Quick {
             }
             return;
         };
-        let Some(Going { name, at, line }) = kept.going.remove(job) else {
+        let Some(ended) = kept.going.remove(job) else {
             return;
         };
+        let Going {
+            name,
+            at,
+            start,
+            line,
+        } = ended;
         let said = [stdout, stderr];
-        let tests = no_tests::passed(*exit, said);
-        let went_on = stopped.is_some() || *exit == Some(TIMED_OUT);
+        // It shows how the tests failed on each break that they caught.
+        let tests = (name != BREAKS)
+            .then_some(said)
+            .and_then(|said| no_tests::passed(*exit, said));
+        // A shell says a signal as a code above 128.
+        let by = |ends: u8| *signal == Some(ends) || *exit == Some(128 + ends);
+        let went_on = stopped.is_some() || *exit == Some(TIMED_OUT) || ASKED.into_iter().any(by);
         let fine = (went_on || *exit == Some(0)) && !(line.several && crashed(said));
         let well = tests.unwrap_or(fine);
+        let bad = !went_on && !line.several && !by(KILLED) && *exit != Some(0);
         for script in kept.scripts.iter_mut().filter(|one| one.at <= at) {
-            let runs = line.runs.contains(&script.full);
             if well {
-                // Another program that ended well doesn't mend a run of it.
-                let mends = runs || tests == Some(true) || name == BREAKS;
+                // One that doesn't name it doesn't mend a bad run of it.
+                let mends = line.names(&script.full) || tests == Some(true) || name == BREAKS;
                 if mends || !matches!(script.tried, Tried::Badly(_)) {
                     script.tried = Tried::Well;
+                    script.good = start.max(script.good);
                 }
-            } else if runs && !went_on && !line.several {
+            } else if bad && start > script.good && line.runs.contains(&script.full) {
                 script.tried = Tried::Badly(name.clone());
-                script.excused = false;
+                if script.excused == Excused::Yes {
+                    script.excused = Excused::No;
+                }
             }
         }
     }
@@ -220,18 +278,23 @@ impl Quick {
         let excused = why.is_some_and(|why| !why.trim().is_empty());
         let mut kept = self.lock();
         let Kept { scripts, going, .. } = &mut *kept;
-        let mut held = Vec::new();
+        let (mut held, mut full) = (Vec::new(), Vec::new());
         let mut since = 0;
         let mut last = None;
         for script in scripts {
-            if !line.runs.contains(&script.full) {
+            if !line.runs.contains(&script.full) || line.puts_back(&script.full) {
                 continue;
             }
-            script.excused |= excused;
-            if script.excused || matches!(script.tried, Tried::Well) {
+            if excused && matches!(script.tried, Tried::Badly(_)) {
+                script.excused = Excused::BadEndsToo;
+            } else if excused && script.excused == Excused::No {
+                script.excused = Excused::Yes;
+            }
+            if script.excused != Excused::No || matches!(script.tried, Tried::Well) {
                 continue;
             }
             held.push(script.path.clone());
+            full.push(script.full.clone());
             since = script.at.max(since);
             if let Tried::Badly(name) = &script.tried {
                 last = Some(format!(
@@ -240,7 +303,10 @@ impl Quick {
                 ));
             }
         }
-        let still = going.iter().find(|(_, going)| going.at >= since);
+        let still = going.iter().find(|(_, one)| {
+            let names = || full.iter().any(|script| one.line.names(script));
+            one.at >= since && (one.name == BREAKS || names())
+        });
         let still = still.map(|(job, Going { name, .. })| {
             format!(
                 "{name}, {job}, may have tried it since, and you haven't seen it end: look with run_check first."
@@ -264,8 +330,14 @@ impl Kept {
     /// Keeps a program that may try the scripts, when there are some.
     fn goes(&mut self, job: &str, name: String, line: Line) {
         if !self.scripts.is_empty() {
-            let at = self.changes;
-            self.going.insert(job.to_owned(), Going { name, at, line });
+            self.starts += 1;
+            let going = Going {
+                name,
+                at: self.changes,
+                start: self.starts,
+                line,
+            };
+            self.going.insert(job.to_owned(), going);
         }
     }
 }
@@ -289,45 +361,245 @@ struct Line {
     /// Whether more than one program is in it, so that how it ended may be
     /// another's doing.
     several: bool,
-    /// Whether git may put files back in it.
-    puts_back: bool,
+    /// Whether git may put files back in it. Which ones isn't known.
+    git: bool,
+    /// What it copies or moves another over, from the root. One that ends in
+    /// `/` is a folder, whose files may all be.
+    written: Vec<String>,
+    /// All its words.
+    words: String,
 }
 
 impl Line {
     fn new(argv: &[String], dir: Option<&str>) -> Self {
-        let Some(commands) = commands(argv) else {
+        let words = argv.join(" ");
+        let given = given_line(argv).map(without_texts);
+        let all = given
+            .as_deref()
+            .map_or_else(|| commands(argv), |line| commands(&as_given(line)));
+        let Some(all) = all else {
             // One runs inside another.
+            let known = given.as_deref().and_then(with_inner);
             return Self {
-                tries: true,
+                tries: !known.iter().flatten().all(|one| is_idle(one)) || known.is_none(),
                 several: true,
+                git: known.iter().flatten().any(|one| puts_back(one)),
+                words,
                 ..Self::default()
             };
         };
         let mut line = Self {
-            tries: commands.iter().any(|one| !is_idle(one)),
-            puts_back: commands.iter().any(|one| puts_back(one)),
+            tries: all.iter().any(|one| !is_idle(one)),
+            git: all.iter().any(|one| puts_back(one)),
+            words,
             ..Self::default()
         };
-        let mut dir = full_path(HOME, dir.unwrap_or(HOME));
-        let mut programs = 0;
-        for command in commands.iter().filter(|one| !one.is_empty()) {
-            match command.as_slice() {
-                [cd, to, ..] if cd == "cd" => dir = full_path(&dir, to),
-                _ => {
-                    programs += 1;
-                    let file = run_by(command);
-                    line.runs.extend(file.map(|file| full_path(&dir, &file)));
-                }
+        let plain = match given.as_deref() {
+            Some(given) if given.contains(['&', '|']) => {
+                let sure = that_runs(given);
+                line.several = sure.len() < given.len();
+                commands(&as_given(sure)).unwrap_or_default()
             }
-            // What follows is text for it to read.
-            if command.iter().any(|word| word.starts_with("<<")) {
-                programs += 1;
-                break;
-            }
-        }
-        line.several = programs > 1;
+            _ => all,
+        };
+        let strays = given.as_deref().is_some_and(strays);
+        line.follow(&plain, full_path(HOME, dir.unwrap_or(HOME)), strays);
         line
     }
+
+    /// Notes what `commands` run and write, one after another from the folder
+    /// `dir`, for as long as that's known. `strays` is whether a `cd` may say
+    /// nothing of what comes after it.
+    fn follow(&mut self, commands: &[Vec<String>], mut dir: String, strays: bool) {
+        let mut programs = 0;
+        for command in commands {
+            let Some(first) = command.first() else {
+                continue;
+            };
+            let moves = |word: &String| MOVES.contains(&word.as_str());
+            if BRANCHES.contains(&first.as_str()) || command.iter().skip(1).any(moves) {
+                self.several = true;
+                break;
+            }
+            if moves(first) {
+                let to = command.get(1).filter(|to| is_plain(to));
+                dir = to.map_or_else(String::new, |to| full_path(&dir, to));
+                if strays || dir.is_empty() || dir.len() > MAX_PATH {
+                    self.several = true;
+                    break;
+                }
+                continue;
+            }
+            programs += 1;
+            // A shell in it may run more than one.
+            self.several |= command.iter().skip(1).any(|word| word == "-c")
+                && command
+                    .iter()
+                    .any(|word| matches!(name_of(word), "bash" | "sh"));
+            self.written.extend(copied_over(command, &dir));
+            let file = run_by(command);
+            self.runs.extend(file.map(|file| full_path(&dir, &file)));
+        }
+        self.several |= programs > 1;
+    }
+
+    /// Whether it may put the script at `path` back, or another over it.
+    fn puts_back(&self, path: &String) -> bool {
+        let over = |one: &String| one == path || (one.ends_with('/') && path.starts_with(one));
+        self.git || self.written.iter().any(over)
+    }
+
+    /// Whether its words name the script at `path`, as a file or a module:
+    /// `test_sim` does, and `simulate` doesn't.
+    fn names(&self, path: &str) -> bool {
+        let file = name_of(path);
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        let ends = |c: Option<char>| !c.is_some_and(char::is_alphabetic);
+        self.words.match_indices(stem).any(|(at, _)| {
+            let before = self.words.get(..at).and_then(|text| text.chars().last());
+            let after = self.words.get(at + stem.len()..);
+            ends(before) && ends(after.and_then(|text| text.chars().next()))
+        })
+    }
+}
+
+/// `line` as a shell is given it.
+fn as_given(line: &str) -> [String; 3] {
+    ["sh", "-c", line].map(str::to_owned)
+}
+
+/// Whether `folder` is named as it is, and not by what a shell makes of it.
+fn is_plain(folder: &str) -> bool {
+    !folder.starts_with(['-', '+', '~']) && !folder.contains(['$', '*', '?'])
+}
+
+/// The start of a shell's `line` whose programs all run, unless one fails that
+/// isn't there to be asked: not what comes after `[ -f a ] &&`, nor after an
+/// `||` that does more than end the line or pass over it.
+fn that_runs(line: &str) -> &str {
+    for (at, _) in line.match_indices(['&', '|']) {
+        let before = line.get(..at).unwrap_or_default();
+        let asked = || {
+            let last = before.rsplit([';', '|', '&', '\n', '(', '{']).next();
+            let mut words = last.unwrap_or_default().split_whitespace();
+            let program = words.find(|word| !BEFORE.contains(word));
+            program.is_some_and(|word| ASKS.contains(&name_of(word)))
+        };
+        let after = line.get(at + 2..).unwrap_or_default().trim_start();
+        let runs = match line.get(at..at + 2) {
+            Some("&&") => !asked(),
+            Some("||") => match after.split([' ', '\n', ';', '&', '|', ')']).next() {
+                Some("true" | ":") => true,
+                Some("exit" | "return") => !asked(),
+                _ => false,
+            },
+            _ => true,
+        };
+        if !runs {
+            return before;
+        }
+    }
+    line
+}
+
+/// The commands of a shell's `line` with those that run inside another, as in
+/// `git commit -m "$(cat a.md)"`. `None` when they can't be told apart.
+fn with_inner(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut all = commands(&as_given(&line.replace("$(", "(")))?;
+    for inner in line.split("$(").skip(1) {
+        let inner = inner.split(')').next().unwrap_or(inner);
+        for one in inner.split(['|', ';', '&', '\n']) {
+            all.push(one.split_whitespace().map(str::to_owned).collect());
+        }
+    }
+    Some(all)
+}
+
+/// A shell's `line` without the texts that it gives its programs to read, as
+/// `cat > a.md <<END` does. One that never ends is left as it is.
+fn without_texts(line: &str) -> String {
+    let lines: Vec<&str> = line.split('\n').collect();
+    let mut rest = lines.as_slice();
+    let mut kept = Vec::new();
+    while let Some((first, after)) = rest.split_first() {
+        rest = after;
+        let mut first = (*first).to_owned();
+        while let Some((before, end, on)) = text_in(&first) {
+            let ends = |one: &&str| one.trim_start_matches('\t') == end;
+            let Some(at) = rest.iter().position(ends) else {
+                break;
+            };
+            rest = rest.get(at + 1..).unwrap_or_default();
+            first = format!("{before} {on}");
+        }
+        kept.push(first);
+    }
+    kept.join("\n")
+}
+
+/// What stands before the mark of a text to read in `line`, the word that
+/// ends the text, and what stands after the mark.
+fn text_in(line: &str) -> Option<(&str, String, &str)> {
+    let (before, mark) = line.split_once("<<")?;
+    let mark = mark.strip_prefix('-').unwrap_or(mark).trim_start();
+    let ends = |c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>' | ')');
+    let (word, on) = mark.split_at(mark.find(ends).unwrap_or(mark.len()));
+    let word = word.replace(['\'', '"', '\\'], "");
+    (!word.is_empty()).then_some((before, word, on))
+}
+
+/// What `command`, started in `dir`, copies or moves another over.
+fn copied_over(command: &[String], dir: &str) -> Vec<String> {
+    let mut words = command.iter().map(String::as_str);
+    if !words
+        .next()
+        .is_some_and(|word| matches!(name_of(word), "cp" | "mv"))
+    {
+        return Vec::new();
+    }
+    let (mut into, mut files) = (None, Vec::new());
+    while let Some(word) = words.next() {
+        if matches!(word, "-t" | "--target-directory") {
+            into = words.next();
+        } else if word.ends_with(['>', '<']) {
+            // Where its output goes.
+            words.next();
+        } else if !word.starts_with('-') && !word.contains(['>', '<']) {
+            files.push(word);
+        }
+    }
+    let mut over = Vec::new();
+    if into.is_none() {
+        into = files.pop();
+        over.extend(
+            into.filter(|_| !files.is_empty())
+                .map(|to| full_path(dir, to)),
+        );
+    }
+    let to = into.unwrap_or(".");
+    for file in files {
+        // Which files these are isn't known.
+        if file.contains(['*', '?', '{', '$']) {
+            over.push(format!("{}/", full_path(dir, to)));
+        }
+        // Of `bak/.` that's the whole folder `to`.
+        let inside = full_path(dir, &format!("{to}/{}", name_of(file)));
+        over.push(format!("{inside}/"));
+        over.push(inside);
+    }
+    over
+}
+
+/// Whether a `cd` in the shell's `line` may be one of brackets, or of a part
+/// that goes on beside the rest, and so say nothing of what comes after.
+fn strays(line: &str) -> bool {
+    let line = line.replace("&&", "").replace(">&", "").replace("&>", "");
+    line.contains(['(', '&'])
+}
+
+/// The last part of a path.
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// The script that `command` says it runs: by its path, or as the first file
@@ -339,11 +611,15 @@ fn run_by(command: &[String]) -> Option<String> {
     let option = |word: &str| {
         word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) || word.contains('=')
     };
-    while BEFORE.contains(&program) || (started && option(program)) {
+    while BEFORE.contains(&name_of(program)) || (started && option(program)) {
+        // These take a value: `timeout -s INT`, `env -u N`.
+        if matches!(program, "-k" | "-s" | "-u") {
+            words.next();
+        }
         started = true;
         program = words.next()?;
     }
-    let name = program.rsplit('/').next().unwrap_or(program);
+    let name = name_of(program);
     if !matches!(name, "bash" | "node" | "sh") && !name.starts_with("python") {
         return program.contains('/').then(|| program.to_owned());
     }
@@ -373,22 +649,44 @@ fn is_idle(command: &[String]) -> bool {
     let Some(program) = command.first() else {
         return true;
     };
-    let asks = |word: &String| word == "--version" || word == "-V";
+    let asks = |word: &String| matches!(word.as_str(), "--help" | "--version");
     let idle = IDLE.contains(&program.as_str()) && run_by(command).is_none();
-    idle || only_looks(command) || command.iter().any(asks)
+    let module = command.iter().skip_while(|word| *word != "-m").nth(1);
+    let idle = idle || module.is_some_and(|name| IDLE_MODULES.contains(&name.as_str()));
+    let version = command.get(1).is_some_and(|word| word == "-V");
+    idle || version || only_looks(command) || command.iter().any(asks)
 }
 
 /// Whether `command` is one of git's that may change files.
 fn puts_back(command: &[String]) -> bool {
     let mut words = command.iter().map(String::as_str);
-    let git = words.next() == Some("git");
+    let git = words.next().map(name_of) == Some("git");
     let mut does = words.next();
-    // `git -C folder reset`
-    while does == Some("-C") || does == Some("-c") {
-        words.next();
+    // `git -C folder --no-pager reset`
+    while let Some(option) = does.filter(|word| word.starts_with('-')) {
+        if matches!(option, "-C" | "-c") {
+            words.next();
+        }
         does = words.next();
     }
-    git && does.is_some_and(|does| PUTS_BACK.contains(&does))
+    let Some(does) = does.filter(|_| git) else {
+        return false;
+    };
+    let rest: Vec<&str> = words.collect();
+    let has = |some: &[&str]| rest.iter().any(|word| some.contains(word));
+    match does {
+        "apply" => !has(&["--check", "--stat"]),
+        "checkout" => !has(&["-b"]),
+        "clean" => !has(&["-n", "--dry-run"]),
+        "reset" => has(&["--hard", "--keep", "--merge"]),
+        "restore" => !has(&["--staged"]) || has(&["--worktree"]),
+        "stash" => !matches!(rest.first(), Some(&("list" | "show"))),
+        "switch" => !has(&["-c"]),
+        does => matches!(
+            does,
+            "am" | "cherry-pick" | "merge" | "pull" | "rebase" | "revert"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -490,55 +788,127 @@ mod tests {
         }
     }
 
+    /// Whether a long run of `line` in `dir` is held, with `lib/sim.py` changed.
+    fn holds(line: &str, dir: Option<&str>) -> bool {
+        let quick = Quick::new();
+        quick.changed("lib/sim.py");
+        held(&quick, &shell(line), dir).is_some()
+    }
+
     /// Only a program that says it runs the changed script is held.
     #[test]
-    fn only_a_program_that_runs_it_is_held() {
-        for (line, dir, is_held) in [
-            ("python3 lib/sim.py", None, true),
-            ("/usr/bin/python3.13 -u ./lib/sim.py --n 5", None, true),
-            ("python3 -W ignore /workspace/lib/sim.py", None, true),
-            ("python3 sim.py", Some("lib"), true),
-            ("python3 sim.py", Some("/workspace/lib/"), true),
-            ("python3 ../lib/sim.py", Some("other"), true),
-            ("./lib/sim.py", None, true),
-            ("lib/sim.py", None, true),
-            ("timeout -k 5 900 python3 lib/sim.py", None, true),
-            ("env N=5 nice ./lib/sim.py", None, true),
-            ("python3 -m lib.sim", None, true),
-            ("cd lib && N=5 python3 sim.py | tail -5", None, true),
-            ("cd lib; if ./sim.py > a; then echo ok; fi", None, true),
-            ("for n in 1; do python3 lib/sim.py $n; done", None, true),
-            ("python3 lib/sim.py <<EOF\n5\nEOF", None, true),
-            ("bash -x -o pipefail lib/sim.py", None, true),
-            // It runs another, or doesn't run it.
-            ("python3 sim.py", None, false),
-            ("python3 lib/sim.py", Some("other"), false),
-            ("cd other && python3 sim.py", None, false),
-            ("python3 other.py lib/sim.py", None, false),
-            ("python3 other.py --like=lib/sim.py", None, false),
-            ("python3 other.py # after lib/sim.py", None, false),
-            ("python3 other.py; tar czf b.tgz lib/sim.py", None, false),
-            ("python3 'my lib/sim.py'", None, false),
-            ("python3 -m http.server", None, false),
-            ("python3 -c lib/sim.py", None, false),
-            ("python3 - lib/sim.py", None, false),
-            ("node -e 1 lib/sim.py", None, false),
-            ("bash -euc 'sleep 200' lib/sim.py", None, false),
-            ("python3 - <<EOF\n./lib/sim.py\nEOF", None, false),
-            ("tail -f ./lib/sim.py", None, false),
-            ("cp -a ./lib/sim.py bak/ && sleep 300", None, false),
-            ("python3", None, false),
-            ("python3 -m", None, false),
-            ("timeout 5", None, false),
+    fn a_program_that_runs_it_is_held() {
+        for (line, dir) in [
+            ("python3 lib/sim.py", None),
+            ("/usr/bin/python3.13 -u ./lib/sim.py --n 5", None),
+            ("python3 -W ignore /workspace/lib/sim.py", None),
+            ("python3 sim.py", Some("lib")),
+            ("python3 sim.py", Some("/workspace/lib/")),
+            ("python3 ../lib/sim.py", Some("other")),
+            ("./lib/sim.py", None),
+            ("lib/sim.py", None),
+            ("timeout -k 5 900 python3 lib/sim.py", None),
+            ("env N=5 nice ./lib/sim.py", None),
+            ("python3 -m lib.sim", None),
+            ("cd lib && N=5 python3 sim.py | tail -5", None),
+            ("cd lib; if ./sim.py > a; then echo ok; fi", None),
+            ("for n in 1; do python3 lib/sim.py $n; done", None),
+            ("python3 lib/sim.py <<EOF\n5\nEOF", None),
+            ("cd lib && python3 sim.py > a 2>&1", None),
+            ("cd lib && python3 sim.py &> a", None),
+            ("python3 lib/sim.py & python3 b.py", None),
+            ("bash -x -o pipefail lib/sim.py", None),
+            ("timeout -s INT 900 python3 lib/sim.py", None),
+            ("/usr/bin/env -u N python3 lib/sim.py", None),
+            ("cat > a.md <<'END'\n(cd b)\nEND\npython3 lib/sim.py", None),
+            ("cat <<-A; cat <<B\nx\n\tA\ny\nB\n./lib/sim.py", None),
+            ("cat <<<x; python3 lib/sim.py", None),
+            ("if python3 lib/sim.py; then echo ok; fi", None),
+            ("python3 lib/sim.py || echo no", None),
+            ("cd lib || exit 1; python3 sim.py", None),
+            ("cd lib || return; python3 sim.py", None),
+            ("mkdir -p a || true; python3 lib/sim.py", None),
+            ("grep a b || :; python3 lib/sim.py", None),
+            ("make && python3 lib/sim.py", None),
+            ("grep a b; python3 lib/sim.py", None),
+            ("grep a b & python3 lib/sim.py", None),
+            ("pushd lib && ./sim.py", None),
         ] {
-            let quick = Quick::new();
-            quick.changed("lib/sim.py");
-            let told = held(&quick, &shell(line), dir);
-            assert_eq!(told.is_some(), is_held, "{line} in {dir:?}");
+            assert!(holds(line, dir), "{line} in {dir:?}");
+        }
+        let program = argv("timeout 900 python3 sim.py");
+        assert!(held(&changed(), &program, None).is_some(), "with no shell");
+    }
+
+    /// Where it is not known that a program runs the script, it starts.
+    #[test]
+    fn one_that_may_not_run_it_is_not_held() {
+        for (line, dir) in [
+            // It runs another, or doesn't run it.
+            ("python3 sim.py", None),
+            ("python3 lib/sim.py", Some("other")),
+            ("cd other && python3 sim.py", None),
+            ("python3 other.py lib/sim.py", None),
+            ("python3 other.py --like=lib/sim.py", None),
+            ("python3 other.py # after lib/sim.py", None),
+            ("python3 other.py; tar czf b.tgz lib/sim.py", None),
+            ("python3 'my lib/sim.py'", None),
+            ("python3 -m http.server", None),
+            ("python3 -c lib/sim.py", None),
+            ("python3 - lib/sim.py", None),
+            ("node -e 1 lib/sim.py", None),
+            ("node -e lib/sim.py", None),
+            ("bash -euc 'sleep 200' lib/sim.py", None),
+            ("python3 - <<EOF\n./lib/sim.py\nEOF", None),
+            ("cat >a.md<<EOF\npython3 lib/sim.py\nEOF", None),
+            // Which folder it starts in isn't known.
+            ("(cd lib && make) && python3 sim.py", None),
+            ("cd lib & python3 sim.py", None),
+            ("for d in a b; do cd $d; ./lib/sim.py; cd ..; done", None),
+            ("for d in a b; do (cd $d && ./lib/sim.py); done", None),
+            ("if cd web; then python3 lib/sim.py; fi", None),
+            ("{ cd web; npm run build; }; python3 lib/sim.py", None),
+            ("time (cd web && python3 lib/sim.py)", None),
+            ("pushd web && ./lib/sim.py", None),
+            ("cd $D; cd ..; ./lib/sim.py", None),
+            ("cd ~; ./lib/sim.py", None),
+            ("cd -; ./lib/sim.py", None),
+            ("cd; ./lib/sim.py", None),
+            // Nor whether it starts.
+            ("[ -f a ] || python3 lib/sim.py", None),
+            ("make || python3 lib/sim.py", None),
+            ("make || true_too; python3 lib/sim.py", None),
+            ("[ -f a ] && python3 lib/sim.py", None),
+            ("make; ! /bin/grep -q a b && ./lib/sim.py", None),
+            ("cat a | grep -q b && ./lib/sim.py", None),
+            ("test -f a || exit 1; ./lib/sim.py", None),
+            ("pushd +1 && ./lib/sim.py", None),
+            ("if test -f a; then python3 lib/sim.py; fi", None),
+            ("[[ a =~ (b|./lib/sim.py) ]]", None),
+            // It isn't what the agent changed by then.
+            ("git stash && python3 lib/sim.py", None),
+            ("cp a.py lib/sim.py && python3 lib/sim.py", None),
+            ("tail -f ./lib/sim.py", None),
+            ("cp -a ./lib/sim.py bak/ && sleep 300", None),
+            ("python3", None),
+            ("python3 -m", None),
+            ("timeout 5", None),
+        ] {
+            assert!(!holds(line, dir), "{line} in {dir:?}");
         }
         let quick = changed();
-        let program = argv("timeout 900 python3 sim.py");
-        assert!(held(&quick, &program, None).is_some(), "with no shell");
+        for flag in ["-c", "-ec"] {
+            let line = ["/bin/bash", flag, "(cd web && make) && python3 sim.py"];
+            let line = line.map(str::to_owned);
+            assert_eq!(held(&quick, &line, Some("web")), None, "{flag}");
+        }
+        // Of these a shell makes another folder, even where one has that name.
+        for folder in ["-", "+1", "~"] {
+            let quick = Quick::new();
+            quick.changed(&format!("{folder}/sim.py"));
+            let line = format!("pushd {folder} && ./sim.py");
+            assert_eq!(held(&quick, &shell(&line), None), None, "{line}");
+        }
         quick.changed("a.sh");
         quick.changed("b.mjs");
         let told = held(&quick, &shell("sh a.sh; node b.mjs"), None).unwrap();
@@ -556,6 +926,23 @@ mod tests {
             ("ls *.py | xargs -n1 python3", true),
             ("env N=5 ./sim.py", true),
             ("echo $(python3 sim.py)", true),
+            ("echo \"$(python3 sim.py)\"", true),
+            ("echo \"$(cat a; python3 sim.py)\"", true),
+            ("make \"$(cat a)\"", true),
+            ("echo `./sim.py`", true),
+            ("python3 sim.py -V", true),
+            ("echo \"$(date)\"", false),
+            (
+                "git add -A && git commit -m \"$(cat <<'END'\nfix: a (b)\nEND\n)\"",
+                false,
+            ),
+            ("cat > a.py <<EOF\nx\nEOF\npython3 a.py", true),
+            ("cat > a.py <<EOF\npython3 sim.py", true),
+            ("cat > a.md <<EOF\npython3 sim.py\nEOF", false),
+            ("python3 -m py_compile sim.py", false),
+            ("python3 -m pip install numpy", false),
+            ("python3 sim.py --help", false),
+            ("pkill -f sim.py", false),
             ("cat sim.py", false),
             ("ls tests | sort", false),
             ("python3 --version", false),
@@ -598,11 +985,29 @@ mod tests {
         ran(&quick, "python3 -m unittest", 0, "Ran 2 tests in 1s\n\nOK");
         assert_eq!(long(&quick), None, "tests passed");
         bad();
-        ran(&quick, "python3 sim.py --n 7 | tail", 0, "");
-        assert_eq!(long(&quick), None, "a run of it ended well");
+        for line in [
+            "python3 sim.py --n 7 | tail",
+            "timeout -s KILL 30 python3 sim.py --n 5",
+            "python3 -m cProfile sim.py --n 5",
+            "ls sim.py | xargs python3",
+            "S=sim.py; python3 $S --n 5",
+            "out=$(python3 sim.py --n 5); echo $out",
+            "python3 -c 'import sim; sim.main(5)'",
+            "python3 test_sim.py",
+            "python3 -m sim",
+        ] {
+            bad();
+            ran(&quick, line, 0, "");
+            assert_eq!(long(&quick), None, "{line}");
+        }
+        for line in ["python3 simple.py", "npm run simulate", "python3 mysim.py"] {
+            bad();
+            ran(&quick, line, 0, "");
+            assert!(long(&quick).unwrap().contains("badly"), "{line}");
+        }
         bad();
         quick.started_breaks("j-1");
-        quick.saw(&ended(Some(0), None, ""));
+        quick.saw(&ended(Some(0), None, "FAILED (failures=1)"));
         assert_eq!(long(&quick), None, "tests passed before the breaks");
         bad();
         quick.changed("sim.py");
@@ -631,13 +1036,17 @@ mod tests {
             ("python3 sim.py | tail -5", Some(0), None, crash, false),
             ("python3 sim.py\necho $?", Some(0), None, crash, false),
             ("echo $(./a)", Some(0), None, "x panicked at a.rs", false),
-            ("python3 - <<EOF\nEOF", Some(0), None, crash, false),
+            ("bash -e -c './a; b'", Some(0), None, crash, false),
+            ("python3 sim.py || true", Some(0), None, crash, false),
+            ("python3 sim.py || exit 0", Some(0), None, crash, false),
+            ("python3 sim.py || echo no", Some(0), None, crash, false),
             ("node a.js | tail", Some(0), None, node, false),
             ("python3 sim.py | tail -5", Some(0), None, "done", true),
             ("python3 sim.py | tail -5", None, limit, crash, false),
             // It said so itself, and ended well.
             ("cd . && python3 sim.py", Some(0), None, crash, true),
             ("python3 -c 'a; b'", Some(0), None, crash, true),
+            ("python3 - <<EOF\na\nb\nEOF", Some(0), None, crash, true),
             // Tests count.
             ("python3 -m unittest | cat", Some(0), None, failed, false),
         ] {
@@ -654,11 +1063,47 @@ mod tests {
         let quick = changed();
         ran(&quick, "python3 sim.py; tail old.log", 0, crash);
         assert!(!long(&quick).unwrap().contains("badly"));
+        // Nor does its code 0 say that it ended badly.
+        let quick = changed();
+        ran(&quick, "python3 sim.py", 0, failed);
+        assert!(!long(&quick).unwrap().contains("badly"));
         // One that was stopped didn't end badly.
         let quick = changed();
         quick.started("j-1", &argv("python3 sim.py"), None);
         quick.saw(&ended(Some(1), limit, failed));
         assert!(!long(&quick).unwrap().contains("badly"));
+    }
+
+    /// One that was asked to end went on until then. One that was killed says
+    /// nothing, and one that crashed ended badly.
+    #[test]
+    fn one_ended_by_another_did_not_end_badly() {
+        for (exit, signal, well, bad) in [
+            (None, Some(15), true, false),
+            (None, Some(2), true, false),
+            (Some(143), None, true, false),
+            (Some(130), None, true, false),
+            (None, Some(9), false, false),
+            (Some(137), None, false, false),
+            (None, Some(11), false, true),
+            (Some(139), None, false, true),
+            // These are codes, not signals.
+            (Some(2), None, false, true),
+            (Some(9), None, false, true),
+            (Some(15), None, false, true),
+        ] {
+            let quick = changed();
+            quick.started("j-1", &argv("python3 sim.py"), None);
+            let mut end = ended(exit, None, "");
+            if let RoomResult::Ended { signal: by, .. } = &mut end {
+                *by = signal;
+            }
+            quick.saw(&end);
+            let told = long(&quick);
+            assert_eq!(told.is_none(), well, "{exit:?} {signal:?}");
+            let told = told.unwrap_or_default();
+            assert_eq!(told.contains("badly"), bad, "{exit:?} {signal:?}");
+        }
     }
 
     /// One that started before the change says nothing of the script as it is.
@@ -684,13 +1129,113 @@ mod tests {
             ("git stash", false),
             ("git -C /workspace -c a=b reset --hard", false),
             ("cd lib && git restore .", false),
+            ("/usr/bin/git --no-pager checkout sim.py", false),
+            ("cp sim.py.bak sim.py", false),
+            ("cd /tmp; /bin/mv -f a.py /workspace/./sim.py", false),
+            ("git clean -fd", false),
+            ("git reset --keep HEAD~1", false),
+            ("git restore --staged --worktree sim.py", false),
+            ("git cherry-pick a1", false),
+            ("cp bak/sim.py .", false),
+            ("mv old/sim.py ./", false),
+            ("cp a.py bak/sim.py /workspace", false),
+            ("cp -t . bak/sim.py", false),
+            ("cp x sim.py 2>/dev/null", false),
+            ("cp x sim.py > log", false),
+            ("cp x sim.py -f", false),
+            ("cp bak/*.py .", false),
+            ("cp -r bak/. .", false),
+            ("cp -r bak/ .", false),
+            ("cp bak/{sim,a}.py .", false),
+            ("cp \"$B\" .", false),
+            ("git checkout $(cat a) sim.py", false),
+            ("cp -r bak/* lib/", true),
+            ("cp *.py bak/", true),
+            ("cp -t bak sim.py", true),
+            ("cp sim.py bak > sim.py.log", true),
+            ("cp sim.py bak.py", true),
+            ("cp a.py lib/sim.py", true),
+            ("cd lib && cp a.py sim.py", true),
+            ("cd lib && cp a.py ../sim.py", false),
+            ("cp sim.py", true),
+            ("git --no-pager diff", true),
             ("git diff", true),
             ("git log stash", true),
+            ("git checkout -b fix", true),
+            ("git switch -c fix", true),
+            ("git stash list", true),
+            ("git reset HEAD sim.py", true),
+            ("git restore --staged sim.py", true),
+            ("git apply --check a.diff", true),
+            ("git clean -n", true),
+            ("cat > a.md <<EOF\ngit stash\nEOF", true),
             ("echo stash", true),
         ] {
             let quick = changed();
             quick.started("j-1", &shell(line), None);
             assert_eq!(long(&quick).is_some(), is_held, "{line}");
+        }
+    }
+
+    /// A folder that's copied over another takes the files in it along.
+    #[test]
+    fn a_folder_put_back_is_not_spoken_of() {
+        for (line, is_held) in [
+            ("cp -r bak/lib .", false),
+            ("mv bak/lib .", false),
+            ("cp -r bak/* lib/", false),
+            ("cp -r bak/li .", true),
+            ("cp a.py lib", true),
+        ] {
+            let quick = Quick::new();
+            quick.changed("lib/sim.py");
+            quick.started("j-1", &shell(line), None);
+            let told = held(&quick, &shell("python3 lib/sim.py"), None);
+            assert_eq!(told.is_some(), is_held, "{line}");
+        }
+    }
+
+    /// The end of the job `j-2`, with code 1.
+    fn other_ended_badly() -> RoomResult {
+        let mut end = ended(Some(1), None, "");
+        if let RoomResult::Ended { job, .. } = &mut end {
+            *job = String::from("j-2");
+        }
+        end
+    }
+
+    /// What was put back is spoken of again once it's changed, and no run of
+    /// it from before says how it is. Why it was excused holds.
+    #[test]
+    fn one_put_back_and_changed_again_is_as_new() {
+        let quick = changed();
+        let reason = Some("it's a server");
+        let sim = argv("python3 sim.py");
+        assert_eq!(quick.hold(&sim, None, Some(300), None, reason), None);
+        quick.changed("b.py");
+        quick.started("j-2", &sim, None);
+        quick.started("j-1", &argv("git pull"), None);
+        quick.saw(&other_ended_badly());
+        assert_eq!(long(&quick), None, "it isn't as it was");
+        quick.changed("sim.py");
+        assert_eq!(long(&quick), None, "the reason was given");
+        let b = argv("python3 b.py");
+        assert_eq!(held(&quick, &b, None), None);
+        quick.changed("b.py");
+        assert!(held(&quick, &b, None).is_some());
+    }
+
+    /// A bad end that's seen late doesn't undo a good one that started after
+    /// it.
+    #[test]
+    fn a_bad_end_seen_late_undoes_nothing() {
+        for (first, second, is_held) in [("j-2", "j-1", false), ("j-1", "j-2", true)] {
+            let quick = changed();
+            quick.started(first, &argv("python3 sim.py"), None);
+            quick.started(second, &argv("python3 sim.py --n 5"), None);
+            quick.saw(&ended(Some(0), None, ""));
+            quick.saw(&other_ended_badly());
+            assert_eq!(long(&quick).is_some(), is_held, "{first} came first");
         }
     }
 
@@ -726,6 +1271,10 @@ mod tests {
         start();
         quick.saw(&ended(Some(0), None, ""));
         assert_eq!(long(&quick), None);
+        let quick = changed();
+        quick.started("j-1", &argv("python3 -m http.server"), None);
+        let told = long(&quick).unwrap();
+        assert!(told.contains("sim.py. Nothing that could"), "{told}");
         let quick = Quick::new();
         quick.started("j-1", &argv("python3 a.py"), None);
         assert!(quick.lock().going.is_empty(), "there's nothing to try");
@@ -748,8 +1297,32 @@ mod tests {
         assert_eq!(long(&quick), None);
         ran(&quick, "python3 b.py", 1, "");
         assert_eq!(long(&quick), None, "it's no run of it");
-        ran(&quick, "python3 sim.py", 1, "");
+        let bad = || ran(&quick, "python3 sim.py", 1, "");
+        bad();
         assert!(long(&quick).unwrap().contains("badly"));
+        // Said again of one that ended badly: that's how it ends.
+        assert_eq!(with("it exits 1 when it finds something"), None);
+        for _ in 0..2 {
+            bad();
+            assert_eq!(long(&quick), None);
+            assert_eq!(with("as before"), None);
+        }
+        ran(&quick, "python3 sim.py", 0, "");
+        assert_eq!(with("as before"), None);
+        bad();
+        assert_eq!(long(&quick), None, "a good run between changes nothing");
+        quick.changed("sim.py");
+        assert_eq!(long(&quick), None);
+        bad();
+        assert!(long(&quick).is_some(), "it's another script now");
+    }
+
+    /// A path isn't followed further than Linux would.
+    #[test]
+    fn a_line_of_many_folders_costs_little() {
+        let line = Line::new(&shell(&"cd aa;./b;".repeat(5000)), None);
+        assert!(line.runs.len() < 1500 && line.several);
+        assert!(line.runs.iter().all(|path| path.len() <= MAX_PATH + 2));
     }
 
     /// `try_breaks` that ended well ran the tests on every script as it is. A

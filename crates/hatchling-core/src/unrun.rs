@@ -148,15 +148,21 @@ fn undoes(command: &[String], path: &str) -> bool {
 /// a shell is given a line of them. `None` when one is run inside another.
 #[must_use]
 pub fn commands(argv: &[String]) -> Option<Vec<Vec<String>>> {
+    given_line(argv).map_or_else(|| Some(vec![argv.to_vec()]), split)
+}
+
+/// The line that `argv` gives a shell, as in `bash -lc LINE`.
+#[must_use]
+pub fn given_line(argv: &[String]) -> Option<&str> {
     match argv {
         [shell, flag, line, ..]
             if matches!(name(shell), "sh" | "bash")
                 && flag.starts_with('-')
                 && flag.ends_with('c') =>
         {
-            split(line)
+            Some(line)
         }
-        _ => Some(vec![argv.to_vec()]),
+        _ => None,
     }
 }
 
