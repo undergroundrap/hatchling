@@ -1637,6 +1637,23 @@ mod tests {
         chat.step(|| None, 0, launches, answers, now)
     }
 
+    /// Whether one waits for the owner's word, asked of the hub, which is
+    /// what a run's own notes are told by.
+    #[test]
+    fn a_run_hears_that_a_note_is_held_only_while_one_is() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let held = |notes: &dyn Notes| notes.holds();
+        assert!(!held(&()) && !held(&hub), "nothing was held");
+        hub.hold_note(
+            String::from("file-1"),
+            String::from("0001-a"),
+            String::from("a file"),
+        );
+        assert!(held(&hub) && !held(&()), "the hub holds one");
+        assert!(hub.allow_note("file-1"));
+        assert!(!held(&hub), "held after the owner's yes");
+    }
+
     /// A run that starts is given the broker's notes before the owner's
     /// words, in its task alone: what the owner said is kept as theirs.
     /// A run that can't start gives the notes back, and they are given
