@@ -15,7 +15,7 @@ globalThis.setTimeout = (run, ms, ...given) => {
 const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
-const { trayFor, trayProgress } = await import('../../dist/app/features/chat/file-in.js');
+const { trayFor, trayProgress, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
 const flush = async () => {
     for (let turn = 0; turn < 60; turn++)
         await new Promise(resolve => setImmediate(resolve));
@@ -286,6 +286,17 @@ test('unconnected, the files and the message wait; lost once a file is in, the m
     await flush();
     assert.deepEqual([two.tray.stop('main'), two.ui.draft, two.order], ['lost', 'Read them', ['begin a.txt', 'placed a.txt']]);
     assert.match(two.toasts[0], /if Hatchling restarted, it isn’t told of that file.*name it in your message/u);
+    // It's told of till it's sent, also once the connection's back: nobody else will say that it wasn't.
+    const unsent = () => unsentMessages({ tray: two.tray }).map(({ chatId, title, detail }) => [chatId, title, detail]);
+    two.reconnect();
+    await flush();
+    assert.deepEqual(unsent(), [['main', 'Your message hasn’t been sent', 'The connection was lost after a file went in, and if Hatchling restarted, it isn’t told of that file. It’s in the agent’s inbox, so name it in your message.']]);
+    two.ui.draft = '';
+    assert.deepEqual(unsent(), [], 'the owner let go of it');
+    two.ui.draft = 'Read 0001-a.txt';
+    assert.equal(unsent().length, 1);
+    two.send('Read 0001-a.txt');
+    assert.deepEqual(unsent(), [], 'it’s on its way');
     // Lost while it waits for the agent, the same.
     const three = app();
     three.tell({ kind: 'agent_status', state: 'working', detail: '' });
@@ -360,6 +371,30 @@ test('one message with files at a time, whatever chats take them', async () => {
 });
 /** A refusal the owner can send again after. */
 const FULL = { result: 'file_in_refused', reason: { refusal: 'refused', said: 'the inbox is full' } };
+test('a message that didn’t go is told of only when that wasn’t the owner’s doing, and it had words', async () => {
+    const unsent = one => unsentMessages({ tray: one.tray }).map(({ id, detail }) => [id, detail]);
+    const refused = async (words) => {
+        const one = app({ begin: () => FULL });
+        one.tray.add('main', [file('a.txt')]);
+        one.send(words);
+        await flush();
+        assert.equal(one.tray.stop('main'), 'failed');
+        return one;
+    };
+    const one = await refused('Read it');
+    assert.deepEqual(unsent(one), [['unsent-main', 'A file wasn’t given. Send tries again, or take a file away to go on without it.']]);
+    one.tray.remove(one.tray.sends('main')[0].id);
+    assert.deepEqual(unsent(one), [], 'they took the file away');
+    const wordless = await refused('');
+    wordless.ui.draft = 'What I write now';
+    assert.deepEqual(unsent(wordless), [], 'what’s in the box was never sent');
+    const other = await refused('Read it');
+    for (const [stop, count] of [['failed', 1], ['lost', 1], ['removed', 0], ['conversation', 0], ['changed', 0], ['dismissed', 0], ['asked', 0], ['blocked', 0]]) {
+        other.tray.stop = () => stop;
+        assert.equal(unsent(other).length, count, stop);
+    }
+    assert.deepEqual(unsentMessages({ tray: undefined }), []);
+});
 // Each way a file with a secret comes to be in with no message on its way (a fresh review found the first seven).
 // The next message goes past it only once the owner says so.
 const WAYS = {

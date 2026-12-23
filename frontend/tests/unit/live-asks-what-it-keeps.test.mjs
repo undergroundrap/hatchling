@@ -68,6 +68,7 @@ function app(mode) {
     const ctx = {
         get state() { return { ...adapter.getSnapshot(), mode: mode ?? adapter.getSnapshot().mode }; },
         ui: { goalFilter: 'active', goalExamples: true, libraryFilter: 'all', librarySort: 'opened', libraryLayout: 'grid', navSearch: '', selectionMode: false, selectedArtifacts: new Set() },
+        delivery: { connection: { kind: 'ready', detail: '' } },
         agentFiles: adapter.agentFiles,
         contentLoading: { read: () => ({ phase: 'ready' }) },
         dialogs: { open: (title, body) => { const ref = { title, body, closed: false, close() { ref.closed = true; } }; dialogs.push(ref); return ref; } },
@@ -175,9 +176,9 @@ test('an empty Library names what can come to it: what the agent gave, and never
     const shown = filter => { ctx.ui.libraryFilter = filter; return renderLibrary(ctx); };
     assert.match(text(shown('all')), /Files and folders the agent gives you in the chat show here\./);
     assert.doesNotMatch(text(shown('all')), /build/i);
-    for (const filter of ['documents', 'images']) {
+    for (const [filter, named] of [['documents', 'Documents'], ['images', 'Pictures']]) {
         const page = shown(filter);
-        assert.match(text(page), /Nothing here\.Files and folders the agent gives you in the chat show in All artifacts\./);
+        assert.match(text(page), new RegExp(`No ${named.toLowerCase()} here\\.${named} the agent gives you in the chat show here\\. Everything it gave you is in All artifacts\\.`));
         assert.doesNotMatch(text(page), /build|yet/i);
         press(page, 'Go to All artifacts');
     }

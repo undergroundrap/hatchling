@@ -69,7 +69,7 @@ hr { border: 0; border-top: 1px solid var(--border); }
 .action-row, .page-actions, .split-row, .dialog-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .split-row { justify-content: space-between; }
 .stack { display: flex; flex-direction: column; gap: 18px; }
-.stack > .button { align-self: flex-start; }
+.stack > .button, .stack > .pill { align-self: flex-start; }
 .stack p { overflow-wrap: anywhere; }
 .notice { display: flex; align-items: flex-start; gap: 10px; padding: 15px 16px; border-radius: 12px; background: var(--surface); font-size: calc(13px * var(--ui-scale, 1)); line-height: 1.6; }
 .notice svg { margin-top: 2px; }
@@ -83,6 +83,9 @@ hr { border: 0; border-top: 1px solid var(--border); }
 .empty-state { text-align: center; color: var(--muted); padding: 100px 20px; }
 .empty-state svg { margin-bottom: 18px; }
 .empty-state p { color: var(--text); margin-bottom: 8px; }
+.empty-state > span { display: block; max-width: 46ch; margin-inline: auto; line-height: 1.6; }
+.empty-state > .button { display: flex; width: fit-content; margin: 16px auto 0; }
+.settings-stack .empty-state { padding: 48px 12px; }
 .sample-footnote { font-size: calc(11px * var(--ui-scale, 1)); color: var(--muted); margin-top: 40px; padding-bottom: 12px; }
 .menu { position: relative; flex-shrink: 0; }
 .menu summary { list-style: none; cursor: pointer; }
@@ -262,6 +265,8 @@ hr { border: 0; border-top: 1px solid var(--border); }
 .feed-prompt .eyebrow { color: var(--muted-on-card); }
 .feed-prompt-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 15px; }
 .feed-prompt-actions .secondary { background: var(--settings-card); }
+/* The main button may have the card's own color: its edge says it's a button. */
+.feed-prompt-actions .primary { border: 1px solid var(--border-strong); }
 .feed-date { font-size: calc(23px * var(--ui-scale, 1)); margin: 36px 0 25px; letter-spacing: -.3px; }
 .feed-post { display: flex; gap: 19px; margin-bottom: 40px; }
 .feed-post-icon { width: 34px; flex-shrink: 0; padding-top: 1px; color: var(--muted); }
@@ -487,6 +492,7 @@ hr { border: 0; border-top: 1px solid var(--border); }
 .settings-intro { font-size: calc(13px * var(--ui-scale, 1)); color: var(--muted); line-height: 1.65; }
 .settings-section-title { font-size: calc(12px * var(--ui-scale, 1)); font-weight: 400; color: var(--muted); margin: 3px 0 -7px; }
 .settings-group { background: var(--settings-card); border-radius: 17px; padding: 4px 16px; }
+.settings-group > p:only-child { padding-block: 10px; }
 .settings-group > .info-row + .info-row { border-color: var(--border-strong); }
 .settings-group .row-icon { background: transparent; width: 25px; height: 32px; border-radius: 0; }
 .settings-group .row-title { font-size: calc(13px * var(--ui-scale, 1)); }
@@ -544,6 +550,12 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 /* Workspace utilities, scenarios and feedback */
 .memory-entry { padding: 24px 0; border-bottom: 1px solid var(--border); }
 .memory-entry > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
+/* What waits for a yes: its words first, and what it would do under them where both don't fit. */
+.memory-entry[data-review-state] > header { flex-wrap: wrap; gap: 8px 20px; }
+.memory-entry[data-review-state] > header > div { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.memory-entry[data-review-state] > header > .pill { white-space: normal; }
+.memory-entry > .action-row { margin-top: 14px; }
+.memory-entry > .metadata { margin-bottom: 8px; }
 .memory-entry h2 { font-size: calc(17px * var(--ui-scale, 1)); margin-bottom: 6px; }
 .memory-entry .markdown { font-size: calc(14px * var(--ui-scale, 1)); line-height: 1.7; }
 .memory-page > .notice { margin-top: 25px; }
@@ -582,6 +594,7 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 .job-card .feature-icon { width: 40px; height: 40px; border-radius: 11px; }
 .job-limit { display: flex; align-items: center; gap: 8px; font-size: calc(11px * var(--ui-scale, 1)); color: var(--muted); margin: 17px 0; }
 .job-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; border-top: 1px solid var(--border); padding-top: 15px; margin-top: 17px; }
+.job-dates > div:only-child { grid-column: 1 / -1; }
 .job-dates p { font-size: calc(12px * var(--ui-scale, 1)); margin-top: 5px; }
 .schedule-page > .notice { margin-top: 30px; margin-bottom: 20px; }
 .digest-card { padding: 25px; background: var(--surface); border-radius: 19px; margin: 19px 0; }
@@ -696,7 +709,7 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
   .page { padding: 17px 17px 36px; }
   h1, .page-header h1 { font-size: calc(27px * var(--ui-scale, 1)); letter-spacing: -.5px; }
   .page-header { gap: 10px; }
-  .page-header > .button { font-size: calc(11px * var(--ui-scale, 1)); padding: 8px 10px; }
+  .page-header > .button { font-size: calc(11px * var(--ui-scale, 1)); padding: 8px 10px; flex-shrink: 0; white-space: nowrap; }
   .chat-toolbar > .icon-button { width: 29px; }
   .chat-title { max-width: 88px; }
   .demo-button { font-size: calc(9px * var(--ui-scale, 1)); padding: 5px 1px; }
@@ -781,6 +794,9 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
   .queue-row > .row-copy { flex-basis: 65%; }
   .job-card { padding: 17px; }
   .job-card header { flex-wrap: wrap; gap: 10px; }
+  /* Its words take the row; how it stands goes under them. */
+  .job-card > header > .row-copy { flex: 1 1 calc(100% - 100px); }
+  .job-card > header > .pill { order: 1; margin-left: 40px; }
   .job-card header h2 { font-size: calc(14px * var(--ui-scale, 1)); }
   .job-card .feature-icon { width: 30px; height: 33px; }
   .job-dates { grid-template-columns: 1fr; gap: 15px; }

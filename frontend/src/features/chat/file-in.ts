@@ -102,10 +102,12 @@ function trayCard(ctx: AppContext, tray: FileTray, port: InboxPort, file: Staged
     }
     return card;
 }
+/** Why a message in its box didn't go when the connection was lost, and what to do. */
+const LOST = 'The connection was lost after a file went in, and if Hatchling restarted, it isn’t told of that file. It’s in the agent’s inbox, so name it in your message.';
 /** Why a message didn't go, in the owner's words. */
 const STOPPED: Readonly<Record<TrayStop, string>> = {
     failed: 'Your message hasn’t been sent: a file wasn’t given.',
-    lost: 'Your message hasn’t been sent. The connection was lost after a file went in, and if Hatchling restarted, it isn’t told of that file. It’s in the agent’s inbox, so name it in your message.',
+    lost: `Your message hasn’t been sent. ${LOST}`,
     changed: 'Your message changed while its files were going, so it hasn’t been sent.',
     removed: 'The file is out of the agent’s inbox. Your message hasn’t been sent.',
     dismissed: 'You took the file away, so your message hasn’t been sent. It’s still here.',
@@ -261,19 +263,27 @@ export function waitingMessage(ctx: Pick<AppContext, 'tray'>): WaitingMessage | 
     const [secret, unsure] = [ctx.tray.secrets(chatId), ctx.tray.unsure(chatId)];
     return { id: `files-${chatId}`, chatId, title: ASKED[asker].title, detail: `${[...secret, ...unsure].map(file => file.name).join(', ')} ${secretWords(asker, secret.length, unsure.length, ctx.tray.mayMiss(chatId))}`.trim() };
 }
+/** The messages still in their boxes that the owner may think were sent: none that they held back, or changed, themselves. */
+export function unsentMessages(ctx: Pick<AppContext, 'tray'>): readonly WaitingMessage[] {
+    const tray = ctx.tray;
+    return tray?.unsent().map(({ chatId, why }) => ({ id: `unsent-${chatId}`, chatId, title: 'Your message hasn’t been sent', detail: why === 'lost' ? LOST : `A file wasn’t given. ${tray.hasFiles(chatId) ? SEND_AGAIN : 'Send your message to go on without it.'}` })) ?? [];
+}
 /** What's to be said, to who hears the page, of files on their way: nothing once they've gone, or while the owner's word is waited for. */
 export function trayProgress(ctx: Pick<AppContext, 'tray'>): string {
     const chatId = ctx.tray?.chatId ?? null;
     return ctx.tray === undefined || chatId === null ? '' : stageWords(ctx.tray, chatId);
 }
+const SEND_AGAIN = 'Send tries again, or take a file away to go on without it.';
 /** What's said of a file that wasn't given, with the message still in its box. */
 function failedWords(ctx: AppContext, tray: FileTray): string {
     const chatId = ctx.ui.chatId;
     const hasWords = ctx.ui.draft.trim() !== '';
     if (tray.hasFiles(chatId))
-        return `${hasWords ? 'Your message hasn’t been sent. ' : ''}Send tries again, or take a file away to go on without it.`;
+        return `${hasWords ? 'Your message hasn’t been sent. ' : ''}${SEND_AGAIN}`;
     return hasWords ? 'Your message hasn’t been sent. Send it to go on without what’s marked here.' : '';
 }
+/** The id of what's said of them, for a page that leads to it. */
+export const TRAY_NOTE_ID = 'file-tray-note';
 /** What's said of the files and the message on their way, or why they didn't go, and what the owner may do. It's drawn anew each time: `waiting.ts` says it aloud, once. */
 function trayNote(ctx: AppContext, tray: FileTray, port: InboxPort): HTMLElement | null {
     const chatId = ctx.ui.chatId;
@@ -322,7 +332,7 @@ function trayNote(ctx: AppContext, tray: FileTray, port: InboxPort): HTMLElement
     // One in the outbox is edited or removed there.
     if (tray.holdsBox(chatId))
         press('Don’t send yet', 'hold-message', () => tray.hold());
-    return h('div', { class: `file-tray-note${stage === null || stage === 'secret' ? ' attention' : ''}`, id: 'file-tray-note' }, h('p', {}, ...words), presses.length === 0 ? null : h('div', { class: 'file-tray-presses' }, ...presses));
+    return h('div', { class: `file-tray-note${stage === null || stage === 'secret' ? ' attention' : ''}`, id: TRAY_NOTE_ID, tabindex: -1 }, h('p', {}, ...words), presses.length === 0 ? null : h('div', { class: 'file-tray-presses' }, ...presses));
 }
 /** The files beside the message in the chat open now, or on their way with it, and what's said of them. */
 export function fileTray(ctx: AppContext): HTMLElement[] {

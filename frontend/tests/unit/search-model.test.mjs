@@ -32,9 +32,27 @@ test('the one chosen stays listed while it’s found, in the place of the last o
         assert.deepEqual(listedResults(found, chosen), listedResults(found));
     assert.notEqual(resultKey(pushed), resultKey({ ...pushed, kind: 'goal' }), 'an id is one of its kind alone');
 });
+test('a chat found by its words says which message has them, the newest', () => {
+    const say = (id, text) => ({ id, chatId: 'main', kind: 'text', role: 'user', text, time: '' });
+    const found = (query, more = []) => searchWorkspace({ chats: [{ id: 'main', title: 'Main', archived: false }], messages: [say('m1', 'Green tea'), say('m2', 'Black tea'), say('m3', 'Coffee'), ...more], artifacts: [], goals: [], memory: [] }, query, ['main']);
+    assert.deepEqual([found('tea')[0].message, found('green')[0].message], ['m2', 'm1']);
+    // Found by its name, or not searched for at all, it opens where it was left.
+    assert.deepEqual([...found('main'), ...found('')].map(item => 'message' in item), [false, false]);
+    // With the words in both, the message is what's shown and where it opens.
+    const [both] = found('main', [say('m4', 'The main thing'), say('m5', 'And then')]);
+    assert.deepEqual([both.message, both.preview], ['m4', 'The main thing']);
+});
 test('a search finds every match, for the list to choose from', () => {
     const memory = Array.from({ length: 70 }, (_, at) => ({ id: `m${at}`, kind: 'memory', title: 'Tea', body: 'Tea' }));
     assert.equal(searchWorkspace({ chats: [], messages: [], artifacts: [], goals: [], memory }, 'tea', []).length, 70);
+});
+test('a chat is named and previewed by what was said in it, not by what a tool did', () => {
+    const message = (id, kind, words) => ({ id, chatId: 'main', kind, text: words, time: '' });
+    const state = { chats: [{ id: 'main', title: 'Main', archived: false }], messages: [message('1', 'text', 'Order the **peas**'), message('2', 'activity', 'Used: Read a web page')], artifacts: [], goals: [], memory: [] };
+    const [recent] = searchWorkspace(state, '', ['main']);
+    assert.deepEqual([recent.title, recent.preview], ['Main chat', 'Order the peas']);
+    assert.equal(searchWorkspace(state, 'main chat', [])[0].title, 'Main chat');
+    assert.equal(searchWorkspace({ ...state, messages: state.messages.slice(1) }, '', ['main'])[0].preview, 'Used: Read a web page');
 });
 test('what wasn’t looked through is said, and a list read in part is never said to be read whole', () => {
     const list = (name, read, here = false) => ({ name, read, some: here });

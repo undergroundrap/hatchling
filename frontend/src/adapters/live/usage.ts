@@ -4,7 +4,7 @@
 // none. The owner's limits are set here, and answered with the usage as it
 // then stands.
 import type { LiveClient, Refusal } from './client.js';
-import type { ActivityEvent, ChatMessage, UsageReport } from './protocol/generated.js';
+import type { ActivityEvent, AgentState, ChatMessage, UsageReport } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import { MAIN_CHAT, appChat } from './chat.js';
 import type { ContextUse, Usage, UsageLimits, UsagePort, UsageState } from '../../session/usage.js';
@@ -116,13 +116,21 @@ export class LiveUsage implements UsagePort {
             this.#changed();
         });
     }
+    /** What the agent works on, as the broker names it; none while it works on nothing. */
+    #doing: string | null = null;
+    /** The agent began on something else, or is done: what the run before wrote and waited for is past. No reply says so, as any may be a scheduled run's (#1415). */
+    observeStatus(state: AgentState, detail: string): void {
+        const doing = state === 'idle' ? null : state === 'working' ? detail : this.#doing;
+        if (doing !== null && doing === this.#doing)
+            return;
+        this.#doing = doing;
+        this.#writing = null;
+        this.#waiting = null;
+    }
     /** An answer from the agent, or Hatchling's own word, came after model calls: read again. */
     observe(message: ChatMessage): void {
         if (message.author === 'user')
             return;
-        // Its answer, or Hatchling's word that it ended: the run is over.
-        this.#writing = null;
-        this.#waiting = null;
         void this.refresh();
     }
     async refresh(): Promise<void> {

@@ -35,7 +35,10 @@ const page = { hidden: false, focused: [] };
 const seeing = new Set();
 const target = { addEventListener: (name, handler) => seeing.add(handler), removeEventListener: (name, handler) => seeing.delete(handler) };
 /** The owner comes back to this window. */
-const back = () => [...seeing].forEach(handler => handler());
+let now = 0;
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now }, configurable: true });
+/** The owner comes back to the window, a while after the last time. */
+const back = () => { now += 60000; [...seeing].forEach(handler => handler()); };
 globalThis.window = target;
 globalThis.document = { ...target, get hidden() { return page.hidden; }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: id => ({ focus: () => page.focused.push(id) }) };
 const { DATA_TITLES, liveDataControls, privacyNote, privacySaid } = await import('../../dist/app/features/settings/data-controls.js');

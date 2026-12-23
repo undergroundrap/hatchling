@@ -8,16 +8,20 @@ import { icon } from '../../components/icons.js';
 import { button } from '../../components/ui.js';
 import { chatWords } from './code-block.js';
 const connectionLabels: Record<ConnectionKind, string> = { ready: 'Connected', offline: 'Not connected', reconnecting: 'Reconnecting', restarting: 'Workspace is restarting', unavailable: 'Service is unavailable', 'sign-in-required': 'Your session needs attention', locked: 'Hatchling is locked' };
-export function connectionBanner(ctx: AppContext): HTMLElement | null {
+/** That the connection isn't there, in its own words, with a way back. On a page other than the chat it has an id of its own, and may say `more`. */
+export function connectionBanner(ctx: AppContext, page: {
+    readonly id: string;
+    readonly more: string | null;
+} | null = null): HTMLElement | null {
     const connection = ctx.delivery.connection;
     if (connection.kind === 'ready')
         return null;
     const busy = connection.kind === 'reconnecting' || connection.kind === 'restarting';
     const glyph: IconName = busy ? 'refresh' : connection.kind === 'sign-in-required' || connection.kind === 'locked' ? 'lock' : 'warning';
-    const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', id: 'reconnect-chat' }) : null;
+    const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', id: page?.id ?? 'reconnect-chat' }) : null;
     // It goes once connected. Not on to the message box: the same key once more would send what's in it.
     action?.setAttribute('data-focus-next', 'main');
-    return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, connection.detail || 'Your draft and visible messages stay here.')), action);
+    return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, connection.detail || 'Your draft and visible messages stay here.'), page?.more ? h('p', {}, page.more) : null), action);
 }
 export function historyNotice(ctx: AppContext): HTMLElement | null {
     const history = ctx.delivery.history(ctx.ui.chatId);
@@ -30,7 +34,7 @@ export function historyPlaceholder(ctx: AppContext): HTMLElement {
     const history = ctx.delivery.history(ctx.ui.chatId);
     const loading = history.phase === 'loading';
     const empty = history.phase === 'ready';
-    const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(empty ? 'chat' : loading ? 'chat' : 'warning', 25)), h('h2', {}, empty ? 'A little space for a new thought' : loading ? 'Loading your conversation' : 'This conversation couldn’t load'), h('p', {}, empty ? 'Send a message to get started. This chat has its own context.' : loading ? 'Getting your messages. You can start writing below.' : 'We couldn’t retrieve the messages. Try again; your draft will stay right here.'));
+    const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(empty ? 'chat' : loading ? 'chat' : 'warning', 25)), h('h2', {}, empty ? 'A little space for a new thought' : loading ? 'Loading your conversation' : 'This conversation couldn’t load'), h('p', {}, empty ? 'Ask a question, or hand over a job. Send a message to get started.' : loading ? 'Getting your messages. You can start writing below.' : 'We couldn’t retrieve the messages. Try again; your draft will stay right here.'));
     if (loading)
         body.prepend(h('div', { class: 'history-skeleton', 'aria-busy': true, 'aria-hidden': true }, skeletonContent('chat')));
     if (!loading && !empty)
