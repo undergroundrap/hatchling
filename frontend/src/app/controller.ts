@@ -90,7 +90,16 @@ export class App implements AppContext {
         return this.adapter.codes;
     }
     get conversations(): ConversationPort | undefined {
-        return this.adapter.conversations;
+        const port = this.adapter.conversations;
+        if (port === undefined)
+            return undefined;
+        return {
+            start: (chatId, idea) => {
+                // A message still waiting for its files was written in the one that ends.
+                this.tray?.moved(chatId);
+                return port.start(chatId, idea);
+            },
+        };
     }
     get usage(): UsagePort | undefined {
         return this.adapter.usage;

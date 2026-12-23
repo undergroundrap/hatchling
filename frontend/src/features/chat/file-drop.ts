@@ -5,24 +5,42 @@
 function holdsFiles(event: DragEvent): boolean {
     return event.dataTransfer?.types.includes('Files') === true;
 }
-/** The files dropped, and whether a folder was among them: one has nothing to send. */
-function dropped(transfer: DataTransfer): {
+/** What was dropped or pasted: its files, and whether a folder was among them, which has nothing to send. */
+interface Handed {
     readonly files: readonly File[];
     readonly hasFolder: boolean;
-} {
+}
+function handed(transfer: Pick<DataTransfer, 'items'>): Handed {
     const items = [...transfer.items].filter(item => item.kind === 'file');
     const isFolder = (item: DataTransferItem): boolean => item.webkitGetAsEntry()?.isDirectory === true;
     return { files: items.filter(item => !isFolder(item)).flatMap(item => item.getAsFile() ?? []), hasFolder: items.some(isFolder) };
 }
+/** Whether `words` only say what the files are called, or where they are, as copying a file does. */
+function areNames(words: string, files: readonly File[]): boolean {
+    const called = (line: string): readonly string[] => {
+        const last = /^(?:file:|[a-z]:[\\/]|[\\/])/iu.test(line) ? line.split(/[\\/]/u).at(-1) ?? '' : line;
+        try {
+            return [last, decodeURIComponent(last)];
+        }
+        catch {
+            return [last];
+        }
+    };
+    return words.trim().split('\n').every(line => files.some(file => called(line.trim()).includes(file.name)));
+}
 /**
- * The files pasted: none when what was copied is words with a picture of
- * them, as a word processor and a spreadsheet copy, or no file at all.
+ * What was pasted: no files when it's words with a picture of them, as a word
+ * processor and a spreadsheet copy, or no file at all. `hasWords`: there are
+ * words of their own beside the files, to be put in the message too.
  */
-export function pasted(data: Pick<DataTransfer, 'types' | 'files' | 'getData'> | null): readonly File[] {
-    if (data === null)
-        return [];
-    const isWords = data.getData('text/plain') !== '' && (data.types.includes('text/html') || data.types.includes('text/rtf'));
-    return isWords ? [] : [...data.files];
+export function pasted(data: Pick<DataTransfer, 'types' | 'items' | 'getData'> | null): Handed & {
+    readonly hasWords: boolean;
+} {
+    const words = data?.getData('text/plain') ?? '';
+    if (data === null || (words !== '' && (data.types.includes('text/html') || data.types.includes('text/rtf'))))
+        return { files: [], hasFolder: false, hasWords: false };
+    const { files, hasFolder } = handed(data);
+    return { files, hasFolder, hasWords: words.trim() !== '' && !areNames(words, files) };
 }
 /** Has files dropped on or pasted into `view` go to `take`, with `words` over it while they're held above it. */
 export function takeDrops(view: HTMLElement, words: string, take: (files: readonly File[]) => void, folder: () => void): void {
@@ -45,18 +63,29 @@ export function takeDrops(view: HTMLElement, words: string, take: (files: readon
         if (!holdsFiles(event) || event.dataTransfer === null)
             return;
         event.preventDefault();
-        const { files, hasFolder } = dropped(event.dataTransfer);
+        const { files, hasFolder } = handed(event.dataTransfer);
         if (hasFolder)
             folder();
         if (files.length > 0)
             take(files);
     });
     view.addEventListener('paste', event => {
-        const files = pasted(event.clipboardData);
-        if (files.length === 0)
+        const { files, hasFolder, hasWords } = pasted(event.clipboardData);
+        if (files.length === 0 && !hasFolder)
             return;
+        const give = (): void => {
+            if (hasFolder)
+                folder();
+            if (files.length > 0)
+                take(files);
+        };
+        if (hasWords) {
+            // The browser puts the words in first: taking the files draws the message box anew.
+            setTimeout(give, 0);
+            return;
+        }
         event.preventDefault();
-        take(files);
+        give();
     });
 }
 /** Stops a file dropped where none is taken from being opened in the app's place. What this gives ends it. */

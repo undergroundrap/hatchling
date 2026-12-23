@@ -16,6 +16,8 @@ const unknownDetail = 'Delivery is not confirmed. It may have arrived, so it wil
  * Serial per chat, independent across chats; never retry a dispatched unknown automatically. */
 export class ChatDelivery {
     readonly port: ChatSessionPort | undefined;
+    /** Whether what's queued in a chat waits for the owner's word on a file given to the agent (#612). */
+    waits: (chatId: string) => boolean = () => false;
     private readonly items: OutboxItem[] = [];
     private readonly drafts = new Map<string, SavedDraft>();
     private readonly active = new Set<string>();
@@ -285,7 +287,7 @@ export class ChatDelivery {
             if (this.active.has(chatId) || this.blockedReasonForDispatch(chatId))
                 continue;
             const next = this.items.find(item => item.command.chatId === chatId && item.phase !== 'accepted');
-            if (next?.phase === 'queued')
+            if (next?.phase === 'queued' && !this.waits(chatId))
                 void this.dispatch(next);
         }
     }
