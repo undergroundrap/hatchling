@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use hatchling_vault::MasterKey;
 
 use super::*;
@@ -25,6 +27,57 @@ fn recorded(calls: &[(&str, Option<&str>)], at: i64) -> Recorder {
 }
 
 const DAY: i64 = 24 * 60 * 60;
+
+/// A body of a run's that can't be removed: a directory is in its place.
+pub(crate) struct Stuck {
+    body: PathBuf,
+    aside: PathBuf,
+}
+
+impl Stuck {
+    /// The first request of `run`, in the store `config` gives.
+    pub(crate) fn request_of(config: &Config, run: &str) -> Self {
+        let root = &config.scheduler.trace;
+        let name = format!("d{}", body_key(run, 0, b"request"));
+        let body = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&name)
+            })
+            .unwrap();
+        let aside = root.with_extension("aside");
+        std::fs::rename(&body, &aside).unwrap();
+        std::fs::create_dir(&body).unwrap();
+        Self { body, aside }
+    }
+
+    /// It can be removed again.
+    pub(crate) fn frees(self) {
+        std::fs::remove_dir(&self.body).unwrap();
+        std::fs::rename(&self.aside, &self.body).unwrap();
+    }
+}
+
+/// The names of the runs `traces` lists.
+fn names(traces: &TraceStore<'_>) -> Vec<String> {
+    let runs = traces.list().unwrap();
+    runs.into_iter().map(|listed| listed.run).collect()
+}
+
+/// How many of the runs' parts are in the store `config` gives: the files
+/// but the store's own key and the index's two.
+fn parts(config: &Config) -> usize {
+    let index = index_key();
+    std::fs::read_dir(&config.scheduler.trace)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.') && !name.contains(&index))
+        .count()
+}
 
 /// A run is kept whole: listed, its head with each call, and each call's
 /// bodies as forwarded. One with no model call isn't kept.
@@ -278,6 +331,158 @@ fn a_new_conversation_forgets_its_chats_earlier_runs() {
     );
 }
 
+/// A run that can't all be removed is said, and stays listed, the last to go
+/// its head; the others go. The next time finishes it (#1427).
+#[test]
+fn a_run_that_cant_all_be_forgotten_is_said_and_goes_the_next_time() {
+    let (config, _scratch, key) = store("stuck");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    for (cell, chat, started) in [
+        ("run-a", Some("local"), 1000),
+        ("run-b", Some("local"), 1001),
+        ("run-c", Some("side-1"), 1002),
+        ("run-d", None, 1003),
+    ] {
+        let calls = recorded(&[("ask", Some("said")), ("another", Some("more"))], 1);
+        traces.keep(cell, chat, started, calls, 1100).unwrap();
+    }
+    let (a, c, d) = (
+        run_name("run-a", 1000),
+        run_name("run-c", 1002),
+        run_name("run-d", 1003),
+    );
+    let stuck = Stuck::request_of(&config, &a);
+    for _ in 0..2 {
+        let said = traces.forget_chat_before("local", 2000).unwrap_err();
+        assert!(
+            said.starts_with(
+                "1 runs' traces are still there: the trace store couldn't remove a body"
+            ),
+            "{said}"
+        );
+        assert_eq!(names(&traces), [a.clone(), c.clone(), d.clone()]);
+        assert!(traces.head(&a).unwrap().is_some(), "its head is last to go");
+        assert!(traces.bodies(&a, 1).is_err(), "its other bodies went");
+    }
+    stuck.frees();
+    assert_eq!(traces.forget_chat_before("local", 2000).unwrap(), 1);
+    assert_eq!(names(&traces), [c.clone(), d]);
+    // Two runs' parts are left, each a head and four bodies, two files each.
+    assert_eq!(parts(&config), 2 * 5 * 2);
+    // One whose head doesn't read goes by the index's count of its calls.
+    let vault = traces.vault().unwrap();
+    sealed_blobs::write(&vault, &head_key(&c), b"no head").unwrap();
+    assert_eq!(traces.forget_chat_before("side-1", 2000).unwrap(), 1);
+    assert_eq!(parts(&config), 5 * 2);
+}
+
+/// Pruning keeps the run it can't remove in the list, and tries it again
+/// each time a run is kept, which is kept all the same (#1427).
+#[test]
+fn a_run_that_cant_be_pruned_is_tried_again() {
+    let (config, _scratch, key) = store("stuck-prune");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    let keep = |cell: &str, started: i64| {
+        let calls = recorded(&[("ask", Some("said"))], started);
+        traces.keep(cell, None, started, calls, started).unwrap();
+    };
+    keep("run-old", 0);
+    let stuck = Stuck::request_of(&config, &run_name("run-old", 0));
+    let late = MAX_AGE_SECS + 1;
+    keep("run-a", late);
+    assert_eq!(
+        names(&traces),
+        [run_name("run-old", 0), run_name("run-a", late)]
+    );
+    stuck.frees();
+    keep("run-b", late);
+    assert_eq!(
+        names(&traces),
+        [run_name("run-a", late), run_name("run-b", late)]
+    );
+}
+
+/// A key that looks, each time the store is opened with it, whether whoever
+/// else reads or changes the list has to wait.
+#[derive(Debug)]
+struct Looking<'k> {
+    key: &'k MasterKey,
+    waits: Mutex<Vec<bool>>,
+}
+
+impl OpensStores for Looking<'_> {
+    fn key_for(
+        &self,
+        vault: &hatchling_vault::Vault,
+        root: &Path,
+        store: Store,
+    ) -> Result<hatchling_vault::OpenedKey<'_>, hatchling_vault::Error> {
+        let held = matches!(INDEX.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        self.waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(held);
+        self.key.key_for(vault, root, store)
+    }
+
+    fn keys_of(
+        &self,
+        stores: &[(Store, &Path)],
+    ) -> Result<hatchling_vault::StoreKeys, hatchling_vault::Error> {
+        self.key.keys_of(stores)
+    }
+}
+
+/// From the list read to the list written nothing else is at it, so a run
+/// kept while another is kept or forgotten stays in it (#1427). Another test
+/// may hold the lock just then, so each is looked at often: each time has to
+/// say so.
+#[test]
+fn nobody_changes_the_list_in_the_middle_of_a_change() {
+    let (config, _scratch, key) = store("alone");
+    for turn in 0..40 {
+        let key = Looking {
+            key: &key,
+            waits: Mutex::default(),
+        };
+        let held = || {
+            let mut waits = key.waits.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *waits).last().copied()
+        };
+        let traces = TraceStore::of(&config, &key).unwrap();
+        let calls = recorded(&[("ask", Some("said"))], turn);
+        traces
+            .keep("run-a", Some("local"), turn, calls, turn)
+            .unwrap();
+        assert_eq!(held(), Some(true), "as a run is kept, turn {turn}");
+        assert_eq!(traces.list().unwrap().len(), 1);
+        assert_eq!(held(), Some(true), "as it's listed, turn {turn}");
+        assert_eq!(traces.forget_chat_before("local", 100).unwrap(), 1);
+        assert_eq!(held(), Some(true), "as it's forgotten, turn {turn}");
+    }
+}
+
+/// Runs kept at once are all listed (#1427).
+#[test]
+fn runs_kept_at_once_are_all_listed() {
+    let (config, _scratch, key) = store("at-once");
+    let (config, key) = (&config, &key);
+    std::thread::scope(|scope| {
+        for thread in 0..6 {
+            scope.spawn(move || {
+                let traces = TraceStore::of(config, key).unwrap();
+                for turn in 0..6 {
+                    let calls = recorded(&[("ask", Some("said"))], turn);
+                    let cell = format!("run-{thread}");
+                    traces.keep(&cell, None, turn, calls, turn).unwrap();
+                }
+            });
+        }
+    });
+    let traces = TraceStore::of(config, key).unwrap();
+    assert_eq!(names(&traces).len(), 36);
+}
+
 /// A call past the run's bound is in its head, with its sizes, but has no
 /// bodies to read.
 #[test]
@@ -311,7 +516,7 @@ fn a_call_past_the_bound_has_no_bodies() {
 #[test]
 fn with_tracing_off_there_is_no_store() {
     let (mut config, _scratch, key) = store("off");
-    config.scheduler.trace = std::path::PathBuf::new();
+    config.scheduler.trace = PathBuf::new();
     assert!(TraceStore::of(&config, &key).is_none());
 }
 
