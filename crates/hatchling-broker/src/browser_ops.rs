@@ -5700,6 +5700,29 @@ mod tests {
         assert!(sessions.1.is_open(), "the page of another site stays");
     }
 
+    /// A blocked site is refused to the browser of a run of every kind, and
+    /// by its proxy, whatever else of the broker's settings the run is given.
+    #[test]
+    fn every_kind_of_runs_browser_refuses_a_blocked_site() {
+        let scratch = crate::api_auth::tests::scratch("browser-block-runs");
+        let mut config = web_config("browser-block-runs");
+        config.web.grants = scratch.0.join("sites");
+        let keys = MasterKey::generate().unwrap();
+        crate::site_blocks::tests::blocks(&config, &keys, "https://shop.example");
+        for (kind, run) in crate::site_blocks::tests::runs_under(&config) {
+            let fake = Fake::default();
+            let (mut web, mut browser) = session_under(&run, "t", &fake);
+            let goes = open("https://m.shop.example/");
+            let answer = handle_browser_op(&run, &keys, &mut web, &mut browser, &goes);
+            assert_eq!(answer, blocked_answer(), "{kind}");
+            assert!(fake.log.lock().unwrap().started.is_empty(), "{kind}");
+            for (site, held) in [("shop.example:443", false), ("other.example:443", true)] {
+                browser.sites().grant(site);
+                assert_eq!(browser.sites().admit(site), held, "{kind}: {site}");
+            }
+        }
+    }
+
     /// The browser is closed, and the agent told which site it was for.
     fn closed_for(sessions: &(WebSession, BrowserSession), answer: &BrowserResult, why: &str) {
         let told = matches!(answer, BrowserResult::Refused { reason } if reason.contains(why) && reason.contains("was closed"));

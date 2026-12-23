@@ -62,6 +62,46 @@ fn is_blocked(host: &str) -> GrantResult {
     }
 }
 
+/// The settings `config` gives each kind of run, as the broker starts one: a
+/// chat's, a schedule's, a hook's, and a subagent's of the first two.
+pub(crate) fn runs_under(config: &Config) -> Vec<(&'static str, Config)> {
+    let request = |chat, event| hatchling_scheduler::RunRequest {
+        schedule_id: String::from("sch-1"),
+        task: String::from("t"),
+        grants: Vec::new(),
+        due: hatchling_scheduler::Timestamp::UNIX_EPOCH,
+        missed: false,
+        channel: String::from("local"),
+        depth: 0,
+        event,
+        space: None,
+        feed: None,
+        chat,
+        keeps_running: false,
+        history: Vec::new(),
+        earlier: Vec::new(),
+        records: Vec::new(),
+    };
+    let socket: hatchling_core::SocketPath =
+        "/tmp/hatchling-blocked-run/broker.sock".parse().unwrap();
+    let run = |chat, event| {
+        crate::run_launcher::scoped_config(config, &request(chat, event), "run-1", socket.clone())
+    };
+    let helper =
+        |parent: &Config| crate::subagent_ops::child_config(parent, &[], "run-2", socket.clone());
+    let hook = hatchling_core::HookSource::ChannelMessage {
+        channel: String::from("local"),
+    };
+    let (chat, schedule) = (run(true, None), run(false, None));
+    vec![
+        ("a chat's subagent", helper(&chat)),
+        ("a schedule's subagent", helper(&schedule)),
+        ("a chat", chat),
+        ("a schedule", schedule),
+        ("a hook", run(false, Some(hook))),
+    ]
+}
+
 /// The hosts listed, with when each was blocked.
 fn listed(config: &Config, keys: &dyn OpensStores) -> Vec<(String, String)> {
     let answer = handle_grant_op(config, keys, &GrantOp::ListBlocked, T);
@@ -550,6 +590,121 @@ fn a_block_wins_over_a_standing_yes_in_either_order() {
     );
     lifts(&config, &keys, "shop.example");
     grants.allow("https://shop.example", T).unwrap();
+}
+
+/// A key that has `other` done on another thread as it first opens a store,
+/// and gives it a second to get ahead.
+#[derive(Debug)]
+struct AsItOpens {
+    key: Arc<MasterKey>,
+    config: Config,
+    other: fn(&Config, &MasterKey),
+    begun: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl OpensStores for AsItOpens {
+    fn key_for(
+        &self,
+        vault: &Vault,
+        root: &Path,
+        store: Store,
+    ) -> Result<hatchling_vault::OpenedKey<'_>, hatchling_vault::Error> {
+        let mut begun = self.begun.lock().unwrap();
+        if begun.is_none() {
+            let (config, key) = (self.config.clone(), Arc::clone(&self.key));
+            let other = self.other;
+            let other = std::thread::spawn(move || other(&config, &key));
+            for _ in 0..100 {
+                if other.is_finished() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!other.is_finished(), "done between the first one's steps");
+            *begun = Some(other);
+        }
+        drop(begun);
+        self.key.key_for(vault, root, store)
+    }
+
+    fn keys_of(
+        &self,
+        stores: &[(Store, &Path)],
+    ) -> Result<hatchling_vault::StoreKeys, hatchling_vault::Error> {
+        self.key.keys_of(stores)
+    }
+}
+
+/// A block and an always at the same moment take turns: whichever is begun
+/// first, the other waits until it's done, and the site ends up blocked, with
+/// no grant kept.
+#[test]
+fn a_block_and_a_yes_at_the_same_moment_take_turns() {
+    let site = "https://shop.example";
+    for block_first in [false, true] {
+        let (config, _scratch, key) = kept(&format!("at-once-{block_first}"));
+        let key = Arc::new(key);
+        let as_it_opens = AsItOpens {
+            key: Arc::clone(&key),
+            config: config.clone(),
+            other: if block_first {
+                |config, key| {
+                    let grants = SiteGrants::of(config, key).unwrap();
+                    assert!(grants.allow("https://shop.example", T).is_err());
+                }
+            } else {
+                |config, key| {
+                    let answer = blocks(config, key, "https://shop.example");
+                    assert_eq!(answer, is_blocked("shop.example"));
+                }
+            },
+            begun: Mutex::new(None),
+        };
+        if block_first {
+            let answer = blocks(&config, &as_it_opens, site);
+            assert_eq!(answer, is_blocked("shop.example"));
+        } else {
+            let grants = SiteGrants::of(&config, &as_it_opens).unwrap();
+            grants.allow(site, T).unwrap();
+        }
+        let other = as_it_opens.begun.lock().unwrap().take().unwrap();
+        other.join().unwrap();
+        restarted(&config);
+        let refused = look(&config, key.as_ref(), "shop.example");
+        assert_eq!(refused, Some(OWNER_BLOCKED), "{block_first}");
+        let grants = SiteGrants::of(&config, key.as_ref()).unwrap();
+        assert_eq!(grants.list(T).unwrap(), [], "{block_first}");
+    }
+}
+
+/// The grants as version 0.13 wrote them, from before there were blocks: a
+/// block, a lift and a restart leave every byte, and they cover what they
+/// did.
+#[test]
+fn the_grants_an_older_version_wrote_are_read_and_left_as_they_are() {
+    let (config, _scratch, keys) = kept("older");
+    let vault = SealedVault::open_in(&config.web.grants, &keys, Store::SITES).unwrap();
+    let written = concat!(
+        r#"{"g":[{"k":"web.visit","t":"https://notshop.example","s":"always","m":1789000000},"#,
+        r#"{"k":"web.visit","t":"https://news.example:8443","s":"day","m":1790000000}],"#,
+        r#""h":1790000000}"#,
+    );
+    let entry = "grants".parse().unwrap();
+    let written = Secret::new(written.as_bytes().to_vec()).unwrap();
+    vault.store(&entry, &written).unwrap();
+    let file = config.web.grants.join("grants");
+    let before = std::fs::read(&file).unwrap();
+    blocks(&config, &keys, "https://shop.example");
+    restarted(&config);
+    lifts(&config, &keys, "shop.example");
+    blocks(&config, &keys, "https://shop.example");
+    let covered = [
+        (String::from("https://notshop.example"), 1_789_000_000),
+        (String::from("https://news.example:8443"), T),
+    ];
+    let grants = SiteGrants::of(&config, &keys).unwrap();
+    assert_eq!(grants.list(T).unwrap(), covered);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
 /// Stopped between writing the block and removing the grants: refused all

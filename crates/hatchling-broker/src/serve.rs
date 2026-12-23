@@ -5355,6 +5355,46 @@ mod run_record_tests {
         });
     }
 
+    /// A blocked site is refused to a run of every kind, served as the broker
+    /// serves one (WO-077): a chat's, a schedule's, a hook's and a
+    /// subagent's.
+    #[test]
+    fn a_blocked_site_is_refused_to_a_run_of_every_kind() {
+        let dir = crate::api_auth::tests::scratch("serve-blocked-runs");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = dir.0.join("vault");
+        config.web.enabled = true;
+        config.web.search = false;
+        config.web.grants = dir.0.join("sites");
+        let key = MasterKey::generate().unwrap();
+        crate::site_blocks::tests::blocks(&config, &key, "https://shop.example");
+        let reading = SessionRequest::Web(hatchling_core::WebOp::Fetch {
+            url: String::from("https://shop.example/a"),
+            reason: String::from("to read it"),
+        });
+        let hub = LocalHub::new(OutputGate::disabled());
+        let refused = SessionResponse::Web(hatchling_core::WebResult::Refused {
+            reason: String::from(crate::site_blocks::OWNER_BLOCKED),
+        });
+        for (nth, (kind, run)) in crate::site_blocks::tests::runs_under(&config)
+            .into_iter()
+            .enumerate()
+        {
+            let cell = format!("run-0000000000000000000000000077{nth:04}");
+            let mut answer = None;
+            with_session((&run, &key, &hub), &cell, &HeldHit::default(), |agent| {
+                let request = serde_json::to_vec(&reading).unwrap();
+                answer = write_frame(agent, &request)
+                    .and_then(|()| read_frame(agent))
+                    .ok();
+            });
+            // Judged once the session has ended: one that waits holds the test.
+            let answer = answer.expect("no answer");
+            let answer: SessionResponse = serde_json::from_slice(&answer).unwrap();
+            assert_eq!(answer, refused, "{kind}");
+        }
+    }
+
     /// A chat run's configuration, with what it keeps under `dir`.
     fn chat_run_config(dir: &std::path::Path) -> Config {
         let mut config = crate::api_auth::tests::owner_config(None);
