@@ -52,13 +52,15 @@ export class EventLedger {
     /**
      * A connection opened: the `after_seq` to begin it from. With requests
      * waiting it's just before the oldest of them, so that the broker shows
-     * whether it still holds them.
+     * whether it still holds them. One without a number has none to begin
+     * from: all up to the mark was heard without it since the numbers began
+     * anew, and with no mark yet everything is asked for.
      */
     reconnected(): number | null {
         let after = this.afterSeq();
         for (const one of [...this.#pending.values()]) {
             this.#stand(one, one.standing === 'held' ? 'unsure' : one.standing);
-            after = after === null || one.seq === null ? null : Math.min(after, one.seq - 1);
+            after = after === null || one.seq === null ? after : Math.min(after, one.seq - 1);
         }
         return after;
     }
