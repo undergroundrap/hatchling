@@ -22,10 +22,12 @@ pub mod cell;
 pub mod channel;
 pub mod chat;
 pub mod cli;
+pub mod conditions;
 pub mod config;
 pub mod egress;
 pub mod environment;
 pub mod error;
+pub mod flaky;
 pub mod goals;
 pub mod handshake;
 pub mod ideas;
@@ -42,6 +44,8 @@ pub mod subagent;
 #[cfg(test)]
 mod test_socket;
 pub mod tools;
+pub mod try_breaks;
+pub mod unrun;
 pub mod weaker_tests;
 pub mod web;
 

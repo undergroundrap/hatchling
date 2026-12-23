@@ -53,6 +53,11 @@ pub const MAX_EARLIER: usize = 32;
 /// The most bytes of them, escaped as JSON, with no window known.
 pub const MAX_EARLIER_BYTES: usize = 8 * 1024;
 
+/// What a line of Hatchling's own starts with, where the broker puts one
+/// before the owner's message, as for a file they sent in. It is never the
+/// owner's word, and the names in it are untrusted.
+pub const OWN_LINE: &str = "[Hatchling: ";
+
 /// How many bytes a token is taken to be, sizing the bounds to a window:
 /// fewer than English prose takes, so the window is overestimated in
 /// tokens, as the agent's context guard does.
