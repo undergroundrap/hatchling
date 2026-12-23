@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import threading
 import unittest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 MADE = 'const disposeAgentControl'
@@ -140,7 +140,7 @@ STATES = {
     'waiting card': "app.approvals.port.preview('network', 'reference');",
     'cards to go through': "app.approvals.port.preview('multiple', 'reference');",
     'card of several memories': "app.approvals.port.preview('batch', 'reference');",
-    'answer not taken': "app.approvals.port.preview('lapsed', 'reference'); app.render(); document.querySelector('[id^=approval-once-]').click();",
+    'answer not taken': "app.approvals.port.preview('lapsed', 'reference'); app.render(); return new Promise(done => setTimeout(done, 600)).then(() => document.querySelector('[id^=approval-once-]').click());",
     'side panel': "app.ui.contextOpen = true; app.render();",
     'side panel, activity': "app.ui.contextOpen = true; app.ui.contextTab = 'activity'; app.render();",
     'side panel, schedule': "app.ui.contextOpen = true; app.ui.contextTab = 'schedule'; app.render();",
@@ -299,9 +299,38 @@ REACHED = """() => {
     return { lines: lines.length > 5, unread: unread.map(({ words }) => words), answers: answers.map(answer => answer.textContent), input: isInput };
 }"""
 # Where the words are, and whether it says there's more of them.
-READ_TO = "() => [document.querySelector('.task-approval-dock').scrollTop, !document.querySelector('.task-approval-more').hidden]"
+READ_TO = "() => [document.querySelector('.task-approval-dock').scrollTop, document.querySelector('.task-approval-more').checkVisibility({ visibilityProperty: true })]"
 # Whether what has the keyboard can be seen, and isn't behind something else.
 IN_SIGHT = "() => { const box = document.activeElement.getBoundingClientRect(); return document.activeElement.contains(document.elementFromPoint(box.left + 9, box.bottom - 3)); }"
+# A broker's side of the channel, in the page: it keeps what it said and was told in the window's name, so a page that's loaded again is told all of it again. `__card` is the memory card on a revision, one memory as plain fields and several as items, as the broker sends it.
+BROKER = """(() => {
+    const kept = () => JSON.parse(window.name || '{"said":[],"told":[]}'), keep = change => { const all = kept(); change(all); window.name = JSON.stringify(all); };
+    window.WebSocket = class extends EventTarget {
+        constructor() { super(); window.__broker = this; setTimeout(() => this.dispatchEvent(new Event('open'))); }
+        say(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) })); }
+        async send(text) {
+            const frame = JSON.parse(text);
+            if (frame.type === 'hello')
+                this.say((await import('/app/adapters/live/fixtures.js')).SAMPLE_WELCOME);
+            if (frame.type === 'subscribe') {
+                kept().said.forEach(event => this.say(event));
+                window.__listening = true;
+            }
+            if (frame.action?.action === 'decide')
+                keep(all => all.told.push([frame.action.revision, frame.action.decision, frame.action.keep ?? null]));
+        }
+        close() {}
+    };
+    window.__told = () => kept().told;
+    window.__forget = () => keep(all => all.said.shift());
+    window.__card = (revision, ...memories) => {
+        const items = memories.map(value => ({ fields: [{ label: 'What it would remember', value, source: 'agent' }, { label: 'What it is', value: 'Something about you.', source: 'broker' }] })), operation = { label: 'Operation', value: 'Keep it in your memory.', source: 'broker' }, alone = items.length === 1;
+        const body = { kind: 'confirmation', confirmation_id: 'keep', revision, chat_id: 'local', summary: alone ? 'Remember this about you?' : `Remember these ${items.length} things?`, expires_at: null, digest: 'd'.repeat(64), grant_key: null, scopes: ['once'], approve: alone ? 'Remember it' : 'Remember them', fields: [operation, ...alone ? items[0].fields : []], items: alone ? [] : items };
+        const event = { type: 'event', seq: revision, ts: '2026-12-23T09:00:00Z', body };
+        keep(all => all.said.push(event));
+        window.__broker.say(event);
+    };
+})()"""
 # What a screen reader would hear of the cards that wait.
 HEARD = """() => {
     const heard = window.__heard = [];
@@ -448,13 +477,18 @@ class AccessibilityTests(unittest.TestCase):
         self.assertTrue(looks['seen'], f'{sought} has the keyboard, out of sight')
 
     def focused(self):
-        return self.page.evaluate('() => document.activeElement.id || document.activeElement.className || document.activeElement.localName')
+        return self.page.evaluate('() => document.activeElement.dataset.focusName || document.activeElement.id || document.activeElement.className || document.activeElement.localName')
 
     def redraw(self):
         self.page.evaluate('() => window.__app.render()')
 
     def ask(self, scenario, chat='reference'):
         self.page.evaluate('([scenario, chat]) => { window.__app.approvals.port.preview(scenario, chat); window.__app.render(); }', [scenario, chat])
+        self.settle()
+
+    def settle(self):
+        """An answer counts once it has stood where it is for half a second."""
+        self.page.wait_for_timeout(600)
 
     def test_a_chat_is_answered(self):
         self.open()
@@ -580,6 +614,16 @@ class AccessibilityTests(unittest.TestCase):
         said = self.page.locator('.message-row').count()
         self.page.keyboard.press('Enter')
         self.assertEqual((self.focused(), self.page.locator('.message-row').count()), ('last-message', said))
+        # A control of the last message keeps the keyboard when that's no longer the last.
+        copy = self.page.locator('.message-row').last.locator('[aria-label^="Copy message"]')
+        copy.focus()
+        held = "() => { const { activeElement: on } = document; return [on.ariaLabel, on.closest('[data-message-id]')?.dataset.messageId]; }"
+        before = self.page.evaluate(held)
+        self.assertRegex(before[0], '^Copy message')
+        self.page.evaluate("() => { void window.__app.run({ type: 'chat.send', chatId: window.__app.ui.chatId, text: 'And another.' }); }")
+        self.page.wait_for_function("said => document.querySelectorAll('.message-row').length > said", arg=said)
+        self.redraw()
+        self.assertEqual(self.page.evaluate(held), before)
 
     def test_the_librarys_pages_start_at_their_top_and_its_search_ends_as_it_is_left(self):
         self.open(1000, 420)
@@ -623,20 +667,101 @@ class AccessibilityTests(unittest.TestCase):
         # A memory that comes to a card that waits isn't kept unless the owner ticks it.
         self.page.evaluate("""() => {
             window.__memories = (...words) => words.map(value => [{ label: 'Memory', value, source: 'agent' }]);
-            window.__ask({ id: 'third', items: window.__memories('one', 'two') });
+            window.__origins = (...words) => words.map(id => ({ id, arrived: id === 'new' ? 'later' : 'first' }));
+            window.__ask({ id: 'third', items: window.__memories('one', 'two'), origins: window.__origins('one', 'two') });
         }""")
         self.page.wait_for_timeout(600)
         self.page.locator('#previous-task-approval').click()
         boxes = "() => [...document.querySelectorAll('.task-approval-keep input')].map(box => box.checked)"
         self.assertEqual(self.page.evaluate(boxes), [True, True])
         self.page.locator('.task-approval-keep input').first.uncheck()
-        self.page.evaluate("() => window.__ask({ id: 'third', revision: 2, items: window.__memories('new', 'one', 'two') })")
+        self.page.evaluate("() => window.__ask({ id: 'third', revision: 2, items: window.__memories('new', 'one', 'two'), origins: window.__origins('new', 'one', 'two') })")
         self.assertEqual(self.page.evaluate(boxes), [False, False, True])
         self.assertEqual(self.page.locator('.task-approval-added').all_inner_texts(), ['New on this card. Tick it to keep it.'])
         self.page.wait_for_timeout(600)
         self.page.evaluate("() => document.querySelector('#approval-once-third').click()")
         self.page.wait_for_timeout(60)
         self.assertEqual(self.page.evaluate('() => window.__answers'), [['third', 'once', [2]]])
+
+    def test_a_memory_that_comes_to_a_waiting_card_is_not_ticked_for_the_owner(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT / 'dist')))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.start(1280, 800)
+        self.page.add_init_script(BROKER)
+        self.page.goto(f'http://127.0.0.1:{server.server_address[1]}/index.html#hatchling-ui=' + 'a' * 32)
+        self.page.wait_for_function("() => window.__listening === true")
+        shown = "() => [...document.querySelectorAll('.task-approval-item')].map(item => [item.querySelector('.agent .task-approval-value').textContent, item.querySelector('input').checked, item.querySelector('.task-approval-added')?.textContent ?? ''])"
+        new, late = 'New on this card. Tick it to keep it.', 'This card changed before it got to this page. Tick it to keep it.'
+        # The first comes alone, as plain fields.
+        self.page.evaluate("() => window.__card(1, 'Has a cat.')")
+        expect(self.page.locator('#approval-once-keep')).to_have_text('Remember it')
+        self.page.evaluate("() => window.__card(2, 'Has a cat.', 'Banks at evil.example.')")
+        expect(self.page.locator('.task-approval-item')).to_have_count(2)
+        self.assertEqual(self.page.evaluate(shown), [['Has a cat.', True, ''], ['Banks at evil.example.', False, new]])
+        # Loaded again, or on another device, the page is told both revisions before it draws anything.
+        self.page.reload()
+        expect(self.page.locator('.task-approval-item')).to_have_count(2)
+        self.assertEqual(self.page.evaluate(shown), [['Has a cat.', True, ''], ['Banks at evil.example.', False, new]])
+        # Told the second alone, it doesn't know which was there first.
+        self.page.evaluate('() => window.__forget()')
+        self.page.reload()
+        expect(self.page.locator('.task-approval-item')).to_have_count(2)
+        self.assertEqual(self.page.evaluate(shown), [['Has a cat.', False, late], ['Banks at evil.example.', False, late]])
+        expect(self.page.locator('#approval-once-keep')).to_be_disabled()
+        self.page.locator('.task-approval-keep input').first.check()
+        self.settle()
+        self.page.locator('#approval-once-keep').click()
+        self.page.wait_for_function('() => window.__told().length > 0')
+        self.assertEqual(self.page.evaluate('() => window.__told()'), [[2, 'approve', [0]]])
+
+    def test_reading_on_to_the_end_of_a_card_answers_nothing(self):
+        for width, height in ((640, 360), (390, 420), (320, 568), (390, 664), (844, 390)):
+            for cards in (1, 2):
+                with self.subTest(width=width, height=height, cards=cards):
+                    self.open(width, height)
+                    self.page.evaluate(ASKED)
+                    self.page.evaluate("cards => { window.__ask({ id: 'first', times: 6 }); if (cards > 1) window.__ask({ id: 'second' }); }", cards)
+                    self.settle()
+                    x, y = self.page.evaluate("() => { const box = document.querySelector('.task-approval-more').getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; }")
+                    self.assertTrue(self.page.evaluate(READ_TO)[1])
+                    presses = 0
+                    while self.page.evaluate(READ_TO)[1] and presses < 40:
+                        self.page.mouse.click(x, y)
+                        self.page.wait_for_timeout(100)
+                        presses += 1
+                    self.assertFalse(self.page.evaluate(READ_TO)[1])
+                    # A press too many, at once and after the half second: there's nothing where it stood.
+                    for wait in (0, 700, 700):
+                        self.page.wait_for_timeout(wait)
+                        self.page.mouse.click(x, y)
+                    self.page.wait_for_timeout(60)
+                    self.assertEqual(self.page.evaluate('() => [window.__answers, window.__card()]'), [[], 'first'])
+
+    def test_an_answer_that_was_just_moved_takes_no_press_but_by_the_keyboard(self):
+        place = "() => { const box = document.querySelector('#approval-once-first').getBoundingClientRect(); return [box.left + box.width / 2, box.top + 6]; }"
+        for key in (False, True):
+            self.open(1280, 800)
+            self.page.evaluate(ASKED)
+            self.page.evaluate("() => window.__ask({ id: 'first' })")
+            self.settle()
+            was = self.page.evaluate(place)
+            # A draft that grows moves it up, and nothing is drawn anew for that.
+            self.page.locator('#message-input').fill('one\ntwo\nthree\nfour')
+            now = self.page.evaluate(place)
+            self.assertLess(now[1], was[1] - 20)
+            if key:
+                self.page.locator('#approval-once-first').focus()
+                self.page.keyboard.press('Enter')
+            else:
+                self.page.mouse.click(*now)
+                self.page.wait_for_timeout(60)
+                self.assertEqual(self.page.evaluate('() => window.__answers'), [])
+                self.settle()
+                self.page.mouse.click(*now)
+            self.page.wait_for_timeout(60)
+            self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
 
     def test_every_word_of_a_card_can_be_read_in_a_short_window(self):
         for width, height in ((640, 360), (320, 256), (667, 331), (844, 390), (320, 568), (390, 420), (427, 240), (360, 640), (390, 664), (375, 553)):
@@ -1066,6 +1191,7 @@ class AccessibilityTests(unittest.TestCase):
         self.page.evaluate("() => { window.__app.navigate('goals'); window.__app.navigate('chat', 'main'); window.__app.navigate('chat', 'reference'); }")
         self.assertEqual(self.heard(), [])
         # Answered, it's gone from there too, without a word.
+        self.settle()
         self.page.evaluate("() => document.querySelector('[id^=approval-deny-]').click()")
         self.page.wait_for_function("() => document.querySelector('[data-task-approval]') === null")
         self.assertEqual(self.heard(), [])

@@ -59,7 +59,9 @@ export function renderChat(ctx: AppContext): HTMLElement {
     // Where the keyboard goes on from once the end is in sight: what's there to read, and never a message about to be sent.
     const last = column.lastElementChild;
     if (last !== null && messages.length + pending.length > 0) {
-        last.id = 'last-message';
+        // Not by an id: it has its own, or what's in it is known by the message's.
+        last.setAttribute('data-focus-name', 'last-message');
+        last.setAttribute('data-focus-next', 'last-message main');
         last.setAttribute('tabindex', '-1');
     }
     const jump = iconButton('arrow', 'See more: jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');

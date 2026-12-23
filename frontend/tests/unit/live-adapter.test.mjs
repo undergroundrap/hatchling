@@ -2185,6 +2185,44 @@ test('keeping some of a batch sends the places kept on the revision shown; keepi
     answer(transport, 'k2', { result: 'decided', confirmation_id: 'keep-3', decision: 'approve' });
     assert.equal((await all).state, 'accepted');
 });
+test('each memory on a card is followed from one revision to the next, also from when there was one alone', () => {
+    const operation = { label: 'Operation', value: 'Keep this in your memory.', source: 'broker' };
+    const memory = (value, kind = 'Something about you.') => [{ label: 'What it would remember', value, source: 'agent' }, { label: 'What it is', value: kind, source: 'broker' }];
+    let seq = 0;
+    /** The broker's card on `revision`: one memory as plain fields, several as items. */
+    const say = (transport, revision, ...these) => transport.deliver(sampleEvent(++seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'keep-1', revision, chat_id: 'main', summary: 'Remember?', expires_at: null, digest: `digest-${revision}`, fields: these.length === 1 ? [operation, ...these[0]] : [operation], items: these.length === 1 ? [] : these.map(fields => ({ fields })) }));
+    const card = adapter => adapter.taskApprovals.getSnapshot()[0], arrived = adapter => card(adapter).origins?.map(origin => origin.arrived);
+    const { transport, adapter } = connected();
+    say(transport, 1, memory('Has a cat.'));
+    assert.equal('origins' in card(adapter), false);
+    // A page that wasn't drawn meanwhile knows it all the same, and so does one that reads the log anew.
+    say(transport, 2, memory('Has a cat.'), memory('Banks elsewhere.'));
+    assert.deepEqual(arrived(adapter), ['first', 'later']);
+    const [cat, bank] = card(adapter).origins.map(origin => origin.id);
+    assert.notEqual(cat, bank);
+    // Each keeps its name wherever it is. Worded anew, or of another kind, it's another; two alike are two.
+    say(transport, 3, memory('Banks elsewhere.'), memory('Has a cat.', 'A fact about ongoing work.'), memory('Has a cat.'), memory('Has a cat.'));
+    assert.deepEqual(arrived(adapter), ['later', 'later', 'first', 'later']);
+    assert.deepEqual([card(adapter).origins[0].id, card(adapter).origins[2].id, new Set(card(adapter).origins.map(origin => origin.id)).size], [bank, cat, 4]);
+    // One said again changes nothing.
+    say(transport, 2, memory('Has a cat.'), memory('Banks elsewhere.'));
+    assert.equal(card(adapter).revision, 3);
+    // Met later than its first revision, none of it is known to have been there.
+    const late = connected();
+    say(late.transport, 2, memory('Has a cat.'), memory('Banks elsewhere.'));
+    assert.deepEqual(arrived(late.adapter), ['unknown', 'unknown']);
+    say(late.transport, 3, memory('Has a cat.'), memory('Banks elsewhere.'), memory('Likes tea.'));
+    assert.deepEqual(arrived(late.adapter), ['unknown', 'unknown', 'later']);
+    // Asked for together, they were all there.
+    const whole = connected();
+    say(whole.transport, 1, memory('Has a cat.'), memory('Likes tea.'));
+    assert.deepEqual(arrived(whole.adapter), ['first', 'first']);
+    // What the agent named as the broker's own line is part of what it asked: it isn't dropped.
+    const named = connected(), hidden = [...memory('Has a cat.'), { label: 'Operation', value: 'Nothing at all.', source: 'agent' }];
+    say(named.transport, 1, hidden);
+    say(named.transport, 2, memory('Has a cat.'), hidden);
+    assert.deepEqual(arrived(named.adapter), ['later', 'first']);
+});
 test('Hatchling\'s own word reads the schedules again: a schedule the owner approved appears', async () => {
     const { transport } = connected();
     const lists = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === 'list').length;

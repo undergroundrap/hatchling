@@ -41,6 +41,11 @@ class ApprovalTests(unittest.TestCase):
     def scenario(self, name='network'):
         self.page.keyboard.press('Control+Shift+D')
         self.page.locator(f'[data-approval-scenario="{name}"]').click()
+        self.settle()
+
+    def settle(self):
+        """An answer counts once it has stood where it is for half a second."""
+        self.page.wait_for_timeout(600)
 
     def route(self, route):
         self.page.evaluate('(route) => { location.hash = route; }', route)
@@ -113,8 +118,7 @@ class ApprovalTests(unittest.TestCase):
         self.page.locator('#previous-task-approval').click()
         expect(self.page.locator('[id^="approval-task-"]')).to_be_visible()
         self.capture('06-multiple-requests')
-        # A card that just took another's place takes no answer for half a second.
-        self.page.wait_for_timeout(600)
+        self.settle()
         self.page.locator('[id^="approval-task-"]').click()
         expect(self.page.locator('.approvals-panel')).to_contain_text('Allowed for this task')
         expect(self.page.locator('.task-approval-card')).to_contain_text('Run the project setup check')
@@ -169,6 +173,7 @@ class ApprovalTests(unittest.TestCase):
         expect(self.page.locator('[id^="approval-once-"]')).to_be_enabled()
         expect(self.page.locator('.task-approval-record')).to_contain_text('Decision not saved')
         self.capture('07-decision-failed')
+        self.settle()
         self.page.locator('[id^="approval-once-"]').click()
         expect(self.page.locator('.task-approval-card')).to_have_count(0)
         expect(self.page.locator('.task-approval-record')).to_contain_text('Allowed once')
@@ -181,6 +186,7 @@ class ApprovalTests(unittest.TestCase):
         expect(self.page.locator('[id^="approval-deny-"]')).to_have_count(0)
         expect(self.page.locator('.task-approval-record')).to_contain_text('Decision not confirmed')
         self.capture('08-decision-unknown')
+        self.settle()
         self.page.locator('[id^="approval-check-"]').click()
         expect(self.page.locator('.task-approval-record')).to_contain_text('Allowed once')
         expect(self.page.locator('.task-approval-card')).to_have_count(0)
@@ -228,6 +234,7 @@ class ApprovalTests(unittest.TestCase):
         self.route('chat/reference')
         expect(self.page.locator('.task-approval-card')).to_be_visible()
         expect(self.page.locator('#message-input')).to_have_value('Draft in the original chat')
+        self.settle()
         self.page.locator('[id^="approval-deny-"]').click()
         self.route('chat/main')
         expect(self.page.locator('#message-input')).to_have_value('A different draft')
@@ -330,6 +337,7 @@ class ApprovalTests(unittest.TestCase):
         self.page.locator('[data-scenario="purchase"]').click()
         expect(self.page.locator('.domain-approval-card')).to_contain_text('Review purchase')
         expect(self.page.locator('.domain-approval-card').get_by_role('button', name='Allow once')).to_have_count(0)
+        self.settle()
         self.page.locator('#review-composer-purchase').click()
         expect(self.page.locator('.purchase-card')).to_have_attribute('data-payment-state', 'proposed')
         self.assertEqual(self.page.locator('.purchase-card').evaluate('(el) => document.activeElement === el'), True)
@@ -361,11 +369,13 @@ class ApprovalTests(unittest.TestCase):
         self.page.keyboard.press('Control+Shift+D')
         self.page.locator('[data-scenario="browser-watch"]').click()
         expect(self.page.locator('#allow-composer-challenge')).to_be_visible(timeout=12000)
+        self.settle()
         self.page.locator('#view-composer-challenge').click()
         expect(self.page.locator('.browser-session-dock')).to_be_visible()
         expect(self.page.locator('.domain-approval-card')).to_be_visible()
         self.assert_no_overflow()
         self.capture('21-browser-approval')
+        self.settle()
         self.page.locator('#allow-composer-challenge').click()
         expect(self.page.locator('.domain-approval-card')).to_have_count(0)
 

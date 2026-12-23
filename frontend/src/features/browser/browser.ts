@@ -1,6 +1,7 @@
 import type { AppContext } from '../../app/context.js';
 import type { BrowserTask, DeepReadonly } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, pill } from '../../components/ui.js';
 import { browserFrame, controlPill, switchingControl } from './session.js';
@@ -49,14 +50,17 @@ function simulatedViewport(ctx: AppContext, task: DeepReadonly<BrowserTask>): HT
         const gate = h('div', { class: 'challenge-gate' }, icon('shield', 35), h('h3', {}, persistent ? 'This step needs your help' : 'A site challenge needs permission'), h('p', {}, `${task.site} · ${task.step}`), h('p', { class: 'muted' }, task.blocker), h('p', { class: 'text-small' }, persistent ? 'The allowed attempts are exhausted. No automatic retry will run. Take over, finish the visible challenge, then return control.' : 'Permission applies only to this challenge. You can also complete it yourself without granting the agent permission.'));
         if (task.controller === 'user')
             gate.append(button('Complete sample challenge yourself', () => { void ctx.run({ type: 'browser.solve', id: task.id }); }, { variant: 'primary', icon: 'check' }));
-        else
-            gate.append(h('div', { class: 'action-row' }, !persistent ? button('Allow this challenge', () => { void ctx.run({ type: 'browser.grant', id: task.id }); }, { variant: 'primary', icon: 'shield' }) : null, button('Solve it myself', () => { void ctx.run({ type: 'browser.takeover', id: task.id }); }, { icon: 'device' })));
+        else {
+            const answers = h('div', { class: 'action-row' }, !persistent ? button('Allow this challenge', () => { void ctx.run({ type: 'browser.grant', id: task.id }); }, { variant: 'primary', icon: 'shield' }) : null, button('Solve it myself', () => { void ctx.run({ type: 'browser.takeover', id: task.id }); }, { icon: 'device' }));
+            onlyWhenMeant(answers, `challenge ${task.id} ${task.site} ${task.step}`);
+            gate.append(answers);
+        }
         viewport.append(gate);
     }
     else {
         const purchase = ctx.state.purchases.find((item) => item.taskId === task.id);
         if (purchase)
-            viewport.append(h('div', { class: 'browser-purchase' }, purchaseCard(ctx, purchase)));
+            viewport.append(h('div', { class: 'browser-purchase' }, purchaseCard(ctx, purchase, 'browser')));
         else
             viewport.append(h('div', { class: 'sample-product' }, h('div', { class: 'bag-illustration', role: 'img', 'aria-label': 'Abstract illustration of a canvas bag' }, h('span', { class: 'bag-handle' }), h('span', { class: 'bag-body' }, 'S / S')), h('div', {}, h('span', { class: 'eyebrow' }, 'THE WEEKEND TOTE'), h('h3', {}, 'A good companion.'), h('p', {}, 'Natural canvas. One thoughtfully sized carry-all.'), h('p', { class: 'product-price' }, '$68.00'), button('Open sample checkout review', () => { void ctx.run({ type: 'demo.scenario', scenario: 'purchase' }); }, { variant: 'primary', icon: 'cart' }))));
         if (task.controller === 'user')

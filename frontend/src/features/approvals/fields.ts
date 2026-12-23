@@ -6,7 +6,7 @@
 // couldn't otherwise see (a direction override, a zero-width joiner) as its
 // code point. The action that runs is the broker's record, never this view:
 // the view only makes sure nothing in it is hidden or reordered.
-import type { ReviewField } from '../../session/task-approvals.js';
+import type { ItemOrigin, ReviewField } from '../../session/task-approvals.js';
 import { h } from '../../components/dom.js';
 /** One piece of a value: text shown as it is, or a hidden character, shown as its code point. */
 export type Segment = {
@@ -75,11 +75,12 @@ export function revealedValue(value: string): HTMLElement {
 /** Which of a batch's items are kept, and how to change that: the card's Keep boxes (WO-055). */
 export interface ItemChoice {
     readonly kept: ReadonlySet<number>;
-    /** Those that came since the card was first shown, and aren't ticked for that. */
-    readonly added: ReadonlySet<number>;
+    /** Where each comes from: one that wasn't on the card from the start starts unticked, and says so. */
+    readonly origins?: readonly ItemOrigin[] | undefined;
     readonly choose: (place: number, keep: boolean) => void;
     readonly disabled: boolean;
 }
+const ARRIVED = { first: '', later: 'New on this card. Tick it to keep it.', unknown: 'This card changed before it got to this page. Tick it to keep it.' } as const;
 /** A batch's items (WO-055), numbered in order, each with its own fields in review order, and a Keep box on each when they can be chosen. */
 export function reviewItems(items: readonly (readonly ReviewField[])[], choice?: ItemChoice): HTMLElement {
     return h('ol', { class: 'task-approval-items' }, ...items.map((fields, place) => {
@@ -87,7 +88,8 @@ export function reviewItems(items: readonly (readonly ReviewField[])[], choice?:
         if (choice !== undefined) {
             const box = h('input', { type: 'checkbox', checked: choice.kept.has(place), disabled: choice.disabled, 'aria-label': `Keep memory ${place + 1}` });
             box.addEventListener('change', () => choice.choose(place, box.checked));
-            item.append(h('label', { class: 'task-approval-keep' }, box, h('span', {}, 'Keep')), ...(choice.added.has(place) ? [h('p', { class: 'task-approval-added' }, 'New on this card. Tick it to keep it.')] : []));
+            const arrived = ARRIVED[choice.origins?.[place]?.arrived ?? 'first'];
+            item.append(h('label', { class: 'task-approval-keep' }, box, h('span', {}, 'Keep')), ...(arrived === '' ? [] : [h('p', { class: 'task-approval-added' }, arrived)]));
         }
         return item;
     }));

@@ -4,6 +4,7 @@ import type { IconName } from '../../protocol/models.js';
 import type { ApprovalDecision, ApprovalStatus, TaskApproval } from '../../session/task-approvals.js';
 import { h, opensKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { button, iconButton } from '../../components/ui.js';
 import { avatarSource } from '../context/presence.js';
 import { reviewFields, reviewItems } from './fields.js';
@@ -25,85 +26,18 @@ function openHistory(ctx: AppContext): void {
     ctx.render();
     document.getElementById('context-tab-approvals')?.focus({ preventScroll: true });
 }
-/** A batch card's Keep boxes as chosen on one revision, by each item's place on it. */
-interface Kept {
-    readonly revision: number;
-    /** Each item's words, which it's known by on the next revision. */
-    readonly items: readonly string[];
-    readonly kept: Set<number>;
-    /** Those that came to a card that was already waiting, and that the owner hasn't ticked. */
-    readonly added: ReadonlySet<number>;
-}
-const keeping = new Map<string, Kept>();
+/** What the owner ticked or unticked on a card, by the request and the item: through its revisions. */
+const chosen = new Map<string, ReadonlyMap<string, boolean>>();
+function itemId(request: TaskApproval, place: number): string { return request.origins?.[place]?.id ?? `${request.revision}-${place}`; }
 /**
- * The items kept of `request`, a batch, as chosen on its current revision. A
- * card starts with them all. What a new revision adds, or words anew, isn't
- * ticked until the owner does that, and the rest stays as it was: an answer
- * never keeps a memory that wasn't on the card as it was first shown, unless
- * they chose it.
+ * The items kept of `request`, a batch, by their places. A card starts with
+ * them all. One that wasn't on it from the start, or may not have been, isn't
+ * ticked until the owner does that: an answer never keeps a memory that came
+ * to a card that was already waiting, unless they chose it.
  */
-function keptOf(request: TaskApproval): Kept {
-    const before = keeping.get(request.id);
-    if (before?.revision === request.revision)
-        return before;
-    const items = (request.items ?? []).map(fields => JSON.stringify(fields));
-    // Each item of before is one of now at most.
-    const left: (string | null)[] = [...before?.items ?? []];
-    const kept = new Set<number>(), added = new Set<number>();
-    for (const [place, item] of items.entries()) {
-        const was = left.indexOf(item);
-        if (was !== -1)
-            left[was] = null;
-        if (before === undefined || before.kept.has(was))
-            kept.add(place);
-        else if (was === -1 || before.added.has(was))
-            added.add(place);
-    }
-    const now = { revision: request.revision, items, kept, added };
-    keeping.set(request.id, now);
-    return now;
-}
-/** How long a card that takes another's place, a new revision of it, or one whose answers just moved, takes no answer: a press meant for what was there may be on its way. */
-const SETTLE_MS = 500;
-/** The card on the screen, or the last that was: which, on which revision, whether it was one of many, from when its answers and its arrows count, and when it went. */
-const shown = new WeakMap<AppContext, Drawn & {
-    readonly card: string;
-    readonly isOneOfMany: boolean;
-    gone: number | null;
-}>();
-interface Drawn {
-    readonly answers: number;
-    readonly arrows: number;
-}
-/**
- * From when a press on what `request` has at its foot, drawn now, is meant for
- * it. `isOneOfMany`, that the line under the answers says so: they move up as
- * it comes, and its arrows are where they were.
- */
-function settledAt(ctx: AppContext, request: TaskApproval, isOneOfMany: boolean): Drawn {
-    const card = `${request.revision} ${request.id}`, now = performance.now(), last = shown.get(ctx);
-    if (last?.card === card && last.isOneOfMany === isOneOfMany) {
-        last.gone = null;
-        return last;
-    }
-    const settled = last !== undefined && (last.gone === null || now - last.gone < SETTLE_MS) ? now + SETTLE_MS : 0;
-    // From one to the next with the arrows, they stay, and are pressed as fast as the owner likes.
-    const drawn = { card, isOneOfMany, answers: settled, arrows: last?.isOneOfMany === true ? last.arrows : settled, gone: null };
-    shown.set(ctx, drawn);
-    return drawn;
-}
-/** Drops a press on what's in `place` that was made before `settled`, or by a key that's held down since before. Nothing is said of it. */
-function takeFrom(settled: number, place: HTMLElement): void {
-    place.addEventListener('click', event => {
-        if (event.timeStamp < settled) {
-            event.preventDefault();
-            event.stopPropagation();
-        }
-    }, { capture: true });
-    place.addEventListener('keydown', event => {
-        if (event.repeat && (event.key === 'Enter' || event.key === ' '))
-            event.preventDefault();
-    });
+function keptOf(request: TaskApproval): number[] {
+    const choices = chosen.get(request.id);
+    return [...(request.items ?? []).keys()].filter(place => choices?.get(itemId(request, place)) ?? (request.origins?.[place]?.arrived ?? 'first') === 'first');
 }
 function cardId(request: TaskApproval): string { return `task-approval-${request.id}`; }
 function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
@@ -136,7 +70,7 @@ function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
     if (request.scopes.includes('once')) {
         // A batch keeps what's ticked: all of it as the broker words it, some as how many (WO-055).
         const count = request.items?.length ?? 0;
-        const kept = count === 0 ? undefined : [...keptOf(request).kept].sort((a, b) => a - b);
+        const kept = count === 0 ? undefined : keptOf(request);
         const some = kept !== undefined && kept.length < count;
         const label = some ? `Keep ${kept.length}` : request.approveLabel ?? 'Allow once';
         actions.append(button(label, () => decide('once', some ? kept : undefined), { id: `approval-once-${request.id}`, disabled: offline || blocked || busy || kept?.length === 0, variant: 'primary' }));
@@ -156,33 +90,62 @@ function dismissButton(ctx: AppContext, id: string): HTMLElement {
 function unansweredNotices(ctx: AppContext): HTMLElement[] {
     return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, 'Answer not taken. '), notice.detail, ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id))));
 }
-/** The least room worth having for the words over the answers, and the height of "More to read", which leaves as much of them in sight from one press to the next: a line, and the shade over it. */
+/** The least room worth having for the words over the answers, and that of "More to read", which leaves as much of them in sight from one press to the next: a line, and the shade over it. */
 const ROOM = 80, MORE = 32;
 /**
  * The dock takes only the room the chat has left, its answers stay at its foot,
  * and the words scroll above them. While there are more of those than can be
  * seen, the foot says so, with a way on for the keyboard as well. Where that
  * would leave the words next to no room, the answers come after them instead,
- * and only the way on stays in sight.
+ * and only the way on stays in sight. Its room is left empty at the end, so
+ * that pressing it on to there never ends on an answer.
  */
-function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElement, actions: HTMLElement): void {
+function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElement): void {
+    // The answers, and the arrows to the other requests under them.
+    const parts = [...foot.children].filter(part => part instanceof HTMLElement);
+    const height = (): number => parts.reduce((sum, part) => sum + part.offsetHeight, 0);
     /** What lies over the words, at the foot of what's in sight. */
-    const over = (): number => more.offsetHeight + (dock.classList.contains('is-tight') ? 0 : actions.offsetHeight);
-    const more = button('More to read', () => { dock.scrollBy({ top: Math.max(MORE, dock.clientHeight - over() - MORE), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, { icon: 'chevron', variant: 'ghost', className: 'task-approval-more', id: 'more-of-task-approval' });
-    more.hidden = true;
+    const over = (): number => more.offsetHeight + (dock.classList.contains('is-tight') ? 0 : height());
+    const goOn = (): void => {
+        const seen = dock.scrollTop + dock.clientHeight, end = dock.scrollHeight;
+        let next = Math.min(end, seen + Math.max(MORE, dock.clientHeight - over() - MORE));
+        // Where the answers come after the words, it stops before them, and then goes past them: never with one where it stands itself.
+        const answers = dock.scrollTop + (parts[0]?.getBoundingClientRect().top ?? 0) - dock.getBoundingClientRect().top;
+        if (dock.classList.contains('is-tight') && next > answers)
+            next = seen < answers - 4 ? answers : end;
+        dock.scrollTo({ top: next - dock.clientHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    };
+    const more = button('More to read', goOn, { icon: 'chevron', variant: 'ghost', className: 'task-approval-more', id: 'more-of-task-approval' });
+    // As it was, until it's laid out: a place near the end is one only with the room it had there.
+    const before = document.querySelector<HTMLElement>('.task-approval-dock'), wasLaid = before?.dataset['scroll'] === dock.dataset['scroll'];
+    more.hidden = !(wasLaid && before?.querySelector('.has-room'));
+    for (const name of ['has-room', 'has-more'])
+        foot.classList.toggle(name, wasLaid && Boolean(before?.querySelector(`.${name}`)));
+    dock.classList.toggle('is-tight', wasLaid && Boolean(before?.classList.contains('is-tight')));
     foot.prepend(more);
     const look = (): void => {
         const isMore = dock.scrollHeight - dock.scrollTop - dock.clientHeight > 4;
         if (!isMore && document.activeElement === more)
             card.focus({ preventScroll: true });
-        more.hidden = !isMore;
+        const hasRoom = dock.scrollHeight > dock.clientHeight + 4;
+        more.hidden = !hasRoom;
+        foot.classList.toggle('has-room', hasRoom);
         foot.classList.toggle('has-more', isMore);
         // By the way on's height too, there or not: or it would come and go with it.
-        dock.classList.toggle('is-tight', dock.scrollHeight > dock.clientHeight + 4 && dock.clientHeight - actions.offsetHeight - MORE < ROOM);
+        dock.classList.toggle('is-tight', dock.scrollHeight > dock.clientHeight + 4 && dock.clientHeight - height() - MORE < ROOM);
         // What the keyboard goes to among the words isn't left behind it.
         dock.style.setProperty('--approval-over', `${over()}px`);
     };
     dock.addEventListener('scroll', look, { passive: true });
+    // What Tab goes to behind the answers comes out over them: a browser can take it for in sight, as it's in the dock.
+    dock.addEventListener('keyup', event => {
+        const to = event.target;
+        if (event.key !== 'Tab' || !(to instanceof HTMLElement) || to === card || foot.contains(to))
+            return;
+        const behind = to.getBoundingClientRect().bottom - (dock.getBoundingClientRect().bottom - over());
+        if (behind > 0)
+            dock.scrollTop += behind + 8;
+    });
     // Its first look is once it's on the page and laid out.
     if (typeof ResizeObserver !== 'function')
         return;
@@ -193,12 +156,8 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
 export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const notices = unansweredNotices(ctx);
     const pending = ctx.approvals.pending(ctx.ui.chatId);
-    if (!pending.length) {
-        const last = shown.get(ctx);
-        if (last !== undefined)
-            last.gone ??= performance.now();
+    if (!pending.length)
         return notices.length ? h('div', { class: 'task-approval-dock' }, ...notices) : null;
-    }
     const selection = selectedIn(ctx);
     const request = pending.find(item => item.id === selection.get(ctx.ui.chatId)) ?? pending[0];
     if (!request)
@@ -213,16 +172,12 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     if (request.fields?.length)
         card.append(reviewFields(request.fields));
     if (request.items?.length) {
-        const { kept, added } = keptOf(request);
         card.append(reviewItems(request.items, {
-            kept,
-            added,
+            kept: new Set(keptOf(request)),
+            origins: request.origins,
             disabled: feedback?.phase === 'submitting' || feedback?.phase === 'checking',
             choose: (place, keep) => {
-                if (keep)
-                    kept.add(place);
-                else
-                    kept.delete(place);
+                chosen.set(request.id, new Map(chosen.get(request.id)).set(itemId(request, place), keep));
                 ctx.render();
             },
         }));
@@ -238,8 +193,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     else if (ctx.state.chats.find(chat => chat.id === ctx.ui.chatId)?.archived)
         card.append(h('p', { class: 'task-approval-feedback', role: 'status' }, 'Restore this chat to review its request.'));
     const actions = decisionActions(ctx, request);
-    const settled = settledAt(ctx, request, pending.length > 1);
-    takeFrom(settled.answers, actions);
+    onlyWhenMeant(actions, `approval ${request.revision} ${request.id}`);
     const foot = h('div', { class: 'task-approval-foot' }, actions);
     card.append(foot);
     if (pending.length > 1) {
@@ -255,11 +209,12 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
         const next = iconButton('chevron', 'Next approval', () => choose(1));
         next.id = 'next-task-approval';
         const pages = h('footer', { class: 'task-approval-pagination' }, h('span', { role: 'status' }, `${index + 1} of ${pending.length} requests · each needs its own decision`), previous, next);
-        takeFrom(settled.arrows, pages);
-        card.append(pages);
+        // From one to the next they stay, and are pressed as fast as the owner likes.
+        onlyWhenMeant(pages, 'approval arrows');
+        foot.append(pages);
     }
     const dock = h('div', { class: 'task-approval-dock', 'data-scroll': `approval-${request.revision}-${request.id}` }, ...notices, card);
-    keepAnswersInSight(dock, card, foot, actions);
+    keepAnswersInSight(dock, card, foot);
     return dock;
 }
 export function taskApprovalRecord(ctx: AppContext, request: TaskApproval): HTMLElement {

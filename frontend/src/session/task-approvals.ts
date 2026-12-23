@@ -10,6 +10,13 @@ export interface ReviewField {
     readonly value: string;
     readonly source: 'broker' | 'agent';
 }
+/** One thing a request asks for, followed from one revision to the next by its words. */
+export interface ItemOrigin {
+    /** The same on each revision that has it, and no other item's. */
+    readonly id: string;
+    /** On the request as it was first asked, or added since. Not known, where its first revision never got here. */
+    readonly arrived: 'first' | 'later' | 'unknown';
+}
 export interface TaskApproval {
     readonly id: string;
     readonly revision: number;
@@ -32,6 +39,8 @@ export interface TaskApproval {
     readonly fields?: readonly ReviewField[];
     /** Each thing a batch asks for, in order, with its own fields (WO-055): the memories on one card. */
     readonly items?: readonly (readonly ReviewField[])[];
+    /** Where each of `items` comes from, by its place. A source that says nothing of it never adds one to a request that waits. */
+    readonly origins?: readonly ItemOrigin[];
 }
 export interface ApprovalAttempt {
     readonly id: string;

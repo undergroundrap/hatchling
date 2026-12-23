@@ -6,6 +6,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+/** Where one stands, as a test says. */
+let boxOf = () => ({ left: 0, top: 0, right: 0, bottom: 0 });
+/** What's on the page. */
+let page = null;
 class FakeNode {
     childNodes = [];
     append(...nodes) { this.childNodes.push(...nodes.map(node => typeof node === 'string' ? new FakeText(node) : node)); }
@@ -30,9 +34,13 @@ class FakeElement extends FakeNode {
     removeAttribute(name) { this.attributes.delete(name); }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     querySelector(selector) { const role = /^\[role="(\w+)"\]$/u.exec(selector)?.[1]; return role === undefined ? null : findAll(this, element => element.getAttribute('role') === role)[0] ?? null; }
+    getBoundingClientRect() { return boxOf(this); }
     contains(node) { return node === this || this.childNodes.some(child => child instanceof FakeElement && child.contains(node)); }
     querySelectorAll() { return []; }
     focus() { document.activeElement = this; }
+    get id() { return this.attributes.get('id') ?? ''; }
+    set id(value) { this.attributes.set('id', value); }
+    get textContent() { return text(this); }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
 }
 class TextArea extends FakeElement {
@@ -52,7 +60,7 @@ globalThis.HTMLDetailsElement = class extends FakeElement {
 globalThis.innerWidth = 1200;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.matchMedia = query => ({ matches: /pointer: coarse/u.test(query) && isTouch });
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => byId.get(id) ?? null, querySelectorAll: () => [], activeElement: null, body: null };
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => byId.get(id) ?? null, querySelector: sought => byId.get(sought) ?? null, querySelectorAll: () => page === null ? [] : findAll(page, element => element.dataset.answers !== undefined), activeElement: null, body: null, addEventListener() { } };
 const { handKeyboardOn, replacePreservingFocus } = await import('../../dist/app/components/dom.js');
 const { listFailed, listUnread, loadingEnded } = await import('../../dist/app/components/content-state.js');
 const { connectionSeen } = await import('../../dist/app/features/connection/standing.js');
@@ -69,6 +77,9 @@ const { renderLibrary } = await import('../../dist/app/features/library/library.
 const { skillsTab } = await import('../../dist/app/features/settings/skills.js');
 const { permissionsTab } = await import('../../dist/app/features/settings/permissions.js');
 const { renderTaskApprovalQueue, taskApprovalRecord } = await import('../../dist/app/features/approvals/surfaces.js');
+const { domainApprovalNotice } = await import('../../dist/app/features/approvals/domain.js');
+const { purchaseCard } = await import('../../dist/app/features/chat/purchase-card.js');
+const { DialogManager } = await import('../../dist/app/components/dialog.js');
 const { leaveLibrary } = await import('../../dist/app/app/library-place.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 function findAll(node, predicate, out = []) {
@@ -367,24 +378,25 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     delete globalThis.ResizeObserver;
     const [card] = findAll(root, element => /\btask-approval-card\b/u.test(element.getAttribute('class') ?? ''));
     const foot = card.childNodes.at(-1), more = byIdIn(foot, 'more-of-task-approval');
+    const goes = () => [!more.hidden, foot.names.has('has-room'), foot.names.has('has-more')];
     assert.equal(foot.getAttribute('class'), 'task-approval-foot');
     assert.deepEqual(named(foot, 'Deny').length, 1);
     assert.deepEqual(observed.map(([node]) => node), [root, card]);
     const [, look] = observed[0];
-    Object.assign(root, { scrollHeight: 500, clientHeight: 300, scrollTop: 0, scrollBy: ({ top }) => { root.scrollTop += top; } });
+    Object.assign(root, { scrollHeight: 500, clientHeight: 300, scrollTop: 0, scrollTo: ({ top }) => { root.scrollTop = top; } });
     const [actions] = findAll(foot, element => element.getAttribute('class') === 'task-approval-actions');
     actions.offsetHeight = 60;
     more.offsetHeight = 30;
     const over = {};
     root.style.setProperty = (name, value) => { over[name] = value; };
     look();
-    assert.deepEqual([more.hidden, foot.names.has('has-more'), root.names.has('is-tight'), over], [false, true, false, { '--approval-over': '90px' }]);
+    assert.deepEqual([goes(), root.names.has('is-tight'), over], [[true, true, true], false, { '--approval-over': '90px' }]);
     more.focus();
     press(more);
     assert.equal(root.scrollTop, 178, 'as much as can be seen above the answers, but a line');
     root.scrollTop = 200;
     root.listeners.get('scroll')();
-    assert.deepEqual([more.hidden, foot.names.has('has-more')], [true, false]);
+    assert.deepEqual(goes(), [true, true, false], 'at the end its room is kept, so nothing comes where it stood');
     assert.equal(document.activeElement, card, 'the keyboard isn\'t left on what\'s gone');
     // With under 80 px left for the words, the answers come after them.
     for (const [clientHeight, isTight] of [[172, false], [171, true]]) {
@@ -393,26 +405,47 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
         assert.equal(root.names.has('is-tight'), isTight, String(clientHeight));
     }
     assert.equal(over['--approval-over'], '30px');
-    press(more);
-    assert.equal(root.scrollTop, 109);
+    // The answers are 400 down. It goes on to right above them, and then past them: one never stops where it stands itself.
+    boxOf = element => ({ left: 0, right: 0, bottom: 0, top: element === actions ? 400 - root.scrollTop : 0 });
+    const stops = [];
+    for (let presses = 0; presses < 4; presses++) {
+        press(more);
+        stops.push(root.scrollTop);
+    }
+    assert.deepEqual(stops, [109, 218, 229, 329]);
+    // What Tab went to among the words, but behind what's over them, comes out from there. The answers don't.
+    boxOf = element => ({ left: 0, right: 0, top: 0, bottom: element === root ? 171 : 150 });
+    const tabTo = (target, key = 'Tab') => { root.scrollTop = 0; root.listeners.get('keyup')({ key, target }); return root.scrollTop; };
+    assert.deepEqual([tabTo(byIdIn(card, 'approval-scope-long')), tabTo(byIdIn(card, 'approval-scope-long'), 'a'), tabTo(actions), tabTo(card)], [17, 0, 0, 0]);
+    boxOf = () => ({ left: 0, top: 0, right: 0, bottom: 0 });
     // All of it in sight, there's nothing to give way to.
     Object.assign(root, { scrollHeight: 171, scrollTop: 0 });
     look();
-    assert.equal(root.names.has('is-tight'), false);
+    assert.deepEqual([goes(), root.names.has('is-tight')], [[false, false, false], false]);
     const css = readFileSync(new URL('../../src/styles/approvals.css', import.meta.url), 'utf8');
     assert.match(css, /\.task-approval-foot \{[^}]*position: sticky; bottom: 0;/u);
+    assert.match(css, /\.task-approval-foot:not\(\.has-more\) > \.task-approval-more \{ visibility: hidden; \}/u);
+    assert.match(css, /\.is-tight \.task-approval-card::after \{ content: ''; display: block; height: calc\(32px/u);
     assert.match(css, /\.composer-area:has\(> \.task-approval-dock\) \{[^}]*flex-shrink: 1; min-height: 0;/u);
 });
-/** The chat's dock over requests that come and go, by a clock of the test's. */
+/** The chat's dock over requests that come and go, by a clock of the test's. Its answers stand side by side at `top`, the arrows 50 under them. */
 function queue(t) {
     let now = 1000;
+    page = null;
+    boxOf = element => {
+        const row = page === null ? undefined : findAll(page, each => each.dataset.answers !== undefined && each.children.includes(element))[0];
+        const left = 100 * (row?.children.indexOf(element) ?? 0), top = at.top + (row?.dataset.answers === 'approval arrows' ? 50 : 0);
+        return { left, top, right: left + 90, bottom: top + 40 };
+    };
+    t.after(() => { page = null; boxOf = () => ({ left: 0, top: 0, right: 0, bottom: 0 }); });
     t.mock.method(performance, 'now', () => now);
     const asked = [], answers = [];
     const ctx = context(READY, { approvals: { pending: () => asked, requests: asked, notices: () => [], state: () => undefined, respond: (request, decision, keep) => { answers.push([request.id, request.revision, decision, keep]); return Promise.resolve(); } } });
     ctx.ui.contextOpen = false;
-    const at = { ctx, asked, answers, root: null };
+    const at = { ctx, asked, answers, root: null, top: 200 };
     at.wait = time => { now += time; };
-    at.draw = () => { at.root = renderTaskApprovalQueue(ctx); return at.root; };
+    // Twice: a draw looks where what it replaces stands, as the frame after one does on the page.
+    at.draw = () => { page = renderTaskApprovalQueue(ctx); at.root = page = renderTaskApprovalQueue(ctx); return at.root; };
     at.ask = (id, more = {}) => {
         const request = { id, revision: 1, chatId: 'main', title: id, description: '', resource: '', detail: '', scopes: ['once'], status: 'pending', fields: [], ...more }, place = asked.findIndex(other => other.id === id);
         if (place === -1)
@@ -422,14 +455,15 @@ function queue(t) {
         at.draw();
     };
     at.card = () => findAll(at.root, element => element.getAttribute('data-task-approval') !== null)[0]?.getAttribute('data-task-approval');
-    /** A click, or a key, on its answer, as the page gives it: to what's around it first. */
-    at.answer = (label, event = {}) => {
-        const [actions] = findAll(at.root, element => element.getAttribute('class') === 'task-approval-actions');
+    /** A click in the middle of a button, or what `event` says, as the page gives it: to what's around it first. */
+    at.press = (button, event = {}) => {
+        const [row] = findAll(at.root, element => element.dataset.answers !== undefined && element.contains(button)), { left, top } = boxOf(button);
         let isStopped = false;
-        actions.listeners.get('click')({ timeStamp: now, preventDefault() { }, stopPropagation() { isStopped = true; }, ...event });
+        row.listeners.get('click')({ target: button, detail: 1, clientX: left + 45, clientY: top + 20, timeStamp: now, preventDefault() { }, stopPropagation() { isStopped = true; }, ...event });
         if (!isStopped)
-            press(named(actions, label)[0]);
+            press(button);
     };
+    at.answer = (label, event) => at.press(named(at.root, label)[0], event);
     return at;
 }
 test('the request on the screen stays until it\'s answered or the owner goes to another; one that comes only changes the count', t => {
@@ -442,11 +476,7 @@ test('the request on the screen stays until it\'s answered or the owner goes to 
     assert.equal(at.card(), 'a');
     // Its arrows come where the answers were: a press meant for those goes nowhere. Then they're used as fast as the owner likes.
     const turn = id => {
-        const [pages] = findAll(at.root, element => element.getAttribute('class') === 'task-approval-pagination');
-        let isStopped = false;
-        pages.listeners.get('click')({ timeStamp: performance.now(), preventDefault() { }, stopPropagation() { isStopped = true; } });
-        if (!isStopped)
-            press(buttons(pages).find(button => button.id === id));
+        at.press(buttons(at.root).find(button => button.id === id));
         at.draw();
     };
     at.wait(499);
@@ -457,6 +487,9 @@ test('the request on the screen stays until it\'s answered or the owner goes to 
     assert.equal(at.card(), 'c');
     turn('next-task-approval');
     assert.equal(at.card(), 'b');
+    // The arrows are under the answers, in the part that stays: no answer comes to where one was.
+    const [foot] = findAll(at.root, element => element.getAttribute('class') === 'task-approval-foot');
+    assert.deepEqual(foot.children.slice(-2).map(part => part.dataset.answers), ['approval 1 b', 'approval arrows']);
     at.ask('d');
     assert.equal(at.card(), 'b');
     // It goes, answered or run out: the newest takes its place, and stays.
@@ -470,22 +503,36 @@ test('the request on the screen stays until it\'s answered or the owner goes to 
     press(named(taskApprovalRecord(at.ctx, at.asked.find(({ id }) => id === 'a')), 'Review in chat')[0]);
     assert.equal(at.card(), 'a');
 });
-test('for half a second a press on a card that took another\'s place, or changed, is no answer to it', t => {
+test('for half a second a press on a card that came, changed or moved is no answer to it', t => {
     const at = queue(t);
     at.ask('a');
     at.answer('Allow once');
-    assert.deepEqual(at.answers.splice(0), [['a', 1, 'once', undefined]], 'one that took no place is answered at once');
-    // Another comes: the answers move up over the line that counts them.
+    at.wait(499);
+    at.answer('Allow once');
+    assert.deepEqual(at.answers, [], 'the first of all too');
+    at.wait(1);
+    at.answer('Allow once');
+    assert.deepEqual(at.answers.splice(0), [['a', 1, 'once', undefined]]);
+    // Another comes, and the answers move up over the line that counts them.
+    at.top = 150;
     at.ask('b');
     at.answer('Deny');
     at.wait(499);
     at.draw();
     at.answer('Deny');
     assert.deepEqual(at.answers, []);
+    // By the keyboard it's meant for the card, wherever that stands.
+    at.answer('Deny', { detail: 0, clientX: 0, clientY: 0 });
+    assert.deepEqual(at.answers.splice(0), [['a', 1, 'deny', undefined]]);
     at.wait(1);
     at.answer('Deny');
     assert.deepEqual(at.answers.splice(0), [['a', 1, 'deny', undefined]]);
-    // The same half second for one that goes, one that changes, and one that comes just after the last went.
+    // One that comes and moves nothing takes no press meant for this one.
+    at.ask('c');
+    at.asked.shift();
+    at.answer('Deny');
+    assert.deepEqual(at.answers.splice(0), [['a', 1, 'deny', undefined]]);
+    // The same half second for one that goes, one that changes, and one that comes after the last went.
     at.asked.splice(1, 1);
     at.draw();
     assert.equal(at.card(), 'b');
@@ -507,10 +554,11 @@ test('for half a second a press on a card that took another\'s place, or changed
     assert.deepEqual(at.answers, []);
     at.asked.length = 0;
     at.draw();
-    at.wait(500);
+    at.wait(5000);
     at.ask('d');
     at.answer('Allow once');
-    assert.deepEqual(at.answers.splice(0), [['d', 1, 'once', undefined]]);
+    at.answer('Allow once', { detail: 0 });
+    assert.deepEqual(at.answers, []);
     // The buttons aren't drawn off meanwhile, so nothing blinks and the keyboard stays.
     at.ask('d', { revision: 2 });
     assert.equal(named(at.root, 'Allow once')[0].getAttribute('disabled'), null);
@@ -523,6 +571,7 @@ test('an answer that was taken gives the keyboard to the message box, on a phone
         isTouch = touch;
         at.ask('a');
         document.activeElement = held;
+        at.wait(500);
         at.answer('Allow once');
         await flush();
         t.mock.restoreAll();
@@ -558,30 +607,71 @@ test('a key held down gives no answer after its first', t => {
     assert.deepEqual([isDropped('Enter', false), isDropped('Enter', true), isDropped(' ', true), isDropped('Tab', true)], [false, true, true, false]);
 });
 test('a memory that comes to a card that waits is kept only if the owner ticks it, and the rest stay as they were', t => {
-    const at = queue(t), items = (...words) => words.map(value => [{ label: 'Memory', value, source: 'agent' }]);
-    const boxes = () => findAll(at.root, element => element.getAttribute('type') === 'checkbox');
+    const at = queue(t), boxes = () => findAll(at.root, element => element.getAttribute('type') === 'checkbox');
+    /** A revision with `these`, each as its name, or as its name and how it got there. */
+    const ask = (revision, ...these) => at.ask('a', { revision, items: these.map(([value]) => [{ label: 'Memory', value, source: 'agent' }]), origins: these.map(([id, arrived = 'first']) => ({ id, arrived })) });
     const kept = () => boxes().map(box => box.getAttribute('checked') !== null);
-    const isNew = () => findAll(at.root, element => element.tagName === 'li').map(item => /New on this card\. Tick it to keep it\./u.test(text(item)));
+    const says = () => findAll(at.root, element => element.tagName === 'li').map(item => findAll(item, element => element.getAttribute('class') === 'task-approval-added').map(text).join());
     const tick = (place, on) => { const box = boxes()[place]; box.checked = on; box.listeners.get('change')(); at.draw(); };
-    at.ask('a', { items: items('one', 'two', 'two', 'three') });
-    assert.deepEqual([kept(), isNew()], [[true, true, true, true], [false, false, false, false]]);
+    const NEW = 'New on this card. Tick it to keep it.', LATE = 'This card changed before it got to this page. Tick it to keep it.';
+    ask(1, ['one'], ['two'], ['three']);
+    assert.deepEqual([kept(), says()], [[true, true, true], ['', '', '']]);
     tick(0, false);
-    tick(2, false);
-    // One comes first, one goes, one is worded anew.
-    at.ask('a', { revision: 2, items: items('new', 'one', 'two', 'two', 'three, and more') });
-    assert.deepEqual([kept(), isNew()], [[false, false, true, false, false], [true, false, false, false, true]]);
+    // One comes first, one goes, and one that's unticked stays that.
+    ask(2, ['new', 'later'], ['one'], ['three']);
+    assert.deepEqual([kept(), says()], [[false, false, true], [NEW, '', '']]);
     at.wait(500);
     at.answer('Keep 1');
-    assert.deepEqual(at.answers, [['a', 2, 'once', [2]]]);
-    // Still new, and still not ticked, on the next; what the owner ticked is as any other.
-    tick(4, true);
-    assert.deepEqual(isNew(), [true, false, false, false, true]);
-    at.ask('a', { revision: 3, items: items('new', 'two', 'three, and more') });
-    assert.deepEqual([kept(), isNew()], [[false, true, true], [true, false, false]]);
-    // One whose first revision was never on the screen starts with all of them.
+    assert.deepEqual(at.answers.splice(0), [['a', 2, 'once', [2]]]);
+    // What the owner ticked stays ticked, wherever it is on the next.
+    tick(0, true);
+    ask(3, ['one'], ['newer', 'later'], ['three'], ['new', 'later']);
+    assert.deepEqual([kept(), says()], [[false, false, true, true], ['', NEW, '', NEW]]);
+    // One of which nothing's known from before starts with none, says why, and has no yes until one is ticked.
     at.asked.length = 0;
-    at.ask('z', { revision: 4, items: items('x', 'y') });
-    assert.deepEqual([kept(), isNew()], [[true, true], [false, false]]);
+    at.ask('z', { revision: 4, items: [[{ label: 'Memory', value: 'x', source: 'agent' }]], origins: [{ id: '4-0', arrived: 'unknown' }] });
+    assert.deepEqual([kept(), says()], [[false], [LATE]]);
+    assert.notEqual(named(at.root, 'Keep 0')[0].getAttribute('disabled'), null);
+    // The demo's says nothing of where its come from: they were all there.
+    at.asked.length = 0;
+    at.ask('y', { items: [[{ label: 'Memory', value: 'x', source: 'agent' }]] });
+    assert.deepEqual([kept(), says()], [[true], ['']]);
+});
+test('wherever the agent asks for a yes, a press on what was there a moment ago isn\'t one', () => {
+    let changed = null;
+    const quote = { id: 'q1', revision: 2, taskId: 't1', total: 9, subtotal: 9, tax: 0, fees: 0, shippingCost: 0, items: [], state: 'proposed' }, demo = { mode: 'scripted' }, waiting = { ...TASK, challenge: 'waiting', attemptsRemaining: 1 };
+    const inDock = () => {
+        const body = new FakeElement('div');
+        openBrowserSession(context(READY, { adapter: { subscribe: listener => { changed = listener; return () => { }; } }, dock: { open: (title, content) => { body.append(content); return { element: { querySelector: () => null, append() { }, addEventListener() { } }, close() { } }; } } }, { ...demo, browserTasks: [waiting] }), 't1');
+        return body;
+    };
+    const entry = { id: 'r1', state: 'waiting', change: 'Has a cat', date: '', kind: 'Memory', why: '', fields: [], candidates: [] }, asked = [];
+    const answers = [
+        ['Approve $9.00', purchaseCard(context(READY, {}, demo), quote)],
+        ['Decline', purchaseCard(context(READY, {}, demo), quote)],
+        ['Submit sample order once', purchaseCard(context(READY, {}, demo), { ...quote, state: 'approved' })],
+        ['Allow this challenge', renderBrowser(context(READY, {}, { ...demo, browserTasks: [waiting] }))],
+        ['Allow this challenge once', inDock()],
+        ['Allow challenge once', domainApprovalNotice(context(READY, {}, { ...demo, messages: [{ kind: 'browser', taskId: 't1', chatId: 'main' }], browserTasks: [waiting] }))],
+        ['Approve', renderMemory(context(READY, { memoryDetails: memory('read'), review: { current: () => ({ kind: 'read', entries: [entry] }), opened() { } }, dialogs: { open() { }, confirm: (...given) => { asked.push(given); } } }))],
+    ];
+    for (const [label, root] of answers) {
+        const button = named(root, label).at(-1), [row] = findAll(root, element => element.dataset.answers !== undefined && element.children.includes(button));
+        assert.ok(row, label);
+        let isStopped = false;
+        row.listeners.get('click')({ target: button, detail: 0, timeStamp: performance.now(), preventDefault() { }, stopPropagation() { isStopped = true; } });
+        assert.equal(isStopped, true, label);
+        if (label === 'Approve')
+            press(button);
+    }
+    // Memory's yes is the dialog's own, and so is what the agent's review opens.
+    assert.equal(asked[0][3].isAnswer, true);
+    const open = new DialogManager(new FakeElement('div')), shown = [];
+    open.open = (title, body) => { shown.push(body); return { element: new FakeElement('dialog'), body, close() { } }; };
+    open.confirm('Remember this?', '', () => { }, { label: 'Approve', isAnswer: true });
+    open.confirm('Forget it?', '', () => { }, { label: 'Forget' });
+    assert.deepEqual(shown.map(body => findAll(body, element => element.dataset.answers !== undefined).length), [1, 0]);
+    assert.match(readFileSync('src/automation/bridge.ts', 'utf8'), /const answers = h\('div', \{ class: 'dialog-actions' \}, cancel, approve\);\n\s+onlyWhenMeant\(answers, id\);/u);
 });
 test('what takes a control\'s place never opens a phone\'s keyboard, unless it was being typed on', () => {
     const main = new FakeElement('main'), box = new TextArea('textarea');

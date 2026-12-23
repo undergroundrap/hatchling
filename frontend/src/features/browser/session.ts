@@ -1,6 +1,7 @@
 import type { AppContext } from '../../app/context.js';
 import type { BrowserKey, BrowserTask, DeepReadonly } from '../../protocol/models.js';
 import { h, replacePreservingFocus } from '../../components/dom.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { resizeHandle } from '../../components/resize.js';
@@ -200,6 +201,7 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
         const controls = h('div', { class: 'browser-session-footer' }, h('span', {}, ctx.state.mode !== 'scripted' ? (!stopped && task.controller === 'user' ? 'You have control. Click the picture to click the page; what you type goes where the page’s focus is. Hatchling waits until you hand it back.' : 'Live picture of the agent’s browser. Take control to use the page yourself.') : stopped ? 'Last recorded preview · read-only' : task.controller === 'user' ? 'The agent is paused while you control the sample.' : 'Watching the local sample session. No external browser is connected.'));
         if (task.challenge === 'waiting' && task.controller === 'agent' && !stopped && connected)
             controls.append(button('Allow this challenge once', () => { void ctx.run({ type: 'browser.grant', id }, true); }, { variant: 'link' }));
+        onlyWhenMeant(controls, `challenge ${id} ${task.site} ${task.step} in session`);
         replacePreservingFocus(content, tabs, viewport, controls);
     };
     draw();

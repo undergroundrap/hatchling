@@ -21,6 +21,7 @@ class FakeElement extends FakeNode {
     replaceChildren() { }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
+    get children() { return this.childNodes.filter(node => node instanceof FakeElement); }
     querySelector(sought) { const name = /^\[name="(.*)"\]$/u.exec(sought)?.[1]; return name === undefined ? null : findAll(this, element => element.getAttribute('name') === name)[0] ?? null; }
     focus() { }
     fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }

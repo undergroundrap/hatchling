@@ -7,6 +7,7 @@ import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../sess
 import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
 import { connectionNote, listStanding } from '../connection/standing.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 const filters: readonly {
@@ -241,7 +242,7 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
     for (const entry of waiting.filter(entry => entry.candidates.length > 0))
         page.append(tidyEntry(ctx, port, entry, said));
     for (const entry of waiting.filter(entry => entry.candidates.length === 0))
-        page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve' }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
+        page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve', isAnswer: true }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
     if (decided.length)
         page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-decided' }, 'Decided'));
     for (const entry of decided)
@@ -293,6 +294,10 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
     return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary', disabled: busy }), button('Keep them all', keepAll, { variant: 'ghost', disabled: busy }))));
 }
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
+    // The list is read again as it's shown: another can come where this one was.
+    const answers = footer.querySelector<HTMLElement>('.action-row') ?? footer;
+    if (entry.state === 'waiting')
+        onlyWhenMeant(answers, `review ${entry.id} ${entry.change}`);
     return h('article', { class: 'memory-entry', 'data-review-state': entry.state, 'data-motion': `review-${entry.id}` }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
 }
 /**

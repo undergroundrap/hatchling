@@ -26,16 +26,20 @@
 .task-approval-dock.is-tight .task-approval-foot { display: contents; }
 .task-approval-dock.is-tight .task-approval-foot::before { content: none; }
 .task-approval-dock.is-tight .task-approval-more { position: sticky; bottom: 0; z-index: 1; background: var(--surface); border-radius: 0; }
+/* Where that stood there's nothing at the end: pressed on to there, it never ends on an answer. */
+.task-approval-dock.is-tight .task-approval-card::after { content: ''; display: block; height: calc(32px * var(--ui-scale)); }
 /* What the keyboard goes to among the words comes to where it's in sight, over what stays at the foot. */
 .task-approval-card :is(button, input, summary) { scroll-margin-bottom: calc(var(--approval-over, 0px) + var(--space-2)); }
 .task-approval-foot button { scroll-margin-bottom: 0; }
 .task-approval-foot { position: sticky; bottom: 0; z-index: 1; background: var(--surface); }
-.task-approval-foot.has-more { margin-inline: calc(-1 * var(--space-2)); padding: 0 var(--space-2) var(--space-2); border-top: 1px solid var(--border-strong); }
+/* Down to the card's edge: at the words' end it stays where it was. */
+.task-approval-foot.has-room { margin: 0 calc(-1 * var(--space-2)) calc(-1 * var(--approval-pad)); padding: 0 var(--space-2) var(--space-2); border-top: 1px solid transparent; border-radius: 0 0 19px 19px; }
+.task-approval-foot.has-more { border-top-color: var(--border-strong); }
 .task-approval-foot.has-more::before { content: ''; position: absolute; inset: auto 0 100%; height: 28px; background: linear-gradient(to top, var(--surface), transparent); pointer-events: none; }
 .task-approval-foot > .task-approval-more { display: flex; width: 100%; min-height: 28px; padding: 4px; justify-content: center; font-size: calc(12px * var(--ui-scale)); color: var(--muted); }
-.task-approval-foot > .task-approval-more[hidden] { display: none; }
+.task-approval-foot:not(.has-more) > .task-approval-more { visibility: hidden; }
 .task-approval-more > svg { rotate: 90deg; }
-.task-approval-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 14px 16px; font-size: calc(13px * var(--ui-scale)); line-height: 1.45; color: var(--text); }
+.task-approval-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; --approval-pad: 14px; padding: var(--approval-pad) 16px; font-size: calc(13px * var(--ui-scale)); line-height: 1.45; color: var(--text); }
 .task-approval-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .task-approval-heading > img { flex: 0 0 28px; object-fit: contain; border-radius: 50%; background: #fff; }
 .task-approval-heading > span { display: inline-flex; align-items: center; gap: 6px; font-size: calc(12px * var(--ui-scale)); font-weight: 500; }
@@ -96,7 +100,7 @@
 .approval-activity-summary .button { font-size: calc(11px * var(--ui-scale)); padding: 0; min-height: 24px; }
 .video-thumb img { width: 100%; height: 100%; object-fit: contain; }
 @container conversation (max-width: 520px) {
-  .task-approval-card { padding: 12px; border-radius: 16px; }
+  .task-approval-card { --approval-pad: 12px; padding: 12px; border-radius: 16px; }
   .task-approval-heading { gap: 6px; align-items: flex-start; }
   .task-approval-heading > span { flex: 1; }
   .task-approval-heading > span > svg { display: none; }
