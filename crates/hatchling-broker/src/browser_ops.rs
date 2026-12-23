@@ -1098,10 +1098,7 @@ impl BrowserSession {
             }
         }
         if let Some(destination) = self.blocks_taken(config, keys) {
-            closed = Some(format!(
-                "the owner blocked {}, which this browser had been allowed, so the browser was closed. Don't try that site again, here or by another address: say it's blocked, and open another page to go on",
-                site_of(&destination)
-            ));
+            closed = Some(shut_for(&destination));
         }
         closed
     }
@@ -1234,7 +1231,9 @@ impl BrowserSession {
     /// while the op ran, or one it was let go of, which it can still show
     /// from what it kept. Then why, and of the second the browser is closed.
     /// A page whose site can't be read may be on any the browser was allowed,
-    /// so it's given only while none of those was taken back.
+    /// so it's given only while none of those was taken back. A block that's
+    /// lifted again closes the browser all the same, whatever its page
+    /// ([`Sites::shut`]).
     fn unless_let_go(
         &mut self,
         config: &Config,
@@ -1254,6 +1253,10 @@ impl BrowserSession {
             .find_map(|url| blocked(config, keys, &url));
         if let Some(why) = block {
             return why;
+        }
+        if let Some(site) = self.sites.shut() {
+            self.leave_page(config, keys);
+            return refused(&shut_for(&site));
         }
         let told = match &on {
             Some(site) => self.withdrawn.get(site).map(|why| closed_as(why)),
@@ -2220,6 +2223,15 @@ fn site_of(destination: &str) -> String {
 /// see, for `why`.
 fn closed_as(why: &str) -> String {
     format!("{why}, so the browser on its page was closed: open a page to go on")
+}
+
+/// What the agent is told of a browser closed for a block of `destination`,
+/// a site it had been allowed.
+fn shut_for(destination: &str) -> String {
+    format!(
+        "the owner blocked {}, which this browser had been allowed, so the browser was closed. Don't try that site again, here or by another address: say it's blocked, and open another page to go on",
+        site_of(destination)
+    )
 }
 
 /// A fresh browser cell's id.
@@ -5883,6 +5895,36 @@ mod tests {
         closed_for(&sessions, &answer, "blocked https://a.example");
         let (_, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
         assert!(matches!(answer, BrowserResult::Failed { .. }), "told once");
+    }
+
+    /// Blocked and lifted again as its page opens, the page isn't given
+    /// either: the browser on it is closed at once, why is told once, and the
+    /// next visit asks.
+    #[test]
+    fn a_site_blocked_as_its_page_opens_and_lifted_isnt_shown() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        let scratch = crate::api_auth::tests::scratch("browser-lift-during");
+        let mut config = web_config("browser-lift-during");
+        config.web.grants = scratch.0.join("sites");
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        let fake = Fake::default();
+        let sessions = session_under(&config, "t", &fake);
+        let (sessions, _) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (during, theirs) = (config.clone(), Arc::clone(&keys));
+        *fake.on_start.lock().unwrap() = Some(Box::new(move || {
+            blocks(&during, theirs.as_ref(), "https://a.example");
+            lifts(&during, theirs.as_ref(), "a.example");
+        }));
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        closed_for(&sessions, &answer, "blocked https://a.example");
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+        assert!(matches!(answer, BrowserResult::Failed { .. }), "told once");
+        let (_, answer) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        assert!(
+            matches!(answer, BrowserResult::Waiting { .. }),
+            "{answer:?}"
+        );
     }
 
     /// A signed-in profile's own site, blocked, is refused like any other,

@@ -403,9 +403,14 @@ pub(crate) fn asking<T>(
 /// ([`crate::grant_reach::block`]). Stopped after the first, the site is
 /// refused all the same, and [`unblock`] removes what the rest left.
 ///
+/// A block made again keeps its first date, and is written again: the write
+/// before may have failed.
+///
 /// # Errors
 ///
-/// Why the list can't be read or written.
+/// Why the list can't be read or written. A write that failed may have
+/// landed: then the block holds, and the rest was done as for any other, but
+/// it isn't sure to outlast a power cut.
 pub(crate) fn block(
     config: &Config,
     keys: &dyn OpensStores,
@@ -428,12 +433,18 @@ pub(crate) fn block(
         }
         Err(error) => return Err(error),
     };
-    if !listed.contains_key(&host) {
-        if listed.len() >= MAX_BLOCKED {
-            return Ok(GrantResult::BlocksFull);
+    if !listed.contains_key(&host) && listed.len() >= MAX_BLOCKED {
+        return Ok(GrantResult::BlocksFull);
+    }
+    listed
+        .entry(host.clone())
+        .or_insert_with(|| now.clamp(0, LATEST));
+    let written = blocks.replaced(&vault, listed);
+    if let Err(error) = &written {
+        let (_, kept) = blocks.opened(config, &grants)?;
+        if !kept.contains_key(&host) {
+            return Err(error.clone());
         }
-        listed.insert(host.clone(), now.clamp(0, LATEST));
-        blocks.replaced(&vault, listed)?;
     }
     if let Err(error) = SiteGrants::drop_under(&vault, &host, now) {
         // They cover nothing while it's blocked, and go before it's lifted.
@@ -441,6 +452,11 @@ pub(crate) fn block(
     }
     crate::grant_reach::block(config, &host, now);
     drop(serial);
+    if let Err(error) = written {
+        return Err(format!(
+            "{host} is blocked, but it isn't sure to be after a power cut: {error}"
+        ));
+    }
     tracing::info!(%host, "the owner blocked a site");
     Ok(GrantResult::Blocked { host })
 }

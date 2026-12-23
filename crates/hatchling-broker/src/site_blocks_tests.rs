@@ -471,6 +471,38 @@ fn after_a_write_that_failed_the_list_is_read_again() {
     assert_eq!(look(&config, &keys, "shop.example"), Some(OWNER_BLOCKED));
 }
 
+/// A block that's in the list holds, though the last step of saving it
+/// failed: the running sessions are told, and the grants under it go, as
+/// with any other. The owner isn't told that it's done until a write of it
+/// went well, a later one of the same block too.
+#[test]
+fn a_block_that_landed_though_its_write_failed_is_told_like_any_other() {
+    use hatchling_vault::fault::{Step, fail_next};
+    let (config, _scratch, keys) = kept("landed");
+    let grants = SiteGrants::of(&config, &keys).unwrap();
+    grants.allow("https://m.shop.example", T).unwrap();
+    let session = crate::grant_reach::join(&config).unwrap();
+    for (step, landed) in [
+        (Step::TempWrite, false),
+        (Step::Rename, false),
+        (Step::DirSync, true),
+        (Step::DirSync, true),
+    ] {
+        fail_next(step);
+        let answer = blocks(&config, &keys, "https://shop.example");
+        assert_eq!(answer, GrantResult::Failed, "{step:?}");
+        let refused = look(&config, &keys, "shop.example");
+        assert_eq!(refused, landed.then_some(OWNER_BLOCKED), "{step:?}");
+        let told = session.take_blocked();
+        assert_eq!(told.contains_key("shop.example"), landed, "{step:?}");
+        let left = grants.list(T).unwrap();
+        assert_eq!(left.is_empty(), landed, "{step:?}: {left:?}");
+        assert_eq!(look(&config, &keys, "other.example"), None, "{step:?}");
+    }
+    let answer = blocks(&config, &keys, "https://shop.example");
+    assert_eq!(answer, is_blocked("shop.example"));
+}
+
 /// The grants an older version kept are as they were, byte for byte, when a
 /// block covers none of them.
 #[test]
