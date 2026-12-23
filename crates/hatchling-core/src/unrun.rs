@@ -365,6 +365,7 @@ mod tests {
             &[],
         ] {
             assert_eq!(after(&["a.py"], looks), ["a.py"], "{looks:?}");
+            assert!(only_looks(&argv(looks)), "{looks:?}");
         }
     }
 
@@ -411,6 +412,7 @@ mod tests {
             &["sort", "--compress-program=./a.sh", "x"],
         ] {
             assert_eq!(after(&["a.py"], runs), [""; 0], "{runs:?}");
+            assert!(!only_looks(&argv(runs)), "{runs:?}");
         }
     }
 
