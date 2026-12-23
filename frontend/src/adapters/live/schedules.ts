@@ -534,7 +534,9 @@ export class LiveSchedules implements AttentionPort {
         if (summary === undefined || summary.held || !isPlanned(summary.next_due))
             return undefined;
         const at = summary.next_due * 1000;
-        const known = this.#client.time(), heardAt = this.#client.clock() - (performance.now() - this.#asked.page);
+        // The page's count may stand still while the device sleeps, and the device's clock may be set back: the longer of the two is the time since.
+        const since = Math.max(performance.now() - this.#asked.page, Date.now() - this.#asked.device);
+        const known = this.#client.time(), heardAt = this.#client.clock() - since;
         return {
             at,
             before: plannedBefore(summary.when, at, this.#zone()),

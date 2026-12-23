@@ -393,6 +393,21 @@ class Quiet(SimpleHTTPRequestHandler):
         pass
 
 
+class Host(Quiet):
+    """The built app, served as hatchling-host serves it to an address with no key."""
+    locked = False
+
+    def do_GET(self):
+        if self.path != '/hatchling-locked':
+            return super().do_GET()
+        said = json.dumps({'locked': self.locked}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(said)))
+        self.end_headers()
+        self.wfile.write(said)
+
+
 class AccessibilityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -462,28 +477,25 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_the_pages_beside_the_app(self):
         """The Machine view, and what's said in the app's place when it has no key, or is locked."""
-        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(ROOT / 'dist')))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        base = f'http://127.0.0.1:{server.server_address[1]}'
-        machine = """async () => {
+        base = self.served()
+        machine = """async verdicts => {
             const { render } = await import('/app/machine/view.js'), at = '2026-12-22T10:00:00Z';
-            render(document.getElementById('app'), { connection: 'live', detail: '', broker: { version: '1.0.0', startedAt: at, uptimeSecs: 90 }, cells: [{ cell_id: 'cell-1', kind: 'agent', started_at: at, limits: {} }], sessions: [{ connection: 'c1', socket: 'ui', opened_at: at }], egress: ['allowed', 'policy', 'failed'].map(verdict => ({ at, cell_id: 'cell-1', destination: 'example.test:443', verdict })) });
+            render(document.getElementById('app'), { connection: 'live', detail: '', broker: { version: '1.0.0', startedAt: at, uptimeSecs: 90 }, cells: [{ cell_id: 'cell-1', kind: 'agent', started_at: at, limits: {} }], sessions: [{ connection: 'c1', socket: 'ui', opened_at: at }], egress: verdicts.map(verdict => ({ at, cell_id: 'cell-1', destination: 'example.test:443', verdict })) });
         }"""
-        notice = """async ([locked, theme]) => {
-            const { addressNotice } = await import('/app/app/address-notice.js');
-            document.documentElement.dataset.theme = theme;
-            document.getElementById('app').replaceChildren(addressNotice(locked));
-        }"""
+        decided = ['allowed', 'policy', 'failed']
         found = {}
         for theme in ('dark', 'light'):
             for width in (1400, 390):
-                for name, page, ready, reach, given in (('the machine', 'machine', 'main.machine', machine, None), ('locked', 'index', '#message-input', notice, [True, theme]), ('no key', 'index', '#message-input', notice, [False, theme])):
+                for name, page in (('the machine', 'machine'), ('locked', 'index'), ('no key', 'index')):
+                    Host.locked = name == 'locked'
                     self.start(width, 900, theme)
                     self.page.goto(f'{base}/{page}.html')
-                    self.page.wait_for_function('sought => document.querySelector(sought) !== null', arg=ready)
-                    self.page.evaluate(reach, given)
+                    # Each page's own last drawing: with no key the machine's page draws once, and the app says so once. What's in the file before its script runs is neither.
+                    self.page.wait_for_function('sought => document.querySelector(sought) !== null', arg='.machine-header' if page == 'machine' else '.address-notice')
+                    if page == 'machine':
+                        self.page.evaluate(machine, decided)
+                    else:
+                        self.page.evaluate('theme => { document.documentElement.dataset.theme = theme; }', theme)
                     self.page.evaluate('source => { (0, eval)(source); }', self.axe)
                     wrong = self.page.evaluate(SEVERE)
                     if wrong:
@@ -491,9 +503,37 @@ class AccessibilityTests(unittest.TestCase):
                     if name == 'the machine':
                         # A table wider than the page is scrolled by the keyboard, also once it's drawn anew.
                         self.tab_to('#machine-egress-table')
-                        self.page.evaluate(reach)
+                        self.page.evaluate(machine, decided)
                         self.assertEqual(self.focused(), 'machine-egress-table')
+                        # One that empties goes, and hands the keyboard to its heading.
+                        self.page.evaluate(machine, [])
+                        self.assertEqual(self.focused(), 'machine-egress-title')
+                        self.marked('the heading of a table that emptied')
         self.assertEqual(found, {}, json.dumps(found, indent=1))
+
+    def test_the_notice_in_the_app_s_place_stays(self):
+        """An address with no key never gets the made-up workspace: not by another size, another theme, another address or a key."""
+        base = self.served()
+        for locked, title in ((True, 'Hatchling is locked'), (False, 'This address needs its key')):
+            Host.locked = locked
+            self.start()
+            self.page.goto(f'{base}/index.html')
+            self.page.wait_for_function("() => document.querySelector('.address-notice') !== null")
+            heard = "event => { window.__heard = new Promise(done => addEventListener(event, () => done(), { once: true })); }"
+            for change, event in ((lambda: self.page.set_viewport_size({'width': 700, 'height': 800}), 'resize'), (lambda: self.page.evaluate("() => { location.hash = '#library'; }"), 'hashchange'), (lambda: self.page.keyboard.press('Control+k'), 'keyup'), (lambda: self.page.emulate_media(color_scheme='light'), None)):
+                if event:
+                    self.page.evaluate(heard, event)
+                change()
+                # The app hears it before this does, and draws in the next frame at the latest.
+                self.page.evaluate("async () => { await window.__heard; for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame); }")
+                self.assertEqual(self.page.evaluate("() => [document.querySelector('#app h1').textContent, document.querySelectorAll('#app > *').length, document.querySelector('dialog[open], #message-input, .call-dock')]"), [title, 1, None])
+
+    def served(self):
+        server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Host, directory=str(ROOT / 'dist')))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f'http://127.0.0.1:{server.server_address[1]}'
 
     def test_axe_core_is_not_in_what_is_built(self):
         self.assertIn('axe v', self.axe[:40])

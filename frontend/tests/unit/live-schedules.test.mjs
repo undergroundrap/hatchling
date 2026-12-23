@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, plannedBefore, whenSpec } from '../../dist/app/adapters/live/schedules.js';
 import { SCHEDULES_UNREAD_ID } from '../../dist/app/session/attention.js';
+import { dueWords } from '../../dist/app/features/schedule/next-run.js';
 const ZONE = 'America/New_York';
 const LOCAL = { grant: 'channel-send', channel: 'local' };
 const MODEL = { grant: 'egress', destination: 'localhost:11434' };
@@ -585,6 +586,25 @@ test('what time it is for a schedule is Hatchling’s where that’s known, and 
     assert.deepEqual(clocks(), [true, 3, 0, -63]);
     client.heard = at + 8 * minute;
     assert.deepEqual(clocks(), [true, 3, 0, 5]);
+});
+test('a list read before the device slept is that old, so a run whose time went by in its sleep isn’t called overdue', async (t) => {
+    const hour = 3600000, due = 1790000000000, read = due - hour;
+    let page = 5000;
+    t.mock.timers.enable({ apis: ['Date'], now: read });
+    t.mock.method(performance, 'now', () => page);
+    const { client, schedules } = surface([listed([summary('on')]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    // Three hours of sleep, which the page's count doesn't have, and an event that says what time it is.
+    page += 1000;
+    t.mock.timers.setTime(read + 3 * hour);
+    client.known = read + 3 * hour;
+    const next = schedules.nextRun('on');
+    assert.deepEqual([next.readAt, next.heardAt], [read, read]);
+    assert.equal(dueWords(next), 'due now', 'it’s asked after, and may have run on time');
+    // The device's clock set back takes nothing from the time since: the page's count has it.
+    page = 5000 + 3 * hour;
+    t.mock.timers.setTime(read - hour);
+    assert.equal(schedules.nextRun('on').readAt, read);
 });
 test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
     const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([]), heldHooks()]);
