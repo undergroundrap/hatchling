@@ -123,6 +123,9 @@ pub const NOT_ANSWERED_UNKEPT: &str = "Hatchling stopped before it answered your
 /// What the app shows of `interrupted`, a run that never finished: which of
 /// the owner's messages it hadn't answered, and how many of its Room
 /// commands stopped with it, none said with none.
+///
+/// One it had only asked for may still have been waiting for a place: the
+/// broker isn't told which.
 #[must_use]
 pub fn not_answered(interrupted: &Interrupted) -> String {
     let notice = if !interrupted.given.is_empty() {
@@ -135,10 +138,10 @@ pub fn not_answered(interrupted: &Interrupted) -> String {
     let notice = match interrupted.lost {
         0 => notice.to_owned(),
         1 => format!(
-            "{notice} Its run had a command running in its computer, which stopped with it."
+            "{notice} Its run had a command running in its computer, or waiting to run, which stopped with it."
         ),
         lost => format!(
-            "{notice} Its run had {lost} commands running in its computer, which stopped with it."
+            "{notice} Its run had {lost} commands running in its computer, or waiting to run, which stopped with it."
         ),
     };
     match interrupted.ungiven {
