@@ -55,6 +55,8 @@ test('one just drawn is, too, before anybody has looked at it', () => {
 test('up to 60 above its end new words take it along, and from there on they do not', () => {
     for (const [up, taken] of [[1, true], [59, true], [60, false], [300, false]]) {
         const { places, box } = left(up);
+        // Near its end isn't at it: the words at the top of what's in sight are asked for all the same.
+        assert.equal(places.sight('one').isAtEnd, up < 2);
         const after = drawn(places, box, { scrollHeight: 1200 });
         assert.equal(after.box.left, taken ? 0 : up + 200);
         assert.equal(after.near, taken);
