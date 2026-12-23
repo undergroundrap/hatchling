@@ -31,6 +31,22 @@ export function checkMenuOwnership(path, source) {
     }
     return errors;
 }
+/** What's pressed keeps its box: one that shrinks or moves slips from under a pointer at its edge, and the press is lost. What's in it may move. */
+export function checkPressedBox(path, source) {
+    const errors = [];
+    const css = source.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!/(?:^|[;\s])(?:transform|scale|translate|rotate|margin(?:-[\w-]+)?|padding(?:-[\w-]+)?|inset(?:-[\w-]+)?|top|right|bottom|left|width|height)\s*:/.test(rule[2]))
+            continue;
+        // Without what's in brackets, the last part of a selector is what it styles.
+        let selector = rule[1];
+        while (/\([^()]*\)/.test(selector))
+            selector = selector.replace(/\([^()]*\)/g, '');
+        if (selector.split(',').some(one => /:active(?!::|:before|:after)[^\s>+~]*$/.test(one.trim())))
+            errors.push(`${path}: ${rule[1].trim()} moves or resizes what's pressed. Move what's in it instead.`);
+    }
+    return errors;
+}
 export function checkTokenContract(source, required) {
     return Object.entries(required).flatMap(([name, value]) => source.includes(`${name}: ${value};`) ? [] : [`Design token changed or missing: ${name}. Update the guide, contract and tests together.`]);
 }
@@ -44,7 +60,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         tokens.add(name);
     let checked = 0;
     for (const path of styles) {
-        errors.push(...checkMenuOwnership(path, readFileSync(path, 'utf8')));
+        errors.push(...checkMenuOwnership(path, readFileSync(path, 'utf8')), ...checkPressedBox(path, readFileSync(path, 'utf8')));
         if (path === contract.tokensFile || contract.legacyStyles.includes(path))
             continue;
         checked++;

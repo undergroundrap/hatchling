@@ -54,7 +54,7 @@ function fileCard(ctx: AppContext, port: InboxPort, file: InboxEntry): HTMLEleme
     const card = libraryCard({
         title: file.name, sub: `${badge} · ${sizeWords(file.bytes)}`,
         preview: [h('div', { class: 'audio-thumb given-thumb' }, icon('file', 48), h('span', {}, badge))], previewClass: 'preview-given',
-        typeIcon: 'file', typeClass: 'given', className: 'given', attributes: { 'data-inbox': file.name },
+        typeIcon: 'file', typeClass: 'given', className: 'given', attributes: { 'data-inbox': file.name, 'data-motion': `inbox-${file.name}` },
         // Hatchling reads these for the agent alone: nothing here opens one.
         openable: false, openLabel: '', onOpen: () => undefined, selecting: false, selected: false,
         menuLabel: `Actions for ${file.name}`,

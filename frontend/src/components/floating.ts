@@ -128,7 +128,8 @@ function placeMenu(details: HTMLDetailsElement, content: HTMLElement): void {
     if (!trigger)
         return;
     const anchor = trigger.getBoundingClientRect();
-    const rect = content.getBoundingClientRect();
+    // Its size once it's open: it grows as it comes up.
+    const rect = { width: content.offsetWidth, height: content.offsetHeight };
     const gap = 8;
     const preferredLeft = details.closest('.icon-rail') ? anchor.right + gap : anchor.right - rect.width;
     const left = Math.max(gap, Math.min(preferredLeft, innerWidth - rect.width - gap));
@@ -136,6 +137,8 @@ function placeMenu(details: HTMLDetailsElement, content: HTMLElement): void {
     const top = below + rect.height <= innerHeight - gap ? below : Math.max(gap, anchor.top - rect.height - gap);
     content.style.setProperty('--floating-left', `${left}px`);
     content.style.setProperty('--floating-top', `${top}px`);
+    // It comes out of what was pressed.
+    content.style.transformOrigin = `${anchor.left + anchor.width / 2 - left}px ${anchor.top + anchor.height / 2 - top}px`;
 }
 /** Synchronous opening lets the first keyboard action focus a visible item. */
 export function setFloatingMenuOpen(details: HTMLDetailsElement, open: boolean): void {
