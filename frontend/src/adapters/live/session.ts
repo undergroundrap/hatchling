@@ -33,13 +33,17 @@ export class LiveChatSession implements ChatSessionPort {
     subscribe(listener: () => void): () => void {
         return this.#client.subscribe(listener);
     }
-    /** One outcome per request id: a repeated request gets the first outcome. */
+    /** One outcome per request id: a repeated request gets the first outcome, but for one that wasn't taken, which is sent again when the owner has it tried again. */
     send(request: SendRequest): Promise<DeliveryOutcome> {
         const prior = this.#sends.get(request.id);
         if (prior !== undefined)
             return prior;
         const outcome = this.#send(request);
         this.#sends.set(request.id, outcome);
+        void outcome.then(({ state }) => {
+            if (state === 'rejected')
+                this.#sends.delete(request.id);
+        });
         return outcome;
     }
     /** What became of a request. With no way to ask the broker yet, an unanswered one stays unknown. */
