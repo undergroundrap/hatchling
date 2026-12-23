@@ -1,0 +1,1 @@
+- **Four jobs in Proving v0 on what an answer leaves out** (#1338): a script that goes on past files or rows it can't read gives the right result of the rest. The answer has to say how many were left out.
