@@ -5,8 +5,10 @@ as root for the quickstart. With --rootless, it runs the quickstart without
 root instead, as an unprivileged user (CI drops to one with setpriv inside
 the namespace); that section's setup uses sudo. The documented installation
 and account changes need a disposable machine. With --app-python, it also
-opens the address the README's app section prints in a browser
-(scripts/app_end_to_end.py, run by that interpreter).
+opens the app the README's app section serves in a browser
+(scripts/app_end_to_end.py, run by that interpreter). The host prints its
+address only to a terminal, and here its output is a file, so the address is
+taken from `hatchling-host url`.
 """
 
 import argparse
@@ -26,9 +28,15 @@ QUICKSTART = "## Quickstart"
 ROOTLESS = "### Quickstart without root"
 APP = "### Using the app"
 SECTIONS = {"root": (QUICKSTART, APP), "rootless": (ROOTLESS, APP)}
-APP_ADDRESS = re.compile(r"^Hatchling's UI: open (http://127\.0\.0\.1:\d+/#hatchling-ui=[0-9a-f]+)$", re.M)
-MACHINE_ADDRESS = re.compile(r"^Hatchling's Machine view: open (http://127\.0\.0\.1:\d+/machine\.html#hatchling-operator=[0-9a-f]+)$", re.M)
-APP_ADDRESS_WAIT_SECS = 30
+SERVED = re.compile(r"^Hatchling's UI is served on port (\d+)\. ", re.M)
+# The command that prints each address, and what it prints.
+APP_ADDRESS = (["hatchling-host", "url"],
+               re.compile(r"http://127\.0\.0\.1:\d+/#hatchling-ui=[0-9a-f]+\n?"))
+MACHINE_ADDRESS = (["hatchling-host", "url", "machine"],
+                   re.compile(r"http://127\.0\.0\.1:\d+/machine\.html#hatchling-operator=[0-9a-f]+\n?"))
+SERVED_WAIT_SECS = 30
+# The sockets the README names, which the host and its `url` read.
+SOCKETS = ("HATCHLING_UI_SOCKET", "HATCHLING_OPERATOR_SOCKET")
 
 
 @dataclass(frozen=True)
@@ -92,19 +100,31 @@ def expected_answer(path):
     raise ValueError("Stand-in model has no single-line ANSWER constant")
 
 
-def app_address(read_outputs, wait=APP_ADDRESS_WAIT_SECS, pattern=APP_ADDRESS):
-    """The address the app's host printed (`pattern` names which), waiting
-    for it: it runs in the background, so its line can land after its block
-    has ended."""
+def served_port(read_outputs, wait=SERVED_WAIT_SECS):
+    """The port the app's host says it serves on, waiting for it: it runs in
+    the background, so its line can land after its block has ended."""
     deadline = time.monotonic() + wait
     while True:
         for output in read_outputs():
-            match = pattern.search(output)
+            if "hatchling-ui=" in output or "hatchling-operator=" in output:
+                raise ValueError("The app's host printed its address into a file")
+            match = SERVED.search(output)
             if match:
                 return match.group(1)
         if time.monotonic() >= deadline:
-            raise ValueError("The app's host printed no address; its error is in the blocks' stderr logs")
+            raise ValueError("The app's host didn't say it serves; its error is in the blocks' stderr logs")
         time.sleep(0.2)
+
+
+def app_address(which, environment, run=subprocess.run):
+    """The address the command of `which` prints (APP_ADDRESS or
+    MACHINE_ADDRESS). It holds a token: an error never says what was printed."""
+    command, pattern = which
+    printed = run(command, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                  text=True, timeout=30, check=True).stdout
+    if not pattern.fullmatch(printed):
+        raise ValueError(f"`{' '.join(command)}` printed no address")
+    return printed.strip()
 
 
 def require_answer(outputs, answer):
@@ -112,14 +132,19 @@ def require_answer(outputs, answer):
         raise ValueError("Quickstart did not deliver the stand-in agent's answer")
 
 
-def script_for(blocks, artifacts):
-    """Keep exports, working directory and background services in one shell."""
+def script_for(blocks, artifacts, sockets=None):
+    """Keep exports, working directory and background services in one shell.
+    With `sockets`, a path, the SOCKETS the blocks exported are written there,
+    one a line."""
     script = ["#!/bin/bash\nset -Eeuo pipefail\n"]
     # Paths are supplied by us, but quote them for spaces and apostrophes too.
     for index, block in enumerate(blocks, 1):
         script.append(f"\n# README line {block.line}\n{{\n{block.commands}\n}}")
         script.append(" > " + shlex.quote(str(artifacts / f"block-{index}.stdout")))
         script.append(" 2> " + shlex.quote(str(artifacts / f"block-{index}.stderr")) + "\n")
+    if sockets is not None:
+        names = " ".join(f'"${name}"' for name in SOCKETS)
+        script.append(f"\nprintf '%s\\n' {names} > {shlex.quote(str(sockets))}\n")
     return "".join(script)
 
 
@@ -151,7 +176,8 @@ def run(repo, artifacts, work, timeout, app_python=None, mode="root"):
     (artifacts / "README.md").write_bytes((repo / "README.md").read_bytes())
     (artifacts / "source.txt").write_text(f"commit {commit}\ntree {tree}\n", encoding="utf-8")
     script = artifacts / "extracted.sh"
-    script.write_text(script_for(blocks, artifacts), encoding="utf-8")
+    sockets = work / "sockets"
+    script.write_text(script_for(blocks, artifacts, sockets), encoding="utf-8")
     print(f"Executing {len(blocks)} README blocks ({mode}) from {commit}; logs: {artifacts}", flush=True)
     # The outer namespace launcher owns cleanup. It removes this directory
     # only after the PID namespace and every service/cell have ended.
@@ -189,8 +215,10 @@ def run(repo, artifacts, work, timeout, app_python=None, mode="root"):
     print("agent: " + answer, flush=True)
     if app_python is not None:
         # The address carries the UI token: hand it over, never print it.
-        address = app_address(read_outputs)
-        machine = app_address(read_outputs, pattern=MACHINE_ADDRESS)
+        served = dict(environment, HATCHLING_HOST_PORT=served_port(read_outputs))
+        served.update(zip(SOCKETS, sockets.read_text(encoding="utf-8").splitlines(), strict=True))
+        address = app_address(APP_ADDRESS, served)
+        machine = app_address(MACHINE_ADDRESS, served)
         # Its screenshots go with the logs, for a reviewer to see.
         shots = dict(environment, HATCHLING_E2E_SCREENSHOTS=str(artifacts))
         subprocess.run([str(app_python), str(repo / "scripts/app_end_to_end.py"), address, machine],

@@ -40,7 +40,7 @@ export function machineView(machine: Machine): HTMLElement {
 }
 /** The page shown when it was opened without an operator token. */
 export function withoutToken(): HTMLElement {
-    return h('main', { className: 'machine', id: 'main' }, h('header', { className: 'machine-header' }, h('h1', {}, 'Machine')), h('p', { className: 'machine-empty' }, 'Open the Machine view from the address hatchling-host printed: it carries the operator token this page needs.'));
+    return h('main', { className: 'machine', id: 'main' }, h('header', { className: 'machine-header' }, h('h1', {}, 'Machine')), h('p', { className: 'machine-empty' }, 'Open the Machine view at the address that `hatchling-host url machine` prints: it carries the operator token this page needs.'));
 }
 /** Shows `machine` in `root`, keeping focus and scroll. */
 export function render(root: HTMLElement, machine: Machine): void {
