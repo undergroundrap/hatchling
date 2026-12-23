@@ -99,7 +99,24 @@ function liveWebsites(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
         group.append(h('div', { class: 'reference-setting-row website-permission' }, h('span', { class: 'website-icon' }, icon('globe', 18)), h('span', { class: 'setting-row-copy' }, item.host, item.grant ? h('span', { class: 'setting-description' }, grantWords(item.grant)) : null), revoke));
     }
     const empty = h('p', { class: 'settings-note' }, 'No sites yet. When the agent asks to read a site, choose Allow for 24 hours or Allow always on its request to keep it here.');
-    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, "Websites you've allowed"), ctx.state.websitePermissions.length ? group : empty));
+    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, "Websites you've allowed"), ctx.state.websitePermissions.length ? group : empty), blockedSites(ctx, nav));
+}
+/** The sites the owner blocked for good (WO-077): from a card of the agent's, and lifted here. */
+function blockedSites(ctx: AppContext, nav: SettingsNavigation): HTMLElement | null {
+    const blocked = ctx.blocks?.blocked();
+    const section = (...content: HTMLElement[]): HTMLElement => h('section', { class: 'blocked-sites' }, h('h3', { class: 'settings-section-title' }, "Websites you've blocked"), ...content);
+    if (blocked?.kind === 'unreadable')
+        return section(h('p', { class: 'task-approval-feedback unknown', role: 'status' }, icon('warning', 14), h('span', {}, 'Hatchling can’t read the list of sites you blocked, so the agent can’t open any website until it can. Run hatchling-broker doctor in your own terminal: it says how to mend it.')));
+    if (blocked?.kind !== 'read')
+        return null;
+    if (blocked.sites.length === 0)
+        return section(h('p', { class: 'settings-note' }, 'No sites yet. When the agent asks for a site it should never open, choose Block for good on its request.'));
+    const group = h('div', { class: 'settings-group reference-list website-permissions' });
+    for (const item of blocked.sites) {
+        const lift = button('Unblock', () => ctx.dialogs.confirm(`Unblock ${item.host}?`, 'The agent can ask you for it again. Nothing it was allowed there before comes back.', () => { void ctx.run({ type: 'permission.website', host: item.host, policy: 'ask' }, true).then(nav.refresh); }, { label: 'Unblock site' }), { variant: 'ghost', title: `Unblock ${item.host}` });
+        group.append(h('div', { class: 'reference-setting-row website-permission' }, h('span', { class: 'website-icon' }, icon('globe', 18)), h('span', { class: 'setting-row-copy' }, item.host, h('span', { class: 'setting-description' }, `And every name under it · since ${shortDate(item.blockedAt)}`)), lift));
+    }
+    return section(group, h('p', { class: 'settings-note' }, 'The agent can’t open these or ask you for them. They’re blocked in its browser when you take control, too. A search result can still quote a site, and a service Hatchling is set up to use isn’t affected.'));
 }
 /** The sites the user kept signed in for the agent: kept only from a browser they drove, signed out or deleted here. */
 function signedIn(ctx: AppContext, nav: SettingsNavigation): HTMLElement {

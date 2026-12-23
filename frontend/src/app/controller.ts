@@ -23,6 +23,7 @@ import type { GoalsPort } from '../session/goals.js';
 import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
+import type { BlockedSitesPort } from '../session/blocked-sites.js';
 import type { RunsPort } from '../session/runs.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
@@ -109,6 +110,9 @@ export class App implements AppContext {
     get review(): ReviewPort | undefined {
         return this.adapter.review;
     }
+    get blocks(): BlockedSitesPort | undefined {
+        return this.adapter.blocks;
+    }
     get runs(): RunsPort | undefined {
         return this.adapter.runs;
     }
@@ -157,6 +161,7 @@ export class App implements AppContext {
         readonly feed?: FeedPort;
         readonly ideas?: IdeasPort;
         readonly review?: ReviewPort;
+        readonly blocks?: BlockedSitesPort;
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;

@@ -67,6 +67,7 @@ button.reference-setting-row:hover { background: #ffffff08; }
 .permission-count { color: var(--muted-on-card); margin-left: auto; }
 .permission-navigation { min-height: 46px; }
 .permission-navigation > svg { width: 15px; }
+.blocked-sites > .settings-group + .settings-note { margin: 10px 0 0; }
 .website-permission { min-height: 53px; gap: 12px; }
 .website-icon { display: grid; place-items: center; background: var(--surface-raised); color: var(--context-muted); width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0; }
 .website-permission .setting-row-copy { font-size: calc(14px * var(--ui-scale, 1)); line-height: calc(20px * var(--ui-scale, 1)); }

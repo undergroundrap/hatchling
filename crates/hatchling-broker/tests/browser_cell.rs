@@ -490,7 +490,7 @@ fn a_browser_cell_reaches_a_site_only_through_the_broker_and_refuses_a_bad_certi
         Duration::from_secs(300),
     );
     let cell_id = "browser-launch";
-    let sites = Sites::default();
+    let sites = Sites::under(None);
     sites.grant(DESTINATION);
     let mut cell = launcher.start(cell_id, sites.clone(), None).unwrap();
     assert!(
@@ -605,7 +605,7 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
         Duration::from_secs(300),
     );
     let cell_id = "browser-reach";
-    let sites = Sites::default();
+    let sites = Sites::under(None);
     sites.grant(DESTINATION);
     let mut cell = launcher.start(cell_id, sites.clone(), None).unwrap();
     let page = |reply: BrowserReply| match reply {
@@ -781,7 +781,7 @@ fn a_kept_session_is_its_cookies_alone_and_a_service_worker_dies_with_its_browse
         route,
         Duration::from_secs(300),
     );
-    let sites = Sites::default();
+    let sites = Sites::under(None);
     sites.grant(DESTINATION);
 
     // The first browser signs in: the site's cookie, and a service worker.
@@ -917,7 +917,7 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
         route,
         Duration::from_secs(300),
     );
-    let sites = Sites::default();
+    let sites = Sites::under(None);
     sites.grant(DESTINATION);
 
     // Signed in: the site's cookie, and a service worker, in its profile.
@@ -1005,7 +1005,7 @@ fn a_browser_the_kernel_stopped_for_want_of_memory_ran_out_of_memory() {
         Duration::from_secs(300),
     );
     let mut cell = launcher
-        .start("browser-memory", Sites::default(), None)
+        .start("browser-memory", Sites::under(None), None)
         .unwrap();
     // Answered by the browser itself, so it's up: with no page open, a look
     // at the page is answered without it, while it's still starting.
@@ -1084,7 +1084,7 @@ fn a_page_stopped_for_want_of_memory_in_the_middle_of_a_click_is_counted() {
         route,
         Duration::from_secs(300),
     );
-    let sites = Sites::default();
+    let sites = Sites::under(None);
     sites.grant(DESTINATION);
     let mut cell = launcher.start("browser-hungry", sites, None).unwrap();
     let page = |path: &str| BrowserCommand::Open {
@@ -1177,7 +1177,7 @@ fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
         lifetime,
     );
     let mut cell = launcher
-        .start("browser-lifetime", Sites::default(), None)
+        .start("browser-lifetime", Sites::under(None), None)
         .unwrap();
     let leaves = || {
         std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))

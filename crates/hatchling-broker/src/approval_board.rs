@@ -135,6 +135,9 @@ pub struct SignedUse {
     /// Whether it's browsing the profile's sites for the task, rather than
     /// one act on a page.
     pub browsing: bool,
+    /// The site it's for, `https://host[:port]`: the page to open, or the
+    /// one to act on. A block of it answers the request (WO-077).
+    pub site: String,
 }
 
 /// A signed-in use put to the owner: the record the approval binds, what a
@@ -160,6 +163,8 @@ pub struct SignedAsk {
     /// one act on a page: browsing asked again while its card waits is
     /// that card (WO-065).
     pub browsing: bool,
+    /// The site it's for, `https://host[:port]`.
+    pub site: String,
 }
 
 /// A site the agent asks to read, as the owner is asked about it (WO-028).
@@ -317,6 +322,24 @@ pub fn decide_as_owner(
 }
 
 impl Board {
+    /// Decides no, at `now`, as the owner's own, every request waiting whose
+    /// run is `covered` by the block they made of `host` (WO-077): each card
+    /// closes on every device, and its decision is kept, as after any no.
+    /// How many.
+    pub(crate) fn block(&self, host: &str, covered: impl Fn(&Approved) -> bool, now: i64) -> usize {
+        let decided = self.approvals.block(host, covered, now);
+        self.tell_closed();
+        for (id, revision) in &decided {
+            self.keep(id, Decision::Deny, now);
+            self.publish(UiEventBody::ConfirmationDecided {
+                confirmation_id: id.clone(),
+                revision: *revision,
+                decision: Decision::Deny,
+            });
+        }
+        decided.len()
+    }
+
     /// Sends what the board asks and decides to the owner's app on `bus`.
     pub fn attach(&self, bus: Arc<Bus>) {
         *self.bus.lock().unwrap_or_else(PoisonError::into_inner) = Some(bus);
@@ -729,6 +752,7 @@ impl Board {
             fields,
             scopes,
             browsing,
+            site,
         } = ask;
         let waiting = if browsing {
             self.approvals.waiting(task, now, |run| {
@@ -738,7 +762,11 @@ impl Board {
             None
         };
         let proposal = Proposal {
-            run: Approved::Signed(SignedUse { profile, browsing }),
+            run: Approved::Signed(SignedUse {
+                profile,
+                browsing,
+                site,
+            }),
             action,
             fingerprint,
             task: task.to_owned(),

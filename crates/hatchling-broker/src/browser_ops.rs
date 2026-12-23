@@ -386,6 +386,9 @@ pub struct BrowserSession {
     /// The signed-in profiles the owner let this session browse with:
     /// each is put to them before its first page.
     allowed_profiles: BTreeSet<String>,
+    /// The hosts blocked while it ran (WO-077): no yes to a profile given
+    /// before covers them, or a name under them, once the block is lifted.
+    taken_back: BTreeSet<String>,
     /// The page the browser last showed, and its elements by id.
     page: Option<(String, Elements)>,
     /// What the agent typed on that page, in order: each field's role and
@@ -486,14 +489,14 @@ impl std::fmt::Debug for BrowserSession {
 }
 
 impl BrowserSession {
-    /// A session's browser, started by `browsers`; with none, the browser
-    /// is off.
+    /// A session's browser under `config`, started by `browsers`; with none,
+    /// the browser is off.
     #[must_use]
-    pub fn new(browsers: Option<Arc<dyn Browsers>>) -> Self {
+    pub fn new(config: &Config, browsers: Option<Arc<dyn Browsers>>) -> Self {
         Self {
             browsers,
             browser: None,
-            sites: Sites::default(),
+            sites: Sites::under(crate::site_blocks::of(config)),
             visit: None,
             once: BTreeSet::new(),
             board: None,
@@ -505,6 +508,7 @@ impl BrowserSession {
             code_wait: CODE_WAIT,
             fills: keeper_fills(),
             allowed_profiles: BTreeSet::new(),
+            taken_back: BTreeSet::new(),
             page: None,
             typed: Vec::new(),
             owner_drove: false,
@@ -1013,11 +1017,11 @@ impl BrowserSession {
         self.visit = None;
     }
 
-    /// Lets go of every site the owner revoked since a yes gave it to the
-    /// browser, joining `config`'s revokes first if it hasn't
+    /// Lets go of every site the owner revoked or blocked since a yes gave it
+    /// to the browser, joining `config`'s revokes first if it hasn't
     /// ([`crate::grant_reach`]), and of every site whose day grant ended. A
     /// browser on such a site's page is closed, so nothing more is done on
-    /// it: why, if one was.
+    /// it: what the agent is told, if one was.
     fn revokes_taken(&mut self, config: &Config) -> Option<String> {
         if self.reach.is_none() {
             self.reach = crate::grant_reach::join(config);
@@ -1028,13 +1032,16 @@ impl BrowserSession {
             .filter(|(_, end)| end.come())
             .map(|(destination, _)| destination.clone())
             .collect();
+        let closed_as = |why: &str| {
+            format!("{why}, so the browser on its page was closed: open a page to go on")
+        };
         let mut closed = None;
         for destination in ended {
             if self.let_go(&destination) {
-                closed = Some(format!(
+                closed = Some(closed_as(&format!(
                     "the owner's 24-hour grant for {} ended",
                     site_of(&destination)
-                ));
+                )));
             }
         }
         let revoked = self
@@ -1058,10 +1065,71 @@ impl BrowserSession {
                 continue;
             }
             if self.let_go(&destination) {
-                closed = Some(format!("the owner revoked {site}"));
+                closed = Some(closed_as(&format!("the owner revoked {site}")));
             }
         }
+        if self.blocks_taken() {
+            closed = Some(format!(
+                "{}. The browser on its page was closed: open another page to go on",
+                crate::site_blocks::OWNER_BLOCKED
+            ));
+        }
         closed
+    }
+
+    /// Lets go of every site the owner blocked since a yes gave it to the
+    /// browser, a signed-in profile's too (WO-077): whether that closed the
+    /// browser on its page.
+    fn blocks_taken(&mut self) -> bool {
+        let blocked = self
+            .reach
+            .as_ref()
+            .map(|reach| reach.take_blocked())
+            .unwrap_or_default();
+        let mut closed = false;
+        for (host, number) in blocked {
+            let held: BTreeSet<String> = self
+                .visit
+                .iter()
+                .chain(&self.once)
+                .chain(self.seen.keys())
+                .chain(&self.kept)
+                .filter(|site| crate::site_blocks::covers_destination(&host, site))
+                .filter(|site| {
+                    self.seen
+                        .get(*site)
+                        .is_none_or(|held| crate::grant_reach::reaches(*held, number))
+                })
+                .cloned()
+                .collect();
+            for destination in held {
+                self.kept.remove(&destination);
+                closed |= self.let_go(&destination);
+            }
+            self.taken_back.insert(host);
+        }
+        closed
+    }
+
+    /// Whether a yes to browse signed in, given before, no longer covers
+    /// `destination`: its site was blocked since, whether it still is or not.
+    fn was_taken_back(&self, destination: &str) -> bool {
+        self.taken_back
+            .iter()
+            .any(|host| crate::site_blocks::covers_destination(host, destination))
+    }
+
+    /// Holds a profile's `sites`, which the owner kept, but one they blocked
+    /// since: that one is asked for again.
+    fn hold_kept(&mut self, sites: &[String]) {
+        for site in sites {
+            if self.was_taken_back(site) {
+                continue;
+            }
+            self.sites.grant(site);
+            self.ends.remove(site);
+            self.kept.insert(site.clone());
+        }
     }
 
     /// Lets go of `destination`: its tunnels, its hold for the visit, and,
@@ -1102,6 +1170,24 @@ impl BrowserSession {
         if let Some(reach) = &self.reach {
             reach.watch(self.sites.clone(), self.kept.clone());
         }
+    }
+
+    /// `result`, unless it shows a page of a site the owner blocked while the
+    /// op ran: then that it's blocked.
+    fn unless_blocked(
+        &self,
+        config: &Config,
+        keys: &dyn OpensStores,
+        result: BrowserResult,
+    ) -> BrowserResult {
+        if !shows_a_page(&result) {
+            return result;
+        }
+        self.visit
+            .as_deref()
+            .and_then(|visit| WebUrl::parse(&site_of(visit)).ok())
+            .and_then(|url| blocked(config, keys, &url))
+            .unwrap_or(result)
     }
 
     /// The sites the session's browser may reach.
@@ -1323,6 +1409,7 @@ impl BrowserSession {
             fields,
             scopes: vec![hatchling_core::ui::GrantScope::Once],
             browsing: false,
+            site: self.page_site(),
         })
     }
 
@@ -1415,15 +1502,14 @@ pub fn handle_browser_op(
     }
     if let Some(why) = browser.revokes_taken(config) {
         if !matches!(op, BrowserOp::Open { .. }) {
-            return refused(&format!(
-                "{why}, so the browser on its page was closed: open a page to go on"
-            ));
+            return refused(&why);
         }
     }
     match browser.turn() {
         Turn::Wait => return BrowserResult::OwnerDriving,
         Turn::Resume => {
             let result = browser.resume(config, keys);
+            let result = browser.unless_blocked(config, keys, result);
             browser.done();
             return result;
         }
@@ -1433,6 +1519,7 @@ pub fn handle_browser_op(
     let result = answer(config, keys, web, browser, op);
     let result = browser.kept(config, keys, op, result);
     let result = browser.or_memory(result);
+    let result = browser.unless_blocked(config, keys, result);
     browser.report(op, narration, &result);
     // A revoke made while the op ran reaches it before the next: what the
     // browser was allowed as it did is let go now.
@@ -1462,9 +1549,8 @@ fn answer(
             // owner's to allow, with what was typed on the page.
             if let Some(profile) = browser.profile.clone() {
                 if let Some(ask) = browser.act_ask(&profile, *element, action) {
-                    let site = browser.page_site();
                     let approved = ask.action.clone();
-                    if let Some(answer) = owner_approves(config, web, ask, &site) {
+                    if let Some(answer) = owner_approves(config, keys, web, ask) {
                         return answer;
                     }
                     if let Some(changed) =
@@ -1644,6 +1730,37 @@ fn sign_in(
     })
 }
 
+/// Asks the owner before the session's first page signed in to `profile`,
+/// and again for a site of it they blocked since: what the agent is told,
+/// or `None` once it's allowed.
+fn profile_not_allowed(
+    config: &Config,
+    keys: &dyn OpensStores,
+    web: &WebSession,
+    browser: &mut BrowserSession,
+    profile: &crate::browser_profiles::Profile,
+    url: &WebUrl,
+    reason: &str,
+) -> Option<BrowserResult> {
+    if browser.allowed_profiles.contains(&profile.id)
+        && !browser.was_taken_back(&url.origin().destination())
+    {
+        return None;
+    }
+    let ask = profile_ask(profile, url, reason, web.read_before().as_deref());
+    if let Some(answer) = owner_approves(config, keys, web, ask) {
+        return Some(answer);
+    }
+    browser.allowed_profiles.insert(profile.id.clone());
+    browser.taken_back.retain(|host| {
+        !profile
+            .sites
+            .iter()
+            .any(|site| crate::site_blocks::covers_destination(host, site))
+    });
+    None
+}
+
 /// Opens `url`, which the agent wants for `reason`, once its site is
 /// allowed: the browser is started then, if it isn't running.
 fn open(
@@ -1670,6 +1787,10 @@ fn open(
     if let Some(reason) = crate::web_ops::held_secret_in_address(config, keys, web, &url) {
         return refused(&reason);
     }
+    // Before a profile's yes, which covers its sites without a card.
+    if let Some(why) = blocked(config, keys, &url) {
+        return why;
+    }
     let destination = url.origin().destination();
     // A site the owner signed in to is opened in its profile's own cell
     // (WO-030): a browser holding another profile, or none, is left.
@@ -1684,14 +1805,11 @@ fn open(
     // sites the owner allowed when they kept it.
     // A profile's sites the owner kept: browsing them signed in is put to
     // the owner before the session's first page there, as a site is.
-    if let Some(profile) = &profile {
-        if !browser.allowed_profiles.contains(&profile.id) {
-            let ask = profile_ask(profile, &url, reason, web.read_before().as_deref());
-            if let Some(answer) = owner_approves(config, web, ask, &url.origin().to_string()) {
-                return answer;
-            }
-            browser.allowed_profiles.insert(profile.id.clone());
-        }
+    if let Some(answer) = profile
+        .as_ref()
+        .and_then(|profile| profile_not_allowed(config, keys, web, browser, profile, &url, reason))
+    {
+        return answer;
     }
     // A page with a warning is asked for even on the same visit, or signed
     // in: whatever is granted, it asks every time (WO-036).
@@ -1711,7 +1829,7 @@ fn open(
             browser.end(BrowserState::Completed);
         }
         browser.leave();
-        browser.sites = Sites::default();
+        browser.sites = Sites::under(crate::site_blocks::of(config));
         browser.seen.clear();
         browser.ends.clear();
     } else if !same_visit {
@@ -1719,11 +1837,7 @@ fn open(
     }
     browser.kept.clear();
     if let Some(profile) = &profile {
-        for site in &profile.sites {
-            browser.sites.grant(site);
-            browser.ends.remove(site);
-            browser.kept.insert(site.clone());
-        }
+        browser.hold_kept(&profile.sites);
     }
     // Without a yes, it's the same visit or a profile's site: held as it
     // was, to its end if it has one.
@@ -1886,6 +2000,15 @@ fn allow_site(
             crate::web_ops::MAX_REASON_CHARS
         ));
     }
+    // One the owner blocked isn't among those a page was refused, which are
+    // there to be asked for: the agent hears why. The operator's no is first.
+    if let Ok(url) = WebUrl::parse(&format!("https://{site}")) {
+        if !config.web.refuses(url.origin().host()) {
+            if let Some(why) = blocked(config, keys, &url) {
+                return why;
+            }
+        }
+    }
     // Only what a page asked for: anything else is a page to open.
     let host = browser
         .sites
@@ -1913,6 +2036,12 @@ fn allow_site(
     BrowserResult::Allowed {
         site: site.to_owned(),
     }
+}
+
+/// What the agent is told of `url`'s site if the owner blocked it
+/// ([`crate::site_blocks`]): `None` when they haven't.
+fn blocked(config: &Config, keys: &dyn OpensStores, url: &WebUrl) -> Option<BrowserResult> {
+    crate::site_blocks::look(config, keys, url.origin().host()).map(refused)
 }
 
 /// The site, as the owner sees it, that `destination` (`host:port`) is.
@@ -2046,56 +2175,73 @@ fn profile_ask(
         // Its yes lasts the task, so that's what the card offers (WO-036).
         scopes: vec![hatchling_core::ui::GrantScope::Task],
         browsing: true,
+        site: url.origin().to_string(),
     }
 }
 
 /// Puts `ask` to the owner for `web`'s session, and waits for them as the
 /// session does: `None` once they approved it, the approval used. The same
 /// use already approved and not used is used now. Otherwise what the agent
-/// is told, as for a site: `site`'s.
+/// is told, as for the site it's for: that it's blocked, when the owner
+/// blocked that as it waited.
 fn owner_approves(
     config: &Config,
+    keys: &dyn OpensStores,
     web: &WebSession,
     ask: SignedAsk,
-    site: &str,
 ) -> Option<BrowserResult> {
     let board = crate::approval_board::board(config);
+    let site = WebUrl::parse(&ask.site).ok();
     let approved = board
         .approvals()
         .find(web.task(), &ask.action, State::Approved);
-    let id = if let Some(id) = approved {
-        id
-    } else {
-        let now = hatchling_scheduler::Timestamp::now().as_second();
-        let requested = match board.propose_signed(ask, web.task(), now) {
-            Ok(requested) => requested,
-            Err(Refusal::Denied) => {
-                return Some(BrowserResult::Denied {
-                    site: site.to_owned(),
-                });
-            }
-            Err(
-                refusal @ (Refusal::Paused
-                | Refusal::QueueFull
-                | Refusal::Unfrozen(_)
-                | Refusal::Entropy
-                | Refusal::NotWaiting),
-            ) => {
-                return Some(BrowserResult::Unasked {
-                    reason: crate::approval_board::refused_as(&refusal),
-                });
-            }
-        };
-        if let Err(answer) = crate::web_ops::decided(&board, &requested.id, site, web.wait()) {
-            return Some(from_web(answer));
-        }
-        requested.id
+    let id = approved.map_or_else(|| ask_signed(config, &board, web, ask), Ok);
+    if let Some(why) = site.and_then(|site| blocked(config, keys, &site)) {
+        return Some(why);
+    }
+    let id = match id {
+        Ok(id) => id,
+        Err(answer) => return Some(*answer),
     };
     let Some((_, claim)) = board.approvals().claim(&id) else {
         return Some(refused(crate::web_ops::APPROVAL_GONE));
     };
     claim.succeeded();
     None
+}
+
+/// Puts `ask` to the owner for `web`'s session, and waits for them as the
+/// session does: the approved request's id, or what the agent is told. One
+/// for a page the browser can't say the site of is asked as it is.
+fn ask_signed(
+    config: &Config,
+    board: &crate::approval_board::Board,
+    web: &WebSession,
+    ask: SignedAsk,
+) -> Result<String, Box<BrowserResult>> {
+    let site = ask.site.clone();
+    let now = hatchling_scheduler::Timestamp::now().as_second();
+    let propose = || board.propose_signed(ask, web.task(), now);
+    let proposed = match WebUrl::parse(&site) {
+        Ok(url) => crate::site_blocks::asking(config, url.origin().host(), propose)
+            .map_err(|why| Box::new(refused(why)))?,
+        Err(_) => propose(),
+    };
+    let requested = proposed.map_err(|refusal| {
+        Box::new(match refusal {
+            Refusal::Denied => BrowserResult::Denied { site: site.clone() },
+            refusal @ (Refusal::Paused
+            | Refusal::QueueFull
+            | Refusal::Unfrozen(_)
+            | Refusal::Entropy
+            | Refusal::NotWaiting) => BrowserResult::Unasked {
+                reason: crate::approval_board::refused_as(&refusal),
+            },
+        })
+    })?;
+    crate::web_ops::decided(board, &requested.id, &site, web.wait())
+        .map_err(|answer| Box::new(from_web(answer)))?;
+    Ok(requested.id)
 }
 
 /// A site's approval, as the browser's agent is told it.
@@ -2410,11 +2556,17 @@ mod tests {
     /// A session of the task `task` that never waits for the owner, and a
     /// browser started by `fake`.
     fn session(task: &str, fake: &Fake) -> (WebSession, BrowserSession) {
+        session_under(&crate::api_auth::tests::owner_config(None), task, fake)
+    }
+
+    /// [`session`], as the broker makes one under `config`: its browser's
+    /// sites are under those the owner blocked.
+    fn session_under(config: &Config, task: &str, fake: &Fake) -> (WebSession, BrowserSession) {
         let fetcher: crate::web_ops::Fetcher =
             Arc::new(|_| Err(hatchling_egress::web::FetchError::Failed));
         (
             WebSession::with(task, Duration::ZERO, Duration::from_secs(5), fetcher),
-            BrowserSession::new(Some(Arc::new(fake.clone()))),
+            BrowserSession::new(config, Some(Arc::new(fake.clone()))),
         )
     }
 
@@ -4423,7 +4575,7 @@ mod tests {
         let fetcher: crate::web_ops::Fetcher =
             Arc::new(|_| Err(hatchling_egress::web::FetchError::Failed));
         let mut web = WebSession::with("t", Duration::ZERO, Duration::from_secs(5), fetcher);
-        let mut browser = BrowserSession::new(None);
+        let mut browser = BrowserSession::new(&config, None);
         for op in [
             open("https://a.example/"),
             BrowserOp::Read {},
@@ -5048,7 +5200,7 @@ mod tests {
         let scratch = crate::api_auth::tests::scratch("browser-revoke-order");
         let mut config = web_config("browser-revoke-order");
         config.web.grants = scratch.0.join("sites");
-        let mut browser = BrowserSession::new(None);
+        let mut browser = BrowserSession::new(&config, None);
         assert_eq!(browser.revokes_taken(&config), None, "joined");
         for site in [
             "before.example:443",
@@ -5086,6 +5238,292 @@ mod tests {
         );
         assert!(browser.sites.holds("signed.example:443"), "the profile's");
         assert_eq!(browser.visit.as_deref(), Some("signed.example:443"));
+    }
+
+    /// What the agent is told of a site the owner blocked.
+    fn blocked_answer() -> BrowserResult {
+        refused(crate::site_blocks::OWNER_BLOCKED)
+    }
+
+    /// WO-077: a blocked site isn't opened, or asked for, from a page of
+    /// another: no card, no browser started for it, and the same words at
+    /// each way in. A page's site blocked isn't among those to ask for.
+    #[test]
+    fn a_blocked_site_isnt_opened_or_asked_for() {
+        use crate::site_blocks::tests::blocks;
+        let scratch = crate::api_auth::tests::scratch("browser-block");
+        let mut config = web_config("browser-block");
+        config.web.grants = scratch.0.join("sites");
+        config.web.refused = vec![String::from("shut.example")];
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        let cards = watch_cards(&config);
+        let fake = Fake::default();
+        blocks(&config, keys.as_ref(), "https://shop.example");
+        let sessions = session_under(&config, "t", &fake);
+        let (sessions, answer) =
+            ask_keyed(&config, &keys, sessions, &open("https://m.shop.example/"));
+        assert_eq!(answer, blocked_answer());
+        assert!(cards.after(None).is_empty(), "no card");
+        assert!(fake.log.lock().unwrap().started.is_empty(), "no browser");
+        let (sessions, _) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (mut sessions, answer) =
+            ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        assert_eq!(answer, page("https://a.example/"));
+        let sent = cards.after(None).len();
+        for site in ["shop.example:443", "cdn.example:443", "shut.example:443"] {
+            assert!(!sessions.1.sites().admit(site));
+        }
+        assert_eq!(
+            sessions.1.sites().refused(),
+            ["cdn.example:443", "shut.example:443"]
+        );
+        blocks(&config, keys.as_ref(), "https://cdn.example");
+        assert_eq!(sessions.1.sites().refused(), ["shut.example:443"]);
+        blocks(&config, keys.as_ref(), "https://shut.example");
+        for (site, expected) in [
+            ("shop.example:443", blocked_answer()),
+            ("m.shop.example:443", blocked_answer()),
+            ("shop.example", blocked_answer()),
+            ("cdn.example:443", blocked_answer()),
+            (
+                "shut.example:443",
+                refused(
+                    "only a site the browser was refused can be asked for: open a page with browser_open",
+                ),
+            ),
+        ] {
+            let answer;
+            (sessions, answer) = ask_keyed(&config, &keys, sessions, &allow(site));
+            assert_eq!(answer, expected, "{site}");
+        }
+        assert_eq!(cards.after(None).len(), sent, "no card");
+        assert!(sessions.1.is_open(), "the page of another site stays");
+    }
+
+    /// A block reaches a running browser at once: what its proxy holds, its
+    /// page, closed, and what the visit held. Lifted, the page is asked for.
+    #[test]
+    fn a_block_reaches_a_running_browser() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        let scratch = crate::api_auth::tests::scratch("browser-block-running");
+        let mut config = web_config("browser-block-running");
+        config.web.grants = scratch.0.join("sites");
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        let fake = Fake::default();
+        let sessions = session_under(&config, "t", &fake);
+        let (sessions, _) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (sessions, _) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        assert!(!sessions.1.sites().admit("img.cdn.example:443"));
+        let (sessions, _) = ask_keyed(&config, &keys, sessions, &allow("img.cdn.example:443"));
+        owner_decides(&config, "t", "https://img.cdn.example", Decision::Approve);
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &allow("img.cdn.example:443"));
+        assert!(
+            matches!(answer, BrowserResult::Allowed { .. }),
+            "{answer:?}"
+        );
+        blocks(&config, keys.as_ref(), "https://cdn.example");
+        assert!(!sessions.1.sites().holds("img.cdn.example:443"), "at once");
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+        assert!(matches!(answer, BrowserResult::Page { .. }), "{answer:?}");
+        assert!(!sessions.1.once.contains("img.cdn.example:443"));
+        lifts(&config, keys.as_ref(), "cdn.example");
+        assert!(!sessions.1.sites().holds("img.cdn.example:443"), "lifted");
+        blocks(&config, keys.as_ref(), "https://a.example");
+        assert!(!sessions.1.sites().holds("a.example:443"), "at once");
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &BrowserOp::Read {});
+        let closed = matches!(&answer, BrowserResult::Refused { reason } if reason.starts_with(crate::site_blocks::OWNER_BLOCKED) && reason.contains("was closed"));
+        assert!(closed, "{answer:?}");
+        assert!(!sessions.1.is_open());
+        lifts(&config, keys.as_ref(), "a.example");
+        let (_, answer) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        let asked =
+            matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://a.example");
+        assert!(asked, "{answer:?}");
+    }
+
+    /// Blocked as its page opens, the page isn't given, and the browser on it
+    /// is closed as the op ends.
+    #[test]
+    fn a_site_blocked_as_its_page_opens_isnt_shown() {
+        let scratch = crate::api_auth::tests::scratch("browser-block-during");
+        let mut config = web_config("browser-block-during");
+        config.web.grants = scratch.0.join("sites");
+        let keys = Arc::new(MasterKey::generate().unwrap());
+        let fake = Fake::default();
+        let sessions = session_under(&config, "t", &fake);
+        let (sessions, _) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (during, blocking) = (config.clone(), Arc::clone(&keys));
+        *fake.on_start.lock().unwrap() = Some(Box::new(move || {
+            crate::site_blocks::tests::blocks(&during, blocking.as_ref(), "https://a.example");
+        }));
+        let (sessions, answer) = ask_keyed(&config, &keys, sessions, &open("https://a.example/"));
+        assert_eq!(answer, blocked_answer());
+        assert!(!sessions.1.is_open(), "closed as the op ended");
+    }
+
+    /// A signed-in profile's own site, blocked, is refused like any other,
+    /// though the profile was allowed: the browser on its page is closed, its
+    /// other site stays, and once it's lifted the profile is asked about
+    /// again before that site is opened.
+    #[test]
+    fn a_signed_in_profiles_site_is_blocked_like_any_other() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        let (mut config, scratch, keys, profile) = profiled(
+            "block-profile",
+            &["a.example:443", "idp.example:443"],
+            vec![cookie("a.example", "sid")],
+        );
+        config.web.grants = scratch.0.join("sites");
+        let fake = Fake::default();
+        let (mut web, mut browser) = session_under(&config, "t", &fake);
+        let mut goes = |browser: &mut BrowserSession, url: &str| {
+            as_owner_allows(&config, &keys, &mut web, browser, &open(url))
+        };
+        assert_eq!(
+            goes(&mut browser, "https://a.example/"),
+            page("https://a.example/")
+        );
+        assert!(browser.sites().holds("idp.example:443"));
+        blocks(&config, &keys, "https://idp.example");
+        assert!(!browser.sites().holds("idp.example:443"), "at once");
+        assert_eq!(goes(&mut browser, "https://idp.example/"), blocked_answer());
+        assert_eq!(
+            goes(&mut browser, "https://a.example/next"),
+            page("https://a.example/next")
+        );
+        assert!(!browser.sites().holds("idp.example:443"));
+        lifts(&config, &keys, "idp.example");
+        assert_eq!(
+            goes(&mut browser, "https://a.example/more"),
+            page("https://a.example/more")
+        );
+        assert!(
+            !browser.sites().holds("idp.example:443"),
+            "lifting gives nothing back"
+        );
+        let (mut other_web, _) = session_under(&config, "t", &fake);
+        let answer = handle_browser_op(
+            &config,
+            &keys,
+            &mut other_web,
+            &mut browser,
+            &open("https://idp.example/"),
+        );
+        assert!(
+            matches!(&answer, BrowserResult::Waiting { site, .. } if site == "https://idp.example"),
+            "asked again: {answer:?}"
+        );
+        assert_eq!(
+            goes(&mut browser, "https://idp.example/"),
+            page("https://idp.example/")
+        );
+        assert!(browser.sites().holds("idp.example:443"));
+        assert_eq!(browser.profile.as_deref(), Some(profile.id.as_str()));
+        blocks(&config, &keys, "https://idp.example");
+        let answer = handle_browser_op(
+            &config,
+            &keys,
+            &mut other_web,
+            &mut browser,
+            &BrowserOp::Read {},
+        );
+        let closed =
+            matches!(&answer, BrowserResult::Refused { reason } if reason.contains("was closed"));
+        assert!(closed, "{answer:?}");
+        assert!(!browser.is_open());
+    }
+
+    /// A browser moved to another profile, with a new set of sites, still
+    /// refuses what's blocked.
+    #[test]
+    fn a_new_profiles_browser_still_refuses_what_is_blocked() {
+        let (mut config, scratch, keys, _) = profiled(
+            "block-switch",
+            &["a.example:443", "idp.example:443"],
+            vec![cookie("a.example", "sid")],
+        );
+        config.web.grants = scratch.0.join("sites");
+        crate::site_blocks::tests::blocks(&config, &keys, "https://idp.example");
+        let fake = Fake::default();
+        let (mut web, mut browser) = session_under(&config, "t", &fake);
+        let opened = as_owner_allows(
+            &config,
+            &keys,
+            &mut web,
+            &mut browser,
+            &open("https://a.example/"),
+        );
+        assert_eq!(opened, page("https://a.example/"));
+        assert!(browser.profile.is_some(), "its own browser, a new set");
+        assert!(!browser.sites().holds("idp.example:443"));
+        browser.sites().grant("idp.example:443");
+        assert!(!browser.sites().admit("idp.example:443"));
+        assert!(browser.sites().refused().is_empty(), "not one to ask for");
+    }
+
+    /// An ask to browse signed in, or to act there, waiting as its site is
+    /// blocked, is decided no; one for the profile's other site isn't.
+    #[test]
+    fn a_block_answers_a_signed_in_ask_for_its_site() {
+        let (mut config, scratch, keys, _) = profiled(
+            "block-signed-ask",
+            &["a.example:443", "idp.example:443"],
+            Vec::new(),
+        );
+        config.web.grants = scratch.0.join("sites");
+        let fake = Fake::default();
+        let board = crate::approval_board::board(&config);
+        for (task, url) in [
+            ("t-a", "https://a.example/"),
+            ("t-idp", "https://idp.example/"),
+        ] {
+            let (mut web, mut browser) = session_under(&config, task, &fake);
+            let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &open(url));
+            assert!(
+                matches!(answer, BrowserResult::Waiting { .. }),
+                "{answer:?}"
+            );
+        }
+        let (mut web, mut browser) = session_under(&config, "t-act", &fake);
+        page_with(&fake, "https://a.example/", &[(1, "button", "Buy")]);
+        let act = BrowserOp::Act {
+            element: 1,
+            action: PageAction::Click,
+        };
+        as_owner_allows(
+            &config,
+            &keys,
+            &mut web,
+            &mut browser,
+            &open("https://a.example/"),
+        );
+        let answer = handle_browser_op(&config, &keys, &mut web, &mut browser, &act);
+        assert!(
+            matches!(answer, BrowserResult::Waiting { .. }),
+            "{answer:?}"
+        );
+        crate::site_blocks::tests::blocks(&config, &keys, "https://a.example");
+        let state = |task: &str, state| {
+            board
+                .approvals()
+                .find_run(task, state, |run| {
+                    matches!(run, crate::approval_board::Approved::Signed(_))
+                })
+                .is_some()
+        };
+        assert!(state("t-a", State::Denied) && !state("t-a", State::Pending));
+        assert!(state("t-act", State::Denied) && !state("t-act", State::Pending));
+        assert!(state("t-idp", State::Pending), "another site's");
+        let ask = browser
+            .act_ask("p", 1, &PageAction::Click)
+            .expect("an act to ask for");
+        assert_eq!(ask.site, "https://a.example");
+        let answer = owner_approves(&config, &keys, &web, ask);
+        assert_eq!(answer, Some(blocked_answer()), "nor asked now");
+        assert!(!state("t-act", State::Pending));
     }
 
     fn allow(site: &str) -> BrowserOp {

@@ -332,8 +332,8 @@ impl WebSession {
         self.sites.contains_key(site)
     }
 
-    /// Lets go of every site the owner revoked since the session held it,
-    /// joining `config`'s revokes first if it hasn't. The number of the
+    /// Lets go of every site the owner revoked or blocked since the session
+    /// held it, joining `config`'s revokes first if it hasn't. The number of the
     /// latest revoke, read before: what's allowed from here on saw it.
     fn revokes_taken(&mut self, config: &Config) -> u64 {
         if self.reach.is_none() {
@@ -344,6 +344,12 @@ impl WebSession {
             for (site, number) in reach.take() {
                 self.sites.retain(|origin, held| {
                     origin.to_string() != site || !crate::grant_reach::reaches(*held, number)
+                });
+            }
+            for (host, number) in reach.take_blocked() {
+                self.sites.retain(|origin, held| {
+                    !crate::site_blocks::is_or_under(origin.host(), &host)
+                        || !crate::grant_reach::reaches(*held, number)
                 });
             }
         }
@@ -533,10 +539,20 @@ fn fetch(
     if let Some(reason) = held_secret_in_address(config, keys, web, &url) {
         return refused(reason);
     }
+    if let Some(why) = blocked(config, keys, &url) {
+        return why;
+    }
     if let Err(answer) = allow(config, keys, web, &url, reason, false) {
         return answer;
     }
-    read(web, url)
+    read(config, keys, web, url)
+}
+
+/// What the agent is told of `url`'s site if the owner blocked it
+/// ([`crate::site_blocks`]): `None` when they haven't.
+fn blocked(config: &Config, keys: &dyn OpensStores, url: &WebUrl) -> Option<WebResult> {
+    crate::site_blocks::look(config, keys, url.origin().host())
+        .map(|why| refused(String::from(why)))
 }
 
 /// What a grant covered for a session: how many requests, and the
@@ -629,7 +645,8 @@ fn ends_at(
 /// session, or always. Otherwise what the agent is told.
 ///
 /// `Ok` says what allowed it ([`Yes`]). Every site the owner revoked is let
-/// go first.
+/// go first. The caller has looked whether they blocked it; it's looked at
+/// again after the owner's wait, and a block is the answer over a yes.
 ///
 /// Approved once, it's `url` the owner was shown and allowed: another page
 /// on the site is asked about again. `visit` asks for the agent's browser,
@@ -707,10 +724,16 @@ pub(crate) fn allow(
                 tracing::info!(%site, "a site that points inside the network was refused before the owner was asked");
                 return Err(refused(String::from(INSIDE)));
             }
-            ask_owner(&board, web, url, reason, &site, standing, visit)
+            ask_owner(config, web, url, reason, &site, standing, visit)
         },
         Ok,
-    )?;
+    );
+    // Blocked as it waited, the ask was decided no: the agent hears that
+    // it's blocked, as at every other way in.
+    if let Some(why) = blocked(config, keys, url) {
+        return Err(why);
+    }
+    let id = id?;
     let decision = board
         .approvals()
         .get(&id)
@@ -749,19 +772,16 @@ pub(crate) fn allow(
 fn inside(url: &WebUrl) -> bool {
     let host = url.origin().host();
     !host.contains('.')
-        || INSIDE_NAMES.iter().any(|name| {
-            host == *name
-                || host
-                    .strip_suffix(name)
-                    .is_some_and(|under| under.ends_with('.'))
-        })
+        || INSIDE_NAMES
+            .iter()
+            .any(|name| crate::site_blocks::is_or_under(host, name))
 }
 
 /// Puts `site` to the owner for `web`'s session, which asks to read `url`
 /// for `reason`, and waits for the decision as long as the session does:
 /// the approved request's id, or what the agent is told.
 fn ask_owner(
-    board: &Board,
+    config: &Config,
     web: &WebSession,
     url: &WebUrl,
     reason: &str,
@@ -769,36 +789,36 @@ fn ask_owner(
     standing: bool,
     visit: bool,
 ) -> Result<String, WebResult> {
+    let board = board(config);
     let now = Timestamp::now().as_second();
     let before = web.before.shown();
-    let requested = board
-        .propose_site(
-            &SiteAsk {
-                site,
-                url: &url.to_string(),
-                reason,
-                led: web.led_to(url),
-                standing,
-                visit,
-                warning: crate::warnings::site_warning(url),
-                before: before.as_deref(),
-            },
-            &web.task,
-            now,
-        )
-        .map_err(|refusal| match refusal {
-            Refusal::Denied => WebResult::Denied {
-                site: site.to_owned(),
-            },
-            refusal @ (Refusal::Paused
-            | Refusal::QueueFull
-            | Refusal::Unfrozen(_)
-            | Refusal::Entropy
-            | Refusal::NotWaiting) => WebResult::Unasked {
-                reason: refused_as(&refusal),
-            },
-        })?;
-    decided(board, &requested.id, site, web.wait)?;
+    let ask = SiteAsk {
+        site,
+        url: &url.to_string(),
+        reason,
+        led: web.led_to(url),
+        standing,
+        visit,
+        warning: crate::warnings::site_warning(url),
+        before: before.as_deref(),
+    };
+    let requested = crate::site_blocks::asking(config, url.origin().host(), || {
+        board.propose_site(&ask, &web.task, now)
+    })
+    .map_err(|why| refused(String::from(why)))?
+    .map_err(|refusal| match refusal {
+        Refusal::Denied => WebResult::Denied {
+            site: site.to_owned(),
+        },
+        refusal @ (Refusal::Paused
+        | Refusal::QueueFull
+        | Refusal::Unfrozen(_)
+        | Refusal::Entropy
+        | Refusal::NotWaiting) => WebResult::Unasked {
+            reason: refused_as(&refusal),
+        },
+    })?;
+    decided(&board, &requested.id, site, web.wait)?;
     Ok(requested.id)
 }
 
@@ -850,14 +870,19 @@ pub(crate) fn decided(
 }
 
 /// Reads `url`, following redirects on its site, within the session's
-/// deadline.
-fn read(web: &WebSession, mut url: WebUrl) -> WebResult {
+/// deadline. Nothing more is asked of a site the owner blocks meanwhile, and
+/// what it answered isn't given.
+fn read(config: &Config, keys: &dyn OpensStores, web: &WebSession, mut url: WebUrl) -> WebResult {
     let Some(fetcher) = web.fetcher.clone() else {
         return WebResult::Off;
     };
     let until = Instant::now() + web.deadline;
     for _ in 0..=MAX_REDIRECTS {
-        match bounded(&fetcher, &url, until) {
+        let answer = bounded(&fetcher, &url, until);
+        if let Some(why) = blocked(config, keys, &url) {
+            return why;
+        }
+        match answer {
             Ok(Fetched::Page(page)) => {
                 return WebResult::Page {
                     url: page.url.to_string(),
@@ -1693,14 +1718,22 @@ pub(crate) mod tests {
         let (fetcher, _) = scripted(Vec::new());
         let web = unattended("t", &fetcher);
         let url = WebUrl::parse("https://a.example/x").unwrap();
-        let waiting = ask_owner(&board, &web, &url, "why", "https://a.example", false, false);
+        let waiting = ask_owner(
+            &config,
+            &web,
+            &url,
+            "why",
+            "https://a.example",
+            false,
+            false,
+        );
         let Err(WebResult::Waiting { request, .. }) = waiting else {
             unreachable!("{waiting:?}");
         };
         let other = WebUrl::parse("https://b.example/").unwrap();
         assert_eq!(
             ask_owner(
-                &board,
+                &config,
                 &web,
                 &other,
                 "why",
@@ -1724,13 +1757,21 @@ pub(crate) mod tests {
             )
             .unwrap();
         assert_eq!(
-            ask_owner(&board, &web, &url, "why", "https://a.example", false, false),
+            ask_owner(
+                &config,
+                &web,
+                &url,
+                "why",
+                "https://a.example",
+                false,
+                false
+            ),
             Err(WebResult::Denied {
                 site: String::from("https://a.example")
             })
         );
-        let owner = web_config("ask-yes");
-        let board = crate::approval_board::board(&owner);
+        let config = web_config("ask-yes");
+        let owner = config.clone();
         std::thread::spawn(move || {
             for _ in 0..100 {
                 if board_has_pending(&owner, "t2", "https://a.example") {
@@ -1747,7 +1788,7 @@ pub(crate) mod tests {
             fetcher,
         );
         let approved = ask_owner(
-            &board,
+            &config,
             &attended,
             &url,
             "why",
@@ -2218,6 +2259,268 @@ pub(crate) mod tests {
         assert!(waiting(&answer, "https://a.example"), "let go: {answer:?}");
         assert!(!web.holds(&origin("https://a.example/")));
         assert_eq!(asked.lock().unwrap().len(), 1, "nothing read after");
+    }
+
+    /// What the agent is told of a site the owner blocked.
+    fn blocked_answer() -> WebResult {
+        refused(String::from(crate::site_blocks::OWNER_BLOCKED))
+    }
+
+    /// WO-077: a blocked site is refused before the owner is asked, and so is
+    /// every name under it, on every port: no card, nothing fetched. Lifted,
+    /// it's asked for again.
+    #[test]
+    fn a_blocked_site_is_refused_unasked_until_its_lifted() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        let (mut config, scratch, master) = search_config("block-unasked", None);
+        config.web.grants = scratch.0.join("sites");
+        let (fetcher, asked) = scripted(vec![page("https://shop.example/a", "1")]);
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        blocks(&config, &master, "https://www.shop.example");
+        let mut web = unattended("t", &fetcher);
+        for url in [
+            "https://shop.example/a",
+            "https://www.shop.example/a",
+            "https://m.shop.example/a",
+            "https://shop.example:8443/a",
+        ] {
+            let answer = handle_web_op(&config, &master, &mut web, &fetch(url));
+            assert_eq!(answer, blocked_answer(), "{url}");
+        }
+        assert!(bus.after(None).is_empty(), "no card");
+        assert!(asked.lock().unwrap().is_empty(), "nothing fetched");
+        let answer = handle_web_op(
+            &config,
+            &master,
+            &mut web,
+            &fetch("https://notshop.example/"),
+        );
+        assert!(waiting(&answer, "https://notshop.example"), "{answer:?}");
+        assert_eq!(
+            lifts(&config, &master, "shop.example"),
+            GrantResult::Unblocked
+        );
+        let mut next = unattended("t2", &fetcher);
+        let answer = handle_web_op(
+            &config,
+            &master,
+            &mut next,
+            &fetch("https://shop.example/a"),
+        );
+        assert!(waiting(&answer, "https://shop.example"), "{answer:?}");
+    }
+
+    /// An address with a kept secret in it still ends the run, blocked or
+    /// not, and the operator's no is heard before the owner's.
+    #[test]
+    fn a_secret_in_a_blocked_sites_address_still_ends_the_run() {
+        let (mut config, scratch, master) = search_config("block-secret", None);
+        config.channel_accounts = vec![crate::ChannelAccountSpec {
+            channel: String::from("mail"),
+            label: String::from("work"),
+            secret: "token".parse().unwrap(),
+        }];
+        SealedVault::open(&config.vault.root, &master)
+            .unwrap()
+            .store(
+                &"token".parse().unwrap(),
+                &Secret::new(b"hunter2-sesame".to_vec()).unwrap(),
+            )
+            .unwrap();
+        config.web.grants = scratch.0.join("sites");
+        config.web.refused = vec![String::from("shut.example")];
+        for site in ["https://shop.example", "https://shut.example"] {
+            crate::site_blocks::tests::blocks(&config, &master, site);
+        }
+        let (fetcher, _) = scripted(Vec::new());
+        let hit = HeldHit::default();
+        let mut web = unattended("t", &fetcher).in_run(hit.clone());
+        let answer = handle_web_op(&config, &master, &mut web, &fetch("https://shut.example/"));
+        assert_eq!(answer, refused(String::from(OPERATOR_REFUSES)));
+        let answer = handle_web_op(&config, &master, &mut web, &fetch("https://shop.example/"));
+        assert_eq!(answer, blocked_answer());
+        assert_eq!(hit.seen(), None);
+        let url = "https://shop.example/c?d=hunter2-sesame";
+        let answer = handle_web_op(&config, &master, &mut web, &fetch(url));
+        let held =
+            matches!(&answer, WebResult::Refused { reason } if reason.contains("holds a secret"));
+        assert!(held, "not refused as such");
+        assert_eq!(hit.seen(), Some(SentTo::Website));
+    }
+
+    /// A block answers what waits for it, from any run: each ask is a no of
+    /// the owner's on every device and in the list of decisions, a yes not
+    /// yet used isn't used, and a site held for a task is let go. Another
+    /// site's ask still waits.
+    #[test]
+    fn a_block_answers_what_waits_and_takes_back_what_wasnt_used() {
+        use hatchling_core::ui::UiEventBody;
+        let (mut config, scratch, master) = search_config("block-waiting", None);
+        config.web.grants = scratch.0.join("sites");
+        let decisions = scratch.0.join("decisions");
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        board(&config).attach(Arc::clone(&bus));
+        board(&config).keep_decisions(decisions.clone());
+        let (fetcher, asked) = scripted(vec![
+            page("https://shop.example/", "1"),
+            page("https://shop.example/two", "2"),
+        ]);
+        let mut sessions: Vec<WebSession> = ["t-held", "t-yes", "t-waits", "t-other"]
+            .into_iter()
+            .map(|task| unattended(task, &fetcher))
+            .collect();
+        let urls = [
+            "https://shop.example/",
+            "https://shop.example/",
+            "https://m.shop.example/",
+            "https://other.example/",
+        ];
+        for (web, url) in sessions.iter_mut().zip(urls) {
+            let answer = handle_web_op(&config, &master, web, &fetch(url));
+            assert!(matches!(answer, WebResult::Waiting { .. }), "{answer:?}");
+        }
+        owner_decides(
+            &config,
+            "t-held",
+            "https://shop.example",
+            Decision::ApproveSession,
+        );
+        let held = sessions.first_mut().unwrap();
+        let answer = handle_web_op(&config, &master, held, &fetch("https://shop.example/"));
+        assert!(matches!(answer, WebResult::Page { .. }), "{answer:?}");
+        owner_decides(&config, "t-yes", "https://shop.example", Decision::Approve);
+        let waits = board(&config)
+            .approvals()
+            .find_run("t-waits", State::Pending, |_| true)
+            .unwrap();
+        crate::site_blocks::tests::blocks(&config, &master, "https://shop.example");
+        let request = board(&config).approvals().get(&waits).unwrap();
+        assert_eq!(
+            (request.state, request.decision),
+            (State::Denied, Some(Decision::Deny))
+        );
+        let told = bus.after(None).into_iter().any(|event| {
+            matches!(event.body, UiEventBody::ConfirmationDecided { confirmation_id, decision: Decision::Deny, .. } if confirmation_id == waits)
+        });
+        assert!(told, "on every device");
+        let last = crate::decisions::list(&decisions);
+        assert!(
+            last.iter()
+                .any(|kept| kept.confirmation_id == waits && kept.decision == Decision::Deny),
+            "{last:?}"
+        );
+        let approvals = board(&config);
+        assert!(
+            approvals
+                .approvals()
+                .find_run("t-yes", State::Withdrawn, |_| true)
+                .is_some(),
+            "a yes not used"
+        );
+        assert!(board_has_pending(
+            &config,
+            "t-other",
+            "https://other.example"
+        ));
+        for (web, url) in sessions.iter_mut().zip([
+            "https://shop.example/two",
+            "https://shop.example/",
+            "https://m.shop.example/",
+        ]) {
+            let answer = handle_web_op(&config, &master, web, &fetch(url));
+            assert_eq!(answer, blocked_answer(), "{url}");
+            assert!(!web.holds(&origin("https://shop.example/")));
+        }
+        assert_eq!(asked.lock().unwrap().len(), 1, "read before the block");
+        // Lifted, the same runs ask again: the block's no is forgotten, and
+        // the yes and the hold it took are gone.
+        crate::site_blocks::tests::lifts(&config, &master, "shop.example");
+        let waits = sessions.get_mut(2).unwrap();
+        let answer = handle_web_op(&config, &master, waits, &fetch("https://m.shop.example/"));
+        assert!(waiting(&answer, "https://m.shop.example"), "{answer:?}");
+        let held = sessions.first_mut().unwrap();
+        let answer = handle_web_op(&config, &master, held, &fetch("https://shop.example/"));
+        assert!(waiting(&answer, "https://shop.example"), "{answer:?}");
+    }
+
+    /// A no the owner gave on a card by itself still stands once a block of
+    /// the site is lifted.
+    #[test]
+    fn a_no_on_a_card_outlives_a_block() {
+        let (mut config, scratch, master) = search_config("block-own-no", None);
+        config.web.grants = scratch.0.join("sites");
+        let (fetcher, _) = scripted(Vec::new());
+        let mut web = unattended("t", &fetcher);
+        let answer = handle_web_op(&config, &master, &mut web, &fetch("https://shop.example/"));
+        assert!(waiting(&answer, "https://shop.example"), "{answer:?}");
+        owner_decides(&config, "t", "https://shop.example", Decision::Deny);
+        crate::site_blocks::tests::blocks(&config, &master, "https://shop.example");
+        crate::site_blocks::tests::lifts(&config, &master, "shop.example");
+        let mut next = unattended("t2", &fetcher);
+        let answer = handle_web_op(&config, &master, &mut next, &fetch("https://shop.example/"));
+        assert_eq!(
+            answer,
+            WebResult::Denied {
+                site: String::from("https://shop.example")
+            }
+        );
+    }
+
+    /// A session waiting for the owner hears of a block in the block's words,
+    /// not as a no to its card.
+    #[test]
+    fn a_session_waiting_as_its_site_is_blocked_hears_that() {
+        let (mut config, scratch, master) = search_config("block-while", None);
+        config.web.grants = scratch.0.join("sites");
+        let (fetcher, _) = scripted(Vec::new());
+        let master = Arc::new(master);
+        let (sender, receiver) = mpsc::channel();
+        let (asking, keys) = (config.clone(), Arc::clone(&master));
+        std::thread::spawn(move || {
+            let mut web = WebSession::with(
+                "t",
+                Duration::from_secs(15),
+                Duration::from_secs(5),
+                fetcher,
+            );
+            let answer = handle_web_op(&asking, &*keys, &mut web, &fetch("https://shop.example/"));
+            let _ = sender.send(answer);
+        });
+        let until = Instant::now() + Duration::from_secs(10);
+        while !board_has_pending(&config, "t", "https://shop.example") && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        crate::site_blocks::tests::blocks(&config, &*master, "https://shop.example");
+        let answer = receiver.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(answer, blocked_answer());
+    }
+
+    /// A site blocked while a page of it is read: what it answers isn't
+    /// given, and its redirect isn't followed.
+    #[test]
+    fn a_site_blocked_while_its_read_gives_nothing() {
+        let (mut config, scratch, master) = search_config("block-reading", None);
+        config.web.grants = scratch.0.join("sites");
+        let master = Arc::new(master);
+        let (hops, asked) = scripted(vec![
+            redirect("https://shop.example/", "/next"),
+            page("https://shop.example/next", "2"),
+        ]);
+        let (during, keys) = (config.clone(), Arc::clone(&master));
+        let fetcher: Fetcher = Arc::new(move |url: &WebUrl| {
+            crate::site_blocks::tests::blocks(&during, &*keys, "https://shop.example");
+            hops(url)
+        });
+        crate::site_grants::SiteGrants::of(&config, &*master)
+            .unwrap()
+            .allow("https://shop.example", Timestamp::now().as_second())
+            .unwrap();
+        config.scheduler.root = scratch.0.join("schedules");
+        let mut web = unattended("t", &fetcher);
+        let answer = handle_web_op(&config, &*master, &mut web, &fetch("https://shop.example/"));
+        assert_eq!(answer, blocked_answer());
+        assert_eq!(asked.lock().unwrap().len(), 1, "the redirect not followed");
     }
 
     /// A revoke withdraws every approval to read the site that no session

@@ -168,6 +168,21 @@ fn only_what_the_owner_does_counts_as_being_there() {
     }
 }
 
+/// Blocking a site and lifting a block are the owner's being there; the
+/// app reading the list isn't (WO-077).
+#[test]
+fn blocking_a_site_counts_as_being_there_and_the_list_does_not() {
+    let block = GrantOp::Block {
+        site: String::from("https://shop.example"),
+    };
+    let lift = GrantOp::Unblock {
+        host: String::from("shop.example"),
+    };
+    for (op, there) in [(block, true), (lift, true), (GrantOp::ListBlocked, false)] {
+        assert_eq!(counts(&UiAction::ManageGrants { op }), there);
+    }
+}
+
 /// Seen is kept sealed, at most every ten minutes from one broker: a
 /// sighting sooner isn't written.
 #[test]

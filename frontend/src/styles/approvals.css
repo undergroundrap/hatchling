@@ -43,6 +43,8 @@
 .task-approval-feedback { display: flex; align-items: flex-start; gap: 7px; color: var(--muted); font-size: calc(12px * var(--ui-scale)); margin: 10px 0; overflow-wrap: anywhere; }
 .task-approval-feedback > svg { flex-shrink: 0; margin-top: 2px; }
 .task-approval-feedback.error, .task-approval-feedback.unknown { color: var(--attention); }
+/* Where a block of a site does not hold: read before it is made, so never fine print. */
+.block-limits { margin: 12px 0 0; color: var(--muted); font-size: calc(14px * var(--ui-scale)); line-height: 1.5; }
 /* An answer that reached a closed request: said in the request's place, until dismissed. */
 .task-approval-notice { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 10px 16px; margin-bottom: 8px; font-size: calc(13px * var(--ui-scale)); line-height: 1.45; color: var(--text); }
 .task-approval-notice > .task-approval-feedback { margin: 0 0 4px; }

@@ -28,7 +28,8 @@
 //!
 //! What a `CONNECT` proxy can check is the site and port a tunnel goes to,
 //! never the method, path or body inside it: those are the browser's, in
-//! TLS. Which sites a session holds is the broker's to decide (part 3).
+//! TLS. Which sites a session holds is the broker's to decide (part 3), and
+//! one the owner blocked is never among them (WO-077).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead as _, BufReader, Read, Write};
@@ -41,6 +42,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use hatchling_core::ui::operator::EgressVerdict;
 use hatchling_egress::allowlist::is_internal;
 use hatchling_egress::web::{FetchError, Origin, resolved};
+
+use crate::site_blocks::Blocks;
 
 /// The port of a browser cell's relay, on its own loopback.
 pub const RELAY_PORT: u16 = 8118;
@@ -126,8 +129,20 @@ impl Route {
 /// `CONNECT` only to a site the session holds, before its name is
 /// resolved, and a site revoked loses the tunnels it had open. A site is
 /// `host:port`, as [`Origin::destination`] gives it. Clones share one set.
-#[derive(Debug, Clone, Default)]
+///
+/// Made under the sites the owner blocked ([`Sites::under`]): one of those is
+/// never held, whatever granted it, so this is where a block holds for a
+/// page, a redirect, a frame, a script or the owner's own hands (WO-077).
+#[derive(Debug, Clone)]
 pub struct Sites(Arc<Mutex<Held>>);
+
+/// For tests alone: outside them a set is made under the blocks.
+#[cfg(test)]
+impl Default for Sites {
+    fn default() -> Self {
+        Self::under(None)
+    }
+}
 
 #[derive(Debug, Default)]
 struct Held {
@@ -139,14 +154,26 @@ struct Held {
     sealed: bool,
     /// When each site granted until a time stops being held.
     ends: BTreeMap<String, End>,
+    /// The sites the owner blocked, the broker's one copy; `None` when it
+    /// keeps none.
+    blocks: Option<Arc<Blocks>>,
 }
 
 impl Held {
-    /// Whether `destination` is granted, and its end, if it has one, hasn't
-    /// come.
+    /// Whether `destination` is granted, its end, if it has one, hasn't
+    /// come, and the owner hasn't blocked it.
     fn holds(&self, destination: &str) -> bool {
         self.granted.contains(destination)
             && self.ends.get(destination).is_none_or(|end| !end.come())
+            && !self.blocked(destination)
+    }
+
+    /// Whether the owner blocked `destination`, or which they blocked can't
+    /// be read.
+    fn blocked(&self, destination: &str) -> bool {
+        self.blocks
+            .as_ref()
+            .is_some_and(|blocks| blocks.refuses(destination))
     }
 }
 
@@ -201,15 +228,27 @@ struct Open {
 }
 
 impl Sites {
+    /// An empty set, under the sites the owner blocked: `blocks` is
+    /// [`crate::site_blocks::of`] the broker's settings, `None` only when
+    /// they give no store to keep one in.
+    #[must_use]
+    pub fn under(blocks: Option<Arc<Blocks>>) -> Self {
+        Self(Arc::new(Mutex::new(Held {
+            blocks,
+            ..Held::default()
+        })))
+    }
+
     fn held(&self) -> MutexGuard<'_, Held> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Grants `destination`: no longer one the session was refused. Once
-    /// the sites are sealed, nothing is granted.
+    /// the sites are sealed, nothing is granted, and a site the owner
+    /// blocked never is, so lifting the block gives nothing back.
     pub fn grant(&self, destination: &str) {
         let mut held = self.held();
-        if held.sealed {
+        if held.sealed || held.blocked(destination) {
             return;
         }
         held.refused.remove(destination);
@@ -232,7 +271,7 @@ impl Sites {
     /// every `check`.
     fn grant_until_checking(&self, destination: &str, end: End, check: Duration) {
         let mut held = self.held();
-        if held.sealed {
+        if held.sealed || held.blocked(destination) {
             return;
         }
         held.refused.remove(destination);
@@ -304,13 +343,33 @@ impl Sites {
         Self::revoke_held(self.held(), destination)
     }
 
+    /// Lets go of `host` and every name under it, on every port, as a block
+    /// does (WO-077), and closes every tunnel open to them, both ways: how
+    /// many it closed. They're no longer sites the session was refused
+    /// either, as those are there to be asked for.
+    #[must_use]
+    pub(crate) fn let_go_under(&self, host: &str) -> usize {
+        let mut held = self.held();
+        held.refused
+            .retain(|site| !crate::site_blocks::covers_destination(host, site));
+        Self::let_go_held(held, |site| {
+            crate::site_blocks::covers_destination(host, site)
+        })
+    }
+
     /// [`Sites::revoke`], under the hold `held` already has.
-    fn revoke_held(mut held: MutexGuard<'_, Held>, destination: &str) -> usize {
-        held.granted.remove(destination);
-        held.ends.remove(destination);
+    fn revoke_held(held: MutexGuard<'_, Held>, destination: &str) -> usize {
+        Self::let_go_held(held, |site| site == destination)
+    }
+
+    /// Lets go of each site that `goes`, under the hold `held` already has,
+    /// and closes its tunnels: how many it closed.
+    fn let_go_held(mut held: MutexGuard<'_, Held>, goes: impl Fn(&str) -> bool) -> usize {
+        held.granted.retain(|site| !goes(site));
+        held.ends.retain(|site, _| !goes(site));
         let (closing, kept): (Vec<Open>, Vec<Open>) = std::mem::take(&mut held.open)
             .into_iter()
-            .partition(|open| open.destination == destination);
+            .partition(|open| goes(&open.destination));
         held.open = kept;
         drop(held);
         for open in &closing {
@@ -346,13 +405,14 @@ impl Sites {
     }
 
     /// Whether `destination` is admitted. One that isn't is kept as
-    /// refused, while there's room.
+    /// refused, while there's room, but not one the owner blocked: those
+    /// kept are the ones the agent may ask for.
     pub(crate) fn admit(&self, destination: &str) -> bool {
         let mut held = self.held();
         if held.holds(destination) {
             return true;
         }
-        if held.refused.len() < MAX_REFUSED_SITES {
+        if held.refused.len() < MAX_REFUSED_SITES && !held.blocked(destination) {
             held.refused.insert(destination.to_owned());
         }
         false
@@ -1210,6 +1270,143 @@ mod tests {
             asked.lock().unwrap().as_slice(),
             ["secret-1234.site.test:443"]
         );
+        let _ = proxy.finish();
+    }
+
+    /// WO-077: a site the owner blocks loses its open tunnel, a name under it
+    /// too, and opens no other, whatever grants it: refused before its name
+    /// is looked up, and not kept as one to ask for. Lifted, it's still not
+    /// held. Another site's tunnel goes on.
+    #[test]
+    fn a_blocked_site_loses_its_tunnels_and_opens_none() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        let scratch = crate::api_auth::tests::scratch("proxy-block");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.web.grants = scratch.0.join("sites");
+        let keys = hatchling_vault::MasterKey::generate().unwrap();
+        // Read: until then every site is refused.
+        assert_eq!(crate::site_blocks::look(&config, &keys, "site.test"), None);
+        let sites = Sites::under(crate::site_blocks::of(&config));
+        for name in ["site.test:443", "m.site.test:443", "other.test:443"] {
+            sites.grant(name);
+        }
+        // As a signed-in profile's, which a revoke leaves.
+        let reach = crate::grant_reach::join(&config).unwrap();
+        reach.watch(
+            sites.clone(),
+            BTreeSet::from([String::from("site.test:443")]),
+        );
+        let (site, taken) = echo_site();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let lookups = Arc::clone(&asked);
+        let looked_up = Route::with(
+            move |destination| {
+                lookups.lock().unwrap().push(destination.to_owned());
+                Ok(vec![site])
+            },
+            |_| false,
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let proxy = BrowserProxy::start(
+            listener,
+            "browser-proxy-blocked",
+            looked_up,
+            sites.clone(),
+            Instant::now() + Duration::from_secs(120),
+        );
+        let connect = |host: &str| {
+            ask(
+                addr,
+                format!("CONNECT {host}:443 HTTP/1.1\r\n\r\n").as_bytes(),
+            )
+        };
+        let opened = "HTTP/1.1 200 Connection Established";
+        let mut streams = Vec::new();
+        for host in ["site.test", "m.site.test", "other.test"] {
+            let (status, mut stream) = connect(host);
+            assert_eq!(status, opened, "{host}");
+            stream.write_all(b"ping").unwrap();
+            let mut echoed = [0u8; 4];
+            stream.read_exact(&mut echoed).unwrap();
+            streams.push(stream);
+        }
+        crate::grant_reach::revoke(&config, "https://site.test");
+        assert!(sites.holds("site.test:443"), "a revoke leaves a profile's");
+        blocks(&config, &keys, "https://site.test");
+        for stream in streams.iter_mut().take(2) {
+            let _ = stream.write_all(b"pong");
+            let mut rest = Vec::new();
+            let ended = stream.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "{rest:?}");
+            let quiet = matches!(&ended, Err(error) if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ));
+            assert!(!quiet, "closed, not just quiet: {ended:?}");
+        }
+        let other = streams.last_mut().unwrap();
+        other.write_all(b"more").unwrap();
+        let mut echoed = [0u8; 4];
+        other.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"more", "another site's goes on");
+        let connected = taken.load(Ordering::SeqCst);
+        asked.lock().unwrap().clear();
+        for host in ["site.test", "m.site.test", "new.site.test"] {
+            let destination = format!("{host}:443");
+            sites.grant(&destination);
+            sites.grant_until(
+                &destination,
+                End {
+                    monotonic: Instant::now() + Duration::from_secs(60),
+                    wall: wall_now() + 60,
+                },
+            );
+            assert_eq!(connect(host).0, "HTTP/1.1 403 Forbidden", "{host}");
+        }
+        assert!(asked.lock().unwrap().is_empty(), "never looked up");
+        assert_eq!(taken.load(Ordering::SeqCst), connected, "never reached");
+        assert!(sites.refused().is_empty(), "not ones to ask for");
+        assert_eq!(sites.granted(), ["other.test:443"]);
+        lifts(&config, &keys, "site.test");
+        assert_eq!(connect("site.test").0, "HTTP/1.1 403 Forbidden");
+        assert_eq!(sites.refused(), ["site.test:443"], "one to ask for again");
+        let _ = proxy.finish();
+    }
+
+    /// A block made as a tunnel is opening closes it: the site was held as
+    /// it was asked for, and isn't once it's connected.
+    #[test]
+    fn a_site_blocked_as_its_tunnel_opens_isnt_tunnelled() {
+        let scratch = crate::api_auth::tests::scratch("proxy-block-opening");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.web.grants = scratch.0.join("sites");
+        let keys = Arc::new(hatchling_vault::MasterKey::generate().unwrap());
+        assert_eq!(crate::site_blocks::look(&config, &*keys, "site.test"), None);
+        let sites = Sites::under(crate::site_blocks::of(&config));
+        sites.grant("site.test:443");
+        let (site, _) = echo_site();
+        let blocking = Arc::clone(&keys);
+        let route = Route::with(
+            move |_| {
+                crate::site_blocks::tests::blocks(&config, &*blocking, "https://site.test");
+                Ok(vec![site])
+            },
+            |_| false,
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let proxy = BrowserProxy::start(
+            listener,
+            "browser-proxy-block-opening",
+            route,
+            sites,
+            Instant::now() + Duration::from_secs(120),
+        );
+        let (status, _) = ask(addr, b"CONNECT site.test:443 HTTP/1.1\r\n\r\n");
+        assert_ne!(status, "HTTP/1.1 200 Connection Established");
         let _ = proxy.finish();
     }
 

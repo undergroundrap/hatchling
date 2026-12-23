@@ -12,6 +12,7 @@ import type { SetupPort } from '../session/setup.js';
 import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
+import type { BlockedSitesPort } from '../session/blocked-sites.js';
 import type { RunsPort } from '../session/runs.js';
 import type { MemoryDetailsPort, MemoryKind } from '../session/memory.js';
 import type { GoalsPort } from '../session/goals.js';
@@ -96,6 +97,8 @@ export interface AppContext {
     readonly ideas: IdeasPort | undefined;
     /** What background work may not apply on its own, for the owner to decide, when the app is connected to Hatchling. */
     readonly review: ReviewPort | undefined;
+    /** The sites the owner blocked for good (WO-077): live installs alone. */
+    readonly blocks: BlockedSitesPort | undefined;
     /** What each run's model saw (WO-060): the live app's alone. */
     readonly runs: RunsPort | undefined;
     /** Each kept memory's details, and confirming one, when the app is connected to Hatchling. */

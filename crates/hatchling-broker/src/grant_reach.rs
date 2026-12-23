@@ -23,9 +23,13 @@
 //!
 //! A signed-in profile's sites aren't reached: the owner keeps them with
 //! the profile, which a session holds for its task (slice 3).
+//!
+//! **A block** ([`crate::site_blocks`], WO-077) reaches further ([`block`]): a
+//! host and every name under it, a signed-in profile's sites too, and each
+//! request still waiting for the owner, which is decided no as theirs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -55,14 +59,15 @@ pub const fn reaches(held: u64, revoked: u64) -> bool {
     held < revoked
 }
 
-/// One session's part: the sites revoked since it last took them, each
-/// with its revoke's number, and its browser's proxy, if it has one.
+/// One session's part: the sites revoked and the hosts blocked since it last
+/// took them, each with its number, and its browser's proxy, if it has one.
 #[derive(Debug, Default)]
 pub struct Reach(Mutex<Part>);
 
 #[derive(Debug, Default)]
 struct Part {
     revoked: BTreeMap<String, u64>,
+    blocked: BTreeMap<String, u64>,
     proxy: Option<Proxy>,
 }
 
@@ -86,6 +91,14 @@ impl Reach {
         std::mem::take(&mut self.part().revoked)
     }
 
+    /// The hosts blocked since the session last took them, each with its
+    /// block's number, from the same counter as a revoke's. They're the
+    /// session's to let go now, with every name under them.
+    #[must_use]
+    pub fn take_blocked(&self) -> BTreeMap<String, u64> {
+        std::mem::take(&mut self.part().blocked)
+    }
+
     /// Watches the browser's proxy `sites`, all but those in `kept`, which
     /// a signed-in profile holds: a revoke takes its site from them at once.
     pub fn watch(&self, sites: Sites, kept: BTreeSet<String>) {
@@ -104,6 +117,72 @@ impl Reach {
             }
         }
     }
+}
+
+impl Reach {
+    /// `host` is blocked, numbered `number`: the proxy lets go of it and
+    /// every name under it at once, a signed-in profile's too.
+    fn blocked(&self, host: &str, number: u64) {
+        let mut part = self.part();
+        part.blocked.insert(host.to_owned(), number);
+        if let Some(proxy) = &part.proxy {
+            let closed = proxy.sites.let_go_under(host);
+            tracing::debug!(%host, closed, "a blocked site's tunnels are closed");
+        }
+    }
+}
+
+/// Every running session of the store at `root`, with a new number for what
+/// they're about to be told.
+fn told(root: &Path) -> (Vec<Arc<Reach>>, u64) {
+    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    let number = REVOKES.fetch_add(1, Ordering::SeqCst) + 1;
+    let reached = live
+        .iter()
+        .filter(|(of, _)| of == root)
+        .filter_map(|(_, part)| part.upgrade())
+        .collect();
+    drop(live);
+    (reached, number)
+}
+
+/// Whether `run` is for a site a block of `host` covers: a page to read or
+/// visit there, or a signed-in use of the owner's on one of its pages.
+fn is_for(run: &Approved, host: &str) -> bool {
+    match run {
+        Approved::Site(visit) => crate::site_blocks::covers_site(host, &visit.site),
+        Approved::Signed(using) => crate::site_blocks::covers_site(host, &using.site),
+        Approved::Activation(_) | Approved::Memory(_) | Approved::Schedule(_) => false,
+    }
+}
+
+/// The owner blocked `host` in `config`'s store at `now`, and every way in
+/// refuses it already: every running task lets it go, and every name under
+/// it.
+///
+/// Every running session is told, each browser's proxy at once. Each request
+/// for it waiting for the owner is decided no, as theirs, on every device
+/// and in the list of decisions, and each yes not yet used is withdrawn. How
+/// many sessions it reached.
+pub(crate) fn block(config: &Config, host: &str, now: i64) -> usize {
+    let Some(root) = root(config) else {
+        return 0;
+    };
+    let (reached, number) = told(&root);
+    for reach in &reached {
+        reach.blocked(host, number);
+    }
+    let board = crate::approval_board::board(config);
+    let denied = board.block(host, |run| is_for(run, host), now);
+    let withdrawn = board.approvals().withdraw_approved(|run| is_for(run, host));
+    tracing::info!(
+        %host,
+        denied,
+        withdrawn,
+        sessions = reached.len(),
+        "a block reached the running tasks"
+    );
+    reached.len()
 }
 
 /// The store of grants `config`'s revokes come from; `None` when the
@@ -147,14 +226,7 @@ pub fn revoke(config: &Config, site: &str) -> usize {
         .approvals()
         .withdraw_approved(|run| matches!(run, Approved::Site(visit) if visit.site == site));
     let destination = url.origin().destination();
-    let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
-    let number = REVOKES.fetch_add(1, Ordering::SeqCst) + 1;
-    let reached: Vec<Arc<Reach>> = live
-        .iter()
-        .filter(|(of, _)| *of == root)
-        .filter_map(|(_, part)| part.upgrade())
-        .collect();
-    drop(live);
+    let (reached, number) = told(&root);
     for reach in &reached {
         reach.revoked(site, &destination, number);
     }
@@ -186,6 +258,33 @@ mod tests {
         assert!(reaches(4, 5));
         assert!(!reaches(5, 5), "a hold that saw the revoke");
         assert!(!reaches(6, 5));
+    }
+
+    /// A block tells every session of its store the host, numbered as a
+    /// revoke is, and nobody else.
+    #[test]
+    fn a_block_is_told_to_every_session_of_the_store() {
+        let (config, _scratch) = kept_in("block-told");
+        let (other, _other_scratch) = kept_in("block-other");
+        let one = join(&config).unwrap();
+        let two = join(&config).unwrap();
+        let elsewhere = join(&other).unwrap();
+        let before = seen();
+        assert_eq!(block(&config, "shop.example", 1), 2);
+        for reach in [&one, &two] {
+            assert!(reach.take().is_empty(), "not a revoke");
+            let taken = reach.take_blocked();
+            assert_eq!(taken.len(), 1);
+            assert!(
+                taken
+                    .get("shop.example")
+                    .is_some_and(|number| reaches(before, *number))
+            );
+            assert!(reach.take_blocked().is_empty(), "taken once");
+        }
+        assert!(elsewhere.take_blocked().is_empty(), "another store's");
+        let off = crate::api_auth::tests::owner_config(None);
+        assert_eq!(block(&off, "shop.example", 1), 0, "no store, no blocks");
     }
 
     /// Every session of the store is told, numbered after what it saw;

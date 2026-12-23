@@ -206,6 +206,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // with. As the broker's own user, whose they are: the plaintext's
     // directories are that user's, and root needn't touch them.
     crate::held_keys::start(config, &key)?;
+    // The sites the owner blocked, so a list that can't be read is in the log
+    // and doctor before anything asks for a site (WO-077).
+    crate::site_blocks::read_at_start(config, &key);
     // Then it holds itself to what it keeps and reads, root's broker or
     // not (WO-017, slice 4): nothing else of its user's, nothing to run.
     // Still on one thread: the confinement holds the thread that asks
@@ -1011,8 +1014,9 @@ fn serve_session(
         .of_cell(run_cell);
     // The session's browser (WO-029): started on its first page, closed
     // when the session ends.
-    let mut browser = crate::browser_ops::BrowserSession::new(crate::browser_ops::configured())
-        .with_board(crate::browser_board::board(config));
+    let mut browser =
+        crate::browser_ops::BrowserSession::new(config, crate::browser_ops::configured())
+            .with_board(crate::browser_board::board(config));
     // The session's commands in the Room: named here, and stopped when
     // the session ends.
     // It hands the owner a file only as the broker's own run, named by

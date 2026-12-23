@@ -7,6 +7,7 @@ import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { avatarSource } from '../context/presence.js';
 import { reviewFields, reviewItems } from './fields.js';
+import { askToBlock, offersBlock } from './block-site.js';
 const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled' };
 const selected = new WeakMap<AppContext, Map<string, string>>();
 export function approvalLabel(status: ApprovalStatus): string { return labels[status]; }
@@ -55,6 +56,9 @@ function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
         });
     };
     actions.append(button('Deny', () => decide('deny'), { id: `approval-deny-${request.id}`, disabled: offline || blocked || busy }));
+    const block = offersBlock(ctx, request);
+    if (block !== null)
+        actions.append(button('Block for good', () => askToBlock(ctx, block.site, block.host), { id: `approval-block-${request.id}`, title: `Block ${block.host} for good`, disabled: offline || blocked || busy }));
     if (request.scopes.includes('always'))
         actions.append(button('Allow always', () => decide('always'), { id: `approval-always-${request.id}`, disabled: offline || blocked || busy }));
     if (request.scopes.includes('day'))

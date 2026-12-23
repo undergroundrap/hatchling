@@ -32,6 +32,7 @@ import type { GoalsPort } from '../../session/goals.js';
 import type { FeedPort } from '../../session/feed.js';
 import type { IdeasPort } from '../../session/ideas.js';
 import type { ReviewPort } from '../../session/review.js';
+import type { BlockedSitesPort } from '../../session/blocked-sites.js';
 import type { RunsPort } from '../../session/runs.js';
 import type { MemoryDetailsPort } from '../../session/memory.js';
 import { LiveChatSession } from './session.js';
@@ -96,6 +97,8 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly #chats = new ChatBook();
     readonly #surfaces: Surfaces;
     readonly #sites: LiveSites;
+    /** The sites the owner blocked for good (WO-077): read, never a Command. */
+    readonly blocks: BlockedSitesPort;
     readonly #skills: LiveSkills;
     readonly #covered: LiveCovered;
     readonly #profiles: LiveProfiles;
@@ -156,6 +159,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
         this.#sites = new LiveSites(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.blocks = this.#sites;
         this.#skills = new LiveSkills(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#covered = new LiveCovered(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#profiles = new LiveProfiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
@@ -258,9 +262,12 @@ export class LiveAdapter implements ProtocolAdapter {
                 return this.#prefer({ keepChatPanelVisible: command.value });
             case 'permission.website':
                 // The broker adds a site only from the owner's standing yes on its request.
-                return command.policy === 'allow'
-                    ? { ok: false, message: "Allow a site from the agent's request for it, with Allow for 24 hours or Allow always." }
-                    : this.#sites.revoke(command.host);
+                if (command.policy === 'allow')
+                    return { ok: false, message: "Allow a site from the agent's request for it, with Allow for 24 hours or Allow always." };
+                if (command.policy === 'block')
+                    return this.#sites.block(command.host);
+                // What's allowed is listed by its address, and what's blocked by its host.
+                return command.host.includes('://') ? this.#sites.revoke(command.host) : this.#sites.unblock(command.host);
             case 'job.create':
                 return command.kind === 'time'
                     ? this.#schedules.create(command.title, command.schedule)

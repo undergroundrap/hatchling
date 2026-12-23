@@ -3582,8 +3582,9 @@ mod tests {
         );
     }
 
-    /// WO-028: only the owner lists or revokes the sites the agent is
-    /// always allowed to read.
+    /// WO-028, WO-077: only the owner lists or revokes the sites the agent is
+    /// always allowed to read, and blocks, lifts or lists the ones it never
+    /// is.
     #[test]
     fn only_the_owner_manages_the_standing_grants() {
         let config = owner_config(Some("/srv/hatchling/schedules"));
@@ -3599,6 +3600,13 @@ mod tests {
             GrantOp::Revoke {
                 key: String::from("web.visit:https://a.example"),
             },
+            GrantOp::Block {
+                site: String::from("https://a.example"),
+            },
+            GrantOp::Unblock {
+                host: String::from("a.example"),
+            },
+            GrantOp::ListBlocked,
         ] {
             let manage = UiAction::ManageGrants { op };
             assert_eq!(

@@ -204,7 +204,9 @@ pub use surfaces::{
 /// `action_part`, which begins an answer too long for one frame, where such
 /// an answer was refused as `too_big` before; and the newest event the
 /// stream keeps for a connection, the welcome's `kept_to`. The action
-/// `change_schedule`, answered `schedule_change` (WO-076).
+/// `change_schedule`, answered `schedule_change` (WO-076). `manage_grants`'s
+/// `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
+/// `blocked_sites`, `blocks_full` and `not_a_site` (WO-077).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -1260,6 +1262,31 @@ pub enum GrantOp {
         /// The grant's key, as listed: `web.visit:https://a.example`.
         key: String,
     },
+    /// Block a site for good (WO-077): its host, every name under it, and
+    /// every port. The agent can't reach it from then on, isn't asked about
+    /// it, and what it holds there is let go, in running tasks too.
+    Block {
+        /// The site, as its card shows it: `https://host[:port]`. A leading
+        /// `www.` is dropped when two labels remain.
+        site: String,
+    },
+    /// Lift a block (WO-077). It gives nothing back: the next visit asks.
+    Unblock {
+        /// The host, as listed.
+        host: String,
+    },
+    /// List the sites blocked.
+    ListBlocked,
+}
+
+/// A site the owner blocked for good (WO-077).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct BlockedSite {
+    /// What's blocked: this host, every name under it, and every port.
+    pub host: String,
+    /// When the owner blocked it, RFC 3339.
+    pub blocked_at: String,
 }
 
 /// Where a standing grant stands.
@@ -1350,6 +1377,23 @@ pub enum GrantResult {
     Off,
     /// The broker couldn't read or change them; its log says why.
     Failed,
+    /// The site is blocked (WO-077).
+    Blocked {
+        /// What is blocked now: this host, every name under it, and every
+        /// port.
+        host: String,
+    },
+    /// The block was lifted: the next visit asks.
+    Unblocked,
+    /// The sites blocked, by host.
+    BlockedSites {
+        /// The sites.
+        sites: Vec<BlockedSite>,
+    },
+    /// As many sites are blocked as the broker keeps: lift one first.
+    BlocksFull,
+    /// What was to be blocked isn't a site's `https` address.
+    NotASite,
 }
 
 /// The model usage the broker counted, as the model server reported it
@@ -6105,6 +6149,57 @@ mod tests {
             },
             task: task.to_owned(),
             channel: channel.to_owned(),
+        }
+    }
+
+    /// v50 (WO-077): what's asked of the blocked sites, and each answer.
+    #[test]
+    fn blocking_a_site_travels_as_the_wire_says() {
+        for (op, wire) in [
+            (
+                GrantOp::Block {
+                    site: s("https://shop.example"),
+                },
+                json!({"op": "block", "site": "https://shop.example"}),
+            ),
+            (
+                GrantOp::Unblock {
+                    host: s("shop.example"),
+                },
+                json!({"op": "unblock", "host": "shop.example"}),
+            ),
+            (GrantOp::ListBlocked, json!({"op": "list_blocked"})),
+        ] {
+            pinned(
+                &UiAction::ManageGrants { op },
+                &json!({"action": "manage_grants", "op": wire}),
+            );
+        }
+        for (outcome, wire) in [
+            (
+                GrantResult::Blocked {
+                    host: s("shop.example"),
+                },
+                json!({"result": "blocked", "host": "shop.example"}),
+            ),
+            (GrantResult::Unblocked, json!({"result": "unblocked"})),
+            (
+                GrantResult::BlockedSites {
+                    sites: vec![BlockedSite {
+                        host: s("shop.example"),
+                        blocked_at: s("2026-12-23T08:00:00Z"),
+                    }],
+                },
+                json!({"result": "blocked_sites",
+                    "sites": [{"host": "shop.example", "blocked_at": "2026-12-23T08:00:00Z"}]}),
+            ),
+            (GrantResult::BlocksFull, json!({"result": "blocks_full"})),
+            (GrantResult::NotASite, json!({"result": "not_a_site"})),
+        ] {
+            pinned(
+                &UiActionResult::Grants { outcome },
+                &json!({"result": "grants", "outcome": wire}),
+            );
         }
     }
 
