@@ -298,8 +298,8 @@ impl Bus {
             .events
             .iter()
             .rev()
-            .find(|event| sent(event))
-            .map(|event| event.seq)
+            .find(|(_, event)| sent(event))
+            .map(|(_, event)| event.seq)
     }
 
     /// The events after `seq`, waiting up to `wait` for one to arrive
