@@ -51,6 +51,8 @@ export class LiveGoals implements GoalsPort {
     #listed: GoalListView = 'unread';
     #ready = false;
     #fresh = false;
+    /** The newest read under way. */
+    #reading: Promise<void> | null = null;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
         this.#changed = changed;
@@ -68,9 +70,17 @@ export class LiveGoals implements GoalsPort {
         return this.#fresh;
     }
     opened(): Promise<void> {
-        return this.#ready ? this.refresh() : Promise.resolve();
+        return this.#reading ?? (this.#ready ? this.refresh() : Promise.resolve());
     }
-    async refresh(): Promise<void> {
+    refresh(): Promise<void> {
+        const reading: Promise<void> = this.#read().finally(() => {
+            if (this.#reading === reading)
+                this.#reading = null;
+        });
+        this.#reading = reading;
+        return reading;
+    }
+    async #read(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
         if (outcome?.result !== 'listed') {
             const listed = outcome?.result === 'off' ? 'off' : 'failed';

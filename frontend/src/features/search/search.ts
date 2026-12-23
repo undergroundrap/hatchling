@@ -112,7 +112,7 @@ export function openSearch(ctx: AppContext): void {
         const again = chosen ? listed.findIndex((item) => resultKey(item) === resultKey(chosen)) : 0;
         const looking = inSight() ?? '';
         const seen = rows.get(looking)?.row;
-        const top = list.scrollTop;
+        const [top, tall] = [list.scrollTop, list.clientHeight];
         const was = seen ? down(seen) : 0;
         // The one chosen may be gone: then the one in its place.
         selected = again >= 0 ? again : Math.min(selected, Math.max(0, listed.length - 1));
@@ -135,6 +135,9 @@ export function openSearch(ctx: AppContext): void {
             input.focus({ preventScroll: true });
         const now = rows.get(looking)?.row;
         list.scrollTop = !stay ? 0 : now ? top + down(now) - was : top;
+        // What's said under a list can make it shorter: the one chosen is still in sight.
+        if (chosen && looking === resultKey(chosen) && list.clientHeight < tall)
+            now?.scrollIntoView({ block: 'nearest' });
     };
     // What the app is told of while it's open is found too, and so is a change
     // of the connection: once a frame, and never under a press, for a second
@@ -206,8 +209,8 @@ export function searchedLists(ctx: Pick<AppContext, 'agentFiles' | 'inbox' | 'go
         { name: 'your chats', read: connected && chats, some: state.messages.length > 0 },
         ...(agentFiles ? [{ name: 'files the agent gave you', read: read(agentFiles.current().kind, agentFiles.fresh()), some: agentFiles.current().kind === 'read' }] : []),
         ...(inbox ? [{ name: 'files you gave the agent', read: read(inbox.current().kind, inbox.fresh()), some: inbox.current().kind === 'read' }] : []),
-        ...(goals && goals.listed() !== 'off' ? [{ name: 'your goals', read: read(goals.listed(), goals.fresh()), some: state.goals.length > 0 }] : []),
-        ...(memoryDetails && memoryDetails.listed() !== 'off' ? [{ name: 'your memory', read: read(memoryDetails.listed(), memoryDetails.fresh()), some: state.memory.length > 0 }] : []),
+        ...(goals && goals.listed() !== 'off' ? [{ name: 'your goals', read: read(goals.listed(), goals.fresh()), some: goals.listed() === 'read' || state.goals.length > 0 }] : []),
+        ...(memoryDetails && memoryDetails.listed() !== 'off' ? [{ name: 'your memory', read: read(memoryDetails.listed(), memoryDetails.fresh()), some: memoryDetails.listed() === 'read' || state.memory.length > 0 }] : []),
     ];
 }
 /**

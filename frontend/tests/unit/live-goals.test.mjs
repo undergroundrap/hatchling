@@ -98,6 +98,23 @@ test('a list that can’t be read leaves the goals last read, and one is this co
     await live.opened();
     assert.deepEqual([client.sent.length, ...says()], [3, 'read', true, 'g2']);
 });
+test('opened while a read is under way, the list isn’t asked for twice', async () => {
+    const { client, live } = surface([listed(view('g1')), listed(view('g2')), listed(view('g3')), listed(view('g4'))]);
+    client.set('ready');
+    await Promise.all([live.opened(), live.opened()]);
+    assert.deepEqual([client.sent.length, live.goals()[0].id], [1, 'g1']);
+    await live.opened();
+    assert.deepEqual([client.sent.length, live.goals()[0].id], [2, 'g2']);
+    // Lost with a read under way: connecting begins another.
+    void live.opened();
+    client.set('offline');
+    await live.opened();
+    assert.equal(client.sent.length, 3);
+    client.set('ready');
+    const [asked, opened] = [client.sent.length, live.opened()];
+    await opened;
+    assert.deepEqual([asked, client.sent.length], [4, 4]);
+});
 test('setting, changing and closing a goal reads the list again', async () => {
     const saved = goals({ result: 'saved', goal: view('g1') });
     const { client, live } = surface([saved, listed(view('g1')), saved, listed(view('g1')), saved, listed(), saved, listed()]);
