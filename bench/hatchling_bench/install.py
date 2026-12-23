@@ -29,7 +29,7 @@ INSTALLED = [
     "/etc/tmpfiles.d/hatchling.conf", "/etc/systemd/system/ollama.service.d/zz-hatchling-context.conf",
     "/etc/hatchling", STATE,
 ]
-USERS = ["hatchling-cell", "hatchling-broker", "hatchling-keeper", "hatchling-egress", "hatchling-room"]
+USERS = ["hatchling-cell", "hatchling-broker", "hatchling-keeper", "hatchling-egress", "hatchling-fetch", "hatchling-room"]
 
 
 class InstallError(Exception):
