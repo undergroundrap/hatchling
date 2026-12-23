@@ -1217,11 +1217,15 @@ impl Ops<'_> {
                 tracing::error!(%error, "handing over stays off: the Library couldn't finish a new conversation");
             }
         }
-        // The traces of the conversation left behind go with it (WO-060).
+        // The traces of the conversation left behind go with it (WO-060), and
+        // the owner is told when they didn't all go (#1427).
+        let mut text = String::from(NEW_CONVERSATION);
         if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.key) {
             let now = Timestamp::now().as_second();
             if let Err(error) = traces.forget_chat_before(LOCAL_CHAT, now) {
-                tracing::error!(%error, "the traces of the last conversation weren't forgotten");
+                tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
+                text.push(' ');
+                text.push_str(TRACES_STAYED);
             }
         }
         self.bus.push(
@@ -1234,7 +1238,7 @@ impl Ops<'_> {
                 out_of_steps: false,
                 remembered: None,
                 spoken: false,
-                text: String::from(NEW_CONVERSATION),
+                text,
             }),
         );
         (
@@ -1249,6 +1253,10 @@ impl Ops<'_> {
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// What the app shows with it when what earlier runs' models were sent
+/// couldn't all be removed (#1427).
+pub const TRACES_STAYED: &str = "Some of what earlier runs' models were sent may still be on this computer. Hatchling tries again at your next new conversation, and its log says why.";
 
 /// Which of the stream's events a caller is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5379,6 +5387,44 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// A new conversation whose last one's traces couldn't all be removed
+    /// says so, and the next one, once they could, doesn't (#1427).
+    #[test]
+    fn a_new_conversation_says_when_traces_are_left() {
+        use crate::trace_store::{TraceStore, run_name, tests::Stuck};
+        let dir = scratch("api-traces-left");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = Vec::new();
+        config.scheduler.trace = dir.0.join("schedules.trace");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
+        let traces = TraceStore::of(&config, &key).unwrap();
+        let mut recorded = crate::run_trace::Recorder::default();
+        recorded.call(b"ask", Some((200, b"said")), 1000, 1001);
+        traces
+            .keep("run-a", Some(LOCAL_CHAT), 1000, recorded, 1001)
+            .unwrap();
+        let new = || {
+            let new = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+            };
+            let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text)
+        };
+        let stuck = Stuck::request_of(&config, &run_name("run-a", 1000));
+        let left = format!("{NEW_CONVERSATION} {TRACES_STAYED}");
+        assert_eq!(new(), Some(left));
+        assert_eq!(traces.list().unwrap().len(), 1);
+        stuck.frees();
+        assert_eq!(new(), Some(String::from(NEW_CONVERSATION)));
+        assert_eq!(traces.list().unwrap(), []);
     }
 
     /// A message sent is kept sealed while it waits its turn (#1193): held

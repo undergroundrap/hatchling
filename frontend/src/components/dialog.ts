@@ -1,4 +1,5 @@
 import { findAgain, h } from './dom.js';
+import { onlyWhenMeant } from './settled.js';
 import { iconButton, button } from './ui.js';
 export interface DialogRef {
     element: HTMLDialogElement;
@@ -67,6 +68,8 @@ export class DialogManager {
         danger?: boolean;
         /** Closed without its action, by Cancel, Escape or another way (WO-059). */
         cancelled?: () => void;
+        /** It's a yes to what the agent asks for: a second press on what opened this isn't one. */
+        isAnswer?: boolean;
         /** What the owner is asked about, shown whole under the description (#526). */
         detail?: HTMLElement;
     } = {}): void {
@@ -79,7 +82,10 @@ export class DialogManager {
                 if (!acted)
                     cancelled();
             });
-        content.append(h('div', { class: 'dialog-actions' }, button('Cancel', ref.close), button(options.label ?? 'Confirm', () => { acted = true; ref.close(); action(); }, { variant: options.danger ? 'danger' : 'primary' })));
+        const actions = h('div', { class: 'dialog-actions' }, button('Cancel', ref.close), button(options.label ?? 'Confirm', () => { acted = true; ref.close(); action(); }, { variant: options.danger ? 'danger' : 'primary' }));
+        if (options.isAnswer)
+            onlyWhenMeant(actions, `${title} ${nextDialogId}`);
+        content.append(actions);
     }
     closeAll(): void {
         for (const dialog of this.root.querySelectorAll<HTMLDialogElement>('dialog.dialog')) {

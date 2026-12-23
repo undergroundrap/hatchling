@@ -116,6 +116,8 @@ export type AgentFilesState = {
     /** What was removed that the open conversation gave, oldest first. */
     readonly removed: readonly AgentRemoved[];
     readonly standing: AgentFilesStanding;
+    /** Why it couldn't be read since: this is what was last read. */
+    readonly unread?: string;
 };
 /** A file a chat message showed as given, and whether it was removed since. */
 export interface OfferedFile extends AgentFile {
@@ -131,6 +133,8 @@ export interface AgentFilesPort {
     fresh(): boolean;
     /** Reads the Library's list again. */
     refresh(): Promise<void>;
+    /** The same, or waits for the read under way: whether it could be. */
+    retry(): Promise<boolean>;
     /** The file the chat's message `messageId` said the agent gave. */
     offered(messageId: string): OfferedFile | undefined;
     /** The folder the chat's message `messageId` said the agent gave. */

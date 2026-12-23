@@ -26,7 +26,7 @@ function viewFor(ctx: AppContext, thread: ReadThread): ActivityView {
     }
     let view = map.get(thread.id);
     if (!view) {
-        view = { selected: thread.state === 'completed' || thread.state === 'failed' ? 'summary' : thread.pendingSteps?.find(item => !thread.lanes.find(lane => lane.id === item.laneId)?.parentId)?.id ?? 'started', navTop: 0, scrolls: new Map(), showTimes: false, laneWidth: 333, laneHeight: 200, windowWidth: 1320, windowHeight: 880, followLive: false };
+        view = { selected: thread.state === 'completed' || thread.state === 'failed' || (ctx.state.mode === 'live' && thread.state === 'interrupted') ? 'summary' : thread.pendingSteps?.find(item => !thread.lanes.find(lane => lane.id === item.laneId)?.parentId)?.id ?? 'started', navTop: 0, scrolls: new Map(), showTimes: false, laneWidth: 333, laneHeight: 200, windowWidth: 1320, windowHeight: 880, followLive: false };
         map.set(thread.id, view);
     }
     return view;
@@ -136,7 +136,9 @@ export function openActivity(ctx: AppContext, id: string): void {
         const allRows = groups.flatMap((group) => group.rows);
         if (!['started', 'summary'].includes(view.selected) && !allRows.some((row) => row.id === view.selected) && !thread.pendingSteps?.some(step => step.id === view.selected))
             view.selected = 'summary';
-        const badge = thread.state === 'completed' ? 'Complete' : thread.state === 'failed' ? 'Failed' : thread.state === 'interrupted' ? 'Paused' : 'In Progress';
+        // Live, nothing goes on from where it was interrupted: its own title says how it stands.
+        const stopped = ctx.state.mode === 'live' && thread.state === 'interrupted' ? thread.statusTitle : null;
+        const badge = thread.state === 'completed' ? 'Complete' : thread.state === 'failed' ? 'Failed' : thread.state === 'interrupted' ? stopped ?? 'Paused' : 'In Progress';
         const showTimes = iconButton('clock', view.showTimes ? 'Hide step timestamps' : 'Show step timestamps', () => { view.showTimes = !view.showTimes; render(); }, 'activity-times-toggle');
         showTimes.setAttribute('aria-pressed', String(view.showTimes));
         const follow = h('button', { type: 'button', class: 'activity-live-follow', 'aria-pressed': view.followLive }, 'Follow live');
@@ -149,8 +151,8 @@ export function openActivity(ctx: AppContext, id: string): void {
         const nav = h('nav', { class: `activity-timeline ${view.showTimes ? 'with-times' : ''}`, 'aria-label': 'Activity timeline' });
         const select = (selection: string): void => { view.followLive = false; view.selected = selection; render(); ref.element.querySelector<HTMLElement>(`#${CSS.escape(`timeline-${selection}`)}`)?.scrollIntoView({ block: 'nearest' }); };
         const entry = (selection: string, title: string, row?: ReadRow): HTMLButtonElement => {
-            const outcome = stepOutcome(row?.status ?? 'success');
-            const node = h('button', { type: 'button', class: `timeline-entry action-record ${selection === view.selected ? 'selected' : ''} ${selection === 'started' ? 'start-entry' : selection === 'summary' ? 'finish-entry' : ''}`, id: `timeline-${selection}`, 'data-work': row?.workId ?? selection, 'data-status': row?.status ?? (selection === 'summary' ? thread.verdict ?? 'success' : 'success'), 'aria-pressed': selection === view.selected, 'aria-controls': 'activity-selected-report', title: row ? `${row.subtitle}\n${timeLabel(row.startedAt)} · ${durationLabel(row.durationMs)}` : title, tabindex: selection === view.selected ? 0 : -1 }, h('span', { class: `timeline-mark ${outcome.mark}` }, selection === 'started' ? h('span', { class: 'timeline-start-dot' }) : icon(outcome.icon, 12)), h('span', { class: 'timeline-entry-copy' }, h('span', {}, title), h('time', { class: 'step-time', datetime: row?.startedAt ?? (selection === 'summary' ? thread.endedAt : thread.startedAt) ?? '' }, timeLabel(row?.startedAt ?? (selection === 'summary' ? thread.endedAt : thread.startedAt)), row?.durationMs !== undefined ? ` · ${durationLabel(row.durationMs)}` : '')));
+            const outcome = stepOutcome(row?.status ?? (selection === 'summary' && stopped !== null ? 'interrupted' : 'success'));
+            const node = h('button', { type: 'button', class: `timeline-entry action-record ${selection === view.selected ? 'selected' : ''} ${selection === 'started' ? 'start-entry' : selection === 'summary' ? 'finish-entry' : ''}`, id: `timeline-${selection}`, 'data-work': row?.workId ?? selection, 'data-status': row?.status ?? (selection === 'summary' ? thread.verdict ?? outcome.mark : 'success'), 'aria-pressed': selection === view.selected, 'aria-controls': 'activity-selected-report', title: row ? `${row.subtitle}\n${timeLabel(row.startedAt)} · ${durationLabel(row.durationMs)}` : title, tabindex: selection === view.selected ? 0 : -1 }, h('span', { class: `timeline-mark ${outcome.mark}` }, selection === 'started' ? h('span', { class: 'timeline-start-dot' }) : icon(outcome.icon, 12)), h('span', { class: 'timeline-entry-copy' }, h('span', {}, title), h('time', { class: 'step-time', datetime: row?.startedAt ?? (selection === 'summary' ? thread.endedAt : thread.startedAt) ?? '' }, timeLabel(row?.startedAt ?? (selection === 'summary' ? thread.endedAt : thread.startedAt)), row?.durationMs !== undefined ? ` · ${durationLabel(row.durationMs)}` : '')));
             node.addEventListener('click', () => select(selection));
             return node;
         };
@@ -169,7 +171,7 @@ export function openActivity(ctx: AppContext, id: string): void {
         for (const group of groups.filter(item => !item.lane.parentId))
             appendPending(primary, group.lane.id);
         if (thread.state !== 'running')
-            primary.append(entry('summary', thread.state === 'completed' ? 'Completed' : thread.state === 'failed' ? 'Failed' : 'Paused'));
+            primary.append(entry('summary', thread.state === 'completed' ? 'Completed' : thread.state === 'failed' ? 'Failed' : stopped ?? 'Paused'));
         nav.append(primary);
         for (const group of groups.filter((item) => item.lane.parentId)) {
             const lane = h('section', { class: 'activity-lane child-lane', 'data-lane': group.lane.id, 'aria-label': group.lane.name }, h('h3', { title: group.lane.name }, `SUBAGENT ${String(group.ordinal).padStart(2, '0')}`));

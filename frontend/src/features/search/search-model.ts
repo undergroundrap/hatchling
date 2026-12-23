@@ -4,6 +4,8 @@ export interface SearchResult {
     kind: 'chat' | 'artifact' | 'goal' | 'memory' | 'given' | 'inbox';
     title: string;
     preview: string;
+    /** The message of a chat that has the words. */
+    message?: string;
     time: string;
     icon: IconName;
 }
@@ -14,11 +16,13 @@ export function searchWorkspace(state: DeepReadonly<AppState>, input: string, re
     const chats = query ? state.chats.filter((chat) => !chat.archived) : recentIds.flatMap((id) => state.chats.filter((chat) => chat.id === id && !chat.archived));
     for (const chat of chats) {
         const messages = state.messages.filter((message) => message.chatId === chat.id && 'text' in message);
-        const titleMatch = chat.title.toLocaleLowerCase().includes(query);
-        const message = query && !titleMatch ? messages.findLast((item) => 'text' in item && item.text.toLocaleLowerCase().includes(query)) : messages.at(-1);
-        if (query && !titleMatch && !message)
+        const title = chat.id === 'main' ? 'Main chat' : chat.title;
+        const titleMatch = title.toLocaleLowerCase().includes(query);
+        const found = query ? messages.findLast((item) => 'text' in item && item.text.toLocaleLowerCase().includes(query)) : undefined;
+        if (query && !titleMatch && !found)
             continue;
-        results.push({ id: chat.id, kind: 'chat', title: chat.title, preview: message && 'text' in message ? message.text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ') : 'No messages yet', time: message?.time ?? '', icon: 'chat' });
+        const message = found ?? messages.findLast((item) => item.kind === 'text') ?? messages.at(-1);
+        results.push({ id: chat.id, kind: 'chat', title, preview: message && 'text' in message ? message.text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ') : 'No messages yet', time: message?.time ?? '', icon: 'chat', ...(found ? { message: found.id } : {}) });
     }
     if (!query)
         return results;
