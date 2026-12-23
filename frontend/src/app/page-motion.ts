@@ -35,7 +35,11 @@ export interface Seen {
     /** Each by its name, and whether it waited to be sent. */
     readonly messages: ReadonlyMap<string, boolean>;
 }
-const place = (element: Element): Place => { const { left, top } = element.getBoundingClientRect(); return { x: left, y: top }; };
+/** Where a row stands: by its top. A waiting card grows and shrinks upwards, so it goes by the foot of what's in sight of it: its answers are there, and those don't move for it. */
+function place(element: Element): Place {
+    const { left, top, bottom } = element.getBoundingClientRect(), dock = element.closest('.task-approval-dock');
+    return { x: left, y: dock === null ? top : Math.min(bottom, dock.getBoundingClientRect().bottom) };
+}
 const isSame = (one: Place, other: Place): boolean => Math.abs(one.x - other.x) <= NEAR && Math.abs(one.y - other.y) <= NEAR;
 const from = (was: Place, now: Place): string => `translate(${was.x - now.x}px, ${was.y - now.y}px)`;
 const messageKey = (row: HTMLElement): string => row.dataset['messageId'] ?? row.dataset['outboxId'] ?? '';

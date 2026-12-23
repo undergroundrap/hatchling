@@ -763,6 +763,31 @@ class AccessibilityTests(unittest.TestCase):
             self.page.wait_for_timeout(60)
             self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
 
+    def test_a_card_that_grows_or_shrinks_as_its_page_is_drawn_leaves_its_answers_where_they_are(self):
+        # All of it in sight, and more of it than there's room for.
+        for height, lengths in ((844, (4, 1, 6)), (664, (9, 6, 12))):
+            with self.subTest(height=height):
+                self.open(390, height)
+                self.page.emulate_media(reduced_motion='no-preference')
+                self.page.evaluate(ASKED)
+                self.page.evaluate("times => window.__ask({ id: 'first', times })", lengths[1])
+                self.settle()
+                # Read in the same go as it's drawn: a glide would start from where the answers weren't.
+                for times in lengths:
+                    was, now = self.page.evaluate("""times => {
+                        const at = () => { const { height } = document.querySelector('.task-approval-card').getBoundingClientRect(), { left, top } = document.querySelector('#approval-once-first').getBoundingClientRect(); return [height, Math.round(left), Math.round(top)]; };
+                        const was = at();
+                        window.__ask({ id: 'first', times });
+                        return [was, at()];
+                    }""", times)
+                    self.assertGreater(abs(now[0] - was[0]), 20)
+                    self.assertEqual(now[1:], was[1:])
+                self.assertEqual(self.page.evaluate("() => { const dock = document.querySelector('.task-approval-dock'); return dock.scrollHeight > dock.clientHeight + 4; }"), height == 664)
+                # So a press right then is one on the answer that was there.
+                self.page.locator('#approval-once-first').click()
+                self.page.wait_for_function('() => window.__answers.length > 0')
+                self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
+
     def test_a_press_on_what_lies_over_an_answer_never_goes_on_to_the_answer(self):
         place = "sought => { const box = document.querySelector(sought).getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; }"
         closed = "() => document.querySelector('dialog[open], .menu-popover:popover-open') === null"
