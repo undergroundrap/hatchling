@@ -3,6 +3,10 @@ import type { DeepReadonly, ScheduledJob } from '../../protocol/models.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton, pill } from '../../components/ui.js';
+import { tryAgain } from '../../components/content-state.js';
+import { onlyWhenMeant } from '../../components/settled.js';
+import { SCHEDULES_LIST, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
+import { isConnected } from '../connection/standing.js';
 import { createJob } from '../schedule/schedule.js';
 /** Which heading a schedule sits under: one that runs once, by its day of the week, or more often; or on an event. */
 export function scheduleGroup(job: DeepReadonly<ScheduledJob>): 'Reminders' | 'Daily' | 'Weekly' | 'Events' {
@@ -36,30 +40,39 @@ function scheduleIcon(job: DeepReadonly<ScheduledJob>): HTMLElement {
         return h('span', { class: 'schedule-symbol event' }, icon('bell', 20));
     return h('span', { class: `schedule-symbol ${calendar ? 'calendar' : 'clock-face'}` }, icon(calendar ? 'calendar' : 'clock', 32), calendar ? h('span', { class: 'schedule-badge' }, icon('clock', 12)) : null);
 }
+/** Whether what needs the owner says already that the schedules can't be read. */
+export function isUnreadSaid(ctx: AppContext): boolean {
+    return ctx.attention?.items().some(item => item.id === SCHEDULES_UNREAD_ID) ?? false;
+}
 const ACTION_LABELS = { retry: 'Run again', resolve: 'Mark resolved', dismiss: 'Dismiss' } as const;
 /** The id of the item `id` on the page, for a page that leads to it. */
 export const attentionId = (id: string): string => `attention-${id}`;
 /** Scheduled work that needs the owner, when there is any: nothing ends silently. */
-export function attentionSection(ctx: AppContext): HTMLElement | null {
+export function attentionSection(ctx: AppContext, where: 'page' | 'panel'): HTMLElement | null {
     const port = ctx.attention;
     const items = port?.items() ?? [];
     if (port === undefined || !items.length)
         return null;
     const section = h('section', { class: 'schedule-section attention-section', 'aria-label': 'Scheduled work that needs you' }, h('div', { class: 'context-section-heading' }, h('h3', {}, 'Needs you')));
     for (const item of items) {
-        const actions = h('div', { class: 'action-row' }, ...item.actions.map(action => button(ACTION_LABELS[action], () => { void port.act(item.id, action).then(result => { ctx.toast(result.message); }); }, { variant: action === 'dismiss' ? 'ghost' : 'primary' })));
+        // What can't be read isn't put right here, but it may be read by now.
+        const retry = item.actions.length === 0 && port.retry !== undefined ? tryAgain(`retry-${item.id}`, port.retry.bind(port)) : null;
+        const actions = h('div', { class: 'action-row' }, retry?.button ?? null, retry?.said ?? null, ...item.actions.map(action => button(ACTION_LABELS[action], () => { void port.act(item.id, action).then(result => { ctx.toast(result.message); }); }, { variant: action === 'dismiss' ? 'ghost' : 'primary' })));
+        // The list is read again as it's shown: another can come where this one was.
+        if (item.actions.length)
+            onlyWhenMeant(actions, `attention ${item.id} on the ${where}`);
         section.append(h('article', { class: 'context-job errored attention-item', id: attentionId(item.id), tabindex: -1, 'data-attention': item.id }, h('span', { class: 'schedule-symbol event' }, icon('warning', 20)), h('span', { class: 'context-job-copy' }, h('strong', {}, item.title), h('span', {}, item.detail), item.when === '' ? null : h('span', { class: 'muted text-small' }, `Due ${item.when}`), item.result === null ? null : h('details', {}, h('summary', {}, 'The result'), h('p', { class: 'text-small' }, item.result)), actions)));
     }
     return section;
 }
 /** Which lists of what may need the owner couldn't be read; the schedules' own is said where they're listed. */
 export function attentionUnread(ctx: AppContext): HTMLElement | null {
-    const missing = ctx.attention?.listed?.() === 'failed' ? [] : ctx.attention?.missing?.() ?? [];
+    const missing = (ctx.attention?.missing?.() ?? []).filter(list => list !== SCHEDULES_LIST);
     return missing.length ? h('p', { class: 'muted' }, `Hatchling couldn’t read ${missing.join(' or ')} just now, so something there may need you too.`) : null;
 }
 export function renderContextSchedules(ctx: AppContext): HTMLElement {
     const root = h('div', { class: 'context-schedules' });
-    const attention = attentionSection(ctx);
+    const attention = attentionSection(ctx, 'panel');
     if (attention)
         root.append(attention);
     const unread = attentionUnread(ctx);
@@ -82,10 +95,10 @@ export function renderContextSchedules(ctx: AppContext): HTMLElement {
     }
     // Beside something that needs the owner, it isn't said that there's none.
     const listed = ctx.attention?.listed?.() ?? 'read';
-    if (listed === 'failed')
+    if (listed === 'failed' && !isUnreadSaid(ctx))
         root.append(h('p', { class: 'muted' }, 'Hatchling couldn’t read your schedules just now.'));
     if (!ctx.state.jobs.length)
-        root.append(...(attention || listed === 'failed' ? [] : [h('p', { class: 'muted' }, listed === 'unread' ? 'Reading your schedules…' : 'No scheduled work yet. A reminder, a check or a short report can run at a time you pick.')]), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
+        root.append(...(attention || listed === 'failed' ? [] : [h('p', { class: 'muted' }, listed === 'unread' ? isConnected(ctx) ? 'Reading your schedules…' : 'What’s scheduled shows here once Hatchling’s connected.' : 'No scheduled work yet. A reminder, a check or a short report can run at a time you pick.')]), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
     root.append(button('Manage all scheduled work', () => ctx.navigate('schedule'), { variant: 'ghost', className: 'context-manage-link', icon: 'clock' }));
     return root;
 }

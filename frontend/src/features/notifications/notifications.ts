@@ -9,7 +9,7 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, pill } from '../../components/ui.js';
 import { clock, dayOf, dayWords } from '../../presentation/format.js';
-import { connectionBanner } from '../chat/reliability-ui.js';
+import { connectionNote } from '../connection/standing.js';
 import { revealedRun } from '../approvals/fields.js';
 import { postId } from '../feed/feed.js';
 import { entryId } from '../memory/note.js';
@@ -80,8 +80,10 @@ function line(ctx: AppContext, at: {
     return h('li', { 'data-motion': at.id }, row);
 }
 const lines = (...items: HTMLElement[]): HTMLElement => h('ul', { class: 'notification-list' }, ...items);
-/** Reads it all again. It goes once that's done: the keyboard goes on to `next`, its section's heading. */
-function again(ctx: AppContext, id: string, next: string): HTMLElement {
+/** Reads it all again. It goes once that's done: the keyboard goes on to `next`, its section's heading. None with no connection to read it over. */
+function again(ctx: AppContext, id: string, next: string): HTMLElement | null {
+    if (ctx.delivery.connection.kind !== 'ready')
+        return null;
     const node = button('Try again', () => readNeeds(ctx), { variant: 'link', id });
     node.dataset['focusNext'] = next;
     return node;
@@ -178,10 +180,11 @@ function happenedSection(ctx: AppContext, isConnected: boolean): HTMLElement[] {
 export function liveNotifications(ctx: AppContext): HTMLElement {
     const isConnected = ctx.delivery.connection.kind === 'ready';
     const page = h('div', { class: 'page notifications-page reading-wide', 'data-scroll': 'notifications' }, h('header', { class: 'page-header' }, h('h1', {}, 'Notifications')));
-    const banner = connectionBanner(ctx);
-    if (banner !== null)
-        page.append(banner, h('p', { class: 'muted' }, 'This is what Hatchling last said.'));
-    page.append(...needsSection(ctx, needsYou(ctx), isConnected), ...whenever(ctx), ...happenedSection(ctx, isConnected));
+    const [needs, later] = [needsYou(ctx), whenever(ctx)];
+    const note = connectionNote(ctx, needs.length > 0 || later.length > 0 || (ctx.happenings?.items().length ?? 0) > 0);
+    if (note !== null)
+        page.append(note);
+    page.append(...needsSection(ctx, needs, isConnected), ...later, ...happenedSection(ctx, isConnected));
     // Behind another tab or window, nobody was shown it.
     if (!document.hidden)
         ctx.happenings?.shown();

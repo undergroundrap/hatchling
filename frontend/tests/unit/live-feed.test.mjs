@@ -43,7 +43,17 @@ class FakeSchedules {
     cancelled = [];
     makes = [];
     cancels = [];
+    /** How the list was last read, what reading it again makes of it, and how often it was. */
+    known = 'read';
+    then = 'read';
+    retries = 0;
     summaries() { return this.list; }
+    listed() { return this.known; }
+    retry() {
+        this.retries++;
+        this.known = this.then;
+        return Promise.resolve(this.known === 'read');
+    }
     make(op) {
         this.made.push(op);
         return Promise.resolve(this.makes.shift() ?? { ok: true, message: '', id: `sch-${this.made.length}` });
@@ -106,11 +116,11 @@ test('the page is read each time the connection opens, and is unread until then'
     await flush();
     assert.deepEqual(client.sent, [{ action: 'read_feed' }], 'once while it stays open');
     assert.deepEqual(live.posts().map(post => post.title), ['Newer', 'Older']);
-    assert.deepEqual(live.current(), { kind: 'read', setup: null, writing: false });
+    assert.deepEqual(live.current(), { kind: 'read', schedules: 'read', setup: null, writing: false });
     assert.equal(changes(), 1);
     // The daily schedule that stands is the newest; a one-off is being written.
     schedules.list = [daily('sch-1', '0 7 * * *'), { ...daily('sch-x'), channel: 'local' }, daily('sch-2'), oneOff('sch-3')];
-    assert.deepEqual(live.current(), { kind: 'read', setup: setupOf(daily('sch-2')), writing: true });
+    assert.deepEqual(live.current(), { kind: 'read', schedules: 'read', setup: setupOf(daily('sch-2')), writing: true });
     client.set('offline');
     client.set('ready');
     await flush();
@@ -172,6 +182,34 @@ test('a post asked for now is a one-off of the daily schedule, a few seconds out
     assert.deepEqual(schedules.made, [{ op: 'create', when: { every: 'once', at: '2026-11-04T08:00:15', tz: ZONE }, task: 'What moved on my goals.', grants: [MODEL, READ_GOALS, POST], channel: 'feed' }]);
     schedules.makes.push({ ok: false, message: 'That time has passed.' });
     assert.deepEqual(await live.writeNow(), { ok: false, message: 'That time has passed.' });
+});
+test('without the schedules the prompt isn\'t known: that\'s said, and nothing is changed', async () => {
+    for (const known of ['unread', 'failed']) {
+        const { client, live, schedules } = surface([feed([])]);
+        schedules.list = [daily('sch-1'), oneOff('sch-2')];
+        schedules.known = known;
+        client.set('ready');
+        await flush();
+        assert.deepEqual(live.current(), { kind: 'read', schedules: known, setup: null, writing: false });
+        // Saved now, there'd be a second post a day beside the one it can't see.
+        for (const change of [() => live.save('What moved.', '08:30'), () => live.writeNow(), () => live.stop()])
+            assert.match((await change()).message, /hasn’t read your feed prompt, so nothing was changed/u);
+        assert.deepEqual([schedules.made, schedules.cancelled], [[], []]);
+        assert.equal((await live.save('What moved.', '08:30')).ok, false);
+    }
+});
+test('asking for the feed again reads the posts, and the schedules when they aren\'t known; whether both could be is told', async () => {
+    const { client, live, schedules } = surface([feed([]), feed([]), feed([]), { kind: 'unsent', detail: 'Not connected.' }]);
+    schedules.known = 'failed';
+    schedules.then = 'failed';
+    assert.equal(await live.retry(), false);
+    schedules.then = 'read';
+    // Asked for twice at once, the posts are read once.
+    assert.deepEqual(await Promise.all([live.retry(), live.retry()]), [true, true]);
+    assert.deepEqual([client.sent.length, schedules.retries], [2, 2]);
+    assert.equal(await live.retry(), true);
+    assert.equal(schedules.retries, 2, 'known, they aren\'t read again');
+    assert.equal(await live.retry(), false);
 });
 test('stopping removes the daily post; the posts stay, and a failed removal says so', async () => {
     const { live, schedules } = surface();

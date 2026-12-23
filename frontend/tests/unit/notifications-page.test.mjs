@@ -19,7 +19,7 @@ class FakeElement extends FakeNode {
     listeners = new Map();
     dataset = {};
     style = { setProperty() { }, removeProperty() { } };
-    classList = { add() { }, remove() { }, contains: () => false };
+    classList = { add() { }, remove() { }, toggle() { }, contains: () => false };
     constructor(tag) { super(); this.tagName = tag; }
     get children() { return this.childNodes.filter(child => child instanceof FakeElement); }
     set id(value) { this.attributes.set('id', value); }
@@ -46,7 +46,7 @@ let focused = [];
 let there = new Map();
 Object.assign(globalThis, {
     Node: FakeNode, HTMLElement: FakeElement, HTMLDetailsElement: FakeElement, innerWidth: 1200, requestAnimationFrame: () => 0, matchMedia: () => ({ matches: false }),
-    document: { hidden: false, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeNode(), getElementById: id => there.get(id) ?? null, querySelectorAll: () => [...there.values()], activeElement: null, body: new FakeElement('body') },
+    document: { hidden: false, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeNode(), getElementById: id => there.get(id) ?? null, querySelector: () => null, querySelectorAll: () => [...there.values()], activeElement: null, body: new FakeElement('body') },
 });
 globalThis.window = globalThis;
 const load = path => import(`../../dist/app/${path}.js`);
@@ -192,11 +192,43 @@ test('that nothing needs the owner is said only when every list was read, connec
         assert.deepEqual(ctx.did, ['attention', 'review', 'ideas', 'feed', 'files', 'memory']);
     }
     const away = draw({ connection: 'offline' });
-    assert.ok(paragraphs(away.page).includes('This is what Hatchling last said.'));
+    assert.ok(!away.page.textContent.includes('what was last read'), 'nothing was');
     away.ctx.did.length = 0;
-    press(away.page, 'reconnect-chat');
+    press(away.page, 'reconnect-page');
     assert.deepEqual(away.ctx.did, ['reconnect'], 'the way back is on the page');
     assert.ok(paragraphs(draw({ connection: 'offline' }).page).every(words => !/Nothing/u.test(words)));
+});
+test('without a connection it says that what’s shown is what was last read, and offers no reading again', () => {
+    for (const shown of [{ approvals: [approval('a1')] }, { ideas: [{ state: 'suggested' }] }, { happened: [happened('h1', '2026-11-10T12:00:00Z')] }]) {
+        const { page } = draw({ connection: 'unavailable', view: 'failed', missing: ['your feed'], ...shown });
+        assert.ok(paragraphs(page).includes('What you see here is what was last read.'), JSON.stringify(shown));
+        assert.equal(lines(page).length, 1);
+        assert.match(page.textContent, /couldn’t read your scheduled work.*couldn’t read your feed/u);
+        assert.doesNotMatch(page.textContent, /Try again/u);
+    }
+});
+test('a message that waits for the owner’s word on a file is among what needs them, and leads to where it’s answered', () => {
+    const tray = { chatId: 'plans', asker: () => 'message', secrets: () => [{ name: 'keys\u202Etxt.exe' }], unsure: () => [], mayMiss: () => false };
+    const ctx = Object.assign(context({ approvals: [approval('a1')] }), { tray });
+    ctx.ui.contextOpen = true;
+    const page = renderNotifications(ctx);
+    assert.deepEqual(lines(page).map(({ id }) => id), ['need-a1', 'need-files-plans']);
+    const said = byId(page, 'need-files-plans').textContent;
+    assert.match(said, /^Your message waits for your wordkeys/u);
+    assert.doesNotMatch(said, /\u202E/u, 'nothing in a file’s name is hidden');
+    assert.equal(needsYou(ctx).length, 2, 'it counts');
+    ctx.did.length = 0;
+    put('main', 'file-tray-note');
+    // The words are gone to, not the answer under them.
+    assert.deepEqual([press(page, 'need-files-plans'), ctx.did, ctx.ui.contextOpen], [['file-tray-note'], [['go', 'chat', 'plans']], true]);
+    // On a narrow window the panel lies over the chat. Its message may have gone meanwhile.
+    globalThis.innerWidth = 900;
+    put('main');
+    ctx.did.length = 0;
+    assert.deepEqual([press(page, 'need-files-plans'), ctx.did, ctx.ui.contextOpen], [['main'], [['go', 'chat', 'plans'], 'drawn'], false]);
+    globalThis.innerWidth = 1200;
+    tray.asker = () => null;
+    assert.equal(needsYou(ctx).length, 1);
 });
 test('what was last said still counts while it can’t be read again, or isn’t yet', () => {
     for (const kind of ['unread', 'failed']) {

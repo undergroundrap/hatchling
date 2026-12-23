@@ -37,7 +37,10 @@ export function selectContextTab(ctx: AppContext, tab: ContextTab): void {
     }
 }
 /** A line of an answer without the marks that would draw it bold or as code. */
-function unmarked(words: string): string { return words.replace(/\*\*|`/g, ''); }
+function unmarked(words: string): string {
+    // Marks come in pairs around words, or lose their second where the line was cut. Any other is what was said, as in 2**8.
+    return words.replace(/(?<![\w*])\*\*(?=[^\s*])(.+?)(?:(?<=[^\s*])\*\*(?![\w*])|(?=…$))/gu, '$1').replace(/`([^`]+)(?:`|(?=…$))/gu, '$1');
+}
 export function renderHistory(ctx: AppContext): HTMLElement {
     const root = h('div', { class: 'activity-history' }, h('div', { class: 'context-section-heading' }, h('h3', { id: 'today-heading' }, 'Today'), ctx.state.mode === 'scripted' ? menu('Activity options', [{ label: 'Preview active work', icon: 'play', action: () => { void ctx.run({ type: 'demo.scenario', scenario: 'bundle-files' }, true).then(() => ctx.openThread('live-bundle')); } }]) : null));
     const approvals = approvalActivitySummary(ctx);

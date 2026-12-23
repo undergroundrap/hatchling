@@ -136,10 +136,6 @@ export class LiveHappenings implements HappeningsPort {
     readonly #heldBack = new Map<string, Often<string>>();
     readonly #notGiven = new Map<string, Often<NotGiven>>();
     readonly #kept = new Map<string, Happening>();
-    /** The Library's list as last read: one that can't be read again still says what it said. */
-    #files: Extract<AgentFilesState, {
-        kind: 'read';
-    }> | null = null;
     /** The newest of what came as an event, a run's end aside: which of those are listed depends on their schedule. */
     #newestSaid = 0;
     #newestFile: Newest = { of: null, at: 0 };
@@ -179,14 +175,19 @@ export class LiveHappenings implements HappeningsPort {
     }
     missing(): readonly string[] {
         return [
-            ...(this.#sources.files().kind === 'failed' ? ['the files the agent gave you'] : []),
+            ...(this.#isFilesFailed() ? ['the files the agent gave you'] : []),
             ...(this.#sources.feed().kind === 'failed' ? ['your feed'] : []),
             ...(this.#sources.named() === 'failed' ? ['your schedules'] : []),
         ];
     }
+    /** Whether the Library couldn't be read as last asked, also when what it said before is there still. */
+    #isFilesFailed(): boolean {
+        const files = this.#sources.files();
+        return files.kind === 'failed' || (files.kind === 'read' && files.unread !== undefined);
+    }
     read(): boolean {
         const { said, files, feed } = this.#sources.fresh();
-        return said && (files || this.#sources.files().kind === 'failed') && (feed || this.#sources.feed().kind === 'failed') && this.#sources.named() !== 'unread';
+        return said && (files || this.#isFilesFailed()) && (feed || this.#sources.feed().kind === 'failed') && this.#sources.named() !== 'unread';
     }
     opened(): void {
         this.shownElsewhere();
@@ -221,8 +222,8 @@ export class LiveHappenings implements HappeningsPort {
     /** The time of the newest thing listed of each: 0 with none. */
     #newest(): Readonly<Record<Source, number>> {
         this.#learn();
-        const files = this.#library();
-        if (files !== null && files !== this.#newestFile.of)
+        const files = this.#sources.files();
+        if (files.kind === 'read' && files !== this.#newestFile.of)
             this.#newestFile = { of: files, at: this.#newestOf([...files.files, ...files.folders].map(({ keptAt }) => keptAt)) };
         const posts = this.#sources.posts();
         if (posts !== this.#newestPost.of)
@@ -295,18 +296,11 @@ export class LiveHappenings implements HappeningsPort {
     #lost(): Happening[] {
         return [...this.#notGiven].map(([id, { at, about, each }]) => ({ id, at, kind: 'unfinished', title: each.size === 1 ? 'A file didn’t reach you' : `${each.size} files didn’t reach you`, detail: NOT_GIVEN[about.ended][each.size === 1 ? 'one' : 'more'], opens: { page: 'activity', item: givenThread(about.run) } }));
     }
-    #library(): Extract<AgentFilesState, {
-        kind: 'read';
-    }> | null {
-        const state = this.#sources.files();
-        if (state.kind === 'read')
-            this.#files = state;
-        return this.#files;
-    }
     /** What the agent gave, a line each, or one line for a day with many. */
     #given(): Happening[] {
-        const list = this.#library();
-        if (list === null)
+        // One that can't be read again still says what it last said.
+        const list = this.#sources.files();
+        if (list.kind !== 'read')
             return [];
         const given = (id: string, at: string, title: string, name: string, size: string): {
             readonly name: string;

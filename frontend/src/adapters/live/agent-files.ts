@@ -14,6 +14,7 @@ import type { Look, LookPage } from '../../session/file-look.js';
 import { LOOK_BYTES, lookable, looked } from '../../session/file-look.js';
 import { sizeWords } from '../../session/inbox.js';
 import { within } from './inbox.js';
+import { Reading } from './reading.js';
 import type { ZipEntry } from './zip.js';
 import { named, zipStored } from './zip.js';
 /** The stream's word that the agent gave a file. */
@@ -260,6 +261,7 @@ export class LiveAgentFiles implements AgentFilesPort {
     #turn: Promise<void> = Promise.resolve();
     /** The look being read now. */
     #looking: OpenLook | null = null;
+    readonly #reading = new Reading();
     #ready = false;
     #fresh = false;
     /** Reads begun, the last whose answer was taken, and the last whose list was. */
@@ -409,7 +411,14 @@ export class LiveAgentFiles implements AgentFilesPort {
             return [];
         return [...state.folders.map((folder): LibraryItem => ({ kind: 'folder', folder })), ...state.files.map((file): LibraryItem => ({ kind: 'file', file }))];
     }
-    async refresh(): Promise<void> {
+    refresh(): Promise<void> {
+        return this.#reading.start(this.#readList());
+    }
+    async retry(): Promise<boolean> {
+        await this.#reading.join(() => this.refresh());
+        return this.#state.kind === 'read' && this.#state.unread === undefined;
+    }
+    async #readList(): Promise<void> {
         const read = ++this.#reads;
         const reply = await this.#client.request(this.#nextId(), { action: 'list_library' });
         // An answer older than one already taken says nothing newer.
@@ -417,7 +426,7 @@ export class LiveAgentFiles implements AgentFilesPort {
             return;
         this.#taken = read;
         if (reply.kind !== 'answered')
-            this.#state = { kind: 'failed', detail: reply.detail };
+            this.#couldNot(reply.detail);
         else if (reply.result.result === 'library') {
             const { files, folders, removed, standing } = reply.result;
             // An item it can't name is shown all the same, by its size, so
@@ -441,8 +450,12 @@ export class LiveAgentFiles implements AgentFilesPort {
                     this.#letLooksGo(id);
         }
         else
-            this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? NOT_READ[reply.result.reason] : NOT_READ.bad_request };
+            this.#couldNot(reply.result.result === 'refused' ? NOT_READ[reply.result.reason] : NOT_READ.bad_request);
         this.#changed();
+    }
+    /** The list couldn't be read, and why: what was last read stays. */
+    #couldNot(detail: string): void {
+        this.#state = this.#list === null ? { kind: 'failed', detail } : { ...this.#list, unread: detail };
     }
     /**
      * Downloads one item: a file as itself, a folder as one .zip. One
@@ -813,7 +826,7 @@ export class LiveAgentFiles implements AgentFilesPort {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready) {
-            // That it couldn't be read over an earlier connection says nothing of this one.
+            // What the last connection couldn't, this one may.
             this.#state = this.#list ?? { kind: 'unread' };
             void this.refresh();
         }

@@ -8,12 +8,13 @@ import { waitingIn } from '../../session/review.js';
 import { attentionId } from '../context/schedules.js';
 import { domainPending } from '../approvals/domain.js';
 import { doubts, reviewInChat, waits } from '../approvals/surfaces.js';
+import { TRAY_NOTE_ID, waitingMessage, type WaitingMessage } from '../chat/file-in.js';
 import { reviewId } from '../memory/memory.js';
 export interface Need {
     /** Its id on the page. */
     readonly id: string;
     readonly icon: IconName;
-    /** What it is: untrusted text when it's in the agent's words or a task's. */
+    /** What it is, and what's said of it: untrusted text when it's in the agent's words, a task's or a file's name. The page shows what's hidden in it. */
     readonly title: string;
     readonly detail: string;
     /** When it was asked, as RFC 3339; or as its place words it. Empty when that isn't known. */
@@ -27,14 +28,22 @@ export function lead(ctx: AppContext, page: 'schedule' | 'memory' | 'library' | 
     ctx.navigate(page);
     (document.getElementById(on) ?? document.getElementById('main'))?.focus();
 }
+/** Takes the owner to what waits for their word on a file, over the message box of its chat. Not on to an answer: the same key once more would press it. */
+function openWaiting(ctx: AppContext, message: WaitingMessage): void {
+    ctx.navigate('chat', message.chatId);
+    if (innerWidth <= 1100) {
+        ctx.ui.contextOpen = false;
+        ctx.render();
+    }
+    (document.getElementById(TRAY_NOTE_ID) ?? document.getElementById('main'))?.focus();
+}
 /** All that waits, the work that stands still for it first. */
 export function needsYou(ctx: AppContext): readonly Need[] {
+    const message = waitingMessage(ctx);
     return [
         ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: doubts(request) ?? waits(request), asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
-        // A message with files that waits for the owner's word (its "Send
-        // anyway", one of its files holding a secret) goes here: a Need for
-        // each, which leads to its chat. The tray doesn't say yet which chats
-        // have one.
+        // A message that waits for the owner's word on its files: one of them holds a secret, or may.
+        ...(message === null ? [] : [{ id: `need-${message.id}`, icon: 'file' as const, title: message.title, detail: message.detail, asked: '', when: '', open: (): void => openWaiting(ctx, message) }]),
         ...domainPending(ctx).map((item): Need => ({ id: `need-${item.id}`, icon: 'shield', title: item.title, detail: item.detail, asked: '', when: '', open: () => ctx.navigate('chat', item.chatId) })),
         ...ctx.state.browserTasks.flatMap((task): Need[] => task.codeRequest === undefined ? [] : [{ id: `need-${task.codeRequest.id}`, icon: 'key', title: 'A site asks for a one-time code', detail: task.codeRequest.origin, asked: '', when: '', open: () => ctx.openBrowser(task.id) }]),
         ...(ctx.attention?.items() ?? []).map((item): Need => ({ id: `need-${item.id}`, icon: 'clock', title: item.title, detail: item.detail, asked: '', when: item.when === '' ? '' : `Due ${item.when}`, open: () => lead(ctx, 'schedule', attentionId(item.id)) })),

@@ -460,3 +460,32 @@ test('news of a call nobody here asked to hear is dropped, and the connection st
     transport.deliver({ type: 'call', call_id: 'call-1', update: { told: 'hush' } });
     assert.deepEqual([client.connection(), heard], [before, []]);
 });
+test('a call isn’t made while the app holds the agent back, and the microphone isn’t asked for; one that’s on goes silent', async () => {
+    const made = connected();
+    const { transport, sound: mic, call, adapter } = made;
+    let why = 'Not yet: say first.';
+    adapter.inbox.guard((chatId, isSound) => {
+        assert.equal(chatId, 'main');
+        return isSound || !why.endsWith('sound only') ? why : '';
+    });
+    call.start();
+    await settle();
+    assert.deepEqual([call.current(), mic.log, transport.actions()], [{ kind: 'over', detail: 'Not yet: say first.', asked: false, held: true }, [], []]);
+    // Held back only once the microphone was given.
+    why = '';
+    mic.answer = Promise.resolve().then(() => { why = 'Not yet: say first.'; return 'open'; });
+    call.start();
+    await settle();
+    assert.deepEqual([call.current(), mic.log, transport.actions()], [{ kind: 'over', detail: 'Not yet: say first.', asked: false, held: true }, ['open', 'close'], []]);
+    why = '';
+    mic.answer = Promise.resolve('open');
+    call.start();
+    await settle();
+    mic.heard(Int16Array.of(1, 2, 3));
+    why = 'sound only';
+    mic.heard(Int16Array.of(1, 2, 3));
+    why = '';
+    mic.heard(Int16Array.of(4));
+    await settle();
+    assert.deepEqual(transport.actions().slice(1), [sound(0, [1, 2, 3]), sound(1, [0, 0, 0]), sound(2, [4])]);
+});

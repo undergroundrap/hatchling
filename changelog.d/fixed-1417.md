@@ -1,0 +1,1 @@
+- **The app works without internet** ([#1417](https://github.com/undergroundrap/hatchling/issues/1417)). It held your messages back while the computer was offline, and Reconnect couldn't be pressed, though Hatchling is on the same computer. Only its own connection to Hatchling counts now.

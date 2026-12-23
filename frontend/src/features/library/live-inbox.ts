@@ -5,7 +5,7 @@
 import type { AppContext } from '../../app/context.js';
 import type { InboxEntry, InboxPort, InboxState } from '../../session/inbox.js';
 import { h } from '../../components/dom.js';
-import { listFailed, listUnread } from '../../components/content-state.js';
+import { isConnected, listStanding } from '../connection/standing.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState } from '../../components/ui.js';
 import type { SearchResult } from '../search/search-model.js';
@@ -68,10 +68,10 @@ function fileCard(ctx: AppContext, port: InboxPort, file: InboxEntry): HTMLEleme
 /** The inbox's files for the Library page, newest first, those the page's search finds; nothing yet, said with where they come from. */
 export function liveInbox(ctx: AppContext, port: InboxPort): HTMLElement[] {
     const state = port.current();
-    if (state.kind === 'unread')
-        return [listUnread('the files you gave the agent', 'library', ctx.ui.libraryLayout)];
-    if (state.kind === 'failed')
-        return [listFailed('files', state.detail, () => { void port.refresh(); }, 'inbox-retry')];
+    if (state.kind !== 'read') {
+        const standing = isConnected(ctx) ? listStanding(ctx, { name: 'files', listed: state.kind, shown: false, kind: 'library', layout: ctx.ui.libraryLayout, again: () => port.refresh().then(() => port.current().kind === 'read'), id: 'inbox-retry', detail: state.kind === 'failed' ? state.detail : '' }) : null;
+        return standing === null ? [] : [standing];
+    }
     const files = inboxFiles(state);
     const reread = button('Refresh', () => { void port.refresh(); }, { variant: 'link', id: 'inbox-refresh' });
     const blocks: HTMLElement[] = [

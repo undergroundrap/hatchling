@@ -23,7 +23,7 @@
 // The decisions the owner made, which the broker keeps, are read as each
 // connection opens: the history shows them as they were decided, across a
 // restart, and one of them is the last word on a card that's still here.
-import type { ApprovalAttempt, ApprovalResult, ApprovalStatus, TaskApproval, TaskApprovalPort } from '../../session/task-approvals.js';
+import type { ApprovalAttempt, ApprovalResult, ApprovalStatus, ItemOrigin, TaskApproval, TaskApprovalPort } from '../../session/task-approvals.js';
 import type { LiveClient, Refusal, Reply } from './client.js';
 import type { ConfirmationClosure, ConfirmationRequest, Decision, DecisionRecord, DecisionRejection, GrantScope, UiEvent } from './protocol/generated.js';
 import { MAIN_CHAT, appChat } from './chat.js';
@@ -87,12 +87,36 @@ export const reviewText = (request: ConfirmationRequest): string => [
     ...(request.items ?? []).flatMap((item, index) => item.fields.map(field => `${index + 1}. ${fieldText(field)}`)),
 ].join('\n');
 const unknown = (detail: string): ApprovalResult => ({ state: 'unknown', detail });
+interface Item extends ItemOrigin {
+    readonly words: string;
+}
+/**
+ * The words of each thing `request` asks for. One memory alone comes as plain
+ * fields, not as an item: they're those it has as an item once another joins
+ * it, with the broker's own on what a yes does before them.
+ */
+const itemWords = (request: ConfirmationRequest): string[] => (request.items?.length ? request.items.map(item => item.fields) : [request.fields.filter(field => field.source !== 'broker' || field.label !== 'Operation')])
+    .map(fields => JSON.stringify(fields.map(({ label, value, source }) => [label, value, source])));
+/**
+ * What `request` asks for, each known by its words from `before`, the
+ * revision that came last. Worded anew, it's another thing.
+ */
+const follow = (request: ConfirmationRequest, before: readonly Item[] | undefined): readonly Item[] => {
+    // Each of before is one of now at most.
+    const left = [...before ?? []];
+    return itemWords(request).map((words, place) => {
+        const was = left.findIndex(item => item.words === words);
+        const [same] = was === -1 ? [] : left.splice(was, 1);
+        return same ?? { id: `${request.revision}-${place}`, words, arrived: before !== undefined ? 'later' : request.revision === 1 ? 'first' : 'unknown' };
+    });
+};
 export class LiveApprovals implements TaskApprovalPort {
     readonly #client: LiveClient;
-    /** Each confirmation's newest revision, and when it was offered. */
+    /** Each confirmation's newest revision, when it was offered, and what it asks for, followed through every revision that came. */
     readonly #seen = new Map<string, {
         readonly request: ConfirmationRequest;
         readonly at: string;
+        readonly items: readonly Item[];
     }>();
     /** Requests the broker said are closed, without a decision. */
     readonly #closed = new Map<string, ApprovalStatus>();
@@ -159,13 +183,13 @@ export class LiveApprovals implements TaskApprovalPort {
         const seen = this.#seen.get(body.confirmation_id);
         if (seen !== undefined && seen.request.revision >= body.revision)
             return;
-        this.#seen.set(body.confirmation_id, { request: body, at: event.ts });
+        this.#seen.set(body.confirmation_id, { request: body, at: event.ts, items: follow(body, seen?.items) });
         this.#closed.delete(body.confirmation_id);
     }
     getSnapshot(): readonly TaskApproval[] {
         // The newest first, as the history after it is: what was just asked
         // for leads the queue, not what has waited longest.
-        const live = [...this.#seen.values()].reverse().map(({ request, at }) => this.#card(request, at));
+        const live = [...this.#seen.values()].reverse().map(({ request, at, items }) => ({ ...this.#card(request, at), ...(request.items?.length ? { origins: items.map(({ id, arrived }) => ({ id, arrived })) } : {}) }));
         // What was decided before this connection, as it was decided.
         const kept = [...this.#history.values()]
             .filter(record => !this.#seen.has(record.confirmation_id))

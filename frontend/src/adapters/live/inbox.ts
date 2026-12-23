@@ -6,12 +6,12 @@
 // its end, a file whose answer was lost may have been, and the inbox's list,
 // or the file's own word on the stream, says which. It is never sent again
 // unasked.
-import type { Answer, LiveClient, Refusal, Reply } from './client.js';
+import type { Answer, LiveClient, Refusal } from './client.js';
 import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { FileSend, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
-import { isInboxName } from '../../session/inbox.js';
-import { MAIN_CHAT, wireChat } from './chat.js';
+import { isInboxName, isStoppable } from '../../session/inbox.js';
+import { MAIN_CHAT, appChat, wireChat } from './chat.js';
 /** A file the broker put in the inbox, as the stream says. */
 export type FileIn = Extract<UiEventBody, {
     kind: 'file_in';
@@ -22,6 +22,8 @@ export const FILE_IN_BYTES = 8 * 1024 * 1024;
 const PART_BYTES = 32 * 1024;
 /** How long each step but the last is waited for. */
 const STEP_WAIT_MS = 60000;
+/** How long a message waits for the inbox's list, once connected, before the owner is asked. */
+const LIST_WAIT_MS = 10000;
 /** How long the end is waited for: the put may wait its turn at the agent's disk. */
 const END_WAIT_MS = 26 * 60000;
 const NOTHING_PUT = 'Nothing was put.';
@@ -72,13 +74,16 @@ export function base64(bytes: Uint8Array): string {
         text += String.fromCharCode(...bytes.subarray(at, at + 8192));
     return btoa(text);
 }
-/** `reply`, or `late` when it takes longer than `ms`. */
-export function within(reply: Promise<Reply>, ms: number): Promise<Reply | 'late'> {
-    return new Promise(resolve => {
+/** What comes of `work`, or `late` when it takes longer than `ms`. */
+export function within<T>(work: Promise<T>, ms: number): Promise<T | 'late'> {
+    return new Promise((resolve, reject) => {
         const timer = setTimeout(() => resolve('late'), ms);
-        void reply.then(answer => {
+        void work.then(answer => {
             clearTimeout(timer);
             resolve(answer);
+        }, (failed: unknown) => {
+            clearTimeout(timer);
+            reject(failed);
         });
     });
 }
@@ -128,17 +133,31 @@ export class LiveInbox implements InboxPort {
     readonly #waits: {
         readonly step: number;
         readonly end: number;
+        readonly list: number;
     };
     readonly limit = FILE_IN_BYTES;
+    /** Asked of what the app hears of the agent: the adapter says how. */
+    mayWork: () => boolean = () => false;
     #sends: Held[] = [];
     #serial = 0;
-    /** The send under way, begun or about to be. */
-    #current: string | null = null;
+    /** The send under way, begun or about to be: another each time one is, so what comes of one let go of is nothing. */
+    #current: {
+        readonly id: string;
+    } | null = null;
     /** The message that says each file was put, by its send. */
     readonly #placed = new Map<string, string>();
     readonly #given = new Map<string, Kept>();
     #state: InboxState = { kind: 'unread' };
     #ready = false;
+    /** Times the connection opened, and whether the list asked for since the last was answered. */
+    #opened = 0;
+    #caughtUp = false;
+    /** The app has waited long enough for that answer, or is waiting: how to stop. */
+    #hasWaited = false;
+    #stopWaiting: () => void = () => undefined;
+    /** The files put that no run is told of yet, by the message that says each was, and its chat. */
+    readonly #untold = new Map<string, string>();
+    readonly #heard = new Set<string>();
     #fresh = false;
     /** The read of the list under way, and whether another is wanted after it. */
     #reading: Promise<void> | null = null;
@@ -146,7 +165,7 @@ export class LiveInbox implements InboxPort {
     /** Reads begun, and the one whose list is the state now. */
     #reads = 0;
     #listed = 0;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string, waits = { step: STEP_WAIT_MS, end: END_WAIT_MS }) {
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, waits = { step: STEP_WAIT_MS, end: END_WAIT_MS, list: LIST_WAIT_MS }) {
         this.#client = client;
         this.#changed = changed;
         this.#nextId = nextId;
@@ -169,12 +188,10 @@ export class LiveInbox implements InboxPort {
         return base.id;
     }
     takeBack(id: string): File | undefined {
-        const held = this.#sends.find(send => send.id === id && send.state === 'waiting' && id !== this.#current);
-        if (held === undefined)
-            return undefined;
-        this.#sends = this.#sends.filter(send => send !== held);
-        this.#changed();
-        return held.file;
+        const held = this.#sends.find(send => send.id === id && isStoppable(send));
+        if (held !== undefined)
+            this.dismiss(id);
+        return held?.file;
     }
     placed(id: string): string | undefined {
         return this.#placed.get(id);
@@ -190,8 +207,12 @@ export class LiveInbox implements InboxPort {
         this.#pump();
     }
     dismiss(id: string): void {
-        this.#sends = this.#sends.filter(send => send.id !== id || send.state === 'waiting' || send.state === 'sending');
+        this.#sends = this.#sends.filter(send => send.id !== id || (send.state === 'sending' && !isStoppable(send)));
+        // The broker lets go of what came of one under way as the next begins, or after a minute.
+        if (this.#current?.id === id && !this.#sends.some(send => send.id === id))
+            this.#current = null;
         this.#changed();
+        this.#pump();
     }
     /**
      * The file a message showed as given. It reads as removed once this app
@@ -213,11 +234,40 @@ export class LiveInbox implements InboxPort {
         return this.#fresh;
     }
     /**
+     * Whether what was missed while the connection was down is in. The app asks
+     * for that, then for the list, and the broker takes them in order: but it
+     * writes the first beside its answer to the second, so this is likely, and
+     * not certain, until its welcome says how far the stream had come.
+     */
+    caughtUp(): boolean {
+        return this.#caughtUp || this.#hasWaited;
+    }
+    missed(): string | null {
+        return this.#hasWaited ? `missed-${this.#opened}` : null;
+    }
+    untold(chatId: string): readonly string[] {
+        return [...this.#untold].flatMap(([id, chat]) => chat === chatId ? [id] : []);
+    }
+    /** The owner said something in the chat the broker calls `wire`: a run starts with it, told of the files put before, but for one that joins a run, as the agent was working. */
+    told(wire: string, isWorking: boolean): void {
+        if (!isWorking)
+            for (const id of this.untold(appChat(wire)))
+                this.#untold.delete(id);
+    }
+    guard(ask: (chatId: string, isSound: boolean) => string): void {
+        // A call is in the main chat.
+        this.#client.guard((wire, isSound) => ask(wire === null ? MAIN_CHAT : appChat(wire), isSound));
+    }
+    /**
      * The stream's word that a file was put: the chat shows it, and a send
      * not confirmed is settled by it. The client tells the app once the event
      * is applied; nothing is drawn from here.
      */
     observe(event: FileIn): void {
+        // One told again, as after a restart, is no new one.
+        if (!this.#heard.has(event.message_id))
+            this.#untold.set(event.message_id, appChat(event.chat_id));
+        this.#heard.add(event.message_id);
         this.#keep(event.message_id, { name: event.name, placedAs: event.placed_as, bytes: event.bytes, holdsSecret: event.holds_secret, removed: false });
         for (const send of this.#sends)
             if (send.uploadId === event.message_id)
@@ -249,7 +299,13 @@ export class LiveInbox implements InboxPort {
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;
+        const opened = this.#opened;
         const reply = await this.#client.request(this.#nextId(), { action: 'list_inbox' });
+        if (reply.kind === 'answered' && opened === this.#opened) {
+            this.#caughtUp = true;
+            this.#hasWaited = false;
+            this.#stopWaiting();
+        }
         if (reply.kind !== 'answered')
             this.#state = { kind: 'failed', detail: reply.detail };
         else if (reply.result.result === 'inbox') {
@@ -291,8 +347,11 @@ export class LiveInbox implements InboxPort {
         const next = this.#sends.find(send => send.state === 'waiting');
         if (next === undefined)
             return;
-        this.#current = next.id;
-        void this.#send(next).catch((): Held => ({ id: next.id, chatId: next.chatId, name: next.name, bytes: next.bytes, file: next.file, state: 'refused', detail: `${UNEXPECTED} ${NOTHING_PUT}`, retry: true })).then(ended => {
+        const current = this.#current = { id: next.id };
+        const isLetGo = (): boolean => this.#current !== current;
+        void this.#send(next, isLetGo).catch((): Held => ({ id: next.id, chatId: next.chatId, name: next.name, bytes: next.bytes, file: next.file, state: 'refused', detail: `${UNEXPECTED} ${NOTHING_PUT}`, retry: true })).then(ended => {
+            if (isLetGo())
+                return;
             // A file put is let go here: the chat shows it.
             if (ended === null)
                 this.#sends = this.#sends.filter(held => held.id !== next.id);
@@ -306,11 +365,13 @@ export class LiveInbox implements InboxPort {
     #replace(send: Held): void {
         this.#sends = this.#sends.map(held => held.id === send.id ? send : held);
     }
-    /** Sends `send` from its beginning to its end: how it ended, or none when it was put. */
-    async #send(send: Held): Promise<Held | null> {
+    /** Sends `send` from its beginning to its end: how it ended, or none when it was put. Once it's let go of, nothing more of it goes. */
+    async #send(send: Held, isLetGo: () => boolean): Promise<Held | null> {
         const base = { id: send.id, chatId: send.chatId, name: send.name, bytes: send.bytes, file: send.file };
         const refused = (detail: string, retry: boolean): Held => ({ ...base, state: 'refused', detail, retry });
         const begun = await this.#step({ action: 'begin_file_in', chat_id: wireChat(send.chatId), name: send.name, bytes: send.bytes }, this.#waits.step);
+        if (isLetGo())
+            return null;
         if (!begun.ok)
             return refused(UNANSWERED[begun.why], true);
         if (begun.result.result !== 'file_in_begun' || begun.result.part_bytes < 1)
@@ -325,14 +386,21 @@ export class LiveInbox implements InboxPort {
             this.#replace({ ...base, state: 'sending', sent: seq, parts, uploadId });
             if (seq % every === 0)
                 this.#changed();
-            let bytes: Uint8Array;
+            let read: ArrayBuffer | 'late';
             try {
-                bytes = new Uint8Array(await send.file.slice(seq * size, (seq + 1) * size).arrayBuffer());
+                // A file kept elsewhere may never come, and nor may an error.
+                read = await within(send.file.slice(seq * size, (seq + 1) * size).arrayBuffer(), this.#waits.step);
             }
             catch {
                 return refused(`The file couldn’t be read: it may have changed or moved. ${NOTHING_PUT}`, true);
             }
-            const taken = await this.#step({ action: 'file_in_part', upload_id: uploadId, seq, data: base64(bytes) }, this.#waits.step);
+            if (isLetGo())
+                return null;
+            if (read === 'late')
+                return refused(`The file couldn’t be read in time. ${NOTHING_PUT}`, true);
+            const taken = await this.#step({ action: 'file_in_part', upload_id: uploadId, seq, data: base64(new Uint8Array(read)) }, this.#waits.step);
+            if (isLetGo())
+                return null;
             if (!taken.ok)
                 return refused(UNANSWERED[taken.why], true);
             const result = taken.result;
@@ -343,11 +411,11 @@ export class LiveInbox implements InboxPort {
         this.#changed();
         const unknown: Held = { ...base, state: 'unknown', detail: NOT_CONFIRMED, uploadId };
         // Once the end is sent the file may be put: any answer short of the
-        // broker's word that it was, or wasn't, is not knowing. An end never
-        // sent put nothing.
+        // broker's word that it was, or wasn't, is not knowing. Without a
+        // connection it isn't got to: the file was let go of as that was lost.
         const ended = await this.#step({ action: 'end_file_in', upload_id: uploadId }, this.#waits.end);
         if (!ended.ok)
-            return ended.why === 'unsent' ? refused(UNANSWERED.unsent, true) : unknown;
+            return unknown;
         const result = ended.result;
         if (result.result === 'file_in_placed' && result.upload_id === uploadId) {
             const file = result.file;
@@ -381,10 +449,30 @@ export class LiveInbox implements InboxPort {
     /** Read the inbox each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#state.kind === 'failed')
+                this.#state = { kind: 'unread' };
+            this.#opened++;
+            this.#stopWaiting = this.#client.after(() => {
+                this.#hasWaited = true;
+                this.#changed();
+            }, this.#waits.list);
             void this.refresh();
-        if (!ready)
-            this.#fresh = false;
+        }
+        if (!ready) {
+            this.#fresh = this.#caughtUp = this.#hasWaited = false;
+            this.#stopWaiting();
+        }
+        const isLost = this.#ready && !ready;
         this.#ready = ready;
+        // One waiting on its own file wouldn't hear of it, and nor would the owner.
+        const current = this.#sends.find(send => send.id === this.#current?.id && isStoppable(send));
+        if (isLost && current !== undefined) {
+            this.#current = null;
+            this.#replace({ id: current.id, chatId: current.chatId, name: current.name, bytes: current.bytes, file: current.file, state: 'refused', detail: UNANSWERED.lost, retry: true });
+            this.#changed();
+            this.#pump();
+        }
     }
 }

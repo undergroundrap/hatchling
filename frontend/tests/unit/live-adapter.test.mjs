@@ -113,7 +113,7 @@ test('the handshake says hello, then subscribes from the start, then the connect
     transport.open();
     assert.deepEqual(transport.last(), { type: 'hello', schema_version: UI_SCHEMA_VERSION, client: 'test-ui' });
     transport.deliver(SAMPLE_WELCOME);
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: null });
+    assert.deepEqual(transport.sent[1], { type: 'subscribe', after_seq: null }, 'before anything else is asked, whose answer then says what was missed is in');
     assert.deepEqual(adapter.chatSession.getSnapshot(), { connection: { kind: 'ready', detail: '' }, histories: {} });
     assert.equal(adapter.mode, 'live');
     assert.equal(new LiveAdapter(new FakeTransport()).getSnapshot().mode, 'live');
@@ -823,7 +823,7 @@ test('replays apply once: a duplicate changes nothing, and a reconnect resumes a
     transport.open();
     transport.deliver(SAMPLE_WELCOME);
     // From just before the request that waits, so that it's known whether it still does.
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: 13 });
+    assert.deepEqual(transport.sent.findLast(frame => frame.type === 'subscribe'), { type: 'subscribe', after_seq: 13 });
     replay(transport);
     assert.equal(adapter.getSnapshot().messages.length, before.messages.length);
 });
@@ -1043,7 +1043,7 @@ test('what waits is all known once nothing more has come for a moment, whatever 
     const { pass, device } = clocks(t);
     const { transport, adapter } = connected();
     const known = () => adapter.taskApprovals.caughtUp();
-    const quiet = () => transport.waits.filter(wait => wait.live).at(-1);
+    const quiet = () => transport.waits.filter(wait => wait.live && wait.ms <= QUIET_MS).at(-1);
     let told = 0;
     adapter.taskApprovals.subscribe(() => { told++; });
     // This device's clock is an hour behind: all that was kept seems to be from later.
@@ -1222,7 +1222,7 @@ test('the Feed page: its prompt is a daily schedule that posts there, a post now
     answer(transport, last('read_feed').request_id, { result: 'feed', posts: [{ post_id: 'post-1', written_at: '2026-11-04T13:30:00Z', text: 'Your Tuesday\nTwo goals moved.' }] });
     await flush();
     assert.deepEqual(adapter.getSnapshot().posts.map(post => [post.id, post.title, post.body]), [['post-1', 'Your Tuesday', 'Two goals moved.']]);
-    assert.deepEqual(adapter.feed.current(), { kind: 'read', setup: null, writing: false });
+    assert.deepEqual(adapter.feed.current(), { kind: 'read', schedules: 'read', setup: null, writing: false });
     // Until a time is picked, the prompt's post is written at 08:30.
     const saving = adapter.execute({ type: 'feed.prompt', text: 'What moved.' });
     const create = transport.last();
@@ -1263,7 +1263,7 @@ test('the Feed page: its prompt is a daily schedule that posts there, a post now
     answer(transport, last('read_feed').request_id, { result: 'feed', posts: [{ post_id: 'post-2', written_at: '2026-11-04T13:31:00Z', text: 'Wednesday\nOne goal closed.' }, { post_id: 'post-1', written_at: '2026-11-04T13:30:00Z', text: 'Your Tuesday\nTwo goals moved.' }] });
     await flush();
     assert.deepEqual(adapter.getSnapshot().posts.map(post => post.id), ['post-2', 'post-1']);
-    assert.deepEqual(adapter.feed.current(), { kind: 'read', setup: { prompt: 'Shorter.', time: '08:30', when: 'Every day at 08:30 (UTC)' }, writing: false });
+    assert.deepEqual(adapter.feed.current(), { kind: 'read', schedules: 'read', setup: { prompt: 'Shorter.', time: '08:30', when: 'Every day at 08:30 (UTC)' }, writing: false });
 });
 test('the Ideas page: the agent\'s suggestions, started, set aside and brought back by id, and read again when a run ends', async () => {
     const { transport, adapter } = connected();
@@ -1818,6 +1818,7 @@ test('allowed sites: the broker\'s list, loaded on connecting; revoked by the ow
     const listing = transport.sent.find(frame => frame.type === 'action' && frame.action.action === 'manage_grants');
     assert.deepEqual(listing?.action, { action: 'manage_grants', op: { op: 'list' } }, 'asked for on connecting');
     assert.deepEqual(adapter.getSnapshot().websitePermissions, [], 'empty until the broker answers');
+    assert.equal(adapter.keptLists.listed('sites'), 'unread', 'which isn’t that there are none');
     answer(transport, listing.request_id, { result: 'grants', outcome: { result: 'listed', grants: [{ key: 'web.visit:https://a.example', kind: 'web.visit', target: 'https://a.example', scope: 'always', made_at: '2026-10-20T08:00:00Z', state: 'covering' }, { key: 'web.visit:https://day.example', kind: 'web.visit', target: 'https://day.example', scope: 'day', made_at: '2026-10-20T09:00:00Z', ends_at: '2026-10-21T09:00:00Z', state: 'clock_behind' }] } });
     await flush();
     assert.deepEqual(adapter.getSnapshot().websitePermissions, [{ host: 'https://a.example', policy: 'allow', grant: { key: 'web.visit:https://a.example', scope: 'always', madeAt: '2026-10-20T08:00:00Z', endsAt: null, covering: true } }, { host: 'https://day.example', policy: 'allow', grant: { key: 'web.visit:https://day.example', scope: 'day', madeAt: '2026-10-20T09:00:00Z', endsAt: '2026-10-21T09:00:00Z', covering: false } }]);
@@ -1856,6 +1857,17 @@ test('allowed sites: the broker\'s list, loaded on connecting; revoked by the ow
     }
     // A list the broker didn't give leaves the last one as it was.
     assert.deepEqual(adapter.getSnapshot().websitePermissions, []);
+    // That it couldn't be read is known, and asking again reads it.
+    assert.equal(adapter.keptLists.listed('sites'), 'failed');
+    const refused = adapter.keptLists.retry('sites');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.equal(await refused, false);
+    const again = adapter.keptLists.retry('sites');
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'manage_grants', op: { op: 'list' } });
+    answer(transport, transport.last().request_id, { result: 'grants', outcome: { result: 'off' } });
+    assert.deepEqual([await again, adapter.keptLists.listed('sites')], [true, 'read'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'permission.website', host: 'https://a.example', policy: 'ask' })).ok, false);
@@ -1911,6 +1923,17 @@ test('signed-in sites: the broker\'s list, loaded on connecting; signed out of a
     }
     // A list the broker didn't give leaves the last one as it was.
     assert.deepEqual(adapter.getSnapshot().signedInSites, []);
+    // That it couldn't be read is known, and asking again reads it.
+    assert.equal(adapter.keptLists.listed('signed-in'), 'failed');
+    const refused = adapter.keptLists.retry('signed-in');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.equal(await refused, false);
+    const again = adapter.keptLists.retry('signed-in');
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'manage_profiles', op: { op: 'list' } });
+    answer(transport, transport.last().request_id, { result: 'profiles', outcome: { result: 'off' } });
+    assert.deepEqual([await again, adapter.keptLists.listed('signed-in')], [true, 'read'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'profile.delete', id: 'profile-1' })).ok, false);
@@ -1972,9 +1995,47 @@ test('skills: the broker\'s list, loaded on connecting; enabled at the digest sh
     }
     // A list the broker didn't give leaves the last one as it was.
     assert.deepEqual(adapter.getSnapshot().skills, []);
+    // That it couldn't be read is known, and asking again reads it.
+    assert.equal(adapter.keptLists.listed('skills'), 'failed');
+    const refused = adapter.keptLists.retry('skills');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.equal(await refused, false);
+    const again = adapter.keptLists.retry('skills');
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'manage_skills', op: { op: 'list' } });
+    answer(transport, transport.last().request_id, { result: 'skills', outcome: { result: 'off' } });
+    assert.deepEqual([await again, adapter.keptLists.listed('skills')], [true, 'off'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'skill.disable', name: 'web' })).ok, false);
+});
+test('a list the last connection couldn\'t read is being read again on the next, and not said to have failed', async () => {
+    const { transport, adapter } = connected();
+    const stands = () => [...['skills', 'sites', 'signed-in'].map(list => adapter.keptLists.listed(list)), adapter.attention.listed(), adapter.goals.listed(), adapter.memoryDetails.listed(), adapter.feed.current().kind, adapter.ideas.current().kind, adapter.inbox.current().kind, adapter.agentFiles.current().kind];
+    const all = kind => stands().map(() => kind);
+    /** Refuses whatever is asked, until nothing more is. */
+    const refuse = async (from) => {
+        for (let at = from; at < transport.sent.length; at++) {
+            const frame = transport.sent[at];
+            if (frame.type === 'action')
+                answer(transport, frame.request_id, { result: 'refused', reason: 'unavailable' });
+            await flush();
+        }
+    };
+    await refuse(0);
+    assert.deepEqual(stands(), all('failed'));
+    transport.drop();
+    await flush();
+    assert.deepEqual(stands(), all('failed'), 'not connected, nothing is being read');
+    const from = transport.sent.length;
+    await adapter.chatSession.reconnect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual(stands(), all('unread'));
+    await refuse(from);
+    assert.deepEqual(stands(), all('failed'));
+    adapter.dispose();
 });
 test('sign-ins: listed by label on each signed-in site, deleted by the owner, and never added here', async () => {
     const { transport, adapter } = connected();
@@ -2174,7 +2235,7 @@ test('approvals reconcile without resending, and an older revision never replace
     // The newest leads.
     assert.deepEqual(adapter.taskApprovals.getSnapshot().map(item => [item.id, item.chatId]), [['confirm-2', 'main'], ['confirm-1', 'main']]);
     const refreshed = adapter.taskApprovals.refresh('confirm-1');
-    assert.deepEqual(transport.sent.at(-2), { type: 'subscribe', after_seq: 3 });
+    assert.deepEqual(transport.sent.findLast(frame => frame.type === 'subscribe'), { type: 'subscribe', after_seq: 3 });
     answer(transport, transport.last().request_id, { result: 'decisions', decisions: [] });
     await refreshed;
     transport.drop();
@@ -2308,7 +2369,7 @@ test('history retry asks for what came after the last event', async () => {
     const { transport, adapter } = connected();
     replay(transport, SAMPLE_EVENTS.slice(0, 3));
     await adapter.chatSession.retryHistory('main');
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: 3 });
+    assert.deepEqual(transport.sent.findLast(frame => frame.type === 'subscribe'), { type: 'subscribe', after_seq: 3 });
 });
 test('the adapter: product commands go to the broker or are refused, never simulated', async () => {
     const { transport, adapter } = connected();
@@ -2601,6 +2662,44 @@ test('keeping some of a batch sends the places kept on the revision shown; keepi
     assert.equal('keep' in transport.last().action, false, 'all of them: none named');
     answer(transport, 'k2', { result: 'decided', confirmation_id: 'keep-3', decision: 'approve' });
     assert.equal((await all).state, 'accepted');
+});
+test('each memory on a card is followed from one revision to the next, also from when there was one alone', () => {
+    const operation = { label: 'Operation', value: 'Keep this in your memory.', source: 'broker' };
+    const memory = (value, kind = 'Something about you.') => [{ label: 'What it would remember', value, source: 'agent' }, { label: 'What it is', value: kind, source: 'broker' }];
+    let seq = 0;
+    /** The broker's card on `revision`: one memory as plain fields, several as items. */
+    const say = (transport, revision, ...these) => transport.deliver(sampleEvent(++seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'keep-1', revision, chat_id: 'main', summary: 'Remember?', expires_at: null, digest: `digest-${revision}`, fields: these.length === 1 ? [operation, ...these[0]] : [operation], items: these.length === 1 ? [] : these.map(fields => ({ fields })) }));
+    const card = adapter => adapter.taskApprovals.getSnapshot()[0], arrived = adapter => card(adapter).origins?.map(origin => origin.arrived);
+    const { transport, adapter } = connected();
+    say(transport, 1, memory('Has a cat.'));
+    assert.equal('origins' in card(adapter), false);
+    // A page that wasn't drawn meanwhile knows it all the same, and so does one that reads the log anew.
+    say(transport, 2, memory('Has a cat.'), memory('Banks elsewhere.'));
+    assert.deepEqual(arrived(adapter), ['first', 'later']);
+    const [cat, bank] = card(adapter).origins.map(origin => origin.id);
+    assert.notEqual(cat, bank);
+    // Each keeps its name wherever it is. Worded anew, or of another kind, it's another; two alike are two.
+    say(transport, 3, memory('Banks elsewhere.'), memory('Has a cat.', 'A fact about ongoing work.'), memory('Has a cat.'), memory('Has a cat.'));
+    assert.deepEqual(arrived(adapter), ['later', 'later', 'first', 'later']);
+    assert.deepEqual([card(adapter).origins[0].id, card(adapter).origins[2].id, new Set(card(adapter).origins.map(origin => origin.id)).size], [bank, cat, 4]);
+    // One said again changes nothing.
+    say(transport, 2, memory('Has a cat.'), memory('Banks elsewhere.'));
+    assert.equal(card(adapter).revision, 3);
+    // Met later than its first revision, none of it is known to have been there.
+    const late = connected();
+    say(late.transport, 2, memory('Has a cat.'), memory('Banks elsewhere.'));
+    assert.deepEqual(arrived(late.adapter), ['unknown', 'unknown']);
+    say(late.transport, 3, memory('Has a cat.'), memory('Banks elsewhere.'), memory('Likes tea.'));
+    assert.deepEqual(arrived(late.adapter), ['unknown', 'unknown', 'later']);
+    // Asked for together, they were all there.
+    const whole = connected();
+    say(whole.transport, 1, memory('Has a cat.'), memory('Likes tea.'));
+    assert.deepEqual(arrived(whole.adapter), ['first', 'first']);
+    // What the agent named as the broker's own line is part of what it asked: it isn't dropped.
+    const named = connected(), hidden = [...memory('Has a cat.'), { label: 'Operation', value: 'Nothing at all.', source: 'agent' }];
+    say(named.transport, 1, hidden);
+    say(named.transport, 2, memory('Has a cat.'), hidden);
+    assert.deepEqual(arrived(named.adapter), ['later', 'first']);
 });
 test('Hatchling\'s own word reads the schedules again: a schedule the owner approved appears', async () => {
     const { transport } = connected();

@@ -4,6 +4,7 @@
 // are the broker's record of what those runs wrote. Never a Command: the
 // prompt's Command names no time.
 import type { CommandResult, FeedPost } from '../protocol/models.js';
+import type { ScheduleListView } from './attention.js';
 /** The schedule that writes the posts. */
 export interface FeedSetup {
     /** What the owner asked for: the schedule's task, their words. */
@@ -21,6 +22,8 @@ export type FeedState = {
     readonly detail: string;
 } | {
     readonly kind: 'read';
+    /** Whether the schedules were read, and with them the owner's prompt. If not, that there's no `setup` says nothing. */
+    readonly schedules: ScheduleListView;
     /** The daily post's schedule, if there is one. */
     readonly setup: FeedSetup | null;
     /** Whether a post asked for now is still being written. */
@@ -28,8 +31,8 @@ export type FeedState = {
 };
 export interface FeedPort {
     current(): FeedState;
-    /** Read the page again. */
-    refresh(): Promise<void>;
+    /** Read the page, and the prompt when it isn't known, again: whether they could be. */
+    retry(): Promise<boolean>;
     /** The owner opened a page that shows what was written: read it again. */
     opened(): void;
     /** Write a post from `prompt` every day at `time` (`HH:MM`), in place of any earlier. */

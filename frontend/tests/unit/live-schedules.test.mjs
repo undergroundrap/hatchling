@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, whenSpec } from '../../dist/app/adapters/live/schedules.js';
+import { SCHEDULES_UNREAD_ID } from '../../dist/app/session/attention.js';
 const ZONE = 'America/New_York';
 const LOCAL = { grant: 'channel-send', channel: 'local' };
 const MODEL = { grant: 'egress', destination: 'localhost:11434' };
@@ -187,6 +188,22 @@ test('a list that can’t be read again keeps what it last gave, and is named', 
     await flush();
     assert.deepEqual([ids(schedules), schedules.view()], [['parked:b'], 'read']);
 });
+test('how the lists stand is told whenever it’s other than before, though the schedules couldn’t be read either time', async () => {
+    const error = schedule({ result: 'schedule-error' }), offline = { kind: 'unsent', detail: 'offline' };
+    const { schedules, changes } = surface([error, kept([]), heldHooks(), schedule({ result: 'denied' }), schedule({ result: 'denied' }), offline, offline, error, offline, heldHooks(), offline]);
+    const stands = async () => {
+        const before = changes();
+        await schedules.refresh();
+        return [schedules.listed(), schedules.view(), schedules.missing(), schedules.named(), schedules.items().length, changes() - before];
+    };
+    assert.deepEqual(await stands(), ['failed', 'read', [], 'failed', 1, 1]);
+    assert.deepEqual(await stands(), ['failed', 'read', [], 'off', 0, 1], 'with no scheduler there’s nothing to wait');
+    assert.deepEqual(await stands(), ['failed', 'read', [], 'off', 0, 0]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 0, 1]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 0, 0]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['the results kept for you'], 'failed', 1, 1]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 1, 1], 'other lists than before');
+});
 test('a read overtaken by a later one says nothing, failed or whole', async () => {
     const { client, schedules, changes } = surface();
     const settle = [];
@@ -238,6 +255,26 @@ test('a page that shows what waits has it read again, over a connection alone', 
     schedules.opened();
     await flush();
     assert.deepEqual(schedules.jobs().map(job => job.id), ['sch-1']);
+});
+test('schedules Hatchling can\'t read are known not to be read, and asked for again once for all who ask', async () => {
+    const error = schedule({ result: 'schedule-error' });
+    const { client, schedules, changes } = surface([error, kept([]), heldHooks(), error, kept([]), heldHooks(), listed([]), kept([]), error, listed([]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    assert.deepEqual([schedules.listed(), schedules.items().map(item => item.id), changes()], ['failed', [SCHEDULES_UNREAD_ID], 1]);
+    assert.equal(await schedules.retry(), false);
+    // What starts on an event couldn't be: the schedules were.
+    assert.deepEqual([await schedules.retry(), schedules.listed()], [false, 'read']);
+    const before = client.sent.length;
+    assert.deepEqual(await Promise.all([schedules.retry(), schedules.retry()]), [true, true]);
+    assert.equal(client.sent.length - before, 3, 'one read of its three lists');
+    // Asked for while one is under way, the newest is the one waited for, though the older ends first.
+    client.answers.push(listed([]), listed([]), kept([]), kept([]), heldHooks(), heldHooks());
+    const older = schedules.refresh();
+    void schedules.refresh();
+    const waiting = schedules.retry();
+    await older;
+    assert.equal(await waiting, true);
+    assert.equal(client.sent.length - before, 9);
 });
 test('schedules that can\'t be read are said, stay as they were shown, and hide nothing on hold (#1293)', async () => {
     const error = () => schedule({ result: 'schedule-error' });

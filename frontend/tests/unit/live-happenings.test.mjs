@@ -137,8 +137,12 @@ test('after a reconnect no list is read until it’s read again; one that can’
     }
     assert.equal(live.items().length, 1);
     from.fresh = { said: true, files: false, feed: true };
-    from.files = { kind: 'failed', detail: 'x' };
+    // The list as it last was, with word that it couldn't be read since.
+    from.files = { kind: 'read', files: [FILE], folders: [], unread: 'It said no.' };
     assert.deepEqual([live.read(), live.missing(), live.items().map(({ id }) => id)], [true, ['the files the agent gave you'], ['given:f1']]);
+    // Never read at all.
+    from.files = { kind: 'failed', detail: 'x' };
+    assert.deepEqual([live.read(), live.missing(), live.items()], [true, ['the files the agent gave you'], []]);
 });
 test('a day with many files is one line, so the agent can’t push an answer cut short out of sight', () => {
     const files = Array.from({ length: 60 }, (_, one) => ({ id: `f${one}`, name: `file-${one}.txt`, bytes: 1, keptAt: new Date(Date.parse(at(9)) + one * 1000).toISOString() }));

@@ -4,16 +4,18 @@ import { endRing } from '../features/chat/call-ring.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { keepRead, readOnOpen } from './keep-read.js';
-import { openLibrary } from './library-place.js';
+import { leaveLibrary, openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
 import { leave, PageMotion } from './page-motion.js';
 import { ApprovalReview } from '../features/approvals/review.js';
+import { connectionSeen } from '../features/connection/standing.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
 import type { CodePort } from '../session/codes.js';
 import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
+import type { KeptListsPort } from '../session/kept-lists.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { SetupPort } from '../session/setup.js';
@@ -45,7 +47,7 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
-import { h, overlap, replacePreservingFocus } from '../components/dom.js';
+import { h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
@@ -91,7 +93,16 @@ export class App implements AppContext {
         return this.adapter.codes;
     }
     get conversations(): ConversationPort | undefined {
-        return this.adapter.conversations;
+        const port = this.adapter.conversations;
+        if (port === undefined)
+            return undefined;
+        return {
+            start: (chatId, idea) => {
+                // A message still waiting for its files was written in the one that ends.
+                this.tray?.moved(chatId);
+                return port.start(chatId, idea);
+            },
+        };
     }
     get usage(): UsagePort | undefined {
         return this.adapter.usage;
@@ -125,6 +136,9 @@ export class App implements AppContext {
     }
     get happenings(): HappeningsPort | undefined {
         return this.adapter.happenings;
+    }
+    get keptLists(): KeptListsPort | undefined {
+        return this.adapter.keptLists;
     }
     readonly dock: ArtifactDock;
     private readonly disposeTooltips: () => void;
@@ -167,6 +181,7 @@ export class App implements AppContext {
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
         readonly happenings?: HappeningsPort;
+        readonly keptLists?: KeptListsPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
@@ -184,15 +199,13 @@ export class App implements AppContext {
         this.disposeMenus = installFloatingMenus();
         const stopHearing = adapter.subscribe(this.frame.soon);
         const step = (): void => this.tray?.step();
-        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), guardDrops(window)];
+        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), this.delivery.subscribe(() => connectionSeen(this)), guardDrops(window)];
         this.unsubscribe = () => {
             stopHearing();
             for (const stop of stopSteps)
                 stop();
         };
         window.addEventListener('beforeunload', this.beforeUnload);
-        window.addEventListener('online', this.networkChanged);
-        window.addEventListener('offline', this.networkChanged);
         window.addEventListener('hashchange', this.readLocation);
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
@@ -212,8 +225,6 @@ export class App implements AppContext {
         this.readLocation();
         this.placed = true;
         this.startFocus();
-        if (!navigator.onLine)
-            this.networkChanged();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopReading: () => void;
@@ -255,7 +266,7 @@ export class App implements AppContext {
         if (needsSidebar && sidebarOpen)
             shell.append(renderSidebar(this));
         // Another list on the same page starts at its top.
-        const lists: Partial<Record<Route, string>> = { goals: this.ui.goalFilter, ideas: this.ui.ideaFilter, memory: this.ui.memoryFilter };
+        const lists: Partial<Record<Route, string>> = { goals: this.ui.goalFilter, library: this.ui.libraryFilter, ideas: this.ui.ideaFilter, memory: this.ui.memoryFilter };
         const main = h('main', { id: 'main', class: 'main-region', 'data-scroll': `${this.ui.route} ${lists[this.ui.route] ?? ''}`, tabindex: -1 });
         if (this.ui.route !== 'chat')
             main.append(h('div', { class: 'mobile-page-toolbar' }, iconButton('panel', 'Toggle navigation', () => {
@@ -404,6 +415,7 @@ export class App implements AppContext {
             this.artifactOrigin = null;
         if (route === 'chat')
             this.selectChat(detail ?? 'main');
+        leaveLibrary(this.ui, route);
         this.ui.route = route;
         this.ui.pageNavOpen = false;
         if (route === 'library')
@@ -580,6 +592,7 @@ export class App implements AppContext {
             return;
         }
         if (isRoute(segment)) {
+            leaveLibrary(this.ui, segment);
             this.ui.route = segment;
             if (segment === 'chat') {
                 this.selectChat(detail || (location.hash ? 'main' : 'reference'));
@@ -657,8 +670,11 @@ export class App implements AppContext {
     }
     private showChatPlace(isNear: boolean): void {
         const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
-        if (jump)
-            jump.hidden = isNear;
+        if (!jump)
+            return;
+        if (isNear)
+            handKeyboardOn(jump);
+        jump.hidden = isNear;
     }
     private onResize = (): void => {
         const width = window.innerWidth;
@@ -754,7 +770,6 @@ export class App implements AppContext {
         if (generated)
             window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
-    private networkChanged = (): void => { this.delivery.setBrowserOffline(!navigator.onLine); };
     private beforeUnload = (event: BeforeUnloadEvent): void => {
         if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || hasUnsavedNotes(this)) {
             event.preventDefault();
@@ -772,8 +787,6 @@ export class App implements AppContext {
         window.removeEventListener('pointerup', this.frame.release, true);
         window.removeEventListener('pointercancel', this.frame.release, true);
         window.removeEventListener('beforeunload', this.beforeUnload);
-        window.removeEventListener('online', this.networkChanged);
-        window.removeEventListener('offline', this.networkChanged);
         this.chatSize?.disconnect();
         this.callSize?.disconnect();
         endRing(this);

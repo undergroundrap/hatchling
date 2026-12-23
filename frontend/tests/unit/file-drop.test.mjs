@@ -49,20 +49,35 @@ test('words dragged over the chat are left to the browser', () => {
     assert.deepEqual(['dragover', 'drop'].map(name => fire(view, name, { dataTransfer: dragged() }).defaultPrevented), [false, false]);
     assert.deepEqual([taken, view.classes.size], [[], 0]);
 });
-const clipboard = (types, words, ...files) => ({ types, files, getData: type => type === 'text/plain' ? words : '' });
+const clipboard = (types, words, ...items) => ({ types, items, getData: type => type === 'text/plain' ? words : '' });
 test('a file or a screenshot is pasted as a file; copied words stay words, though a picture of them comes along', () => {
-    const picture = new File(['x'], 'image.png');
-    const names = data => pasted(data).map(file => file.name);
-    assert.deepEqual(names(clipboard(['Files'], '', picture)), ['image.png']);
-    assert.deepEqual(names(clipboard(['text/html', 'Files'], '', picture)), ['image.png'], 'a picture copied from a page');
-    assert.deepEqual(names(clipboard(['text/plain', 'Files'], 'C:\\notes.txt', picture)), ['image.png'], 'a file, with where it is');
-    assert.deepEqual(names(clipboard(['text/plain', 'text/html', 'Files'], 'A1', picture)), [], 'cells of a spreadsheet');
-    assert.deepEqual(names(clipboard(['text/plain', 'text/rtf', 'Files'], 'Words', picture)), []);
-    assert.deepEqual(names(null), []);
-    const { view, taken } = chat();
+    const picture = item('image.png');
+    const names = data => { const { files, hasFolder, hasWords } = pasted(data); return [files.map(file => file.name).join(), hasFolder, hasWords]; };
+    assert.deepEqual(names(clipboard(['Files'], '', picture)), ['image.png', false, false]);
+    assert.deepEqual(names(clipboard(['text/html', 'Files'], '', picture)), ['image.png', false, false], 'a picture copied from a page');
+    assert.deepEqual(names(clipboard(['text/plain', 'text/html', 'Files'], 'A1', picture)), ['', false, false], 'cells of a spreadsheet');
+    assert.deepEqual(names(clipboard(['text/plain', 'text/rtf', 'Files'], 'Words', picture)), ['', false, false]);
+    assert.deepEqual(names(null), ['', false, false]);
+    assert.deepEqual(names(clipboard(['Files'], '', item('a-folder', true))), ['', true, false]);
+    // What a file is called, or where it is, isn't the owner's words.
+    const [one, two] = [item('my notes.txt'), item('two.txt')];
+    for (const words of ['my notes.txt', 'C:\\Users\\me\\my notes.txt', '/home/me/my notes.txt', 'file:///home/me/my%20notes.txt', ' my notes.txt\r\n/tmp/two.txt\n'])
+        assert.equal(names(clipboard(['text/plain', 'Files'], words, one, two))[2], false, words);
+    for (const words of ['Look at this', 'see my notes.txt', 'my notes.txt\nis the one', 'look in docs/two.txt', '/100% sure'])
+        assert.equal(names(clipboard(['text/plain', 'Files'], words, one, two))[2], true, words);
+});
+test('words pasted beside a file go in the message, the files after them; a folder is said to be none', async () => {
+    const picture = item('image.png');
+    const { view, taken, folders } = chat();
     assert.equal(fire(view, 'paste', { clipboardData: clipboard(['text/plain'], 'Words') }).defaultPrevented, false);
     assert.equal(fire(view, 'paste', { clipboardData: clipboard(['Files'], '', picture) }).defaultPrevented, true);
-    assert.deepEqual(taken, [['image.png']]);
+    assert.deepEqual(taken.splice(0), [['image.png']]);
+    assert.equal(fire(view, 'paste', { clipboardData: clipboard(['text/plain', 'Files'], 'My words', picture) }).defaultPrevented, false, 'the browser puts them in');
+    assert.deepEqual(taken, [], 'the box isn’t drawn anew before they are');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual([taken, folders], [[['image.png']], []]);
+    assert.equal(fire(view, 'paste', { clipboardData: clipboard(['Files'], '', item('a-folder', true)) }).defaultPrevented, true);
+    assert.deepEqual([taken.length, folders], [1, [1]]);
 });
 test('a file dropped anywhere else isn\'t opened in the app\'s place', () => {
     const page = new FakeNode();

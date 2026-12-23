@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 class FakeNode {
     childNodes = [];
-    append(...nodes) { this.childNodes.push(...nodes); }
+    append(...nodes) { this.childNodes.push(...nodes.map(node => typeof node === 'string' ? new FakeText(node) : node)); }
+    replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
 }
 class FakeText extends FakeNode {
     constructor(data) { super(); this.data = data; }
@@ -53,12 +54,13 @@ function findAll(node, predicate, out = []) {
 const named = (node, label) => findAll(node, element => element.tagName === 'button' && text(element) === label)[0];
 const headings = node => findAll(node, element => element.tagName === 'h2').map(text);
 const loading = node => findAll(node, element => element.getAttribute('aria-busy') === 'true' || /skeleton/u.test(element.getAttribute('class') ?? '')).length > 0;
+const flush = () => new Promise(resolve => setImmediate(resolve));
 /** An app's context connected to Hatchling, with nothing in it but what `parts` gives. */
 function context(parts = {}, state = {}, ui = {}) {
     const went = [], shown = [];
     return {
         went, shown,
-        state: { mode: 'live', goals: [], jobs: [], ideas: [], posts: [], browserTasks: [], connectors: [], providers: [], skills: [], permissions: [], websitePermissions: [], signedInSites: [], artifacts: [], settings: {}, ...state },
+        delivery: { connection: { kind: 'ready', detail: '' } }, state: { mode: 'live', goals: [], jobs: [], ideas: [], posts: [], browserTasks: [], connectors: [], providers: [], skills: [], permissions: [], websitePermissions: [], signedInSites: [], artifacts: [], settings: {}, ...state },
         ui: { goalFilter: 'active', goalExamples: false, scheduleFilter: 'all', ideaFilter: 'suggested', ideaExamples: false, feedPromptOpen: false, libraryLayout: 'grid', ...ui },
         contentLoading: { read: () => ({ phase: 'ready', visible: false }) },
         dialogs: { open: (title, body) => { const ref = { title, body, close() { } }; shown.push(ref); return ref; }, confirm() { } },
@@ -71,16 +73,17 @@ const GOAL = { id: 'g1', title: 'Read more', description: 'Twelve books', pulse:
 const JOB = { id: 'sch-1', title: 'Stretch', kind: 'time', schedule: 'Every day at 08:00', recurring: true, limit: 'May post in this chat', source: '', event: '', goalId: null, health: 'ok', lastRun: '', nextRun: 'Wed 08:00' };
 /** Each page with a list of its own: how it's drawn from what its list is, and how the list is asked for again. */
 const PAGES = {
-    feed: (listed, asked) => renderFeed(context({ feed: { current: () => listed === 'failed' ? { kind: 'failed', detail: 'It said no.' } : { kind: 'unread' }, refresh: () => { asked.push('feed'); return Promise.resolve(); } } })),
-    ideas: (listed, asked) => renderIdeas(context({ ideas: { current: () => listed === 'failed' ? { kind: 'failed', detail: 'It said no.' } : { kind: 'unread' }, opened: () => { asked.push('ideas'); } } })),
+    feed: (listed, asked) => renderFeed(context({ feed: { current: () => listed === 'failed' ? { kind: 'failed', detail: 'It said no.' } : { kind: 'unread' }, retry: () => { asked.push('feed'); return Promise.resolve(true); } } })),
+    ideas: (listed, asked) => renderIdeas(context({ ideas: { current: () => listed === 'failed' ? { kind: 'failed', detail: 'It said no.' } : { kind: 'unread' }, opened: () => { asked.push('ideas'); return Promise.resolve(); } } })),
     goals: (listed, asked) => renderGoals(context({ goals: { listed: () => listed, opened: () => { asked.push('goals'); return Promise.resolve(); } } })),
-    schedules: (listed, asked) => renderSchedule(context({ attention: { items: () => [], listed: () => listed, refresh: () => { asked.push('schedules'); return Promise.resolve(); } } })),
+    schedules: (listed, asked) => renderSchedule(context({ attention: { items: () => [], listed: () => listed, retry: () => { asked.push('schedules'); return Promise.resolve(true); } } })),
 };
-test('a list that isn\'t read yet, or couldn\'t be, is never said to be empty, and one that couldn\'t be can be asked for again', () => {
+test('a list that isn\'t read yet, or couldn\'t be, is never said to be empty, and one that couldn\'t be can be asked for again', async () => {
     for (const [name, page] of Object.entries(PAGES)) {
         const asked = [];
         const unread = page('unread', asked);
         assert.ok(loading(unread), `${name}: placeholder rows`);
+        assert.match(text(unread), new RegExp(`Loading your ${name}…`, 'u'), `${name}: in words anyone can see`);
         assert.doesNotMatch(text(unread), /No goals|Nothing’s scheduled|No ideas|No digest/u, name);
         const failed = page('failed', asked);
         assert.match(text(failed), new RegExp(`Your ${name} couldn’t load`, 'u'), name);
@@ -90,13 +93,14 @@ test('a list that isn\'t read yet, or couldn\'t be, is never said to be empty, a
         assert.deepEqual(asked, []);
         again.listeners.get('click')();
         assert.deepEqual(asked, [name]);
+        await flush();
     }
 });
 test('goals and schedules last read stay in sight when the list can\'t be read again', () => {
     const goals = renderGoals(context({ goals: { listed: () => 'failed', opened() { } } }, { goals: [GOAL] }));
-    assert.match(text(goals), /Read more.*couldn’t load.*the goals it last read/u);
+    assert.match(text(goals), /couldn’t load.*the goals it last read.*Read more/u);
     const schedules = renderSchedule(context({ attention: { items: () => [], listed: () => 'failed' } }, { jobs: [JOB] }));
-    assert.match(text(schedules), /Stretch.*couldn’t load.*the ones it last read/u);
+    assert.match(text(schedules), /couldn’t load.*the ones it last read.*Stretch/u);
 });
 test('goals that are read say what to do first, and which are only closed; an install that keeps none says so, with no way to make one', () => {
     const page = (listed, state = {}, ui = {}) => renderGoals(context({ goals: { listed: () => listed, opened() { } } }, state, ui));
