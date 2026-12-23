@@ -315,8 +315,9 @@ fn with_tracing_off_there_is_no_store() {
     assert!(TraceStore::of(&config, &key).is_none());
 }
 
-/// The trace store is reached from two places alone: the session's end,
-/// which only keeps a trace, and the owner's local API. No session op a
+/// The trace store is reached from three places alone: the session's end,
+/// which only keeps a trace, the owner's local API, and a side chat's end,
+/// which only lets go of its runs' (WO-078). No session op a
 /// cell sends can read one (WO-060's threat model). A new caller fails
 /// this until it's reviewed and added.
 #[test]
@@ -343,7 +344,15 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
         }
     }
     reaching.sort();
-    assert_eq!(reaching, ["api_ops.rs", "serve.rs", "trace_store_tests.rs"]);
+    assert_eq!(
+        reaching,
+        [
+            "api_ops.rs",
+            "serve.rs",
+            "side_chats.rs",
+            "trace_store_tests.rs"
+        ]
+    );
     // In the code that ships, its tests left out: the session's end keeps;
     // it never lists or reads.
     let shipped = |file: &str| {
@@ -359,6 +368,10 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
         let near = after.get(..400).unwrap_or(after);
         assert!(!near.contains(read), "the session's end calls {read}");
     }
+    let sides = shipped("side_chats.rs");
+    assert_eq!(sides.matches("trace_store::").count(), 1);
+    assert!(sides.contains("traces.forget_chat_before(id, i64::MAX)"));
+    assert_eq!(sides.matches("traces.").count(), 1);
     // The API forgets a conversation's traces, and reads them only for
     // the owner: in `owned`, past its refusal of anyone else.
     let api = shipped("api_ops.rs");

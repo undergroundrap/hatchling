@@ -374,7 +374,9 @@ fn a_run_cut_short_is_its_own_chats() {
     assert_eq!(cut.said, "cut short");
     assert!(side.start.stopped_now);
     assert_eq!(broker.store(None).interrupted().unwrap(), None);
-    assert_eq!(broker.store(None).waited().unwrap(), None);
+    // Main's own note of what waited is written at each start, and names none.
+    let of_main = broker.store(None).waited().unwrap();
+    assert!(of_main.is_none_or(|waited| waited.said.is_empty()));
     let waited = broker.store(Some(&id)).waited().unwrap().unwrap();
     assert_eq!(waited.said, ["waited"]);
     echoes.polls.set(0);
