@@ -1624,6 +1624,15 @@ impl Tool for RunTool<'_> {
         {
             self.running.early.started(job, &started.argv);
         }
+        if let Ok(
+            RoomResult::Running { job, .. }
+            | RoomResult::Ended { job, .. }
+            | RoomResult::Failed { job: Some(job), .. },
+        ) = &result
+        {
+            let wrote = |path: &str| quick.wrote(path);
+            self.running.hidden.started(job, &started.argv, wrote);
+        }
         let failed = failed_already(self.stream, self.running, &result);
         let answer = with_quoted_note(job_answer(self.running, takes, result), quoted);
         Ok(with_failed(answer, failed))
@@ -2041,6 +2050,7 @@ pub(crate) fn job_answer(
         running.unrun.quick.saw(result);
     }
     let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
+    let hidden = seen.and_then(|result| running.hidden.saw(result));
     let mut told = match room_answer(result) {
         ToolOutput::Ok(Value::Object(told)) => told,
         answer @ (ToolOutput::Ok(_) | ToolOutput::Err(_)) => return answer,
@@ -2055,6 +2065,11 @@ pub(crate) fn job_answer(
             None => other_way,
         };
         told.insert(String::from("note"), json!(note));
+    }
+    // What is said already is of the same end, and says more: that no test
+    // ran, or that they came out the other way.
+    if let Some(hidden) = hidden.filter(|_| !told.contains_key("note")) {
+        told.insert(String::from("note"), json!(hidden));
     }
     ToolOutput::Ok(Value::Object(told))
 }
@@ -7202,6 +7217,47 @@ pub(crate) mod tests {
         let held = running.unrun.note().unwrap();
         let words = "`python3 -m unittest` came out both ways";
         assert!(held.contains(words), "{held}");
+    }
+
+    /// #829: exit 0 that hides how a check ended is told with the end,
+    /// whichever tool sees that, and not beside a note that says more.
+    #[test]
+    fn exit_0_that_hides_a_check_is_told_with_its_result() {
+        let mut later = room_ended(0, "", "all well\n");
+        if let RoomResult::Ended { job, .. } = &mut later {
+            LATER.clone_into(job);
+        }
+        let none = "Ran 0 tests in 0.000s\n\nNO TESTS RAN\n";
+        let (agent, serve) = room_broker(vec![
+            room_ended(0, "", "all well\n"),
+            job_going(),
+            later,
+            room_ended(0, "", none),
+            room_ended(0, "", TESTS_FAIL),
+            room_ended(0, "", TESTS_PASS),
+        ]);
+        let running = Running::new();
+        let run = || {
+            let command = json!({ "command": ["sh", "-c", "python3 -m unittest 2>&1 | tail"] });
+            noted(RunTool::new(&agent, &running).execute(command))
+        };
+        let hides = "Exit 0 is `tail`'s. The code doesn't say how `python3 -m unittest` ended: ";
+        let told = run();
+        assert!(told.starts_with(hides), "{told}");
+        assert_eq!(run(), STILL_RUNNING);
+        let told = noted(RunCheckTool::new(&agent, &running).execute(json!({ "job": "j-2" })));
+        assert!(told.starts_with(hides), "{told}");
+        for says_more in [
+            Some(no_tests::NONE_RAN),
+            Some("Exit 0 is `tail`'s, and "),
+            Some("This same command failed before and passes now"),
+        ] {
+            let told = run();
+            let words = says_more.unwrap();
+            assert!(told.starts_with(words), "{told}");
+            assert!(!told.contains("The code doesn't say"), "{told}");
+        }
+        assert_eq!(serve.join().unwrap().len(), 6);
     }
 
     /// #1381: what a tool does between two runs of the same tests counts,

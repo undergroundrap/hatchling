@@ -151,11 +151,17 @@ pub fn commands(argv: &[String]) -> Option<Vec<Vec<String>>> {
     given_line(argv).map_or_else(|| Some(vec![argv.to_vec()]), split)
 }
 
-/// The line that `argv` gives a shell, as in `bash -lc LINE`.
+/// The line that `argv` gives a shell, as in `bash -lc LINE` or
+/// `bash -o pipefail -c LINE`.
 #[must_use]
 pub fn given_line(argv: &[String]) -> Option<&str> {
-    match argv {
-        [shell, flag, line, ..]
+    let (shell, rest) = argv.split_first()?;
+    let rest = match rest {
+        [set, _, after @ ..] if matches!(set.as_str(), "-o" | "-eo") => after,
+        _ => rest,
+    };
+    match rest {
+        [flag, line, ..]
             if matches!(name(shell), "sh" | "bash")
                 && flag.starts_with('-')
                 && flag.ends_with('c') =>
@@ -197,11 +203,79 @@ fn names_one(program: &str, word: &str) -> bool {
     its_own || flags.iter().any(|flag| word.starts_with(flag))
 }
 
+/// What stands after a command in a shell's line, before the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    /// `;`, a new line, or nothing.
+    Next,
+    /// `&`: it's left to run beside the rest.
+    Beside,
+    /// `|`
+    Pipe,
+    /// `&&`
+    And,
+    /// `||`
+    Or,
+}
+
+/// The commands of a shell's `line` in order, with what stands after each.
+///
+/// Each is its words, with what's set for it among them. `None` when one is
+/// run inside another, some are in round brackets, or a quote never ends.
+#[must_use]
+pub fn steps(line: &str) -> Option<Vec<(Vec<String>, Then)>> {
+    let read = read(line).filter(|read| !read.brackets)?;
+    let mut steps: Vec<(Vec<String>, Then)> = Vec::new();
+    let marks = read.marks.into_iter().map(Some).chain([None]);
+    for (words, mark) in read.commands.into_iter().zip(marks) {
+        let then = match mark {
+            Some('|') => Then::Pipe,
+            Some('&') => Then::Beside,
+            _ => Then::Next,
+        };
+        if !words.is_empty() {
+            steps.push((words, then));
+        } else if let Some((_, before)) = steps.last_mut() {
+            // Two marks with nothing between: `&&`, or an end of a line
+            // after one, where the command goes on.
+            *before = match (*before, then) {
+                (Then::Pipe, Then::Pipe) => Then::Or,
+                (Then::Beside, Then::Beside) => Then::And,
+                (before, _) => before,
+            };
+        }
+    }
+    Some(steps)
+}
+
 /// The commands of a shell's `line`, each as its words, without its quotes,
 /// its comments and what's set for it alone. `None` when one is run inside
 /// another, as in `echo "$(./a.sh)"`, or a quote never ends.
 fn split(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut commands = read(line)?.commands;
+    for command in &mut commands {
+        let set = command.iter().take_while(|word| sets(word)).count();
+        command.drain(..set);
+    }
+    Some(commands)
+}
+
+/// A shell's line, taken apart.
+struct Read {
+    /// The words of each command. Between the two marks of `&&` is one with
+    /// none.
+    commands: Vec<Vec<String>>,
+    /// What stands between each two of them.
+    marks: Vec<char>,
+    /// Whether any are in round brackets.
+    brackets: bool,
+}
+
+/// Takes a shell's `line` apart, as [`split`] says.
+fn read(line: &str) -> Option<Read> {
     let mut commands = vec![vec![String::new()]];
+    let mut marks = Vec::new();
+    let mut brackets = false;
     let mut quote = None;
     let mut before = ' ';
     let mut chars = line.chars().peekable();
@@ -228,7 +302,9 @@ fn split(line: &str) -> Option<Vec<Vec<String>>> {
             quote = Some(c);
         } else if quote.is_none() && !joins && matches!(c, '\n' | ';' | '|' | '&') {
             commands.push(vec![String::new()]);
+            marks.push(c);
         } else if quote.is_none() && (c.is_whitespace() || matches!(c, '(' | ')')) {
+            brackets |= !c.is_whitespace();
             command.push(String::new());
         } else {
             command.last_mut()?.push(c);
@@ -237,14 +313,17 @@ fn split(line: &str) -> Option<Vec<Vec<String>>> {
     }
     for command in &mut commands {
         command.retain(|word| !word.is_empty());
-        let set = command.iter().take_while(|word| sets(word)).count();
-        command.drain(..set);
     }
-    quote.is_none().then_some(commands)
+    quote.is_none().then_some(Read {
+        commands,
+        marks,
+        brackets,
+    })
 }
 
 /// Whether `word` sets a variable, as in `CI=1 git diff`.
-fn sets(word: &str) -> bool {
+#[must_use]
+pub fn sets(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
@@ -335,7 +414,8 @@ mod tests {
     #[test]
     fn looking_is_not_running() {
         for looks in [
-            &["cat", "a.py"][..],
+            &["bash", "-o", "pipefail", "-c", "cat a.py | tail"][..],
+            &["cat", "a.py"],
             &["/usr/bin/git", "diff"],
             &["bash", "-c", "cd x && git diff | head; ls\nwc -l a.py &"],
             &["bash", "-c", "git diff 2>&1 | head"],
@@ -369,6 +449,45 @@ mod tests {
         }
     }
 
+    /// The steps of a line are told apart, with what stands between them.
+    #[test]
+    fn the_steps_of_a_line_are_told_apart() {
+        use Then::{And, Beside, Next, Or, Pipe};
+        for (line, told) in [
+            ("a", Some(&[("a", Next)][..])),
+            ("a b | c", Some(&[("a b", Pipe), ("c", Next)])),
+            ("a |& c", Some(&[("a", Pipe), ("c", Next)])),
+            ("a 2>&1 |\n\n c", Some(&[("a 2>&1", Pipe), ("c", Next)])),
+            ("a && b", Some(&[("a", And), ("b", Next)])),
+            ("a &&\nb", Some(&[("a", And), ("b", Next)])),
+            ("a || b", Some(&[("a", Or), ("b", Next)])),
+            ("a ||\nb;", Some(&[("a", Or), ("b", Next)])),
+            ("a &", Some(&[("a", Beside)])),
+            ("a &\nb", Some(&[("a", Beside), ("b", Next)])),
+            ("a;\n\nb # c", Some(&[("a", Next), ("b", Next)])),
+            ("N=1 a; r=$?", Some(&[("N=1 a", Next), ("r=$?", Next)])),
+            ("a 'x|y' \"(\"", Some(&[("a x|y (", Next)])),
+            ("\n", Some(&[])),
+            ("(a; b) | c", None),
+            ("a $(b)", None),
+            ("a 'b", None),
+        ] {
+            let steps = steps(line).map(|steps| {
+                let joined = steps
+                    .into_iter()
+                    .map(|(words, then)| (words.join(" "), then));
+                joined.collect::<Vec<_>>()
+            });
+            let told = told.map(|told| {
+                let owned = told
+                    .iter()
+                    .map(|(words, then)| ((*words).to_owned(), *then));
+                owned.collect::<Vec<_>>()
+            });
+            assert_eq!(steps, told, "{line}");
+        }
+    }
+
     /// Anything else may have run it, wherever in the line it is.
     #[test]
     fn what_may_have_run_it_counts() {
@@ -381,6 +500,7 @@ mod tests {
             &["make", "-c", "cat"],
             &["./test"],
             &["bash", "-c", "cd x && ./bin/test"],
+            &["bash", "-o", "pipefail", "-c", "./a.sh | tail"],
             &["bash", "-c", "CI=1 ./a.sh"],
             &["bash", "-c", "./a=1.sh"],
             &["bash", "-c", "=1"],

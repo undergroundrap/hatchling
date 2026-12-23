@@ -20,6 +20,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use hatchling_core::RoomResult;
 use hatchling_core::checks::{Does, does, shell_line};
 
+use crate::hidden::may_show_others;
 use crate::no_tests;
 
 /// The most commands kept apart: the first is forgotten for one more.
@@ -186,7 +187,9 @@ impl Flaky {
         let passed = match (going.does, &going.command) {
             // Tests on copies say nothing of the agent's own files.
             (Does::Reads, _) | (Does::Tests, None) => return None,
-            (Does::Tests, Some(_)) => passed(result),
+            (Does::Tests, Some(command)) => {
+                passed(result).filter(|passed| !*passed || !may_show_others(&command.argv))
+            }
             (Does::Anything, _) => None,
         };
         let Some(passed) = passed else {

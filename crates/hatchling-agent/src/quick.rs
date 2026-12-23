@@ -21,6 +21,7 @@ use hatchling_core::unrun::{MAX_SCRIPTS, commands, full_path, given_line, is_scr
 use hatchling_core::{RoomResult, RoomText};
 
 use crate::flaky::{TIMED_OUT, quoted};
+use crate::hidden::{may_show_others, parts};
 use crate::no_tests;
 use crate::unrun::named;
 
@@ -38,9 +39,9 @@ const CRASHED: [&str; 3] = [
 ];
 
 /// Programs that try no script, beside those that only look at files.
-const IDLE: [&str; 15] = [
-    "df", "env", "free", "id", "kill", "ln", "nproc", "pip", "pip3", "pkill", "ps", "sleep", "tar",
-    "uname", "whoami",
+const IDLE: [&str; 20] = [
+    ":", "df", "env", "free", "id", "kill", "ln", "nproc", "pip", "pip3", "pkill", "ps", "sleep",
+    "tar", "trap", "umask", "uname", "unset", "wait", "whoami",
 ];
 
 /// Python's modules that run no script, though they may be given one.
@@ -77,6 +78,9 @@ enum Tried {
     /// Nothing is known to have.
     Never,
     Well,
+    /// A program that may have, and ended with exit 0, which may hide how that
+    /// part of it ended (#829). As it's named to the model.
+    Hidden(String),
     /// The run of it that ended badly, as it's named to the model.
     Badly(String),
 }
@@ -197,6 +201,10 @@ impl Quick {
     pub fn started_breaks(&self, job: &str) {
         let line = Line {
             tries: true,
+            zero: Zero {
+                shown: true,
+                ..Zero::default()
+            },
             ..Line::default()
         };
         self.lock().goes(job, String::from("`try_breaks`"), line);
@@ -233,20 +241,25 @@ impl Quick {
         // It shows how the tests failed on each break that they caught.
         let tests = (name != BREAKS)
             .then_some(said)
-            .and_then(|said| no_tests::passed(*exit, said));
+            .and_then(|said| no_tests::passed(*exit, said))
+            .filter(|passed| !*passed || !line.zero.others);
         // A shell says a signal as a code above 128.
         let by = |ends: u8| *signal == Some(ends) || *exit == Some(128 + ends);
         let went_on = stopped.is_some() || *exit == Some(TIMED_OUT) || ASKED.into_iter().any(by);
         let fine = (went_on || *exit == Some(0)) && !(line.several && crashed(said));
-        let well = tests.unwrap_or(fine);
         let bad = !went_on && !line.several && !by(KILLED) && *exit != Some(0);
         for script in kept.scripts.iter_mut().filter(|one| one.at <= at) {
-            if well {
+            let shown = went_on || line.zero.shows(&script.full);
+            if tests.unwrap_or(fine && shown) {
                 // One that doesn't name it doesn't mend a bad run of it.
                 let mends = line.names(&script.full) || tests == Some(true) || name == BREAKS;
                 if mends || !matches!(script.tried, Tried::Badly(_)) {
                     script.tried = Tried::Well;
                     script.good = start.max(script.good);
+                }
+            } else if tests.is_none() && fine {
+                if matches!(script.tried, Tried::Never) {
+                    script.tried = Tried::Hidden(name.clone());
                 }
             } else if bad && start > script.good && line.runs.contains(&script.full) {
                 script.tried = Tried::Badly(name.clone());
@@ -255,6 +268,14 @@ impl Quick {
                 }
             }
         }
+    }
+
+    /// Whether the agent changed the script at `path`, from whatever folder
+    /// that's named.
+    pub fn wrote(&self, path: &str) -> bool {
+        let path = full_path("/", path);
+        let kept = self.lock();
+        kept.scripts.iter().any(|one| one.full.ends_with(&path))
     }
 
     /// What the model is told in place of starting the program `argv` in
@@ -300,6 +321,10 @@ impl Quick {
                 last = Some(format!(
                     "{name} ended badly, and no run of {} is known to have ended well since: look at that first.",
                     script.path
+                ));
+            } else if let (None, Tried::Hidden(name)) = (&last, &script.tried) {
+                last = Some(format!(
+                    "{name} ended with exit 0, but that line may hide how the part that tried it ended: run that part alone."
                 ));
             }
         }
@@ -368,11 +393,54 @@ struct Line {
     written: Vec<String>,
     /// All its words.
     words: String,
+    /// Whose its exit 0 is.
+    zero: Zero,
+}
+
+/// Whose the exit 0 of a program is, and whose end it hides (#829).
+#[derive(Debug, Default)]
+struct Zero {
+    /// Whether it's of one that may try a script.
+    shown: bool,
+    /// The files that it runs by name whose end it shows, and those whose end
+    /// it hides. From the root, if they're named from `/workspace`.
+    ends: Vec<String>,
+    hides: Vec<String>,
+    /// Whether the closing words of tests in what it prints may leave out
+    /// some of its tests.
+    others: bool,
+}
+
+impl Zero {
+    fn new(argv: &[String]) -> Self {
+        let mut zero = Self {
+            others: may_show_others(argv),
+            ..Self::default()
+        };
+        for part in parts(argv).unwrap_or_default() {
+            let file = run_by(&part.words).map(|file| full_path("/", &file));
+            if part.shown() {
+                zero.shown |= !is_idle(&part.words);
+                zero.ends.extend(file);
+            } else {
+                zero.hides.extend(file);
+            }
+        }
+        zero
+    }
+
+    /// Whether it shows how a program that may have tried the script at
+    /// `path` ended.
+    fn shows(&self, path: &str) -> bool {
+        let is_it = |files: &[String]| files.iter().any(|file| path.ends_with(file.as_str()));
+        is_it(&self.ends) || (self.shown && !is_it(&self.hides))
+    }
 }
 
 impl Line {
     fn new(argv: &[String], dir: Option<&str>) -> Self {
         let words = argv.join(" ");
+        let zero = Zero::new(argv);
         let given = given_line(argv).map(without_texts);
         let all = given
             .as_deref()
@@ -385,6 +453,7 @@ impl Line {
                 several: true,
                 git: known.iter().flatten().any(|one| puts_back(one)),
                 words,
+                zero,
                 ..Self::default()
             };
         };
@@ -392,6 +461,7 @@ impl Line {
             tries: all.iter().any(|one| !is_idle(one)),
             git: all.iter().any(|one| puts_back(one)),
             words,
+            zero,
             ..Self::default()
         };
         let plain = match given.as_deref() {
@@ -604,7 +674,7 @@ pub(crate) fn name_of(path: &str) -> &str {
 
 /// The script that `command` says it runs: by its path, or as the first file
 /// that a runner is given, or as its module.
-fn run_by(command: &[String]) -> Option<String> {
+pub(crate) fn run_by(command: &[String]) -> Option<String> {
     let mut words = command.iter().map(String::as_str);
     let mut program = words.next()?;
     let mut started = false;
@@ -645,7 +715,7 @@ fn run_by(command: &[String]) -> Option<String> {
 }
 
 /// Whether `command` is known to try no script.
-fn is_idle(command: &[String]) -> bool {
+pub(crate) fn is_idle(command: &[String]) -> bool {
     let Some(program) = command.first() else {
         return true;
     };
@@ -954,8 +1024,53 @@ mod tests {
         ] {
             let quick = changed();
             ran(&quick, line, 0, "");
-            assert_eq!(long(&quick).is_none(), tries, "{line}");
+            let tried = long(&quick).is_none_or(|told| told.contains("may hide how"));
+            assert_eq!(tried, tries, "{line}");
         }
+    }
+
+    /// Exit 0 of a line that hides how the script ended is no good end of it
+    /// (#829).
+    #[test]
+    fn a_hidden_end_is_no_good_end() {
+        let hides = "exit 0, but that line may hide how the part that tried it ended";
+        for (line, well) in [
+            ("python3 sim.py | tail -5", false),
+            ("python3 sim.py; echo done", false),
+            ("python3 sim.py || true", false),
+            ("python3 sim.py & sleep 1", false),
+            ("python3 sim.py; python3 other.py", false),
+            ("python3 -m unittest 2>&1 | tail", false),
+            ("(python3 sim.py; ls)", false),
+            ("bash -o pipefail -c 'python3 sim.py | tail'", true),
+            ("set -e; python3 sim.py; echo done", true),
+            ("python3 sim.py && echo done", true),
+            ("cd . ; python3 sim.py", true),
+            ("cat a | python3 sim.py", true),
+            ("python3 sim.py | tail; python3 sim.py", true),
+            ("python3 -m unittest", true),
+        ] {
+            let quick = changed();
+            ran(&quick, line, 0, "");
+            let told = long(&quick);
+            assert_eq!(told.is_none(), well, "{line}");
+            assert!(told.is_none_or(|told| told.contains(hides)), "{line}");
+        }
+        let quick = changed();
+        let old = "Ran 2 tests in 0.1s\n\nOK";
+        ran(&quick, "python3 -m unittest; tail old.log", 0, old);
+        assert!(long(&quick).is_some(), "the words may be the log's");
+        // One that ended badly is what to look at first.
+        let quick = changed();
+        ran(&quick, "python3 sim.py", 1, "");
+        ran(&quick, "python3 sim.py | tail", 0, "");
+        assert!(long(&quick).unwrap().contains("badly"));
+        ran(&quick, "python3 sim.py", 0, "");
+        ran(&quick, "python3 sim.py | tail", 0, "");
+        assert_eq!(long(&quick), None, "it had ended well");
+        // The agent wrote it, wherever it's named from.
+        assert!(quick.wrote("sim.py") && quick.wrote("./sim.py"));
+        assert!(!quick.wrote("im.py") && !quick.wrote("other.py"));
     }
 
     /// A run of it that ended badly is named, until one ends well or it's
@@ -986,12 +1101,10 @@ mod tests {
         assert_eq!(long(&quick), None, "tests passed");
         bad();
         for line in [
-            "python3 sim.py --n 7 | tail",
             "timeout -s KILL 30 python3 sim.py --n 5",
             "python3 -m cProfile sim.py --n 5",
             "ls sim.py | xargs python3",
             "S=sim.py; python3 $S --n 5",
-            "out=$(python3 sim.py --n 5); echo $out",
             "python3 -c 'import sim; sim.main(5)'",
             "python3 test_sim.py",
             "python3 -m sim",
@@ -1041,7 +1154,7 @@ mod tests {
             ("python3 sim.py || exit 0", Some(0), None, crash, false),
             ("python3 sim.py || echo no", Some(0), None, crash, false),
             ("node a.js | tail", Some(0), None, node, false),
-            ("python3 sim.py | tail -5", Some(0), None, "done", true),
+            ("python3 sim.py | tail -5", Some(0), None, "done", false),
             ("python3 sim.py | tail -5", None, limit, crash, false),
             // It said so itself, and ended well.
             ("cd . && python3 sim.py", Some(0), None, crash, true),

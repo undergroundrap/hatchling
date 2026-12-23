@@ -12,6 +12,7 @@ use hatchling_core::{RoomOp, RoomResult};
 use hatchling_loop::{Error as LoopError, Tool, ToolOutput};
 use serde_json::{Value, json};
 
+use crate::hidden::hides_tests;
 use crate::room::Running;
 use crate::tools::{command_of, job_answer, optional_seconds, optional_string};
 
@@ -141,6 +142,18 @@ fn what_to_break(folder: &str, arguments: &Value) -> Result<(Vec<Value>, Vec<Str
     test.map_or(Ok((breaks, files)), Err)
 }
 
+/// Whether the script gives the command `tests` a `pipefail`, as it does to a
+/// shell with a line.
+fn gets_pipefail(tests: &[String]) -> bool {
+    let line = |flag: &str| {
+        let letters = flag
+            .strip_prefix('-')
+            .and_then(|flag| flag.strip_suffix('c'));
+        letters.is_some_and(|letters| letters.chars().all(|c| c.is_ascii_lowercase()))
+    };
+    matches!(tests, [shell, flag, ..] if matches!(shell.as_str(), "bash" | "sh") && line(flag))
+}
+
 /// Whether a program can be given `script` to read.
 const fn fits(script: &str) -> bool {
     script.len() <= hatchling_core::room::STDIN_BYTES
@@ -211,6 +224,11 @@ impl Tool for TryBreaksTool<'_> {
             .ok_or_else(|| failed("'folder' must name the project's folder"))?;
         let (breaks, files) =
             what_to_break(&folder, &arguments).map_err(|reason| failed(&reason))?;
+        if let Some(hidden) = hides_tests(&tests, gets_pipefail(&tests)) {
+            return Err(failed(&format!(
+                "the command ends with exit 0 even when `{hidden}` fails, so every break would look missed: give a command that ends as the tests do"
+            )));
+        }
         let takes = optional_seconds(self.name(), &arguments, "takes_seconds")?;
         let stdin = script(&folder, &breaks, &files, OWN_LIMIT);
         if !fits(&stdin) {
@@ -776,6 +794,39 @@ GOES = os.name
             said.contains("AssertionError: four is big\nThey pass with the whole file taken away too. So the command ends with 0"),
             "{said}"
         );
+    }
+
+    /// A command that ends with 0 whatever its tests do is refused before
+    /// anything is copied (#829). A pipe's end counts, as the script gives a
+    /// shell's line `pipefail`.
+    #[test]
+    fn a_command_that_cant_fail_is_refused() {
+        use crate::tools::tests::room_broker;
+
+        let going = || RoomResult::Running {
+            job: String::from("j-1"),
+            ran_ms: 60_000,
+        };
+        let (agent, serve) = room_broker(vec![going(), going()]);
+        let running = Running::new();
+        let tool = TryBreaksTool::new(&agent, &running);
+        let run = |command: Value| {
+            tool.execute(json!({
+                "folder": "tests",
+                "command": command,
+                "breaks": [{ "path": "tests/a.js", "old": "a", "new": "b" }],
+            }))
+        };
+        for line in ["python3 t.py; echo done", "node --test || true"] {
+            let refused = format!("{:?}", run(json!(["sh", "-c", line])).unwrap_err());
+            assert!(
+                refused.contains("every break would look missed"),
+                "{refused}"
+            );
+        }
+        assert!(run(json!(["bash", "-lc", "node --test | tail"])).is_ok());
+        assert!(run(json!(["node", "--test"])).is_ok());
+        assert_eq!(serve.join().unwrap().len(), 2);
     }
 
     /// Tests that name the project by its whole path test the copy with the
