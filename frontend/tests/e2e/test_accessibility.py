@@ -897,6 +897,10 @@ class AccessibilityTests(unittest.TestCase):
         self.tab_to('[id^=approval-once-]')
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('[data-task-approval-notice]') !== null")
+        # It stands where the answers were: a second press meant for them doesn't take it away.
+        self.page.keyboard.press('Enter')
+        self.settle()
+        self.assertEqual(self.page.locator('[data-task-approval-notice]').count(), 1)
         self.tab_to('.task-approval-notice-actions > :last-child', back=True)
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('[data-task-approval-notice]') === null")
