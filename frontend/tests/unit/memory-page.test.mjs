@@ -44,7 +44,7 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined, filter = 'all' } = {}) {
     const asked = [];
     const toasts = [];
     const port = {
@@ -65,7 +65,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
     };
     const ctx = {
         state: { mode: 'live', memory },
-        ui: { keptFilter: 'all', memoryFilter: 'memory' },
+        ui: { keptFilter: filter, memoryFilter: 'memory' },
         memoryDetails: port,
         review,
         render: () => { },
@@ -73,7 +73,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         dialogs: { confirm: (title, body, yes, options) => { asked.push(`confirm ${title} ${options?.label ?? ''}`); yes(); }, open: () => ({ close() { } }) },
         run: () => Promise.resolve({ ok: true, message: '' }),
     };
-    return { root: renderMemory(ctx), asked, toasts };
+    return { root: renderMemory(ctx), asked, toasts, ctx };
 }
 test('read and empty, it says nothing is kept, in the mode the broker said', () => {
     const automatic = text(page().root);
@@ -123,6 +123,31 @@ test('read once and not again, what was read stays, said as last read', () => {
     const fresh = page({ memory: [ENTRY] });
     assert.doesNotMatch(text(fresh.root), /couldn’t read|Nothing kept yet/);
     assert.equal(buttonNamed(fresh.root, 'Try again'), undefined);
+});
+/** The page's kinds, and which is chosen. */
+const kinds = (root) => {
+    const group = findAll(root, element => element.getAttribute('aria-label') === 'View filter')[0];
+    return findAll(group, element => element.tagName === 'button').map(element => element.getAttribute('aria-pressed') === 'true' ? `[${text(element)}]` : text(element));
+};
+test('memories are listed by the kind Hatchling recorded, and one without is under All and No kind (#612)', () => {
+    const entry = (id, body) => ({ ...ENTRY, id, body });
+    const memory = [entry('a', 'Vegetarian.'), entry('b', 'Answer in metric.'), entry('c', 'Works on trains.'), entry('d', 'Notes are in the shed.'), entry('e', 'From long ago.'), entry('f', 'Of a kind not known here.')];
+    const of = (kind, automatic = false) => ({ ...DETAIL, kind, automatic });
+    const details = { a: of('About you'), b: of('How you want it to work', true), c: of('About your work'), d: of('Where something is'), f: of(null) };
+    const listed = (filter) => memory.map(({ body }) => body).filter(body => text(page({ memory, details, filter }).root).includes(body));
+    assert.deepEqual(listed('all'), memory.map(({ body }) => body));
+    for (const [filter, bodies] of [['owner', ['Vegetarian.']], ['guidance', ['Answer in metric.']], ['work', ['Works on trains.']], ['pointer', ['Notes are in the shed.']], ['none', ['From long ago.', 'Of a kind not known here.']], ['automatic', ['Answer in metric.']]])
+        assert.deepEqual(listed(filter), bodies, filter);
+    assert.deepEqual(kinds(page({ memory, details, filter: 'work' }).root), ['All', 'About you', 'How you want it to work', '[About your work]', 'Where something is', 'No kind', 'Kept automatically']);
+    // With a kind for each, none is offered; chosen already, it stays while it's looked at.
+    const known = { memory: [memory[0]], details };
+    assert.ok(!kinds(page(known).root).includes('No kind'));
+    assert.ok(kinds(page({ ...known, filter: 'none' }).root).includes('[No kind]'));
+    assert.match(text(page({ ...known, filter: 'work' }).root), /Nothing of this kind\.All lists everything that’s kept\./u);
+    assert.match(text(page({ ...known, filter: 'automatic' }).root), /Nothing kept automatically\./u);
+    const { root, ctx } = page(known);
+    buttonNamed(root, 'Where something is').fire('click');
+    assert.equal(ctx.ui.keptFilter, 'pointer');
 });
 test('no memory on this install says so, and lists nothing', () => {
     const said = text(page({ mode: 'off', listed: 'off' }).root);

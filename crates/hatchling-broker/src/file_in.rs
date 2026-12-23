@@ -467,6 +467,9 @@ mod tests {
     #[test]
     fn the_models_line_says_where_how_large_and_that_name_and_contents_are_untrusted() {
         let line = note("0003-notes.txt", 12);
+        // What the agent knows Hatchling's own lines by (#1328).
+        let own = hatchling_core::conversation::OWN_LINE;
+        assert!(line.starts_with(own) && !line.contains('\n'), "{line}");
         assert!(line.contains("/workspace/inbox/0003-notes.txt"), "{line}");
         assert!(line.contains("12 bytes"), "{line}");
         assert!(
@@ -487,6 +490,8 @@ mod tests {
         assert_eq!(told(&few).lines().count(), NOTES_TOLD);
         assert!(told(&few).contains("0008-a"));
         let many = told(&notes(NOTES_TOLD + 1));
+        let own = hatchling_core::conversation::OWN_LINE;
+        assert!(many.starts_with(own) && !many.contains('\n'), "{many}");
         assert_eq!(many.lines().count(), 1, "{many}");
         assert!(
             many.contains(&format!("put {} files", NOTES_TOLD + 1)),

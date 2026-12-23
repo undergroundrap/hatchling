@@ -21,6 +21,7 @@ export class ChatDelivery {
     private readonly active = new Set<string>();
     private readonly watchdogs = new Map<string, ReturnType<typeof setTimeout>>();
     private readonly unlisten: (() => void) | undefined;
+    private readonly listeners = new Set<() => void>();
     private disposed = false;
     private browserOffline = false;
     private serial = 0;
@@ -392,10 +393,17 @@ export class ChatDelivery {
         }
     }
     /** Keep what's unsent, then tell `told`: what the owner did by default, or the stream's listener for what the port heard. */
+    /** Tells `listener` each time the connection, a chat's history or what's waiting changes, until what this gives is called. */
+    subscribe(listener: () => void): () => void {
+        this.listeners.add(listener);
+        return () => { this.listeners.delete(listener); };
+    }
     private publish(told: () => void = this.changed): void {
         if (!this.disposed) {
             this.persist();
             told();
+            for (const listener of this.listeners)
+                listener();
         }
     }
     dispose(): void {
