@@ -287,8 +287,8 @@ fn read(line: &str) -> Option<Read> {
             return None;
         }
         let command = commands.last_mut()?;
-        // `2>&1` and `&>` join streams, and end nothing.
-        let joins = c == '&' && (before == '>' || next == Some('>'));
+        // `2>&1`, `<&-` and `&>` join streams, and end nothing.
+        let joins = c == '&' && (matches!(before, '<' | '>') || next == Some('>'));
         if quote == Some(c) {
             quote = None;
         } else if c == '\\' && quote != Some('\'') {
@@ -458,6 +458,7 @@ mod tests {
             ("a b | c", Some(&[("a b", Pipe), ("c", Next)])),
             ("a |& c", Some(&[("a", Pipe), ("c", Next)])),
             ("a 2>&1 |\n\n c", Some(&[("a 2>&1", Pipe), ("c", Next)])),
+            ("a <&- ; c", Some(&[("a <&-", Next), ("c", Next)])),
             ("a && b", Some(&[("a", And), ("b", Next)])),
             ("a &&\nb", Some(&[("a", And), ("b", Next)])),
             ("a || b", Some(&[("a", Or), ("b", Next)])),

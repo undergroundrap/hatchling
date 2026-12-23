@@ -187,9 +187,8 @@ impl Flaky {
         let passed = match (going.does, &going.command) {
             // Tests on copies say nothing of the agent's own files.
             (Does::Reads, _) | (Does::Tests, None) => return None,
-            (Does::Tests, Some(command)) => {
-                passed(result).filter(|passed| !*passed || !may_show_others(&command.argv))
-            }
+            (Does::Tests, Some(command)) => passed(result)
+                .filter(|passed| !*passed || !may_show_others(&command.argv, |_| false)),
             (Does::Anything, _) => None,
         };
         let Some(passed) = passed else {

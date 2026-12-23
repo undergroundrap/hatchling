@@ -10,7 +10,7 @@
 //! ([`crate::early`]). It speaks only of commands that check or build
 //! something: known tools, scripts of tests, and scripts the agent wrote.
 //! A line it can't follow, with loops, branches or brackets, isn't spoken of,
-//! and nor is one that prints the code itself.
+//! and nor is a check whose own code the line prints.
 //!
 //! What takes exit 0 for a good end asks [`parts`] whose it is.
 
@@ -138,9 +138,24 @@ const PASS_ON: [&str; 5] = ["cat", "sort", "tail", "tee", "wc"];
 
 /// Programs that judge nothing: a line that ends with one ends with exit 0,
 /// whatever came before.
-const JUST_SAY: [&str; 9] = [
-    ":", "cat", "date", "echo", "exit 0", "head", "printf", "tail", "true",
+const JUST_SAY: [&str; 11] = [
+    ":", "cat", "date", "echo", "exit 0", "head", "printf", "sleep", "tail", "true", "wait",
 ];
+
+/// The options of `make` whose value is a word of its own.
+const MAKE_TAKES: [&str; 8] = [
+    "--directory",
+    "--file",
+    "--makefile",
+    "-C",
+    "-I",
+    "-W",
+    "-f",
+    "-o",
+];
+
+/// The longest line that is read, without what it writes to files.
+const LONGEST: usize = 8 * 1024;
 
 /// Why exit 0 of a line doesn't show how a command in it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +170,8 @@ enum How {
     Forgiven,
     /// `&`
     Beside,
+    /// The command after it has its code as `$?`.
+    Told,
     /// In a way that isn't spoken of: it may not have run, or the line says
     /// itself how it ended.
     Unsaid,
@@ -169,6 +186,13 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    fn new(words: Vec<String>, how: How) -> Self {
+        // `find … -exec a.sh {} \;` ends well whatever that does.
+        let each = name_of(first(&words)) == "find" && words.iter().any(|word| word == ";");
+        let how = if each { How::Unsaid } else { how };
+        Self { words, how }
+    }
+
     /// Whether exit 0 of the line says that it ran and ended well.
     pub(crate) fn shown(&self) -> bool {
         self.how == How::Shown
@@ -182,6 +206,8 @@ struct Set {
     errexit: bool,
     /// `set -o pipefail`: so does one that isn't the last of its pipe.
     pipefail: bool,
+    /// Whether it's `sh`, which may read `a &> b` as `a &` and `> b`.
+    plain: bool,
 }
 
 impl Set {
@@ -205,7 +231,7 @@ impl Set {
             if word.contains('e') {
                 self.errexit = on;
             }
-            if let Some((name, after)) = rest.split_first().filter(|_| word.contains('o')) {
+            if let Some((name, after)) = rest.split_first().filter(|_| word.contains(['o', 'O'])) {
                 rest = after;
                 match name.as_str() {
                     "errexit" => self.errexit = on,
@@ -229,7 +255,10 @@ fn shell_in(words: &[String]) -> Option<(&str, Set)> {
         let number = word.starts_with(|c: char| c == '$' || c.is_ascii_digit());
         value || option || number || word.contains('=') || WRAPS.contains(&name_of(word))
     });
-    let mut set = Set::default();
+    let mut set = Set {
+        plain: words.get(at).is_some_and(|word| name_of(word) == "sh"),
+        ..Set::default()
+    };
     let (rest, line) = set.read(words.get(at + 1..)?);
     let line = rest.first().filter(|_| starts && line)?;
     Some((line, set))
@@ -239,79 +268,332 @@ fn shell_in(words: &[String]) -> Option<(&str, Set)> {
 /// `None` when that can't be told from its words.
 pub(crate) fn parts(argv: &[String]) -> Option<Vec<Part>> {
     let Some((line, set)) = shell_in(argv) else {
-        let words = argv.to_vec();
-        let how = How::Shown;
-        return Some(vec![Part { words, how }]);
+        return Some(vec![Part::new(argv.to_vec(), How::Shown)]);
     };
     Some(Line::new(line, set)?.parts)
 }
 
 /// A shell's line.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Line {
     parts: Vec<Part>,
+    /// Where in `parts` the last list of commands begins.
+    from: usize,
     /// The command whose code the line ends with, when that's one for sure.
     last: Option<Vec<String>>,
+    /// Where `$?` stands, as the number of parts before it, and the command
+    /// whose code it is, when that's one for sure.
+    codes: Vec<(usize, Option<Vec<String>>)>,
+    /// The command whose code `$?` is so far, when that's one for sure.
+    code: Option<Vec<String>>,
+    /// Whether `set -e` holds anywhere in it.
+    errexit: bool,
 }
 
+/// A command and what stands after it.
 type Step = (Vec<String>, Then);
+
+/// What becomes of the code that a list of commands ends with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Nothing.
+    Unseen,
+    /// The next command has it as `$?`.
+    Told,
+    /// The line ends with it.
+    Whole,
+    /// The line ends with that of the first in its last pipe.
+    First,
+}
 
 impl Line {
     fn new(line: &str, mut set: Set) -> Option<Self> {
-        let line = without_inner(&without_texts(line))?;
+        let line = without_texts(line);
+        // What `<<` means after a `<<<` was not told apart.
+        if line.len() > LONGEST || (line.contains("<<<") && line.replace("<<<", "").contains("<<"))
+        {
+            return None;
+        }
+        let mut line = without_inner(&line)?;
+        if set.plain {
+            line = line.replace("&>", "& >");
+        }
         let steps = steps(&line)?;
-        let unsure = |(words, _): &Step| {
-            let mut words = words.iter().skip_while(|word| sets(word));
-            let first = words.next().map_or("", String::as_str);
-            // `wait` gives the code of what it names, and a trap may end the
-            // line with one of its own.
-            PARTS.contains(&first)
-                || (first == "wait" && words.next().is_some())
-                || (first == "trap" && words.any(|word| word.contains("exit")))
-        };
-        if steps.iter().any(unsure) {
+        if let [(words, Then::Next)] = steps.as_slice() {
+            // It only starts another shell.
+            let words = own(words);
+            if let Some((line, set)) = shell_in(&words) {
+                return Self::new(line, set);
+            }
+        }
+        if steps.iter().any(unsure) || leaves_early(&steps) {
             return None;
         }
         let ends = |(_, then): &Step| matches!(then, Then::Next | Then::Beside);
         let mut lists: Vec<&[Step]> = steps.split_inclusive(ends).collect();
         // `exit` alone ends with the code of what came before it.
-        while lists.len() > 1
-            && lists
-                .last()
-                .is_some_and(|list| exits_with(list) == Some("$?"))
-        {
+        let passes = |list: &&[Step]| exits_with(list) == Some("$?");
+        while lists.len() > 1 && lists.last().is_some_and(passes) {
             lists.pop();
         }
-        let last = lists.last().copied().unwrap_or_default();
-        // `r=$?; …; exit $r`
-        let kept = exits_with(last)
-            .and_then(|code| code.strip_prefix('$'))
-            .map(|name| format!("{name}=$?"));
-        let mut parts = Vec::new();
-        let mut rest = lists.as_slice();
-        while let Some((list, after)) = rest.split_first() {
-            rest = after;
-            let keeps = |next: &&[Step]| match next {
-                [(words, _)] => words.first() == kept.as_ref(),
-                _ => false,
+        let (from, kept) = kept(&lists)?;
+        let mut all = Self::default();
+        for (at, list) in lists.iter().enumerate() {
+            let next = lists.get(at + 1);
+            let ends = match next {
+                _ if from == at => kept,
+                None => Ends::Whole,
+                Some(next) if asks_code(next) => Ends::Told,
+                Some(_) => Ends::Unseen,
             };
-            if !after.is_empty() && may_end_well(list) {
-                return None;
-            }
-            let whole = after.is_empty() || after.first().is_some_and(keeps);
-            follow(&mut parts, list, whole, set)?;
-            for (words, _) in *list {
-                if let Some(given) = words.strip_prefix(&[String::from("set")]) {
-                    set.read(given);
-                }
+            all.from = all.parts.len();
+            all.errexit |= set.errexit;
+            all.follow(list, ends, set)?;
+            if list.iter().any(|(words, _)| first(words) == "set") {
+                // In a pipe or after an `&&`, whether it holds isn't known.
+                let [(words, Then::Next)] = *list else {
+                    return None;
+                };
+                set.read(words.get(1..)?);
             }
         }
-        let sure = last
-            .iter()
-            .all(|(_, then)| !matches!(then, Then::Or | Then::Beside));
-        let last = last.last().filter(|_| sure).map(|(words, _)| own(words));
-        Some(Self { parts, last })
+        let last = lists.last().copied().unwrap_or_default();
+        let sure = |(_, then): &Step| !matches!(then, Then::Or | Then::Beside);
+        let last = last.last().filter(|_| last.iter().all(sure));
+        all.last = last
+            .map(|(words, _)| own(words))
+            .filter(|words| !is_bare(words));
+        Some(all)
     }
+
+    /// Adds the commands of `list`, which `&&` and the like join, whose code
+    /// goes where `ends` says.
+    fn follow(&mut self, list: &[Step], ends: Ends, set: Set) -> Option<()> {
+        let beside = list.last().is_some_and(|(_, then)| *then == Then::Beside);
+        let pipes: Vec<&[Step]> = list
+            .split_inclusive(|(_, then)| *then != Then::Pipe)
+            .collect();
+        // Whether this one may not run when the line goes well, and whether
+        // all that came before only looked.
+        let (mut maybe, mut alone) = (false, true);
+        for (at, pipe) in pipes.iter().enumerate() {
+            if asks_code(pipe) {
+                self.codes.push((self.parts.len(), self.code.take()));
+            }
+            let how = Reach::new(&pipes, at, ends, set, maybe);
+            for (place, (words, _)) in pipe.iter().enumerate() {
+                let after = pipe.get(place + 1..).unwrap_or_default();
+                let how = match (beside, maybe) {
+                    (false, _) => how.of(place, after),
+                    (true, true) => How::Unsaid,
+                    (true, false) => How::Beside,
+                };
+                self.add(words, how)?;
+            }
+            let then = pipe.last().map(|(_, then)| *then);
+            maybe = then == Some(Then::Or);
+            let sure = then == Some(Then::And) || (alone && then == Some(Then::Next));
+            // With `pipefail` it may be that of any in the pipe.
+            let one = pipe
+                .last()
+                .filter(|_| sure && (pipe.len() == 1 || !set.pipefail));
+            self.code = one
+                .map(|(words, _)| own(words))
+                .filter(|words| !is_bare(words));
+            alone &= then == Some(Then::And) && only_look(pipe);
+        }
+        Some(())
+    }
+
+    /// Adds the command `words`, or those of the line that it gives another
+    /// shell.
+    fn add(&mut self, words: &[String], how: How) -> Option<()> {
+        let words = own(words);
+        if is_bare(&words) {
+            return Some(());
+        }
+        let Some((line, set)) = shell_in(&words) else {
+            self.parts.push(Part::new(words, how));
+            return Some(());
+        };
+        for mut part in Self::new(line, set)?.parts {
+            if !(part.shown() && how == How::Shown) {
+                part.how = How::Unsaid;
+            }
+            self.parts.push(part);
+        }
+        Some(())
+    }
+}
+
+/// What becomes of the code of one pipe in a list.
+#[derive(Debug, Clone, Copy)]
+struct Reach {
+    /// How the code of its last command shows.
+    how: How,
+    /// Whether that of each other one shows as well.
+    each: bool,
+    /// Whether only that of its first one does, and whether of a pipe that
+    /// more comes after.
+    first: Option<bool>,
+}
+
+impl Reach {
+    /// Of the one `at` that place in `pipes`, a list whose code goes where
+    /// `ends` says. `maybe` says that it may not have run.
+    fn new(pipes: &[&[Step]], at: usize, ends: Ends, set: Set, maybe: bool) -> Self {
+        let later = pipes.get(at + 1..).unwrap_or_default();
+        let joins = |pipe: &&[Step], with: Then| pipe.last().is_some_and(|(_, then)| *then == with);
+        // What runs when this fails, and what comes after that.
+        let on = pipes.iter().skip(at).position(|pipe| joins(pipe, Then::Or));
+        let mut rest = on.map(|on| pipes.iter().skip(at + on + 1));
+        let or = rest
+            .as_mut()
+            .and_then(Iterator::next)
+            .and_then(|pipe| match pipe {
+                [(words, _)] => Some(own(words)),
+                _ => None,
+            });
+        let more = or.is_some() && rest.is_some_and(|mut rest| rest.next().is_some());
+        let or = or.unwrap_or_default();
+        let ends_line = first(&or) == "exit" && (or.len() == 1 || fails(&or));
+        let whole = matches!(ends, Ends::Whole | Ends::First);
+        // `set -e` passes over what fails before an `&&`.
+        let mut before = pipes.iter().take(at);
+        let alone = later.is_empty() && before.all(|pipe| only_moves(pipe));
+        let seen = match on {
+            None => whole || (set.errexit && alone),
+            Some(_) => ends_line || (fails(&or) && !more && (whole || set.errexit)),
+        };
+        let told = ends == Ends::Told && (on.is_none() || (fails(&or) && !more));
+        let says = later.iter().any(|pipe| {
+            let first = pipe.first().and_then(|(words, _)| words.first());
+            first.is_some_and(|word| matches!(word.as_str(), "echo" | "printf"))
+        });
+        let forgives = matches!(or.join(" ").as_str(), "true" | ":" | "exit 0");
+        // The line does something of its own about it, as `|| bad=1` does, or
+        // it may not have run.
+        let own_way = on.is_some() && !forgives && (more || or != ["false"]);
+        let skipped = set.errexit && later.is_empty() && !alone;
+        let how = if seen && !maybe {
+            How::Shown
+        } else if maybe || says || own_way || skipped {
+            How::Unsaid
+        } else if told {
+            How::Told
+        } else if forgives {
+            How::Forgiven
+        } else {
+            How::Passed
+        };
+        Self {
+            how,
+            each: set.pipefail,
+            first: (ends == Ends::First).then_some(!later.is_empty()),
+        }
+    }
+
+    /// How the code of the command at `place` in the pipe shows, before the
+    /// commands `after`.
+    fn of(self, place: usize, after: &[Step]) -> How {
+        let looks = only_look(after);
+        match (self.how, self.first) {
+            (How::Shown, Some(more)) => {
+                // `a | b && c`: whether `c` ran is up to `b`.
+                let shows = place == 0 && (after.is_empty() || !more);
+                if shows { How::Shown } else { How::Unsaid }
+            }
+            (how, _) if after.is_empty() || self.each => how,
+            (How::Shown, _) if looks => How::Piped,
+            (How::Passed | How::Told | How::Forgiven, _) if looks => How::Passed,
+            _ => How::Unsaid,
+        }
+    }
+}
+
+/// Whether what the command in this step does to the line isn't known.
+fn unsure((words, _): &Step) -> bool {
+    let mut words = words.iter().skip_while(|word| sets(word));
+    let first = words.next().map_or("", String::as_str);
+    // `wait` gives the code of what it names, and a trap may end the line
+    // with one of its own.
+    PARTS.contains(&first)
+        || (first == "wait" && words.next().is_some())
+        || (first == "trap" && words.any(|word| word.contains("exit")))
+}
+
+/// Whether the line may end before its last command, other than with a code
+/// that isn't 0 after an `||`: what comes later may never have run.
+fn leaves_early(steps: &[Step]) -> bool {
+    let mut or = false;
+    let mut rest = steps;
+    while let Some(((words, then), after)) = rest.split_first() {
+        rest = after;
+        // After an `||`, `exit` alone ends with the code of what failed.
+        let badly = or && (fails(words) || *words == ["exit"]);
+        // `a && exit 0 || exit 1`
+        let both = *then == Then::Or && matches!(after, [(words, _)] if fails(words));
+        let leaves = matches!(first(words), "exec" | "exit" | "return");
+        if leaves && !(badly || both || after.is_empty()) {
+            return true;
+        }
+        or = *then == Then::Or;
+    }
+    false
+}
+
+/// The place of the list in `lists` whose code the line ends with, and how:
+/// the last, or one whose code an `exit` at the end gives. `None` when it isn't
+/// known whose that is.
+fn kept(lists: &[&[Step]]) -> Option<(usize, Ends)> {
+    let code = lists.last().and_then(|last| exits_with(last));
+    let Some(name) = code.and_then(|code| code.strip_prefix('$')) else {
+        return Some((lists.len().saturating_sub(1), Ends::Whole));
+    };
+    let name = name
+        .strip_prefix('{')
+        .and_then(|name| name.strip_suffix('}'))
+        .unwrap_or(name);
+    let before = lists.len().checked_sub(2);
+    if name == "PIPESTATUS[0]" {
+        return before.map(|at| (at, Ends::First));
+    }
+    // `r=$?; …; exit $r`
+    let set = [format!("{name}="), format!("{name}+=")];
+    let touches = |(words, _): &Step| {
+        let is_it = |word: &String| word == name || set.iter().any(|set| word.starts_with(set));
+        !matches!(first(words), "echo" | "printf") && words.iter().any(is_it)
+    };
+    let at = lists
+        .iter()
+        .take(before? + 1)
+        .rposition(|list| list.iter().any(touches))?;
+    let keeps =
+        matches!(lists.get(at), Some([(words, Then::Next)]) if *words == [format!("{name}=$?")]);
+    let from = at.checked_sub(1).filter(|_| keeps)?;
+    Some((from, Ends::Whole))
+}
+
+/// Whether the first pipe of `list` has the code before it, as `$?`.
+fn asks_code(list: &[Step]) -> bool {
+    let pipe = list.split_inclusive(|(_, then)| *then != Then::Pipe).next();
+    let asks = |(words, _): &Step| words.iter().any(|word| word.contains("$?"));
+    pipe.is_some_and(|pipe| pipe.iter().any(asks))
+}
+
+/// Whether the commands of `steps` only look at files or at what's printed.
+fn only_look(steps: &[Step]) -> bool {
+    steps.iter().all(|(words, _)| only_looks(&own(words)))
+}
+
+/// Whether the commands of `steps` only go to a folder.
+fn only_moves(steps: &[Step]) -> bool {
+    steps.iter().all(|(words, _)| first(words) == "cd")
+}
+
+/// Whether `words` are of no program: `x=1`, `> log`.
+fn is_bare(words: &[String]) -> bool {
+    first(words).is_empty() || (words.len() < 3 && first(words).starts_with(['<', '>']))
 }
 
 /// `words` without what's set for the command alone.
@@ -336,18 +618,6 @@ fn exits_with(list: &[Step]) -> Option<&str> {
     (exit == "exit").then_some(code)
 }
 
-/// Whether a command of `list` ends the shell with a code that may be 0, so
-/// that what comes after the list may never have run.
-fn may_end_well(list: &[Step]) -> bool {
-    let mut failed = false;
-    list.iter().any(|(words, then)| {
-        // After an `||`, `exit` alone ends with the code of what failed.
-        let ends_badly = fails(words) || (failed && *words == ["exit"]);
-        failed = *then == Then::Or;
-        matches!(first(words), "exec" | "exit" | "return") && !ends_badly
-    })
-}
-
 /// Whether the command `words` always ends with another code than 0.
 fn fails(words: &[String]) -> bool {
     match words {
@@ -358,79 +628,6 @@ fn fails(words: &[String]) -> bool {
         }
         _ => false,
     }
-}
-
-/// Adds the commands of `list`, which `&&` and the like join, to `parts`.
-/// `whole` says that the line's exit 0 is the list's.
-fn follow(parts: &mut Vec<Part>, list: &[Step], whole: bool, set: Set) -> Option<()> {
-    let beside = list.last().is_some_and(|(_, then)| *then == Then::Beside);
-    let pipes: Vec<&[Step]> = list
-        .split_inclusive(|(_, then)| *then != Then::Pipe)
-        .collect();
-    let joins = |pipe: &&[Step], with: Then| pipe.last().is_some_and(|(_, then)| *then == with);
-    let mut maybe = false;
-    for (at, pipe) in pipes.iter().enumerate() {
-        let later = pipes.get(at + 1..).unwrap_or_default();
-        // What runs when this fails.
-        let or = pipes.iter().skip(at).position(|pipe| joins(pipe, Then::Or));
-        let or = or.and_then(|on| pipes.get(at + on + 1)?.first());
-        let ends = or.is_some_and(|(words, _)| fails(words) || *words == ["exit"]);
-        // `set -e` passes over what fails before an `&&`.
-        let mut before = pipes.iter().take(at).flat_map(|pipe| pipe.iter());
-        let alone = later.is_empty() && before.all(|(words, _)| first(words) == "cd");
-        let known = whole || (set.errexit && alone);
-        let seen = !maybe && if or.is_some() { ends } else { known };
-        let says = later.iter().any(|pipe| {
-            let first = pipe.first().and_then(|(words, _)| words.first());
-            first.is_some_and(|word| matches!(word.as_str(), "echo" | "printf"))
-        });
-        let forgiven = or
-            .is_some_and(|(words, _)| matches!(words.join(" ").as_str(), "true" | ":" | "exit 0"));
-        // The line does something of its own about it: `|| bad=1`.
-        let handled = or.is_some() && !ends && !forgiven;
-        for (place, (words, _)) in pipe.iter().enumerate() {
-            let after = pipe.get(place + 1..).unwrap_or_default();
-            let looks = after.iter().all(|(words, _)| only_looks(&own(words)));
-            let how = if beside {
-                How::Beside
-            } else if after.is_empty() {
-                match (seen, maybe || says || handled) {
-                    (true, _) => How::Shown,
-                    (_, true) => How::Unsaid,
-                    _ if forgiven => How::Forgiven,
-                    _ => How::Passed,
-                }
-            } else if seen && set.pipefail {
-                How::Shown
-            } else if maybe || handled || !looks {
-                How::Unsaid
-            } else if seen {
-                How::Piped
-            } else {
-                How::Passed
-            };
-            add(parts, words, how)?;
-        }
-        maybe = joins(pipe, Then::Or);
-    }
-    Some(())
-}
-
-/// Adds the command `words` to `parts`, or those of the line that it gives
-/// another shell.
-fn add(parts: &mut Vec<Part>, words: &[String], how: How) -> Option<()> {
-    let words = own(words);
-    let Some((line, set)) = shell_in(&words) else {
-        parts.push(Part { words, how });
-        return Some(());
-    };
-    for mut part in Line::new(line, set)?.parts {
-        if !(part.shown() && how == How::Shown) {
-            part.how = How::Unsaid;
-        }
-        parts.push(part);
-    }
-    Some(())
 }
 
 /// A shell's `line` with `$_` in place of each command that runs inside
@@ -486,10 +683,7 @@ pub(crate) fn check(words: &[String], wrote: impl Fn(&str) -> bool) -> Option<St
 /// The name of `program`, given `given`, when it's known to check or build.
 fn known(program: &str, given: &[&str]) -> Option<String> {
     let name = name_of(program);
-    let mut words = given
-        .iter()
-        .copied()
-        .filter(|word| !word.starts_with(['-', '+']) && !word.contains(['=', '>', '<']));
+    let mut words = asked(given, &[]);
     if CHECKS.contains(&name) {
         return Some(name.to_owned());
     }
@@ -515,7 +709,9 @@ fn known(program: &str, given: &[&str]) -> Option<String> {
     match name {
         "make" => {
             let idle = |word: &str| matches!(word, "clean" | "distclean" | "help" | "install");
-            let target = words.next();
+            let mut words = asked(given, &MAKE_TAKES);
+            // `-j 4`
+            let target = words.find(|word| !word.starts_with(|c: char| c.is_ascii_digit()));
             (!target.is_some_and(idle) && !given.contains(&"-n"))
                 .then(|| target.map_or_else(|| name.to_owned(), |to| format!("{name} {to}")))
         }
@@ -533,14 +729,27 @@ fn known(program: &str, given: &[&str]) -> Option<String> {
     }
 }
 
+/// The words of `given` that are no option, no value of one that `takes` its
+/// own, and not where the output goes.
+fn asked<'w>(given: &[&'w str], takes: &[&str]) -> impl Iterator<Item = &'w str> {
+    let mut value = false;
+    given.iter().copied().filter(move |word| {
+        let next = takes.contains(word) || word.ends_with(['>', '<']);
+        let is_value = std::mem::replace(&mut value, next);
+        !is_value && !word.starts_with(['-', '+']) && !word.contains(['=', '>', '<'])
+    })
+}
+
 /// Whether the closing words of tests that the program `argv` printed may
-/// leave out some of its tests, though its exit 0 doesn't show them: they may
-/// be from an old log that it shows, or of the last of several.
-pub(crate) fn may_show_others(argv: &[String]) -> bool {
-    let is_one = |words: &[String]| check(words, |_| false).is_some();
-    let hidden = if let Some(parts) = parts(argv) {
-        let hidden = parts.iter().filter(|part| !part.shown());
-        hidden.filter(|part| is_one(&part.words)).count()
+/// leave out some of its checks, though its exit 0 doesn't show them: they may
+/// be from an old log that it shows, or of another check. `wrote` is as for
+/// [`check`].
+pub(crate) fn may_show_others(argv: &[String], wrote: impl Fn(&str) -> bool) -> bool {
+    let is_one = |words: &[String]| check(words, &wrote).is_some();
+    let (hidden, shown) = if let Some(parts) = parts(argv) {
+        let checks = parts.iter().filter(|part| is_one(&part.words));
+        let (shown, hidden): (Vec<_>, Vec<_>) = checks.partition(|part| part.shown());
+        (hidden.len(), shown.len())
     } else {
         let Some(all) = commands(argv) else {
             return true;
@@ -549,41 +758,46 @@ pub(crate) fn may_show_others(argv: &[String]) -> bool {
         if all.iter().any(again) {
             return true;
         }
-        all.iter().filter(|words| is_one(words)).count().max(1)
+        (all.iter().filter(|words| is_one(words)).count().max(1), 0)
     };
-    hidden > 1 || (hidden == 1 && prints_files(argv))
-}
-
-/// Whether a shell's `line` may print the code of a command, or pass it on.
-fn tells_code(line: &str) -> bool {
-    line.contains("$?") || line.contains("PIPESTATUS")
+    hidden > 1 || (hidden == 1 && (shown > 0 || prints_files(argv)))
 }
 
 /// What the tests' command `argv` runs, by name, when it ends with exit 0
 /// also if that fails. `pipes` says that it's started with `pipefail`.
+/// `None` when that isn't sure.
 pub(crate) fn hides_tests(argv: &[String], pipes: bool) -> Option<String> {
-    let (line, mut set) = shell_in(argv)?;
-    if tells_code(line) {
+    let (given, mut set) = shell_in(argv)?;
+    set.pipefail |= pipes;
+    let line = Line::new(given, set)?;
+    // A code that's only printed fails nothing.
+    let prints = |part: &&Part| matches!(first(&part.words), "echo" | "printf");
+    let printed = line
+        .parts
+        .iter()
+        .filter(prints)
+        .flat_map(|part| &part.words);
+    let printed: usize = printed.map(|word| word.matches("$?").count()).sum();
+    if line.errexit || given.contains("PIPESTATUS") || printed < given.matches("$?").count() {
         return None;
     }
-    set.pipefail |= pipes;
-    let Line { parts, last } = Line::new(line, set)?;
-    let last = last.as_deref().and_then(program);
-    let just_says = last.is_some_and(|last| JUST_SAY.contains(&last.as_str()));
     let checks = |part: &Part| check(&part.words, |_| false);
     let runs = |part: &Part| program(&part.words).filter(|_| !is_idle(&part.words));
-    let has_checks = parts.iter().any(|part| checks(part).is_some());
+    let has_checks = line.parts.iter().any(|part| checks(part).is_some());
     let named = |part: &Part| {
         if has_checks { checks(part) } else { runs(part) }
     };
-    let hides = |part: &Part| match part.how {
-        How::Shown | How::Unsaid => false,
-        How::Piped | How::Passed => just_says,
-        How::Beside | How::Forgiven => true,
+    let at = line.parts.iter().position(|part| named(part).is_some())?;
+    // What comes later may judge by what the tests left behind.
+    let fails_never = |(place, part): (usize, &Part)| {
+        if named(part).is_some() {
+            return !matches!(part.how, How::Shown | How::Unsaid);
+        }
+        let says = program(&part.words).is_some_and(|name| JUST_SAY.contains(&name.as_str()));
+        says || (place < line.from && !matches!(first(&part.words), "exit" | "return"))
     };
-    let hidden = |part: &Part| hides(part) || named(part).is_none();
-    let all = parts.iter().all(hidden);
-    parts.iter().find_map(named).filter(|_| all)
+    let hidden = line.parts.iter().enumerate().skip(at).all(fails_never);
+    line.parts.get(at).and_then(named).filter(|_| hidden)
 }
 
 /// What is said of a program once it ends with exit 0.
@@ -593,8 +807,10 @@ struct Told {
     whose: String,
     /// What isn't known, and what to do.
     unknown: String,
-    /// The program.
-    argv: Vec<String>,
+    /// Whether it prints files, whose words aren't its own.
+    files: bool,
+    /// Whether tests that it says passed may be others.
+    others: bool,
 }
 
 /// The programs whose exit 0 won't show how a check in them ended.
@@ -651,9 +867,10 @@ impl Told {
         let Self {
             whose,
             unknown,
-            argv,
+            files,
+            others,
         } = self;
-        if !prints_files(&argv) {
+        if !files {
             let failed = failures(said);
             if !failed.is_empty() {
                 return Some(format!(
@@ -662,7 +879,7 @@ impl Told {
                 ));
             }
             match no_tests::passed(Some(0), said) {
-                Some(true) if !may_show_others(&argv) => return None,
+                Some(true) if !others => return None,
                 Some(false) => {
                     return Some(format!(
                         "{whose}, and the summary that was printed counts tests that failed."
@@ -679,34 +896,40 @@ impl Told {
 /// it is hidden.
 fn told(argv: &[String], wrote: impl Fn(&str) -> bool) -> Option<Told> {
     let (given, set) = shell_in(argv)?;
-    if tells_code(given) {
+    if given.contains("PIPESTATUS") {
         return None;
     }
     let line = Line::new(given, set)?;
     let ends = |part: &Part| matches!(name_of(first(&part.words)), "kill" | "pkill");
     let ended = line.parts.iter().any(ends);
-    let spoken = |part: &&Part| match part.how {
-        How::Shown | How::Unsaid => false,
+    let spoken = |(_, part): &(usize, &Part)| match part.how {
+        How::Shown | How::Told | How::Unsaid => false,
         How::Beside => !ended && check(&part.words, |_| false).is_some(),
         How::Piped | How::Passed | How::Forgiven => check(&part.words, &wrote).is_some(),
     };
-    let how = line.parts.iter().find(spoken)?.how;
+    let hidden: Vec<(usize, &Part)> = line.parts.iter().enumerate().filter(spoken).collect();
+    let (from, _) = hidden.first()?;
+    let (to, _) = hidden.last()?;
     let mut names: Vec<String> = Vec::new();
-    for part in line
-        .parts
-        .iter()
-        .filter(|part| part.how == how)
-        .filter(spoken)
-    {
+    for (_, part) in &hidden {
         let name = check(&part.words, &wrote).map(|name| quoted(&[name]));
         names.extend(name.filter(|name| !names.contains(name)));
     }
-    let last = line.last.as_deref();
-    let last = last.and_then(|words| check(words, &wrote).or_else(|| program(words)));
+    let name = |words: &Vec<String>| {
+        let name = check(words, &wrote).or_else(|| program(words));
+        name.map(|name| quoted(&[name]))
+    };
+    // Each `$?` after them is the code of one and the same command.
+    let mut codes = line.codes.iter().filter(|(at, _)| at > from);
+    let code = codes.next().filter(|(at, _)| at > to);
+    let code = code.filter(|code| codes.all(|(_, words)| *words == code.1));
+    let code = code.and_then(|(_, words)| words.as_ref()).and_then(name);
+    let last = line.last.as_ref().and_then(name);
     // It runs the same once more: `pytest a; pytest b`.
-    let last_too =
-        |last: &String| how == How::Passed && names.contains(&quoted(std::slice::from_ref(last)));
-    let again = last.as_ref().is_some_and(last_too);
+    let again = code
+        .as_ref()
+        .or(last.as_ref())
+        .is_some_and(|name| names.contains(name));
     let one = names.len() == 1 && !again;
     let that = if one { "that" } else { "each" };
     if names.len() > NAMED {
@@ -714,26 +937,34 @@ fn told(argv: &[String], wrote: impl Fn(&str) -> bool) -> Option<Told> {
         names.push(String::from("others"));
     }
     let names = names.join(" and ");
-    let whose = match (how, &last) {
-        (How::Forgiven, _) => format!("The `||` after {names} would hide a failure"),
-        (How::Beside, _) => {
+    let all = |how: How| hidden.iter().all(|(_, part)| part.how == how);
+    let whose = match (&code, &last) {
+        (Some(_), _) if again => String::from("`$?` here is of the last command before it alone"),
+        (Some(code), _) => format!("`$?` here is {code}'s"),
+        _ if all(How::Forgiven) => format!("The `||` after {names} would hide a failure"),
+        _ if all(How::Beside) => {
             String::from("Exit 0 says nothing of what `&` left to run beside the rest")
         }
         _ if again => String::from("Exit 0 is of the last command alone"),
-        (_, Some(last)) => format!("Exit 0 is {}'s", quoted(std::slice::from_ref(last))),
+        (_, Some(last)) => format!("Exit 0 is {last}'s"),
         (_, None) => String::from("Exit 0 may be of a later step"),
     };
-    let passes_on = last.is_some_and(|last| PASS_ON.contains(&last.as_str()));
-    let instead = match how {
-        How::Forgiven => "without the `||`",
-        How::Piped if passes_on => "alone, or the line with `bash -o pipefail -c`",
-        How::Shown | How::Piped | How::Passed | How::Beside | How::Unsaid => "alone",
+    let passes_on = PASS_ON
+        .iter()
+        .any(|name| last.as_deref() == Some(&format!("`{name}`")));
+    let instead = if all(How::Forgiven) {
+        "without the `||`"
+    } else if all(How::Piped) && passes_on {
+        "alone, or the line with `bash -o pipefail -c`"
+    } else {
+        "alone"
     };
     let before = if again { " before it" } else { "" };
     Some(Told {
         whose,
         unknown: format!("The code doesn't say how {names} ended{before}: run {that} {instead}."),
-        argv: argv.to_vec(),
+        files: prints_files(argv),
+        others: may_show_others(argv, &wrote),
     })
 }
 
@@ -794,13 +1025,22 @@ mod tests {
         after(&shell(line), "")
     }
 
+    /// What is said of `who`: whose code it is, and how to run them.
+    fn is(whose: &str, who: &str, run: &str) -> String {
+        format!("{whose}. The code doesn't say how {who} ended: run {run}.")
+    }
+
     /// Each form that hides how a check ended is told in its own words.
     #[test]
     fn a_line_that_hides_a_check_is_told() {
-        let pipe = "Exit 0 is `tail`'s. The code doesn't say how `pytest` ended: run that alone, or the line with `bash -o pipefail -c`.";
-        let echo = "Exit 0 is `echo`'s. The code doesn't say how `pytest` ended: run that alone.";
-        let or = "The `||` after `pytest` would hide a failure. The code doesn't say how `pytest` ended: run that without the `||`.";
-        let beside = "Exit 0 says nothing of what `&` left to run beside the rest. The code doesn't say how `pytest` ended: run that alone.";
+        let who = "`pytest`";
+        let either = "that alone, or the line with `bash -o pipefail -c`";
+        let pipe = &is("Exit 0 is `tail`'s", who, either);
+        let echo = &is("Exit 0 is `echo`'s", who, "that alone");
+        let whose = "The `||` after `pytest` would hide a failure";
+        let or = &is(whose, who, "that without the `||`");
+        let whose = "Exit 0 says nothing of what `&` left to run beside the rest";
+        let beside = &is(whose, who, "that alone");
         for (line, told) in [
             ("pytest | tail -20", pipe),
             ("cd a && CI=1 timeout 60 pytest -q 2>&1 | tail", pipe),
@@ -817,12 +1057,16 @@ mod tests {
             ("pytest || true", or),
             ("pytest || :", or),
             ("pytest || exit 0", or),
+            ("pytest | tail; exit $?", pipe),
+            ("timeout 60 bash -c \"pytest | tail\"", pipe),
+            ("pytest || false; echo done", echo),
+            ("pytest &> o", beside),
             ("set -e; pytest || true; ls", or),
             ("pytest &", beside),
             ("pytest & sleep 5; cat log", beside),
             ("pytest & wait", beside),
         ] {
-            assert_eq!(said_of(line).as_deref(), Some(told), "{line}");
+            assert_eq!(said_of(line).as_ref(), Some(told), "{line}");
         }
     }
 
@@ -830,49 +1074,84 @@ mod tests {
     /// there. Several checks are named, and what may be the last isn't.
     #[test]
     fn what_is_said_fits_the_line() {
-        for (line, told) in [
-            (
-                "pytest | grep FAILED",
-                "Exit 0 is `grep`'s. The code doesn't say how `pytest` ended: run that alone.",
-            ),
+        for (line, whose, who, run) in [
+            ("pytest | grep FAILED", "grep", "`pytest`", "that alone"),
             (
                 "ruff check .; mypy src; pytest; cat log",
-                "Exit 0 is `cat`'s. The code doesn't say how `ruff` and `mypy` and `pytest` ended: run each alone.",
+                "cat",
+                "`ruff` and `mypy` and `pytest`",
+                "each alone",
             ),
-            (
-                "pytest a; pytest b",
-                "Exit 0 is of the last command alone. The code doesn't say how `pytest` ended before it: run each alone.",
-            ),
-            (
-                "pytest a; pytest b; ls",
-                "Exit 0 is `ls`'s. The code doesn't say how `pytest` ended: run that alone.",
-            ),
-            (
-                "bash run.py; ls",
-                "Exit 0 is `ls`'s. The code doesn't say how `run.py` ended: run that alone.",
-            ),
+            ("pytest a; pytest b; ls", "ls", "`pytest`", "that alone"),
+            ("bash run.py; ls", "ls", "`run.py`", "that alone"),
             (
                 "mypy a; ruff check; tsc; eslint a; ls",
-                "Exit 0 is `ls`'s. The code doesn't say how `mypy` and `ruff` and `tsc` and others ended: run each alone.",
+                "ls",
+                "`mypy` and `ruff` and `tsc` and others",
+                "each alone",
             ),
             (
                 "ls; python3 run.py; python3 test_a.py",
-                "Exit 0 is `test_a.py`'s. The code doesn't say how `run.py` ended: run that alone.",
+                "test_a.py",
+                "`run.py`",
+                "that alone",
             ),
             (
-                "pytest; ls a || ls b",
-                "Exit 0 may be of a later step. The code doesn't say how `pytest` ended: run that alone.",
+                "mypy a; pytest | tail",
+                "tail",
+                "`mypy` and `pytest`",
+                "each alone",
             ),
-            (
-                "pytest; exit 0",
-                "Exit 0 is `exit 0`'s. The code doesn't say how `pytest` ended: run that alone.",
-            ),
-            (
-                "mypy a; pytest",
-                "Exit 0 is `pytest`'s. The code doesn't say how `mypy` ended: run that alone.",
-            ),
+            ("make > log; tail log", "tail", "`make`", "that alone"),
+            ("bash -c 'pytest; ls'", "ls", "`pytest`", "that alone"),
+            ("pytest; exit 0", "exit 0", "`pytest`", "that alone"),
+            ("mypy a; pytest", "pytest", "`mypy`", "that alone"),
         ] {
-            assert_eq!(said_of(line).as_deref(), Some(told), "{line}");
+            let told = is(&format!("Exit 0 is `{whose}`'s"), who, run);
+            assert_eq!(said_of(line), Some(told), "{line}");
+        }
+        let told = is("Exit 0 may be of a later step", "`pytest`", "that alone");
+        assert_eq!(said_of("pytest; ls a || ls b"), Some(told));
+        let told = is(
+            "Exit 0 is of the last command alone",
+            "`pytest` ended before it",
+            "each alone",
+        );
+        let told = told.replace("before it ended", "before it");
+        assert_eq!(said_of("pytest a; pytest b"), Some(told));
+    }
+
+    /// A code that the line prints or keeps is told when it's another's.
+    #[test]
+    fn another_code_that_is_printed_is_told() {
+        for (line, whose) in [
+            ("pytest | tail -5; echo \"exit: $?\"", "tail"),
+            ("cd a && pytest | tail && echo $?", "tail"),
+            ("pytest; ls; echo $?", "ls"),
+            ("pytest | tail; r=$?; cat a; exit $r", "tail"),
+        ] {
+            let told = is(
+                &format!("`$?` here is `{whose}`'s"),
+                "`pytest`",
+                "that alone",
+            );
+            assert_eq!(said_of(line), Some(told), "{line}");
+        }
+        let told = said_of("pytest a; pytest b; echo $?").unwrap();
+        assert!(
+            told.starts_with("`$?` here is of the last command before it alone."),
+            "{told}"
+        );
+        // Whose it is isn't sure, or isn't one's alone.
+        for line in [
+            "pytest; ls a || ls b; echo $?; date",
+            "pytest; ./a.sh && pytest b; echo $?; date",
+            "pytest; ls; echo $?; ls | cat; echo $?; date",
+            "pytest; ls; echo $?; mypy; date",
+            "pytest; set -o pipefail; ls | cat; echo $?; date",
+        ] {
+            let told = said_of(line).unwrap();
+            assert!(told.starts_with("Exit 0 is `date`'s."), "{line}: {told}");
         }
     }
 
@@ -897,7 +1176,25 @@ mod tests {
             // It says how it ended.
             "pytest; echo $?",
             "pytest; r=$?; tail log; exit $r",
+            "pytest; r=$?; echo r=$r; exit $r",
             "pytest | tail; echo ${PIPESTATUS[0]}",
+            "pytest | tail; exit ${PIPESTATUS[0]}",
+            "cd a && pytest; echo \"exit: $?\"",
+            "pytest > o; rc=$?; tail o; exit ${rc}",
+            "set -o pipefail; pytest | tail; echo $?",
+            "pytest <&- ; exit",
+            "pytest | tail && ls; exit ${PIPESTATUS[0]}",
+            // Whether it ran, or what the code is, isn't known.
+            "pytest || return 1; echo done",
+            "pytest || false && ls",
+            "pytest; exit $r",
+            "pytest; r=$?; r=0; exit $r",
+            "exit 1; pytest; ls",
+            "set -e; ls && pytest; echo done",
+            "set -e & wait; pytest; echo done",
+            "set -o pipefail && pytest | tail",
+            "cat <<< x; cat > b.sh <<E\npytest; ls\nE",
+            "find . -name 'test_*.py' -exec python3 {} \\;",
             "pytest || echo it failed",
             "pytest || bad=1; ls",
             "pytest | tail || bad=1; ls",
@@ -914,8 +1211,10 @@ mod tests {
             "npm run start | tail",
             "make clean; ls",
             "make -n | tail",
+            "make -C src clean | tail",
             "pytest --version | tail",
             "ls || pytest; echo done",
+            "ls || pytest & wait",
             "pytest | python3 count.py",
             // It isn't followed.
             "if pytest; then echo a; fi; ls",
@@ -952,6 +1251,7 @@ mod tests {
         for argv in [
             &["timeout", "-k", "5", "60", "bash", "-lc", "pytest; ls"][..],
             &["env", "N=1", "/bin/sh", "-c", "pytest; ls"],
+            &["bash", "-O", "extglob", "-c", "pytest; ls"],
         ] {
             let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
             let told = after(&argv, "").unwrap();
@@ -965,6 +1265,7 @@ mod tests {
         };
         let one = |shown| vec![(String::from("pytest"), shown)];
         assert_eq!(inner("bash -c 'pytest'"), one(true));
+        assert_eq!(inner("bash -c 'pytest' &"), one(false));
         let two = |shown| [one(shown), vec![(String::from("ls"), shown)]].concat();
         assert_eq!(inner("bash -c 'pytest && ls' || true"), two(false));
     }
@@ -1000,6 +1301,11 @@ mod tests {
             ("make", Some("make")),
             ("make -j4 all", Some("make all")),
             ("make install", None),
+            ("make -C build", Some("make")),
+            ("make -j 4 test", Some("make test")),
+            ("make -f ci.mk", Some("make")),
+            ("make -C src clean", None),
+            ("npm run build > log", Some("npm run build")),
             ("time gcc a.c", Some("gcc")),
             ("echo pytest", None),
         ] {
@@ -1029,6 +1335,32 @@ mod tests {
                 "python3 -m unittest a | tail; python3 -m unittest b | tail",
                 passed,
                 Some(unknown),
+            ),
+            // The pass is of another check than the one that is hidden.
+            (
+                "mypy src; python3 -m unittest",
+                passed,
+                Some("Exit 0 is `python3 -m unittest`'s. The code doesn't say how `mypy`"),
+            ),
+            (
+                "ruff check . | tail; python3 -m unittest",
+                passed,
+                Some("Exit 0 is `python3 -m unittest`'s. The code doesn't say how `ruff`"),
+            ),
+            (
+                "python3 -m unittest a > log 2>&1; python3 -m unittest b",
+                passed,
+                Some("Exit 0 is of the last command alone. The code doesn't say how"),
+            ),
+            (
+                "python3 run.py; python3 -m unittest",
+                passed,
+                Some("Exit 0 is `python3 -m unittest`'s. The code doesn't say how `run.py`"),
+            ),
+            (
+                "npm run build; node --test",
+                "\u{2139} tests 1\n\u{2139} suites 0\n\u{2139} pass 1\n\u{2139} fail 0\n\u{2139} cancelled 0\n\u{2139} todo 0",
+                Some("Exit 0 is `node --test`'s. The code doesn't say how `npm run build`"),
             ),
         ] {
             let found = after(&shell(line), said);
@@ -1099,6 +1431,26 @@ mod tests {
             ("pytest > log; grep -q passed log", true, None),
             ("pytest | grep -q passed", false, None),
             ("pytest || bad=1; exit $bad", true, None),
+            ("pytest > log; grep -q passed log && echo OK", true, None),
+            ("python3 t.py > out; diff out want && echo same", true, None),
+            ("node a.js; test -f ok && echo yes", true, None),
+            ("pytest > log 2>&1 || true; grep -q passed log", true, None),
+            ("python3 t.py > out || true; diff out want", true, None),
+            ("make || true; ./a.out", true, None),
+            ("npm run build & sleep 1; node t.js", true, None),
+            ("pytest > o; grep -q ok o || exit 1; echo done", true, None),
+            ("pytest > o; grep -q ok o || return 1; echo a", true, None),
+            ("pytest a || pytest b", true, None),
+            ("pytest; r=$?; echo done", true, None),
+            ("pytest || true && ./judge.sh", true, None),
+            ("set -e; pytest || true; grep -q ok o; echo a", true, None),
+            ("pytest; r=$?; echo $r; exit $r", true, None),
+            ("pytest; exit ${PIPESTATUS[0]}", true, None),
+            ("pytest & wait", true, Some("pytest")),
+            ("pytest & sleep 5; echo done", true, Some("pytest")),
+            ("pytest; echo $?", true, Some("pytest")),
+            ("pytest | tail; echo \"exit: $?\"", true, Some("pytest")),
+            ("pytest; ls; echo done", true, Some("pytest")),
             ("mypy a; pytest", true, None),
             ("python3 a.py && echo done", true, None),
             ("cd a; python3 a.py", true, None),
@@ -1110,5 +1462,16 @@ mod tests {
             assert_eq!(found.as_deref(), name, "{line}");
         }
         assert_eq!(hides_tests(&[String::from("pytest")], false), None);
+    }
+
+    /// A line longer than is read isn't followed. What it writes to a file
+    /// doesn't count.
+    #[test]
+    fn a_long_line_is_not_followed() {
+        let long = "ls;".repeat(LONGEST / 3);
+        assert_eq!(said_of(&format!("pytest;{long}")), None);
+        assert_eq!(parts(&shell(&format!("pytest;{long}"))), None);
+        let text = format!("cat > a <<E\n{long}\nE\npytest; ls");
+        assert!(said_of(&text).is_some());
     }
 }
