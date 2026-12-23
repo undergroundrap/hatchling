@@ -41,7 +41,7 @@ Read a trace with `trace` and `call`, and write it wherever you like. The broker
   - at most 8 MiB a run. Each request is kept as what it doesn't share with the one before, so a long run keeps mostly what was new. A call past the bound is listed without its bodies.
   - the last 7 days or 200 runs, whichever is less.
 - **Forgotten:**
-  - a new conversation forgets the traces of that chat's earlier runs;
+  - a new conversation forgets the traces of that chat's earlier runs. What couldn't be removed is said in the chat, stays listed, and is tried again at the next one;
   - every reset clears them, a backup leaves them out, and a restore clears them.
 - **Yours alone:** no agent can read a trace, and only a client holding every grant you hold can.
 - **Off:** `HATCHLING_TRACE=off` keeps none. The app then says there's no trace.

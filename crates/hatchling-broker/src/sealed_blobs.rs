@@ -170,6 +170,36 @@ pub fn remove(vault: &SealedVault<'_>, key: &str) -> Result<bool, Failure> {
     Ok(true)
 }
 
+/// Removes the value for `key` from the store in `dir`, and says so when a
+/// part of it couldn't go (#1427): `Ok(false)` when there was none.
+///
+/// Its chunks go first and its head last, so what a failure leaves is still
+/// found, and removed, the next time. A head that doesn't read names no
+/// chunks: then all of the key's go ([`discard`]).
+///
+/// # Errors
+///
+/// [`Failure::Vault`] when a chunk or the head can't be removed.
+pub fn remove_whole(
+    vault: &SealedVault<'_>,
+    dir: &std::path::Path,
+    key: &str,
+) -> Result<bool, Failure> {
+    let old = match head(vault, key) {
+        Ok(Some(old)) => old,
+        Ok(None) => return Ok(false),
+        Err(_) => return discard(vault, dir, key),
+    };
+    for chunk in 0..old.chunks {
+        match vault.remove_quietly(&chunk_name(key, old.generation, chunk)?) {
+            Ok(()) | Err(hatchling_vault::Error::NotFound { .. }) => {}
+            Err(error) => return Err(Failure::Vault(error)),
+        }
+    }
+    vault.remove_quietly(&head_name(key)?)?;
+    Ok(true)
+}
+
 /// Removes the value for `key` from the store in `dir`, whatever state
 /// it's in (#1143): whether any was there.
 ///
