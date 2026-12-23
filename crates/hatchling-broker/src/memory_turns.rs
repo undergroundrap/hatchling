@@ -217,6 +217,16 @@ mod tests {
         assert_eq!(some.get(6..), Some(&[9, 8][..]));
     }
 
+    /// Those whose turn it is may take their quarter of the bytes to the last.
+    #[test]
+    fn a_turn_may_fill_its_quarter_exactly() {
+        let ids = ids(30);
+        let (some, _) = shown(&each(&ids, 5), None, 200, 100);
+        let newest: Vec<usize> = (0..15).collect();
+        assert_eq!(some.get(..15), Some(&newest[..]));
+        assert_eq!(some.get(15..), Some(&[29, 28, 27, 26, 25][..]));
+    }
+
     /// Every one of many is shown within as many runs as their turns take.
     #[test]
     fn every_memory_is_shown_in_the_end() {

@@ -452,17 +452,32 @@ fn a_card_waits_for_a_place_of_the_loops() {
     assert!(free.is_some());
 }
 
-/// Keeps more than a run is shown three times over.
+/// Keeps more than a run is shown three times over, as [`kept_due`] does,
+/// but straight into the store: keeping one looks through all there are for
+/// the same words, and 400 of them took a minute.
 fn outgrow(config: &Config) {
+    let (principal, store) = crate::memory_keep::open(config).unwrap();
+    let record = KeptRecord {
+        kind: Some(crate::memory_proposal::Checked::owner("").kind),
+        check_by: Some(String::from("2000-01-01")),
+        ..KeptRecord::automatic(None, Some(String::from("local")), now())
+    };
     for at in 0..400 {
         // Long enough that few fit whole: the memory outgrows what a run is given.
-        kept_due(
-            config,
-            &format!(
-                "Their locker at the gym is number {at}. {}",
-                "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
-            ),
+        let words = format!(
+            "Their locker at the gym is number {at}. {}",
+            "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
         );
+        store
+            .keep(
+                &principal,
+                &hatchling_memory::MemoryScope::User,
+                &format!("kept-{at:032x}").parse().unwrap(),
+                &words,
+                &[crate::memory_keep::RECALL_TAG.parse().unwrap()],
+                record.clone(),
+            )
+            .unwrap();
     }
 }
 

@@ -562,6 +562,16 @@ fn ending<'a>(
     }
 }
 
+/// A run with nothing to read has no cell, and is over at once.
+#[test]
+fn a_run_with_nothing_to_read_is_over_when_its_asked() {
+    let config = crate::api_auth::tests::owner_config(None);
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let mut run = ending(&config, &key, LoopState::default());
+    let ended = background::Run::poll(&mut run);
+    assert!(matches!(ended, Some(Outcome::NothingNew)), "{ended:?}");
+}
+
 /// #806: a run that ends keeps what it passed over waiting, whether it did
 /// its work or its window is skipped, and what's set aside of it stays.
 #[test]
