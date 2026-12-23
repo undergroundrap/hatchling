@@ -313,6 +313,13 @@ export class FileTray {
     newAsked(chatId: string): Pick<Batch, 'chatId' | 'text'> | null {
         return this.#batch === null || !this.holdsBox(chatId) ? null : this.#back(this.#batch);
     }
+    /** Words are about to be put in the chat's box: what's on its way from there isn't sent, or it would be another message. Whether something was. */
+    makeRoom(chatId: string): boolean {
+        if (!this.holdsBox(chatId))
+            return false;
+        this.hold();
+        return true;
+    }
     /** Files alone start nothing: they go on. */
     #back(batch: Batch): Batch | null {
         if (batch.text === '')

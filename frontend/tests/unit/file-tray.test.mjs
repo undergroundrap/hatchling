@@ -1308,6 +1308,45 @@ test('one in the outbox and one with a file come back together, in order, and th
         one.stop();
     }
 });
+test('a message with a file sent before all that was kept is in waits for that, and an old start in it stops nothing', async () => {
+    for (const isSince of [false, true]) {
+        const one = app({ missed: 2 });
+        one.tray.add('main', [file('a.txt')]);
+        one.send('Look');
+        await flush();
+        const start = id => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }); };
+        start('old');
+        await flush();
+        assert.deepEqual([one.order, one.ui.draft, one.tray.stage('main')], [[], 'Look', 'connection'], 'more is to come');
+        one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'said', author: 'agent', text: 'Hello.' });
+        // Another one, once that's in, did come since.
+        if (isSince)
+            start('since');
+        await flush();
+        assert.deepEqual([one.order.at(-1), one.ui.draft], isSince ? ['placed a.txt', 'Look'] : ['message Look', '']);
+        assert.match(whySentBack(one.context) ?? '', isSince ? /may be in another conversation now/u : /^$/u);
+    }
+});
+test('words that come back above a message with a file hold it back too, and say so', async () => {
+    const one = await choosing({ isLong: true });
+    one.context.tray = one.tray;
+    one.delivery.enqueue('main', 'Earlier', []);
+    await flush();
+    await one.pick();
+    one.delivery.enqueue('main', 'For mine', []);
+    await flush();
+    one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'theirs', author: 'system', text: 'New conversation. The agent is given nothing said before this.' });
+    one.tray.add('main', [file('a.txt')]);
+    one.send('For theirs');
+    await flush();
+    assert.equal(one.stage(), 'answer');
+    one.toasts.length = 0;
+    await one.choose(true);
+    assert.deepEqual([messages(one), one.ui.draft, one.stage(), one.tray.stop('main')], [[], 'For mine\n\nFor theirs', null, null]);
+    assert.equal(one.why(), 'Your message is back here, unsent: the chat may be in another conversation now than when you sent it. What was on its way from this box wasn’t sent either.');
+    assert.equal(one.toasts.length, 1, 'of the choice alone');
+    one.stop();
+});
 test('a message with a file sent after a new conversation is asked for goes into it, and says no more why it was back', async () => {
     const notice = (one, id) => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }); return flush(); };
     for (const isElsewhere of [false, true]) {

@@ -86,6 +86,7 @@ export class ChatDelivery {
             this.persisted = true;
         }
         this.unlisten = this.port?.subscribe(() => {
+            this.conversations.heard();
             if (this.port?.getSnapshot().connection.kind === 'ready')
                 this.connectionError = '';
             for (const [chatId, history] of Object.entries(this.port?.getSnapshot().histories ?? {}))

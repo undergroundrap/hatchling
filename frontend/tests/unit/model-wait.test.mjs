@@ -257,7 +257,7 @@ test('a message that waits as a new conversation is asked for is back in its box
     ctx.tray = { newAsked: (chatId) => {
             stops.push(chatId);
             return null;
-        }, holdsBox: () => false };
+        }, holdsBox: () => false, makeRoom: () => false };
     pick('qwen3.5:9b');
     await send('For the old one');
     assert.equal(delivery.enqueue('chat-1', 'Elsewhere', []), true);

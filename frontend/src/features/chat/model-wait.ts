@@ -40,7 +40,7 @@ export function whySentBack(ctx: Pick<AppContext, 'delivery' | 'ui' | 'tray'>): 
     sentBack.get(ctx.delivery)?.delete(chatId);
     return null;
 }
-type Box = Pick<AppContext, 'delivery' | 'ui' | 'recoverComposer' | 'toast'>;
+type Box = Pick<AppContext, 'delivery' | 'ui' | 'recoverComposer' | 'toast' | 'tray'>;
 /** Says in the chat's box why its message is there again, and elsewhere that it is. */
 function sayBack({ delivery, toast }: Pick<Box, 'delivery' | 'toast'>, { chatId, text }: Pick<SentBack, 'chatId' | 'text'>, why: string, isTold: boolean): void {
     const notes = sentBack.get(delivery) ?? new Map<string, Returned>();
@@ -54,7 +54,8 @@ const sees = ({ ui }: Pick<Box, 'ui'>, chatId: string): boolean => ui.route === 
 function giveBack(app: Box, back: readonly SentBack[]): void {
     for (const one of back) {
         // Of another chat than the one that's open, the box says so itself.
-        sayBack(app, one, one.why, app.ui.route === 'chat' || app.ui.chatId !== one.chatId);
+        const isWithOther = app.tray?.makeRoom(one.chatId) === true;
+        sayBack(app, one, isWithOther ? `${one.why} What was on its way from this box wasn’t sent either.` : one.why, app.ui.route === 'chat' || app.ui.chatId !== one.chatId);
         app.recoverComposer(one.chatId, one.text, one.files);
     }
 }
@@ -65,7 +66,7 @@ function sayBoxed(app: Box, boxed: Pick<SentBack, 'chatId' | 'text'> | null, bac
 }
 const MOVED = 'a new conversation was asked for before it went.';
 /** `port`, for the owner's own press: a message still waiting was written before it, and is back in its box. What's sent after it is for the one it makes. */
-export function conversationsFor(app: Box & Pick<AppContext, 'tray'>, port: ConversationPort): ConversationPort {
+export function conversationsFor(app: Box, port: ConversationPort): ConversationPort {
     return {
         start: async (chatId, idea) => {
             // Nothing is asked for without a connection: the open one goes on.
