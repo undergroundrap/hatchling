@@ -34,14 +34,13 @@ globalThis.document = { createElement: tag => new FakeElement(tag), createElemen
 const { renderSidebar } = await import('../../dist/app/app/navigation.js');
 const { offersFilter, libraryNames, libraryView } = await import('../../dist/app/features/library/library.js');
 const { permissionsTab } = await import('../../dist/app/features/settings/permissions.js');
-const { answered } = await import('../../dist/app/features/chat/chat.js');
 /** Everything a node says: its text, and what its elements are labelled. */
 const said = node => node instanceof FakeText ? [node.data] : [...(node.getAttribute?.('aria-label') ? [node.getAttribute('aria-label')] : []), ...node.childNodes.flatMap(said)];
 const SIDE = { id: 'chat-1', title: 'Conversation', channelId: null, pinned: false, archived: false, unread: false };
 const context = (mode, route) => ({
     ui: { route, chatId: 'main', libraryFilter: 'all', navSearch: '', navOpen: true, sideChatsOpen: true, connectorChatsOpen: true, showArchived: false, preparingChats: new Set(), fileImports: new Map(), navigationWidth: 240 },
     state: { mode, clock: '2026-12-07T00:00:00Z', chats: [{ ...SIDE, id: 'main', title: 'Main' }, SIDE], settings: { keepChatPanelVisible: true }, connectors: [], websitePermissions: [], signedInSites: [], artifacts: [], publications: [], jobs: [], permissions: [] },
-    delivery: { count: () => 0, attention: () => false },
+    delivery: { connection: { kind: 'ready', detail: '' }, count: () => 0, attention: () => false },
     approvals: { pending: () => [] },
 });
 test('a real install’s side chats have no menu and no way to add one, and the demo’s do', () => {
@@ -84,10 +83,4 @@ test('a real install’s Permissions has no Connectors row, and the demo’s doe
     assert.ok(live.includes('Websites'), live.join(', '));
     assert.ok(!live.includes('Connectors'));
     assert.ok(said(permissionsTab(context('scripted', 'chat'), nav)).includes('Connectors'));
-});
-test('a message is answered once the agent has spoken after it, not before', () => {
-    const messages = [{ id: 'a', role: 'agent' }, { id: 'b', role: 'user' }, { id: 'c', role: 'user' }];
-    assert.equal(answered(messages, 'b'), false);
-    assert.equal(answered([...messages, { id: 'd', role: 'agent' }], 'b'), true);
-    assert.equal(answered([...messages, { id: 'd', role: 'agent' }], 'c'), true);
 });

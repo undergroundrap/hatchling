@@ -6,6 +6,9 @@ import type { CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/mo
 import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
+import { waitingIn } from '../../session/review.js';
+import { connectionNote, listStanding } from '../connection/standing.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 const filters: readonly {
@@ -78,23 +81,22 @@ function liveMemory(ctx: AppContext): HTMLElement {
     const mode = port?.mode() ?? 'unread';
     const listed = port?.listed() ?? 'unread';
     const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', { id: TITLE_ID, tabindex: -1 }, 'Memory'), port && listed !== 'off' ? button('Add a note', () => addNote(ctx, port), { icon: 'plus', variant: 'primary', id: ADD_ID }) : null), h('p', { class: 'page-intro muted' }, INTRO[mode]));
+    const kept = ctx.state.memory.length > 0;
+    const lost = connectionNote(ctx, kept || listed === 'read');
+    if (lost)
+        page.append(lost);
     const choice = memoryModeToggle(ctx, () => ctx.render());
     if (choice)
         page.append(choice);
     appendLoop(ctx, page);
     appendMap(ctx, page);
     appendReview(ctx, page);
-    const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
-    const kept = ctx.state.memory.length > 0;
+    const standing = port === undefined || listed === 'off' || lost ? null : listStanding(ctx, { name: 'memory', listed, shown: kept, kind: 'ideas', again: () => port.retry().then(() => port.listed() === 'read'), id: 'memory-retry', detail: kept ? 'This is what it last read.' : 'What’s kept isn’t shown until it can be read.' });
+    if (standing)
+        page.append(standing);
     if (listed === 'off')
         page.append(emptyState('memory', 'Hatchling keeps no memory on this install.', 'Its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).'));
-    else if (listed === 'failed' && kept)
-        page.append(h('p', { class: 'notice' }, 'Hatchling couldn’t read your memory just now. This is what it last read. ', retry()));
-    else if (listed === 'failed')
-        page.append(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.'), retry());
-    else if (listed === 'unread' && !kept)
-        page.append(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.'), retry());
-    else if (!kept)
+    else if (listed === 'read' && !kept)
         page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
     const filter = ctx.ui.keptFilter;
     const shown = ctx.state.memory.filter((entry) => isIn(port?.of(entry.id), filter));
@@ -227,21 +229,20 @@ function appendMap(ctx: AppContext, page: HTMLElement): void {
 function appendReview(ctx: AppContext, page: HTMLElement): void {
     const port = ctx.review;
     const list = port?.current();
-    if (!port || !list || list.kind === 'unread')
+    if (!port || !list)
         return;
-    if (list.kind === 'failed') {
+    // What it last said still waits, though it couldn't be read again.
+    if (list.kind === 'failed')
         page.append(h('p', { class: 'notice' }, list.detail));
-        return;
-    }
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
-    const waiting = list.entries.filter((entry) => entry.state === 'waiting');
+    const waiting = waitingIn(list);
     const decided = list.entries.filter((entry) => entry.state !== 'waiting');
     if (waiting.length)
         page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-waiting' }, 'Waiting for you'), h('p', { class: 'muted', 'data-motion': 'head-waiting-about' }, 'Hatchling may not apply these on its own. Nothing changes until you approve one.'));
     for (const entry of waiting.filter(entry => entry.candidates.length > 0))
         page.append(tidyEntry(ctx, port, entry, said));
     for (const entry of waiting.filter(entry => entry.candidates.length === 0))
-        page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve' }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
+        page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve', isAnswer: true }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
     if (decided.length)
         page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-decided' }, 'Decided'));
     for (const entry of decided)
@@ -292,8 +293,14 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
     const keepAll = (): void => { send([]); };
     return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary', disabled: busy }), button('Keep them all', keepAll, { variant: 'ghost', disabled: busy }))));
 }
+/** The id of the proposal `id` on the page, for a page that leads to it. */
+export const reviewId = (id: string): string => `review-${id}`;
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
-    return h('article', { class: 'memory-entry', 'data-review-state': entry.state, 'data-motion': `review-${entry.id}` }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
+    // The list is read again as it's shown: another can come where this one was.
+    const answers = footer.querySelector<HTMLElement>('.action-row') ?? footer;
+    if (entry.state === 'waiting')
+        onlyWhenMeant(answers, `review ${entry.id} ${entry.change}`);
+    return h('article', { class: 'memory-entry', id: reviewId(entry.id), tabindex: -1, 'data-review-state': entry.state, 'data-motion': `review-${entry.id}` }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
 }
 /**
  * What the page says of a kept memory beyond its words: its kind, whether
