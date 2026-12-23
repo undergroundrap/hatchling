@@ -499,8 +499,11 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'library_changed':
                 void this.#agentFiles.refresh();
                 return undefined;
-            case 'artifact':
             case 'agent_status':
+                this.#activity.status(body.state, body.detail, event.ts);
+                this.#usage.observeStatus(body.state, body.detail);
+                return undefined;
+            case 'artifact':
             case 'artifact_listed':
             case 'browser_session':
             case 'browser_frame':

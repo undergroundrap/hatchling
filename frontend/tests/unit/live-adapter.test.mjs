@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { LiveAdapter, MAX_DOWNLOAD_CHARS, downloaded } from '../../dist/app/adapters/live/adapter.js';
 import { expiryWords } from '../../dist/app/adapters/live/approvals.js';
-import { GREETING_MS, LiveClient } from '../../dist/app/adapters/live/client.js';
+import { GREETING_MS, LiveClient, QUIET_MS } from '../../dist/app/adapters/live/client.js';
 import { HOSTILE_TEXT, SAMPLE_EVENTS, SAMPLE_RUN, SAMPLE_WELCOME, sampleActivity, sampleEvent, sampleTime } from '../../dist/app/adapters/live/fixtures.js';
 import { conforms } from '../../dist/app/adapters/live/protocol/conform.js';
 import { decodeResponse, encodeRequest, isUiRequest, isUiResponse } from '../../dist/app/adapters/live/protocol/decode.js';
@@ -37,6 +37,12 @@ class FakeTransport {
         const wait = { run, ms, live: true };
         this.waits.push(wait);
         return () => { wait.live = false; };
+    }
+    /** The wait for a quiet moment comes due: nothing more was said. */
+    quiet() {
+        const wait = this.waits.filter(({ live, ms }) => live && ms <= QUIET_MS).at(-1);
+        wait.live = false;
+        wait.run();
     }
     /** Every wait still running comes due. */
     elapse() {
@@ -355,6 +361,159 @@ test('an answer is the oldest waiting task\'s, and the messages its run took int
     // More said to be taken than wait: those that wait are taken.
     replay(transport, [chat(11, 'user', 'm7', 'One'), chat(12, 'user', 'm8', 'Two'), joined(13, 9), chat(14, 'agent', 'm9', 'Both are done now.')]);
     assert.deepEqual(threads().map(([id, state]) => [id, state]), [['m7', 'completed'], ['m4', 'completed'], ['m1', 'completed']]);
+});
+/** The chat as the broker says it: one event after another, by itself numbered. */
+const theChat = () => {
+    const { transport, adapter } = connected();
+    let seq = 0;
+    const tell = body => replay(transport, [sampleEvent(++seq, seq, body)]);
+    const message = (author, id, text, run) => tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author, text, ...(run === undefined ? {} : { run }) });
+    return {
+        adapter,
+        asks: (id, text = `Do ${id}`) => message('user', id, text),
+        replies: (run, text = `From ${run}`) => message('agent', `r${seq}`, text, run),
+        notice: text => message('system', `n${seq}`, text),
+        /** The run's own record, which says what kind it was. */
+        ended: (run, chat) => tell({ kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `${run}:summary`, run_id: run, cell_id: run, ts: sampleTime(seq), chat, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 10, output_tokens: 5 } }),
+        works: text => tell({ kind: 'agent_status', state: 'working', detail: text }),
+        idle: () => tell({ kind: 'agent_status', state: 'idle', detail: '' }),
+        status: state => tell({ kind: 'agent_status', state, detail: '' }),
+        step: tool => tell({ kind: 'agent_step', tool, tokens: 40 }),
+        joined: count => tell({ kind: 'messages_joined', count }),
+        /** Each task, oldest first: how it stands, and what's said of it. */
+        tasks: () => Object.fromEntries(adapter.getSnapshot().threads.filter(({ id }) => !id.endsWith(':summary')).reverse().map(({ id, statusTitle, summary }) => [id, statusTitle === 'Answered' ? summary : statusTitle])),
+    };
+};
+test('a task is ended by the reply of the run that answers it, and by no other (#1415)', () => {
+    const chat = theChat();
+    chat.idle();
+    chat.asks('m1');
+    assert.deepEqual(chat.tasks(), { m1: 'Not answered' });
+    chat.works('Do m1');
+    chat.step('room');
+    // A schedule's answer, one whose run is known already, and a notice: none is the task's.
+    chat.replies('run-s1', 'Time to water the plants.');
+    chat.ended('run-s1', false);
+    chat.ended('run-s2', false);
+    chat.replies('run-s2', 'It will rain all day tomorrow.');
+    chat.notice('Your backup didn’t run.');
+    chat.replies(undefined, 'Nobody says who wrote this.');
+    assert.deepEqual(chat.tasks(), { m1: 'Using its computer' });
+    assert.equal(chat.adapter.usage.written('main'), 40);
+    // The steps after it are the task's still.
+    chat.step('web_search');
+    assert.deepEqual(chat.tasks(), { m1: 'Searching the web' });
+    // Its own: its run is known a moment later, whatever came between.
+    chat.replies('run-1', 'The notes are sorted by date now.');
+    assert.deepEqual(chat.tasks(), { m1: 'Searching the web' }, 'not known yet whose it is');
+    chat.idle();
+    assert.deepEqual(chat.tasks(), { m1: 'Over' });
+    assert.deepEqual([chat.adapter.usage.written('main'), chat.adapter.usage.waitingSince('main')], [null, null]);
+    const over = chat.adapter.getSnapshot().threads.find(({ id }) => id === 'm1');
+    assert.deepEqual([over.state, over.summary, over.lanes[0].rows.length], ['interrupted', 'It’s over. The chat says what came of it.', 0], 'not said to be completed');
+    assert.ok(over.endedAt !== null && validThreadCopy(over.name, over.subtitle, over.statusTitle));
+    chat.asks('m2');
+    chat.works('Do m2');
+    chat.ended('run-1', true);
+    assert.deepEqual(chat.tasks(), { m1: 'The notes are sorted by date now.', m2: 'Working on it' });
+    // Known before the reply, as when both are said again.
+    chat.ended('run-2', true);
+    chat.replies('run-2', 'Everything you asked for is done.');
+    assert.deepEqual(chat.tasks(), { m1: 'The notes are sorted by date now.', m2: 'Everything you asked for is done.' });
+});
+test('a run that failed or was stopped ends its task without an answer, and the next task is the next run’s (#1415)', () => {
+    const chat = theChat();
+    chat.asks('m1');
+    chat.works('Do m1');
+    chat.asks('m2', 'Then this:\nwith more to it');
+    chat.asks('m3', 'x'.repeat(81));
+    // The notice names no run: the broker's next word says the first is over.
+    chat.notice('You stopped it.');
+    assert.deepEqual(chat.tasks(), { m1: 'Working on it', m2: 'Working on it', m3: 'Working on it' });
+    chat.works('Then this:…');
+    chat.step(null);
+    assert.deepEqual(chat.tasks(), { m1: 'Over', m2: 'Thinking', m3: 'Working on it' });
+    // Whatever the broker says besides, it works on it.
+    chat.status('stalled');
+    // A schedule's answer comes as the second fails: not its answer.
+    chat.replies('run-s', 'Time to water the plants.');
+    chat.works(`${'x'.repeat(80)}…`);
+    chat.ended('run-s', false);
+    assert.deepEqual(chat.tasks(), { m1: 'Over', m2: 'Over', m3: 'Working on it' });
+    chat.replies('run-3', 'All the letters are the same.');
+    chat.ended('run-3', true);
+    chat.idle();
+    assert.equal(chat.tasks()['m3'], 'All the letters are the same.');
+    // Said to be over before its answer came: the answer is still its own, and a nameless word isn't.
+    chat.asks('m0');
+    chat.works('Do m0');
+    chat.idle();
+    chat.replies(undefined, 'Nobody says who wrote this.');
+    chat.replies('run-0', 'It came a moment too late.');
+    assert.equal(chat.tasks()['m0'], 'Over');
+    chat.ended('run-0', true);
+    assert.equal(chat.tasks()['m0'], 'It came a moment too late.');
+    assert.equal(chat.adapter.getSnapshot().threads.find(({ id }) => id === 'm0').state, 'completed');
+    // Two answers to one task: the first stays.
+    chat.asks('m4');
+    chat.works('Do m4');
+    chat.replies('run-4', 'The first answer to it here.');
+    chat.replies('run-5', 'The other answer to it here.');
+    chat.ended('run-4', true);
+    chat.ended('run-5', true);
+    assert.equal(chat.tasks()['m4'], 'The first answer to it here.');
+});
+test('messages a run took in, out of steps with Keep going, and one the broker names before it’s shown (#1415)', () => {
+    const chat = theChat();
+    chat.idle();
+    chat.asks('m1');
+    chat.works('Do m1');
+    chat.asks('m2');
+    chat.joined(1);
+    chat.replies('run-1', 'I ran out of steps before the end.');
+    chat.idle();
+    chat.asks('m3', 'Keep going.');
+    chat.works('Keep going.');
+    chat.ended('run-1', true);
+    assert.deepEqual(chat.tasks(), { m1: 'I ran out of steps before the end.', m3: 'Working on it' });
+    // Stopped, and pressed again: the same words are the new one's.
+    chat.idle();
+    chat.asks('m4', 'Keep going.');
+    chat.works('Keep going.');
+    assert.deepEqual([chat.tasks()['m3'], chat.tasks()['m4']], ['Over', 'Working on it']);
+    // The run before ends as the next message is on its way: it's named first, and shown after.
+    chat.works('Do m5');
+    chat.asks('m5');
+    chat.asks('m6');
+    assert.deepEqual([chat.tasks()['m4'], chat.tasks()['m5'], chat.tasks()['m6']], ['Over', 'Working on it', 'Working on it']);
+});
+test('after a restart, each answer shown again is the one to the message before it (#1415)', () => {
+    const chat = theChat();
+    chat.asks('lost');
+    chat.works('Do lost');
+    // Hatchling is back: nothing goes on. It shows what it kept, then what it never answered.
+    chat.idle();
+    assert.deepEqual(chat.tasks(), { lost: 'Over' });
+    chat.notice('Earlier in this conversation.');
+    chat.asks('e1', 'Keep going.');
+    chat.asks('e2');
+    chat.notice('This is what was kept.');
+    chat.asks('k1');
+    chat.replies('run-1', 'This is the first answer kept.');
+    chat.asks('k2');
+    chat.replies('run-2', 'This is the second answer kept.');
+    chat.asks('k3');
+    chat.replies(undefined, 'This one is from before runs were named.');
+    chat.notice('Not answered, as Hatchling stopped.');
+    chat.asks('u1');
+    chat.ended('run-1', true);
+    chat.ended('run-2', true);
+    const kept = { lost: 'Over', e1: 'Over', e2: 'Over', k1: 'This is the first answer kept.', k2: 'This is the second answer kept.', k3: 'This one is from before runs were named.' };
+    assert.deepEqual(chat.tasks(), { ...kept, u1: 'Not answered' });
+    // The next message is worked on: the one left by the stop never will be, though it says the same.
+    chat.asks('u2', 'Do u1');
+    chat.works('Do u1');
+    assert.deepEqual(chat.tasks(), { ...kept, u1: 'Over', u2: 'Working on it' });
 });
 test('local API calls are a thread of their own: one lane per caller, one row per call, never its content', () => {
     const { transport, adapter } = connected();
@@ -830,29 +989,75 @@ test('an answer on its way as the broker went: the decision it kept is the last 
     transport.drop();
     await onItsWay;
 });
-test('what waits is all known once the broker has said what it kept: a word from after the app connected, or a quiet moment', async (t) => {
+test('with no record of an answer that may still be on its way over the connection before, one more may be given, and only one counts', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(asked(1, 'late'));
+    const review = new ApprovalReview(adapter.taskApprovals, () => { });
+    const [card] = review.pending();
+    const first = review.respond(card, 'once');
+    await flush();
+    transport.drop();
+    await first;
+    await again(transport, adapter);
+    transport.deliver(asked(1, 'late'));
+    const checked = review.check('late');
+    await flush();
+    answer(transport, transport.sent.filter(frame => frame.action?.action === 'list_decisions').at(-1).request_id, { result: 'decisions', decisions: [] });
+    await checked;
+    assert.equal(review.state('late').detail, 'Hatchling has no record of your answer. If you answer again, only one counts.');
+    // Answered again, the other way; the first gets there before it.
+    const second = review.respond(review.pending()[0], 'deny');
+    await flush();
+    const press = transport.sent.filter(frame => frame.action?.action === 'decide').at(-1);
+    transport.deliver(sampleEvent(2, 2, { kind: 'confirmation_decided', confirmation_id: 'late', revision: 1, decision: 'approve' }));
+    answer(transport, press.request_id, { result: 'decision_rejected', confirmation_id: 'late', reason: 'already_decided' });
+    await second;
+    assert.deepEqual([stands(adapter)['late'], review.state('late')], [['allowed-once', undefined], undefined], 'the card says which');
+    review.dispose();
+});
+test('a request that isn’t offered again is in doubt once all is in, also when nothing newer comes: a broker that started again, with lower numbers or without a word', async (t) => {
     const { pass } = clocks(t);
-    pass(3600000);
+    for (const words of [[], [said(1), asked(2, 'lower')]]) {
+        const { transport, adapter } = connected();
+        transport.deliver(asked(1000, 'gone'));
+        await again(transport, adapter);
+        for (const event of words)
+            transport.deliver(event);
+        assert.deepEqual(stands(adapter), { gone: ['pending', undefined] }, 'more may come');
+        let told = 0;
+        adapter.taskApprovals.subscribe(() => { told++; });
+        pass(1500);
+        transport.quiet();
+        assert.deepEqual([stands(adapter), told], [{ gone: ['pending', 'missed'] }, 1]);
+        // It stays in doubt while the connection is lost, and is held as soon as it's offered.
+        transport.drop();
+        assert.deepEqual(stands(adapter), { gone: ['pending', 'missed'] });
+        await again(transport, adapter);
+        transport.deliver(asked(1000, 'gone'));
+        pass(1500);
+        transport.quiet();
+        assert.deepEqual(stands(adapter), { gone: ['pending', undefined] }, 'offered, it’s held');
+    }
+});
+test('what waits is all known once nothing more has come for a moment, whatever the clocks say', async (t) => {
+    const { pass, device } = clocks(t);
     const { transport, adapter } = connected();
     const known = () => adapter.taskApprovals.caughtUp();
     const quiet = () => transport.waits.filter(wait => wait.live).at(-1);
     let told = 0;
     adapter.taskApprovals.subscribe(() => { told++; });
+    // This device's clock is an hour behind: all that was kept seems to be from later.
+    device(-3600);
+    await again(transport, adapter);
     transport.deliver(said(1, 5));
-    assert.equal(known(), false, 'it was said long before');
-    transport.deliver(said(2, 3600));
-    assert.equal(known(), true);
-    await again(transport, adapter);
-    assert.equal(known(), false, 'not over a new connection');
-    told = 0;
-    transport.deliver(said(2, 3600));
-    assert.deepEqual([known(), told], [true, 1], 'one that was heard before says it too');
-    await again(transport, adapter);
+    assert.equal(known(), false);
     const wait = quiet();
     assert.equal(wait.ms, 1500);
     pass(1000);
-    transport.deliver(said(1, 5));
+    transport.deliver(said(2, 6));
     pass(500);
+    // How far the model has got with its reply is told twice a second: it doesn't put it off.
+    transport.deliver(sampleEvent(3, 7, { kind: 'agent_step', tool: null, tokens: 40, estimated: true }));
     wait.live = false;
     wait.run();
     assert.equal(known(), false, 'something came meanwhile');
@@ -862,10 +1067,22 @@ test('what waits is all known once the broker has said what it kept: a word from
     told = 0;
     more.run();
     assert.deepEqual([known(), told], [true, 1]);
+    // A step that isn't an estimate is kept, and does.
+    await again(transport, adapter);
+    assert.equal(known(), false, 'not over a new connection');
+    pass(1000);
+    transport.deliver(sampleEvent(4, 8, { kind: 'agent_step', tool: null, tokens: 40 }));
+    pass(500);
+    transport.quiet();
+    assert.equal(known(), false);
+    pass(1000);
+    transport.quiet();
+    assert.equal(known(), true);
     transport.drop();
     assert.equal(known(), false);
 });
-test('what happened has the schedules’ names and the Feed page’s posts, and is read once each list is', async () => {
+test('what happened has the schedules’ names and the Feed page’s posts, and is read once each list is', async (t) => {
+    const { pass } = clocks(t);
     const { transport, adapter } = connected();
     const answered = async (kind, result) => {
         const sent = transport.sent.filter(frame => frame.type === 'action' && (frame.action.op?.op ?? frame.action.action) === kind && (kind !== 'list' || frame.action.action === 'manage_schedule')).at(-1);
@@ -884,14 +1101,17 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     await files();
     await posts();
     assert.equal(read(), false, 'not without the schedules');
-    /** Something said since the app connected: all that was kept came before it. */
-    const live = seq => transport.deliver({ ...sampleEvent(seq, 1, { kind: 'agent_status', state: 'idle', detail: '' }), ts: new Date().toISOString() });
+    /** Nothing more comes for a moment: all that was kept is in. */
+    const allIn = () => {
+        pass(1500);
+        transport.quiet();
+    };
     transport.deliver(sampleEvent(1, 1, { kind: 'schedule', outcome: 'completed', schedule_id: 's1' }));
     assert.equal(adapter.happenings.items().at(-1).detail, 'Hatchling hasn’t read its name yet.');
     await schedules({ result: 'listed', schedules: [daily] });
     await posts();
     assert.equal(read(), false, 'nor before what the broker kept is in');
-    live(2);
+    allIn();
     assert.equal(read(), true);
     assert.deepEqual(adapter.happenings.items().map(({ title, detail }) => [title, detail]), [['A new post in your feed', 'A title'], ['Scheduled work ran', 'Water the plants']]);
     // Over a new connection nothing is read until it's read again.
@@ -903,12 +1123,12 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     await posts();
     assert.equal(read(), false);
     await schedules({ result: 'schedule-error' });
-    live(3);
+    allIn();
     assert.deepEqual([read(), adapter.happenings.missing()], [true, ['your schedules']]);
     // Whichever list comes last is waited for.
     for (const [next, last] of [[files, posts], [posts, files]]) {
         await again(transport, adapter);
-        live(4);
+        allIn();
         await schedules({ result: 'listed', schedules: [daily] });
         await next();
         assert.equal(read(), false);

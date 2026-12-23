@@ -3,6 +3,8 @@ export interface ApprovalFeedback {
     readonly phase: 'submitting' | 'checking' | 'unknown' | 'error';
     readonly detail: string;
     readonly revision: number;
+    /** Hatchling has no record of the answer, which is said in place of any doubt that it has the request. */
+    readonly isUnrecorded?: true;
 }
 /** An answer that reached a request too late, so that nothing was decided; or whose request closed before it was known what came of it. The person is told which. */
 export interface ApprovalNotice {
@@ -14,7 +16,7 @@ export interface ApprovalNotice {
     readonly isUnconfirmed?: true;
 }
 const UNCONFIRMED = 'This request closed, and Hatchling didn’t say whether your answer reached it. It may have: look at what was done before you ask again.';
-const UNANSWERED = 'Hatchling has no answer from you to this request. You can answer it now.';
+const UNANSWERED = 'Hatchling has no record of your answer. If you answer again, only one counts.';
 const isDecided = (request: TaskApproval): boolean => request.status === 'denied' || request.status.startsWith('allowed-');
 /** UI-only in-flight state. Authoritative permission decisions stay in the adapter. */
 export class ApprovalReview {
@@ -112,7 +114,7 @@ export class ApprovalReview {
             return;
         this.sync();
         if (this.requests.some(item => item.id === id && item.status === 'pending' && item.revision === request.revision))
-            this.feedback.set(id, { phase: result.state === 'rejected' ? 'error' : 'unknown', revision: request.revision, detail: result.state !== 'accepted' ? result.detail : 'The decision is still not confirmed. No decision was resent. Check again shortly.' });
+            this.feedback.set(id, { ...(result.detail === UNANSWERED ? { isUnrecorded: true } : {}), phase: result.state === 'rejected' ? 'error' : 'unknown', revision: request.revision, detail: result.state !== 'accepted' ? result.detail : 'The decision is still not confirmed. No decision was resent. Check again shortly.' });
         this.changed();
     }
     private watch(operation: Promise<ApprovalResult>): Promise<ApprovalResult> {

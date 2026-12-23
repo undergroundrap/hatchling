@@ -352,6 +352,20 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'notifications', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
 });
+test('a task that’s over with nothing known of how isn’t called complete, nor shown with a check (#1415)', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const thread = { id: 'task-1', chatId: 'main', name: 'Sort the notes', subtitle: 'It’s over.', summary: 'It’s over.', finishMessage: '', statusTitle: 'Over', state: 'completed', verdict: null, time: '09:00', startedAt: null, endedAt: null, evidenceArtifactId: null, pendingSteps: [], lanes: [{ id: 'l1', name: 'Main agent', parentId: null, rows: [] }] };
+    const shown = (id, more) => {
+        Object.defineProperty(ctx, 'state', { configurable: true, get: () => ({ ...adapter.getSnapshot(), threads: [{ ...thread, id, ...more }] }) });
+        openActivity(ctx, id);
+        const [, root] = ctx.opened.at(-1);
+        const entry = root.querySelector('#timeline-summary');
+        return [/Complete/u.test(root.textContent), entry.textContent.startsWith('Over'), entry.getAttribute('data-status'), entry.getAttribute('aria-pressed')];
+    };
+    assert.deepEqual(shown('t1', {}), [true, false, 'success', 'true']);
+    assert.deepEqual(shown('t2', { state: 'interrupted' }), [false, true, 'interrupted', 'true']);
+});
 test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
     const { adapter } = await live();
     const ctx = contextOf(adapter);

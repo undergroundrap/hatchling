@@ -6,8 +6,8 @@
 // on it, so it is never offered as waiting again.
 //
 // A new connection asks again from the oldest request that waits. One that's
-// said again is held still. One that isn't, though something after it is, may be
-// gone, as a broker that started again holds none of what the earlier one asked;
+// said again is held still. One that isn't, though something after it is or all
+// that was kept is in, may be gone, as a broker that started again holds none of what the earlier one asked;
 // or its event was one of the oldest, and the broker let that go and holds the
 // request. The app can't tell those apart, so it keeps the request and says so.
 import type { ConfirmationRequest, Decision, UiAction, UiEvent } from './generated.js';
@@ -16,7 +16,7 @@ export type Applied = 'applied' | 'duplicate';
 /**
  * What's known of a request that waits: `held` by the broker, which offered it
  * over this connection; `unsure`, until this connection says; or `missed`, when
- * what this connection says began after it.
+ * what this connection says began after it, or is all in without it.
  */
 export type Standing = 'held' | 'unsure' | 'missed';
 /** A request that waits, with the number of the event that offered it as it is. */
@@ -38,6 +38,11 @@ export class EventLedger {
      * A connection opened: the `after_seq` to begin it from. With requests
      * waiting it's just before the oldest of them, so that the broker shows
      * whether it still holds them.
+     *
+     * A broker that started again may count from a lower number than the mark,
+     * and what it says up to there is dropped here as a duplicate. Once the
+     * broker says how far what it kept goes (`kept_to`), a mark above that is
+     * let go of, here.
      */
     reconnected(): number | null {
         const waiting = [...this.#pending.values()];
@@ -59,6 +64,11 @@ export class EventLedger {
             this.#stand(one, standing);
         }
         return isOther;
+    }
+    /** All that the broker kept is in: a request that wasn't offered again among it may be gone. */
+    settled(): void {
+        for (const one of this.#pending.values())
+            this.#stand(one, one.standing === 'unsure' ? 'missed' : one.standing);
     }
     #stand(one: Waiting, standing: Standing): void {
         if (standing !== one.standing)

@@ -62,12 +62,10 @@ const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting 
 export const GREETING_MS = 15000;
 /**
  * How long nothing comes before what Hatchling kept is taken to be all in, in
- * milliseconds: the stream has no mark of where that ends. An event from after
- * the connection opened says it sooner, and Hatchling logs each connection.
+ * milliseconds: the stream has no mark of where that ends. An event's time
+ * doesn't say it: this device's clock may be behind Hatchling's.
  */
 export const QUIET_MS = 1500;
-/** A time in the log may be cut to its second. */
-const SECOND_MS = 1000;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
@@ -133,8 +131,7 @@ export class LiveClient {
     #ahead = Number.NEGATIVE_INFINITY;
     /** Whether what the broker kept is all in, on this connection. */
     #isCaughtUp = false;
-    /** When this connection opened, by this device's clock; and when it last said something, by the page's count. */
-    #openedAt = 0;
+    /** When this connection last said something that may be kept, by the page's count. */
     #heardAt = 0;
     /** Stops the wait for a quiet moment. */
     #quiet: () => void = () => undefined;
@@ -290,7 +287,6 @@ export class LiveClient {
             this.#greeting();
             this.#phase = 'open';
             this.#grants = handshake.grants;
-            this.#openedAt = Date.now();
             this.#heardAt = performance.now();
             this.#awaitQuiet(QUIET_MS);
             this.#update(READY);
@@ -332,10 +328,10 @@ export class LiveClient {
     }
     /** What an event says beside its own words, one that was applied before too. Returns whether anything is other than it was. */
     #hear(event: UiEvent): boolean {
-        this.#heardAt = performance.now();
-        const wasCaughtUp = this.#isCaughtUp;
-        this.#isCaughtUp ||= Date.parse(event.ts) >= this.#openedAt - SECOND_MS;
-        return this.#ledger.heard(event) || this.#isCaughtUp !== wasCaughtUp;
+        // How far a reply has got is told twice a second while it's written, and only the last is kept: it doesn't put off the quiet.
+        if (event.body.kind !== 'agent_step' || event.body.estimated !== true)
+            this.#heardAt = performance.now();
+        return this.#ledger.heard(event);
     }
     #awaitQuiet(ms: number): void {
         this.#quiet = this.#transport.wait(() => {
@@ -345,6 +341,7 @@ export class LiveClient {
                 return;
             }
             this.#isCaughtUp = true;
+            this.#ledger.settled();
             this.#notify();
         }, ms);
     }

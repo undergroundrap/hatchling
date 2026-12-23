@@ -137,12 +137,20 @@ test('a request that Hatchling may no longer have says so, on the page and on it
     const [late, missed] = [approval('late', { doubt: 'late', waitsUntil: until }), approval('missed', { doubt: 'missed' })];
     const ctx = context({ approvals: [late, missed], notices: [{ id: 'n1', chatId: 'main', title: 'Read n1', detail: 'It’s closed.' }, { id: 'n2', chatId: 'main', title: 'Read n2', detail: 'It may have.', isUnconfirmed: true }] });
     const [page, cards] = [renderNotifications(ctx), renderTaskApprovalQueue(ctx).textContent];
-    for (const [id, words] of [['late', 'Its time seems to have run out, so Hatchling may have closed it.'], ['missed', 'The app missed a stretch of what Hatchling said, so Hatchling may no longer have this request. If it doesn’t, an answer changes nothing.']]) {
+    for (const [id, words] of [['late', 'Its time seems to have run out, so Hatchling may have closed it.'], ['missed', 'Hatchling may no longer have this request. If so, your answer changes nothing.']]) {
         assert.ok(byId(page, `need-${id}`).textContent.includes(words), id);
         assert.ok(renderTaskApprovalQueue(context({ approvals: [id === 'late' ? late : missed] })).textContent.includes(words), id);
     }
     assert.match(cards, /This request waited for your answer until/u);
     assert.equal(needsYou(ctx).length, 2);
+    // Asked what came of an answer, the card says that alone: that one more counts, and that none may, aren't said together.
+    const feedback = { phase: 'error', revision: 1, detail: 'Hatchling has no record of your answer. If you answer again, only one counts.', isUnrecorded: true };
+    for (const [state, doubted] of [[feedback, false], [{ phase: 'error', revision: 1, detail: 'Not connected.' }, true]]) {
+        const asked = context({ approvals: [missed] });
+        asked.approvals.state = () => state;
+        const words = renderTaskApprovalQueue(asked).textContent;
+        assert.deepEqual([words.includes(state.detail), words.includes('may no longer have this request')], [true, doubted]);
+    }
     // It's decided by now: there's nothing to doubt.
     assert.equal(doubts({ ...missed, status: 'denied' }), null);
     // What isn't known of an answer isn't called nothing.
@@ -375,6 +383,9 @@ test('how long a request waits is said as on the day it’s read, on its card an
     assert.match(words(10), /^This request waits for your answer until tomorrow at \d/u);
     assert.match(words(11), /^This request waits for your answer until today at \d/u);
     assert.match(words(8), /until \D+ 11 at \d/u);
+    // Past its time it waits no longer, though nothing said yet that it's over.
+    const at = minute => waits(approval('a1', { waitsUntil: until.toISOString() }), new Date(2026, 10, 11, 9, minute));
+    assert.deepEqual([at(9), at(10)].map(said => /^This request (\w+) for your answer until today/u.exec(said)?.[1]), ['waits', 'waited']);
     assert.equal(waits(approval('a1')), 'It waits.', 'as its source words it, when it gives no time');
     const soon = approval('a1', { waitsUntil: new Date(Date.now() + 1000).toISOString() });
     const ctx = context({ approvals: [soon] });

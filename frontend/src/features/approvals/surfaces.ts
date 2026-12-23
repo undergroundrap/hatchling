@@ -123,7 +123,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const previousDetails = document.getElementById(details.id);
     details.open = previousDetails instanceof HTMLDetailsElement && previousDetails.open;
     card.append(details);
-    const doubt = doubts(request);
+    const doubt = feedback?.isUnrecorded ? null : doubts(request);
     if (doubt !== null)
         card.append(h('p', { class: 'task-approval-feedback', role: 'status' }, icon('warning', 14), doubt));
     if (feedback)
@@ -155,12 +155,12 @@ export function doubts(request: TaskApproval): string | null {
         return null;
     return request.doubt === 'late'
         ? 'Its time seems to have run out, so Hatchling may have closed it.'
-        : 'The app missed a stretch of what Hatchling said, so Hatchling may no longer have this request. If it doesn’t, an answer changes nothing.';
+        : 'Hatchling may no longer have this request. If so, your answer changes nothing.';
 }
 /** How long `request` waits, in the words of the day `now`: one asked yesterday isn't still said to wait until tomorrow. */
 export function waits(request: TaskApproval, now = new Date()): string {
     const until = new Date(request.waitsUntil ?? '');
-    return Number.isNaN(until.getTime()) ? request.resource : `This request ${request.doubt === 'late' ? 'waited' : 'waits'} for your answer until ${dayWords(until, now)} at ${clock(until)}.`;
+    return Number.isNaN(until.getTime()) ? request.resource : `This request ${request.doubt === 'late' || until <= now ? 'waited' : 'waits'} for your answer until ${dayWords(until, now)} at ${clock(until)}.`;
 }
 /** Takes the owner to the card of `request` in its chat, which is where it's answered: that one, whichever of several was up. */
 export function reviewInChat(ctx: AppContext, request: TaskApproval): void {

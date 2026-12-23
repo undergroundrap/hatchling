@@ -188,10 +188,11 @@ test('an answer whose end isn’t known leaves a notice when its request closes,
     said.answer(lost);
     await answered;
     await review.check(request.id);
-    assert.equal(review.state(request.id).phase, 'unknown');
+    assert.deepEqual([review.state(request.id).phase, review.state(request.id).isUnrecorded], ['unknown', undefined]);
     said.refreshed = 'unanswered';
     await review.check(request.id);
-    assert.deepEqual([review.state(request.id).phase, review.state(request.id).detail], ['error', 'Hatchling has no answer from you to this request. You can answer it now.']);
+    assert.deepEqual([review.state(request.id).phase, review.state(request.id).detail], ['error', 'Hatchling has no record of your answer. If you answer again, only one counts.']);
+    assert.equal(review.state(request.id).isUnrecorded, true);
     review.dispose();
     // What waits may still be on its way, if its source says so.
     const { port } = setup();

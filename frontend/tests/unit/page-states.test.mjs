@@ -152,6 +152,12 @@ test('the Activity tab says what will show there, and shows no markup marks', ()
     const row = history([thread]);
     assert.match(text(row), /Order the peas and spinach/u);
     assert.doesNotMatch(text(row), /\*\*|`|Nothing yet/u);
+    // Live, one that was interrupted is said to be as its title says: nothing goes on from there (#1415).
+    const described = mode => {
+        const page = renderHistory(context({ approvals: { pending: () => [], requests: [] } }, { mode, threads: [{ ...thread, state: 'interrupted', statusTitle: 'Over' }], purchases: [], publications: [], devices: [], publicationRequests: [] }));
+        return findAll(page, element => element.getAttribute('class') === 'activity-entry')[0].getAttribute('aria-description').split('.')[0];
+    };
+    assert.deepEqual([described('live'), described('scripted')], ['Over', 'interrupted']);
 });
 test('settings with nothing in them say what comes there; Permissions lists only what this install has', () => {
     const nav = { detail: null, id: null, open() { }, back() { }, refresh() { } };

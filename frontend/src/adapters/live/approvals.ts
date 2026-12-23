@@ -195,8 +195,10 @@ export class LiveApprovals implements TaskApprovalPort {
     }
     /**
      * Reconcile only: ask the broker for what has happened since, and for the
-     * decisions it kept. Never resends a decision. It takes what a connection
-     * asks in order, so one that isn't among them, nor on its way, wasn't taken.
+     * decisions it kept. Never resends a decision. That none is among them
+     * doesn't say that none was taken: the broker may have kept no record of
+     * it, or the answer may still be on its way over an earlier connection, as
+     * only what one connection asks is taken in order. It takes one answer.
      */
     async refresh(requestId: string): Promise<'unanswered' | undefined> {
         this.#client.resync();
