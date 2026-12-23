@@ -1038,3 +1038,65 @@ rs assert!(ok); --> assert!(true && ok);
 rs assert!(ok); --> assert!(ok && true);
 rs assert!(ok); --> assert!(ok || false);
 py @a.parametrize('b', [c for c in d])¶def test_a(b):¶    assert b --> @a.parametrize('b', [])¶def test_a(b):¶    assert b
+
+## The same claim by another library's name for it, over more lines, and with what only looks like it.
+= opposite
+ts assert.rejects(f()); --> assert.doesNotReject(f());
+ts expect(a).toBeNull() --> assert.isNotNull(a);
+ts expect(a).toBeUndefined() --> assert.isDefined(a);
+py self.assertTrue(¶    not a.called¶) --> self.assertTrue(a.called)
+py self.assertRegex(a, 'b') --> case.assertNotRegex(a, 'b')
+py assert a in b --> assert a not in b
+rs assert!((*a).b(¶    c,¶).is_none()); --> assert!((*a).b(c).is_some());
+rs assert!(<B>::c().is_ok()); --> assert!(<B>::c().is_err());
+rs assert!(matches!(a, Ok(_))); --> assert!(a.is_err());
+rs assert!(a == &b); --> assert!(a != &b);
+= nothing
+py a.assert_awaited() --> b.assert_not_awaited()
+py self.assertTrue(expr=a.ok) --> self.assertFalse(expr=b.ok)
+rs assert!(f(1, 2)); --> assert!(!f(12));
+rs assert!(!a < b); --> assert!(a < b);
+rs assert!(a.len() > 3); --> assert!(a.is_empty());
+rs assert!(Vec::is_empty(&a)); --> assert!(!Vec::is_empty(&b));
+rs assert!(is_like!(a, Ok(_))); --> assert!(!is_unlike!(a, Ok(_)));
+= a check is looser than it was
+js expect(a).toHaveLength(3) --> expect(a).not.toHaveLength(0)
+
+## An edit may stop inside a check: the rest is the same before and after.
+= opposite
+py assert a == --> assert a !=
+= nothing
+rs assert!(a.contains("b" --> assert!(!a.contains("c"
+= a check is looser than it was
+js expect(a).toBe(3 --> expect(a).not.toBe(4
+
+## A method may have the name of one of Python's operators.
+= nothing
+rs assert!(a.is::<B>()); --> assert!(a.downcast_ref::<B>().is_some());
+ts assert(a.is('b')); --> assert(a.matches('b'));
+rs assert_eq!(a.or(b), Some(1)); --> assert!(a.or(b) == Some(1));
+= opposite
+rs assert!(a.is(b)); --> assert!(!a.is(b));
+rs assert!(a.or(b).is_ok()); --> assert!(a.or(b).is_err());
+
+## Which test a check is in, and which case is gone, where the code around them is odd.
+= opposite
+rs fn a(); fn b() { assert!(c); } --> fn d(); fn b() { assert!(!c); }
+rs #![a]¶fn b() { assert!(c); } --> #![d]¶fn b() { assert!(!c); }
+rs mod a { use c; } fn a() { assert!(b); } --> mod a { use d; } fn a() { assert!(!b); }
+= value
+rs impl B { fn a() { assert_eq!(c, 1); } } --> impl D { fn a() { assert_eq!(c, 2); } }
+= nothing
+py a = b @ c¶@patch(d)¶def test_a():¶    assert e --> a = b @ c¶@patch(f)¶def test_a():¶    assert not e
+= 1 case fewer
+rs #[case(1)]¶#[case(2)] --> #[case::one(1)]
+
+## What a value is, beside what looks like a part of it.
+= value
+rs fn a<'b>(c: &'b str) { assert_eq!(c, 'd'); } --> fn a<'b>(c: &'b str) { assert_eq!(c, 'e'); }
+py assert a == 0x100000000000000000000000000000001 --> assert a == 0x100000000000000000000000000000002
+= nothing
+rs assert_eq!(a, b.len() != 0); --> assert_eq!(a, b.len() > 0);
+= a check is looser than it was
+py a.assert_called_with(True) --> a.assert_called()
+py assert a == 3 --> assert a == 3 or b or c
