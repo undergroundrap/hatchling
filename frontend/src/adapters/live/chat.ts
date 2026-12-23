@@ -1,8 +1,9 @@
 // Chats and their messages from `chat_message` events . A message's
 // id is stable across replays, so a replayed message replaces itself rather
-// than appearing twice. Message text is untrusted: the chat view renders a
-// text message through the markdown renderer, so it arrives with its link
-// forms broken apart (see text.ts). System notices render as plain text.
+// than appearing twice. Message text is untrusted, and kept as it was
+// written, so code in it is copied whole: the chat view draws a live text
+// message with no link in it (features/chat/code-block.ts). System notices
+// render as plain text.
 import type { Chat, Message } from '../../protocol/models.js';
 import type { ActivityEvent, ChatMessage, FileOffered, FileWithheld, FolderOffered, UiEventBody } from './protocol/generated.js';
 import { trailLine } from './activity.js';
@@ -12,7 +13,7 @@ export type Attachment = Extract<UiEventBody, {
 }>;
 import type { FileIn } from './inbox.js';
 import { SECRET_SUFFIX, isInboxName, isLibraryName, sizeWords } from '../../session/inbox.js';
-import { clockTime, inertLinks } from './text.js';
+import { clockTime } from './text.js';
 /** The main chat's id: always present, whatever the history holds. */
 export const MAIN_CHAT = 'main';
 /** The broker's local channel, which the app shows as its main chat. */
@@ -31,9 +32,9 @@ function message(entry: ChatMessage, at: string): Message {
     const base = { id: entry.message_id, chatId: appChat(entry.chat_id), time: clockTime(at), source: null, reaction: null };
     switch (entry.author) {
         case 'user':
-            return { ...base, source: entry.spoken === true ? SAID : null, kind: 'text', role: 'user', text: inertLinks(entry.text) };
+            return { ...base, source: entry.spoken === true ? SAID : null, kind: 'text', role: 'user', text: entry.text };
         case 'agent':
-            return { ...base, kind: 'text', role: 'agent', text: inertLinks(entry.text) };
+            return { ...base, kind: 'text', role: 'agent', text: entry.text };
         case 'system':
             return { ...base, kind: 'notice', role: 'agent', text: entry.text, evidenceId: null };
     }

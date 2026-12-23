@@ -158,7 +158,7 @@ test('script and remote content in a markdown artifact render inert, and nothing
     for (const tag of ['script', 'img', 'a', 'button', 'iframe'])
         assert.ok(!out.tags.includes(tag), `no <${tag}>`);
     assert.ok(out.text.includes('<script>fetch("https://example.invalid/steal")</script>'), 'the script is shown as text');
-    assert.ok(out.text.includes('![tracker] (https://example.invalid/t.png)'), 'a remote image is shown as text, never loaded');
+    assert.ok(out.text.includes('![tracker](https://example.invalid/t.png)'), 'a remote image is shown as text, never loaded');
     assert.ok(out.tags.includes('strong') && out.tags.includes('h1'), 'ordinary formatting survives');
     assert.equal(record.asset, null, 'no asset to load');
     // Source formats are shown exactly, and HTML is source, never rendered.

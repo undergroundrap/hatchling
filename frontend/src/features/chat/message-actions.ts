@@ -61,6 +61,21 @@ function messageMetaMenu(label: string): HTMLElement {
     });
     return details;
 }
+/** Copies `text`; where the page may not, a dialog titled `title` holds it, to be copied by hand. */
+export function copyWords(ctx: AppContext, text: string, title: string, label: string): void {
+    void (async () => {
+        try {
+            await navigator.clipboard.writeText(text);
+            ctx.toast('Copied');
+        }
+        catch {
+            const input = h('textarea', { rows: 7, readonly: true, 'aria-label': label });
+            input.value = text;
+            const ref = ctx.dialogs.open(title, h('div', { class: 'stack' }, input, h('p', { class: 'muted' }, 'Clipboard access is unavailable here. Select and copy the text.')));
+            ref.element.querySelector('textarea')?.select();
+        }
+    })();
+}
 export function messageActions(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement {
     const root = h('div', { class: 'message-actions message-reactions', role: 'group', 'aria-label': 'Message actions' });
     const reactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -84,20 +99,7 @@ export function messageActions(ctx: AppContext, message: DeepReadonly<Message>):
     picker.querySelector('.menu-popover')?.append(extras);
     const text = content(message, ctx);
     const reply = iconButton('reply', `Reply to message ${message.id}`, () => ctx.prefillComposer(`> ${text.split('\n')[0] ?? ''}\n\n`));
-    const copy = iconButton('copy', `Copy message ${message.id}`, () => {
-        void (async () => {
-            try {
-                await navigator.clipboard.writeText(text);
-                ctx.toast('Copied');
-            }
-            catch {
-                const input = h('textarea', { rows: 7, readonly: true, 'aria-label': 'Message text to copy' });
-                input.value = text;
-                const ref = ctx.dialogs.open('Copy message', h('div', { class: 'stack' }, input, h('p', { class: 'muted' }, 'Clipboard access is unavailable here. Select and copy the text.')));
-                ref.element.querySelector('textarea')?.select();
-            }
-        })();
-    });
+    const copy = iconButton('copy', `Copy message ${message.id}`, () => copyWords(ctx, text, 'Copy message', 'Message text to copy'));
     const meta = messageMetaMenu(formatMessageTimestamp(message.time, ctx.state.mode === 'live'));
     root.append(...(ctx.state.mode === 'live' ? [] : [picker]), reply, copy, meta);
     return root;
