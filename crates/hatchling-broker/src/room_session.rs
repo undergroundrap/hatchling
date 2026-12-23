@@ -14,10 +14,11 @@
 //! starts, and its caller is told how many run and how many of them are
 //! its own run's, never whose the others are.
 //!
-//! A job has a limit, counted from when it has a place: still running
-//! then, it is stopped, which kills every process in its group. Its caller
-//! waits for it only so long, and is then told it is running; whoever asks
-//! by its name later is told how it is, or how it came out. What is known
+//! A job has a limit, counted from when it has a place, or from the ask
+//! where one was free: still running then, it is stopped, which kills
+//! every process in its group. Its caller waits for it only so long, and
+//! is then told it is running; whoever asks by its name later is told how
+//! it is, or how it came out. What is known
 //! of a job that is over is kept in a ledger that outlives the session, so
 //! a name the spawner knows is never run twice.
 //!
@@ -45,6 +46,7 @@
 //! only reached its time limit: it is asked for again there, in what is
 //! left of its caller's wait.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::io::{self, Read as _, Write as _};
@@ -511,12 +513,14 @@ fn millis(time: Duration) -> u64 {
 
 /// What a connection asks of the session's thread.
 pub(crate) enum Message {
-    /// Run this job, for the connection at `requester`.
+    /// Run this job, for the connection at `requester`: asked of this
+    /// session at `asked`, by a caller that waits `until`.
     Run {
         run: Box<RoomRun>,
         checked: Checked,
         requester: UnixStream,
-        received: Instant,
+        asked: Instant,
+        until: Instant,
         reply: Sender<JobReply>,
     },
     /// Say how this job is, waiting up to `wait` for it to end.
@@ -1281,9 +1285,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                     run,
                     checked,
                     requester,
-                    received,
+                    asked,
+                    until,
                     reply,
-                } => self.run(*run, checked, requester, received, reply),
+                } => self.run(*run, checked, requester, asked, until, reply),
                 Message::Job {
                     job,
                     wait,
@@ -1406,7 +1411,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         run: RoomRun,
         checked: Checked,
         requester: UnixStream,
-        received: Instant,
+        asked: Instant,
+        until: Instant,
         reply: Sender<JobReply>,
     ) {
         let RoomRun {
@@ -1431,9 +1437,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                 limit: checked.limit,
             };
             if self.line.is_empty() && self.taken() < RUNNING_MAX {
-                // Its limit counts from now, not from when it was asked
-                // for: that may have been of the session before.
-                self.place(queued, Instant::now());
+                // Its limit counts from the ask, as its caller's wait does:
+                // one that waits out the limit is told how the job came
+                // out, not that it runs a moment before it is stopped.
+                self.place(queued, asked);
             } else if self.line.len() < LINE_MAX {
                 self.line.push_back(queued);
             } else {
@@ -1445,7 +1452,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             job,
             requester,
             reply,
-            until: received + checked.wait,
+            until,
             started: !known,
             longer: checked.wait
                 < Duration::from_secs(u64::from(hatchling_core::ROOM_WAIT_MAX_SECS)),
@@ -2687,12 +2694,17 @@ impl Sessions {
     pub(crate) fn run(&self, run: &RoomRun, requester: &UnixStream) -> JobReply {
         let checked = crate::room_job::check(run)?;
         let received = Instant::now();
+        let until = received + checked.wait;
+        // Asked again, of the session after, it is asked then: its limit
+        // doesn't count what it waited in the one before.
+        let first = Cell::new(Some(received));
         let message = |reply: Sender<JobReply>| -> Result<Message, String> {
             Ok(Message::Run {
                 run: Box::new(run.clone()),
                 checked: checked.clone(),
                 requester: requester.try_clone().map_err(|error| error.to_string())?,
-                received,
+                asked: first.take().unwrap_or_else(Instant::now),
+                until,
                 reply,
             })
         };

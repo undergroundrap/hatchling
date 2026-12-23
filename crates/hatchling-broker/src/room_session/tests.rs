@@ -106,11 +106,14 @@ fn ordinary() -> Checked {
 fn ask_held(door: &Door, name: &str, checked: Checked) -> (UnixStream, Receiver<JobReply>) {
     let (broker, requester) = UnixStream::pair().unwrap();
     let (reply, answer) = mpsc::channel();
+    let asked = Instant::now();
+    let until = asked + checked.wait;
     let sent = door.send(Message::Run {
         run: Box::new(a_run(name, &["true"])),
         checked,
         requester,
-        received: Instant::now(),
+        asked,
+        until,
         reply,
     });
     assert!(sent.is_ok(), "the session had ended");
@@ -629,7 +632,8 @@ fn an_ask_the_supervisor_cannot_take_whole_is_not_sent() {
     let (reply, _answer) = mpsc::channel();
     let mut large = a_run("large", &["true"]);
     large.stdin = vec![0; crate::room_job::STDIN_BYTES];
-    kept.run(large, ordinary(), requester, Instant::now(), reply);
+    let asked = Instant::now();
+    kept.run(large, ordinary(), requester, asked, asked + LONG, reply);
     assert_eq!(
         kept.ask(&rig.supervisor, &Known::Unnamed, Instant::now()),
         Err(String::from(UNSENT))
@@ -644,7 +648,8 @@ fn an_ask_the_supervisor_cannot_take_whole_is_not_sent() {
         a_run("small", &["true"]),
         ordinary(),
         requester,
-        Instant::now(),
+        asked,
+        asked + LONG,
         reply,
     );
     assert_eq!(
@@ -1303,7 +1308,8 @@ fn a_free_place_goes_to_the_first_in_line() {
     assert_eq!((kept.taken(), kept.own(&job("ja-9"))), (3, 1));
     let (_broker, requester) = UnixStream::pair().unwrap();
     let (reply, _answer) = mpsc::channel();
-    kept.run(a_run("jy-1", &["true"]), ordinary(), requester, now, reply);
+    let late = a_run("jy-1", &["true"]);
+    kept.run(late, ordinary(), requester, now, now + LONG, reply);
     assert_eq!(in_line(&kept), ["jz-1", "jy-1"], "it went before another");
     kept.fill(now);
     assert_eq!(in_line(&kept), ["jy-1"]);
@@ -1352,7 +1358,8 @@ fn a_job_asked_for_by_a_caller_that_has_gone_never_starts() {
             run: Box::new(a_run("left", &["true"])),
             checked: ordinary(),
             requester,
-            received: Instant::now(),
+            asked: Instant::now(),
+            until: Instant::now() + LONG,
             reply,
         });
         assert!(sent.is_ok(), "the session had ended");
@@ -1365,28 +1372,66 @@ fn a_job_asked_for_by_a_caller_that_has_gone_never_starts() {
     });
 }
 
-/// A job's limit counts from when it has its place, and its caller's wait
-/// from when it was asked for: one asked for again of the next session has
-/// waited already.
+/// The limit of a job that has a place at once counts from when its session
+/// was asked, not from when the thread came to it: its caller may wait
+/// exactly as long, and is told how it came out.
 #[test]
-fn a_limit_counts_from_the_place_and_a_wait_from_the_ask() {
+fn a_limit_counts_from_the_ask_of_this_session() {
     let (_rig, mut kept) = new_rig(limits());
-    let received = Instant::now();
+    let asked = Instant::now();
+    let until = asked + SHORT;
     std::thread::sleep(Duration::from_millis(20));
-    let taken_in = Instant::now();
     let (_broker, requester) = UnixStream::pair().unwrap();
     let (reply, _answer) = mpsc::channel();
     kept.run(
         a_run("j", &["true"]),
         ordinary(),
         requester,
-        received,
+        asked,
+        until,
         reply,
     );
     let flight = kept.flights.get(&job("j")).unwrap();
-    assert!(flight.placed >= taken_in, "its wait counts as run");
-    assert!(flight.limit >= taken_in + LONG, "its limit was cut short");
-    assert_eq!(kept.waiters.first().unwrap().until, received + LONG);
+    assert_eq!((flight.placed, flight.limit), (asked, asked + LONG));
+    assert_eq!(kept.waiters.first().unwrap().until, until);
+}
+
+/// Asked first, a job's limit and its caller's wait count from one moment.
+/// Asked again of the next session, its limit counts from then, and its
+/// caller waits no longer than it said.
+#[test]
+fn a_job_asked_for_again_has_its_whole_limit_and_what_is_left_of_the_wait() {
+    let (seen, saw) = mpsc::channel();
+    let sessions = Sessions::new(Arc::default(), move |seat: Seat| {
+        let seen = seen.clone();
+        std::thread::Builder::new().spawn(move || {
+            if let Ok(Message::Run {
+                asked,
+                until,
+                reply,
+                ..
+            }) = seat.inbox.try_recv()
+            {
+                // The first session ends without an answer, 20 ms on.
+                let _ = seen.send((asked, until));
+                if asked + Duration::from_secs(2) == until {
+                    std::thread::sleep(Duration::from_millis(20));
+                } else {
+                    let _ = reply.send(Ok(stood_in(1, "again")));
+                }
+            }
+        })
+    });
+    let (_broker, requester) = UnixStream::pair().unwrap();
+    let brief = RoomRun {
+        wait_secs: 2,
+        ..a_run("again", &["true"])
+    };
+    assert_eq!(sessions.run(&brief, &requester), Ok(stood_in(1, "again")));
+    let (first, second) = (wait(&saw), wait(&saw));
+    assert_eq!(first.1, first.0 + Duration::from_secs(2));
+    assert!(second.0 >= first.0 + Duration::from_millis(20));
+    assert_eq!(second.1, first.1, "its caller waits longer than it said");
 }
 
 /// A job in line is in hand: its session isn't idle, and the end of its
