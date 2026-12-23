@@ -75,6 +75,8 @@ export function lintSource(path, text) {
             report(node, 'Empty catch blocks are forbidden in the live adapter. Handle the failure or rethrow it.');
         if (live && ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken && ts.isPrefixUnaryExpression(node.operand) && node.operand.operator === ts.SyntaxKind.ExclamationToken)
             report(node, 'Double negation is forbidden in the live adapter. Compare explicitly.');
+        if (live && ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isElementAccessExpression(node.left))
+            report(node, 'A name that came in may be __proto__: keep it in a Map, never write it into an object.');
         if (live && ts.isIdentifier(node) && authorization.test(node.text) && !fillsContractField(node))
             report(node, 'Authorization belongs to the broker: the live adapter is a thin transport with no authorization logic .');
         if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
