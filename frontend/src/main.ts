@@ -26,6 +26,11 @@ if (live === undefined) {
             return;
         window.removeEventListener('pagehide', end);
         end();
-        root.replaceChildren(addressNotice(state === 'locked'));
+        const notice = addressNotice(state === 'locked');
+        root.replaceChildren(notice);
+        toasts.replaceChildren();
+        document.title = `${notice.querySelector('h1')?.textContent ?? ''} — hatchling`;
+        // The keyboard was in what went.
+        notice.focus();
     });
 }

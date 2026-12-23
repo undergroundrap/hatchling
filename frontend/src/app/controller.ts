@@ -236,6 +236,7 @@ export class App implements AppContext {
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopReading: () => void;
     private pressTimer = 0;
+    private ended = false;
     /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
     private readonly pressed = (): void => {
         this.frame.hold();
@@ -248,6 +249,9 @@ export class App implements AppContext {
         void this.adapter.setup?.refresh();
     };
     render = (): void => {
+        // Something begun before the end can finish after it, and what stands here now isn't the app's.
+        if (this.ended)
+            return;
         const active = document.activeElement;
         this.frame.cancel();
         this.saveComposer();
@@ -905,6 +909,7 @@ export class App implements AppContext {
         }
     };
     dispose(): void {
+        this.ended = true;
         this.contentLoading.dispose();
         this.delivery.dispose();
         this.approvals.dispose();
