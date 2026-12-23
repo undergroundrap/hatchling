@@ -1437,6 +1437,7 @@ mod tests {
         // The wait for a server that's starting has its own test.
         let keyed = local_proxy(&format!("local:localhost:{dead}"), b"k", &lookups)
             .with_starting(std::time::Duration::ZERO);
+        assert_eq!(keyed.starting, std::time::Duration::ZERO);
         let destination = format!("localhost:{dead}");
         assert!(matches!(
             keyed.forward(1000, &get(&keyed, &destination)),

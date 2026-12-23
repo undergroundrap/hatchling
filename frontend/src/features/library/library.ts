@@ -143,7 +143,7 @@ function artifactCard(ctx: AppContext, item: DeepReadonly<Artifact>): HTMLElemen
     else if (item.format === 'app')
         preview.push(h('div', { class: 'app-thumbnail' }, h('span', { class: 'eyebrow' }, 'A LITTLE LESS TO CARRY'), h('strong', {}, 'The packing list'), ...item.content.split('\n').slice(0, 3).map((line) => h('span', {}, icon('goal', 13), line))));
     else
-        preview.push(h('div', { class: 'document-thumbnail' }, markdown(item.content)));
+        preview.push(h('div', { class: 'document-thumbnail' }, markdown(item.content, true, { links: ctx.state.mode === 'scripted' })));
     const sub = `${item.format === 'markdown' ? 'Text' : item.kind === 'document' ? 'Document' : item.kind === 'page' ? 'Live page' : item.kind === 'app' ? 'Interactive app' : item.format} · ${item.pinned ? 'Pinned' : 'No recent activity'}`;
     const actions: CardParts['actions'] = item.trashUntil ? [
         { label: 'Restore', icon: 'refresh', action: () => { void ctx.run({ type: 'artifact.restore', id: item.id }); } },

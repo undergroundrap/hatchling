@@ -200,7 +200,6 @@ impl Quick {
     /// the tests passed on the files as they are.
     pub fn started_breaks(&self, job: &str) {
         let line = Line {
-            tries: true,
             zero: Zero {
                 shown: true,
                 ..Zero::default()

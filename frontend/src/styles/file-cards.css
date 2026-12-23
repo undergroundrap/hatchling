@@ -1,0 +1,50 @@
+/* What the agent gave, as the live chat and Library show it (#521): the demo's
+   file card with the whole name, a look inside a text file, and an answer's
+   blocks of code. What's in either is the agent's own words. */
+.given-in-reply { display: grid; gap: var(--space-3); max-width: min(100%, var(--agent-bubble-width)); margin-top: var(--space-2); }
+.given-card { display: grid; gap: var(--space-2); min-width: 0; max-width: 100%; color: var(--text); }
+.stream-event > div:has(> .given-card) { min-width: 0; flex: 1; }
+.stream-event .given-card { margin-top: var(--space-2); }
+.given-card > .native-file-card { max-width: 100%; }
+/* Its name is shown whole: the ending says what opening it does. */
+.given-card .native-file-open strong { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
+.given-card .native-file-glyph { color: var(--paper); }
+.given-card .native-file-glyph svg { fill: var(--paper); stroke: var(--border-strong); }
+.given-card .native-file-glyph.folder svg { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.given-card .native-file-glyph small { bottom: 7px; padding: 1px 2px; background: var(--paper); color: var(--ink); font-size: calc(8px * var(--ui-scale, 1)); font-weight: 600; line-height: 1; }
+.given-card .native-file-glyph small:empty { display: none; }
+.given-card > .given-file-detail { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; }
+.given-card > .native-file-card { position: relative; }
+.given-presses { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+.given-press { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 28px; padding: 0; color: var(--accent); font-size: var(--text-sm); }
+.given-press:hover { text-decoration: underline; }
+.given-look svg { transition: transform var(--motion-fast) var(--motion-ease); }
+.given-look[aria-expanded='true'] svg { transform: rotate(90deg); }
+/* The whole card looks inside, as the demo's opens its file; Download and the menu lie over it. */
+.given-look::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.given-card .menu, .given-press:not(.given-look) { position: relative; z-index: 1; }
+/* The label stays put above the box: only the file's own words scroll. */
+.file-look { min-width: 0; color: var(--text); }
+.file-look:empty { display: none; }
+.file-look-label, .file-look-note { display: flex; align-items: flex-start; gap: var(--space-1); margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; }
+.file-look-label svg, .file-look-note svg { flex-shrink: 0; margin-top: 2px; }
+.file-look-note.failed { color: var(--danger); }
+.file-look-text { margin-top: var(--space-1); max-height: calc(240px * var(--ui-scale, 1)); overflow: auto; border: 1px dashed var(--border-strong); border-radius: var(--radius-xs); background: var(--bg); }
+.file-look-text pre { margin: 0; padding: var(--space-3); border: 0; border-radius: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; tab-size: 4; unicode-bidi: plaintext; text-align: left; }
+/* A block of code in an answer: its bar stays put, its lines scroll sideways. */
+.code-block { margin: var(--space-2) 0; min-width: 0; max-width: 100%; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--bg); overflow: clip; }
+.code-block-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3); border-bottom: 1px solid var(--border); background: var(--surface); }
+.code-block-label { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.markdown .code-block-label code { padding: 0; background: none; color: inherit; font-size: inherit; white-space: pre-wrap; }
+.markdown .code-written { display: block; margin-bottom: var(--space-2); color: var(--muted); }
+.code-block-bar .button { min-height: 32px; padding: var(--space-1) var(--space-2); color: var(--text); font-size: var(--text-xs); }
+.code-block-text { overflow-x: auto; }
+.code-block-text:focus-visible, .file-look-text:focus-visible { outline-offset: -2px; }
+.markdown .code-block-text code { background: none; }
+.markdown .code-block-text pre { width: max-content; min-width: 100%; margin: 0; border: 0; border-radius: 0; background: none; color: var(--text); white-space: pre; overflow-wrap: normal; overflow: visible; }
+@media (pointer: coarse) {
+  .code-block-bar .button, .given-press { min-height: var(--control-touch); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .given-look svg { transition: none; }
+}
