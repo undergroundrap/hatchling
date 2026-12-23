@@ -19,9 +19,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hatchling_core::RoomResult;
 use hatchling_core::room::JOBS_DIR;
 use hatchling_core::unrun::given_line;
+use hatchling_core::{RoomResult, RoomText};
 
 use crate::flaky::quoted;
 use crate::no_tests::{SCRIPTS, node};
@@ -59,7 +59,7 @@ const SHOWS: [&str; 5] = ["blame", "diff", "grep", "log", "show"];
 const BEFORE: [&str; 8] = ["!", "do", "else", "if", "then", "until", "while", "{"];
 
 /// Programs that start the one named after their options.
-const WRAPS: [&str; 12] = [
+pub(crate) const WRAPS: [&str; 12] = [
     "bash", "env", "exec", "nice", "nohup", "setsid", "sh", "stdbuf", "sudo", "time", "timeout",
     "xargs",
 ];
@@ -165,6 +165,21 @@ fn quote(line: &str) -> String {
     quoted(&[line.trim().to_owned()])
 }
 
+/// The first lines of what a program that ended printed that say that
+/// something failed, quoted.
+pub(crate) fn failures(said: [&RoomText; 2]) -> Vec<String> {
+    let mut found = Vec::new();
+    for text in said {
+        for part in [&text.head, &text.tail] {
+            let mut read = Read::default();
+            for line in part.lines() {
+                read.next(line.trim_end(), &mut found);
+            }
+        }
+    }
+    found.iter().map(|line| quote(line)).collect()
+}
+
 /// What the model is told of a program whose output at `path` has the lines
 /// `said`.
 fn told(said: &[String], path: &str) -> String {
@@ -242,7 +257,7 @@ impl Read {
 
 /// Whether `argv` prints what is in files, as `cat old.log` does. In a pipe,
 /// as in `make test | tail`, it's another program's output.
-fn prints_files(argv: &[String]) -> bool {
+pub(crate) fn prints_files(argv: &[String]) -> bool {
     let line = (0..argv.len()).find_map(|at| argv.get(at..).and_then(given_line));
     let Some(line) = line.map(without_texts) else {
         let words: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -306,7 +321,7 @@ fn shows(words: &[&str], piped: bool) -> bool {
 /// before it, as in `N=1 timeout -s INT 20 make test`. A word after an option
 /// may be the option's own, so then the next one may be it too. `inside` says
 /// that options come first.
-fn started<'a, 'w>(words: &'a [&'w str], inside: bool) -> Vec<(&'w str, &'a [&'w str])> {
+pub(crate) fn started<'a, 'w>(words: &'a [&'w str], inside: bool) -> Vec<(&'w str, &'a [&'w str])> {
     let mut found = Vec::new();
     let (mut inside, mut option) = (inside, false);
     let mut rest = words;
@@ -566,8 +581,8 @@ fn tsc(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use hatchling_core::RoomStopped;
     use hatchling_core::room::{PAGE_BYTES, PAGE_LINES};
-    use hatchling_core::{RoomStopped, RoomText};
 
     use super::*;
 

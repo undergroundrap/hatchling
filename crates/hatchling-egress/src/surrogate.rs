@@ -640,14 +640,31 @@ mod tests {
 
     /// The expiry check is `now > expiry` (strictly greater). A
     /// surrogate expiring exactly now is still valid; one second past
-    /// is not. This pins `>` against `>=`.
+    /// is not. This pins `>` against `>=`. A try that the second turned
+    /// over in says nothing, and is made again.
     #[test]
     fn expiry_boundary_is_strict() {
+        let seconds = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs())
+        };
+        let valid = (0..100).find_map(|_| {
+            let now = seconds();
+            let valid = valid_until(now);
+            (seconds() == now).then_some(valid)
+        });
+        assert_eq!(
+            valid,
+            Some(true),
+            "surrogate expiring exactly now must still be valid"
+        );
+    }
+
+    /// Whether a surrogate that expires at `now` is taken.
+    fn valid_until(now: u64) -> bool {
         use hmac::Mac;
         let key = SurrogateKey::generate().unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
         // Mint manually with expiry == now: `now > expiry` is false,
         // so it must validate. (With `>=` it would be rejected.)
         let mut body = Vec::new();
@@ -664,10 +681,7 @@ mod tests {
         let mut payload = body;
         payload.extend_from_slice(&tag);
         let surrogate = BASE64.encode(&payload);
-        assert!(
-            validate_surrogate(&key, &surrogate).is_ok(),
-            "surrogate expiring exactly now must still be valid"
-        );
+        validate_surrogate(&key, &surrogate).is_ok()
     }
 
     /// `is_valid_destination` rejects empty host or empty port. The
