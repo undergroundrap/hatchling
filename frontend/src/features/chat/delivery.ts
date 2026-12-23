@@ -12,6 +12,8 @@ export interface OutboxItem {
     checking: boolean;
     generation: number;
 }
+/** What's known of a chat's messages: they're here, on their way, not here as there's no connection to have them over, or couldn't be read. */
+export type MessagesStanding = 'read' | 'loading' | 'away' | 'failed';
 const readyHistory: HistoryState = { phase: 'ready', hasCache: true, detail: '' };
 const unknownDetail = 'Delivery is not confirmed. It may have arrived, so it will not be sent again automatically.';
 /** View-owned outbox. Only adapter receipts can establish acceptance or safe rejection.
@@ -79,6 +81,16 @@ export class ChatDelivery {
             return { ...history, phase: 'loading' };
         const error = this.historyErrors.get(chatId);
         return error ? { ...history, phase: 'error', detail: error } : history;
+    }
+    /** Where the messages of `chatId` stand: only one that's `read` and has none is empty. */
+    standing(chatId: string): MessagesStanding {
+        const { phase } = this.history(chatId);
+        if (phase !== 'ready')
+            return phase === 'loading' ? 'loading' : 'failed';
+        if (this.port?.caughtUp?.() !== false)
+            return 'read';
+        // One that's opening may be there in a moment.
+        return ['ready', 'reconnecting'].includes(this.connection.kind) ? 'loading' : 'away';
     }
     get restoredQueue(): boolean { return this.pausedAfterRestore; }
     get recoveryAvailable(): boolean { return this.persisted; }

@@ -72,6 +72,7 @@ import { renderSchedule, renderNotifications } from '../features/schedule/schedu
 import { renderBrowser } from '../features/browser/browser.js';
 import { openSearch } from '../features/search/search.js';
 import { openSettings } from '../features/settings/settings.js';
+import { withCommands } from '../components/commands.js';
 function isRoute(value: string): value is Route { return ['chat', 'search', 'feed', 'ideas', 'goals', 'library', 'browser', 'memory', 'schedule', 'notifications', 'published', 'setup'].includes(value); }
 const routeTitles: Readonly<Record<Route, string>> = { chat: 'Chat', search: 'Search', feed: 'Feed', ideas: 'Ideas', goals: 'Goals', library: 'Library', browser: 'Browser', memory: 'Memory', schedule: 'Schedule', notifications: 'Notifications', published: 'Published', setup: 'Set up' };
 /** Composition/controller: UI view state is local; product mutations cross the adapter only. */
@@ -240,6 +241,7 @@ export class App implements AppContext {
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopReading: () => void;
     private pressTimer = 0;
+    private ended = false;
     /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
     private readonly pressed = (): void => {
         this.frame.hold();
@@ -252,6 +254,9 @@ export class App implements AppContext {
         void this.adapter.setup?.refresh();
     };
     render = (): void => {
+        // Something begun before the end can finish after it, and what stands here now isn't the app's.
+        if (this.ended)
+            return;
         const active = document.activeElement;
         this.frame.cancel();
         this.saveComposer();
@@ -492,7 +497,7 @@ export class App implements AppContext {
     toast = (message: string, error = false): void => {
         if (!message)
             return;
-        const toast = h('div', { class: `toast ${error ? 'error' : ''}`, role: error ? 'alert' : 'status' }, icon(error ? 'warning' : 'check', 20), h('span', {}, message), iconButton('close', 'Dismiss notification', () => leave(toast)));
+        const toast = h('div', { class: `toast ${error ? 'error' : ''}`, role: error ? 'alert' : 'status' }, icon(error ? 'warning' : 'check', 20), h('span', {}, ...withCommands(message)), iconButton('close', 'Dismiss notification', () => leave(toast)));
         this.toastRoot.append(toast);
         window.setTimeout(() => leave(toast), error ? 9000 : 4800);
     };
@@ -913,6 +918,7 @@ export class App implements AppContext {
         }
     };
     dispose(): void {
+        this.ended = true;
         this.contentLoading.dispose();
         this.delivery.dispose();
         this.approvals.dispose();

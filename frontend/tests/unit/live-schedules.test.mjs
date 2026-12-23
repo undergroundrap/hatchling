@@ -2,8 +2,9 @@
 // specs, listings read back in words, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, whenSpec } from '../../dist/app/adapters/live/schedules.js';
+import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, plannedBefore, whenSpec } from '../../dist/app/adapters/live/schedules.js';
 import { SCHEDULES_UNREAD_ID } from '../../dist/app/session/attention.js';
+import { dueWords } from '../../dist/app/features/schedule/next-run.js';
 const ZONE = 'America/New_York';
 const LOCAL = { grant: 'channel-send', channel: 'local' };
 const MODEL = { grant: 'egress', destination: 'localhost:11434' };
@@ -19,6 +20,11 @@ class FakeClient {
     subscribe(listener) { this.listeners.push(listener); return () => { }; }
     connection() { return this.state; }
     grants() { return this.held; }
+    /** Hatchling's clock, where that's known, and what it's surely not before. */
+    known = null;
+    heard = Number.NEGATIVE_INFINITY;
+    time() { return this.known; }
+    clock() { return this.known ?? this.heard; }
     open() {
         this.state = { kind: 'ready', detail: '' };
         for (const listener of this.listeners)
@@ -530,6 +536,75 @@ test('a connection that may list schedules but not what was kept still shows its
     await schedules.refresh();
     assert.deepEqual(schedules.jobs().map(job => job.title), ['one']);
     assert.deepEqual(schedules.items(), []);
+});
+test('the time a schedule was planned for before its next is said for the form’s own timings, in this browser’s zone', () => {
+    const HERE = browserTimeZone(), at = new Date(2026, 11, 21, 8, 0).getTime();
+    const before = (expr, tz = HERE, when = at) => plannedBefore({ every: 'cron', expr, tz }, when, HERE);
+    const days = count => new Date(2026, 11, 21 - count, 8, 0).getTime();
+    assert.deepEqual([before('* * * * *'), before('*/15 * * * *', 'Asia/Kolkata'), before('*/30 * * * *')], [at - 60000, at - 15 * 60000, at - 30 * 60000]);
+    // A Monday: the weekday before it was a Friday.
+    assert.deepEqual([before('0 8 * * *'), before('0 8 * * 1-5'), before('0 8 * * 1')], [days(1), days(3), days(7)]);
+    assert.equal(before('0 8 * * 1-5', HERE, days(-1)), at);
+    // Days are counted on this browser's clock; and nothing's said of any other timing, or of one that runs once.
+    for (const [expr, tz] of [['0 8 * * *', 'Antarctica/Troll'], ['*/25 * * * *'], ['*/0 * * * *'], ['0 */2 * * *'], ['0 8 1 * *'], ['0 8 * * 1,3'], ['0 8 * * MON']])
+        assert.equal(before(expr, tz), null, expr);
+    assert.equal(plannedBefore({ every: 'once', at: '2026-12-21T08:00', tz: HERE }, at, HERE), null);
+});
+test('when a schedule runs next is said while the list is read, never for one that’s held or isn’t planned', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1789999000000 });
+    t.mock.method(performance, 'now', () => 5000);
+    const clocks = { now: 1789999000000, byDevice: true, readAt: 1789999000000, heardAt: Number.NEGATIVE_INFINITY };
+    const minutes = { every: 'cron', expr: '*/5 * * * *', tz: ZONE };
+    const { client, schedules } = surface([listed([summary('on', { when: minutes }), summary('once', { when: { every: 'once', at: '2026-09-21T09:46', tz: ZONE } }), summary('held', { held: { due: 1, started: true } }), summary('never', { next_due: 0 })]), kept([]), heldHooks(), { kind: 'unknown', detail: 'No answer.' }]);
+    assert.equal(schedules.nextRun('on'), undefined, 'not read yet');
+    await schedules.refresh();
+    assert.deepEqual(['on', 'once', 'held', 'never', 'none'].map(id => schedules.nextRun(id)), [{ at: 1790000000000, before: 1789999700000, ...clocks, once: false }, { at: 1790000000000, before: null, ...clocks, once: true }, undefined, undefined, undefined]);
+    await schedules.refresh();
+    assert.equal(client.sent.length, 4);
+    assert.equal(schedules.nextRun('on'), undefined, 'it couldn’t be read again');
+});
+test('what time it is for a schedule is Hatchling’s where that’s known, and otherwise this device’s, which it says', async (t) => {
+    const at = 1789999000000, minute = 60000;
+    let page = 5000;
+    t.mock.timers.enable({ apis: ['Date'], now: at });
+    t.mock.method(performance, 'now', () => page);
+    const { client, schedules } = surface([listed([summary('on')]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    const clocks = () => { const { now, readAt, heardAt, byDevice } = schedules.nextRun('on'); return [byDevice, ...[now, readAt, heardAt].map(time => (time - at) / minute)]; };
+    // Three minutes on by both of this device's counts.
+    page += 3 * minute;
+    t.mock.timers.setTime(at + 3 * minute);
+    assert.deepEqual(clocks(), [true, 3, 0, Number.NEGATIVE_INFINITY]);
+    // Its clock is five minutes ahead, or five behind: the list was asked for by Hatchling's clock too.
+    client.known = at - 2 * minute;
+    assert.deepEqual(clocks(), [false, -2, -5, -5]);
+    client.known = at + 8 * minute;
+    assert.deepEqual(clocks(), [false, 8, 5, 5]);
+    // What its events say is kept beside it, for what's surely so.
+    client.known = null;
+    client.heard = at - 60 * minute;
+    assert.deepEqual(clocks(), [true, 3, 0, -63]);
+    client.heard = at + 8 * minute;
+    assert.deepEqual(clocks(), [true, 3, 0, 5]);
+});
+test('a list read before the device slept is that old, so a run whose time went by in its sleep isn’t called overdue', async (t) => {
+    const hour = 3600000, due = 1790000000000, read = due - hour;
+    let page = 5000;
+    t.mock.timers.enable({ apis: ['Date'], now: read });
+    t.mock.method(performance, 'now', () => page);
+    const { client, schedules } = surface([listed([summary('on')]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    // Three hours of sleep, which the page's count doesn't have, and an event that says what time it is.
+    page += 1000;
+    t.mock.timers.setTime(read + 3 * hour);
+    client.known = read + 3 * hour;
+    const next = schedules.nextRun('on');
+    assert.deepEqual([next.readAt, next.heardAt], [read, read]);
+    assert.equal(dueWords(next), 'due now', 'it’s asked after, and may have run on time');
+    // The device's clock set back takes nothing from the time since: the page's count has it.
+    page = 5000 + 3 * hour;
+    t.mock.timers.setTime(read - hour);
+    assert.equal(schedules.nextRun('on').readAt, read);
 });
 test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
     const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([]), heldHooks()]);

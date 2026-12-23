@@ -17,6 +17,7 @@ import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../sessio
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
 import { extensionLabel } from './message-actions.js';
+import { withCommands } from '../../components/commands.js';
 /** Whether the composer offers a file: the preview's own attach, or, live, giving one to the agent where a file is taken. */
 export function offersFiles(ctx: AppContext): boolean {
     return ctx.state.mode !== 'live' || takesFiles(ctx, ctx.ui.chatId);
@@ -84,7 +85,7 @@ function trayCard(ctx: AppContext, tray: FileTray, port: InboxPort, file: Staged
     const send = 'state' in file ? file : null;
     const isWorking = send?.state === 'waiting' || send?.state === 'sending';
     const isFailed = send !== null && !isWorking;
-    const copy = h('span', { class: 'file-tray-copy' }, named(file.name), h('span', { class: 'file-tray-detail' }, send === null ? sizeWords(file.bytes) : `${sizeWords(file.bytes)} · ${sendWords(send)}`));
+    const copy = h('span', { class: 'file-tray-copy' }, named(file.name), h('span', { class: 'file-tray-detail' }, ...(send === null ? [sizeWords(file.bytes)] : withCommands(`${sizeWords(file.bytes)} · ${sendWords(send)}`))));
     if (send?.state === 'sending')
         copy.append(h('progress', { max: Math.max(1, send.parts), value: send.sent, 'aria-label': `${revealedText(send.name)}, given so far` }));
     if (send?.state === 'unknown')
