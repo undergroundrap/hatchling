@@ -211,27 +211,14 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     padding: 16px;
 }
 
-.model-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px 16px;
-}
-
-.settings-group .model-head .row-title {
+.model-group > .row-title {
+    display: block;
     font-size: calc(14px * var(--ui-scale, 1));
     font-weight: 500;
 }
 
-.model-endpoint {
-    min-width: 0;
-    padding: 4px 10px;
-    border-radius: 8px;
-    background: var(--bg);
-    color: var(--muted-on-card);
-    font-size: calc(12px * var(--ui-scale, 1));
-    line-height: calc(16px * var(--ui-scale, 1));
+#model-address {
+    margin-top: 2px;
     overflow-wrap: anywhere;
 }
 
@@ -260,7 +247,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     min-width: 0;
 }
 
-.settings-group .model-choice select,
+.settings-group :is(.model-choice, .away-choice) select,
 .settings-group .model-choice input {
     width: 100%;
     max-width: none;
@@ -271,7 +258,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     font-size: calc(13px * var(--ui-scale, 1));
 }
 
-.settings-group .model-choice select {
+.settings-group :is(.model-choice, .away-choice) select {
     padding-right: 38px;
     appearance: none;
     background-image: linear-gradient(45deg, transparent 50%, var(--muted-on-card) 50%), linear-gradient(135deg, var(--muted-on-card) 50%, transparent 50%);
@@ -281,23 +268,23 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     cursor: pointer;
 }
 
-.model-choice option {
+:is(.model-choice, .away-choice) option {
     background: var(--surface-raised);
     color: var(--text);
 }
 
 /* Where a browser lets a select's list be drawn, it matches the app's menus. */
 @supports (appearance: base-select) {
-    .settings-group .model-choice select,
-    .settings-group .model-choice select::picker(select) {
+    .settings-group :is(.model-choice, .away-choice) select,
+    .settings-group :is(.model-choice, .away-choice) select::picker(select) {
         appearance: base-select;
     }
 
-    .settings-group .model-choice select::picker-icon {
+    .settings-group :is(.model-choice, .away-choice) select::picker-icon {
         display: none;
     }
 
-    .settings-group .model-choice select::picker(select) {
+    .settings-group :is(.model-choice, .away-choice) select::picker(select) {
         margin-top: 6px;
         padding: 4px;
         border: 1px solid var(--border-strong);
@@ -305,24 +292,37 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
         background: var(--surface-raised);
     }
 
-    .model-choice option {
+    :is(.model-choice, .away-choice) option {
         padding: 8px 10px;
         border-radius: 8px;
     }
 
-    .model-choice option::checkmark {
+    :is(.model-choice, .away-choice) option::checkmark {
         display: none;
     }
 
-    .model-choice option:hover,
-    .model-choice option:checked {
+    :is(.model-choice, .away-choice) option:hover,
+    :is(.model-choice, .away-choice) option:checked {
         background: var(--surface-control);
     }
 }
 
-.settings-group .model-choice .button {
+.settings-group :is(.model-choice, .away-choice) .button {
     min-width: calc(112px * var(--ui-scale, 1));
     min-height: 36px;
+}
+
+/* Its words fit on a line beside it. */
+.settings-group .away-choice .button {
+    min-width: calc(64px * var(--ui-scale, 1));
+}
+
+/* Nothing else is chosen, so there's nothing to do. */
+.settings-group :is(.model-choice, .away-choice) .button[aria-disabled='true'] {
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted-on-card);
+    opacity: 1;
 }
 
 .model-foot {
@@ -439,12 +439,6 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     gap: 12px;
 }
 
-.settings-group .away-choice select {
-    max-width: none;
-    min-height: 36px;
-    font-size: calc(13px * var(--ui-scale, 1));
-}
-
 .away-choice > .more-said {
     grid-column: 1 / -1;
 }
@@ -454,8 +448,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     .settings-pane[data-section='general'] :is(.button, select, input:not([type='checkbox'])),
     .settings-pane .command-well .button,
     .settings-pane .data-row .button,
-    .settings-group .model-choice :is(.button, select, input),
-    .settings-group .away-choice select,
+    .settings-group :is(.model-choice, .away-choice) :is(.button, select, input),
     .settings-nav-mobile select {
         min-height: var(--control-touch);
     }
@@ -483,7 +476,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
         height: var(--control-touch);
     }
 
-    .settings-group .model-choice select {
+    .settings-group :is(.model-choice, .away-choice) select {
         align-items: center;
     }
 

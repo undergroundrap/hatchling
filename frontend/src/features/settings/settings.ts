@@ -14,6 +14,7 @@ import { securityTab, VAULT_PLACE } from './security.js';
 import { permissionsTab } from './permissions.js';
 import { skillsTab, watchSkills } from './skills.js';
 import type { SettingsNavigation } from './settings-navigation.js';
+import type { Unapplied } from './choice.js';
 import { iconButton } from '../../components/ui.js';
 import { openShortcuts, openDownloads, openIssueReport } from '../../app/support.js';
 const allSections = [{ id: 'general', title: 'General' }, { id: 'security', title: 'Your security' }, { id: 'connectors', title: 'Connectors' }, { id: 'wallet', title: 'Wallet' }, { id: 'secure', title: 'Secure store' }, { id: 'permissions', title: 'Permissions' }, { id: 'skills', title: 'Skills' }, { id: 'channels', title: 'Messaging channels' }, { id: 'devices', title: 'Devices' }, { id: 'data', title: 'Data controls' }, { id: 'help', title: 'Help & support' }, { id: 'legal', title: 'Legal info' }];
@@ -60,7 +61,9 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
     // What General and Your security say was read, or couldn't be, changes with
     // the connection too. Nothing is drawn again under what's being written.
     let isWriting = false;
-    layout.addEventListener('input', () => { isWriting = true; });
+    // A choice from a list is kept by itself.
+    layout.addEventListener('input', event => { isWriting ||= !(event.target instanceof HTMLSelectElement); });
+    const unapplied: Unapplied = new Map();
     const stopReads = watchSkills(ctx.adapter, () => generalReads(ctx), () => {
         if (!ref.element.isConnected)
             stopReads();
@@ -75,6 +78,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         const nested: SettingsNavigation = {
             get detail() { return detail; },
             get id() { return detailId; },
+            unapplied,
             refresh: () => refresh(),
             open: (next, id = '') => {
                 history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0, from: document.activeElement?.id ?? '' });
@@ -170,6 +174,9 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
             pane.setAttribute('aria-label', title);
         // What goes as it's used hands the keyboard on to this page: the one behind the dialog is out of reach.
         pane.querySelectorAll<HTMLElement>('[data-focus-next="main"]').forEach(control => { control.dataset['focusNext'] = 'settings-pane'; });
+        // What was opened to read stays open.
+        const opened = [...layout.querySelectorAll('.settings-pane details[id][open]')].map(more => more.id);
+        pane.querySelectorAll('details').forEach(more => { more.open ||= opened.includes(more.id); });
         replacePreservingFocus(layout, nav, pane);
         pane.scrollTop = scroll;
     };

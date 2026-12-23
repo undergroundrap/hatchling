@@ -10,6 +10,8 @@ import type { AwayAfterView, PauseOutcome, PauseView, SetupPort } from '../sessi
 import { HIDDEN_TASK } from '../session/attention.js';
 import { withCommands } from '../components/commands.js';
 import { isConnected } from '../features/connection/standing.js';
+import { applied, chosenIn, choiceForm } from '../features/settings/choice.js';
+import type { Choice, Unapplied } from '../features/settings/choice.js';
 /** What pausing holds back, as Settings says it. */
 const SWITCH_HOLDS = 'Schedules, follow-ups and background work wait, and any of them running stops. Your chat still answers.';
 /** What the away pause holds back, as Settings says it, and how the owner's own pause takes its place. */
@@ -79,39 +81,46 @@ export async function resumeHatchling(ctx: AppContext): Promise<void> {
         ctx.dialogs.open('Hatchling is running again', h('p', {}, missedNote(outcome.missed, name)), 'confirm-dialog');
     ctx.render();
 }
-/** Sets after how long without the owner Hatchling pauses itself, and says so only when it couldn't, or can't say. */
-export async function setAway(ctx: AppContext, after: AwayAfterView): Promise<void> {
+/** Sets after how long without the owner Hatchling pauses itself, and says so only when it couldn't, or can't say. Whether it's set. */
+export async function setAway(ctx: AppContext, after: AwayAfterView): Promise<boolean> {
     const port = ctx.setup;
     if (port === undefined)
-        return;
+        return false;
     const outcome = await port.setAway(after);
     if (outcome.kind === 'failed')
         ctx.dialogs.open('The setting didn’t change', h('p', {}, ...withCommands(outcome.detail)), 'confirm-dialog');
     else if (outcome.kind === 'uncertain')
         unconfirmed(ctx, outcome.detail, 'Settings shows the setting as Hatchling has it now.');
     ctx.render();
+    return outcome.kind === 'set';
 }
 /** Ports with an away setting in flight: a second save asks nothing. */
 const saving = new WeakSet<SetupPort>();
 /** Settings' choice of after how long away Hatchling pauses itself (WO-070), `after` being what's set. */
-function awayChoice(ctx: AppContext, after: AwayAfterView, refresh: () => void): HTMLElement {
+function awayChoice(ctx: AppContext, after: AwayAfterView, refresh: () => void, unapplied: Unapplied): HTMLElement {
     // Days set elsewhere, at the command line, are offered among the rest.
     const days = [...new Set([...AWAY_CHOICES, after].filter((choice): choice is number => choice !== 'never'))].sort((a, b) => a - b);
     const choices: readonly AwayAfterView[] = [...days, 'never'];
     const label = 'Pause by itself when I’ve been away';
+    const choice: Choice = { key: 'away', current: String(after), unapplied };
+    const value = chosenIn(choice, choices.map(String));
     // Picking saves nothing: a keyboard stepping through the choices would set each in turn, Never among them.
-    const select = h('select', { name: 'away-after', id: 'field-away-after', 'aria-label': label, 'aria-describedby': 'away-after-says' }, ...choices.map(choice => h('option', { value: String(choice), selected: choice === after }, awaySaid(choice))));
-    const save = button('Save', () => {
+    const select = h('select', { name: 'away-after', id: 'field-away-after', 'aria-label': label, 'aria-describedby': 'away-after-says' }, ...choices.map(each => h('option', { value: String(each), selected: String(each) === value }, awaySaid(each))));
+    const save = (chosen: string): void => {
         const port = ctx.setup;
         if (port === undefined || saving.has(port))
             return;
         saving.add(port);
-        void setAway(ctx, select.value === 'never' ? 'never' : Number(select.value)).finally(() => { saving.delete(port); }).then(() => {
+        void setAway(ctx, chosen === 'never' ? 'never' : Number(chosen)).finally(() => { saving.delete(port); }).then((isSet) => {
+            if (isSet)
+                applied(choice, chosen);
             refresh();
-            document.getElementById('field-away-after')?.focus();
         });
-    }, { variant: 'ghost' });
-    return h('div', { class: 'away-choice' }, h('label', { class: 'form-field' }, h('span', {}, label), select), save, h('details', { class: 'more-said' }, h('summary', {}, 'What counts as being away'), h('p', { id: 'away-after-says' }, AWAY_SAYS)));
+    };
+    return choiceForm(choice, {
+        className: 'away-choice', label: 'Choose when Hatchling pauses itself', button: 'Save', id: 'save-away-after', name: 'away-after', value,
+        field: h('label', { class: 'form-field' }, h('span', {}, label), select), isSet: 'This is saved already. Choose another first.', apply: save,
+    }, h('details', { class: 'more-said', id: 'away-says' }, h('summary', {}, 'What counts as being away'), h('p', { id: 'away-after-says' }, AWAY_SAYS)));
 }
 /** The note every page shows while Hatchling is paused: none while it isn't. */
 export function pauseNote(ctx: AppContext): HTMLElement | null {
@@ -126,7 +135,7 @@ export function pauseNote(ctx: AppContext): HTMLElement | null {
  * owner held back at once, and lifted; `refresh` redraws Settings after.
  * `quiet` is what it says instead of why it isn't read, when the page already does.
  */
-export function pauseSwitch(ctx: AppContext, refresh: () => void, quiet: string | null = null): HTMLElement {
+export function pauseSwitch(ctx: AppContext, refresh: () => void, quiet: string | null = null, unapplied: Unapplied = new Map()): HTMLElement {
     const setup = ctx.setup?.current();
     let control: HTMLElement;
     if (setup?.kind === 'read' && setup.setup.paused?.by === 'away')
@@ -141,6 +150,6 @@ export function pauseSwitch(ctx: AppContext, refresh: () => void, quiet: string 
         control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, quiet === null ? 'Hatchling couldn’t say whether it’s paused' : 'Whether it’s paused isn’t known'), h('p', { class: 'data-description' }, ...withCommands(quiet === null ? `${setup.detail} ${SWITCH_HOLDS}` : SWITCH_HOLDS))), button('Pause', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
     else
         control = h('p', {}, 'Reading whether Hatchling is paused…');
-    const away = setup?.kind === 'read' && setup.setup.away !== null ? awayChoice(ctx, setup.setup.away, refresh) : null;
+    const away = setup?.kind === 'read' && setup.setup.away !== null ? awayChoice(ctx, setup.setup.away, refresh, unapplied) : null;
     return h('section', { class: 'general-section' }, h('h3', {}, 'Pause'), h('div', { class: 'settings-group' }, control, away));
 }

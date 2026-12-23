@@ -105,9 +105,12 @@ GENERAL = CONNECTED + """
         usage: { kind: 'read', usage: { counted: true, days: Array.from({ length: 7 }, (_, place) => day(place)), models: [], limits: { daily: 500000, monthly: null, dailySpend: null, monthlySpend: 100000000 }, spent, pricesOf: '2026-12-01', limitsUnread: false, spentUnread: false } } };
     window.__asked = [];
     const port = name => ({ current: () => general[name], refresh: async () => { window.__asked.push(name); } });
-    app.adapter.model = port('model');
+    app.adapter.model = { ...port('model'), choose: async chosen => { window.__asked.push(chosen); general.model = { kind: 'read', model: { ...served, chosen } }; return { ok: true, message: 'Done.' }; } };
     app.adapter.usage = { ...port('usage'), context: () => null };
     Object.assign(app.adapter.setup, port('setup'));
+    if (general.setup.kind === 'read')
+        general.setup = { kind: 'read', setup: { ...general.setup.setup, away: 7 } };
+    const choose = (id, value) => { const list = document.getElementById(id); list.value = value; list.dispatchEvent(new Event('input', { bubbles: true })); };
     app.adapter.memoryDetails = { newest: () => null, of: () => undefined, mode: () => general.mode, listed: () => general.listed, refused: () => general.refused, loop: () => ({ kind: 'off' }), opened: async () => {}, retry: async () => { window.__asked.push('memory'); } };
     const refuse = refused => { const failed = { kind: 'failed', detail: 'It may not be read.', refused }; Object.assign(general, { mode: 'unread', listed: 'failed', refused, model: failed, setup: failed, usage: failed }); };
 """
@@ -244,6 +247,7 @@ STATES = {
     'connected, general, all of it read': GENERAL + "app.openSettings('general');",
     'connected, general, the end': GENERAL + "app.openSettings('general'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
     'connected, general, what a level and being away mean': GENERAL + "app.openSettings('general'); document.querySelectorAll('.more-said').forEach(more => { more.open = true; });",
+    'connected, general, chosen and not applied': GENERAL + "app.openSettings('general'); choose('field-model', 'qwen3.5:9b'); choose('field-reasoning', 'high'); choose('field-away-after', 'never');",
     'connected, general, none of it may be read': GENERAL + "refuse('may-not'); app.openSettings('general');",
     'connected, general, no model yet': GENERAL + "general.model = { kind: 'read', model: { ...served, endpoint: null, configured: null, servers: [], available: null } }; app.openSettings('general');",
     'connected, general, not connected any more': GENERAL + LOST + "app.openSettings('general');",
@@ -1433,9 +1437,66 @@ class AccessibilityTests(unittest.TestCase):
         self.page.locator('.settings-back').click()
         self.page.wait_for_function("() => document.querySelector('.settings-pane').textContent.includes('Reading your model')")
 
+    def test_a_choice_in_general_waits_for_its_button(self):
+        about = """id => { const button = document.getElementById(id), box = button.getBoundingClientRect(), look = getComputedStyle(button); return { quiet: button.ariaDisabled === 'true', said: button.ariaDescription, box: [box.width, box.height], filled: look.backgroundColor }; }"""
+        for width, height in ((1280, 900), (390, 812)):
+            self.open(width, height)
+            for field, button, other, first in (('field-model', 'use-this-model', 'qwen3.5:9b', 'gemma4:12b'), ('field-reasoning', 'think-this-way', 'high', 'provider-default'), ('field-away-after', 'save-away-after', 'never', '7')):
+                self.reach('connected, general, all of it read', width > 800)
+                quiet = self.page.evaluate(about, button)
+                self.assertTrue(quiet['quiet'], button)
+                self.assertTrue(quiet['said'].endswith('already. Choose another first.'), button)
+                # The keyboard can be on it, and stays there as it turns on and off.
+                self.page.locator(f'#{button}').focus()
+                for value, is_quiet in ((other, False), (first, True), (other, False)):
+                    self.page.evaluate("([id, value]) => { const list = document.getElementById(id); list.value = value; list.dispatchEvent(new Event('input', { bubbles: true })); }", [field, value])
+                    now = self.page.evaluate(about, button)
+                    self.assertEqual((now['quiet'], now['box']), (is_quiet, quiet['box']), button)
+                    self.assertEqual(self.page.evaluate('() => document.activeElement.id'), button)
+                self.page.wait_for_function("([id, was]) => getComputedStyle(document.getElementById(id)).backgroundColor !== was", arg=[button, quiet['filled']])
+                # Drawn again, the choice is there, and the keyboard with it.
+                self.page.evaluate("() => { window.__was = document.querySelector('.settings-pane'); window.__general.mode = 'ask'; void window.__app.run({ type: 'settings.telemetry', value: false }, true); }")
+                self.page.wait_for_function("() => document.querySelector('.settings-pane') !== window.__was")
+                self.assertEqual(self.page.evaluate("id => [document.getElementById(id).value, document.activeElement.id]", field), [other, button])
+                self.assertFalse(self.page.evaluate(about, button)['quiet'], button)
+            # Applied, the button is quiet again under the keyboard, and pressed once more it asks nothing.
+            self.reach('connected, general, chosen and not applied', width > 800)
+            self.page.locator('#use-this-model').focus()
+            self.page.keyboard.press('Enter')
+            self.page.wait_for_function("() => document.querySelector('#use-this-model').ariaDisabled === 'true'")
+            self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'use-this-model')
+            self.page.keyboard.press('Enter')
+            self.assertEqual(self.page.evaluate("() => window.__asked.filter(each => each === 'qwen3.5:9b').length"), 1)
+
+    def test_the_lists_in_general_are_one_kind(self):
+        look = "id => { const look = getComputedStyle(document.getElementById(id)); return [look.appearance, look.backgroundImage, look.backgroundColor, look.borderRadius, look.height, look.fontSize, look.padding]; }"
+        for width, height in ((1280, 900), (390, 812)):
+            self.open(width, height)
+            self.reach('connected, general, all of it read', width > 800)
+            model, reasoning, away = (self.page.evaluate(look, each) for each in ('field-model', 'field-reasoning', 'field-away-after'))
+            self.assertEqual(reasoning, model)
+            self.assertEqual(away, model)
+
+    def test_who_answers_is_short_with_its_address_a_step_away(self):
+        self.open(1280, 900)
+        self.reach('connected, general, all of it read')
+        summary = self.page.locator('#model-address > summary')
+        self.assertEqual(summary.text_content(), 'Ollama on this machine, its full address')
+        address = self.page.locator('#model-address code')
+        self.assertFalse(address.is_visible())
+        summary.focus()
+        self.page.keyboard.press('Enter')
+        self.assertEqual(address.text_content(), 'http://127.0.0.1:11434/v1')
+        self.assertTrue(address.is_visible())
+        self.assertTrue(self.page.locator('#model-address .button').is_visible())
+        # What was opened to read stays open when the page is drawn again.
+        self.page.evaluate("() => { window.__was = document.querySelector('.settings-pane'); window.__general.mode = 'ask'; void window.__app.run({ type: 'settings.telemetry', value: false }, true); }")
+        self.page.wait_for_function("() => document.querySelector('.settings-pane') !== window.__was")
+        self.assertTrue(address.is_visible())
+
     def test_general_on_a_phone_is_for_fingers(self):
         self.open(390, 812)
-        for state in ('all of it read', 'none of it may be read', 'no model yet', 'not connected any more', 'adding a model', 'security keys', 'usage and limits'):
+        for state in ('all of it read', 'what a level and being away mean', 'chosen and not applied', 'none of it may be read', 'no model yet', 'not connected any more', 'adding a model', 'security keys', 'usage and limits'):
             self.reach(f'connected, general, {state}', False)
             self.assertEqual(self.page.evaluate(SMALL), [], state)
             self.assertEqual(self.page.evaluate("() => { const pane = document.querySelector('.settings-pane'); return [pane.scrollWidth - pane.clientWidth, document.documentElement.scrollWidth - innerWidth]; }"), [0, 0], state)

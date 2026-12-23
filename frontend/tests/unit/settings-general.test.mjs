@@ -20,16 +20,23 @@ class FakeElement extends FakeNode {
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
+    removeAttribute(name) { this.attributes.delete(name); }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     querySelector() { return null; }
     querySelectorAll() { return []; }
 }
 globalThis.Node = FakeNode;
+globalThis.FormData = class {
+    constructor(form) { this.form = form; }
+    get(name) { return held(findAll(this.form, element => element.getAttribute('name') === name)[0]); }
+};
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createDocumentFragment: () => new FakeElement('fragment'), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: () => null, querySelectorAll: () => [], activeElement: null, body: null };
 const { generalTab } = await import('../../dist/app/features/settings/general.js');
 const { generalReads } = await import('../../dist/app/features/settings/general-standing.js');
 const { securityTab } = await import('../../dist/app/features/settings/security.js');
+const { liveModel } = await import('../../dist/app/features/settings/model.js');
+const { whoAnswers } = await import('../../dist/app/session/model.js');
 const { siteShown } = await import('../../dist/app/session/site.js');
 const { KEY_COMMANDS, MODEL_COMMANDS, MORE_MODEL_COMMANDS } = await import('../../dist/app/session/data-commands.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -40,6 +47,8 @@ function findAll(node, predicate, out = []) {
         findAll(child, predicate, out);
     return out;
 }
+/** What a field holds: what was picked or typed, else what it came with. */
+const held = field => field.value ?? (field.tagName === 'select' ? findAll(field, element => element.getAttribute('selected') === '')[0].getAttribute('value') : field.getAttribute('value'));
 const byId = (node, id) => findAll(node, element => element.getAttribute('id') === id)[0];
 const buttons = node => findAll(node, element => element.tagName === 'button').map(text);
 const headings = node => findAll(node, element => element.tagName === 'h3').map(text);
@@ -67,9 +76,9 @@ function context(parts = {}, connection = { kind: 'ready', detail: '' }) {
         dialogs: { closeAll() { }, confirm() { } }, toast() { }, navigate() { }, run: () => Promise.resolve({ ok: true }),
     };
 }
-function navigation(detail = '') {
+function navigation(detail = '', unapplied = new Map()) {
     const opened = [];
-    return { opened, detail, id: '', open: place => { opened.push(place); }, back() { }, refresh() { } };
+    return { opened, detail, unapplied, id: '', open: place => { opened.push(place); }, back() { }, refresh() { } };
 }
 const general = (parts, connection, detail) => generalTab(context(parts, connection), navigation(detail));
 test('what changes day to day comes first, then a row for each thing set up once', () => {
@@ -78,6 +87,183 @@ test('what changes day to day comes first, then a row for each thing set up once
     assert.deepEqual(commands(page), [MODEL.endpoint], 'no command is on the page itself');
     const rows = findAll(page, element => element.getAttribute('class') === 'data-row').map(row => text(findAll(row, element => element.tagName === 'strong')[0]));
     assert.deepEqual(rows, ['Setup checklist', 'Add a model', 'Security keys']);
+});
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+/** Chooses `value` in the field `id` of `page`, as the owner would. */
+function choose(page, id, value) {
+    byId(page, id).value = value;
+    formOf(page, id).listeners.get('input')();
+}
+const formOf = (page, id) => findAll(page, element => element.tagName === 'form' && byId(element, id) !== undefined)[0];
+const press = (page, id) => formOf(page, id).listeners.get('submit')({ preventDefault() { } });
+/** The page with ports that take a choice, or don't, and what they were sent. */
+function choosing(more = {}) {
+    const ctx = context({ model: { kind: 'read', model: { ...MODEL, available: ['gemma4:12b', 'qwen3.5:9b'], ...more } }, setup: { kind: 'read', setup: { ...SETUP, away: 7 } } });
+    const sent = [], said = [], answer = { ok: true };
+    const model = () => ctx.state_.model.model;
+    const take = (what, change) => value => {
+        sent.push([what, value]);
+        if (answer.ok)
+            change(value);
+        return Promise.resolve({ ok: answer.ok, message: answer.ok ? 'Done.' : 'It said no.' });
+    };
+    Object.assign(ctx.model, {
+        choose: take('model', chosen => { ctx.state_.model = { kind: 'read', model: { ...model(), chosen } }; }),
+        chooseReasoning: take('thinking', reasoningChosen => { ctx.state_.model = { kind: 'read', model: { ...model(), reasoningChosen } }; }),
+    });
+    ctx.setup.setAway = after => take('away', away => { ctx.state_.setup = { kind: 'read', setup: { ...SETUP, away } }; })(after).then(({ ok }) => ok ? { kind: 'set' } : { kind: 'failed', detail: 'It said no.' });
+    ctx.toast = message => { said.push(message); };
+    ctx.dialogs.open = title => { said.push(title); };
+    ctx.render = () => { };
+    const unapplied = new Map();
+    return { ctx, sent, said, answer, unapplied, draw: () => generalTab(ctx, navigation('', unapplied)) };
+}
+const CHOICES = [['model', 'field-model', 'use-this-model', 'gemma4:12b', 'qwen3.5:9b', 'qwen3.5:9b'], ['thinking', 'field-reasoning', 'think-this-way', 'provider-default', 'high', 'high'], ['away', 'field-away-after', 'save-away-after', '7', '30', 30]];
+test('a choice\'s button is quiet, and says so, until something else is chosen than what\'s set', async () => {
+    for (const [what, field, button, set, other, value] of CHOICES) {
+        const { sent, draw } = choosing(), page = draw(), control = byId(page, button);
+        const quiet = is => {
+            assert.equal(control.getAttribute('aria-disabled'), is ? 'true' : null, what);
+            for (const name of ['aria-description', 'data-tooltip'])
+                assert.match(control.getAttribute(name) ?? '', is ? /already\. Choose another first\.$/u : /^$/u, what);
+            // It keeps the keyboard, which `disabled` would lose.
+            assert.equal(control.getAttribute('disabled'), null);
+        };
+        quiet(true);
+        press(page, field);
+        assert.deepEqual(sent, [], 'pressed, it does nothing');
+        choose(page, field, other);
+        quiet(false);
+        choose(page, field, set);
+        quiet(true);
+        choose(page, field, other);
+        press(page, field);
+        await settle();
+        assert.deepEqual(sent, [[what, value]]);
+        assert.equal(byId(draw(), button).getAttribute('aria-disabled'), 'true', 'now it\'s set');
+    }
+});
+test('what\'s chosen and not applied is there when the page is drawn again, until it\'s set', async () => {
+    for (const [what, field, button, set, other] of CHOICES) {
+        const { answer, unapplied, draw, said } = choosing();
+        let page = draw();
+        choose(page, field, other);
+        page = draw();
+        assert.equal(held(byId(page, field)), other, what);
+        assert.equal(byId(page, button).getAttribute('aria-disabled'), null, what);
+        // One that wasn't taken can be tried again.
+        answer.ok = false;
+        press(page, field);
+        await settle();
+        assert.equal(said.length, 1);
+        assert.equal(held(byId(draw(), field)), other, what);
+        answer.ok = true;
+        press(page, field);
+        await settle();
+        assert.equal(unapplied.size, 0, 'nothing waits once it\'s set');
+        page = draw();
+        choose(page, field, set);
+        choose(page, field, other);
+        assert.equal(unapplied.size, 0, 'nor when it\'s back to what\'s set');
+    }
+});
+test('something chosen while another choice is on its way still waits', async () => {
+    const { draw, sent } = choosing({ available: ['gemma4:12b', 'qwen3.5:9b', 'third'] });
+    const page = draw();
+    choose(page, 'field-model', 'qwen3.5:9b');
+    press(page, 'field-model');
+    choose(page, 'field-model', 'third');
+    await settle();
+    assert.deepEqual(sent, [['model', 'qwen3.5:9b']]);
+    assert.equal(held(byId(draw(), 'field-model')), 'third');
+});
+test('a choice for another server, or one its server no longer has, isn\'t shown as this one\'s', () => {
+    const { ctx, draw } = choosing(), page = draw(), was = ctx.state_.model.model;
+    choose(page, 'field-model', 'qwen3.5:9b');
+    choose(page, 'field-reasoning', 'high');
+    const now = more => { ctx.state_.model = { kind: 'read', model: { ...was, ...more } }; return draw(); };
+    const elsewhere = now({ endpoint: 'https://openrouter.ai/api/v1', configured: 'glm', available: null });
+    assert.deepEqual(['field-model', 'field-reasoning'].map(id => held(byId(elsewhere, id))), ['glm', 'provider-default']);
+    assert.equal(byId(elsewhere, 'use-this-model').getAttribute('aria-disabled'), 'true');
+    assert.equal(held(byId(now({ available: ['gemma4:12b'] }), 'field-model')), 'gemma4:12b');
+});
+test('with nothing known to be set there\'s nothing to compare, and the button can be pressed', async () => {
+    for (const available of [null, ['gemma4:12b']]) {
+        const { draw, sent, said } = choosing({ configured: null, available });
+        const page = draw();
+        assert.equal(byId(page, 'use-this-model').getAttribute('aria-disabled'), null);
+        assert.equal(held(byId(page, 'field-model')), '');
+        assert.doesNotMatch(text(page), /not on the server/u);
+        press(page, 'field-model');
+        assert.deepEqual([sent, said], [[], ['Choose a model, or type its id on the server.']]);
+        choose(page, 'field-model', 'gemma4:12b');
+        press(page, 'field-model');
+        await settle();
+        assert.deepEqual(sent, [['model', 'gemma4:12b']]);
+    }
+});
+test('going back to the installed model lets go of what was chosen', async () => {
+    const { ctx, draw, sent } = choosing({ chosen: 'gemma4:12b', configured: 'third' });
+    const page = draw();
+    choose(page, 'field-model', 'qwen3.5:9b');
+    findAll(page, element => element.tagName === 'button' && text(element) === 'Back to third')[0].listeners.get('click')();
+    await settle();
+    assert.deepEqual(sent, [['model', null]]);
+    assert.equal(ctx.state_.model.model.chosen, null);
+    assert.equal(held(byId(draw(), 'field-model')), 'third');
+});
+test('who answers is said in few words, and only when it\'s certain', () => {
+    const who = (endpoint, size = null) => whoAnswers({ endpoint, size });
+    assert.equal(who('http://localhost:11434/v1', 8e9), 'Ollama on this machine');
+    assert.equal(who('http://127.0.0.1:11434/v1/chat/completions', 8e9), 'Ollama on this machine');
+    assert.equal(who('http://localhost:11434/v1'), 'localhost:11434 on this machine', 'it hasn\'t said it\'s Ollama');
+    assert.equal(who('http://localhost:8080/v1', 8e9), 'localhost:8080 on this machine', 'nor is this Ollama\'s port');
+    assert.equal(who('https://openrouter.ai/api/v1'), 'OpenRouter');
+    assert.equal(who('https://OpenRouter.AI:443/api/v1'), 'OpenRouter');
+    assert.equal(who('https://api.openai.com/v1'), 'OpenAI');
+    assert.equal(who('https://eu.api.openai.com/v1'), 'OpenAI');
+    assert.equal(who('https://api.anthropic.com/v1'), 'Anthropic');
+    // Named like one, on another port, or without HTTPS, it isn't known to be.
+    for (const [endpoint, host] of [['https://openrouter.ai.example.com/v1', 'openrouter.ai.example.com'], ['https://notapi.openai.com/v1', 'notapi.openai.com'], ['https://openrouter.ai:8443/v1', 'openrouter.ai:8443'], ['http://openrouter.ai/v1', 'openrouter.ai'], ['https://models.example:8443/v1', 'models.example:8443'], ['http://192.168.1.5:11434/v1', '192.168.1.5:11434']])
+        assert.equal(who(endpoint, 8e9), host);
+    assert.equal(who('odd'), 'odd');
+    assert.equal(who(null), 'No server');
+});
+test('the full address is a step away, whole, and can be copied', async () => {
+    const endpoint = 'https://openrouter.ai/api/v1/chat/completions', copied = [], said = [];
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    let works = true;
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: words => { copied.push(words); return works ? Promise.resolve() : Promise.reject(new Error('no')); } } } });
+    try {
+        const ctx = { ...context({ model: { kind: 'read', model: { ...MODEL, endpoint } } }), toast: (message, failed) => { said.push([message, failed]); } };
+        const group = liveModel(ctx, () => { }), address = byId(group, 'model-address');
+        const [summary] = findAll(address, element => element.tagName === 'summary');
+        assert.equal(text(summary), 'OpenRouter, its full address');
+        assert.equal(address.getAttribute('open'), null, 'closed at first');
+        assert.deepEqual(commands(address), [endpoint]);
+        assert.equal(times(text(group), endpoint), 1, 'and nowhere else');
+        const [copy] = findAll(address, element => element.tagName === 'button');
+        copy.listeners.get('click')();
+        await settle();
+        works = false;
+        copy.listeners.get('click')();
+        await settle();
+        assert.deepEqual(copied, [endpoint, endpoint]);
+        assert.deepEqual(said, [['Copied.', undefined], ['That couldn’t be copied. Select the address instead.', true]]);
+    }
+    finally {
+        Object.defineProperty(globalThis, 'navigator', before);
+    }
+});
+test('the colors say their own names, with no note about them under Setup', () => {
+    const page = general();
+    assert.doesNotMatch(text(page), /default theme color|avatar palette/u);
+    assert.ok(text(page).endsWith('Open'), 'the last row is the end');
+    const names = findAll(page, element => /^accent-/u.test(element.getAttribute('id') ?? '')).map(swatch => swatch.getAttribute('aria-label'));
+    assert.ok(names.includes('White') && names.includes('Match my avatar'));
+    const demo = context();
+    demo.state.mode = 'scripted';
+    assert.match(text(generalTab(demo, navigation())), /Local scripted account\. Usage and reset dates are reference fixtures, not live entitlements\.$/u);
 });
 test('each row opens its own place, and is named by it', () => {
     const nav = navigation(), page = generalTab(context(), nav);

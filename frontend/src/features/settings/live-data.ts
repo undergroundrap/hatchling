@@ -5,9 +5,9 @@ import { h } from '../../components/dom.js';
 import { button } from '../../components/ui.js';
 import { KEY_COMMANDS, modelCommands, onWindows } from '../../session/data-commands.js';
 import type { DataCommand } from '../../session/data-commands.js';
-function copyButton(ctx: AppContext, command: string): HTMLElement {
+function copyButton(ctx: AppContext, copied: string, said: string, what: string): HTMLElement {
     const copy = (): void => {
-        void navigator.clipboard.writeText(command).then(() => ctx.toast(onWindowsSetup(ctx) ? 'Copied. Open PowerShell from the Start menu, and paste it there.' : 'Copied. Paste it in a terminal on this machine.'), () => ctx.toast('That couldn’t be copied. Select the command instead.', true));
+        void navigator.clipboard.writeText(copied).then(() => ctx.toast(said), () => ctx.toast(`That couldn’t be copied. Select the ${what} instead.`, true));
     };
     return button('Copy', copy, { variant: 'ghost' });
 }
@@ -21,7 +21,11 @@ function forHere(ctx: AppContext, item: DataCommand): DataCommand {
     return onWindowsSetup(ctx) ? onWindows(item) : item;
 }
 function commandWell(ctx: AppContext, item: DataCommand): HTMLElement {
-    return h('div', { class: 'command-well' }, h('code', {}, item.command), copyButton(ctx, item.command));
+    return h('div', { class: 'command-well' }, h('code', {}, item.command), copyButton(ctx, item.command, onWindowsSetup(ctx) ? 'Copied. Open PowerShell from the Start menu, and paste it there.' : 'Copied. Paste it in a terminal on this machine.', 'command'));
+}
+/** An address to read whole, and to copy. */
+export function addressLine(ctx: AppContext, address: string): HTMLElement {
+    return h('div', { class: 'command-well' }, h('code', {}, address), copyButton(ctx, address, 'Copied.', 'address'));
 }
 /** One command to copy, and what it does. */
 export function commandRow(ctx: AppContext, given: DataCommand): HTMLElement {

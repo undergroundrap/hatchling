@@ -15,6 +15,7 @@ class FakeElement extends FakeNode {
     dataset = {};
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     querySelector() { return null; }
@@ -99,7 +100,6 @@ test('the control offers every setting, the one in use chosen, and each choice s
     assert.deepEqual(sent, ['max', null, null]);
     assert.ok(toasts.some(([message, failed]) => message === 'Choose how hard the model thinks.' && failed));
     assert.ok(toasts.some(([message, failed]) => message === 'Done.' && !failed));
-    assert.ok(toasts.some(([message, failed]) => message === 'It already thinks that way.' && !failed));
     assert.equal(redrawn(), 3, 'Settings is drawn again after each answer');
 });
 test('with no choice of the owner\'s, there is nothing to go back from', () => {

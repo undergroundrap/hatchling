@@ -38,7 +38,7 @@ function setupRows(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
 function daily(ctx: AppContext, nav: SettingsNavigation): HTMLElement[] {
     const { notes, quiet } = generalStanding(ctx);
     const first = isWithoutModel(ctx.model?.current()) ? modelPlace(ctx, 'below') : [];
-    return [...notes, ...first, liveModel(ctx, nav.refresh, quiet.has('model')), liveMemoryMode(ctx, nav.refresh, quiet.has('memory')), pauseSwitch(ctx, nav.refresh, quiet.has('pause') ? NOT_READ : null), usageCard(ctx, nav, quiet.has('usage'))];
+    return [...notes, ...first, liveModel(ctx, nav.refresh, quiet.has('model'), nav.unapplied), liveMemoryMode(ctx, nav.refresh, quiet.has('memory')), pauseSwitch(ctx, nav.refresh, quiet.has('pause') ? NOT_READ : null, nav.unapplied), usageCard(ctx, nav, quiet.has('usage'))];
 }
 export function generalTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     const refresh = nav.refresh;
@@ -127,6 +127,7 @@ export function generalTab(ctx: AppContext, nav: SettingsNavigation): HTMLElemen
     root.append(h('section', { class: 'general-section interface-size-section' }, h('h3', {}, 'Interface size'), sizeGroup, h('p', { class: 'interface-size-description' }, 'Bigger text and controls without changing browser zoom. Compact keeps the earlier layout. Phone layouts remain fitted to the screen.')));
     if (ctx.state.mode === 'live')
         root.append(setupRows(ctx, nav));
-    root.append(h('p', { class: 'settings-note' }, `${ctx.state.mode === 'live' ? '' : 'Local scripted account. Usage and reset dates are reference fixtures, not live entitlements. '}White is the default theme color; Match my avatar uses this agent’s supplied avatar palette.`));
+    if (ctx.state.mode !== 'live')
+        root.append(h('p', { class: 'settings-note' }, 'Local scripted account. Usage and reset dates are reference fixtures, not live entitlements.'));
     return root;
 }
