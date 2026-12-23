@@ -55,6 +55,7 @@ use crate::api_auth::{
 use crate::api_ops::{Audit, Ops, Replies, Shown};
 use crate::api_stream::{Bus, FOLLOW_POLL, Follower};
 use crate::connections::ConnectionSlots;
+use crate::conversation_store::side::SideChats;
 use crate::listener::bind_owner_socket;
 use crate::serve::session_error;
 use crate::skills::Skills;
@@ -210,15 +211,17 @@ impl Api {
 
     /// Follows the activity log onto the stream, and serves callers,
     /// each on its own thread, forever. `hub` is the local channel's,
-    /// when the broker has one.
+    /// when the broker has one, and `sides` are the side chats beside it
+    /// (WO-078).
     pub fn serve(
         &self,
         config: &Config,
         key: &dyn OpensStores,
         skills: &Skills,
         hub: Option<&LocalHub>,
+        sides: Option<&SideChats<'_>>,
     ) -> ! {
-        let ops = Ops::new(config, key, skills, hub, Arc::clone(&self.bus));
+        let ops = Ops::new(config, key, skills, hub, Arc::clone(&self.bus)).with_sides(sides);
         // A reply with no client to take it, a scheduled run's result
         // above all, is kept on the stream, for the app to show whenever
         // it connects.
@@ -232,6 +235,10 @@ impl Api {
             .map(|store| crate::conversation_store::at_start(store, config));
         if let Some(resumed) = resumed {
             crate::conversation_store::show(&self.bus, resumed);
+        }
+        for side in sides.map(SideChats::all).unwrap_or_default() {
+            crate::api_ops::keep_side_for_the_app(&side, &self.bus);
+            crate::conversation_store::show_side(&self.bus, &side);
         }
         // A conversation the chat doesn't resume is a new one to the
         // Library too, so what was handed over before isn't grouped with it
@@ -414,8 +421,8 @@ impl Api {
         std::thread::scope(|scope| {
             let door = door.1;
             let shown = ops.shown(&caller);
-            let served = requests(stream, ops, audit, &caller, door, out, |after| {
-                scope.spawn(move || follow(bus, shown, out, done, after));
+            let served = requests(stream, ops, audit, &caller, door, out, |after, sides| {
+                scope.spawn(move || follow(bus, (shown, sides), out, done, after));
             });
             ended.store(true, Ordering::Relaxed);
             served
@@ -438,7 +445,8 @@ fn closed_to(socket: SessionSocket, action: &UiAction) -> bool {
 }
 
 /// The caller's requests after the handshake, on `socket`; `subscribe`
-/// starts the stream, once. A file the connection was sending in when it
+/// starts the stream, once, after the event it's given, with the side chats'
+/// events or without. A file the connection was sending in when it
 /// ended, however it ended, is kept as let go (WO-041).
 fn requests(
     stream: &UnixStream,
@@ -447,7 +455,7 @@ fn requests(
     caller: &Caller,
     socket: SessionSocket,
     writer: &Mutex<UnixStream>,
-    subscribe: impl FnMut(Option<u64>),
+    subscribe: impl FnMut(Option<u64>, bool),
 ) -> Result<(), Error> {
     let mut replies = Replies::default();
     let answered = answer(
@@ -476,7 +484,7 @@ fn answer<'a>(
     audit: &mut Audit,
     caller: &Caller,
     (socket, writer): (SessionSocket, &Mutex<UnixStream>),
-    mut subscribe: impl FnMut(Option<u64>),
+    mut subscribe: impl FnMut(Option<u64>, bool),
     replies: &mut Replies<'a>,
 ) -> Result<(), Error> {
     let mut subscribed = false;
@@ -498,7 +506,10 @@ fn answer<'a>(
                 audit.record(Some(caller), ApiRequest::Hello, ApiOutcome::Refused);
                 return Ok(());
             }
-            UiRequest::Subscribe { after_seq } => {
+            UiRequest::Subscribe {
+                after_seq,
+                side_chats,
+            } => {
                 let outcome = if subscribed {
                     ApiOutcome::Refused
                 } else {
@@ -507,7 +518,7 @@ fn answer<'a>(
                 audit.record(Some(caller), ApiRequest::Subscribe, outcome);
                 if !subscribed {
                     subscribed = true;
-                    subscribe(after_seq);
+                    subscribe(after_seq, side_chats);
                 }
             }
             UiRequest::Action { request_id, action } => {
@@ -556,22 +567,30 @@ fn audited(
 
 /// Sends the stream's events after `after` that the caller is `shown`, and
 /// each new one as it arrives, until the connection ends or a write fails.
-/// One too long to send is passed over.
+/// One too long to send is passed over. An app that didn't say it knows
+/// `sides`, the side chats, is sent the main chat's alone (WO-078).
 fn follow(
     bus: &Bus,
-    shown: Shown,
+    (shown, sides): (Shown, bool),
     writer: &Mutex<UnixStream>,
     ended: &AtomicBool,
     after: Option<u64>,
 ) {
     let mut mark = after;
     while !ended.load(Ordering::Relaxed) {
-        for event in bus.wait_after(mark, STREAM_WAIT) {
-            let seq = event.seq;
+        for told in bus.wait_told(mark, STREAM_WAIT) {
+            let seq = told.event.seq;
             mark = Some(seq);
-            if !shown.sends(&event.body) {
+            if !shown.sends(&told.event.body) {
                 continue;
             }
+            let event = if sides {
+                told.event
+            } else if let Some(event) = crate::api_ops::of_the_main_chat(told) {
+                event
+            } else {
+                continue;
+            };
             match send(writer, &UiResponse::Event(event)) {
                 Ok(Sent::Whole) => bus.sent(seq),
                 Ok(Sent::TooBig) => {}
@@ -1136,7 +1155,13 @@ mod tests {
         });
         // Subscribing before hello: closed without a word.
         session(&api, &ops, |client| {
-            write(client, &UiRequest::Subscribe { after_seq: None });
+            write(
+                client,
+                &UiRequest::Subscribe {
+                    after_seq: None,
+                    side_chats: false,
+                },
+            );
             assert!(closed(client));
         });
         // Another version: the sentence for the person, then closed.
@@ -1263,6 +1288,7 @@ mod tests {
                 client,
                 &UiRequest::Subscribe {
                     after_seq: Some(first),
+                    side_chats: false,
                 },
             );
             assert!(matches!(read(client), UiResponse::Event(event) if event.seq == second));
@@ -1298,7 +1324,13 @@ mod tests {
                 )
             );
             // Subscribing twice changes nothing; a second hello ends it.
-            write(client, &UiRequest::Subscribe { after_seq: None });
+            write(
+                client,
+                &UiRequest::Subscribe {
+                    after_seq: None,
+                    side_chats: false,
+                },
+            );
             write(client, &hello(None));
             let ended = (0..64).find_map(|_| match read_frame_or_eof(client) {
                 Ok(None) => Some(true),
@@ -1362,7 +1394,13 @@ mod tests {
             session(&api, &ops, |client| {
                 write(client, &hello(None));
                 assert!(matches!(read(client), UiResponse::Welcome { .. }));
-                write(client, &UiRequest::Subscribe { after_seq: None });
+                write(
+                    client,
+                    &UiRequest::Subscribe {
+                        after_seq: None,
+                        side_chats: false,
+                    },
+                );
                 let next = || {
                     let UiResponse::Event(event) = read(client) else {
                         unreachable!("not an event");
@@ -1541,7 +1579,7 @@ mod tests {
         let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
         assert!(api.serves_ui());
         let token = std::fs::read_to_string(&token_path).unwrap();
-        std::thread::spawn(move || api.serve(config, key, skills, None));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
         let hello_on = |socket: &SocketPath, token: Option<&str>| {
             let client = UnixStream::connect(socket.as_path()).unwrap();
             client
@@ -1605,7 +1643,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(20)))
             .unwrap();
         write(&client, &hello(None));
-        std::thread::spawn(move || api.serve(config, key, skills, None));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
         assert!(matches!(read(&client), UiResponse::Welcome { .. }));
         let held = |id: &str| {
             let is = |event: &&hatchling_core::ui::UiEvent| matches!(&event.body, UiEventBody::Activity { event, .. } if event.event_id == id);
@@ -1661,7 +1699,7 @@ mod tests {
         };
         let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
         let token = std::fs::read_to_string(&token_path).unwrap();
-        std::thread::spawn(move || api.serve(config, key, skills, None));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
         let opened = |socket: &SocketPath, token: Option<&str>| {
             let client = UnixStream::connect(socket.as_path()).unwrap();
             client
@@ -1747,14 +1785,20 @@ mod tests {
         };
         let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
         let token = std::fs::read_to_string(&token_path).unwrap();
-        std::thread::spawn(move || api.serve(config, key, skills, None));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
         let screen = UnixStream::connect(ui_socket.as_path()).unwrap();
         screen
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         write(&screen, &hello(Some(&token)));
         assert!(matches!(read(&screen), UiResponse::Welcome { .. }));
-        write(&screen, &UiRequest::Subscribe { after_seq: None });
+        write(
+            &screen,
+            &UiRequest::Subscribe {
+                after_seq: None,
+                side_chats: false,
+            },
+        );
         // A cell proposes: the board puts it to the owner.
         let proposal = ActivationProposal {
             activation: String::from("act-ui"),
@@ -1887,14 +1931,20 @@ mod tests {
         };
         let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
         // Served for the rest of the test process, as the broker serves it.
-        std::thread::spawn(move || api.serve(config, key, skills, None));
+        std::thread::spawn(move || api.serve(config, key, skills, None, None));
         let client = UnixStream::connect(socket.as_path()).unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         write(&client, &hello(None));
         assert!(matches!(read(&client), UiResponse::Welcome { .. }));
-        write(&client, &UiRequest::Subscribe { after_seq: None });
+        write(
+            &client,
+            &UiRequest::Subscribe {
+                after_seq: None,
+                side_chats: false,
+            },
+        );
         // The hello and the subscribe were recorded in the activity log,
         // which the stream follows: both come back as activity.
         let mut kinds = Vec::new();
@@ -2096,13 +2146,25 @@ mod tests {
                     &caller,
                     SessionSocket::Api,
                     &writer,
-                    |after| {
-                        starts.push(after);
+                    |after, sides| {
+                        starts.push((after, sides));
                     },
                 )
             });
-            write(&client, &UiRequest::Subscribe { after_seq: Some(4) });
-            write(&client, &UiRequest::Subscribe { after_seq: None });
+            write(
+                &client,
+                &UiRequest::Subscribe {
+                    after_seq: Some(4),
+                    side_chats: true,
+                },
+            );
+            write(
+                &client,
+                &UiRequest::Subscribe {
+                    after_seq: None,
+                    side_chats: false,
+                },
+            );
             write(
                 &client,
                 &action(
@@ -2128,7 +2190,7 @@ mod tests {
         });
         assert_eq!(
             starts,
-            [Some(4)],
+            [(Some(4), true)],
             "the stream starts once, from the first mark"
         );
     }
@@ -2181,7 +2243,8 @@ mod tests {
         let ended = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
-            let worker = scope.spawn(|| follow(&bus, Shown::Everything, &writer, &ended, None));
+            let worker =
+                scope.spawn(|| follow(&bus, (Shown::Everything, false), &writer, &ended, None));
             let UiResponse::Event(event) = read(&client) else {
                 unreachable!("not an event");
             };
@@ -2189,6 +2252,148 @@ mod tests {
             ended.store(true, Ordering::Relaxed);
             worker.join().unwrap();
         });
+    }
+
+    /// One of each event a side chat has, among the main chat's (WO-078), and
+    /// then an activity event, which every caller is sent.
+    fn with_a_side_chats(bus: &Bus) {
+        use hatchling_core::ui::{BrowserSession, BrowserState, ConfirmationRequest};
+        let side = format!("chat-{}", "a1".repeat(32));
+        let of = || Some(side.clone());
+        let message = |chat_id: &str, text: &str| {
+            let UiEventBody::ChatMessage(message) = chat(text) else {
+                unreachable!("it's a message")
+            };
+            UiEventBody::ChatMessage(ChatMessage {
+                chat_id: chat_id.to_owned(),
+                ..message
+            })
+        };
+        let card = |id: &str, chat_id: Option<String>| {
+            UiEventBody::Confirmation(ConfirmationRequest {
+                confirmation_id: String::from(id),
+                revision: 1,
+                chat_id,
+                summary: String::from("?"),
+                expires_at: None,
+                digest: String::from("d"),
+                fields: Vec::new(),
+                grant_key: None,
+                scopes: Vec::new(),
+                approve: None,
+                items: Vec::new(),
+            })
+        };
+        let decided = |id: &str| UiEventBody::ConfirmationDecided {
+            confirmation_id: String::from(id),
+            revision: 1,
+            decision: hatchling_core::ui::Decision::Approve,
+        };
+        let browser = |id: &str, chat_id: Option<String>| {
+            UiEventBody::BrowserSession(BrowserSession {
+                session_id: String::from(id),
+                chat_id,
+                title: String::new(),
+                site: String::new(),
+                state: BrowserState::Running,
+                step: String::new(),
+                last_confirmed: String::new(),
+            })
+        };
+        let step = |chat_id| UiEventBody::AgentStep {
+            tool: None,
+            tokens: None,
+            loading: None,
+            estimated: false,
+            busy: false,
+            chat_id,
+        };
+        let joined = |chat_id| UiEventBody::MessagesJoined { count: 1, chat_id };
+        let works = |chat_id, waits_for| UiEventBody::AgentStatus {
+            state: hatchling_core::ui::AgentState::Working,
+            detail: String::from("a"),
+            chat_id,
+            waits_for,
+        };
+        for body in [
+            UiEventBody::ChatsChanged {},
+            message(&side, "theirs"),
+            message("local", "one"),
+            works(of(), Some(String::from("local"))),
+            works(None, of()),
+            step(of()),
+            step(None),
+            joined(of()),
+            joined(None),
+            card("c-side", of()),
+            card("c-main", Some(String::from("local"))),
+            decided("c-side"),
+            decided("c-main"),
+            browser("b-side", of()),
+            browser("b-main", Some(String::from("local"))),
+            message(&side, "theirs too"),
+            message("local", "two"),
+        ] {
+            bus.push(String::from("t"), body);
+        }
+        bus.push_activity(interrupted("the-last"));
+    }
+
+    /// An app that doesn't say it knows side chats is sent the main chat's
+    /// events alone, each as it was before there were others: no message,
+    /// step, card, browser or notice of another, and no name of one. One that
+    /// says so is sent them all. A caller shown the activity alone is sent
+    /// none of either, whatever it says.
+    #[test]
+    fn an_app_that_doesnt_know_side_chats_is_sent_the_main_chat_alone() {
+        let bus = Bus::starting_at(1);
+        with_a_side_chats(&bus);
+        let sent = |shown: Shown, sides: bool| {
+            let (client, server) = UnixStream::pair().unwrap();
+            client.set_read_timeout(Some(PATIENCE)).unwrap();
+            let writer = Mutex::new(server);
+            let ended = AtomicBool::new(false);
+            let mut frames = Vec::new();
+            std::thread::scope(|scope| {
+                let _stop = StopOnDrop(&ended);
+                let worker = scope.spawn(|| follow(&bus, (shown, sides), &writer, &ended, None));
+                let mut more = true;
+                while more {
+                    let frame = String::from_utf8(read_frame(&client).unwrap()).unwrap();
+                    more = !frame.contains("the-last");
+                    frames.push(frame);
+                }
+                ended.store(true, Ordering::Relaxed);
+                worker.join().unwrap();
+            });
+            drop(writer);
+            assert!(closed(&client), "more was sent");
+            frames
+        };
+        let known = sent(Shown::Everything, true);
+        assert_eq!(known.len(), 18);
+        let unknown = sent(Shown::Everything, false);
+        let seqs: Vec<u64> = unknown
+            .iter()
+            .map(|frame| {
+                let UiResponse::Event(event) = serde_json::from_str(frame).unwrap() else {
+                    unreachable!("not an event")
+                };
+                event.seq
+            })
+            .collect();
+        assert_eq!(seqs, [3, 5, 7, 9, 11, 13, 15, 17, 18]);
+        for frame in &unknown {
+            for new in ["chat-", "c-side", "b-side", "waits_for", "chats_changed"] {
+                assert!(!frame.contains(new), "{new} in {frame}");
+            }
+        }
+        // What has no chat's name in it has no new field either.
+        let status = unknown.get(1).unwrap();
+        assert!(!status.contains("chat_id"), "{status}");
+        for sides in [false, true] {
+            assert_eq!(sent(Shown::Activity, sides).len(), 1);
+        }
     }
 
     /// A held message is told of once its whole frame was written to a
@@ -2199,6 +2404,8 @@ mod tests {
         let said = || UiEventBody::AgentStatus {
             state: hatchling_core::ui::AgentState::Idle,
             detail: String::new(),
+            chat_id: None,
+            waits_for: None,
         };
         let sent = |shown: Shown, open: bool| {
             let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
@@ -2214,7 +2421,7 @@ mod tests {
             let ended = AtomicBool::new(false);
             std::thread::scope(|scope| {
                 let _stop = StopOnDrop(&ended);
-                let worker = scope.spawn(|| follow(&bus, shown, &writer, &ended, None));
+                let worker = scope.spawn(|| follow(&bus, (shown, false), &writer, &ended, None));
                 if open && matches!(shown, Shown::Everything) {
                     let _ = read(&client);
                 } else if open {
@@ -2240,6 +2447,8 @@ mod tests {
         let long = UiEventBody::AgentStatus {
             state: hatchling_core::ui::AgentState::Idle,
             detail: "x".repeat(MAX_FRAME_BYTES),
+            chat_id: None,
+            waits_for: None,
         };
         bus.push_kept(String::new(), long, Some(8));
         bus.push_kept(String::new(), said(), Some(9));
@@ -2249,7 +2458,8 @@ mod tests {
         let ended = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
-            let worker = scope.spawn(|| follow(&bus, Shown::Everything, &writer, &ended, None));
+            let worker =
+                scope.spawn(|| follow(&bus, (Shown::Everything, false), &writer, &ended, None));
             let _ = read(&client);
             ended.store(true, Ordering::Relaxed);
             worker.join().unwrap();
@@ -2289,7 +2499,8 @@ mod tests {
         };
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
-            let worker = scope.spawn(|| follow(&bus, Shown::Everything, &writer, &ended, Some(1)));
+            let worker =
+                scope.spawn(|| follow(&bus, (Shown::Everything, false), &writer, &ended, Some(1)));
             assert_eq!(seq(read(&client)), 2, "only what is after the mark");
             bus.push(String::from("t3"), chat("three"));
             assert_eq!(seq(read(&client)), 3);
@@ -2310,7 +2521,7 @@ mod tests {
         std::thread::scope(|scope| {
             let _stop = StopOnDrop(&ended);
             let worker = scope.spawn(|| {
-                follow(&bus, Shown::Everything, &writer, &ended, Some(3));
+                follow(&bus, (Shown::Everything, false), &writer, &ended, Some(3));
                 finished.store(true, Ordering::SeqCst);
             });
             scope.spawn(|| {

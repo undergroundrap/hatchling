@@ -363,6 +363,8 @@ pub struct BrowserSession {
     once: BTreeSet<String>,
     /// The owner's view of the session's browsers.
     board: Option<Arc<BrowserBoard>>,
+    /// The chat they're shown in.
+    chat: String,
     /// The browser as the owner sees it, while one runs.
     shown: Option<Shown>,
     /// The owner stopped the session's browser: it stays stopped.
@@ -497,6 +499,7 @@ impl BrowserSession {
             visit: None,
             once: BTreeSet::new(),
             board: None,
+            chat: String::from(crate::api_ops::LOCAL_CHAT),
             shown: None,
             stopped: false,
             profile: None,
@@ -613,6 +616,14 @@ impl BrowserSession {
     #[must_use]
     pub fn with_board(mut self, board: Arc<BrowserBoard>) -> Self {
         self.board = Some(board);
+        self
+    }
+
+    /// This session, its browsers shown in the side chat `side` it answers
+    /// (WO-078), or, with none, in the main one.
+    #[must_use]
+    pub fn in_chat(mut self, side: Option<String>) -> Self {
+        self.chat = side.unwrap_or_else(|| String::from(crate::api_ops::LOCAL_CHAT));
         self
     }
 
@@ -767,6 +778,7 @@ impl BrowserSession {
         let stopped = self.board.as_ref().map_or_else(
             || Arc::new(AtomicBool::new(false)),
             |board| {
+                board.shown_in(&id, &self.chat);
                 board.begin(
                     &id,
                     self.sites.clone(),
@@ -921,12 +933,12 @@ impl BrowserSession {
             .map(|visit| visit.strip_suffix(":443").unwrap_or(visit))
             .unwrap_or_default()
             .to_owned();
-        // Every browser shows in the owner's one chat, whatever run
-        // started it: there they open it, watch it, stop it, or take it
-        // over.
+        // A side chat's browser shows there (WO-078), and every other in the
+        // main one, whatever run started it: there they open it, watch it,
+        // stop it, or take it over.
         board.show(hatchling_core::ui::BrowserSession {
             session_id: shown.id.clone(),
-            chat_id: Some(String::from(crate::api_ops::LOCAL_CHAT)),
+            chat_id: Some(self.chat.clone()),
             title: shown.title.clone(),
             site,
             state,
@@ -5310,6 +5322,36 @@ mod tests {
             .as_ref()
             .map(|shown| shown.id.clone())
             .unwrap_or_default()
+    }
+
+    /// A side chat's browser is shown there (WO-078), and all that's said of
+    /// it is known as that chat's from the first line on, which names none.
+    #[test]
+    fn a_side_chats_browser_is_shown_there_from_the_first_line() {
+        use hatchling_core::ui::UiEventBody;
+        let config = web_config("browser-side-chat");
+        let fake = Fake::default();
+        let ((web, browser), board, bus) = watched(&fake);
+        let sessions = (web, browser.in_chat(Some(String::from("chat-1"))));
+        let (sessions, _) = ask(&config, sessions, &open("https://a.example/x"));
+        owner_decides(&config, "t", "https://a.example", Decision::ApproveSession);
+        let (sessions, _) = ask(&config, sessions, &open("https://a.example/x"));
+        let (sessions, _) = ask(&config, sessions, &BrowserOp::Close {});
+        drop((sessions, board));
+        let told = bus.wait_told(None, Duration::ZERO);
+        assert!(told.len() >= 4, "{told:?}");
+        assert!(told.iter().all(|told| told.side), "{told:?}");
+        let chats: Vec<_> = told
+            .iter()
+            .filter_map(|told| {
+                if let UiEventBody::BrowserSession(session) = &told.event.body {
+                    session.chat_id.as_deref()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(!chats.is_empty() && chats.iter().all(|chat| *chat == "chat-1"));
     }
 
     #[test]

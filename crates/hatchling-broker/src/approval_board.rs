@@ -26,7 +26,7 @@
 //! One board per broker, found by its vault's root: a broker has one
 //! vault, and each test its own, so each has its own ledger and limits.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -202,8 +202,52 @@ pub struct SiteVisit {
 /// How long the worker waits for an approval before looking again.
 pub const WORKER_WAIT: Duration = Duration::from_secs(1);
 
-/// The chat a confirmation belongs to: the owner's local chat.
-pub const CONFIRMATION_CHAT: &str = "main";
+/// The chat a confirmation belongs to: the owner's main one, unless a side
+/// chat's run asked ([`Board::of_chat`], WO-078).
+pub const CONFIRMATION_CHAT: &str = crate::api_ops::LOCAL_CHAT;
+
+/// The owner's side chats, as the board knows them (WO-078).
+#[derive(Debug)]
+struct Chats {
+    /// Those there are.
+    live: BTreeSet<String>,
+    /// The one each session that answers in one asks from, by the task its
+    /// requests carry.
+    tasks: BTreeMap<String, String>,
+    /// The one each request was asked in, for those of the ledger's that
+    /// were asked in one.
+    asked: BTreeMap<String, String>,
+}
+
+impl Chats {
+    const fn new() -> Self {
+        Self {
+            live: BTreeSet::new(),
+            tasks: BTreeMap::new(),
+            asked: BTreeMap::new(),
+        }
+    }
+
+    /// Side chat `id` isn't there any more: what was asked in it.
+    fn forget(&mut self, id: &str) -> Vec<String> {
+        self.live.remove(id);
+        let asked = self.asked.iter().filter(|(_, chat)| *chat == id);
+        asked.map(|(request, _)| request.clone()).collect()
+    }
+}
+
+/// A session that asks from a side chat ([`Board::of_chat`]), until it ends.
+#[derive(Debug)]
+pub struct AsksIn {
+    board: Arc<Board>,
+    task: String,
+}
+
+impl Drop for AsksIn {
+    fn drop(&mut self) {
+        self.board.chats().tasks.remove(&self.task);
+    }
+}
 
 /// One broker's approvals.
 #[derive(Debug)]
@@ -216,6 +260,8 @@ pub struct Board {
     cards: Mutex<BTreeMap<String, ConfirmationRequest>>,
     /// Where decisions are kept, once the API says ([`Board::keep_decisions`]).
     decisions: Mutex<Option<std::path::PathBuf>>,
+    /// The side chats requests are asked in (WO-078).
+    chats: Mutex<Chats>,
 }
 
 /// The boards, by the vault root of the broker each belongs to.
@@ -237,6 +283,7 @@ pub fn board(config: &Config) -> Arc<Board> {
                     wake: Condvar::new(),
                     cards: Mutex::new(BTreeMap::new()),
                     decisions: Mutex::new(None),
+                    chats: Mutex::new(Chats::new()),
                 })
             }),
     )
@@ -329,6 +376,85 @@ impl Board {
             .decisions
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(path);
+    }
+
+    fn chats(&self) -> std::sync::MutexGuard<'_, Chats> {
+        self.chats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// There's a side chat `id` (WO-078): what its runs ask is asked there.
+    pub fn chat_opened(&self, id: &str) {
+        self.chats().live.insert(id.to_owned());
+    }
+
+    /// What the session of `task` asks is asked in the side chat `chat` until
+    /// what this returns is dropped (WO-078).
+    #[must_use]
+    pub fn of_chat(self: &Arc<Self>, task: &str, chat: &str) -> AsksIn {
+        self.chats().tasks.insert(task.to_owned(), chat.to_owned());
+        AsksIn {
+            board: Arc::clone(self),
+            task: task.to_owned(),
+        }
+    }
+
+    /// The side chat `id` was deleted (WO-078): what was asked in it is taken
+    /// back, a yes nothing has used among it, and nothing more is asked
+    /// there.
+    pub fn forget_chat(&self, id: &str) {
+        let asked = self.chats().forget(id);
+        for request in &asked {
+            self.approvals.withdraw(request);
+        }
+        self.tell_closed();
+    }
+
+    /// The side chat request `id` was asked in: none for the main one.
+    #[must_use]
+    pub fn asked_in(&self, id: &str) -> Option<String> {
+        self.chats().asked.get(id).cloned()
+    }
+
+    /// The side chat the session of `task` asks from: none for the main one.
+    fn asks_from(&self, task: &str) -> Option<String> {
+        self.chats().tasks.get(task).cloned()
+    }
+
+    /// Notes which chat `card` was asked in, and says it on the card.
+    /// Whether it may be shown: not one of a side chat that's deleted.
+    fn place(&self, card: &mut ConfirmationRequest) -> bool {
+        let task = self
+            .approvals
+            .get(&card.confirmation_id)
+            .map(|request| request.task);
+        let mut chats = self.chats();
+        let Some(chat) = task.and_then(|task| chats.tasks.get(&task).cloned()) else {
+            return true;
+        };
+        let live = chats.live.contains(&chat);
+        // No more of these than the ledger has requests.
+        chats.asked.retain(|id, _| self.approvals.get(id).is_some());
+        chats
+            .asked
+            .insert(card.confirmation_id.clone(), chat.clone());
+        drop(chats);
+        card.chat_id = Some(chat);
+        live
+    }
+
+    /// Whether request `id` was taken back because its chat was deleted:
+    /// then there's nowhere to say what came of it, and nothing did.
+    fn went_with_its_chat(&self, id: &str) -> bool {
+        let chats = self.chats();
+        let gone = chats
+            .asked
+            .get(id)
+            .is_some_and(|chat| !chats.live.contains(chat));
+        drop(chats);
+        gone && self
+            .approvals
+            .get(id)
+            .is_none_or(|request| request.state == State::Withdrawn)
     }
 
     /// The ledger.
@@ -667,6 +793,12 @@ impl Board {
             now,
         )?;
         if requested.new {
+            // Asked in a side chat (WO-078), it isn't answered there.
+            let elsewhere = self.asks_from(asking).map(|_| ConfirmationField {
+                label: String::from("Where it answers"),
+                value: String::from("In your main chat, not in this one."),
+                source: FieldSource::Broker,
+            });
             self.publish(UiEventBody::Confirmation(ConfirmationRequest {
                 confirmation_id: requested.id.clone(),
                 revision: requested.revision,
@@ -676,7 +808,7 @@ impl Board {
                     .ok()
                     .map(|at| at.to_string()),
                 digest: requested.digest.clone(),
-                fields: vec![
+                fields: [
                     ConfirmationField {
                         label: String::from("When"),
                         value: words.to_owned(),
@@ -692,7 +824,10 @@ impl Board {
                         value: task.to_owned(),
                         source: FieldSource::Agent,
                     },
-                ],
+                ]
+                .into_iter()
+                .chain(elsewhere)
+                .collect(),
                 grant_key: requested.grant_key.clone(),
                 scopes: requested.scopes.clone(),
                 approve: Some(String::from("Schedule it")),
@@ -884,24 +1019,31 @@ impl Board {
     /// local channel, whose replies the app shows as the agent's, and which
     /// has no one to deliver to until the owner sends a message.
     pub fn tell_owner(&self, text: &str) {
-        self.tell(text, None);
+        self.tell(None, text, None);
     }
 
-    /// [`Self::tell_owner`], of a memory the broker kept automatically
+    /// [`Self::tell_owner`], in the side chat `chat` it's about (WO-078): in
+    /// the main one when it's of none, or of one that was deleted.
+    pub fn tell_in(&self, chat: Option<&str>, text: &str) {
+        self.tell(chat, text, None);
+    }
+
+    /// [`Self::tell_in`], of a memory the broker kept automatically
     /// (WO-057): `remembered`, its id as the owner's list names it, is the
     /// app's link to forget it.
-    pub fn tell_owner_kept(&self, text: &str, remembered: String) {
-        self.tell(text, Some(remembered));
+    pub fn tell_kept_in(&self, chat: Option<&str>, text: &str, remembered: String) {
+        self.tell(chat, text, Some(remembered));
     }
 
     /// Tells the owner `text`, naming the memory it says was kept.
-    fn tell(&self, text: &str, remembered: Option<String>) {
+    fn tell(&self, chat: Option<&str>, text: &str, remembered: Option<String>) {
+        let chat = chat.filter(|chat| self.chats().live.contains(*chat));
         let Ok(message_id) = crate::approval::random_hex("msg-") else {
             tracing::warn!("an approval's outcome was not told: no entropy for its id");
             return;
         };
         let told = self.publish(UiEventBody::ChatMessage(ChatMessage {
-            chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+            chat_id: String::from(chat.unwrap_or(crate::api_ops::LOCAL_CHAT)),
             message_id,
             author: ChatAuthor::System,
             run: None,
@@ -970,9 +1112,15 @@ impl Board {
     }
 
     /// Pushes `body` to the owner's app, if one is attached: whether one was.
-    /// A card is remembered, for its decision to be kept with it.
-    fn publish(&self, body: UiEventBody) -> bool {
-        if let UiEventBody::Confirmation(card) = &body {
+    /// A card is remembered, for its decision to be kept with it. One of a
+    /// side chat that's deleted is taken back instead (WO-078).
+    fn publish(&self, mut body: UiEventBody) -> bool {
+        if let UiEventBody::Confirmation(card) = &mut body {
+            if !self.place(card) {
+                self.approvals.withdraw(&card.confirmation_id);
+                self.tell_closed();
+                return true;
+            }
             self.cards
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1226,6 +1374,9 @@ pub fn run_next(
 ) -> Option<String> {
     let board = board(config);
     let id = board.next_approved(wait)?;
+    if board.went_with_its_chat(&id) {
+        return None;
+    }
     let told = run_approved(
         &board,
         &id,
@@ -1235,7 +1386,7 @@ pub fn run_next(
         hub,
         Timestamp::now().as_second(),
     );
-    board.tell_owner(&told);
+    board.tell_in(board.asked_in(&id).as_deref(), &told);
     Some(told)
 }
 
@@ -1567,11 +1718,11 @@ pub fn run_approved(
         Approved::Schedule(asked) => {
             let at = Timestamp::from_second(now).unwrap_or_else(|_| Timestamp::now());
             let created = crate::schedule_proposals::create(
-                config,
-                key,
+                (config, key),
                 &asked.when,
                 &asked.task,
                 &asked.grants,
+                board.asked_in(id).as_deref(),
                 at,
             );
             return settled(claim, created);
@@ -1791,6 +1942,7 @@ mod tests {
             wake: Condvar::new(),
             cards: Mutex::new(BTreeMap::new()),
             decisions: Mutex::new(None),
+            chats: Mutex::new(Chats::new()),
         }
     }
 

@@ -21,6 +21,7 @@ use hatchling_vault::OpensStores;
 use crate::Config;
 use crate::approval_board::board;
 use crate::approvals::Refusal;
+use crate::schedule_ops::SealedScheduleStore;
 
 /// The channel a proposed schedule delivers to: the owner's chat.
 pub const CHANNEL: &str = "local";
@@ -198,17 +199,18 @@ fn unasked(reason: &str) -> ScheduleResult {
 }
 
 /// Creates the schedule the owner approved, as theirs, at `now`: what
-/// they're told.
+/// they're told. One asked for in the side chat `asked_in` keeps which
+/// (WO-078): it answers in the main chat all the same.
 ///
 /// # Errors
 ///
 /// What they're told when the broker refused it.
 pub fn create(
-    config: &Config,
-    key: &dyn OpensStores,
+    (config, key): (&Config, &dyn OpensStores),
     when: &ScheduleSpec,
     task: &str,
     grants: &[ScheduleGrant],
+    asked_in: Option<&str>,
     now: Timestamp,
 ) -> Result<String, String> {
     let op = ScheduleOp::Create {
@@ -218,7 +220,13 @@ pub fn create(
         channel: String::from(CHANNEL),
     };
     let created = crate::schedule_ops::handle_schedule_op(config, key, &op, now, Creator::Owner);
-    if matches!(created, ScheduleResult::Created { .. }) {
+    if let ScheduleResult::Created { id } = &created {
+        if let Some(chat) = asked_in {
+            let store = SealedScheduleStore::new(&config.scheduler.root, key);
+            if let Err(error) = store.keep_asked_in(id, chat) {
+                tracing::warn!(schedule = %id, %error, "which chat a schedule was asked in wasn't kept");
+            }
+        }
         return Ok(format!(
             "Scheduled: “{task}”, {}. It's in Schedule, where you can remove it.",
             crate::schedule_cli::describe(when)
@@ -565,7 +573,14 @@ mod tests {
         let key = hatchling_vault::MasterKey::generate().unwrap();
         let grants: Vec<ScheduleGrant> = crate::held_grants(&config).into_iter().collect();
         assert_eq!(
-            create(&config, &key, &when, "Water the plants.", &grants, noon()),
+            create(
+                (&config, &key),
+                &when,
+                "Water the plants.",
+                &grants,
+                None,
+                noon()
+            ),
             Err(String::from(
                 "Approved, but it wasn't scheduled: its time had already passed (Once, 2026-11-05 at 09:00 (UTC))."
             ))
@@ -628,14 +643,14 @@ mod tests {
         let mut broken = config;
         broken.scheduler.root = std::path::PathBuf::new();
         let refused = create(
-            &broken,
-            &key,
+            (&broken, &key),
             &ScheduleSpec::Cron {
                 expr: String::from("*/15 * * * *"),
                 tz: String::from("UTC"),
             },
             "x",
             &[],
+            None,
             Timestamp::now(),
         );
         assert!(refused.is_err());

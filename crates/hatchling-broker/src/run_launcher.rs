@@ -479,6 +479,7 @@ pub(crate) fn scoped_config_with(
         },
         // In that of the chat whose message it answers (WO-078).
         side_chat: request.side.clone().filter(|_| request.chat),
+        asked_in: request.side.clone(),
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
         ..SchedulerConfig::disabled()
@@ -2600,8 +2601,13 @@ mod tests {
         assert_eq!(side.web.profiles, broker.web.profiles);
         assert_eq!(side.scheduler.library, PathBuf::new());
         assert!(!side.artifacts.enabled());
+        assert_eq!(side.scheduler.asked_in, side.scheduler.side_chat);
+        assert_eq!(main.scheduler.asked_in, None);
+        // A schedule asked for in a side chat runs in none, and what it asks
+        // to do later was asked in that chat too.
         let scheduled = of(false, Some("chat-1"));
         assert_eq!(scheduled.scheduler.side_chat, None);
+        assert_eq!(scheduled.scheduler.asked_in.as_deref(), Some("chat-1"));
     }
 
     /// The Library goes to a chat run, which gives the owner a file with

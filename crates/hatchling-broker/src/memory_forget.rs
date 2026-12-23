@@ -336,7 +336,7 @@ pub fn forget_asked(
                     memory_id = %item.id,
                     "a memory was forgotten at the owner's word"
                 );
-                board(config).tell_owner(&forgot(&item.content));
+                board(config).tell_in(from.chat.as_deref(), &forgot(&item.content));
                 MemoryResult::Forgotten
             }
             Ok(Forgot::Gone) => unasked(NONE_KEPT),
@@ -482,11 +482,12 @@ fn wait(
                 "a forget waits for the owner"
             );
             if from.chat.is_some() {
-                board(config).tell_owner(&format!(
+                let text = format!(
                     "Waiting on your Memory page: forget “{}”? {}",
                     item.content,
                     waits.told()
-                ));
+                );
+                board(config).tell_in(from.chat.as_deref(), &text);
             }
             MemoryResult::Proposed
         }
@@ -651,7 +652,9 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
             }
         }
     };
-    board(config).tell_owner(&told);
+    // Where it was asked (WO-078): the broker's own handle says which.
+    let chat = item.evidence.iter().find_map(|it| it.strip_prefix("chat:"));
+    board(config).tell_in(chat, &told);
 }
 
 /// What the agent forgot that the owner may restore, the newest first, as

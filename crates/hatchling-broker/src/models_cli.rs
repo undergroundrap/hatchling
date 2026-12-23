@@ -127,7 +127,9 @@ pub fn model_of(result: UiActionResult) -> Result<ModelState, String> {
         return Err(String::from("the broker answered with something else"));
     };
     Err(String::from(match reason {
-        ActionRefusal::BadRequest => "there's no server by that name to switch to",
+        ActionRefusal::BadRequest | ActionRefusal::NoSuchChat | ActionRefusal::MainChatOnly => {
+            "there's no server by that name to switch to"
+        }
         ActionRefusal::Unavailable => {
             "Hatchling couldn't switch: its settings don't let it reach that server, or scheduling is off. `sudo hatchling-broker doctor` says which"
         }

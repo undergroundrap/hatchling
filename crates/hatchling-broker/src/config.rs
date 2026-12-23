@@ -209,6 +209,11 @@ pub struct SchedulerConfig {
     /// (WO-078), none for the main chat's and any other run. Never parsed
     /// from the environment: only `scoped_config` sets it.
     pub side_chat: Option<String>,
+    /// For a run's own session only: the side chat it was asked in (WO-078).
+    /// A chat run's is the one it answers; a scheduled run's, the one its
+    /// schedule was asked in, and what it asks to do later is that chat's
+    /// too. Never parsed from the environment: only `scoped_config` sets it.
+    pub asked_in: Option<String>,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -313,6 +318,7 @@ impl SchedulerConfig {
             followup: None,
             subagent_depth: 0,
             side_chat: None,
+            asked_in: None,
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -1530,6 +1536,7 @@ fn parse_scheduler(
         followup: None,
         subagent_depth: 0,
         side_chat: None,
+        asked_in: None,
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,

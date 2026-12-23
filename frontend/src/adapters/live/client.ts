@@ -30,8 +30,12 @@ export interface UiTransport {
 export type CallFrame = Extract<UiResponse, {
     type: 'call';
 }>;
-/** Why Hatchling refused an action. An answer too long to send is a `Reply` of `unknown` instead. */
-export type Refusal = Exclude<ActionRefusal, 'too_big'>;
+/**
+ * Why Hatchling refused an action. An answer too long to send is a `Reply` of
+ * `unknown` instead. The app has only the main chat (WO-078), so a refusal about
+ * another is read as one of a request it shouldn't have made.
+ */
+export type Refusal = Exclude<ActionRefusal, 'too_big' | 'no_such_chat' | 'main_chat_only'>;
 /** What Hatchling answered an action with. */
 export type Answer = Exclude<UiActionResult, {
     readonly result: 'refused';
@@ -81,7 +85,8 @@ function reply(result: UiActionResult): Reply {
         return { kind: 'answered', result };
     if (result.reason === 'too_big')
         return { kind: 'unknown', detail: TOO_BIG, tooLong: true };
-    return { kind: 'answered', result: { result: 'refused', reason: result.reason } };
+    const reason = result.reason === 'no_such_chat' || result.reason === 'main_chat_only' ? 'bad_request' : result.reason;
+    return { kind: 'answered', result: { result: 'refused', reason } };
 }
 /** What Hatchling's host says of the vault: nothing, on a page it didn't serve. */
 export type HostState = 'locked' | 'unlocked' | 'no-host';

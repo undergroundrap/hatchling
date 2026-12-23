@@ -144,6 +144,48 @@ fn kept_before(config: &Config, count: usize, record: &KeptRecord, tag: &str) {
     }
 }
 
+/// The owner is told of a memory in the side chat it was kept from, with the
+/// link to forget it (WO-078), and in the main chat once that one's gone.
+#[test]
+fn a_memory_kept_in_a_side_chat_is_told_there() {
+    let (config, dir) = broker("side-chat");
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    let board = board(&config);
+    board.attach(Arc::clone(&bus));
+    let id = format!("chat-{}", "0a".repeat(32));
+    board.chat_opened(&id);
+    let from = || ProposedIn {
+        chat: Some(id.clone()),
+        ..in_chat()
+    };
+    let keep = |words: &str| {
+        let asked = Asked::about_owner(words);
+        kept_as(&propose_in(&config, None, "task-a", &asked, from(), true))
+    };
+    let first = keep("They live in Bath.");
+    board.forget_chat(&id);
+    let second = keep("Their cat is Pip.");
+    let told: Vec<_> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.remembered))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (id, Some(format!("user/{first}"))),
+            (String::from("local"), Some(format!("user/{second}"))),
+        ]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A memory kept automatically with a description: the owner is told what
 /// later runs see in its place in their index, as they approve nothing of
 /// it (#1107). So is one that replaces another. A correction whose words

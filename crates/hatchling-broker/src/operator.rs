@@ -475,7 +475,10 @@ mod tests {
                 text: String::from("hi"),
             },
         };
-        let subscribe = UiRequest::Subscribe { after_seq: None };
+        let subscribe = UiRequest::Subscribe {
+            after_seq: None,
+            side_chats: false,
+        };
         for after in [
             serde_json::to_value(&action).unwrap(),
             serde_json::to_value(&subscribe).unwrap(),

@@ -1520,7 +1520,7 @@ fn follow<R: Run, K: Keeps>(
             (false, None) => chats.push(make(&side)),
             (false, Some(_)) => {}
             (true, Some(at)) if chats.get(at).is_some_and(|it| it.chat.is_running()) => {
-                let _ = crate::follow_ups::stop(&side.hub);
+                sides.stop(&side);
             }
             (true, at) => {
                 // Let go first: nothing of it is kept after it's removed.
@@ -5225,7 +5225,7 @@ mod tests {
         bus.after(None)
             .into_iter()
             .filter_map(|event| {
-                if let UiEventBody::AgentStatus { state, detail } = event.body {
+                if let UiEventBody::AgentStatus { state, detail, .. } = event.body {
                     Some((state == AgentState::Working).then_some(detail))
                 } else {
                     None

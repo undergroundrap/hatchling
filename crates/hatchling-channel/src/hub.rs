@@ -89,10 +89,19 @@ pub enum IngressEvent {
 /// Delivers one reply, cleared by the output gate, to the ingress client.
 pub type Sink = Box<dyn FnMut(&Cleared) -> Result<(), Error> + Send>;
 
-/// Told the message being answered, by its text, each time that changes:
-/// none once nothing is. It's called with the hub locked, so it mustn't call
-/// the hub.
-pub type Watcher = Box<dyn Fn(Option<&str>) + Send>;
+/// The message being answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Now<'a> {
+    /// What it says.
+    pub text: &'a str,
+    /// Whether it was taken, for a run to answer. One that wasn't is the
+    /// next that will be, and may wait for another chat's run (WO-078).
+    pub taken: bool,
+}
+
+/// Told the message being answered each time that changes: none once
+/// nothing is. It's called with the hub locked, so it mustn't call the hub.
+pub type Watcher = Box<dyn Fn(Option<Now<'_>>) + Send>;
 
 /// The broker's word that it answers what's queued with runs, for as long
 /// as this is kept ([`LocalHub::answers`]).
@@ -161,8 +170,9 @@ struct HubState {
     /// The message being answered now, from when it's taken until what was
     /// started for it is over.
     answering: Option<String>,
-    /// What the watcher was last told.
-    told: Option<String>,
+    /// What the watcher was last told: the message, and whether it was
+    /// taken.
+    told: Option<(String, bool)>,
     watcher: Option<Watcher>,
 }
 
@@ -192,22 +202,34 @@ impl HubState {
     /// What is being answered: the message taken, or the first that waits
     /// for a run to take it, so between a message and its run, and between
     /// two runs, it's not none.
-    fn now(&self) -> Option<&String> {
+    fn now(&self) -> Option<Now<'_>> {
         let next = self.inbound.front().filter(|_| self.answers);
-        self.answering
-            .as_ref()
-            .or_else(|| next.map(|(message, _)| &message.text))
+        let taken = self
+            .answering
+            .as_deref()
+            .map(|text| Now { text, taken: true });
+        taken.or_else(|| {
+            next.map(|(message, _)| Now {
+                text: &message.text,
+                taken: false,
+            })
+        })
     }
 
     /// Tells the watcher what is being answered, if that changed.
     fn tell(&mut self) {
         let now = self.now();
-        if now != self.told.as_ref() {
-            let now = now.cloned();
+        let before = self.told.as_ref();
+        if now
+            != before.map(|(text, taken)| Now {
+                text,
+                taken: *taken,
+            })
+        {
             if let Some(watcher) = &self.watcher {
-                watcher(now.as_deref());
+                watcher(now);
             }
-            self.told = now;
+            self.told = now.map(|now| (now.text.to_owned(), now.taken));
         }
     }
 
@@ -514,9 +536,10 @@ impl LocalHub {
     /// any earlier one, and at once of what is now, if only that nothing is.
     pub fn watch(&self, watcher: Watcher) {
         let mut state = self.state();
-        let now = state.now().cloned();
-        watcher(now.as_deref());
-        state.told = now;
+        let now = state.now();
+        watcher(now);
+        let told = now.map(|now| (now.text.to_owned(), now.taken));
+        state.told = told;
         state.watcher = Some(watcher);
     }
 
@@ -1006,10 +1029,15 @@ mod tests {
         let told = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&told);
         hub.watch(Box::new(move |now| {
-            kept.lock().unwrap().push(now.map(str::to_owned));
+            kept.lock().unwrap().push(now.map(said));
         }));
         assert_eq!(heard(&told), [None], "told at once that nothing is");
         (hub, told)
+    }
+
+    /// `now` as these tests say it: what waits to be taken ends in dots.
+    fn said(now: Now<'_>) -> String {
+        format!("{}{}", now.text, if now.taken { "" } else { "..." })
     }
 
     /// What `told` holds, taken.
@@ -1028,15 +1056,17 @@ mod tests {
         let _ = hub.inject(msg("two"));
         hub.tell_queued();
         hub.tell_queued();
-        assert_eq!(heard(&told), [Some(String::from("one"))], "once");
+        assert_eq!(heard(&told), [Some(String::from("one..."))], "once");
         assert!(hub.take_in_conversation().is_some());
+        assert_eq!(heard(&told), [Some(String::from("one"))], "it's taken");
         hub.set_fallback(Box::new(|_| Ok(())));
         hub.deliver(&msg("something else"), "s").unwrap();
         assert_eq!(heard(&told), [None::<String>; 0], "it still is");
         // The next that waits follows with nothing between them.
         hub.answered();
-        assert_eq!(heard(&told), [Some(String::from("two"))]);
+        assert_eq!(heard(&told), [Some(String::from("two..."))]);
         assert!(hub.take_in_conversation().is_some());
+        assert_eq!(heard(&told), [Some(String::from("two"))]);
         hub.answered();
         hub.answered();
         assert_eq!(heard(&told), [None]);
@@ -1054,7 +1084,7 @@ mod tests {
         hub.tell_queued();
         assert_eq!(heard(&told), [None::<String>; 0]);
         let answers = hub.answers();
-        assert_eq!(heard(&told), [Some(String::from("alone"))]);
+        assert_eq!(heard(&told), [Some(String::from("alone..."))]);
         assert!(hub.take().is_some());
         assert_eq!(heard(&told), [None], "a session has it");
         let _ = hub.inject(msg("taken"));
@@ -1077,9 +1107,9 @@ mod tests {
             let _ = hub.inject(msg("one"));
             let (now, told) = std::sync::mpsc::channel();
             hub.watch(Box::new(move |text| {
-                let _ = now.send(text.map(str::to_owned));
+                let _ = now.send(text.map(said));
             }));
-            assert_eq!(told.try_recv(), Ok(Some(String::from("one"))));
+            assert_eq!(told.try_recv(), Ok(Some(String::from("one..."))));
             if ends {
                 drop(answers);
             } else {
@@ -1099,7 +1129,7 @@ mod tests {
         for _ in 0..2 {
             let (now, told) = std::sync::mpsc::channel();
             hub.watch(Box::new(move |text| {
-                let _ = now.send(text.map(str::to_owned));
+                let _ = now.send(text.map(said));
             }));
             assert_eq!(told.try_recv(), Ok(Some(String::from("one"))));
             assert!(told.try_recv().is_err());
@@ -1765,7 +1795,7 @@ mod tests {
         let beside = hub.beside();
         let _ = hub.inject(msg("waits"));
         hub.tell_queued();
-        assert_eq!(heard(&told), [Some(String::from("waits"))]);
+        assert_eq!(heard(&told), [Some(String::from("waits..."))]);
         assert!(!hub.is_closed());
         hub.close();
         assert!(hub.is_closed() && !beside.is_closed());

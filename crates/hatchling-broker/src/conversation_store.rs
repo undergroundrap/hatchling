@@ -1506,6 +1506,21 @@ impl<'k> ConversationStore<'k> {
         self.start_over(start, Self::forget_unseen)
     }
 
+    /// [`Self::start_new`], of the side chat whose messages wait in `hub`
+    /// (WO-078): not one that was deleted, of which nothing is kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start_new`], and when the chat is gone.
+    pub fn start_new_in(&self, hub: &LocalHub, start: impl FnOnce()) -> Result<(), String> {
+        self.start_over(start, |vault| {
+            if hub.is_closed() {
+                return Err(String::from("the chat was deleted"));
+            }
+            Self::forget_unseen(vault)
+        })
+    }
+
     /// [`Self::start_new`], `unseen` saying what becomes of what no app was
     /// sent yet.
     fn start_over(
@@ -1713,24 +1728,59 @@ pub fn show(bus: &Bus, resumed: &Resumed) {
     unseen::show_at_start(bus);
 }
 
+/// Shows the app what was kept across a restart of `side`, a side chat, there
+/// (WO-078), as [`show`] does the main one's.
+pub(crate) fn show_side(bus: &Bus, side: &side::Side) {
+    let on = On {
+        bus,
+        chat: &side.id,
+    };
+    let at = side.start.as_ref();
+    show_with(on, &at.resumed, &at.runs);
+    show_unanswered(on, at.unanswered.as_ref(), at.interrupted.as_ref());
+    show_waited(on, at.waited.as_ref());
+}
+
+/// Where what was kept is shown: a chat, on the stream. The main one, unless
+/// it's said which.
+#[derive(Clone, Copy)]
+struct On<'a> {
+    bus: &'a Bus,
+    chat: &'a str,
+}
+
+impl<'a> From<&'a Bus> for On<'a> {
+    fn from(bus: &'a Bus) -> Self {
+        Self {
+            bus,
+            chat: crate::api_ops::LOCAL_CHAT,
+        }
+    }
+}
+
 /// Shows the app the owner's messages left unanswered, as they were sent,
 /// each under a notice that says so: those of `before`, stops before the
 /// last (#1270), then the one the run of `interrupted` never finished
 /// answering (WO-044).
-fn show_unanswered(bus: &Bus, before: Option<&Waited>, interrupted: Option<&Interrupted>) {
+fn show_unanswered<'a>(
+    on: impl Into<On<'a>>,
+    before: Option<&Waited>,
+    interrupted: Option<&Interrupted>,
+) {
+    let on = on.into();
     if let Some(before) = before {
-        said_on(bus, ChatAuthor::System, &not_answered_before(before), None);
+        said_on(on, ChatAuthor::System, &not_answered_before(before), None);
         for said in &before.said {
-            said_on(bus, ChatAuthor::User, said, None);
+            said_on(on, ChatAuthor::User, said, None);
         }
     }
     if let Some(interrupted) = interrupted {
-        said_on(bus, ChatAuthor::System, &not_answered(interrupted), None);
+        said_on(on, ChatAuthor::System, &not_answered(interrupted), None);
         for said in std::iter::once(&interrupted.said)
             .chain(&interrupted.given)
             .filter(|said| !said.is_empty())
         {
-            said_on(bus, ChatAuthor::User, said, None);
+            said_on(on, ChatAuthor::User, said, None);
         }
     }
 }
@@ -1738,24 +1788,25 @@ fn show_unanswered(bus: &Bus, before: Option<&Waited>, interrupted: Option<&Inte
 /// Shows the app `waited`, the owner's messages that waited their turn
 /// when Hatchling stopped, under a notice that says so (#1193): after the
 /// messages runs never finished answering.
-fn show_waited(bus: &Bus, waited: Option<&Waited>) {
+fn show_waited<'a>(on: impl Into<On<'a>>, waited: Option<&Waited>) {
     if let Some(waited) = waited {
-        said_on(bus, ChatAuthor::System, &not_taken(waited), None);
+        let on = on.into();
+        said_on(on, ChatAuthor::System, &not_taken(waited), None);
         for said in &waited.said {
-            said_on(bus, ChatAuthor::User, said, None);
+            said_on(on, ChatAuthor::User, said, None);
         }
     }
 }
 
-/// Shows the app `text`, said by `author` on the local chat, with the run
-/// that said it if one did.
-fn said_on(bus: &Bus, author: ChatAuthor, text: &str, run: Option<&String>) {
+/// Shows the app `text`, said by `author` in the chat `on`, with the run that
+/// said it if one did.
+fn said_on(on: On<'_>, author: ChatAuthor, text: &str, run: Option<&String>) {
     match crate::approval::random_hex("msg-") {
         Ok(message_id) => {
-            bus.push(
+            on.bus.push(
                 Timestamp::now().to_string(),
                 UiEventBody::ChatMessage(ChatMessage {
-                    chat_id: String::from(crate::api_ops::LOCAL_CHAT),
+                    chat_id: on.chat.to_owned(),
                     message_id,
                     author,
                     run: run.filter(|run| !run.is_empty()).cloned(),
@@ -1773,9 +1824,10 @@ fn said_on(bus: &Bus, author: ChatAuthor, text: &str, run: Option<&String>) {
 /// [`show`], each exchange's answer said with the run that answered it,
 /// as `runs` says them in order: what the chat draws its cards under
 /// (WO-043).
-fn show_with(bus: &Bus, resumed: &Resumed, runs: &[String]) {
+fn show_with<'a>(on: impl Into<On<'a>>, resumed: &Resumed, runs: &[String]) {
+    let on = on.into();
     let push = |author: ChatAuthor, text: &str, run: Option<&String>| {
-        said_on(bus, author, text, run);
+        said_on(on, author, text, run);
     };
     match resumed {
         Resumed::Kept(kept) => {

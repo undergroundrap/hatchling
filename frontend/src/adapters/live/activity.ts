@@ -458,6 +458,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     manage_suggestions: 'Managed the Ideas page',
     manage_review: 'Managed the Review page',
     manage_runs: 'Read what a run’s model saw',
+    manage_chats: 'Managed your chats',
     manage_goals: 'Managed your goals',
     manage_memory: 'Managed your memory',
     manage_skills: 'Managed your skills',

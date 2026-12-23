@@ -28,6 +28,7 @@ use hatchling_vault::OpensStores;
 use zeroize::Zeroizing;
 
 use crate::cell::cgroup_parent;
+use crate::conversation_store::side::SideChats;
 use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::environment as env;
 use crate::held_check::HeldHit;
@@ -231,6 +232,11 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
         );
         Agents::Cell(cell)
     };
+    let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
+    // The owner's side chats (WO-078): read before the app or a run is
+    // served any.
+    let sides = hub.map(|hub| SideChats::at_start(config, &key, hub));
+    let sides = sides.as_ref();
     std::thread::scope(|scope| {
         // The gate's rules borrow the keys on a thread of their own
         // (see `crate::output_gate`): the gate only queues work for them.
@@ -245,9 +251,8 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             scope.spawn(move || operator.serve());
         }
         if let Some(api) = &api {
-            let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
             let key = &key;
-            scope.spawn(move || api.serve(config, key, skills, hub));
+            scope.spawn(move || api.serve(config, key, skills, hub, sides));
             // The worker that runs what the owner approves in the app
             // (WO-027): approvals come only from the owner's sockets, so
             // it runs beside them.
@@ -260,7 +265,7 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             config,
             &key,
             skills,
-            ingress.as_ref(),
+            (ingress.as_ref(), sides),
             devices.as_ref(),
         )
     })
@@ -430,12 +435,14 @@ pub fn serve_forever(
     ingress: Option<&crate::ingress::Ingress>,
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    let sides = hub.map(|hub| SideChats::at_start(config, key, hub));
     serve_agents(
         Agents::Listener(listener),
         config,
         key,
         skills,
-        ingress,
+        (ingress, sides.as_ref()),
         devices,
     )
 }
@@ -455,7 +462,16 @@ pub fn serve_cell_forever(
     ingress: Option<&crate::ingress::Ingress>,
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
-    serve_agents(Agents::Cell(cell), config, key, skills, ingress, devices)
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    let sides = hub.map(|hub| SideChats::at_start(config, key, hub));
+    serve_agents(
+        Agents::Cell(cell),
+        config,
+        key,
+        skills,
+        (ingress, sides.as_ref()),
+        devices,
+    )
 }
 
 /// Serves `agents`, and everything beside them, forever.
@@ -464,7 +480,7 @@ fn serve_agents(
     config: &Config,
     key: &dyn OpensStores,
     skills: &Skills,
-    ingress: Option<&crate::ingress::Ingress>,
+    (ingress, sides): (Option<&crate::ingress::Ingress>, Option<&SideChats<'_>>),
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
     // Scoped threads, not detached: the `&dyn OpensStores` borrow crosses
@@ -473,10 +489,6 @@ fn serve_agents(
     // The scope never exits: the accept loop diverges.
     let slots = crate::connections::ConnectionSlots::new(config.max_connections);
     let hub = ingress.map(crate::ingress::Ingress::hub);
-    // The owner's side chats (WO-078): there's no way to open one yet.
-    let sides =
-        hub.map(|hub| crate::conversation_store::side::SideChats::at_start(config, key, hub));
-    let sides = sides.as_ref();
     std::thread::scope(|scope| {
         // The trust-roots watcher: rotation without a restart (see
         // `crate::trust_roots`). It returns at once when skills are off.
@@ -977,6 +989,10 @@ fn serve_session(
         hub,
         scope: &gate_scope,
     });
+    // What a side chat's run asks its owner is asked there (WO-078).
+    let side_chat = config.scheduler.side_chat.as_deref();
+    let _asks_in =
+        side_chat.map(|chat| crate::approval_board::board(config).of_chat(&gate_scope, chat));
     // The channel registry: one endpoint per configured channel, owned
     // by this session, with the channel accounts' secrets loaded from
     // the sealed vault into it. Unknown ids, or accounts that
@@ -1013,7 +1029,8 @@ fn serve_session(
     // The session's browser (WO-029): started on its first page, closed
     // when the session ends.
     let mut browser = crate::browser_ops::BrowserSession::new(crate::browser_ops::configured())
-        .with_board(crate::browser_board::board(config));
+        .with_board(crate::browser_board::board(config))
+        .in_chat(config.scheduler.side_chat.clone());
     // The session's commands in the Room: named here, and stopped when
     // the session ends.
     // It hands the owner a file only as the broker's own run, named by
@@ -3025,7 +3042,7 @@ mod gate_scope_tests {
         bus.after(None)
             .into_iter()
             .filter_map(|event| {
-                if let UiEventBody::MessagesJoined { count } = &event.body {
+                if let UiEventBody::MessagesJoined { count, .. } = &event.body {
                     Some(format!("joined {count}"))
                 } else if matches!(event.body, UiEventBody::AgentStep { .. }) {
                     Some(String::from("step"))

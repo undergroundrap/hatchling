@@ -249,6 +249,8 @@ fn a_held_message_isnt_pushed_off_the_stream() {
     let idle = || UiEventBody::AgentStatus {
         state: hatchling_core::ui::AgentState::Idle,
         detail: String::new(),
+        chat_id: None,
+        waits_for: None,
     };
     let bus = Bus::starting_at(0);
     bus.push(String::new(), idle());

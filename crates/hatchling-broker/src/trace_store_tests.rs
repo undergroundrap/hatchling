@@ -376,7 +376,7 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     // the owner: in `owned`, past its refusal of anyone else.
     let api = shipped("api_ops.rs");
     assert_eq!(api.matches("trace_store::").count(), 2);
-    assert!(api.contains(".forget_chat_before(LOCAL_CHAT"));
+    assert!(api.contains(".forget_chat_before(chat_id, now)"));
     assert!(api.contains("UiAction::ManageRuns { op } => self.owned(owns, Owned::Runs(op)),"));
     let owned = api
         .split("fn owned(&self, owner: bool, what: Owned<'_>)")

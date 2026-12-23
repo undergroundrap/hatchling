@@ -57,7 +57,17 @@ pub mod call_ops;
 pub mod cell;
 pub use cell::{CellConfig, CellHandle, CellIds, CellLimits, ScheduledRun, SpeechPart, spawn_cell};
 pub mod channel;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_ops;
 pub mod chat_run;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a private module's own; `pub` would trip `unreachable_pub`"
+)]
+mod chat_status;
 pub mod cli;
 pub mod conversation_store;
 pub mod conversation_taint;

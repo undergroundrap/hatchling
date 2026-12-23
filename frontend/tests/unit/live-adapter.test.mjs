@@ -1916,6 +1916,12 @@ test('the client: answers match their requests, a stray answer is dropped, a wai
     const refused = client.request('r3', action);
     answer(transport, 'r3', { result: 'refused', reason: 'unavailable' });
     assert.deepEqual(await refused, { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } });
+    // Side chats have no view yet (WO-078): a refusal about one is a request not to make.
+    for (const [id, reason] of [['r4', 'no_such_chat'], ['r5', 'main_chat_only']]) {
+        const elsewhere = client.request(id, action);
+        answer(transport, id, { result: 'refused', reason });
+        assert.deepEqual(await elsewhere, { kind: 'answered', result: { result: 'refused', reason: 'bad_request' } });
+    }
     replay(transport, SAMPLE_EVENTS.slice(0, 2));
     assert.deepEqual(events, [1, 2]);
     assert.equal(client.decision('none'), undefined);

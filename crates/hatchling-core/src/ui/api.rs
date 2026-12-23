@@ -95,6 +95,9 @@ pub enum ApiRequest {
     ManageProfiles,
     /// [`UiAction::ManageSignIns`].
     ManageSignIns,
+    /// [`UiAction::ManageChats`] (v50): which chat, or what it's called, is
+    /// never recorded.
+    ManageChats,
     /// [`UiAction::ManageGoals`].
     ManageGoals,
     /// [`UiAction::ManageMemory`].
@@ -201,6 +204,7 @@ impl ApiRequest {
             UiAction::KeepSignedIn { .. } => Self::KeepSignedIn,
             UiAction::ManageProfiles { .. } => Self::ManageProfiles,
             UiAction::ManageSignIns { .. } => Self::ManageSignIns,
+            UiAction::ManageChats { .. } => Self::ManageChats,
             UiAction::ManageGoals { .. } => Self::ManageGoals,
             UiAction::ManageMemory { .. } => Self::ManageMemory,
             UiAction::ManageSkills { .. } => Self::ManageSkills,
@@ -292,7 +296,10 @@ mod tests {
                 ApiRequest::Hello,
             ),
             (
-                UiRequest::Subscribe { after_seq: None },
+                UiRequest::Subscribe {
+                    after_seq: None,
+                    side_chats: false,
+                },
                 ApiRequest::Subscribe,
             ),
             (
@@ -411,6 +418,12 @@ mod tests {
                     op: crate::ui::SignInOp::List,
                 }),
                 ApiRequest::ManageSignIns,
+            ),
+            (
+                action(UiAction::ManageChats {
+                    op: crate::ui::SideChatOp::List,
+                }),
+                ApiRequest::ManageChats,
             ),
             (
                 action(UiAction::ManageGoals {

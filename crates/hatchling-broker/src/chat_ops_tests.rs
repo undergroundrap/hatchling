@@ -1,0 +1,821 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use hatchling_channel::{ChannelId, Message, OutputGate, SenderId};
+use hatchling_core::ui::{
+    ActionRefusal, ApiOutcome, ChatAuthor, ConfirmationRequest, Decision, UiAction, UiActionResult,
+};
+use hatchling_core::{ScheduleGrant, ScheduleSpec};
+use hatchling_scheduler::{Schedule, Store as _};
+use hatchling_vault::MasterKey;
+
+use super::*;
+use crate::Config;
+use crate::api_auth::Caller;
+use crate::api_ops::{Ops, Replies, keep_for_the_app};
+use crate::approval_board::board;
+use crate::approvals::State;
+use crate::conversation_store::ConversationStore;
+use crate::conversation_store::tests::kept;
+use crate::schedule_ops::{SealedScheduleStore, held_grants};
+use crate::skills::Skills;
+use hatchling_channel::LocalHub;
+
+/// A broker with an app attached: the owner's chats, and what reaches them.
+struct World<'a> {
+    config: &'a Config,
+    key: &'a MasterKey,
+    skills: &'a Skills,
+    hub: &'a LocalHub,
+    sides: &'a SideChats<'a>,
+    bus: Arc<Bus>,
+    ops: Ops<'a>,
+}
+
+/// Has `act` use a broker that just started, named `name`, with `config`'s
+/// settings changed by `set` first.
+fn world_set(name: &str, set: impl FnOnce(&mut Config), act: impl FnOnce(&World<'_>)) {
+    let (mut config, scratch, key) = kept(name);
+    // Its own board and stream, which are found by it.
+    config.vault.root = scratch.0.join("vault");
+    set(&mut config);
+    let skills = Skills::load(&crate::SkillConfig::disabled()).unwrap();
+    let hub = LocalHub::new(OutputGate::disabled());
+    let sides = SideChats::at_start(&config, &key, &hub);
+    let bus = Arc::new(Bus::starting_at(1));
+    keep_for_the_app(&hub, &bus);
+    board(&config).attach(Arc::clone(&bus));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
+    act(&World {
+        config: &config,
+        key: &key,
+        skills: &skills,
+        hub: &hub,
+        sides: &sides,
+        bus,
+        ops: ops.with_sides(Some(&sides)),
+    });
+}
+
+fn world(name: &str, act: impl FnOnce(&World<'_>)) {
+    world_set(name, |_| {}, act);
+}
+
+const fn refused(reason: ActionRefusal) -> UiActionResult {
+    UiActionResult::Refused { reason }
+}
+
+fn text(chat_id: &str, text: &str) -> UiAction {
+    UiAction::SendMessage {
+        chat_id: chat_id.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+impl World<'_> {
+    /// What the owner is answered.
+    fn does(&self, action: &UiAction) -> UiActionResult {
+        let owner = Caller::new(String::from("uid 1000"), held_grants(self.config));
+        self.does_as(&owner, action)
+    }
+
+    fn does_as(&self, caller: &Caller, action: &UiAction) -> UiActionResult {
+        let (result, outcome) = self.ops.handle(caller, action, &mut Replies::default());
+        let turned_away = matches!(result, UiActionResult::Refused { .. });
+        assert_eq!(outcome == ApiOutcome::Refused, turned_away, "{result:?}");
+        result
+    }
+
+    fn chats(&self, op: SideChatOp) -> SideChatResult {
+        let UiActionResult::Chats { outcome } = self.does(&UiAction::ManageChats { op }) else {
+            unreachable!("the owner is turned away")
+        };
+        outcome
+    }
+
+    /// Why `op` isn't done, and what the owner is told.
+    fn why_not(&self, op: SideChatOp) -> (SideChatRefusal, String) {
+        let SideChatResult::Refused { reason, said } = self.chats(op) else {
+            unreachable!("it was done")
+        };
+        (reason, said)
+    }
+
+    fn open(&self, title: &str) -> String {
+        let title = title.to_owned();
+        let SideChatResult::Opened { chat } = self.chats(SideChatOp::Open { title }) else {
+            unreachable!("none is opened")
+        };
+        chat.chat_id
+    }
+
+    fn delete(&self, id: &str) {
+        let chat_id = id.to_owned();
+        let gone = SideChatResult::Deleted {
+            chat_id: chat_id.clone(),
+        };
+        assert_eq!(self.chats(SideChatOp::Delete { chat_id }), gone);
+    }
+
+    fn listed(&self) -> Vec<(String, String)> {
+        let SideChatResult::Listed { chats } = self.chats(SideChatOp::List) else {
+            unreachable!("the list isn't given")
+        };
+        let of = |chat: SideChatView| (chat.chat_id, chat.title);
+        chats.into_iter().map(of).collect()
+    }
+
+    fn sends(&self, id: &str, said: &str) {
+        let sent = self.does(&text(id, said));
+        assert!(
+            matches!(sent, UiActionResult::MessageAccepted { .. }),
+            "{sent:?}"
+        );
+    }
+
+    /// Everything on the stream, as it's written to an app that's sent all.
+    fn on_the_stream(&self) -> String {
+        serde_json::to_string(&self.bus.after(None)).unwrap()
+    }
+
+    /// Each message on the stream, and its chat.
+    fn said(&self) -> Vec<(String, ChatAuthor, String)> {
+        let events = self.bus.after(None).into_iter();
+        events
+            .filter_map(|event| {
+                if let UiEventBody::ChatMessage(it) = event.body {
+                    Some((it.chat_id, it.author, it.text))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The cards the owner was shown.
+    fn cards(&self) -> Vec<ConfirmationRequest> {
+        let events = self.bus.after(None).into_iter();
+        events
+            .filter_map(|event| {
+                if let UiEventBody::Confirmation(card) = event.body {
+                    Some(card)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Has the session of `task` ask to schedule `what`: its card's id.
+    fn asks_to_schedule(&self, task: &str, what: &str) -> String {
+        let daily = ScheduleSpec::Cron {
+            expr: String::from("0 9 * * *"),
+            tz: String::from("UTC"),
+        };
+        let asked = board(self.config).propose_schedule(
+            &daily,
+            what,
+            &[posts()],
+            "every day at 9:00",
+            task,
+            now(),
+        );
+        asked.unwrap().id
+    }
+
+    fn approves(&self, id: &str) {
+        let board = board(self.config);
+        let asked = board.approvals().get(id).unwrap();
+        let yes = Decision::Approve;
+        let decided = board.decide(id, asked.revision, &asked.digest, yes, now());
+        assert_eq!(decided, Ok(State::Approved));
+    }
+
+    /// The approvals worker's next step: what the owner was told, if it had
+    /// anything to do.
+    fn works(&self) -> Option<String> {
+        crate::approval_board::run_next(
+            self.config,
+            self.key,
+            self.skills,
+            Some(self.hub),
+            Duration::ZERO,
+        )
+    }
+
+    fn schedules(&self) -> Vec<Schedule> {
+        SealedScheduleStore::new(&self.config.scheduler.root, self.key)
+            .load()
+            .unwrap()
+    }
+
+    /// The names of what's kept of the side chat `id`.
+    fn left_of(&self, id: &str) -> Vec<String> {
+        let kept = std::fs::read_dir(&self.config.scheduler.conversation).unwrap();
+        let names = kept.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.contains(id)).collect()
+    }
+}
+
+fn now() -> i64 {
+    Timestamp::now().as_second()
+}
+
+fn posts() -> ScheduleGrant {
+    ScheduleGrant::ChannelSend {
+        channel: String::from("local"),
+    }
+}
+
+/// The owner opens a chat, names it again and deletes it, by the actions
+/// that say so. Every app is told each time that the list changed, and what
+/// a chat is called is on the stream nowhere.
+#[test]
+fn the_owner_opens_names_and_deletes_a_side_chat() {
+    world("ops-actions", |world| {
+        assert_eq!(world.listed(), []);
+        let (taxes, trip) = (world.open(" Taxes "), world.open("Trip"));
+        assert_ne!(taxes, trip);
+        let named = |id: &str, title: &str| (id.to_owned(), title.to_owned());
+        assert_eq!(
+            world.listed(),
+            [named(&taxes, "Taxes"), named(&trip, "Trip")]
+        );
+        let renamed = world.chats(SideChatOp::Rename {
+            chat_id: taxes.clone(),
+            title: String::from("Taxes 2026"),
+        });
+        let SideChatResult::Renamed { chat } = renamed else {
+            unreachable!("not renamed")
+        };
+        assert_eq!(
+            (chat.chat_id.as_str(), chat.title.as_str()),
+            (&*taxes, "Taxes 2026")
+        );
+        assert!(chat.opened_at > 1_700_000_000);
+        world.delete(&trip);
+        assert_eq!(world.listed(), [named(&taxes, "Taxes 2026")]);
+        let changed = |event: &&hatchling_core::ui::UiEvent| {
+            matches!(event.body, UiEventBody::ChatsChanged {})
+        };
+        assert_eq!(world.bus.after(None).iter().filter(changed).count(), 4);
+        let stream = world.on_the_stream();
+        assert!(
+            !stream.contains("Taxes") && !stream.contains("Trip"),
+            "{stream}"
+        );
+    });
+}
+
+/// A caller without every grant the owner holds does none of it, and says
+/// nothing in a side chat either: only the owner's own apps do.
+#[test]
+fn a_caller_with_less_than_the_owners_grants_does_nothing_with_chats() {
+    let more = |config: &mut Config| {
+        config.goals.grants.push(crate::GoalsAction::GoalCreate);
+    };
+    world_set("ops-lesser", more, |world| {
+        let id = world.open("Mine");
+        let all = held_grants(world.config);
+        let less = all.iter().take(1).cloned().collect();
+        assert!(all.len() > 1);
+        let chat_id = || id.clone();
+        for caller in [
+            Caller::new(String::from("less"), less),
+            Caller::new(String::from("none"), std::collections::BTreeSet::new()),
+        ] {
+            for op in [
+                SideChatOp::List,
+                SideChatOp::Open {
+                    title: String::from("x"),
+                },
+                SideChatOp::Rename {
+                    chat_id: chat_id(),
+                    title: String::from("x"),
+                },
+                SideChatOp::Delete { chat_id: chat_id() },
+            ] {
+                let asked = UiAction::ManageChats { op };
+                assert_eq!(
+                    world.does_as(&caller, &asked),
+                    refused(ActionRefusal::NotGranted)
+                );
+            }
+            for asked in [
+                text(&id, "hello"),
+                UiAction::KeepGoing { chat_id: chat_id() },
+                UiAction::StopRun { chat_id: chat_id() },
+                UiAction::NewConversation {
+                    chat_id: chat_id(),
+                    idea: None,
+                },
+            ] {
+                assert_eq!(
+                    world.does_as(&caller, &asked),
+                    refused(ActionRefusal::NotGranted)
+                );
+            }
+        }
+        assert_eq!(world.listed(), [(id, String::from("Mine"))]);
+        assert_eq!(world.said(), []);
+    });
+}
+
+/// What can't be done is refused by its reason, and in words an owner reads:
+/// the 33rd chat, a name that isn't one, a chat that isn't there, and the
+/// main chat, which is never renamed or deleted.
+#[test]
+fn what_cant_be_done_is_said_in_plain_words() {
+    use SideChatRefusal::{Full, MainChat, Title, Unknown};
+    world("ops-refused", |world| {
+        let why = |op| world.why_not(op);
+        let open = |title: &str| SideChatOp::Open {
+            title: title.to_owned(),
+        };
+        let rename = |chat_id: &str, title: &str| SideChatOp::Rename {
+            chat_id: chat_id.to_owned(),
+            title: title.to_owned(),
+        };
+        let delete = |chat_id: &str| SideChatOp::Delete {
+            chat_id: chat_id.to_owned(),
+        };
+        for op in [rename(LOCAL_CHAT, "x"), delete(LOCAL_CHAT)] {
+            let (reason, said) = why(op);
+            assert_eq!(reason, MainChat);
+            assert!(said.starts_with("The main chat is always there"), "{said}");
+        }
+        let gone = format!("chat-{}", "0".repeat(64));
+        for op in [rename(&gone, "x"), delete(&gone), delete("../index")] {
+            let (reason, said) = why(op);
+            assert_eq!(
+                (reason, said.as_str()),
+                (Unknown, "That chat isn't there any more.")
+            );
+        }
+        for title in ["", "two\nlines", &"x".repeat(61)] {
+            let (reason, said) = why(open(title));
+            assert_eq!(reason, Title);
+            assert_eq!(said, "A chat's name is one line, of 1 to 60 characters.");
+        }
+        let changes = world.bus.after(None).len();
+        let first = world.open("first");
+        for number in 1..32 {
+            world.open(&format!("chat {number}"));
+        }
+        assert_eq!(
+            world.bus.after(None).len(),
+            changes + 32 * 2,
+            "and its status"
+        );
+        let (reason, said) = why(open("one more"));
+        assert_eq!(reason, Full);
+        assert_eq!(
+            said,
+            "You have 32 side chats, as many as there can be. Delete one to open another."
+        );
+        assert_eq!(world.listed().len(), 32);
+        // One deleted makes room, once it's gone.
+        world.delete(&first);
+        world.sides.finish(&first);
+        world.open("one more");
+        assert_eq!(world.listed().len(), 32);
+    });
+}
+
+/// With a list that can't be read, every action on the chats is refused and
+/// says so, and nothing kept is changed; with no conversation kept there's
+/// the main chat alone, and that's said. The main chat works in both.
+#[test]
+fn without_a_list_to_read_the_main_chat_still_works() {
+    let refusal = |world: &World<'_>| {
+        let ops = [
+            SideChatOp::List,
+            SideChatOp::Open {
+                title: String::from("x"),
+            },
+        ];
+        ops.map(|op| world.why_not(op))
+    };
+    let none = |config: &mut Config| config.scheduler.conversation = std::path::PathBuf::new();
+    world_set("ops-off", none, |world| {
+        for (reason, said) in refusal(world) {
+            assert_eq!(reason, SideChatRefusal::Off);
+            assert!(
+                said.starts_with("There's only the main chat here"),
+                "{said}"
+            );
+        }
+        world.sends(LOCAL_CHAT, "hello");
+    });
+    world("ops-unread", |world| {
+        world.open("Mine");
+        let store = &world.config.scheduler.conversation;
+        let entry = |dir: &std::path::Path| {
+            let files = std::fs::read_dir(dir).unwrap();
+            let mut names = files.map(|file| file.unwrap().path());
+            names.find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("chats")
+            })
+        };
+        let list = entry(store).unwrap();
+        let sealed = std::fs::read(&list).unwrap();
+        std::fs::write(&list, b"not sealed").unwrap();
+        let again = SideChats::at_start(world.config, world.key, world.hub);
+        let ops = Ops::new(
+            world.config,
+            world.key,
+            world.skills,
+            Some(world.hub),
+            Arc::clone(&world.bus),
+        );
+        let after = World {
+            config: world.config,
+            key: world.key,
+            skills: world.skills,
+            hub: world.hub,
+            sides: &again,
+            bus: Arc::clone(&world.bus),
+            ops: ops.with_sides(Some(&again)),
+        };
+        for (reason, said) in refusal(&after) {
+            assert_eq!(reason, SideChatRefusal::Unreadable);
+            assert!(said.contains("hatchling-broker doctor"), "{said}");
+        }
+        assert_eq!(std::fs::read(&list).unwrap(), b"not sealed");
+        after.sends(LOCAL_CHAT, "hello");
+        let dir = world.config.scheduler.owner_dir();
+        let unread = || crate::conversation_store::side::unread_in(&dir).unwrap();
+        assert!(unread(), "doctor is told");
+        // The chats weren't served at this start, so none is until the next,
+        // whatever the list is by then: at that one they're all there.
+        std::fs::write(&list, sealed).unwrap();
+        for (reason, _) in refusal(&after) {
+            assert_eq!(reason, SideChatRefusal::Unreadable);
+        }
+        let next = SideChats::at_start(world.config, world.key, world.hub);
+        assert!(!unread());
+        assert_eq!((next.list().unwrap().len(), next.all().len()), (1, 1));
+    });
+}
+
+/// A message goes to the chat it names, and is kept waiting there: it's in
+/// no other chat's queue. The reply comes there too, and what one chat waits
+/// for is said by the other's id.
+#[test]
+fn a_message_goes_to_the_chat_it_names() {
+    world("ops-send", |world| {
+        let id = world.open("Mine");
+        let side = world.sides.get(&id).unwrap();
+        // As its loop says, once runs answer there.
+        let _runs = side.hub.answers();
+        world.sends(LOCAL_CHAT, "in main");
+        assert!(world.hub.take_in_conversation().is_some());
+        world.sends(&id, "in mine");
+        assert_eq!(world.hub.waiting(), ["in main"], "in hand");
+        assert_eq!(side.hub.waiting(), ["in mine"]);
+        let of = |chat: Option<&String>| {
+            let store = ConversationStore::of(world.config, world.key).unwrap();
+            let store = store.in_chat(chat.cloned());
+            store.hold_waited().unwrap().map(|waited| waited.said)
+        };
+        assert_eq!(of(Some(&id)), Some(vec![String::from("in mine")]));
+        assert_eq!(of(None), Some(vec![String::from("in main")]));
+        let reply = Message {
+            sender: SenderId(String::from("agent")),
+            channel: ChannelId::local(),
+            text: String::from("answered"),
+        };
+        side.hub.deliver(&reply, "s").unwrap();
+        let main = String::from(LOCAL_CHAT);
+        assert_eq!(
+            world.said(),
+            [
+                (main, ChatAuthor::User, String::from("in main")),
+                (id.clone(), ChatAuthor::User, String::from("in mine")),
+                (id.clone(), ChatAuthor::Agent, String::from("answered")),
+            ]
+        );
+        let waits = world.bus.after(None).into_iter().rev().find_map(|event| {
+            if let UiEventBody::AgentStatus {
+                chat_id: Some(chat),
+                waits_for,
+                detail,
+                ..
+            } = event.body
+            {
+                Some((chat, detail, waits_for))
+            } else {
+                None
+            }
+        });
+        let (chat, detail, waits_for) = waits.unwrap();
+        assert_eq!((chat, detail.as_str()), (id, "in mine"));
+        assert_eq!(waits_for.as_deref(), Some(LOCAL_CHAT));
+    });
+}
+
+/// What's sent to a chat that was deleted is refused as gone, and to an id no
+/// chat ever has as no request at all; neither reaches another chat.
+#[test]
+fn a_deleted_chat_takes_nothing_more() {
+    world("ops-gone", |world| {
+        let id = world.open("Mine");
+        world.delete(&id);
+        for (chat_id, reason) in [
+            (id.as_str(), ActionRefusal::NoSuchChat),
+            ("chat-1", ActionRefusal::BadRequest),
+            ("", ActionRefusal::BadRequest),
+        ] {
+            let chat_id = || chat_id.to_owned();
+            for asked in [
+                text(&chat_id(), "late"),
+                UiAction::KeepGoing { chat_id: chat_id() },
+                UiAction::StopRun { chat_id: chat_id() },
+                UiAction::NewConversation {
+                    chat_id: chat_id(),
+                    idea: None,
+                },
+                UiAction::BeginFileIn {
+                    chat_id: chat_id(),
+                    name: String::from("a.txt"),
+                    bytes: 1,
+                },
+                UiAction::StartCall {
+                    chat_id: chat_id(),
+                    voice: None,
+                },
+            ] {
+                assert_eq!(world.does(&asked), refused(reason), "{asked:?}");
+            }
+        }
+        assert_eq!(world.said(), []);
+        assert_eq!(world.hub.waiting(), Vec::<String>::new());
+        world.sides.finish(&id);
+        assert_eq!(world.left_of(&id), [""; 0]);
+    });
+}
+
+/// Files, calls and ideas are the main chat's: asked for in another, each is
+/// refused and says so.
+#[test]
+fn what_only_the_main_chat_has_is_refused_in_another() {
+    world("ops-main-only", |world| {
+        let id = world.open("Mine");
+        let chat_id = || id.clone();
+        for asked in [
+            UiAction::BeginFileIn {
+                chat_id: chat_id(),
+                name: String::from("a.txt"),
+                bytes: 1,
+            },
+            UiAction::StartCall {
+                chat_id: chat_id(),
+                voice: None,
+            },
+            UiAction::NewConversation {
+                chat_id: chat_id(),
+                idea: Some(String::from("sg-1")),
+            },
+        ] {
+            assert_eq!(world.does(&asked), refused(ActionRefusal::MainChatOnly));
+        }
+        assert_eq!(world.said(), []);
+    });
+}
+
+/// A new conversation in a side chat is that chat's: it's said there, and the
+/// main chat's goes on. In one being deleted, none starts and nothing is
+/// kept.
+#[test]
+fn a_new_conversation_starts_in_the_chat_it_names() {
+    world("ops-new", |world| {
+        let id = world.open("Mine");
+        let side = world.sides.get(&id).unwrap();
+        let new = UiAction::NewConversation {
+            chat_id: id.clone(),
+            idea: None,
+        };
+        let started = UiActionResult::ConversationStarted {
+            chat_id: id.clone(),
+        };
+        assert_eq!(world.does(&new), started);
+        assert_eq!((side.hub.conversation(), world.hub.conversation()), (1, 0));
+        let said = String::from(crate::api_ops::NEW_CONVERSATION);
+        assert_eq!(world.said(), [(id.clone(), ChatAuthor::System, said)]);
+        assert_ne!(world.left_of(&id), [""; 0]);
+        world.delete(&id);
+        world.sides.finish(&id);
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let store = store.in_chat(Some(id.clone()));
+        assert!(
+            store
+                .start_new_in(&side.hub, || unreachable!("it's gone"))
+                .is_err()
+        );
+        assert_eq!(world.left_of(&id), [""; 0]);
+    });
+}
+
+/// What a side chat's run asks is asked in that chat, and what came of it is
+/// said there. A schedule's card says that it answers in the main chat, and
+/// the schedule keeps which chat asked. What any other session asks is the
+/// main chat's.
+#[test]
+fn a_card_is_the_chats_whose_run_asked() {
+    world("ops-cards", |world| {
+        let id = world.open("Mine");
+        let elsewhere = world.asks_to_schedule("main-task", "Water the plants.");
+        let asks = board(world.config).of_chat("side-task", &id);
+        let asked = world.asks_to_schedule("side-task", "Feed the cat.");
+        drop(asks);
+        let [main, side]: [ConfirmationRequest; 2] = world.cards().try_into().unwrap();
+        assert_eq!(
+            (&main.confirmation_id, &side.confirmation_id),
+            (&elsewhere, &asked)
+        );
+        assert_eq!(main.chat_id.as_deref(), Some(LOCAL_CHAT));
+        assert_eq!(side.chat_id.as_ref(), Some(&id));
+        let says = |card: &ConfirmationRequest| {
+            let mut fields = card.fields.iter();
+            fields.any(|field| field.value == "In your main chat, not in this one.")
+        };
+        assert!(says(&side) && !says(&main));
+        world.approves(&asked);
+        world.approves(&elsewhere);
+        let told = [world.works().unwrap(), world.works().unwrap()];
+        assert!(
+            told.iter().all(|told| told.starts_with("Scheduled: ")),
+            "{told:?}"
+        );
+        let chats: Vec<String> = world.said().into_iter().map(|(chat, ..)| chat).collect();
+        assert_eq!(chats, [id.clone(), String::from(LOCAL_CHAT)]);
+        for schedule in world.schedules() {
+            let asked_in = schedule
+                .asked_in
+                .map(|asked| (asked.chat_id, asked.deleted));
+            let expected = (schedule.task == "Feed the cat.").then(|| (id.clone(), None));
+            assert_eq!(asked_in, expected);
+        }
+        // The next session with that task's name isn't the side chat's.
+        world.asks_to_schedule("side-task", "Something else.");
+        let last = world.cards().pop().unwrap();
+        assert_eq!(last.chat_id.as_deref(), Some(LOCAL_CHAT));
+    });
+}
+
+/// What the broker says of its own accord is said in the chat it's about, and
+/// in the main one when it's of none or of one that was deleted.
+#[test]
+fn a_notice_is_said_in_the_chat_its_about() {
+    world("ops-notice", |world| {
+        let (stays, gone) = (world.open("Stays"), world.open("Gone"));
+        world.delete(&gone);
+        let board = board(world.config);
+        board.tell_in(Some(&stays), "a");
+        board.tell_in(Some(&gone), "b");
+        board.tell_in(Some(LOCAL_CHAT), "c");
+        board.tell_in(None, "d");
+        board.tell_kept_in(Some(&stays), "e", String::from("user/1"));
+        let said: Vec<(String, String)> = world
+            .said()
+            .into_iter()
+            .map(|(chat, author, text)| {
+                assert_eq!(author, ChatAuthor::System);
+                (chat, text)
+            })
+            .collect();
+        let main = || String::from(LOCAL_CHAT);
+        let expected = [
+            (stays.clone(), "a"),
+            (main(), "b"),
+            (main(), "c"),
+            (main(), "d"),
+            (stays, "e"),
+        ]
+        .map(|(chat, text)| (chat, text.to_owned()));
+        assert_eq!(said, expected);
+    });
+}
+
+/// Deleting a chat leaves nothing of it to happen later: its queued message
+/// goes, its run is stopped, what that run asked to do later is held, a card
+/// waiting is taken back, a yes nothing used yet does nothing, and what comes
+/// after is taken back at once. Another chat's all stays. Only that the card
+/// closed is said, and nothing in it is left on the stream or on the disk.
+#[test]
+fn a_deleted_chat_leaves_nothing_to_happen_later() {
+    use crate::held_check::HeldHit;
+    use crate::run_launcher::Stoppable;
+    world("ops-leftovers", |world| {
+        let (gone, stays) = (world.open("Gone"), world.open("Stays"));
+        let side = world.sides.get(&gone).unwrap();
+        world.sends(&gone, "a secret plan");
+        world.sends(&stays, "another's");
+        let cell = "run-000000000000000007841001";
+        crate::follow_ups::began(cell, &side.hub, 0);
+        let hit = HeldHit::default();
+        let _run = Stoppable::new(cell, &hit);
+        let store = SealedScheduleStore::new(&world.config.scheduler.root, world.key);
+        let mut later = daily("sch-later");
+        later.asked_by = Some(cell.to_owned());
+        assert!(store.insert(&later).unwrap());
+        let of_gone = board(world.config).of_chat("t-gone", &gone);
+        let _of_stays = board(world.config).of_chat("t-stays", &stays);
+        let approved = world.asks_to_schedule("t-gone", "Approved.");
+        world.approves(&approved);
+        let waiting = world.asks_to_schedule("t-gone", "Waits.");
+        let others = world.asks_to_schedule("t-stays", "Another's.");
+
+        world.delete(&gone);
+
+        assert!(hit.stopped());
+        let [held]: [Schedule; 1] = world.schedules().try_into().unwrap();
+        assert!(held.ledger.exhausted, "for the owner to let go");
+        assert_eq!(side.hub.waiting(), Vec::<String>::new());
+        let state = |id: &str| board(world.config).approvals().get(id).unwrap().state;
+        assert_eq!(state(&waiting), State::Withdrawn);
+        assert_eq!(state(&approved), State::Withdrawn);
+        assert_eq!(state(&others), State::Pending);
+        assert_eq!(world.works(), None, "and nothing is said of it");
+        // What its run asks as it's stopped.
+        let late = world.asks_to_schedule("t-gone", "Late.");
+        assert_eq!(state(&late), State::Withdrawn);
+        drop(of_gone);
+        assert_eq!(world.schedules().len(), 1);
+        let stream = world.on_the_stream();
+        for left in [gone.as_str(), "secret plan", "Waits.", "Approved.", "Late."] {
+            assert!(!stream.contains(left), "{left} is left: {stream}");
+        }
+        // Bound first: clippy 1.85 takes it for a mistake inside `assert!`.
+        let closed = format!("\"kind\":\"confirmation_closed\",\"confirmation_id\":\"{waiting}\"");
+        assert!(stream.contains(&closed));
+        assert!(stream.contains("another's"));
+        let _ = crate::follow_ups::ended(cell);
+        world.sides.finish(&gone);
+        assert_eq!(world.left_of(&gone), [""; 0]);
+        assert_ne!(world.left_of(&stays), [""; 0]);
+    });
+}
+
+/// A daily schedule `id`, which posts in the main chat.
+fn daily(id: &str) -> Schedule {
+    hatchling_scheduler::validate(
+        id.to_owned(),
+        ScheduleSpec::Cron {
+            expr: String::from("0 9 * * *"),
+            tz: String::from("UTC"),
+        },
+        String::from("Look at the news."),
+        vec![posts()],
+        String::from("local"),
+        &std::iter::once(posts()).collect(),
+        Timestamp::now(),
+    )
+    .unwrap()
+}
+
+/// What was scheduled in a chat goes on once it's deleted, and its answers
+/// say which chat that was, by its last name. No other schedule's do, and
+/// one that's kept whole otherwise is as it was.
+#[test]
+fn a_schedule_of_a_deleted_chat_says_which_it_was() {
+    world("ops-schedule", |world| {
+        let (gone, stays) = (world.open("Old name"), world.open("Stays"));
+        let store = SealedScheduleStore::new(&world.config.scheduler.root, world.key);
+        for (id, chat) in [
+            ("sch-a", Some(&gone)),
+            ("sch-b", Some(&stays)),
+            ("sch-c", None),
+        ] {
+            assert!(store.insert(&daily(id)).unwrap());
+            if let Some(chat) = chat {
+                store.keep_asked_in(id, chat).unwrap();
+            }
+        }
+        let before = world.schedules();
+        world.chats(SideChatOp::Rename {
+            chat_id: gone.clone(),
+            title: String::from("Taxes"),
+        });
+        world.delete(&gone);
+        world.sides.finish(&gone);
+        let answers: Vec<String> = world
+            .schedules()
+            .iter()
+            .map(|schedule| schedule.answer("Done."))
+            .collect();
+        let named = "Asked in a chat you deleted, \u{201c}Taxes\u{201d}.\n\nDone.";
+        assert_eq!(answers, [named, "Done.", "Done."]);
+        let mut after = world.schedules();
+        for schedule in &mut after {
+            if let Some(asked) = &mut schedule.asked_in {
+                asked.deleted = None;
+            }
+        }
+        assert_eq!(after, before);
+    });
+}

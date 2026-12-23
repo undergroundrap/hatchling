@@ -1669,3 +1669,46 @@ fn a_memory_turned_as_its_forget_was_asked_stales_it_and_frees_its_place() {
     ));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What a side chat's run asks to forget is told in that chat (WO-078): what
+/// was forgotten at once, what waits on the Memory page, and what came of it
+/// once the owner said yes there.
+#[test]
+fn a_forget_asked_in_a_side_chat_is_told_there() {
+    let (config, dir, bus) = broker("side-chat", "Please forget my parking spot.");
+    let key = MasterKey::generate().unwrap();
+    let (parking, cat) = (keep(&config, &key, PARKING), keep(&config, &key, CAT));
+    let side = format!("chat-{}", "0b".repeat(32));
+    board(&config).chat_opened(&side);
+    let from = ProposedIn {
+        chat: Some(side.clone()),
+        ..in_chat()
+    };
+    let cell = "run-forget-side";
+    crate::conversation_taint::began(cell, false, false);
+    let given = given(&config);
+    let before = bus.after(None).len();
+    for (id, now) in [(&parking, true), (&cat, false)] {
+        let asked = forget_asked(&config, Some(&key), (cell, true), id, &from, &given);
+        assert_eq!(asked == MemoryResult::Proposed, !now, "{asked:?}");
+    }
+    let _ = crate::conversation_taint::ended(cell);
+    for item in review(&config, &key) {
+        decide(&config, &key, &item, true);
+    }
+    assert_eq!(words(&config), [""; 0]);
+    let chats: Vec<Option<String>> = bus
+        .after(None)
+        .into_iter()
+        .skip(before)
+        .map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some(message.chat_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(chats, [Some(side.clone()), Some(side.clone()), Some(side)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

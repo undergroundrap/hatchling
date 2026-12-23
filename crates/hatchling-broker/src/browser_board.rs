@@ -215,6 +215,15 @@ impl BrowserBoard {
             .is_some()
     }
 
+    /// The browser `session_id`, which begins, is shown in the chat `chat_id`
+    /// (WO-078): the first thing said of it names no chat.
+    pub(crate) fn shown_in(&self, session_id: &str, chat_id: &str) {
+        let bus = self.bus.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bus) = bus.as_ref() {
+            bus.browser_in(session_id, chat_id);
+        }
+    }
+
     /// The browser `session_id`, `browser`, begins, reaching `sites`: the
     /// owner may stop it, and drive it. What its session reads to learn it
     /// was stopped.

@@ -72,6 +72,9 @@ pub(crate) const FILE_OUT_GATE: &str = "file-out-gate";
 /// Said where the operator gave the broker no Library.
 pub(crate) const OFF_HERE: &str = "giving the owner files is off on this install";
 
+/// Said to a side chat's run (WO-078).
+pub(crate) const IN_A_SIDE_CHAT: &str = "this is a side chat, and the owner is given files in the main chat only: ask them to ask for it there";
+
 /// Said to a session that isn't the chat's run.
 pub(crate) const NOT_THE_CHAT: &str = "only a chat's own reply gives the owner a file";
 
@@ -293,6 +296,15 @@ impl<'k> Handing<'k> {
         }
     }
 
+    /// The Library, or why this session gives the owner nothing: what's in
+    /// it is grouped by the main chat's conversations.
+    fn library(&self) -> Result<Library<'k>, &'static str> {
+        if self.config.scheduler.side_chat.is_some() {
+            return Err(IN_A_SIDE_CHAT);
+        }
+        Library::of(self.config, self.keys).ok_or(OFF_HERE)
+    }
+
     /// Whether the run of `cell` is still the chat's, in the conversation
     /// open now: asked before anything is read, and again before anything
     /// is kept or turned off, as the owner may start a new one meanwhile.
@@ -305,8 +317,9 @@ impl<'k> Handing<'k> {
     pub(crate) fn hand(&self, rooms: &dyn Rooms, path: &str) -> RoomResult {
         // What is refused before the file is read is the agent's to hear,
         // and no line of Activity's: nothing crossed.
-        let Some(library) = Library::of(self.config, self.keys) else {
-            return unread(OFF_HERE);
+        let library = match self.library() {
+            Ok(library) => library,
+            Err(why) => return unread(why),
         };
         let Some(cell) = self.cell else {
             return unread(NOT_THE_CHAT);
@@ -394,8 +407,9 @@ impl<'k> Handing<'k> {
     /// Hands over the folder at `path` in the Room's workspace, walked and
     /// read out through `rooms`.
     pub(crate) fn hand_folder(&self, rooms: &dyn Rooms, path: &str) -> RoomResult {
-        let Some(library) = Library::of(self.config, self.keys) else {
-            return unread(OFF_HERE);
+        let library = match self.library() {
+            Ok(library) => library,
+            Err(why) => return unread(why),
         };
         let Some(cell) = self.cell else {
             return unread(NOT_THE_CHAT);

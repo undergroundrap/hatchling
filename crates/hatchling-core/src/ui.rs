@@ -194,7 +194,11 @@ pub use surfaces::{
 /// hold is listed for the owner though it has grants the connection lacks,
 /// with how many, `grants_not_shown`; `manage_schedule`'s `list-held-hooks`,
 /// answered `held-hooks` (#1293); and the browser failure `out_of_memory`
-/// (#1352).
+/// (#1352). Side chats (WO-078): the action `manage_chats`, answered `chats`;
+/// `subscribe` with `side_chats`, without which a client is sent nothing of
+/// one; the event `chats_changed`; the chat an `agent_status`, an
+/// `agent_step` and a `messages_joined` are of, and the one a status waits
+/// for; and the refusals `no_such_chat` and `main_chat_only`.
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -232,6 +236,12 @@ pub enum UiRequest {
         /// The highest sequence number the client has applied, or
         /// `None` to start from the oldest retained event.
         after_seq: Option<u64>,
+        /// Whether the client knows side chats (v50, WO-078). One that
+        /// doesn't say so is sent what it would be if there were none:
+        /// nothing said, done or asked in one, nor that the list of them
+        /// changed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side_chats: bool,
     },
     /// A user action, answered by one [`UiResponse::ActionResult`]
     /// carrying the same `request_id`.
@@ -361,6 +371,14 @@ pub enum UiEventBody {
         state: AgentState,
         /// What it is about, in the user's words. Untrusted text.
         detail: String,
+        /// The side chat it is said of (v50, WO-078): none is the main one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+        /// The chat whose run this one's message waits for, while it does
+        /// (v50, WO-078): the owner's chats have one run at a time, and the
+        /// message sent first goes first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waits_for: Option<String>,
     },
     /// The step a working agent just started, as the broker serves it
     /// (v23). The next [`Self::AgentStatus`] ends it. It says what kind of
@@ -394,6 +412,9 @@ pub enum UiEventBody {
         /// more.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         busy: bool,
+        /// The side chat its run answers (v50, WO-078): none is the main one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
     /// The run answering the owner took more of their messages into it
     /// (v24): the oldest `count` of those sent since the one it was
@@ -402,7 +423,14 @@ pub enum UiEventBody {
     MessagesJoined {
         /// How many.
         count: u32,
+        /// The side chat they were sent in (v50, WO-078): none is the main
+        /// one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
+    /// The owner's side chats changed: one was opened, renamed or deleted
+    /// (v50, WO-078). The list is read again. It says none of their titles.
+    ChatsChanged {},
     /// An artifact was listed or changed: its whole record (v2).
     ArtifactListed(UiArtifact),
     /// The owner put a file in the Room's inbox (v5).
@@ -1756,6 +1784,104 @@ pub enum GoalOp {
     },
 }
 
+/// An operation on the owner's side chats, from their app (v50, WO-078).
+///
+/// The main chat, `local`, is always there: it's in no list, and can't be
+/// renamed or deleted. A message is sent to a side chat as to the main one,
+/// by its id.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SideChatOp {
+    /// List them, in the order they were opened.
+    List,
+    /// Open one.
+    Open {
+        /// What the owner calls it: one line of 1 to 60 characters.
+        title: String,
+    },
+    /// Call one something else.
+    Rename {
+        /// The side chat.
+        chat_id: String,
+        /// What the owner calls it from now on.
+        title: String,
+    },
+    /// Delete one: its run stops, what it asked is withdrawn, and what was
+    /// said in it is removed.
+    Delete {
+        /// The side chat.
+        chat_id: String,
+    },
+}
+
+/// One of the owner's side chats.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SideChatView {
+    /// Its id: what a message to it names, and its events do.
+    pub chat_id: String,
+    /// What the owner calls it.
+    pub title: String,
+    /// When it was opened, Unix seconds.
+    pub opened_at: u64,
+}
+
+/// Why a [`SideChatOp`] wasn't done. Nothing changed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SideChatRefusal {
+    /// The title is empty, too long, or more than one line.
+    Title,
+    /// There are as many side chats as there may be.
+    Full,
+    /// There's no such side chat: it was deleted, or never was.
+    Unknown,
+    /// It's the main chat, which is always there.
+    MainChat,
+    /// The list of side chats can't be read, so none is changed.
+    Unreadable,
+    /// This broker keeps no side chats.
+    Off,
+    /// It couldn't be done: the broker's log says why.
+    Failed,
+}
+
+/// The result of a [`SideChatOp`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SideChatResult {
+    /// The side chats, in the order they were opened.
+    Listed {
+        /// Them.
+        chats: Vec<SideChatView>,
+    },
+    /// It was opened.
+    Opened {
+        /// The new one.
+        chat: SideChatView,
+    },
+    /// It was renamed.
+    Renamed {
+        /// It, as it's called now.
+        chat: SideChatView,
+    },
+    /// It was deleted.
+    Deleted {
+        /// Which it was.
+        chat_id: String,
+    },
+    /// It wasn't done.
+    Refused {
+        /// Why.
+        reason: SideChatRefusal,
+        /// Why, in plain words for the owner.
+        said: String,
+    },
+}
+
 /// Where a goal stands.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2710,6 +2836,12 @@ pub enum UiAction {
         /// The operation.
         op: SignInOp,
     },
+    /// List, open, rename or delete the owner's side chats (v50, WO-078): the
+    /// owner's alone.
+    ManageChats {
+        /// The operation.
+        op: SideChatOp,
+    },
     /// List, set, change or close the owner's goals: the owner's alone.
     ManageGoals {
         /// The operation.
@@ -3060,6 +3192,11 @@ pub enum UiActionResult {
         /// The result.
         outcome: SignInResult,
     },
+    /// A side chat operation's result (v50, WO-078).
+    Chats {
+        /// The result.
+        outcome: SideChatResult,
+    },
     /// A goal operation's result.
     Goals {
         /// The result.
@@ -3363,6 +3500,10 @@ pub enum ActionRefusal {
     NotGranted,
     /// Its answer is too long to send (v37, #863). It may have been done.
     TooBig,
+    /// The side chat it names isn't there: it was deleted (v50, WO-078).
+    NoSuchChat,
+    /// What it asks for is done in the main chat only (v50, WO-078).
+    MainChatOnly,
 }
 
 /// The sentence for a version mismatch: the newer side's template,
@@ -4241,11 +4382,15 @@ mod tests {
         pinned(
             &UiRequest::Subscribe {
                 after_seq: Some(41),
+                side_chats: false,
             },
             &json!({"type": "subscribe", "after_seq": 41}),
         );
         pinned(
-            &UiRequest::Subscribe { after_seq: None },
+            &UiRequest::Subscribe {
+                after_seq: None,
+                side_chats: false,
+            },
             &json!({"type": "subscribe", "after_seq": null}),
         );
         pinned(
@@ -4740,6 +4885,8 @@ mod tests {
             &UiEventBody::AgentStatus {
                 state: AgentState::AwaitingApproval,
                 detail: s("Post the summary?"),
+                chat_id: None,
+                waits_for: None,
             },
             &json!({"kind": "agent_status", "state": "awaiting_approval", "detail": "Post the summary?"}),
         );
@@ -5839,6 +5986,154 @@ mod tests {
         );
     }
 
+    /// The four things the owner does with side chats, and every answer
+    /// (WO-078).
+    #[test]
+    fn side_chats_travel_as_their_ops_and_results() {
+        let title = || s("Trip");
+        let id = || s("chat-1");
+        for (op, wire) in [
+            (SideChatOp::List, json!({"op": "list"})),
+            (
+                SideChatOp::Open { title: title() },
+                json!({"op": "open", "title": "Trip"}),
+            ),
+            (
+                SideChatOp::Rename {
+                    chat_id: id(),
+                    title: title(),
+                },
+                json!({"op": "rename", "chat_id": "chat-1", "title": "Trip"}),
+            ),
+            (
+                SideChatOp::Delete { chat_id: id() },
+                json!({"op": "delete", "chat_id": "chat-1"}),
+            ),
+        ] {
+            pinned(
+                &UiAction::ManageChats { op },
+                &json!({"action": "manage_chats", "op": wire}),
+            );
+        }
+        let chat = || SideChatView {
+            chat_id: id(),
+            title: title(),
+            opened_at: 5,
+        };
+        let view = json!({"chat_id": "chat-1", "title": "Trip", "opened_at": 5});
+        for (outcome, wire) in [
+            (
+                SideChatResult::Listed {
+                    chats: vec![chat()],
+                },
+                json!({"result": "listed", "chats": [view]}),
+            ),
+            (
+                SideChatResult::Opened { chat: chat() },
+                json!({"result": "opened", "chat": view}),
+            ),
+            (
+                SideChatResult::Renamed { chat: chat() },
+                json!({"result": "renamed", "chat": view}),
+            ),
+            (
+                SideChatResult::Deleted { chat_id: id() },
+                json!({"result": "deleted", "chat_id": "chat-1"}),
+            ),
+        ] {
+            pinned(
+                &UiActionResult::Chats { outcome },
+                &json!({"result": "chats", "outcome": wire}),
+            );
+        }
+        for (reason, name) in [
+            (SideChatRefusal::Title, "title"),
+            (SideChatRefusal::Full, "full"),
+            (SideChatRefusal::Unknown, "unknown"),
+            (SideChatRefusal::MainChat, "main_chat"),
+            (SideChatRefusal::Unreadable, "unreadable"),
+            (SideChatRefusal::Off, "off"),
+            (SideChatRefusal::Failed, "failed"),
+        ] {
+            pinned(
+                &SideChatResult::Refused {
+                    reason,
+                    said: s("why"),
+                },
+                &json!({"result": "refused", "reason": name, "said": "why"}),
+            );
+        }
+        for (reason, name) in [
+            (ActionRefusal::NoSuchChat, "no_such_chat"),
+            (ActionRefusal::MainChatOnly, "main_chat_only"),
+        ] {
+            pinned(
+                &UiActionResult::Refused { reason },
+                &json!({"result": "refused", "reason": name}),
+            );
+        }
+    }
+
+    /// What says it of a side chat names it, and what says it of the main
+    /// one is what it was before there were others (WO-078). A client that
+    /// says nothing of side chats is one that doesn't know them.
+    #[test]
+    fn an_event_of_a_side_chat_names_it_and_the_main_chats_is_as_it_was() {
+        let id = || Some(s("chat-1"));
+        let status =
+            |chat_id: Option<String>, waits_for: Option<String>| UiEventBody::AgentStatus {
+                state: AgentState::Working,
+                detail: s("hi"),
+                chat_id,
+                waits_for,
+            };
+        pinned(
+            &status(None, None),
+            &json!({"kind": "agent_status", "state": "working", "detail": "hi"}),
+        );
+        pinned(
+            &status(id(), Some(s("local"))),
+            &json!({"kind": "agent_status", "state": "working", "detail": "hi", "chat_id": "chat-1", "waits_for": "local"}),
+        );
+        let step = |chat_id: Option<String>| UiEventBody::AgentStep {
+            tool: None,
+            tokens: None,
+            loading: None,
+            estimated: false,
+            busy: false,
+            chat_id,
+        };
+        pinned(
+            &step(id()),
+            &json!({"kind": "agent_step", "tool": null, "chat_id": "chat-1"}),
+        );
+        pinned(
+            &UiEventBody::MessagesJoined {
+                count: 2,
+                chat_id: None,
+            },
+            &json!({"kind": "messages_joined", "count": 2}),
+        );
+        pinned(
+            &UiEventBody::MessagesJoined {
+                count: 2,
+                chat_id: id(),
+            },
+            &json!({"kind": "messages_joined", "count": 2, "chat_id": "chat-1"}),
+        );
+        pinned(
+            &UiEventBody::ChatsChanged {},
+            &json!({"kind": "chats_changed"}),
+        );
+        pinned(
+            &UiRequest::Subscribe {
+                after_seq: None,
+                side_chats: true,
+            },
+            &json!({"type": "subscribe", "after_seq": null, "side_chats": true}),
+        );
+    }
+
     #[test]
     fn goals_travel_as_their_ops_and_results() {
         pinned(
@@ -6266,6 +6561,7 @@ mod tests {
                 loading: Some(s("gemma4:12b")),
                 estimated: false,
                 busy: false,
+                chat_id: None,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2100, "loading": "gemma4:12b"}),
         );
@@ -6278,6 +6574,7 @@ mod tests {
                 loading: None,
                 estimated: true,
                 busy: false,
+                chat_id: None,
             },
             &json!({"kind": "agent_step", "tool": null, "tokens": 2140, "estimated": true}),
         );
@@ -6289,6 +6586,7 @@ mod tests {
                 loading: None,
                 estimated: false,
                 busy: true,
+                chat_id: None,
             },
             &json!({"kind": "agent_step", "tool": null, "busy": true}),
         );
@@ -6302,6 +6600,7 @@ mod tests {
                 loading: None,
                 estimated: false,
                 busy: false,
+                chat_id: None,
             }
         );
         assert_eq!(

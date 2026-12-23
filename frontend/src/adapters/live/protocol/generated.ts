@@ -18,7 +18,7 @@ export const CONTROL_TRANSITIONS: readonly {
 /**
  * Why an action was refused before anything ran.
  */
-export type ActionRefusal = 'not_connected' | 'bad_request' | 'unavailable' | 'not_granted' | 'too_big';
+export type ActionRefusal = 'not_connected' | 'bad_request' | 'unavailable' | 'not_granted' | 'too_big' | 'no_such_chat' | 'main_chat_only';
 /**
  * One pinned input of an activation: its name and content hash.
  */
@@ -410,7 +410,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_chats' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -5690,6 +5690,97 @@ export type SetupState = {
     readonly windows_setup?: boolean;
 };
 /**
+ * An operation on the owner's side chats, from their app (v50, WO-078).
+ *
+ * The main chat, `local`, is always there: it's in no list, and can't be
+ * renamed or deleted. A message is sent to a side chat as to the main one,
+ * by its id.
+ */
+export type SideChatOp = {
+    readonly op: 'list';
+} | {
+    readonly op: 'open';
+    /**
+     * What the owner calls it: one line of 1 to 60 characters.
+     */
+    readonly title: string;
+} | {
+    /**
+     * The side chat.
+     */
+    readonly chat_id: string;
+    readonly op: 'rename';
+    /**
+     * What the owner calls it from now on.
+     */
+    readonly title: string;
+} | {
+    /**
+     * The side chat.
+     */
+    readonly chat_id: string;
+    readonly op: 'delete';
+};
+/**
+ * Why a [`SideChatOp`] wasn't done. Nothing changed.
+ */
+export type SideChatRefusal = 'title' | 'full' | 'unknown' | 'main_chat' | 'unreadable' | 'off' | 'failed';
+/**
+ * The result of a [`SideChatOp`].
+ */
+export type SideChatResult = {
+    /**
+     * Them.
+     */
+    readonly chats: readonly (SideChatView)[];
+    readonly result: 'listed';
+} | {
+    /**
+     * The new one.
+     */
+    readonly chat: SideChatView;
+    readonly result: 'opened';
+} | {
+    /**
+     * It, as it's called now.
+     */
+    readonly chat: SideChatView;
+    readonly result: 'renamed';
+} | {
+    /**
+     * Which it was.
+     */
+    readonly chat_id: string;
+    readonly result: 'deleted';
+} | {
+    /**
+     * Why.
+     */
+    readonly reason: SideChatRefusal;
+    readonly result: 'refused';
+    /**
+     * Why, in plain words for the owner.
+     */
+    readonly said: string;
+};
+/**
+ * One of the owner's side chats.
+ */
+export type SideChatView = {
+    /**
+     * Its id: what a message to it names, and its events do.
+     */
+    readonly chat_id: string;
+    /**
+     * When it was opened, Unix seconds.
+     */
+    readonly opened_at: number;
+    /**
+     * What the owner calls it.
+     */
+    readonly title: string;
+};
+/**
  * An operation on the sign-ins the broker fills for a signed-in profile
  * (WO-030): the owner's alone.
  */
@@ -6795,6 +6886,12 @@ export type UiAction = {
      */
     readonly op: SignInOp;
 } | {
+    readonly action: 'manage_chats';
+    /**
+     * The operation.
+     */
+    readonly op: SideChatOp;
+} | {
     readonly action: 'manage_goals';
     /**
      * The operation.
@@ -7201,6 +7298,12 @@ export type UiActionResult = {
      */
     readonly outcome: SignInResult;
     readonly result: 'sign_ins';
+} | {
+    /**
+     * The result.
+     */
+    readonly outcome: SideChatResult;
+    readonly result: 'chats';
 } | {
     /**
      * The result.
@@ -7620,6 +7723,10 @@ export type UiEventBody = {
     readonly revision: number;
 } | {
     /**
+     * The side chat it is said of (v50, WO-078): none is the main one.
+     */
+    readonly chat_id?: string | null;
+    /**
      * What it is about, in the user's words. Untrusted text.
      */
     readonly detail: string;
@@ -7628,6 +7735,12 @@ export type UiEventBody = {
      * The state.
      */
     readonly state: AgentState;
+    /**
+     * The chat whose run this one's message waits for, while it does
+     * (v50, WO-078): the owner's chats have one run at a time, and the
+     * message sent first goes first.
+     */
+    readonly waits_for?: string | null;
 } | {
     /**
      * Whether the model's server just turned the run's call away for too
@@ -7636,6 +7749,10 @@ export type UiEventBody = {
      * more.
      */
     readonly busy?: boolean;
+    /**
+     * The side chat its run answers (v50, WO-078): none is the main one.
+     */
+    readonly chat_id?: string | null;
     /**
      * Whether `tokens` is an estimate (v31, WO-064): what the run's
      * model had written before this call, and the call's own as its
@@ -7665,10 +7782,17 @@ export type UiEventBody = {
     readonly tool?: ToolUse | null;
 } | {
     /**
+     * The side chat they were sent in (v50, WO-078): none is the main
+     * one.
+     */
+    readonly chat_id?: string | null;
+    /**
      * How many.
      */
     readonly count: number;
     readonly kind: 'messages_joined';
+} | {
+    readonly kind: 'chats_changed';
 } | UiArtifact & {
     readonly kind: 'artifact_listed';
 } | FileIn & {
@@ -7773,6 +7897,13 @@ export type UiRequest = {
      * `None` to start from the oldest retained event.
      */
     readonly after_seq?: number | null;
+    /**
+     * Whether the client knows side chats (v50, WO-078). One that
+     * doesn't say so is sent what it would be if there were none:
+     * nothing said, done or asked in one, nor that the list of them
+     * changed.
+     */
+    readonly side_chats?: boolean;
     readonly type: 'subscribe';
 } | {
     /**

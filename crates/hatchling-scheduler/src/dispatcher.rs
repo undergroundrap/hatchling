@@ -132,8 +132,8 @@ pub struct RunRequest {
     /// agent then speaks with the chat prompt, not the worker's.
     pub chat: bool,
     /// For a chat run, the side chat whose message it answers (WO-078):
-    /// none for the main chat's, and for every other run. Its answer still
-    /// goes to `channel`, the local one.
+    /// none for the main chat's. For a schedule's, the one that was asked in.
+    /// Its answer still goes to `channel`, the local one.
     pub side: Option<String>,
     /// Whether it's a fire of a schedule the owner marked to keep running
     /// while they're away (WO-070): Hatchling's pausing for their being
@@ -571,6 +571,8 @@ struct Start<'a> {
     feed: Option<&'a FeedSpec>,
     kind: Kind,
     keeps_running: bool,
+    /// The side chat it was asked in (WO-078).
+    asked_in: Option<&'a str>,
 }
 
 /// The dispatcher's state: the runs in flight, one per schedule at most,
@@ -911,6 +913,7 @@ impl<R: Run> Dispatcher<R> {
                         feed: None,
                         kind: Kind::Hook,
                         keeps_running: false,
+                        asked_in: None,
                     },
                     services,
                     report,
@@ -1159,7 +1162,8 @@ impl<R: Run> Dispatcher<R> {
             {
                 told.insert(id.clone(), *due);
             }
-            let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
+            let answer = answered(&schedule, outcome);
+            let undelivered = undelivered(&answer, &schedule.channel, services, &parked);
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
                     Ok(true) => {
@@ -1302,6 +1306,7 @@ impl<R: Run> Dispatcher<R> {
                     feed: schedule.feed.as_ref(),
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
+                    asked_in: asked_in(schedule),
                 },
                 services,
                 report,
@@ -1363,6 +1368,7 @@ impl<R: Run> Dispatcher<R> {
                             feed: schedule.feed.as_ref(),
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
+                            asked_in: asked_in(schedule),
                         },
                         services,
                         report,
@@ -1460,7 +1466,7 @@ impl<R: Run> Dispatcher<R> {
             space: start.space.map(str::to_owned),
             feed: start.feed.cloned(),
             chat: false,
-            side: None,
+            side: start.asked_in.map(str::to_owned),
             keeps_running: start.keeps_running,
             history: Vec::new(),
             earlier: Vec::new(),
@@ -1623,6 +1629,24 @@ fn tell_failed<S, L, D: Delivery>(
         tracing::warn!(schedule = %notice.schedule_id, %error, "a failed run's notice wasn't delivered");
     }
     told.is_ok()
+}
+
+/// The side chat `schedule` was asked in, when it was in one.
+fn asked_in(schedule: &Schedule) -> Option<&str> {
+    let asked = schedule.asked_in.as_ref();
+    asked.map(|asked| asked.chat_id.as_str())
+}
+
+/// `outcome` of a run of `schedule`'s, as it's delivered
+/// ([`Schedule::answer`]).
+fn answered(schedule: &Schedule, outcome: &Outcome) -> Outcome {
+    match outcome {
+        Outcome::Output { text, run } => Outcome::Output {
+            text: schedule.answer(text),
+            run: run.clone(),
+        },
+        ended @ (Outcome::Failed { .. } | Outcome::NotStarted { .. }) => ended.clone(),
+    }
 }
 
 /// What becomes of `outcome`: `None` once delivered on `channel`, or the
@@ -1945,6 +1969,7 @@ mod tests {
             feed: None,
             kind: Kind::Schedule,
             keeps_running: true,
+            asked_in: Some("chat-1"),
         };
         dispatcher.start(&start, &services, &mut report);
         let asked = launcher.0.borrow();
@@ -1960,6 +1985,11 @@ mod tests {
         assert_eq!((request.due, request.missed, request.depth), (due, true, 2));
         assert_eq!(request.space.as_deref(), Some("garden"));
         assert!(request.keeps_running, "the away pause spares it");
+        assert_eq!(
+            request.side.as_deref(),
+            Some("chat-1"),
+            "where it was asked"
+        );
         assert!(
             !request.chat,
             "scheduled work speaks with the worker's prompt"

@@ -1669,6 +1669,45 @@ fn an_output_that_cannot_be_delivered_or_parked_is_kept_for_later() {
     assert!(delivered || kept, "the output was lost");
 }
 
+/// WO-078: a schedule asked for in a chat that was deleted since goes on, and
+/// its answer names that chat on a line above it, as it's delivered and as
+/// it's kept when it can't be. One of a chat that's there says nothing more,
+/// and its run is told where it was asked, as a follow-up of it was too.
+#[test]
+fn an_answer_names_the_deleted_chat_it_was_asked_in() {
+    let named = "Asked in a chat you deleted, “Taxes”.\n\nthe summary";
+    let expected = [(None, "the summary"), (Some("Taxes"), named)];
+    for (deleted, expected) in expected {
+        for fails in [0, 100] {
+            let mut world = World::new();
+            world.delivery.fail = fails;
+            let hourly = cron("0 * * * *", "UTC");
+            let mut asked = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+            asked.asked_in = Some(hatchling_scheduler::AskedIn {
+                chat_id: String::from("chat-1"),
+                deleted: deleted.map(str::to_owned),
+            });
+            let mut stored = world.store.schedules.borrow_mut();
+            stored.insert(String::from("s"), asked);
+            drop(stored);
+            world.tick("2026-09-21T13:00:00Z");
+            let [run]: [RunRequest; 1] = world.requests().try_into().unwrap();
+            assert_eq!(run.side.as_deref(), Some("chat-1"));
+            assert!(!run.chat, "it's the schedule's run still");
+            world.launcher.run(0).finish(Ok("the summary"));
+            world.tick("2026-09-21T13:01:00Z");
+            let said: Vec<String> = if fails == 0 {
+                let delivered = world.delivery.delivered.borrow();
+                delivered.iter().map(|(_, text)| text.clone()).collect()
+            } else {
+                let parked = world.store.parked.borrow();
+                parked.iter().map(|parked| parked.text.clone()).collect()
+            };
+            assert_eq!(said, [expected]);
+        }
+    }
+}
+
 /// WO-025: a result that can be neither delivered nor parked holds its
 /// schedule's next fire, loudly, rather than make room by dropping it; once
 /// it is delivered, the schedule fires again.

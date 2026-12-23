@@ -382,6 +382,9 @@ fn a_removal_that_fails_is_tried_at_the_next_start() {
     assert!(!side.is_going());
     assert_eq!(side.hub.inject(message("still here")), IngressEvent::Queued);
     chats.remove(&side.id).unwrap();
+    // The schedules' store is there, so the next write is this one's.
+    let schedules = SealedScheduleStore::new(&config.scheduler.root, &key);
+    schedules.chat_deleted("", "").unwrap();
     fail_next(Step::TempWrite);
     chats.finish(&side.id);
     assert_eq!(ids(&chats), [""; 0]);
@@ -412,12 +415,48 @@ fn a_list_that_cant_be_read_removes_nothing() {
         let again = SideChats::at_start(&config, &key, &hub());
         assert_eq!(ids(&again), [""; 0]);
         let refused = again.open("Another").unwrap_err();
-        assert!(matches!(refused, Refused::Store(_)));
+        assert_eq!(refused, Refused::Unreadable);
         assert!(!format!("{refused:?}").contains("Private"), "{refused:?}");
-        assert!(matches!(again.remove(&id), Err(Refused::Store(_))));
+        assert_eq!(again.remove(&id), Err(Refused::Unreadable));
+        assert_eq!(again.list(), Err(Refused::Unreadable));
         assert_eq!(files(&config), before);
         assert_eq!(main.resume().unwrap().earlier, ["in main"]);
     }
+}
+
+/// At a start, what was kept of each side chat is shown in it, and in no
+/// other (WO-078): what was said, and what wasn't answered.
+#[test]
+fn what_was_kept_of_a_chat_is_shown_there() {
+    use hatchling_core::ui::UiEventBody;
+    let (config, _scratch, key) = kept("side-shown");
+    let id = {
+        let chats = SideChats::at_start(&config, &key, &hub());
+        chats.open("a").unwrap().id
+    };
+    fill(&of(&config, &key, &id), "in a");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let bus = crate::api_stream::Bus::starting_at(1);
+    for side in chats.all() {
+        super::super::show_side(&bus, &side);
+    }
+    let said: Vec<(String, String)> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.text))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(said.iter().all(|(chat, _)| *chat == id), "{said:?}");
+    let theirs = said.iter().filter(|(_, text)| text == "in a").count();
+    assert!(
+        theirs >= 5,
+        "said before, answered, unanswered, waiting: {said:?}"
+    );
 }
 
 /// Printed, the side chats are a number: no title, and nothing said in one.
@@ -456,6 +495,6 @@ fn with_no_store_there_are_no_side_chats() {
     let config = crate::api_auth::tests::owner_config(None);
     let key = MasterKey::generate().unwrap();
     let chats = SideChats::at_start(&config, &key, &hub());
-    assert!(matches!(chats.open("a"), Err(Refused::Store(_))));
+    assert!(matches!(chats.open("a"), Err(Refused::Off)));
     assert_eq!(ids(&chats), [""; 0]);
 }
