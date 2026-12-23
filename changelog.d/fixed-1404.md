@@ -1,0 +1,1 @@
+- **A folder is found by its short name when the agent starts a program in it** ([#1404](https://github.com/undergroundrap/hatchling/issues/1404)). `my-project` is now `/workspace/my-project`, as it already was for files. Until now the program was refused, and the agent had to ask again.
