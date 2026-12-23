@@ -182,7 +182,8 @@ impl FeedItem {
         }
     }
 
-    /// The wire form: provenance, label, and record.
+    /// The wire form, as a run is given it: provenance, label, and
+    /// record, a goal's without its category ([`Goal::shareable`]).
     ///
     /// # Errors
     ///
@@ -192,7 +193,10 @@ impl FeedItem {
         let wire = WireItem {
             label: provenance.label(),
             provenance,
-            item: self.body.clone(),
+            item: match &self.body {
+                FeedBody::Goal(goal) => FeedBody::Goal(goal.shareable()),
+                body @ (FeedBody::Tracking(_) | FeedBody::Memory(_)) => body.clone(),
+            },
         };
         serde_json::to_string(&wire).map_err(|_| Error::Corrupt)
     }
@@ -426,7 +430,8 @@ mod tests {
     use super::*;
     use crate::read::GOALS_DIR;
     use crate::record::{
-        GoalOutcome, GoalStatus, MAX_DETAIL_BYTES, MAX_TITLE_BYTES, MAX_TRACKING_TEXT_BYTES,
+        GoalCategory, GoalOutcome, GoalStatus, MAX_DETAIL_BYTES, MAX_TITLE_BYTES,
+        MAX_TRACKING_TEXT_BYTES,
     };
     use crate::store::{GoalEdit, GoalsStore};
 
@@ -1194,6 +1199,41 @@ mod tests {
         );
     }
 
+    /// A category is the owner's: a run never has it, and a page counts
+    /// what it sends.
+    #[test]
+    fn a_run_is_given_a_goal_without_its_category() {
+        let goal = |category| FeedItem {
+            body: FeedBody::Goal(Goal {
+                id: "g1".parse().unwrap(),
+                title: String::from("see a doctor"),
+                detail: String::new(),
+                status: GoalStatus::Open,
+                origin: GoalOrigin::UserExplicit,
+                created_at_secs: 1,
+                updated_at_secs: 1,
+                category,
+            }),
+        };
+        let (bare, chosen) = (goal(None), goal(Some(GoalCategory::Health)));
+        let json = chosen.to_json().unwrap();
+        assert!(!json.contains("category"), "{json}");
+        assert_eq!(json, bare.to_json().unwrap());
+        assert_eq!(FeedItem::from_json(&json).unwrap(), bare);
+        // The owner's own page reads the record, with it.
+        let FeedBody::Goal(read) = chosen.body() else {
+            unreachable!("it is a goal");
+        };
+        assert_eq!(read.category, Some(GoalCategory::Health));
+        // Two fit where two of what's sent do.
+        let cost = serde_json::to_string(&json).unwrap().len() + 1;
+        let both = [chosen.clone(), chosen];
+        assert_eq!(
+            page(&both, cost * 2).unwrap().items_json,
+            [json.clone(), json]
+        );
+    }
+
     #[test]
     fn the_largest_goal_and_entry_fit_a_page_with_room_to_spare() {
         // Worst case for escaping: every byte a quote, which doubles
@@ -1210,6 +1250,7 @@ mod tests {
             origin: GoalOrigin::UserExplicit,
             created_at_secs: u64::MAX,
             updated_at_secs: u64::MAX,
+            category: Some(GoalCategory::Relationships),
         };
         let entry = TrackingEntry {
             seq: u64::MAX,

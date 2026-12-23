@@ -24,6 +24,9 @@
 //! applied and, on reconnect, resumes by sending
 //! [`UiRequest::Subscribe`] with that number as `after_seq`. Events are idempotent: an
 //! event at or below the client's mark is a duplicate and is dropped.
+//! A client whose mark is past the `kept_to` it is welcomed with, or that
+//! is welcomed with none, drops its mark and subscribes from the start:
+//! the numbers began anew, or what it had last isn't kept any more.
 //! A confirmation is decided at most once: once the client has seen
 //! [`UiEventBody::ConfirmationDecided`] for it, replaying its request
 //! never presents it again. One that stops waiting without a decision,
@@ -44,7 +47,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::PROTOCOL_VERSION;
 use crate::messages::{
-    BuildFailure, DeliveryRefusal, ScheduleOp, ScheduleResult, SkillOp, SkillResult,
+    BuildFailure, DeliveryRefusal, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
+    SkillOp, SkillResult,
 };
 use crate::subagent::{
     ActivityEvent, ChildVerdict, FileInEnded, FileOutEnded, HarnessOutcome, SubagentEvent, ToolUse,
@@ -55,6 +59,7 @@ pub mod call;
 pub mod control;
 pub mod files;
 pub mod operator;
+pub mod parts;
 pub mod runs;
 pub mod surfaces;
 
@@ -194,7 +199,12 @@ pub use surfaces::{
 /// hold is listed for the owner though it has grants the connection lacks,
 /// with how many, `grants_not_shown`; `manage_schedule`'s `list-held-hooks`,
 /// answered `held-hooks` (#1293); and the browser failure `out_of_memory`
-/// (#1352).
+/// (#1352). A goal's `category`, on it, when it's set and when it's changed
+/// (#1383); where an idea was answered, `answered_in` (#612); the frame
+/// `action_part`, which begins an answer too long for one frame, where such
+/// an answer was refused as `too_big` before; and the newest event the
+/// stream keeps for a connection, the welcome's `kept_to`. The action
+/// `change_schedule`, answered `schedule_change` (WO-076).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -260,6 +270,17 @@ pub enum UiResponse {
         /// Empty from an older broker, and left off the wire when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         grants: Vec<crate::ScheduleGrant>,
+        /// The newest event the stream held for this connection when it
+        /// opened (v50): once the UI has it, or a later one, it has all
+        /// that the stream still kept for it. That isn't all that ever
+        /// happened: the stream keeps a bounded number of events. Nor does
+        /// it say anything of the answers to actions, which aren't ordered
+        /// against events. None when the stream held none. Lower than the
+        /// last event the UI has, or none when it has one, the numbers
+        /// began anew or that event is gone, and the UI can't go by its
+        /// mark ("Replay" in the module docs).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_to: Option<u64>,
     },
     /// The versions differ. The connection is refused, and `message`
     /// says what to do about it.
@@ -273,7 +294,16 @@ pub enum UiResponse {
     },
     /// One event on the stream.
     Event(UiEvent),
-    /// The answer to one [`UiRequest::Action`].
+    /// The first of an answer too long for one frame, or what goes on from
+    /// it (v50): its lists go on in the next part, and end in the
+    /// [`Self::ActionResult`] with the same `request_id` ([`parts`]).
+    ActionPart {
+        /// The `request_id` of the action answered.
+        request_id: String,
+        /// This part of what happened.
+        result: UiActionResult,
+    },
+    /// The answer to one [`UiRequest::Action`], or the last part of it.
     ActionResult {
         /// The `request_id` of the action answered.
         request_id: String,
@@ -780,8 +810,32 @@ pub enum SuggestionSource {
     Chat,
 }
 
+/// Where an idea was answered: the broker's record, never the agent's
+/// words.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AnsweredIn {
+    /// The run whose answer it was, as its chat message
+    /// ([`ChatMessage::run`]) and the owner's Activity name it.
+    pub run: String,
+    /// The chat the answer was shown in.
+    pub chat_id: String,
+}
+
+/// Where an idea was answered as it was kept, or none for anything that
+/// isn't one: a card that couldn't be read would take the owner's whole
+/// page with it.
+fn answered_in_or_none<'de, D>(deserializer: D) -> Result<Option<AnsweredIn>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let kept = serde_json::Value::deserialize(deserializer)?;
+    Ok(AnsweredIn::deserialize(kept).ok())
+}
+
 /// A suggestion on the owner's Ideas page: the agent's words, all but
-/// where it came from and which run suggested it, which are the broker's.
+/// where it came from, which run suggested it and where it was answered,
+/// which are the broker's.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Suggestion {
@@ -818,6 +872,16 @@ pub struct Suggestion {
     /// card. None for any other card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_said: Option<String>,
+    /// v50: where it was answered, of a card that is
+    /// ([`SuggestionState::Answered`]), and still of one the owner set aside
+    /// since. Starting it again or bringing it back takes it away. None for
+    /// one never answered, or answered before this was kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "answered_in_or_none"
+    )]
+    pub answered_in: Option<AnsweredIn>,
 }
 
 /// An operation on the owner's Ideas page, from their app.
@@ -1721,6 +1785,28 @@ pub struct UsageModel {
     pub unlisted: bool,
 }
 
+/// What part of their life the owner put a goal under, on their own page.
+/// The agent is never told it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum GoalCategory {
+    /// Health and fitness.
+    Health,
+    /// The people in their life.
+    Relationships,
+    /// Money.
+    Money,
+    /// Their work.
+    Career,
+    /// What they like to do.
+    Interests,
+    /// Getting things done.
+    Productivity,
+    /// None of the others.
+    Other,
+}
+
 /// An operation on the owner's goals, from their app: the same goals the
 /// agent reads in a chat and a feed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1735,8 +1821,12 @@ pub enum GoalOp {
         title: String,
         /// What reaching it looks like; may be empty.
         detail: String,
+        /// v50: what the owner put it under. None: they didn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<GoalCategory>,
     },
-    /// Change an open goal's title or detail.
+    /// Change an open goal's title, detail or category: what isn't named
+    /// stays as it is.
     Update {
         /// The goal.
         id: String,
@@ -1746,6 +1836,9 @@ pub enum GoalOp {
         /// A new detail.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// v50: a new category.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<GoalCategory>,
     },
     /// Close an open goal: it's kept, and can't be reopened.
     Close {
@@ -1785,6 +1878,10 @@ pub struct GoalView {
     pub created_at: u64,
     /// When it last changed, Unix seconds: its close, once closed.
     pub updated_at: u64,
+    /// v50: what the owner put it under. None for one they never chose
+    /// it for, or one the agent set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<GoalCategory>,
 }
 
 /// The result of a [`GoalOp`].
@@ -2557,6 +2654,65 @@ pub enum CodeRefusal {
     TooLong,
 }
 
+/// What the owner may change of a schedule (v50, WO-076): all three of
+/// them, always, so a change is one step and says what it was made from.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SchedulePlan {
+    /// When it runs.
+    pub when: ScheduleSpec,
+    /// What a run of it is asked.
+    pub task: String,
+    /// The place its answers go, a channel by name.
+    pub channel: String,
+}
+
+/// What became of a change to a schedule (v50, WO-076). Whatever isn't
+/// `changed` changed nothing, but for `failed`. The same change is safe to
+/// ask for again.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum ScheduleChange {
+    /// It's as the owner wants it, whether this changed it or it was so
+    /// already.
+    Changed {
+        /// Whether a run that was due when its time changed is still to
+        /// come: it runs now, once, and the new times follow.
+        owed: bool,
+    },
+    /// It isn't what the app showed any more.
+    Stale,
+    /// There's no such schedule: removed, or it ran its one time.
+    NotFound,
+    /// A run of it is going.
+    Running,
+    /// Its last run ended, and what it answered isn't delivered yet: it
+    /// waits while Hatchling is paused, say.
+    AnswerWaits,
+    /// Hatchling is paused and a run of it is due, so its time can't be
+    /// changed until the owner resumes, but for one single time for
+    /// another. Its words and its place can.
+    DueWhilePaused,
+    /// It's on hold: the owner retries or resolves that first.
+    Held,
+    /// It isn't one the owner may change: an agent's, a follow-up's, a
+    /// feed's, a space's, one of their own pages', or one whose task isn't
+    /// shown.
+    NotChangeable,
+    /// The plan was refused, as a new schedule's would be.
+    Refused {
+        /// Why.
+        reason: ScheduleRefusal,
+    },
+    /// Scheduling is off.
+    Off,
+    /// The broker's store failed, and its log says how: it's the old
+    /// schedule or the new one, whole.
+    Failed,
+}
+
 /// A user action.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2624,6 +2780,17 @@ pub enum UiAction {
     ManageSchedule {
         /// The schedule operation, as the session protocol defines it.
         op: ScheduleOp,
+    },
+    /// Change a schedule whose task the owner wrote, in place (v50,
+    /// WO-076): the owner's alone. It isn't a [`ScheduleOp`], as those are
+    /// the agent's to send too, and no session has it.
+    ChangeSchedule {
+        /// The schedule.
+        id: String,
+        /// The plan as the app showed it: one changed since is `stale`.
+        was: Box<SchedulePlan>,
+        /// The plan as the owner wants it.
+        to: Box<SchedulePlan>,
     },
     /// Invoke a skill.
     InvokeSkill {
@@ -2971,6 +3138,11 @@ pub enum UiActionResult {
     Schedule {
         /// The result, as the session protocol defines it.
         outcome: ScheduleResult,
+    },
+    /// What became of a [`UiAction::ChangeSchedule`] (v50).
+    ScheduleChange {
+        /// The result.
+        outcome: ScheduleChange,
     },
     /// A standing grants operation's result.
     Grants {
@@ -3394,6 +3566,7 @@ fn negotiate_between(frontend: u16, backend: u16) -> UiResponse {
             schema_version: backend,
             session_protocol: PROTOCOL_VERSION,
             grants: Vec::new(),
+            kept_to: None,
         },
         |message| UiResponse::Incompatible {
             frontend,
@@ -4252,8 +4425,8 @@ mod tests {
             &negotiate(UI_SCHEMA_VERSION),
             &json!({"type": "welcome", "schema_version": UI_SCHEMA_VERSION, "session_protocol": PROTOCOL_VERSION}),
         );
-        // A welcome names the connection's grants; one without them, from
-        // an older broker, reads as holding none.
+        // A welcome names the connection's grants, and the newest event
+        // kept for it; one without them reads as holding none.
         pinned(
             &UiResponse::Welcome {
                 schema_version: UI_SCHEMA_VERSION,
@@ -4261,12 +4434,14 @@ mod tests {
                 grants: vec![crate::ScheduleGrant::ChannelSend {
                     channel: String::from("local"),
                 }],
+                kept_to: Some(42),
             },
             &json!({
                 "type": "welcome",
                 "schema_version": UI_SCHEMA_VERSION,
                 "session_protocol": PROTOCOL_VERSION,
                 "grants": [{"grant": "channel-send", "channel": "local"}],
+                "kept_to": 42,
             }),
         );
         let message = incompatibility_message(UI_SCHEMA_VERSION + 1, UI_SCHEMA_VERSION).unwrap();
@@ -4306,6 +4481,7 @@ mod tests {
                 schema_version: 4,
                 session_protocol: PROTOCOL_VERSION,
                 grants: Vec::new(),
+                kept_to: None,
             }
         );
         let older_backend = negotiate_between(5, 4);
@@ -5514,6 +5690,7 @@ mod tests {
                         source: None,
                         run: String::new(),
                         run_said: None,
+                        answered_in: None,
                     }],
                 },
             },
@@ -5850,6 +6027,7 @@ mod tests {
                 op: GoalOp::Create {
                     title: s("Run a 10k"),
                     detail: s("Under an hour"),
+                    category: None,
                 },
             },
             &json!({"action": "manage_goals", "op": {"op": "create", "title": "Run a 10k", "detail": "Under an hour"}}),
@@ -5860,6 +6038,7 @@ mod tests {
                     id: s("g1"),
                     title: None,
                     detail: Some(s("Under 55 minutes")),
+                    category: None,
                 },
             },
             &json!({"action": "manage_goals", "op": {"op": "update", "id": "g1", "detail": "Under 55 minutes"}}),
@@ -5880,6 +6059,7 @@ mod tests {
             state: GoalState::Achieved,
             created_at: 10,
             updated_at: 20,
+            category: None,
         };
         pinned(
             &UiActionResult::Goals {
@@ -5903,6 +6083,191 @@ mod tests {
             let wire = serde_json::to_value(UiActionResult::Goals { outcome }).unwrap();
             assert_eq!(wire.pointer("/outcome/result"), Some(&json!(tag)), "{wire}");
         }
+    }
+
+    /// v50: a part of an answer is told from the end of it.
+    #[test]
+    fn a_part_of_an_answer_says_that_more_comes() {
+        pinned(
+            &UiResponse::ActionPart {
+                request_id: s("r1"),
+                result: UiActionResult::Feed { posts: Vec::new() },
+            },
+            &json!({"type": "action_part", "request_id": "r1", "result": {"result": "feed", "posts": []}}),
+        );
+    }
+
+    fn plan(task: &str, channel: &str) -> SchedulePlan {
+        SchedulePlan {
+            when: ScheduleSpec::Cron {
+                expr: s("0 8 * * *"),
+                tz: s("Europe/Berlin"),
+            },
+            task: task.to_owned(),
+            channel: channel.to_owned(),
+        }
+    }
+
+    /// v50 (WO-076): a change names the schedule, the plan the app showed
+    /// and the one the owner wants, each whole; and each answer has a word.
+    #[test]
+    fn a_change_of_a_schedule_travels_whole() {
+        let action = UiAction::ChangeSchedule {
+            id: s("sch-1"),
+            was: Box::new(plan("Read the news", "local")),
+            to: Box::new(plan("Read the mail", "signal")),
+        };
+        let when = json!({"every": "cron", "expr": "0 8 * * *", "tz": "Europe/Berlin"});
+        pinned(
+            &action,
+            &json!({"action": "change_schedule", "id": "sch-1",
+                "was": {"when": when, "task": "Read the news", "channel": "local"},
+                "to": {"when": when, "task": "Read the mail", "channel": "signal"}}),
+        );
+        // Every part of a plan is said, and nothing else is one.
+        for part in ["when", "task", "channel"] {
+            let mut short = serde_json::to_value(plan("t", "local")).unwrap();
+            assert!(short.as_object_mut().unwrap().remove(part).is_some());
+            assert!(
+                serde_json::from_value::<SchedulePlan>(short).is_err(),
+                "{part}"
+            );
+        }
+        let mut more = serde_json::to_value(plan("t", "local")).unwrap();
+        more.as_object_mut().unwrap().insert(s("grants"), json!([]));
+        assert!(serde_json::from_value::<SchedulePlan>(more).is_err());
+        for (outcome, wire) in [
+            (
+                ScheduleChange::Changed { owed: true },
+                json!({"result": "changed", "owed": true}),
+            ),
+            (ScheduleChange::Stale, json!({"result": "stale"})),
+            (ScheduleChange::NotFound, json!({"result": "not_found"})),
+            (ScheduleChange::Running, json!({"result": "running"})),
+            (
+                ScheduleChange::AnswerWaits,
+                json!({"result": "answer_waits"}),
+            ),
+            (
+                ScheduleChange::DueWhilePaused,
+                json!({"result": "due_while_paused"}),
+            ),
+            (ScheduleChange::Held, json!({"result": "held"})),
+            (
+                ScheduleChange::NotChangeable,
+                json!({"result": "not_changeable"}),
+            ),
+            (
+                ScheduleChange::Refused {
+                    reason: ScheduleRefusal::ChannelNotGranted,
+                },
+                json!({"result": "refused", "reason": "channel-not-granted"}),
+            ),
+            (ScheduleChange::Off, json!({"result": "off"})),
+            (ScheduleChange::Failed, json!({"result": "failed"})),
+        ] {
+            pinned(
+                &UiActionResult::ScheduleChange { outcome },
+                &json!({"result": "schedule_change", "outcome": wire}),
+            );
+        }
+    }
+
+    /// The longest change fits one frame: both plans' words at a schedule's
+    /// most, 4 KiB, each byte of them one that's written as six.
+    #[test]
+    fn the_longest_change_of_a_schedule_fits_a_frame() {
+        let longest = || {
+            let mut plan = plan(&"\u{1}".repeat(4096), &"c".repeat(256));
+            plan.when = ScheduleSpec::Cron {
+                expr: "9".repeat(1024),
+                tz: "z".repeat(256),
+            };
+            plan
+        };
+        let request = UiRequest::Action {
+            request_id: "r".repeat(64),
+            action: UiAction::ChangeSchedule {
+                id: "s".repeat(64),
+                was: Box::new(longest()),
+                to: Box::new(longest()),
+            },
+        };
+        assert!(crate::fits_one_frame(&request));
+    }
+
+    /// No session can ask for a change (WO-076): it isn't one of the
+    /// schedule operations a cell sends, however it's written.
+    #[test]
+    fn a_change_of_a_schedule_is_no_session_op() {
+        use crate::messages::SessionRequest;
+        let reads = |request| serde_json::from_value::<SessionRequest>(request).is_ok();
+        for name in [
+            "change_schedule",
+            "change-schedule",
+            "change",
+            "update",
+            "edit",
+        ] {
+            for kind in ["schedule", "change_schedule"] {
+                let asked = json!({"kind": kind, "op": name, "id": "sch-1",
+                    "was": plan("a", "local"), "to": plan("b", "local")});
+                assert!(!reads(asked), "{kind} {name}");
+            }
+        }
+        // One a session has reads, so the shape above is a session's.
+        assert!(reads(
+            json!({"kind": "schedule", "op": "cancel", "id": "sch-1"})
+        ));
+        assert_eq!(PROTOCOL_VERSION, 46);
+    }
+
+    /// v50: a goal's category, its own word of a closed list; an op or a
+    /// goal without one is written as before.
+    #[test]
+    fn a_goals_category_travels_with_it() {
+        for (category, word) in [
+            (GoalCategory::Health, "health"),
+            (GoalCategory::Relationships, "relationships"),
+            (GoalCategory::Money, "money"),
+            (GoalCategory::Career, "career"),
+            (GoalCategory::Interests, "interests"),
+            (GoalCategory::Productivity, "productivity"),
+            (GoalCategory::Other, "other"),
+        ] {
+            pinned(&category, &json!(word));
+        }
+        pinned(
+            &GoalOp::Create {
+                title: s("Run a 10k"),
+                detail: String::new(),
+                category: Some(GoalCategory::Health),
+            },
+            &json!({"op": "create", "title": "Run a 10k", "detail": "", "category": "health"}),
+        );
+        pinned(
+            &GoalOp::Update {
+                id: s("g1"),
+                title: None,
+                detail: None,
+                category: Some(GoalCategory::Interests),
+            },
+            &json!({"op": "update", "id": "g1", "category": "interests"}),
+        );
+        pinned(
+            &GoalView {
+                id: s("g1"),
+                title: s("Run a 10k"),
+                detail: String::new(),
+                state: GoalState::Open,
+                created_at: 10,
+                updated_at: 20,
+                category: Some(GoalCategory::Health),
+            },
+            &json!({"id": "g1", "title": "Run a 10k", "detail": "", "state": "open", "created_at": 10, "updated_at": 20, "category": "health"}),
+        );
+        // Words of the app's own aren't kept as one.
+        assert!(serde_json::from_value::<GoalCategory>(json!("Health & fitness")).is_err());
     }
 
     /// v37 (#863): what's too long for one answer.
@@ -6509,5 +6874,38 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
         assert_eq!(PROTOCOL_VERSION, 46);
+    }
+
+    /// v50: an answered card says which run answered it and where; one
+    /// answered before that was kept is written as before, and a value
+    /// that isn't one is none, never a page that can't be read.
+    #[test]
+    fn an_answered_card_carries_where_it_was_answered() {
+        let old = r#"{"suggestion_id":"idea-1","title":"A run plan","summary":"A week of short runs.","why":"You set a goal to run 5k.","area":"health","suggested_at":"2026-11-04T08:30:00Z","state":"answered","run":"run-1"}"#;
+        let kept: Suggestion = serde_json::from_str(old).unwrap();
+        assert_eq!(kept.answered_in, None);
+        assert_eq!(serde_json::to_string(&kept).unwrap(), old);
+        let with =
+            |value: &str| format!(r#"{},"answered_in":{value}}}"#, old.trim_end_matches('}'));
+        let json = with(r#"{"run":"run-2","chat_id":"local"}"#);
+        let answered: Suggestion = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            answered.answered_in,
+            Some(AnsweredIn {
+                run: String::from("run-2"),
+                chat_id: String::from("local"),
+            })
+        );
+        assert_eq!(serde_json::to_string(&answered).unwrap(), json);
+        for wrong in [
+            "7",
+            r#""run-2""#,
+            r#"{"run":"run-2"}"#,
+            r#"{"run":7,"chat_id":"local"}"#,
+            "null",
+        ] {
+            let read: Suggestion = serde_json::from_str(&with(wrong)).unwrap();
+            assert_eq!(read, kept, "{wrong}");
+        }
     }
 }

@@ -144,6 +144,7 @@ mod tests {
             source,
             run: String::from("run-1"),
             run_said: None,
+            answered_in: None,
         }
     }
 

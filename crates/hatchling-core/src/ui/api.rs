@@ -65,7 +65,7 @@ pub enum ApiRequest {
     KeepGoing,
     /// [`UiAction::Decide`].
     Decide,
-    /// [`UiAction::ManageSchedule`].
+    /// [`UiAction::ManageSchedule`], and [`UiAction::ChangeSchedule`].
     ManageSchedule,
     /// [`UiAction::ManageGrants`]. Activity kept before v9 named it
     /// `manage_sites`.
@@ -187,7 +187,9 @@ impl ApiRequest {
             UiAction::StopRun { .. } => Self::StopRun,
             UiAction::KeepGoing { .. } => Self::KeepGoing,
             UiAction::Decide { .. } => Self::Decide,
-            UiAction::ManageSchedule { .. } => Self::ManageSchedule,
+            UiAction::ManageSchedule { .. } | UiAction::ChangeSchedule { .. } => {
+                Self::ManageSchedule
+            }
             UiAction::ManageGrants { .. } => Self::ManageGrants,
             UiAction::InvokeSkill { .. } => Self::InvokeSkill,
             UiAction::OpenArtifact { .. } => Self::OpenArtifact,
@@ -259,7 +261,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::messages::{ScheduleOp, SkillOp};
+    use crate::messages::{ScheduleOp, ScheduleSpec, SkillOp};
     use crate::ui::{Decision, FileContent, FileFormat};
 
     #[test]
@@ -282,6 +284,11 @@ mod tests {
             action,
         };
         let id = || String::from("x");
+        let plan = || crate::ui::SchedulePlan {
+            when: ScheduleSpec::Once { at: id(), tz: id() },
+            task: id(),
+            channel: id(),
+        };
         let cases = [
             (
                 UiRequest::Hello {
@@ -322,6 +329,14 @@ mod tests {
             (
                 action(UiAction::ManageSchedule {
                     op: ScheduleOp::Cancel { id: id() },
+                }),
+                ApiRequest::ManageSchedule,
+            ),
+            (
+                action(UiAction::ChangeSchedule {
+                    id: id(),
+                    was: Box::new(plan()),
+                    to: Box::new(plan()),
                 }),
                 ApiRequest::ManageSchedule,
             ),

@@ -16,6 +16,7 @@ import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
 import type { KeptListsPort } from '../session/kept-lists.js';
+import type { ScheduleEditPort } from '../session/schedule-edit.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { SetupPort } from '../session/setup.js';
@@ -135,6 +136,9 @@ export class App implements AppContext {
     get attention(): AttentionPort | undefined {
         return this.adapter.attention;
     }
+    get scheduleEdits(): ScheduleEditPort | undefined {
+        return this.adapter.scheduleEdits;
+    }
     get happenings(): HappeningsPort | undefined {
         return this.adapter.happenings;
     }
@@ -185,6 +189,7 @@ export class App implements AppContext {
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
+        readonly scheduleEdits?: ScheduleEditPort;
         readonly happenings?: HappeningsPort;
         readonly keptLists?: KeptListsPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
@@ -589,6 +594,8 @@ export class App implements AppContext {
         if (id === this.ui.chatId)
             return;
         this.saveComposer();
+        this.ui.shownMessage = '';
+        this.ui.keyboardMessage = '';
         this.ui.chatId = id;
         const saved = this.drafts.read(id);
         this.ui.draft = saved.text;
@@ -662,6 +669,8 @@ export class App implements AppContext {
             this.chatPlaces.stay(key, chatBox(stream), look);
     };
     endOfChat = (): void => {
+        this.ui.shownMessage = '';
+        this.ui.keyboardMessage = '';
         const key = this.root.querySelector<HTMLElement>('.chat-scroll')?.dataset['scroll'];
         if (key)
             this.chatPlaces.end(key);
@@ -714,7 +723,7 @@ export class App implements AppContext {
     private focusRow(id: string | undefined): HTMLElement | undefined {
         const row = this.messageRow(id);
         if (row && id !== undefined) {
-            this.ui.shownMessage = id;
+            this.ui.keyboardMessage = id;
             row.tabIndex = -1;
             row.focus({ preventScroll: true });
         }
@@ -938,6 +947,6 @@ export class App implements AppContext {
         this.callRoot.remove();
         this.waiting.root.remove();
         document.removeEventListener('click', this.closeMenus);
-        this.dialogs.closeAll();
+        this.dialogs.closeAll(true);
     }
 }

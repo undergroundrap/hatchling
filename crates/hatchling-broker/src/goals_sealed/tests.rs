@@ -117,7 +117,7 @@ fn goals_and_tracking_read_and_write_as_before_and_no_word_is_on_the_disk() {
             &kept.id,
             &GoalEdit {
                 title: Some(&format!("{WORDS} edited")),
-                detail: None,
+                ..GoalEdit::default()
             },
             12,
         )

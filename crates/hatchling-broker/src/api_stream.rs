@@ -289,6 +289,19 @@ impl Bus {
             .collect()
     }
 
+    /// The number of the newest event retained that `sent` says a client
+    /// is sent: what a client that has it, or a later one, waits no
+    /// longer for. None when there is none.
+    #[must_use]
+    pub fn newest(&self, sent: impl Fn(&UiEvent) -> bool) -> Option<u64> {
+        self.state()
+            .events
+            .iter()
+            .rev()
+            .find(|(_, event)| sent(event))
+            .map(|(_, event)| event.seq)
+    }
+
     /// The events after `seq`, waiting up to `wait` for one to arrive
     /// when there are none yet.
     #[must_use]

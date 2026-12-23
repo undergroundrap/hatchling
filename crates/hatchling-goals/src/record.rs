@@ -80,6 +80,45 @@ pub enum GoalStatus {
     },
 }
 
+/// What part of their life the user put a goal under, on their own page.
+///
+/// A closed list: a run is never told it ([`Goal::shareable`]), and the
+/// store takes no words of anyone's for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoalCategory {
+    /// Health and fitness.
+    #[serde(rename = "health")]
+    Health,
+    /// The people in their life.
+    #[serde(rename = "relationships")]
+    Relationships,
+    /// Money.
+    #[serde(rename = "money")]
+    Money,
+    /// Their work.
+    #[serde(rename = "career")]
+    Career,
+    /// What they like to do.
+    #[serde(rename = "interests")]
+    Interests,
+    /// Getting things done.
+    #[serde(rename = "productivity")]
+    Productivity,
+    /// None of the others.
+    #[serde(rename = "other")]
+    Other,
+}
+
+/// A kept category, or none for a word this version doesn't know: a goal
+/// that couldn't be read would take the user's whole list with it.
+fn category_or_none<'de, D>(deserializer: D) -> Result<Option<GoalCategory>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let kept = serde_json::Value::deserialize(deserializer)?;
+    Ok(GoalCategory::deserialize(kept).ok())
+}
+
 /// One goal the user is working toward.
 ///
 /// Timestamps are unix epoch seconds stamped by the broker (host
@@ -100,9 +139,28 @@ pub struct Goal {
     pub created_at_secs: u64,
     /// Unix epoch seconds, broker-stamped at the last change.
     pub updated_at_secs: u64,
+    /// What the user put it under, on their own page: none for a goal
+    /// they never chose one for, or one kept before categories were.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "category_or_none"
+    )]
+    pub category: Option<GoalCategory>,
 }
 
 impl Goal {
+    /// The goal as a run may be given it: without its category, which is
+    /// the user's own note on their own page. "Health" on a goal is
+    /// something about them that no run asked for or needs.
+    #[must_use]
+    pub fn shareable(&self) -> Self {
+        Self {
+            category: None,
+            ..self.clone()
+        }
+    }
+
     /// True while the goal is open.
     #[must_use]
     pub const fn is_open(&self) -> bool {
@@ -376,6 +434,7 @@ mod tests {
             origin: GoalOrigin::UserExplicit,
             created_at_secs: 1,
             updated_at_secs: 1,
+            category: None,
         };
         assert!(goal.is_open());
         goal.status = GoalStatus::Closed {
@@ -398,6 +457,7 @@ mod tests {
             origin: GoalOrigin::UserExplicit,
             created_at_secs: 1,
             updated_at_secs: 9,
+            category: None,
         };
         let json = serde_json::to_string(&goal).unwrap();
         assert_eq!(
@@ -405,5 +465,53 @@ mod tests {
             r#"{"id":"g1","title":"run a 5k","detail":"","status":{"closed":{"outcome":"abandoned","closed_at_secs":9}},"origin":"user-explicit","created_at_secs":1,"updated_at_secs":9}"#
         );
         assert_eq!(serde_json::from_str::<Goal>(&json).unwrap(), goal);
+    }
+
+    /// A goal kept before categories were, with `extra` after its last field.
+    fn kept(extra: &str) -> String {
+        format!(
+            r#"{{"id":"g1","title":"run a 5k","detail":"","status":"open","origin":"user-explicit","created_at_secs":1,"updated_at_secs":9{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn a_category_is_kept_as_its_word() {
+        for (category, word) in [
+            (GoalCategory::Health, "health"),
+            (GoalCategory::Relationships, "relationships"),
+            (GoalCategory::Money, "money"),
+            (GoalCategory::Career, "career"),
+            (GoalCategory::Interests, "interests"),
+            (GoalCategory::Productivity, "productivity"),
+            (GoalCategory::Other, "other"),
+        ] {
+            let json = kept(&format!(r#","category":"{word}""#));
+            let goal: Goal = serde_json::from_str(&json).unwrap();
+            assert_eq!(goal.category, Some(category));
+            assert_eq!(serde_json::to_string(&goal).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn a_goal_with_no_category_or_one_not_known_here_is_still_read() {
+        let old: Goal = serde_json::from_str(&kept("")).unwrap();
+        assert_eq!(old.category, None);
+        // Written back as it was.
+        assert_eq!(serde_json::to_string(&old).unwrap(), kept(""));
+        for later in [r#""travel""#, r#""Health""#, "7", "null", r#"{"a":[1]}"#] {
+            let json = kept(&format!(r#","category":{later}"#));
+            assert_eq!(serde_json::from_str::<Goal>(&json).unwrap(), old, "{later}");
+        }
+    }
+
+    #[test]
+    fn a_shareable_goal_is_the_goal_without_its_category() {
+        let bare: Goal = serde_json::from_str(&kept("")).unwrap();
+        let goal = Goal {
+            category: Some(GoalCategory::Health),
+            ..bare.clone()
+        };
+        assert_eq!(goal.shareable(), bare);
+        assert_eq!(bare.shareable(), bare);
     }
 }

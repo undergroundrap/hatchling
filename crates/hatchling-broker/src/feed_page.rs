@@ -52,9 +52,18 @@ pub fn keep(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// The posts on the page at `path`, the newest first.
+///
+/// They come without the control characters of their words, but for newlines
+/// and tabs: the page shows none, and each is sent as six bytes, so that a
+/// post full of them would be too long for a frame, and the page with it.
 #[must_use]
 pub fn list(path: &Path) -> Vec<FeedPost> {
-    crate::kept_log::list(path)
+    let mut posts: Vec<FeedPost> = crate::kept_log::list(path);
+    for post in &mut posts {
+        post.text
+            .retain(|c| matches!(c, '\n' | '\t') || !c.is_control());
+    }
+    posts
 }
 
 #[cfg(test)]
@@ -86,6 +95,14 @@ mod tests {
                 .written_at
                 .parse::<hatchling_scheduler::Timestamp>()
                 .is_ok()
+        );
+        // Control characters take more than a frame, as many as a run may
+        // write, and aren't shown.
+        let worst = "\u{1}\n\t".repeat(crate::run_launcher::MAX_RUN_OUTPUT_BYTES / 3);
+        keep(&path, &worst).unwrap();
+        assert_eq!(
+            list(&path).first().map(|post| post.text.clone()),
+            Some("\n\t".repeat(worst.len() / 3))
         );
         // A page that can't be written says so, in the broker's words.
         std::fs::write(dir.join("missing"), "").unwrap();

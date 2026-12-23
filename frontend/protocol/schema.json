@@ -744,6 +744,24 @@
         }
       ]
     },
+    "AnsweredIn": {
+      "description": "Where an idea was answered: the broker's record, never the agent's\nwords.",
+      "properties": {
+        "chat_id": {
+          "description": "The chat the answer was shown in.",
+          "type": "string"
+        },
+        "run": {
+          "description": "The run whose answer it was, as its chat message\n([`ChatMessage::run`]) and the owner's Activity name it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "chat_id"
+      ],
+      "type": "object"
+    },
     "ApiOutcome": {
       "description": "How the API answered one call.",
       "oneOf": [
@@ -799,7 +817,7 @@
         },
         {
           "const": "manage_schedule",
-          "description": "[`UiAction::ManageSchedule`].",
+          "description": "[`UiAction::ManageSchedule`], and [`UiAction::ChangeSchedule`].",
           "type": "string"
         },
         {
@@ -4794,6 +4812,46 @@
       ],
       "type": "object"
     },
+    "GoalCategory": {
+      "description": "What part of their life the owner put a goal under, on their own page.\nThe agent is never told it.",
+      "oneOf": [
+        {
+          "const": "health",
+          "description": "Health and fitness.",
+          "type": "string"
+        },
+        {
+          "const": "relationships",
+          "description": "The people in their life.",
+          "type": "string"
+        },
+        {
+          "const": "money",
+          "description": "Money.",
+          "type": "string"
+        },
+        {
+          "const": "career",
+          "description": "Their work.",
+          "type": "string"
+        },
+        {
+          "const": "interests",
+          "description": "What they like to do.",
+          "type": "string"
+        },
+        {
+          "const": "productivity",
+          "description": "Getting things done.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "None of the others.",
+          "type": "string"
+        }
+      ]
+    },
     "GoalOp": {
       "description": "An operation on the owner's goals, from their app: the same goals the\nagent reads in a chat and a feed.",
       "oneOf": [
@@ -4813,6 +4871,17 @@
         {
           "description": "Set a new goal.",
           "properties": {
+            "category": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GoalCategory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "v50: what the owner put it under. None: they didn't say."
+            },
             "detail": {
               "description": "What reaching it looks like; may be empty.",
               "type": "string"
@@ -4834,8 +4903,19 @@
           "type": "object"
         },
         {
-          "description": "Change an open goal's title or detail.",
+          "description": "Change an open goal's title, detail or category: what isn't named\nstays as it is.",
           "properties": {
+            "category": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GoalCategory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "v50: a new category."
+            },
             "detail": {
               "description": "A new detail.",
               "type": [
@@ -5035,6 +5115,17 @@
     "GoalView": {
       "description": "One of the owner's goals.",
       "properties": {
+        "category": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoalCategory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "v50: what the owner put it under. None for one they never chose\nit for, or one the agent set."
+        },
         "created_at": {
           "description": "When it was set, Unix seconds.",
           "format": "uint64",
@@ -9853,6 +9944,164 @@
         }
       ]
     },
+    "ScheduleChange": {
+      "description": "What became of a change to a schedule (v50, WO-076). Whatever isn't\n`changed` changed nothing, but for `failed`. The same change is safe to\nask for again.",
+      "oneOf": [
+        {
+          "description": "It's as the owner wants it, whether this changed it or it was so\nalready.",
+          "properties": {
+            "owed": {
+              "description": "Whether a run that was due when its time changed is still to\ncome: it runs now, once, and the new times follow.",
+              "type": "boolean"
+            },
+            "result": {
+              "const": "changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "owed"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It isn't what the app showed any more.",
+          "properties": {
+            "result": {
+              "const": "stale",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "There's no such schedule: removed, or it ran its one time.",
+          "properties": {
+            "result": {
+              "const": "not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A run of it is going.",
+          "properties": {
+            "result": {
+              "const": "running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its last run ended, and what it answered isn't delivered yet: it\nwaits while Hatchling is paused, say.",
+          "properties": {
+            "result": {
+              "const": "answer_waits",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Hatchling is paused and a run of it is due, so its time can't be\nchanged until the owner resumes, but for one single time for\nanother. Its words and its place can.",
+          "properties": {
+            "result": {
+              "const": "due_while_paused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It's on hold: the owner retries or resolves that first.",
+          "properties": {
+            "result": {
+              "const": "held",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It isn't one the owner may change: an agent's, a follow-up's, a\nfeed's, a space's, one of their own pages', or one whose task isn't\nshown.",
+          "properties": {
+            "result": {
+              "const": "not_changeable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The plan was refused, as a new schedule's would be.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/ScheduleRefusal",
+              "description": "Why."
+            },
+            "result": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Scheduling is off.",
+          "properties": {
+            "result": {
+              "const": "off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The broker's store failed, and its log says how: it's the old\nschedule or the new one, whole.",
+          "properties": {
+            "result": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ScheduleGrant": {
       "description": "One capability a scheduled run may hold. The vocabulary mirrors the\nbroker's own grants, so \"subset of the creator's\" is an exact set\ncomparison.",
       "oneOf": [
@@ -10356,6 +10605,30 @@
           "type": "object"
         }
       ]
+    },
+    "SchedulePlan": {
+      "additionalProperties": false,
+      "description": "What the owner may change of a schedule (v50, WO-076): all three of\nthem, always, so a change is one step and says what it was made from.",
+      "properties": {
+        "channel": {
+          "description": "The place its answers go, a channel by name.",
+          "type": "string"
+        },
+        "task": {
+          "description": "What a run of it is asked.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/ScheduleSpec",
+          "description": "When it runs."
+        }
+      },
+      "required": [
+        "when",
+        "task",
+        "channel"
+      ],
+      "type": "object"
     },
     "ScheduleRefusal": {
       "description": "Why a create was refused. Each names a fault in the request itself,\nso saying which leaks nothing the cell did not send.",
@@ -15276,8 +15549,19 @@
       ]
     },
     "Suggestion": {
-      "description": "A suggestion on the owner's Ideas page: the agent's words, all but\nwhere it came from and which run suggested it, which are the broker's.",
+      "description": "A suggestion on the owner's Ideas page: the agent's words, all but\nwhere it came from, which run suggested it and where it was answered,\nwhich are the broker's.",
       "properties": {
+        "answered_in": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnsweredIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "v50: where it was answered, of a card that is\n([`SuggestionState::Answered`]), and still of one the owner set aside\nsince. Starting it again or bringing it back takes it away. None for\none never answered, or answered before this was kept."
+        },
         "area": {
           "$ref": "#/$defs/SuggestionArea",
           "description": "Where it would help."
@@ -16315,6 +16599,34 @@
           "required": [
             "action",
             "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Change a schedule whose task the owner wrote, in place (v50,\nWO-076): the owner's alone. It isn't a [`ScheduleOp`], as those are\nthe agent's to send too, and no session has it.",
+          "properties": {
+            "action": {
+              "const": "change_schedule",
+              "type": "string"
+            },
+            "id": {
+              "description": "The schedule.",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/SchedulePlan",
+              "description": "The plan as the owner wants it."
+            },
+            "was": {
+              "$ref": "#/$defs/SchedulePlan",
+              "description": "The plan as the app showed it: one changed since is `stale`."
+            }
+          },
+          "required": [
+            "action",
+            "id",
+            "was",
+            "to"
           ],
           "type": "object"
         },
@@ -17375,6 +17687,24 @@
             },
             "result": {
               "const": "schedule",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What became of a [`UiAction::ChangeSchedule`] (v50).",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/ScheduleChange",
+              "description": "The result."
+            },
+            "result": {
+              "const": "schedule_change",
               "type": "string"
             }
           },
@@ -19192,6 +19522,15 @@
               },
               "type": "array"
             },
+            "kept_to": {
+              "description": "The newest event the stream held for this connection when it\nopened (v50): once the UI has it, or a later one, it has all\nthat the stream still kept for it. That isn't all that ever\nhappened: the stream keeps a bounded number of events. Nor does\nit say anything of the answers to actions, which aren't ordered\nagainst events. None when the stream held none. Lower than the\nlast event the UI has, or none when it has one, the numbers\nbegan anew or that event is gone, and the UI can't go by its\nmark (\"Replay\" in the module docs).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "schema_version": {
               "description": "The backend's [`UI_SCHEMA_VERSION`].",
               "format": "uint16",
@@ -19267,7 +19606,30 @@
           "type": "object"
         },
         {
-          "description": "The answer to one [`UiRequest::Action`].",
+          "description": "The first of an answer too long for one frame, or what goes on from\nit (v50): its lists go on in the next part, and end in the\n[`Self::ActionResult`] with the same `request_id` ([`parts`]).",
+          "properties": {
+            "request_id": {
+              "description": "The `request_id` of the action answered.",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/UiActionResult",
+              "description": "This part of what happened."
+            },
+            "type": {
+              "const": "action_part",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to one [`UiRequest::Action`], or the last part of it.",
           "properties": {
             "request_id": {
               "description": "The `request_id` of the action answered.",

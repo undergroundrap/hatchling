@@ -82,6 +82,22 @@ impl Timing {
         }
     }
 
+    /// Its first fire after `now`, for a schedule made or changed then.
+    ///
+    /// # Errors
+    ///
+    /// [`ScheduleRefusal::NotInFuture`] for a one-shot already past, and
+    /// [`ScheduleRefusal::InvalidSpec`] for a cron that never fires.
+    pub fn first(&self, now: Timestamp) -> Result<Timestamp, ScheduleRefusal> {
+        self.next_after(now).ok_or_else(|| {
+            if self.is_once() {
+                ScheduleRefusal::NotInFuture
+            } else {
+                ScheduleRefusal::InvalidSpec
+            }
+        })
+    }
+
     /// Whether this timing fires at most once.
     #[must_use]
     pub const fn is_once(&self) -> bool {
@@ -455,13 +471,7 @@ pub fn validate(
     check_task(&task, &grants)?;
     let timing = Timing::parse(&when)?;
     check_grants(&grants, &channel, held)?;
-    let first = timing.next_after(now).ok_or_else(|| {
-        if timing.is_once() {
-            ScheduleRefusal::NotInFuture
-        } else {
-            ScheduleRefusal::InvalidSpec
-        }
-    })?;
+    let first = timing.first(now)?;
     Ok(Schedule {
         id,
         when,

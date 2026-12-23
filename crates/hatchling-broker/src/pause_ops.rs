@@ -28,6 +28,12 @@ const PAUSE: &str = "pause-state";
 /// One change to the pause at a time, within this broker.
 static UPDATE: Mutex<()> = Mutex::new(());
 
+/// Whether a pause can't begin or be lifted now, as something else is at it.
+#[cfg(test)]
+pub(crate) fn is_held() -> bool {
+    matches!(UPDATE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
 /// The pause as it's kept: none when Hatchling isn't paused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
@@ -104,6 +110,18 @@ pub fn holds(scheduler: &SchedulerConfig, key: &dyn OpensStores) -> Holds {
         }) => Holds::Away,
         Some(_) => Holds::On,
     }
+}
+
+/// Does `what`, given what the pause holds back, while no pause begins or
+/// is lifted. Neither can `what` begin or lift one: it would wait for
+/// itself.
+pub(crate) fn while_it_holds<T>(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    what: impl FnOnce(Holds) -> T,
+) -> T {
+    let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
+    what(holds(scheduler, key))
 }
 
 /// Pauses Hatchling at `now`, `by` the owner or their being away, and the

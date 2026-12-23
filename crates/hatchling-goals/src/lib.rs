@@ -46,7 +46,7 @@ pub use feed::{
 };
 pub use name::{GoalId, SourceLabel};
 pub use record::{
-    Goal, GoalOrigin, GoalOutcome, GoalStatus, MAX_DETAIL_BYTES, MAX_GOALS_PER_USER,
+    Goal, GoalCategory, GoalOrigin, GoalOutcome, GoalStatus, MAX_DETAIL_BYTES, MAX_GOALS_PER_USER,
     MAX_TITLE_BYTES, MAX_TRACKING_ENTRIES, MAX_TRACKING_TEXT_BYTES, TimeRange, TrackingEntry,
 };
 pub use store::{GoalChange, GoalEdit, GoalsStore};

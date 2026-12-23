@@ -19,10 +19,10 @@ export type Applied = 'applied' | 'duplicate';
  * what this connection says began after it, or is all in without it.
  */
 export type Standing = 'held' | 'unsure' | 'missed';
-/** A request that waits, with the number of the event that offered it as it is. */
+/** A request that waits, with the number of the event that offered it as it is: `null` once the numbers it was from may have begun anew. */
 interface Waiting {
     readonly request: ConfirmationRequest;
-    readonly seq: number;
+    readonly seq: number | null;
     readonly standing: Standing;
 }
 export class EventLedger {
@@ -35,20 +35,34 @@ export class EventLedger {
         return this.#mark ?? null;
     }
     /**
+     * The newest event the broker keeps for the app as it's welcomed, or none.
+     * One before the mark says the numbers began anew (the clock was set back
+     * before a restart, or the log was replaced), or that what was last applied
+     * isn't kept any more: the mark then stands for nothing, and is dropped, so
+     * that everything kept is asked for again. What was decided stays decided.
+     * What waits still does, and its own number stands for nothing either.
+     */
+    welcomed(keptTo: number | null): void {
+        if (this.#mark === undefined || keptTo !== null && keptTo >= this.#mark)
+            return;
+        this.#mark = undefined;
+        for (const [id, one] of this.#pending)
+            this.#pending.set(id, { ...one, seq: null });
+    }
+    /**
      * A connection opened: the `after_seq` to begin it from. With requests
      * waiting it's just before the oldest of them, so that the broker shows
-     * whether it still holds them.
-     *
-     * A broker that started again may count from a lower number than the mark,
-     * and what it says up to there is dropped here as a duplicate. Once the
-     * broker says how far what it kept goes (`kept_to`), a mark above that is
-     * let go of, here.
+     * whether it still holds them. One without a number has none to begin
+     * from: all up to the mark was heard without it since the numbers began
+     * anew, and with no mark yet everything is asked for.
      */
     reconnected(): number | null {
-        const waiting = [...this.#pending.values()];
-        for (const one of waiting)
+        let after = this.afterSeq();
+        for (const one of [...this.#pending.values()]) {
             this.#stand(one, one.standing === 'held' ? 'unsure' : one.standing);
-        return waiting.length === 0 ? this.afterSeq() : Math.min(...waiting.map(({ seq }) => seq)) - 1;
+            after = after === null || one.seq === null ? after : Math.min(after, one.seq - 1);
+        }
+        return after;
     }
     /**
      * What `event` says of the requests that wait, a duplicate too: offered
@@ -57,11 +71,15 @@ export class EventLedger {
      */
     heard(event: UiEvent): boolean {
         let isOther = false;
-        for (const one of this.#pending.values()) {
-            const isIt = event.body.kind === 'confirmation' && event.body.confirmation_id === one.request.confirmation_id;
-            const standing = isIt && event.seq >= one.seq ? 'held' : one.standing === 'unsure' && event.seq > one.seq ? 'missed' : one.standing;
-            isOther ||= standing !== one.standing;
-            this.#stand(one, standing);
+        for (const [id, one] of [...this.#pending]) {
+            if (event.body.kind === 'confirmation' && event.body.confirmation_id === id && event.body.revision >= one.request.revision) {
+                isOther ||= one.standing !== 'held';
+                this.#pending.set(id, { ...one, seq: one.seq ?? event.seq, standing: 'held' });
+            }
+            else if (one.standing === 'unsure' && one.seq !== null && event.seq > one.seq) {
+                isOther = true;
+                this.#stand(one, 'missed');
+            }
         }
         return isOther;
     }

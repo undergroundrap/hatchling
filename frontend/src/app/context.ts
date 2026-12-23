@@ -6,6 +6,7 @@ import type { FileTray } from '../features/chat/file-tray.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
 import type { KeptListsPort } from '../session/kept-lists.js';
+import type { ScheduleEditPort } from '../session/schedule-edit.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { ModelPort } from '../session/model.js';
@@ -27,8 +28,6 @@ export type Route = 'chat' | 'search' | 'feed' | 'ideas' | 'goals' | 'library' |
 export type LibraryFilter = 'all' | 'documents' | 'web' | 'images' | 'videos' | 'audio' | 'system' | 'trash' | 'inbox';
 export type ContextTab = 'activity' | 'approvals' | 'schedule' | 'identity';
 export interface UiState {
-    /** The message the owner was taken to: it can take the keyboard. */
-    shownMessage?: string;
     sideChatsOpen: boolean;
     connectorChatsOpen: boolean;
     fileImports: Map<string, {
@@ -42,6 +41,10 @@ export interface UiState {
     navigationWidth: number;
     route: Route;
     chatId: string;
+    /** The message the owner was brought to, until they say something or open another: drawn marked, and able to have the keyboard. */
+    shownMessage?: string;
+    /** The message the keyboard was taken to as the owner went through the chat: it can have it, and has no mark. */
+    keyboardMessage?: string;
     libraryFilter: LibraryFilter;
     search: string;
     navSearch: string;
@@ -107,6 +110,8 @@ export interface AppContext {
     readonly memoryDetails: MemoryDetailsPort | undefined;
     /** Scheduled work that needs the owner, when the app is connected to Hatchling. */
     readonly attention: AttentionPort | undefined;
+    /** Changing a schedule the owner wrote, when the app is connected to Hatchling. */
+    readonly scheduleEdits: ScheduleEditPort | undefined;
     /** What happened while the owner was away, when the app is connected to Hatchling. */
     readonly happenings: HappeningsPort | undefined;
     /** How the lists Settings shows were read, when the app is connected to Hatchling. */
@@ -128,7 +133,7 @@ export interface AppContext {
     endOfChat(): void;
     /** Which part of each chat is drawn. */
     readonly chatParts: ChatParts;
-    /** The row of the message `id` in the chat in sight, which can take the keyboard: drawn if it wasn't, none when the chat doesn't have it. */
+    /** Marks the message `id` of the chat in sight as the one the owner is brought to, and gives its row, which can take the keyboard: drawn if it wasn't, none when the chat doesn't have it. */
     showMessage(id: string): HTMLElement | null;
     /** Draws more of the chat in sight, further up or down, and takes the keyboard to the first of it. */
     showMore(way: 'earlier' | 'later'): void;

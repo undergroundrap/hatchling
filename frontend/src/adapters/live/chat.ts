@@ -5,7 +5,8 @@
 // message with no link in it (features/chat/code-block.ts). System notices
 // render as plain text.
 import type { Chat, Message } from '../../protocol/models.js';
-import type { ActivityEvent, ChatMessage, FileOffered, FileWithheld, FolderOffered, UiEventBody } from './protocol/generated.js';
+import type { ActivityEvent, AnsweredIn, ChatMessage, FileOffered, FileWithheld, FolderOffered, UiEventBody } from './protocol/generated.js';
+import type { IdeaAnswer } from '../../session/ideas.js';
 import { trailLine } from './activity.js';
 /** A file sent in a chat . */
 export type Attachment = Extract<UiEventBody, {
@@ -109,6 +110,12 @@ export class ChatBook {
     /** The run that wrote the answer `id`, by its cell id; none for any other message. */
     runOf(id: string): string | undefined {
         return this.#runs.get(id);
+    }
+    /** The answer `answered` names, while its chat has it, and its run's record: the messages the broker sent alone say so. */
+    answerIn(answered: AnsweredIn): Omit<IdeaAnswer, 'loading'> {
+        const chatId = appChat(answered.chat_id);
+        const id = [...this.#runs].filter(([message, run]) => run === answered.run && this.#messages.get(message)?.chatId === chatId).at(-1)?.[0];
+        return { message: id === undefined ? null : { id, chatId }, record: this.#trails.get(answered.run)?.threadId ?? null };
     }
     /** The runs whose answers the chat shows. */
     runsShown(): ReadonlySet<string> {

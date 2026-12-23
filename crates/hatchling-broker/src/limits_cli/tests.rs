@@ -562,6 +562,7 @@ fn broker_answering(
                 schema_version: UI_SCHEMA_VERSION,
                 session_protocol: hatchling_core::PROTOCOL_VERSION,
                 grants: Vec::new(),
+                kept_to: None,
             },
         );
         // A stray answer before each: to another request, then again to
@@ -575,14 +576,20 @@ fn broker_answering(
             send(
                 &server,
                 &UiResponse::ActionResult {
-                    request_id: before,
+                    request_id: before.clone(),
                     result: UiActionResult::Refused {
                         reason: ActionRefusal::NotGranted,
                     },
                 },
             );
-            before = request_id.clone();
-            send(&server, &UiResponse::ActionResult { request_id, result });
+            let stray = UiResponse::ActionPart {
+                request_id: std::mem::replace(&mut before, request_id.clone()),
+                result: result.clone(),
+            };
+            send(&server, &stray);
+            for frame in crate::api::answer_frames(request_id, result) {
+                send(&server, &frame);
+            }
         }
         asked
     });
@@ -615,6 +622,32 @@ fn a_change_reads_and_sets_on_one_connection_and_takes_its_own_answers() {
             UiAction::SetUsageLimits { limits: set }
         ]
     );
+}
+
+/// An answer that came in parts is taken whole, and another request's part
+/// isn't taken for its own.
+#[test]
+fn an_answer_in_parts_is_put_together() {
+    let model = hatchling_core::ui::UsageModel {
+        model: "m".repeat(100),
+        calls: 1,
+        input_tokens: 2,
+        output_tokens: 3,
+        cached_tokens: 0,
+        cost_micro_usd: 0,
+        unlisted: false,
+    };
+    let long = usage(UsageReport {
+        models: vec![model; 1000],
+        ..report(SET, UsageSpent::default())
+    });
+    assert!(crate::api::answer_frames(String::new(), long.clone()).len() > 1);
+    let (client, broker) = broker_answering(vec![long.clone(), long.clone()]);
+    let mut session = Session::open(&client).unwrap();
+    for _ in 0..2 {
+        assert_eq!(session.ask(UiAction::ReadUsage {}).as_ref(), Ok(&long));
+    }
+    assert_eq!(broker.join().unwrap().len(), 2);
 }
 
 #[test]
@@ -652,6 +685,7 @@ fn a_broker_that_wont_say_hello_or_hangs_up_is_said_plainly() {
             schema_version: UI_SCHEMA_VERSION,
             session_protocol: hatchling_core::PROTOCOL_VERSION,
             grants: Vec::new(),
+            kept_to: None,
         };
         let _ = write_frame(&server, &serde_json::to_vec(&welcome).unwrap_or_default());
         let _ = read_frame(&server);

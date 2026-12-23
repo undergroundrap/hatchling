@@ -539,6 +539,21 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "AnsweredIn": {
+        "properties": {
+            "chat_id": {
+                "type": "string"
+            },
+            "run": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "run",
+            "chat_id"
+        ],
+        "type": "object"
+    },
     "ApiOutcome": {
         "oneOf": [
             {
@@ -2483,6 +2498,38 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "GoalCategory": {
+        "oneOf": [
+            {
+                "const": "health",
+                "type": "string"
+            },
+            {
+                "const": "relationships",
+                "type": "string"
+            },
+            {
+                "const": "money",
+                "type": "string"
+            },
+            {
+                "const": "career",
+                "type": "string"
+            },
+            {
+                "const": "interests",
+                "type": "string"
+            },
+            {
+                "const": "productivity",
+                "type": "string"
+            },
+            {
+                "const": "other",
+                "type": "string"
+            }
+        ]
+    },
     "GoalOp": {
         "oneOf": [
             {
@@ -2499,6 +2546,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "category": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/GoalCategory"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
                     "detail": {
                         "type": "string"
                     },
@@ -2519,6 +2576,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "category": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/GoalCategory"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
                     "detail": {
                         "type": [
                             "string",
@@ -2696,6 +2763,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "GoalView": {
         "properties": {
+            "category": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/GoalCategory"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
             "created_at": {
                 "minimum": 0,
                 "type": "integer"
@@ -5193,6 +5270,150 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "ScheduleChange": {
+        "oneOf": [
+            {
+                "properties": {
+                    "owed": {
+                        "type": "boolean"
+                    },
+                    "result": {
+                        "const": "changed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "owed"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "stale",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_found",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "running",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "answer_waits",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "due_while_paused",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "held",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_changeable",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "reason": {
+                        "$ref": "#/$defs/ScheduleRefusal"
+                    },
+                    "result": {
+                        "const": "refused",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "reason"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "off",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "failed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            }
+        ]
+    },
     "ScheduleGrant": {
         "oneOf": [
             {
@@ -5634,6 +5855,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "object"
             }
         ]
+    },
+    "SchedulePlan": {
+        "additionalProperties": false,
+        "properties": {
+            "channel": {
+                "type": "string"
+            },
+            "task": {
+                "type": "string"
+            },
+            "when": {
+                "$ref": "#/$defs/ScheduleSpec"
+            }
+        },
+        "required": [
+            "when",
+            "task",
+            "channel"
+        ],
+        "type": "object"
     },
     "ScheduleRefusal": {
         "oneOf": [
@@ -6892,6 +7133,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "Suggestion": {
         "properties": {
+            "answered_in": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/AnsweredIn"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
             "area": {
                 "$ref": "#/$defs/SuggestionArea"
             },
@@ -7708,6 +7959,30 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "action",
                     "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
+                        "const": "change_schedule",
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "to": {
+                        "$ref": "#/$defs/SchedulePlan"
+                    },
+                    "was": {
+                        "$ref": "#/$defs/SchedulePlan"
+                    }
+                },
+                "required": [
+                    "action",
+                    "id",
+                    "was",
+                    "to"
                 ],
                 "type": "object"
             },
@@ -8636,6 +8911,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "result": {
                         "const": "schedule",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "outcome"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "outcome": {
+                        "$ref": "#/$defs/ScheduleChange"
+                    },
+                    "result": {
+                        "const": "schedule_change",
                         "type": "string"
                     }
                 },
@@ -10218,6 +10509,13 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         },
                         "type": "array"
                     },
+                    "kept_to": {
+                        "minimum": 0,
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
                     "schema_version": {
                         "maximum": 65535,
                         "minimum": 0,
@@ -10278,6 +10576,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 },
                 "required": [
                     "type"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "request_id": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "$ref": "#/$defs/UiActionResult"
+                    },
+                    "type": {
+                        "const": "action_part",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "type",
+                    "request_id",
+                    "result"
                 ],
                 "type": "object"
             },

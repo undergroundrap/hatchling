@@ -145,9 +145,9 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>, after: A
     const given = message.kind === 'notice' ? givenFileCard(ctx, message) : null;
     // The owner gave it: it's on their side, as a message of theirs is.
     const user = message.role === 'user' || given !== null;
-    const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}`, 'data-message-id': message.id });
-    if (message.id === ctx.ui.shownMessage)
-        root.tabIndex = -1;
+    // The one the owner was brought to keeps its mark, and the keyboard, as it's drawn again.
+    const isShown = ctx.ui.shownMessage === message.id;
+    const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}${isShown ? ' is-result' : ''}`, 'data-message-id': message.id, tabindex: isShown || ctx.ui.keyboardMessage === message.id ? -1 : null });
     if (message.source)
         root.append(pill(message.source, 'source-pill'));
     if (user && after.next?.kind === 'browser')
