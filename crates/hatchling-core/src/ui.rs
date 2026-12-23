@@ -189,7 +189,8 @@ pub use surfaces::{
 /// 50: a call with the agent (#610): the actions `start_call`, `call_sound`,
 /// `stop_speaking` and `end_call`, answered `call_started`, `call_taken` or
 /// `call_refused`, the frame `call`, a chat message's
-/// `spoken`, and the activity event `called`.
+/// `spoken`, and the activity event `called`. A run summary's `did` says
+/// what was changed after the last command, `unrun` (WO-073).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
