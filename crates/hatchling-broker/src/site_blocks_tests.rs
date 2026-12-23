@@ -496,7 +496,7 @@ fn a_block_that_landed_though_its_write_failed_is_told_like_any_other() {
         let told = session.take_blocked();
         assert_eq!(told.contains_key("shop.example"), landed, "{step:?}");
         let left = grants.list(T).unwrap();
-        assert_eq!(left.is_empty(), landed, "{step:?}: {left:?}");
+        assert_eq!(left.is_empty(), landed, "the grants under it, {step:?}");
         assert_eq!(look(&config, &keys, "other.example"), None, "{step:?}");
     }
     let answer = blocks(&config, &keys, "https://shop.example");
