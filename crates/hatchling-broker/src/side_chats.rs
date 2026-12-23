@@ -29,9 +29,52 @@ use super::{
 use crate::Config;
 use crate::schedule_ops::SealedScheduleStore;
 
-/// What the owner is told in the main chat when what a deleted chat's runs
-/// sent to their models couldn't all be removed (#1427).
-pub const TRACES_STAYED: &str = "The chat you deleted is gone, but some of what its runs' models were sent may still be on this computer. Hatchling tries again when it next starts, and its log says why.";
+/// What of a deleted chat couldn't all be removed, for now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each part of a chat stays or goes by itself"
+)]
+struct Stayed {
+    /// Its line in the list, which has what the owner called it: it goes last.
+    name: bool,
+    /// What was said in it.
+    messages: bool,
+    /// What it asked to remember or forget that still waits for the owner.
+    asked: bool,
+    /// What its runs' models were sent (#1427).
+    traces: bool,
+}
+
+impl Stayed {
+    /// All of it: nothing could be tried.
+    const ALL: Self = Self {
+        name: true,
+        messages: true,
+        asked: true,
+        traces: true,
+    };
+
+    /// What the owner is told of it in the main chat, each part that may
+    /// still be there by name: nothing when all went.
+    fn told(self) -> Option<String> {
+        let parts: Vec<&str> = [
+            (self.name, "its name"),
+            (self.messages, "its messages"),
+            (self.asked, "what it asked to remember or forget"),
+            (self.traces, "what its runs' models were sent"),
+        ]
+        .into_iter()
+        .filter_map(|(stayed, part)| stayed.then_some(part))
+        .collect();
+        let (last, first) = parts.split_last()?;
+        let and = if first.is_empty() { "" } else { " and " };
+        Some(format!(
+            "The chat you deleted isn't all gone: {}{and}{last} may still be on this computer. Hatchling tries again when it next starts, and its log says why.",
+            first.join(", ")
+        ))
+    }
+}
 
 /// The most side chats there are, one being removed among them.
 pub const MOST: usize = 32;
@@ -446,11 +489,10 @@ impl<'k> SideChats<'k> {
     }
 
     /// Lets go of the side chat `id`, marked to go, with no run of its going
-    /// ([`Self::let_go`]). The owner is told when its runs' traces didn't all
-    /// go.
+    /// ([`Self::let_go`]). The owner is told what of it didn't all go.
     pub fn finish(&self, id: &str) {
-        if self.let_go(id) {
-            crate::approval_board::board(self.config).tell_owner(TRACES_STAYED);
+        if let Some(told) = self.let_go(id).told() {
+            crate::approval_board::board(self.config).tell_owner(&told);
         }
     }
 
@@ -459,9 +501,9 @@ impl<'k> SideChats<'k> {
     /// traces, and its line in the list last. What was scheduled in it goes
     /// on, and names it as it answers in the main chat. One that can't all go
     /// keeps its line, and is served no more: the next start does the rest.
-    /// Whether some of its runs' traces stay.
-    fn let_go(&self, id: &str) -> bool {
-        let mut traces_stay = false;
+    /// What stays of it.
+    fn let_go(&self, id: &str) -> Stayed {
+        let mut stayed = Stayed::ALL;
         let gone = self.listed().and_then(|store| {
             let listed = store.side_chats()?;
             if let Some(chat) = listed.iter().find(|chat| chat.id == id) {
@@ -474,14 +516,21 @@ impl<'k> SideChats<'k> {
             let scheduler = &self.config.scheduler;
             let waiting = crate::review_queue::let_go_of_chat(scheduler, self.keys, id);
             let traces = crate::trace_store::forget_chat(self.config, self.keys, id, i64::MAX);
-            traces_stay = traces.is_err();
+            stayed = Stayed {
+                name: true,
+                messages: entries.is_err(),
+                asked: waiting.is_err(),
+                traces: traces.is_err(),
+            };
             entries?;
             waiting.map_err(|error| error.to_string())?;
             traces?;
             store.change_list(|chats| {
                 chats.retain(|chat| chat.id != id);
                 Ok(())
-            })
+            })?;
+            stayed.name = false;
+            Ok(())
         });
         if let Err(error) = gone {
             tracing::error!(
@@ -490,7 +539,7 @@ impl<'k> SideChats<'k> {
             );
         }
         self.held().retain(|side| side.id != id);
-        traces_stay
+        stayed
     }
 
     /// Keeps on each schedule asked for in `chat`, which is going, what the

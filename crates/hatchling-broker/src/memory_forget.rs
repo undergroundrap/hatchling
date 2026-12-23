@@ -295,6 +295,10 @@ pub fn forget_asked(
     from: &ProposedIn,
     given: &BTreeSet<String>,
 ) -> MemoryResult {
+    if board(config).is_deleted(from.chat.as_deref()) {
+        tracing::info!("a forget was refused: the chat it was asked in was deleted");
+        return unasked(crate::memory_keep::CHAT_DELETED);
+    }
     let granted = config
         .memory
         .grants
@@ -336,7 +340,7 @@ pub fn forget_asked(
                     memory_id = %item.id,
                     "a memory was forgotten at the owner's word"
                 );
-                board(config).tell_in(from.chat.as_deref(), &forgot(&item.content));
+                board(config).tell_from_run(from.chat.as_deref(), &forgot(&item.content), None);
                 MemoryResult::Forgotten
             }
             Ok(Forgot::Gone) => unasked(NONE_KEPT),
@@ -428,11 +432,22 @@ fn wait(
             let mut waiting = items.iter().filter(|waiting| {
                 waiting.kind == ReviewKind::Forget && waiting.state == ReviewState::Waiting
             });
-            if waiting
+            // The same forget waiting already: asked once, with each who
+            // asked noted. One decided or gone since is asked anew.
+            let same = waiting
                 .clone()
-                .any(|waiting| waiting.target.as_deref() == Some(target.as_str()))
-            {
-                return MemoryResult::Proposed;
+                .find(|waiting| waiting.target.as_deref() == Some(target.as_str()));
+            if let Some(same) = same {
+                match crate::review_queue::also_asked(&scheduler, key, &same.item_id, from) {
+                    Ok(true) => {
+                        return crate::memory_keep::waits_unless_deleted(config, key, from);
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::error!(%error, "who asked for a waiting forget wasn't noted");
+                        return unasked(COULDNT);
+                    }
+                }
             }
             if waiting.nth(MAX_WAITING_FORGETS - 1).is_some() {
                 tracing::info!(
@@ -447,13 +462,7 @@ fn wait(
             return unasked(COULDNT);
         }
     }
-    let evidence: Vec<String> = [
-        from.run.as_ref().map(|run| format!("run:{run}")),
-        from.chat.as_deref().map(crate::review_queue::asked_in),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let evidence = crate::review_queue::asked_by(std::slice::from_ref(from));
     let Ok(detail) = serde_json::to_value(Asked {
         id: item.id.as_str().to_owned(),
         content: item.content.clone(),
@@ -487,9 +496,9 @@ fn wait(
                     item.content,
                     waits.told()
                 );
-                board(config).tell_in(from.chat.as_deref(), &text);
+                board(config).tell_from_run(from.chat.as_deref(), &text, None);
             }
-            MemoryResult::Proposed
+            crate::memory_keep::waits_unless_deleted(config, key, from)
         }
         Ok(crate::review_queue::Proposed::Full) => unasked(FULL),
         Ok(crate::review_queue::Proposed::Refused(crate::review_queue::FORGET_REJECTED)) => {
@@ -653,8 +662,9 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
         }
     };
     // Where it was asked (WO-078): the broker's own handle says which.
-    let chat = item.evidence.iter().find_map(|it| it.strip_prefix("chat:"));
-    board(config).tell_in(chat, &told);
+    let asked = crate::review_queue::askers(&item.evidence).into_iter();
+    let chat = asked.map(|from| from.chat).next().flatten();
+    board(config).tell_in(chat.as_deref(), &told);
 }
 
 /// What the agent forgot that the owner may restore, the newest first, as

@@ -684,10 +684,66 @@ fn a_try_out_of_time_goes_on_at_the_next() {
     assert!(!left.exists());
 }
 
+/// While another broker traces on the same scheduler directory, one with
+/// tracing off removes nothing of it and says it's still there: at its start,
+/// and with a chat. Once that one has ended it goes. With tracing off nothing
+/// is held, and with it on what's held is made first.
+#[test]
+fn what_another_broker_traces_is_left_while_it_serves() {
+    let (off, _scratch, key, left) = turned_off("two");
+    let mut on = off.clone();
+    on.scheduler.trace.clone_from(&left);
+    assert!(hold(&off, &key).is_none());
+    let serving = [hold(&on, &key).unwrap(), hold(&on, &key).unwrap()];
+    for one in serving {
+        assert!(remove_left(&off).is_err());
+        remove_left_at_start(&off);
+        assert!(forget_chat(&off, &key, "chat-a", i64::MAX).is_err());
+        assert_eq!(names(&TraceStore::of(&on, &key).unwrap()).len(), 1);
+        drop(one);
+    }
+    assert_eq!(remove_left(&off), Ok(()));
+    assert!(!left.exists());
+    let _serving = hold(&on, &key).unwrap();
+    assert!(left.is_dir());
+    assert!(remove_left(&off).is_err());
+}
+
+/// A broker that starts as another removes what tracing left waits for it,
+/// and holds the folder there's then, not the one that went.
+#[test]
+fn a_broker_that_waited_for_a_removal_holds_what_is_there_after() {
+    let (mut on, _scratch, key, left) = turned_off("waits");
+    on.scheduler.trace.clone_from(&left);
+    let removing = hatchling_sys::claim_dir(&left).unwrap();
+    // Those of this process that have the folder open.
+    let opened = || {
+        let fds = std::fs::read_dir("/proc/self/fd").unwrap();
+        fds.filter(|fd| std::fs::read_link(fd.as_ref().unwrap().path()).is_ok_and(|to| to == left))
+            .count()
+    };
+    std::thread::scope(|scope| {
+        let starting = scope.spawn(|| hold(&on, &key));
+        let begun = std::time::Instant::now();
+        while opened() < 2 && begun.elapsed() < Duration::from_secs(20) {
+            std::thread::yield_now();
+        }
+        std::fs::remove_dir_all(&left).unwrap();
+        drop(removing);
+        let held = starting.join().unwrap();
+        assert!(held.is_some());
+        assert!(left.is_dir());
+        assert!(hatchling_sys::in_use(&left));
+        drop(held);
+        assert!(!hatchling_sys::in_use(&left));
+    });
+}
+
 /// The trace store is reached from four places alone: the session's end,
 /// which never reads one, the owner's local API, a side chat's end, which
 /// lets go of its runs' (WO-078), and the broker's start, which removes what's
-/// left with tracing off, unopened, and keeps its reach of what it couldn't.
+/// left with tracing off, unopened, and keeps its reach of what it couldn't,
+/// and holds the store's directory with tracing on.
 /// No session op a cell sends can read one (WO-060's threat model). A new
 /// caller fails this until it's reviewed and added.
 #[test]
@@ -742,7 +798,10 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     assert!(confine.contains("trace_store::still_left(config)"));
     assert!(!shipped("vault_ops.rs").contains("trace_store::"));
     // The session's end keeps; it never lists or reads.
-    assert_eq!(serve.matches("trace_store::").count(), 2);
+    assert_eq!(serve.matches("trace_store::").count(), 3);
+    let held = after("let _traces = crate::trace_store::hold(config, &key);");
+    assert!(after("crate::held_keys::start(config, &key)?;") < held);
+    assert!(held < after("crate::confine::confine_broker(config"));
     for read in [".list(", ".head(", ".bodies("] {
         let after = serve
             .split("TraceStore::of(config, key)")

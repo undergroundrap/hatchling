@@ -19,7 +19,8 @@
 //! decided item give way. A queue of waiting items alone refuses a new one,
 //! and the loop goes on without it. One exception: what a chat asked to be
 //! remembered or forgotten, and still waits, goes when the owner deletes that
-//! chat ([`let_go_of_chat`]). They agreed to none of it.
+//! chat ([`let_go_of_chat`]). They agreed to none of it. What another chat or
+//! run asked too ([`also_asked`]) waits on, and goes with the last of them.
 //!
 //! **A decision is recorded, not applied here.** An approved item is
 //! applied by its loop's own apply step, which rechecks its target's
@@ -38,6 +39,7 @@ use hatchling_core::ui::{
 use hatchling_scheduler::Timestamp;
 use hatchling_vault::{OpensStores, SealedVault};
 
+use crate::memory_keep::ProposedIn;
 use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
@@ -486,11 +488,87 @@ pub fn asked_in(chat: &str) -> String {
     format!("chat:{chat}")
 }
 
+/// Who asked for an item to be remembered or forgotten, as its `evidence`
+/// says, the first who asked first.
+///
+/// A chat's run is the handle right before its chat's. A run with no chat's
+/// after it is a background run's own.
+#[must_use]
+pub fn askers(evidence: &[String]) -> Vec<ProposedIn> {
+    let mut all: Vec<ProposedIn> = Vec::new();
+    for handle in evidence {
+        if let Some(run) = handle.strip_prefix("run:") {
+            all.push(ProposedIn {
+                run: Some(run.to_owned()),
+                chat: None,
+            });
+        } else if let Some(chat) = handle.strip_prefix("chat:") {
+            let chat = Some(chat.to_owned());
+            match all.last_mut().filter(|last| last.chat.is_none()) {
+                Some(last) => last.chat = chat,
+                None => all.push(ProposedIn { run: None, chat }),
+            }
+        }
+    }
+    all
+}
+
+/// The handles that say who asked: [`askers`] reads them back.
+#[must_use]
+pub fn asked_by(askers: &[ProposedIn]) -> Vec<String> {
+    askers
+        .iter()
+        .flat_map(|from| {
+            [
+                from.run.as_ref().map(|run| format!("run:{run}")),
+                from.chat.as_deref().map(asked_in),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Notes that `from` asked, too, for what the item `id` waits to do (WO-078).
+/// Whether it still waits.
+///
+/// The item goes only once the chats of all who asked are deleted. Each chat
+/// is noted once, and one background run stands for all of them: no chat takes
+/// what it asked along.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn also_asked(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    id: &str,
+    from: &ProposedIn,
+) -> Result<bool, Error> {
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? else {
+        return Ok(false);
+    };
+    if item.state != ReviewState::Waiting {
+        return Ok(false);
+    }
+    if askers(&item.evidence)
+        .iter()
+        .any(|asked| asked.chat == from.chat)
+    {
+        return Ok(true);
+    }
+    item.evidence.extend(asked_by(std::slice::from_ref(from)));
+    write_json(&vault, &entry(id), &item)?;
+    Ok(true)
+}
+
 /// Removes what the chat `chat`, which is being deleted, asked to remember or
 /// forget and still waits for the owner (WO-078).
 ///
 /// Nothing was agreed to, and where it was asked is gone. What they decided
-/// stays, as it does of every chat.
+/// stays, as it does of every chat. So does what another chat or a background
+/// run asked too: only this chat's asking goes from it.
 ///
 /// Each item goes before what it needs to be applied, and its place in the
 /// index last: what a stop in between leaves is removed the next time.
@@ -512,12 +590,19 @@ pub fn let_go_of_chat(
     let asked_here = asked_in(chat);
     let mut stay = Vec::with_capacity(index.len());
     for id in &index {
-        let item: Option<ReviewItem> = read_json(&vault, &entry(id))?;
-        let goes = item.is_none_or(|item| {
-            item.state == ReviewState::Waiting
+        let mut goes = true;
+        if let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? {
+            let asked = item.state == ReviewState::Waiting
                 && matches!(item.kind, ReviewKind::Remember | ReviewKind::Forget)
-                && item.evidence.contains(&asked_here)
-        });
+                && item.evidence.contains(&asked_here);
+            let mut others = askers(&item.evidence);
+            others.retain(|from| from.chat.as_deref() != Some(chat));
+            goes = asked && others.is_empty();
+            if asked && !goes {
+                item.evidence = asked_by(&others);
+                write_json(&vault, &entry(id), &item)?;
+            }
+        }
         if goes {
             for part in [entry(id), detail_entry(id)] {
                 remove(&vault, &part)?;

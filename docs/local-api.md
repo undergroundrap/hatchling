@@ -117,7 +117,7 @@ Beside the main chat, `local`, the owner can keep up to 32 more, each a conversa
 Deleting a chat removes its conversation, not everything that came of it. These stay, each until the owner removes it or it's the oldest where only so many are kept:
 
 - **The approvals the owner answered in it,** in the decisions file, each with the card as it was shown and its words. That file [isn't sealed](your-security.md#what-it-cant-do).
-- **What Hatchling remembered,** as memory is one for all chats, and an idea the owner kept for later from it. What it asked to remember or forget and still waits on the Memory page goes with the chat: nothing was agreed to.
+- **What Hatchling remembered,** as memory is one for all chats, and an idea the owner kept for later from it. What it asked to remember or forget and still waits on the Memory page goes with the chat: nothing was agreed to. What another chat or a background run asked for too waits on, and goes with the last chat that asked. A run that hasn't ended when its chat is deleted keeps and asks nothing more, and nothing it says is shown.
 - **Schedules asked for in it,** each with its task, and with the chat's name to say above its answers.
 - **Files the agent made or changed** in its own computer.
 - **A line for each of its runs in the activity log,** with the chat's id, never its name or what was said.
@@ -125,7 +125,7 @@ Deleting a chat removes its conversation, not everything that came of it. These 
 - **What its schedules' own runs sent their models,** in their [traces](model-trace.md), for up to seven days as any run's. They ran for the schedule, not in the chat.
 - **Messages the output gate held back or changed,** as they were, sealed, where the operator turned that on (`HATCHLING_REDACTION_KEEP_RAW`).
 
-What goes is removed once the chat's run has ended. Where the broker runs no chat, as with no model set for it, that's when Hatchling next starts.
+What goes is removed once the chat's run has ended. Where the broker answers no chat, that's when Hatchling next starts: one without scheduling, its agent program (`HATCHLING_AGENT_BIN`), the chat ingress or `channel-send:local` among its grants ([Chat](#chat)). What couldn't be removed is said in the main chat, by name: the chat's name, its messages, what it asked to remember or forget, or what its runs' models were sent.
 
 A backup made before still has the chat, and restoring it brings the chat back.
 

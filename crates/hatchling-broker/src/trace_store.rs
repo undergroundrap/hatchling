@@ -312,7 +312,7 @@ fn own_directory(path: PathBuf) -> Result<Option<PathBuf>, String> {
 ///
 /// Only a directory of this user's own is emptied, and no link is followed,
 /// there or in it. One with another of Hatchling's directories in it is left
-/// whole. Its own name may stay, empty, where only another user can take it
+/// whole, and so is one that another broker traces in ([`hold`]). Its own name may stay, empty, where only another user can take it
 /// out of the directory it's in.
 ///
 /// # Errors
@@ -332,6 +332,14 @@ fn remove_left_within(config: &crate::Config, limit: Duration) -> Result<(), Str
     let Some(left) = own_directory(left)? else {
         return Ok(());
     };
+    // Claimed until it's gone: a broker that's to trace there waits meanwhile.
+    // One this user can't open is no broker's, and is emptied all the same.
+    let claim = hatchling_sys::claim_dir(&left);
+    if claim.is_none() && std::fs::File::open(&left).is_ok() {
+        return Err(String::from(
+            "another Hatchling keeps what its runs' models are sent there",
+        ));
+    }
     if !std::fs::read_dir(&left).is_ok_and(|mut held| held.next().is_none()) {
         if crate::sweep::holds_state(&left, config).map_err(|error| error.to_string())? {
             return Err(String::from(
@@ -349,6 +357,41 @@ fn remove_left_within(config: &crate::Config, limit: Duration) -> Result<(), Str
     }
     let _emptied = std::fs::remove_dir(&left);
     Ok(())
+}
+
+/// With tracing on, holds the directory `config` traces in, made if there's
+/// none, for as long as the result is kept: another broker on the same
+/// scheduler directory, with tracing off, removes none of it ([`remove_left`]).
+/// `None` with tracing off, or when it can't be held, which is logged: the
+/// broker serves all the same.
+///
+/// A removal going on there is waited for, which ends within its own limit.
+pub(crate) fn hold(config: &crate::Config, keys: &dyn OpensStores) -> Option<std::fs::File> {
+    let store = TraceStore::of(config, keys)?;
+    held(&store)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "where runs' traces are kept isn't held: another Hatchling with tracing off may remove them");
+        })
+        .ok()
+}
+
+/// The directory of `store`, held. When it was removed while this waited for
+/// it, what's held isn't at that path any more, so it's made and held again.
+fn held(store: &TraceStore<'_>) -> Result<std::fs::File, String> {
+    for _ in 0..3 {
+        drop(store.vault()?);
+        let hold = || {
+            let dir = std::fs::File::open(store.root)?;
+            hatchling_sys::flock_shared(&dir)?;
+            let held = dir.metadata()?.ino();
+            let there = std::fs::metadata(store.root).is_ok_and(|there| there.ino() == held);
+            Ok::<_, std::io::Error>(there.then_some(dir))
+        };
+        if let Some(dir) = hold().map_err(|error| format!("it can't be held: {error}"))? {
+            return Ok(dir);
+        }
+    }
+    Err(String::from("it's removed each time it's made"))
 }
 
 /// [`remove_left`], as the broker starts: a start never stops at it. What

@@ -528,3 +528,86 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
     // With scheduling off there's no page, and none is made.
     let_go_of_chat(&SchedulerConfig::disabled(), &key, "a").unwrap();
 }
+
+/// Who asked is read from an item's handles as they were written: a chat's
+/// run is the one right before it, and any other is a background run's own.
+/// An item from before there was more than one asker has its one.
+#[test]
+fn who_asked_is_read_back_from_the_handles() {
+    let from = |run: Option<&str>, chat: Option<&str>| ProposedIn {
+        run: run.map(str::to_owned),
+        chat: chat.map(str::to_owned),
+    };
+    let old = ["run:r", "chat:a"].map(String::from);
+    assert_eq!(askers(&old), [from(Some("r"), Some("a"))]);
+    assert_eq!(askers(&evidence()), []);
+    let all = [
+        from(Some("r"), Some("a")),
+        from(Some("s"), None),
+        from(Some("t"), Some("local")),
+    ];
+    let handles = asked_by(&all);
+    assert_eq!(
+        handles,
+        ["run:r", "chat:a", "run:s", "run:t", "chat:local"].map(String::from)
+    );
+    assert_eq!(askers(&handles), all);
+    let chat_alone = [String::from("chat:a"), String::from("chat:b")];
+    assert_eq!(
+        askers(&chat_alone),
+        [from(None, Some("a")), from(None, Some("b"))]
+    );
+}
+
+/// What several asked goes with the last of them alone, each noted once: a
+/// background run's asking stays whichever chats go. One decided, or gone, is
+/// joined by no one.
+#[test]
+fn what_several_asked_goes_with_the_last_of_them() {
+    let (_root, scheduler) = store("several");
+    let key = MasterKey::generate().unwrap();
+    let from = |run: &str, chat: Option<&str>| ProposedIn {
+        run: Some(run.to_owned()),
+        chat: chat.map(str::to_owned),
+    };
+    let asks = |change: &str| {
+        let cited = asked_by(&[from("r", Some("a"))]);
+        let asked = Proposal {
+            kind: ReviewKind::Remember,
+            ..proposal(change, &cited)
+        };
+        queued(propose(&scheduler, &key, &asked, at(T0)).unwrap())
+    };
+    let joins = |id: &str, from: &ProposedIn| also_asked(&scheduler, &key, id, from).unwrap();
+    let left = || -> Vec<(String, String)> {
+        let items = list(&scheduler, &key).unwrap().into_iter();
+        items
+            .map(|item| (item.change, item.evidence.join(" ")))
+            .collect()
+    };
+    let (both, run, alone) = (asks("both"), asks("run"), asks("alone"));
+    for run in ["s", "again"] {
+        assert!(joins(&both, &from(run, Some("b"))));
+    }
+    for id in ["t", "later"] {
+        assert!(joins(&run, &from(id, None)));
+    }
+    assert!(joins(&alone, &from("r", Some("a"))));
+    let is = |change: &str, by: &str| (change.to_owned(), by.to_owned());
+    assert_eq!(
+        left(),
+        [
+            is("alone", "run:r chat:a"),
+            is("run", "run:r chat:a run:t"),
+            is("both", "run:r chat:a run:s chat:b"),
+        ]
+    );
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    assert_eq!(left(), [is("run", "run:t"), is("both", "run:s chat:b")]);
+    let_go_of_chat(&scheduler, &key, "b").unwrap();
+    assert_eq!(left(), [is("run", "run:t")]);
+    assert!(!joins(&both, &from("u", Some("c"))), "it's gone");
+    decide(&scheduler, &key, &run, true, at(T0 + 1)).unwrap();
+    assert!(!joins(&run, &from("u", Some("c"))), "it's decided");
+    assert_eq!(left(), [is("run", "run:t")]);
+}

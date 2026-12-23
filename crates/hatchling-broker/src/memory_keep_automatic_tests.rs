@@ -145,7 +145,8 @@ fn kept_before(config: &Config, count: usize, record: &KeptRecord, tag: &str) {
 }
 
 /// The owner is told of a memory in the side chat it was kept from, with the
-/// link to forget it (WO-078), and in the main chat once that one's gone.
+/// link to forget it (WO-078). Once that chat is deleted, what its run still
+/// proposes isn't kept, and nothing is told, in the main chat either.
 #[test]
 fn a_memory_kept_in_a_side_chat_is_told_there() {
     let (config, dir) = broker("side-chat");
@@ -160,11 +161,15 @@ fn a_memory_kept_in_a_side_chat_is_told_there() {
     };
     let keep = |words: &str| {
         let asked = Asked::about_owner(words);
-        kept_as(&propose_in(&config, None, "task-a", &asked, from(), true))
+        propose_in(&config, None, "task-a", &asked, from(), true)
     };
-    let first = keep("They live in Bath.");
+    let first = kept_as(&keep("They live in Bath."));
     board.forget_chat(&id);
-    let second = keep("Their cat is Pip.");
+    assert!(matches!(
+        keep("Their cat is Pip."),
+        MemoryResult::Unasked { .. }
+    ));
+    assert_eq!(listed(&config).len(), 1);
     let told: Vec<_> = bus
         .after(None)
         .into_iter()
@@ -176,13 +181,7 @@ fn a_memory_kept_in_a_side_chat_is_told_there() {
             }
         })
         .collect();
-    assert_eq!(
-        told,
-        [
-            (id, Some(format!("user/{first}"))),
-            (String::from("local"), Some(format!("user/{second}"))),
-        ]
-    );
+    assert_eq!(told, [(id, Some(format!("user/{first}")))]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

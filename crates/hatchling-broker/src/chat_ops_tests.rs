@@ -690,7 +690,8 @@ fn a_card_is_the_chats_whose_run_asked() {
 }
 
 /// What the broker says of its own accord is said in the chat it's about, and
-/// in the main one when it's of none or of one that was deleted.
+/// in the main one when it's of none or of one that was deleted. What a
+/// deleted chat's run says is said nowhere.
 #[test]
 fn a_notice_is_said_in_the_chat_its_about() {
     world("ops-notice", |world| {
@@ -701,7 +702,11 @@ fn a_notice_is_said_in_the_chat_its_about() {
         board.tell_in(Some(&gone), "b");
         board.tell_in(Some(LOCAL_CHAT), "c");
         board.tell_in(None, "d");
-        board.tell_kept_in(Some(&stays), "e", String::from("user/1"));
+        board.tell_from_run(Some(&stays), "e", Some(String::from("user/1")));
+        board.tell_from_run(Some(LOCAL_CHAT), "f", None);
+        board.tell_from_run(None, "g", None);
+        // What its run still says isn't said in another chat.
+        board.tell_from_run(Some(&gone), "h", None);
         let said: Vec<(String, String)> = world
             .said()
             .into_iter()
@@ -717,6 +722,8 @@ fn a_notice_is_said_in_the_chat_its_about() {
             (main(), "c"),
             (main(), "d"),
             (stays, "e"),
+            (main(), "f"),
+            (main(), "g"),
         ]
         .map(|(chat, text)| (chat, text.to_owned()));
         assert_eq!(said, expected);
@@ -921,6 +928,70 @@ fn what_was_asked_in_a_side_chat_is_kept_for_later() {
     });
 }
 
+/// What the owner is told of a deleted chat, `parts` of which couldn't go.
+fn stayed(parts: &str) -> String {
+    format!(
+        "The chat you deleted isn't all gone: {parts} may still be on this computer. Hatchling tries again when it next starts, and its log says why."
+    )
+}
+
+/// What of a deleted chat couldn't go is named to the owner, and no more:
+/// its messages, what it asked that waits, its runs' traces, each two of
+/// them, or the whole of it when not even the list can be read.
+#[test]
+fn what_stayed_of_a_deleted_chat_is_said_and_only_that() {
+    let messages = "its messages";
+    let asked = "what it asked to remember or forget";
+    let traces = "what its runs' models were sent";
+    for (at, (stuck, said)) in [
+        (vec![messages], format!("its name and {messages}")),
+        (vec![asked], format!("its name and {asked}")),
+        (vec![traces], format!("its name and {traces}")),
+        (
+            vec![messages, asked],
+            format!("its name, {messages} and {asked}"),
+        ),
+        (
+            vec![messages, asked, traces],
+            format!("its name, {messages}, {asked} and {traces}"),
+        ),
+        (
+            vec!["the list"],
+            format!("its name, {messages}, {asked} and {traces}"),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        world_set(&format!("ops-stayed-{at}"), tracing, |world| {
+            let id = world.open("Mine");
+            world.sends(&id, "hello");
+            let [_, side, _] = traced(world.config, world.key, &id);
+            world.delete(&id);
+            let conversation = &world.config.scheduler.conversation;
+            if stuck.contains(&messages) {
+                // A folder in an entry's place can't be removed as one.
+                let entry = conversation.join(world.left_of(&id).first().unwrap());
+                std::fs::remove_file(&entry).unwrap();
+                std::fs::create_dir(&entry).unwrap();
+            }
+            if stuck.contains(&asked) {
+                let page = world.config.scheduler.root.join("review-index");
+                std::fs::write(page, b"unread").unwrap();
+            }
+            if stuck.contains(&traces) {
+                let _stuck = Stuck::request_of(world.config, &side);
+            }
+            if stuck.contains(&"the list") {
+                std::fs::write(conversation.join("chats"), b"unread").unwrap();
+            }
+            world.sides.finish(&id);
+            let told = [(String::from(LOCAL_CHAT), ChatAuthor::System, stayed(&said))];
+            assert_eq!(world.said(), told);
+        });
+    }
+}
+
 /// The runs whose traces are kept in these tests, each by its cell and chat.
 fn traced(config: &Config, key: &MasterKey, side: &str) -> [String; 3] {
     traced_at(config, key, side, now() - 10)
@@ -1032,7 +1103,7 @@ fn what_tracing_left_and_cant_go_is_said_and_tried_again() {
         let begun = crate::api_ops::NEW_CONVERSATION;
         let main = |text: String| (String::from(LOCAL_CHAT), ChatAuthor::System, text);
         let said = [
-            main(String::from(crate::conversation_store::side::TRACES_STAYED)),
+            main(stayed("its name and what its runs' models were sent")),
             main(format!("{begun} {}", crate::api_ops::TRACES_STAYED)),
         ];
         assert_eq!(world.said(), said);
@@ -1117,7 +1188,7 @@ fn a_chat_whose_traces_stay_is_finished_at_a_later_start() {
         let stuck = Stuck::request_of(world.config, &side);
         world.delete(&id);
         world.sides.finish(&id);
-        let stays = String::from(crate::conversation_store::side::TRACES_STAYED);
+        let stays = stayed("its name and what its runs' models were sent");
         let told = [(String::from(LOCAL_CHAT), ChatAuthor::System, stays)];
         assert_eq!(world.said(), told);
         let store = ConversationStore::of(world.config, world.key).unwrap();

@@ -430,6 +430,14 @@ impl Board {
         self.chats().live.contains(id)
     }
 
+    /// Whether `chat` is a side chat the owner deleted (WO-078), as a run of
+    /// its that hasn't ended yet still names it: neither the main chat nor
+    /// none is.
+    #[must_use]
+    pub fn is_deleted(&self, chat: Option<&str>) -> bool {
+        chat.is_some_and(|id| crate::conversation_store::side::is_id(id) && !self.has_chat(id))
+    }
+
     /// What the session of `task` asks is asked in the side chat `chat` until
     /// what this returns is dropped (WO-078).
     #[must_use]
@@ -1073,16 +1081,22 @@ impl Board {
     }
 
     /// [`Self::tell_owner`], in the side chat `chat` it's about (WO-078): in
-    /// the main one when it's of none, or of one that was deleted.
+    /// the main one when it's of none, or of one that was deleted. For what
+    /// came of the owner's own decisions; what a run says of itself is
+    /// [`Self::tell_from_run`]'s.
     pub fn tell_in(&self, chat: Option<&str>, text: &str) {
         self.tell(chat, text, None);
     }
 
-    /// [`Self::tell_in`], of a memory the broker kept automatically
-    /// (WO-057): `remembered`, its id as the owner's list names it, is the
-    /// app's link to forget it.
-    pub fn tell_kept_in(&self, chat: Option<&str>, text: &str, remembered: String) {
-        self.tell(chat, text, Some(remembered));
+    /// Tells the owner `text`, what a run of the chat `chat` did or asked, in
+    /// that chat: nowhere once it was deleted, as nothing of it is said in
+    /// another (WO-078). Of a memory the broker kept automatically (WO-057),
+    /// `remembered`, its id as the owner's list names it, is the app's link
+    /// to forget it.
+    pub fn tell_from_run(&self, chat: Option<&str>, text: &str, remembered: Option<String>) {
+        if !self.is_deleted(chat) {
+            self.tell(chat, text, remembered);
+        }
     }
 
     /// Tells the owner `text`, naming the memory it says was kept.

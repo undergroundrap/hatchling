@@ -1765,3 +1765,120 @@ fn what_a_deleted_chat_asked_goes_while_it_waits() {
     assert_eq!(waiting(&config).len(), 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the app was told since `before`, by chat.
+fn said_in(bus: &crate::api_stream::Bus, before: usize) -> Vec<(String, String)> {
+    let events = bus.after(None).into_iter().skip(before);
+    events
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.text))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// What two chats asked the same waits on once the first is deleted, and is
+/// the other's from then on: what comes of it is said there. With the other
+/// deleted too, it goes.
+#[test]
+fn what_two_chats_asked_waits_until_both_are_deleted() {
+    let (config, dir, bus) = broker("chats-both", "What's on today?");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let given = given(&config);
+    let [first, second] = ["0a", "0b"].map(|byte| format!("chat-{}", byte.repeat(32)));
+    let asks = |chat: &String| {
+        board(&config).chat_opened(chat);
+        let from = ProposedIn {
+            chat: Some(chat.clone()),
+            ..in_chat()
+        };
+        for words in ["Their bike is red.", "Their boat is blue."] {
+            let words = Asking::about_owner(words);
+            let asked = propose_in(&config, Some(&key), "task-s", &words, from.clone(), false);
+            assert_eq!(asked, MemoryResult::Proposed);
+        }
+        let cell = "run-forget-both";
+        crate::conversation_taint::began(cell, false, false);
+        let asked = forget_asked(&config, Some(&key), (cell, true), &parking, &from, &given);
+        let _ = crate::conversation_taint::ended(cell);
+        assert_eq!(asked, MemoryResult::Proposed);
+    };
+    asks(&first);
+    asks(&second);
+    assert_eq!(review(&config, &key).len(), 3, "each is asked once");
+    let goes = |chat: &String| {
+        board(&config).forget_chat(chat);
+        crate::review_queue::let_go_of_chat(&config.scheduler, &key, chat).unwrap();
+    };
+    goes(&first);
+    let waiting = review(&config, &key);
+    assert_eq!(waiting.len(), 3);
+    let before = bus.after(None).len();
+    for item in waiting
+        .iter()
+        .filter(|item| item.kind == ReviewKind::Forget || item.change.contains("bike"))
+    {
+        decide(&config, &key, item, true);
+    }
+    assert_eq!(words(&config), ["Their bike is red."]);
+    let told = said_in(&bus, before);
+    assert_eq!(told.len(), 2);
+    assert!(told.iter().all(|(chat, _)| *chat == second));
+    goes(&second);
+    let left = review(&config, &key);
+    assert!(left.iter().all(|item| item.state != ReviewState::Waiting));
+    assert_eq!(left.len(), 2, "what was decided stays");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a deleted chat's run still asks to remember or forget is neither done
+/// nor asked, and is said nowhere: asked after the chat was deleted, or as it
+/// was, when what was put on the page is taken back.
+#[test]
+fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
+    let (config, dir, bus) = broker("chat-late", "Forget my parking spot. My bike is red.");
+    let key = MasterKey::generate().unwrap();
+    let parking = keep(&config, &key, PARKING);
+    let given = given(&config);
+    let gone = format!("chat-{}", "0c".repeat(32));
+    board(&config).chat_opened(&gone);
+    board(&config).forget_chat(&gone);
+    let from = ProposedIn {
+        chat: Some(gone),
+        ..in_chat()
+    };
+    let before = bus.after(None).len();
+    let refused = MemoryResult::Unasked {
+        reason: String::from("the owner deleted the chat it was asked in"),
+    };
+    let nothing_came_of_it = |asked: &MemoryResult| {
+        assert_eq!(*asked, refused);
+        assert_eq!(words(&config), [PARKING]);
+        assert_eq!(review(&config, &key).len(), 0);
+        assert_eq!(said_in(&bus, before), []);
+    };
+    let bike = Asking::about_owner("Their bike is red.");
+    for clean in [true, false] {
+        let asked = propose_in(&config, Some(&key), "task-l", &bike, from.clone(), clean);
+        nothing_came_of_it(&asked);
+    }
+    let cell = "run-forget-late";
+    crate::conversation_taint::began(cell, false, false);
+    let asked = forget_asked(&config, Some(&key), (cell, true), &parking, &from, &given);
+    let _ = crate::conversation_taint::ended(cell);
+    nothing_came_of_it(&asked);
+    // The chat was there when the run asked, and is gone as it's queued.
+    let proposal = crate::memory_proposal::check(&bike, now_secs()).unwrap();
+    let heard = crate::memory_keep::Heard::Outside;
+    let asked =
+        crate::memory_keep::wait_for_review(&config, &key, &proposal, &from, heard, true).unwrap();
+    nothing_came_of_it(&asked);
+    let item = kept(&config).remove(0);
+    let asked = wait(&config, Some(&key), &item, &from, Waits::Outside);
+    nothing_came_of_it(&asked);
+    let _ = std::fs::remove_dir_all(&dir);
+}

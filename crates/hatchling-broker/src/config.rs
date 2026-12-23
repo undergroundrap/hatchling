@@ -1050,6 +1050,7 @@ impl Config {
         // spaces ; each a root directory (empty means off).
         let (memory, goals, scheduler, artifacts, spaces) =
             parse_stores(&get, &vault_dir, &socket)?;
+        refuse_among_traces(&get, &scheduler)?;
         Ok(Self {
             socket,
             agent_uid,
@@ -1078,6 +1079,56 @@ impl Config {
             web: parse_web(&get)?,
         })
     }
+}
+
+/// Refuses a setting that names a path where runs' traces are kept, beside
+/// the scheduler's store: with tracing off, all that's there is removed.
+///
+/// Every setting is looked at, whatever reads it, and each path of one that
+/// lists several, named or not. The scheduler's own is what places the traces.
+fn refuse_among_traces(
+    get: &impl Fn(&str) -> Option<String>,
+    scheduler: &SchedulerConfig,
+) -> Result<(), Error> {
+    if !scheduler.enabled() {
+        return Ok(());
+    }
+    let traces = scheduler.root.with_extension("trace");
+    let real = resolved(&traces);
+    for setting in env::ENVIRONMENT {
+        let key = setting.name;
+        if key == env::HATCHLING_SCHEDULER_DIR.name {
+            continue;
+        }
+        let value = get(key).unwrap_or_default();
+        let paths = value.split(',').map(str::trim).map(|one| match one {
+            path if path.starts_with('/') => Path::new(path),
+            named => Path::new(named.split_once('=').map_or("", |(_, path)| path.trim())),
+        });
+        for path in paths.filter(|path| path.is_absolute()) {
+            if path.starts_with(&traces) || resolved(path).starts_with(&real) {
+                return Err(Error::InvalidConfig {
+                    key,
+                    reason: format!(
+                        "{} is in {}, which Hatchling keeps beside HATCHLING_SCHEDULER_DIR for what runs' models were sent, and empties when tracing is off: set {key} to a path outside it",
+                        path.display(),
+                        traces.display()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `path` with its links resolved, as far as it's there.
+fn resolved(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|there| {
+            let real = std::fs::canonicalize(there).ok()?;
+            Some(real.join(path.strip_prefix(there).ok()?))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Parses the memory configuration: store root and grants.
@@ -2540,6 +2591,74 @@ mod tests {
         assert!(off.trace.as_os_str().is_empty(), "and nothing is traced");
         off.root = PathBuf::new();
         assert_eq!(off.traces_left(), None);
+    }
+
+    /// No setting may name a path where runs' traces are kept, which is
+    /// emptied with tracing off: the start is refused, naming that setting
+    /// and the scheduler's, with tracing on and off.
+    #[test]
+    fn a_setting_among_the_traces_is_refused() {
+        let within = "/srv/hatchling/schedules.trace/gate";
+        let mut vars = valid_vars();
+        vars.insert("HATCHLING_SCHEDULER_DIR", "/srv/hatchling/schedules");
+        vars.insert("HATCHLING_REDACTION_DIR", within);
+        for trace in ["on", "off"] {
+            vars.insert("HATCHLING_TRACE", trace);
+            let error = Config::parse(lookup(&vars)).unwrap_err().to_string();
+            assert!(error.contains("HATCHLING_REDACTION_DIR"), "{trace}");
+            assert!(error.contains("beside HATCHLING_SCHEDULER_DIR"), "{trace}");
+        }
+        vars.insert("HATCHLING_REDACTION_DIR", "/srv/hatchling/gate");
+        assert!(Config::parse(lookup(&vars)).is_ok());
+        vars.insert("HATCHLING_REDACTION_DIR", within);
+        vars.remove("HATCHLING_SCHEDULER_DIR");
+        assert!(Config::parse(lookup(&vars)).is_ok(), "nothing is traced");
+    }
+
+    /// Every setting is looked at, each path of a list, and where a path leads
+    /// through a link or a `..`; a path beside the traces is no matter.
+    #[test]
+    fn whatever_setting_and_way_leads_among_the_traces_is_found() {
+        let dir = crate::api_auth::tests::scratch("among-traces");
+        let mut scheduler = SchedulerConfig::disabled();
+        scheduler.root = dir.0.join("schedules");
+        let traces = dir.0.join("schedules.trace");
+        std::fs::create_dir(&traces).unwrap();
+        std::fs::create_dir(dir.0.join("apart")).unwrap();
+        std::os::unix::fs::symlink(&traces, dir.0.join("link")).unwrap();
+        let refused = |key: &'static str, value: &str| {
+            let get = |asked: &str| (asked == key).then(|| value.to_owned());
+            match refuse_among_traces(&get, &scheduler) {
+                Err(Error::InvalidConfig { key: named, .. }) => named == key,
+                _ => false,
+            }
+        };
+        let at = |path: &str| dir.0.join(path).display().to_string();
+        for setting in env::ENVIRONMENT {
+            let places = setting.name == "HATCHLING_SCHEDULER_DIR";
+            let found = refused(setting.name, &at("schedules.trace"));
+            assert_eq!(found, !places, "{}", setting.name);
+        }
+        let key = "HATCHLING_HARNESS_ROOTS";
+        for value in [
+            at("schedules.trace/not/there"),
+            at("link/not-there"),
+            at("apart/../schedules.trace/not-there"),
+            format!("a={}, b = {}", at("apart"), at("schedules.trace/b")),
+            format!("{},{}", at("apart"), at("link")),
+        ] {
+            assert!(refused(key, &value), "one of the ways there isn't found");
+        }
+        for value in [
+            at("schedules.traces"),
+            at("schedules"),
+            at("schedules.trace=/x"),
+            String::from("schedules.trace/relative"),
+            String::from("on"),
+            String::new(),
+        ] {
+            assert!(!refused(key, &value), "one that isn't there is refused");
+        }
     }
 
     /// WO-060: runs' traces sit beside the scheduler's store, on unless

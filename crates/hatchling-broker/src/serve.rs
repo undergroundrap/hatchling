@@ -210,6 +210,9 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
     // with. As the broker's own user, whose they are: the plaintext's
     // directories are that user's, and root needn't touch them.
     crate::held_keys::start(config, &key)?;
+    // Where runs' traces are kept is held for this broker's life: another one
+    // on the same scheduler directory, with tracing off, leaves them.
+    let _traces = crate::trace_store::hold(config, &key);
     // The sites the owner blocked, so a list that can't be read is in the log
     // and doctor before anything asks for a site (WO-077).
     crate::site_blocks::read_at_start(config, &key);
@@ -2050,10 +2053,9 @@ fn keep_trace(
     let any = !recorded.is_empty();
     let kept = traces.keep(&cell, chat.as_deref(), started, recorded, now);
     // Looked at once it's kept: a chat deleted after this takes it along.
-    let deleted = chat.as_deref().filter(|chat| {
-        crate::conversation_store::side::is_id(chat)
-            && !crate::approval_board::board(config).has_chat(chat)
-    });
+    let deleted = chat
+        .as_deref()
+        .filter(|chat| crate::approval_board::board(config).is_deleted(Some(chat)));
     if let Some(chat) = deleted {
         if let Err(error) = traces.forget_chat_before(chat, i64::MAX) {
             tracing::error!(cell_id = %cell, %error, "a deleted chat's last trace is still there");

@@ -369,6 +369,9 @@ fn propose_from(
     mut heard: Heard,
     said: Option<(&str, Option<&str>)>,
 ) -> MemoryResult {
+    if board(config).is_deleted(from.chat.as_deref()) {
+        return unasked(CHAT_DELETED);
+    }
     let granted = config
         .memory
         .grants
@@ -415,11 +418,7 @@ fn propose_from(
     }
     // What it corrects is a memory the owner approved, recalled as it is.
     let mut proposal = proposal;
-    if let Some(raw) = asked
-        .supersedes
-        .map(str::trim)
-        .filter(|raw| !raw.is_empty())
-    {
+    if let Some(raw) = corrects {
         let Some(old) = open(config)
             .ok()
             .and_then(|(principal, store)| recalled_kept(&store, &principal, raw, now))
@@ -561,6 +560,10 @@ pub fn said_of(result: &MemoryResult) -> Option<String> {
     Some(String::from(said))
 }
 
+/// What a run is told of what it asks to remember or forget once its chat was
+/// deleted (WO-078): there's no one left to ask, nor a place to say it.
+pub(crate) const CHAT_DELETED: &str = "the owner deleted the chat it was asked in";
+
 /// What a proposal of something already kept is told.
 const ALREADY_KEPT: &str = "it's already kept: the agent is given it in every run";
 
@@ -629,9 +632,9 @@ fn keep_at_once(
                 Keeping::Kept { id }
                 | Keeping::Replaced { id, .. }
                 | Keeping::Corrected { id, .. } => {
-                    board.tell_kept_in(from.chat.as_deref(), &text, format!("user/{id}"));
+                    board.tell_from_run(from.chat.as_deref(), &text, Some(format!("user/{id}")));
                 }
-                Keeping::Already => board.tell_in(from.chat.as_deref(), &text),
+                Keeping::Already => board.tell_from_run(from.chat.as_deref(), &text, None),
             }
             match keeping {
                 Keeping::Kept { id }
@@ -746,6 +749,27 @@ pub(crate) fn waiting_corrections(
     waiting
 }
 
+/// What the run asking where `from` says is told, now that what it asked
+/// waits on the owner's page: that it does, unless its chat was deleted while
+/// it asked (WO-078). What that chat asked may have been let go of before this
+/// was there, so it's taken back here. A chat deleted after this look takes it
+/// along.
+pub(crate) fn waits_unless_deleted(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    from: &ProposedIn,
+) -> MemoryResult {
+    let chat = from.chat.as_deref();
+    let Some(chat) = chat.filter(|_| board(config).is_deleted(chat)) else {
+        return MemoryResult::Proposed;
+    };
+    let scheduler = config.scheduler.owners();
+    if let Err(error) = crate::review_queue::let_go_of_chat(&scheduler, key, chat) {
+        tracing::error!(%error, "what a deleted chat asked last still waits on the Memory page");
+    }
+    unasked(CHAT_DELETED)
+}
+
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
 /// from words `heard` so, in a conversation given no paste when
 /// `unpasted`, with the store `key` opens: what the agent is told, or none
@@ -759,22 +783,25 @@ pub(crate) fn wait_for_review(
     unpasted: bool,
 ) -> Option<MemoryResult> {
     let scheduler = &config.scheduler.owners();
-    // The same words waiting already: asked once.
+    // The same words waiting already: asked once, with each who asked noted.
+    // One decided or gone since it was listed is asked anew.
     let waiting = crate::review_queue::list(scheduler, key).ok()?;
-    if waiting.iter().any(|item| {
+    let same = waiting.iter().find(|item| {
         item.kind == hatchling_core::ui::ReviewKind::Remember
             && item.state == hatchling_core::ui::ReviewState::Waiting
             && same_words(&item.change, &proposal.content)
-    }) {
-        return Some(MemoryResult::Proposed);
+    });
+    if let Some(item) = same {
+        match crate::review_queue::also_asked(scheduler, key, &item.item_id, from) {
+            Ok(true) => return Some(waits_unless_deleted(config, key, from)),
+            Ok(false) => {}
+            Err(error) => {
+                tracing::error!(%error, "who asked for a waiting memory wasn't noted: it's a card");
+                return None;
+            }
+        }
     }
-    let evidence: Vec<String> = [
-        from.run.as_ref().map(|run| format!("run:{run}")),
-        from.chat.as_deref().map(crate::review_queue::asked_in),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let evidence = crate::review_queue::asked_by(std::slice::from_ref(from));
     let broker_why = waits_because(from.chat.is_some(), heard);
     let why = proposal.why.as_deref().map_or_else(
         || broker_why.to_owned(),
@@ -835,9 +862,9 @@ pub(crate) fn wait_for_review(
                     }
                 };
                 let text = format!("Waiting on your Memory page: “{}” {why}", proposal.content);
-                board(config).tell_in(from.chat.as_deref(), &text);
+                board(config).tell_from_run(from.chat.as_deref(), &text, None);
             }
-            Some(MemoryResult::Proposed)
+            Some(waits_unless_deleted(config, key, from))
         }
         Ok(crate::review_queue::Proposed::Full) => Some(unasked(
             "too many things already wait on the owner's Memory page: ask again once they've looked",
@@ -919,10 +946,14 @@ pub fn reviewed(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let from = ProposedIn {
-        run: waiting.run,
-        chat: waiting.chat,
-    };
+    // The first who asked and whose chat is still there (WO-078).
+    let from = crate::review_queue::askers(&item.evidence)
+        .into_iter()
+        .next()
+        .unwrap_or(ProposedIn {
+            run: waiting.run,
+            chat: waiting.chat,
+        });
     let told = keep(
         config,
         &waiting.proposal,
