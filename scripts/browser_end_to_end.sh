@@ -122,9 +122,9 @@ for _ in $(seq 100); do [ -S "$HATCHLING_UI_SOCKET" ] && break; sleep 0.1; done
 HATCHLING_HOST_UI=$PWD/frontend/dist hatchling-host > "$logs/host.log" 2>&1 &
 address=
 for _ in $(seq 100); do
-  address=$(grep -oE "http://127\.0\.0\.1:[0-9]+/#hatchling-ui=[0-9a-f]+" "$logs/host.log" | head -1 || true)
-  [ -n "$address" ] && break
+  # Into a file the host says only that it serves: the command has the address.
+  grep -q "^Hatchling's UI is served on port " "$logs/host.log" && address=$(hatchling-host url) && break
   sleep 0.1
 done
-[ -n "$address" ] || { echo "the host printed no address"; cat "$logs/host.log"; exit 1; }
+[ -n "$address" ] || { echo "the host didn't start, or has no address"; cat "$logs/host.log"; exit 1; }
 HATCHLING_E2E_SCREENSHOTS=$logs HATCHLING_E2E_SESSION=$session "$app_python" scripts/browser_end_to_end.py "$address"
