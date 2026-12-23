@@ -1372,6 +1372,25 @@ fn a_job_asked_for_by_a_caller_that_has_gone_never_starts() {
     });
 }
 
+/// Nor when it would take the last place: with none left to give, nobody
+/// looks again for callers that have gone before the job is sent.
+#[test]
+fn a_caller_that_has_gone_does_not_take_the_last_place() {
+    let (_rig, mut kept) = new_rig(limits());
+    let now = Instant::now();
+    for name in ["a", "b", "c"] {
+        has_a_place(&mut kept, name, now);
+    }
+    let (broker, requester) = UnixStream::pair().unwrap();
+    gone(&broker);
+    let (reply, left) = mpsc::channel();
+    let run = a_run("left", &["true"]);
+    kept.run(run, ordinary(), requester, now, now + LONG, reply);
+    assert_eq!(left.try_recv(), Ok(Err(String::from(REQUESTER_GONE))));
+    assert!(kept.asks.is_empty(), "it was given the last place");
+    assert_eq!((kept.taken(), kept.line.len()), (3, 0));
+}
+
 /// The limit of a job that has a place at once counts from when its session
 /// was asked, not from when the thread came to it: its caller may wait
 /// exactly as long, and is told how it came out.
