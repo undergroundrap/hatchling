@@ -241,8 +241,9 @@ fn a_grant_is_given_once_by_name() {
     assert_eq!(grants("localhost:1,localhost:1"), None);
 }
 
-/// A second server that is the first again once both are by name is taken
-/// out, all of it. One with another model, or elsewhere, stays.
+/// A second server that is the first again once both are by name, used the
+/// same, is taken out, all of it. One with another model, or elsewhere,
+/// stays.
 #[test]
 fn the_first_server_again_isnt_the_second() {
     let pair = |first: &str, second: &str, model: &str| {
@@ -250,9 +251,14 @@ fn the_first_server_again_isnt_the_second() {
             ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", first),
             ("HATCHLING_SCHEDULER_MODEL_NAME", "m"),
             ("HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW", "65536"),
+            ("HATCHLING_SCHEDULER_MODEL_API", "chat-completions"),
             ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", second),
             ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", model),
-            ("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW", "16384"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW", "65536"),
+            (
+                "HATCHLING_SCHEDULER_MODEL_OTHER_REASONING",
+                "provider-default",
+            ),
         ]))
     };
     let (name, number) = ("http://localhost:1/v1", "http://127.0.0.1:1/v1");
@@ -284,6 +290,42 @@ fn the_first_server_again_isnt_the_second() {
         let mended = pair(number, second, model);
         assert_eq!(mended.changes.len(), 2, "{:?}", mended.changes);
         assert!(!mended.said.iter().any(|said| said.contains("taken out")));
+    }
+}
+
+/// The first server again with another window, API or thinking stays, with
+/// all it's set to: the owner may have switched to it for just that.
+#[test]
+fn the_first_server_used_another_way_stays() {
+    for (key, first, second) in [
+        ("CONTEXT_WINDOW", Some("65536"), Some("16384")),
+        ("CONTEXT_WINDOW", None, Some("16384")),
+        ("CONTEXT_WINDOW", Some("65536"), None),
+        ("API", None, Some("responses")),
+        ("REASONING", Some("disabled"), None),
+    ] {
+        let ours = format!("HATCHLING_SCHEDULER_MODEL_{key}");
+        let others = format!("HATCHLING_SCHEDULER_MODEL_OTHER_{key}");
+        let other_endpoint = "HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT";
+        let mut pairs = vec![
+            (
+                "HATCHLING_SCHEDULER_MODEL_ENDPOINT",
+                "http://localhost:1/v1",
+            ),
+            ("HATCHLING_SCHEDULER_MODEL_NAME", "m"),
+            (other_endpoint, "http://127.0.0.1:1/v1"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "m"),
+        ];
+        pairs.extend(first.map(|value| (ours.as_str(), value)));
+        pairs.extend(second.map(|value| (others.as_str(), value)));
+        let mut expected = settings(&pairs);
+        expected.insert(
+            other_endpoint.to_owned(),
+            String::from("http://localhost:1/v1"),
+        );
+        let mended = mended(&settings(&pairs));
+        assert_eq!(mended.settings, expected, "{key}: {first:?} {second:?}");
+        assert!(second_taken_out(&mended.settings).is_empty());
     }
 }
 

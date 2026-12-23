@@ -32,7 +32,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -432,11 +432,27 @@ pub fn changes(
     changes.extend(reaching(settings, target));
     // The server switched from stays set up, as the other one the owner
     // may switch back to from the app ([`crate::model_choice::switch`]).
-    changes.extend(switched_from(settings, target).map_or_else(
-        || crate::model_mend::second_taken_out(settings, &target.endpoint, &target.model),
+    let other = switched_from(settings, target).map_or_else(
+        || crate::model_mend::second_taken_out(&with(settings, &changes)),
         |(endpoint, name)| moved_to_other(settings, endpoint, name),
-    ));
+    );
+    changes.extend(other);
     with_mended(mended.changes, changes)
+}
+
+/// `settings` with `changes` made.
+fn with(
+    settings: &BTreeMap<String, String>,
+    changes: &[(&'static str, Option<String>)],
+) -> BTreeMap<String, String> {
+    let mut after = settings.clone();
+    for (key, value) in changes {
+        match value {
+            Some(value) => after.insert((*key).to_owned(), value.clone()),
+            None => after.remove(*key),
+        };
+    }
+    after
 }
 
 /// `changes`, after those of `mended` to settings they leave alone.
@@ -1112,18 +1128,47 @@ pub(crate) fn rewrite(
     Ok(backup)
 }
 
-/// Makes `text` the settings at `path`, whole or not at all: written
-/// beside it, private, and moved into place.
+/// The mode of a file only its owner reads.
+const PRIVATE: u32 = 0o600;
+
+/// Makes `text` the settings at `path`, private, as [`put_whole`] does.
 fn put(path: &Path, text: &str) -> std::io::Result<()> {
     let next = path.with_extension("env.next");
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&next)?
-        .write_all(text.as_bytes())?;
-    std::fs::rename(&next, path)
+    put_whole(&next, path, text.as_bytes(), PRIVATE)
+}
+
+/// Makes `bytes` the file at `path`, of `mode`, whole or not at all.
+///
+/// They're written to `next`, a new file on the same disk, and synced there
+/// before it's moved into place: power lost at any moment leaves the old
+/// file or the new one, never an empty or a cut-off one. An error leaves
+/// `path` as it was, and nothing at `next`.
+pub(crate) fn put_whole(next: &Path, path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    let folder = |of: &Path| std::fs::File::open(of.parent().unwrap_or(of));
+    let folders = [folder(next)?, folder(path)?];
+    // The folder may be reached by a link, which the write wouldn't follow.
+    let next = &std::fs::canonicalize(next.parent().unwrap_or(next))?
+        .join(next.file_name().unwrap_or_default());
+    let written = hatchling_sys::replace_file(next, bytes, None)
+        .map_err(std::io::Error::other)
+        .and_then(|()| std::fs::File::open(next))
+        .and_then(|file| {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(next, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(next);
+    }
+    written?;
+    // It's in place already, so this is no failed write: only power lost in
+    // the next seconds could still bring the old file back.
+    for folder in folders {
+        if let Err(error) = folder.sync_all() {
+            tracing::warn!(path = %path.display(), %error, "a folder couldn't be synced");
+        }
+    }
+    Ok(())
 }
 
 /// Puts the settings at `path` back as `text`, what they were before a
@@ -1139,7 +1184,8 @@ const MAX_BACKUPS_A_SECOND: u32 = 100;
 /// Keeps `text`, the file at `path` as it was, in a new file
 /// beside it, named for the time (UTC) as the installer names its own,
 /// and never one already there: a second switch in the same second gets
-/// `-2`, and so on. Answers its path.
+/// `-2`, and so on. Answers its path once it's synced. One that can't be
+/// written whole isn't left there, where it would pass for a good one.
 pub(crate) fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
     let stamp: String = hatchling_scheduler::Timestamp::now()
         .to_string()
@@ -1163,12 +1209,13 @@ pub(crate) fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, Str
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(PRIVATE)
             .open(&backup)
         {
-            Ok(mut file) => {
-                file.write_all(text.as_bytes()).map_err(failed)?;
-                return Ok(backup);
+            Ok(file) => {
+                return filled(&backup, file, |file| file.write_all(text.as_bytes()))
+                    .map(|()| backup)
+                    .map_err(failed);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(failed(err)),
@@ -1180,9 +1227,70 @@ pub(crate) fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, Str
     ))
 }
 
+/// Fills `file`, just made at `path`, with `write`, and syncs it and its
+/// folder: all of it, or no file at all.
+fn filled(
+    path: &Path,
+    mut file: std::fs::File,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write(&mut file)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::File::open(path.parent().unwrap_or(path))?.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backup that can't be written whole, as on a full disk, isn't left
+    /// for one: nothing is, and the error says so.
+    #[test]
+    fn a_backup_cut_off_isnt_left() {
+        let dir = std::env::temp_dir().join(format!("hatchling-cut-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hatchling.env.before-now");
+        let make = || std::fs::File::create_new(&path).unwrap();
+        let full = filled(&path, make(), |file| {
+            file.write_all(b"A=")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert!(!path.exists());
+        filled(&path, make(), |file| file.write_all(b"A=1")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "A=1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file is put in place whole, of its mode, over what a stopped write
+    /// left, also in a folder reached by a link. One that can't be leaves
+    /// the old file, and nothing beside it.
+    #[test]
+    fn a_file_is_put_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("hatchling-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real").join("in")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("linked")).unwrap();
+        let from = dir.join("linked");
+        let (next, path) = (from.join("next"), from.join("in").join("file"));
+        std::fs::write(&next, "left by a write that stopped").unwrap();
+        for (text, mode) in [("one", 0o600), ("two", 0o644)] {
+            put_whole(&next, &path, text.as_bytes(), mode).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            let is = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(is & 0o777, mode);
+            assert!(!next.exists());
+        }
+        // A directory where it goes: the move fails.
+        assert!(put_whole(&next, &from.join("in"), b"three", 0o600).is_err());
+        assert!(!next.exists(), "what couldn't be moved is left");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Each backup is a new file, named for the time, holding the
     /// settings as they were: one made in the same second never takes
@@ -1568,6 +1676,15 @@ mod tests {
             );
             assert!(!written.contains("_OTHER_"), "{first} {other:?}: {written}");
         }
+        // Used another way, it's one to switch to: it stays as it was set.
+        let another_way = settings(&[
+            ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", name),
+            ("HATCHLING_SCHEDULER_MODEL_NAME", "qwen3.5:9b"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", name),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "qwen3.5:9b"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW", "16384"),
+        ]);
+        assert!(other_of(&changes(&another_way, &local)).is_empty());
         // Another model on it is one to switch back to, by its name.
         let other = settings(&[
             ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", name),

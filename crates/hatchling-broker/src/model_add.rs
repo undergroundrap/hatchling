@@ -24,10 +24,7 @@
 //! 5. The settings are backed up and written, naming the directory and
 //!    reaching the server, and the broker restarted.
 
-use std::io::Write as _;
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::config::OtherModel;
@@ -212,28 +209,14 @@ enum Before {
     Held(Vec<u8>),
 }
 
-/// Makes `bytes` the server file `name` in `dir`, whole or not at all:
-/// written beside the directory, in a file made new, and moved in.
+/// Makes `bytes` the server file `name` in `dir`, whole or not at all
+/// ([`crate::model_switch::put_whole`]): written beside the directory, where
+/// every file must be a server, and moved in.
 pub(crate) fn place(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let parent = dir.parent().unwrap_or(dir);
     let next = parent.join(format!(".hatchling-server-{name}.next"));
-    // One left by a write that stopped, never opened: a link there would
-    // be followed. Anything there that can't be removed fails the write,
-    // as the file is made new.
-    let _ = std::fs::remove_file(&next);
-    let put = || -> std::io::Result<()> {
-        let mut written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .open(&next)?;
-        written.write_all(bytes)?;
-        written.set_permissions(std::fs::Permissions::from_mode(FILE_MODE))?;
-        std::fs::rename(&next, dir.join(format!("{name}.json")))
-    };
-    put().inspect_err(|_| {
-        let _ = std::fs::remove_file(&next);
-    })
+    let file = dir.join(format!("{name}.json"));
+    crate::model_switch::put_whole(&next, &file, bytes, FILE_MODE)
 }
 
 /// Writes `text` as the server file `name` in `dir`, with `found` the

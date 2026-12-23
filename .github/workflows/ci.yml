@@ -1096,7 +1096,8 @@ jobs:
           # As an older installer wrote one given as 127.0.0.1, which no chat
           # could use (#1422), with a window its owner set and a server set up
           # beside it. The update puts the address right and stops for
-          # nothing: the chat answers, and the window is still there.
+          # nothing: the chat answers, and the window is still there. What was
+          # scheduled with the number is on the list, and its run is answered.
           env=/etc/hatchling/hatchling.env
           sudo sed -i -E \
             -e '/^HATCHLING_SCHEDULER_MODEL_(CONTEXT_WINDOW|SERVERS)=/d' \
@@ -1106,10 +1107,18 @@ jobs:
           echo '{"version": 1, "endpoint": "http://127.0.0.1:18089/v1", "model": "stand-in", "context_window": 65536}' \
             | sudo install -m 644 /dev/stdin /etc/hatchling/models/second.json
           [ "$(sudo grep -c '^HATCHLING_.*127\.0\.0\.1:18089' "$env")" = 4 ]
+          # The broker holds the number from here, so what's made now has it.
+          sudo systemctl restart hatchling.service
+          python3 scripts/upgrade_state.py seed /var/lib/hatchling/api.sock "$RUNNER_TEMP/by-number.json"
+          python3 scripts/upgrade_state.py seed-due /var/lib/hatchling/api.sock "$RUNNER_TEMP/due.json"
+          grep -qF '127.0.0.1:18089' "$RUNNER_TEMP/by-number.json"
+          grep -qF '127.0.0.1:18089' "$RUNNER_TEMP/due.json"
           sudo scripts/install.sh --from "$RUNNER_TEMP/files" --keep-model > "$RUNNER_TEMP/install-by-number.log"
           grep -qF 'HATCHLING_SCHEDULER_MODEL_ENDPOINT: http://127.0.0.1:18089/v1 is now http://localhost:18089/v1' "$RUNNER_TEMP/install-by-number.log"
           if sudo grep -F '127.0.0.1:' "$env" /etc/hatchling/models/second.json; then exit 1; fi
           sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=65536' "$env"
+          python3 scripts/upgrade_state.py verify /var/lib/hatchling/api.sock "$RUNNER_TEMP/by-number.json"
+          python3 scripts/upgrade_state.py verify-due /var/lib/hatchling/api.sock "$RUNNER_TEMP/due.json"
           timeout 180 python3 docs/examples/first-run.py /var/lib/hatchling/api.sock
           python3 scripts/upgrade_state.py verify /var/lib/hatchling/api.sock "$RUNNER_TEMP/state.json"
           sudo hatchling-broker doctor

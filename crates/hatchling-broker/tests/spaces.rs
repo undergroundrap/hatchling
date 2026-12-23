@@ -126,6 +126,71 @@ fn now() -> Timestamp {
     Timestamp::from_second(now_secs()).unwrap()
 }
 
+/// A space made while the settings named this machine as `127.0.0.1`, and
+/// its task, work by the name they have since (#1422): its task runs with
+/// the server, a new one is asked for by that name, and never by number.
+#[test]
+fn a_space_granted_a_server_by_number_has_it_by_name() {
+    let (_base, mut config) = config("by-number");
+    let server = |host: &str| ScheduleGrant::Egress {
+        destination: format!("{host}:18089"),
+    };
+    let agent = session(Principal::Agent { uid: 1000 }, "by-number", 41);
+    let op = |config: &Config, op: SpaceOp| handle_space_op(config, key(), &agent, &op, now());
+    config.egress.grants = vec![String::from("127.0.0.1:18089")];
+    let grants = vec![send(), server("127.0.0.1")];
+    let create = SpaceOp::Create {
+        name: String::from("by number"),
+        grants: grants.clone(),
+    };
+    let SpaceResult::Created { space } = op(&config, create) else {
+        unreachable!("the space wasn't made");
+    };
+    let join = SpaceOp::Join {
+        space: space.clone(),
+    };
+    let SpaceResult::Admitted { ticket, .. } = op(&config, join) else {
+        unreachable!("not admitted");
+    };
+    let add = |grants: Vec<ScheduleGrant>| SpaceOp::AddTask {
+        space: space.clone(),
+        ticket: ticket.clone(),
+        task: String::from("t"),
+        grants,
+        channel: String::from("local"),
+    };
+    let SpaceResult::TaskAdded { task } = op(&config, add(grants.clone())) else {
+        unreachable!("the task wasn't added");
+    };
+    // The settings are put right, and the broker starts again.
+    config.egress.grants = vec![String::from("localhost:18089")];
+    assert_eq!(
+        op(&config, add(grants)),
+        SpaceResult::Refused {
+            reason: SpaceRefusal::ExceedsGrants
+        }
+    );
+    let by_name = vec![send(), server("localhost")];
+    let SpaceResult::TaskAdded { task: new } = op(&config, add(by_name.clone())) else {
+        unreachable!("a task by name wasn't added");
+    };
+    for task in [task, new] {
+        let run = SpaceOp::RunTask {
+            space: space.clone(),
+            ticket: ticket.clone(),
+            task,
+        };
+        let SpaceResult::TaskQueued { schedule } = op(&config, run) else {
+            unreachable!("the task wasn't queued");
+        };
+        let queued = SealedScheduleStore::new(&config.scheduler.root, key())
+            .load()
+            .unwrap();
+        let queued = queued.iter().find(|queued| queued.id == schedule).unwrap();
+        assert_eq!(queued.grants, by_name);
+    }
+}
+
 /// A session context as the broker builds one, for a principal, a session
 /// id, and a peer.
 fn session(principal: Principal, id: &str, pid: u32) -> SpaceSession {

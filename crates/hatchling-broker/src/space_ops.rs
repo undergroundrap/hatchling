@@ -51,7 +51,7 @@ use hatchling_core::{
     SpaceRefusal, SpaceResult, SyncChange, SyncItem,
 };
 use hatchling_memory::SessionId;
-use hatchling_scheduler::Timestamp;
+use hatchling_scheduler::{Timestamp, stored_grants};
 use hatchling_space::{
     Admissions, DeviceRecord, PAGE_BYTES, PeerPin, Principal, SessionPin, SpaceRecord, SpaceTask,
     check_key, check_push, check_value, overwritten, page, served_headers,
@@ -657,10 +657,14 @@ impl Spaces<'_> {
         })
     }
 
-    /// The space `id`, if the session's principal may use it.
+    /// The space `id`, if the session's principal may use it, its grants
+    /// read as [`stored_grants`] says.
     fn member_space(&self, id: &str) -> Result<SpaceRecord, SpaceResult> {
         match self.store.get(id) {
-            Ok(Some(record)) if record.admits(&self.session.principal) => Ok(record),
+            Ok(Some(mut record)) if record.admits(&self.session.principal) => {
+                record.grants = stored_grants(&record.grants, &held_grants(self.config));
+                Ok(record)
+            }
             Ok(_) => Err(refused(SpaceRefusal::NoSuchSpace)),
             Err(error) => Err(store_failed(&error, "reading a space")),
         }
@@ -799,11 +803,12 @@ impl Spaces<'_> {
         if !record.has_task(task) {
             return Err(refused(SpaceRefusal::NoSuchTask));
         }
-        let task = match self.store.get_task(task) {
+        let mut task = match self.store.get_task(task) {
             Ok(Some(task)) => task,
             Ok(None) => return Err(refused(SpaceRefusal::NoSuchTask)),
             Err(error) => return Err(store_failed(&error, "reading a task")),
         };
+        task.grants = stored_grants(&task.grants, &record.grant_set());
         let schedule = record
             .schedule_task(&task, Self::mint(SCHEDULE_ID_PREFIX)?, self.now)
             .map_err(refused)?;

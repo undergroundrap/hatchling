@@ -8,20 +8,23 @@
 //! number, wherever a model's address is:
 //!
 //! 1. Both endpoints. A second server that is then the first again, with
-//!    the same model, is taken out.
+//!    the same model, window, API and thinking, is taken out. One used any
+//!    other way stays: the owner may have switched to it.
 //! 2. The allowlist, where a server is listed once: of two entries for one
 //!    port, the one written `localhost` already stays, else the narrower,
-//!    `local-keyless:`, which never sends a key.
+//!    `local-keyless:`, which never sends a key. A `public:` one, a site's
+//!    page to read, is taken out: this machine never is one.
 //! 3. The grants of runs and of the app.
 //! 4. The files of the servers set up beside those ([`crate::model_servers`]).
 //!
-//! Only text changes: it asks no server anything, and every other setting
-//! stays. The vault keeps a server's key under its address, so one that
-//! takes a key is said to need it again. It says each change, keeps what was there in a file beside it,
-//! and changes nothing when nothing is written by number. All that could
-//! refuse it is looked at first, and each file is moved into place whole,
-//! so a stop part way leaves each as it was or as it will be, and running
-//! it again does the rest.
+//! Only text changes: it asks no server anything, and no other setting
+//! changes. The vault keeps a server's key under its address, so one that
+//! takes a key is said to need it again. It says each thing it changes or
+//! takes out, keeps what was there in a file beside it, and changes nothing
+//! when nothing is written by number. All that could refuse it is looked at
+//! first, and each file is moved into place whole, so a stop part way, also
+//! for lost power, leaves each as it was or as it will be, and running it
+//! again does the rest.
 //!
 //! It's root's, run before the service's settings are taken on: by the
 //! installer on settings it keeps, before `doctor` looks at them, or by the
@@ -32,6 +35,8 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+use hatchling_core::{ModelApi, ModelReasoning};
 
 use crate::environment as env;
 use crate::model_switch::{allowed, as_localhost, by_number, same_server};
@@ -82,16 +87,11 @@ impl Mended {
         }
     }
 
-    /// Takes the second server out when it's the first, and its model, again.
+    /// Takes the second server out when it's the first again, used the same.
     fn one_of_each(&mut self) {
-        if second_is(
-            &self.settings,
-            self.settings
-                .get(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name),
-            self.settings.get(env::HATCHLING_SCHEDULER_MODEL_NAME.name),
-        ) {
+        if second_is_the_first(&self.settings) {
             self.said.push(String::from(
-                "HATCHLING_SCHEDULER_MODEL_OTHER_*: taken out, as it was the first server and its model again",
+                "HATCHLING_SCHEDULER_MODEL_OTHER_*: taken out, as it was the first server and its model again, with the same settings",
             ));
             for key in OTHER_SERVER {
                 if self.settings.contains_key(key) {
@@ -130,37 +130,47 @@ pub(crate) fn mended(given: &BTreeMap<String, String>) -> Mended {
 }
 
 /// The settings that take the second server out of `settings`, when it's
-/// the one at `endpoint`, with the model `name`: the owner is never offered
-/// a server to switch to that is the one in use.
+/// the first again, used the same: the owner is never offered a switch that
+/// changes nothing.
 pub(crate) fn second_taken_out(
     settings: &BTreeMap<String, String>,
-    endpoint: &String,
-    name: &String,
 ) -> Vec<(&'static str, Option<String>)> {
-    if second_is(settings, Some(endpoint), Some(name)) {
+    if second_is_the_first(settings) {
         OTHER_SERVER.map(|key| (key, None)).to_vec()
     } else {
         Vec::new()
     }
 }
 
-/// Whether the second server in `settings` is the one at `endpoint`, with
-/// the model `name`.
-fn second_is(
-    settings: &BTreeMap<String, String>,
-    endpoint: Option<&String>,
-    name: Option<&String>,
-) -> bool {
-    let second = |key: &str| settings.get(key).map(|value| value.trim());
+/// Whether the second server in `settings` is the first again, and nothing
+/// is lost without it: the same server and model, with the same window, API
+/// and thinking. The owner may have switched to one that's used another way.
+fn second_is_the_first(settings: &BTreeMap<String, String>) -> bool {
+    let set = |key: &str| {
+        settings
+            .get(key)
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+    };
     let (Some(endpoint), Some(name), Some(other), Some(others)) = (
-        endpoint,
-        name,
-        second(env::HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT.name),
-        second(env::HATCHLING_SCHEDULER_MODEL_OTHER_NAME.name),
+        set(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name),
+        set(env::HATCHLING_SCHEDULER_MODEL_NAME.name),
+        set(env::HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT.name),
+        set(env::HATCHLING_SCHEDULER_MODEL_OTHER_NAME.name),
     ) else {
         return false;
     };
-    name.trim() == others && same_server(endpoint.trim(), other)
+    // One that isn't set is the default, also where the other says it.
+    let api = |key: &str| set(key).unwrap_or(ModelApi::ChatCompletions.as_setting());
+    let thinking = |key: &str| set(key).unwrap_or(ModelReasoning::ProviderDefault.as_setting());
+    name == others
+        && same_server(endpoint, other)
+        && set(env::HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW.name)
+            == set(env::HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW.name)
+        && api(env::HATCHLING_SCHEDULER_MODEL_API.name)
+            == api(env::HATCHLING_SCHEDULER_MODEL_OTHER_API.name)
+        && thinking(env::HATCHLING_SCHEDULER_MODEL_REASONING.name)
+            == thinking(env::HATCHLING_SCHEDULER_MODEL_OTHER_REASONING.name)
 }
 
 /// `endpoint`, a server at `127.0.0.1`, written as one a run can use. None

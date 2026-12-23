@@ -396,7 +396,7 @@ fi
 # and each change is said. A configuration it can't mend is doctor's to name.
 if [ -n "$KEPT_CONFIG" ]; then
   /usr/local/bin/hatchling-broker mend-address \
-    || say "the model's address wasn't looked at: if doctor, below, finds something wrong with it, it says what to do"
+    || say "not everything could be put right: if doctor, below, finds something wrong, it says what to do"
 fi
 
 say "installing the services"
