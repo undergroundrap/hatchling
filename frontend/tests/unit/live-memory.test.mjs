@@ -116,6 +116,21 @@ test('what is kept is listed once each time the connection opens, and is empty u
     assert.equal(live.listed(), 'off');
     assert.equal(changes(), 5);
 });
+test('what is kept is as this connection has it only once it’s read on it', async () => {
+    const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('ask'), looped(), listed(kept('user/a', 'A')), moded('ask'), looped()]);
+    assert.equal(live.fresh(), false);
+    client.set('ready');
+    await flush();
+    assert.equal(live.fresh(), true);
+    client.set('reconnecting');
+    assert.deepEqual([live.listed(), live.fresh()], ['read', false]);
+    const before = changes();
+    client.set('ready');
+    assert.equal(live.fresh(), false);
+    await flush();
+    assert.equal(live.fresh(), true);
+    assert.ok(changes() > before, 'the pages are told, though nothing else is new');
+});
 test('trying again reads what is kept, then the mode and the memory loop, and says what was read', async () => {
     const { client, live } = surface([memory({ result: 'failed' }), moded('ask'), memory({ result: 'failed' }), listed(kept('user/b', 'B')), moded('ask'), looped()]);
     await live.retry();

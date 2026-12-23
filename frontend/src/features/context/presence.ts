@@ -20,7 +20,8 @@ export function setContextOpen(ctx: AppContext, open: boolean): void {
     const target = document.querySelector<HTMLElement>(open ? '.agent-portrait > img' : '.floating-agent-toggle img');
     if (!target)
         return;
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    // On a call the picture stays where it is, with its ring: none flies to the panel or back.
+    if (ctx.call?.current().kind !== 'on' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         const to = target.getBoundingClientRect();
         const dx = from ? from.left + from.width / 2 - to.left - to.width / 2 : 0;
         const dy = from ? from.top + from.height / 2 - to.top - to.height / 2 : -8;
@@ -62,10 +63,14 @@ export function setContextOpen(ctx: AppContext, open: boolean): void {
         target.closest<HTMLElement>('button')?.focus({ preventScroll: true });
 }
 export function avatarSource(ctx: AppContext): string { return ctx.state.settings.avatar || './media/hatchling-avatar.png'; }
-export function floatingAgent(ctx: AppContext): HTMLElement {
+/** Whether the small round picture is there to open the agent's panel with: a panel or a document in its place has it away. */
+export function offersAgent(ctx: AppContext): boolean {
+    return ['chat', 'search'].includes(ctx.ui.route) && ((!ctx.ui.contextOpen && !ctx.dock.isOpen) || document.body.classList.contains('has-browser-session'));
+}
+export function floatingAgent(ctx: AppContext, source = ctx.state.settings.avatar || './media/rail-avatar.png'): HTMLElement {
     const status = agentStatus(ctx.state, ctx.delivery.connection, ctx.approvals.pending(), pauseOf(ctx));
     const control = h('button', { type: 'button', class: `floating-agent-toggle ${status.kind}`, 'aria-label': 'Show agent status', 'aria-expanded': 'false', 'aria-description': status.label, 'data-tooltip': `${ctx.state.settings.name}
-${status.label}` }, h('img', { src: ctx.state.settings.avatar || './media/rail-avatar.png', alt: '', width: 54, height: 54 }));
+${status.label}` }, h('img', { src: source, alt: '', width: 54, height: 54 }));
     control.addEventListener('click', () => {
         if (document.body.classList.contains('has-browser-session'))
             ctx.dock.close();
