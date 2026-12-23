@@ -35,8 +35,8 @@ export type CallFrame = Extract<UiResponse, {
 }>;
 /**
  * Why Hatchling refused an action. An answer too long to send is a `Reply` of
- * `unknown` instead. The app has only the main chat (WO-078), so a refusal about
- * another is read as one of a request it shouldn't have made.
+ * `unknown` instead, and one a side chat can't take (WO-078) is `unsent`, with
+ * why in words: nothing was done, whatever it was.
  */
 export type Refusal = Exclude<ActionRefusal, 'too_big' | 'no_such_chat' | 'main_chat_only'>;
 /** What Hatchling answered an action with. */
@@ -90,14 +90,18 @@ const TOO_BIG = 'Hatchling’s answer was too long to send here. If you asked it
 const UNANSWERED = 'The connection closed before Hatchling answered. It may still have been received.';
 const NOT_CONNECTED = 'The app is not connected to Hatchling, so nothing was sent.';
 const LOCKED = 'In a terminal on this machine, run: sudo hatchling-broker unlock. Then, as yourself, run: hatchling-host url, and open the address it gives. On Windows, open Hatchling from the Start menu.';
+/** What the owner is told of an action for a side chat that was deleted, and of one only the main chat takes (WO-078). */
+const NO_SUCH_CHAT = 'This chat was deleted, so nothing was done.';
+const MAIN_CHAT_ONLY = 'Only the main chat can do this, so nothing was done. Open it and try again there.';
 /** `result`, as the app reads it: an answer too long to send says nothing of whether it was done (#863). */
 function reply(result: UiActionResult): Reply {
     if (result.result !== 'refused')
         return { kind: 'answered', result };
     if (result.reason === 'too_big')
         return { kind: 'unknown', detail: TOO_BIG, tooLong: true };
-    const reason = result.reason === 'no_such_chat' || result.reason === 'main_chat_only' ? 'bad_request' : result.reason;
-    return { kind: 'answered', result: { result: 'refused', reason } };
+    if (result.reason === 'no_such_chat' || result.reason === 'main_chat_only')
+        return { kind: 'unsent', detail: result.reason === 'no_such_chat' ? NO_SUCH_CHAT : MAIN_CHAT_ONLY };
+    return { kind: 'answered', result: { result: 'refused', reason: result.reason } };
 }
 /** What Hatchling's host says of the vault: nothing, on a page it didn't serve. */
 export type HostState = 'locked' | 'unlocked' | 'no-host';

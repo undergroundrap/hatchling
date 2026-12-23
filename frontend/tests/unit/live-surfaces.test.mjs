@@ -225,10 +225,9 @@ test('files: added files are a typed save, limits in plain words, artifacts atta
 test('files in chat arrive as attachments that name the artifact; their words are plain text', () => {
     const { transport, adapter } = connected();
     transport.deliver(event({ kind: 'attachment', chat_id: 'main', message_id: 'file-3', author: 'user', artifact_id: 'photo', revision: 1, text: '[x](https://example.invalid)' }));
-    transport.deliver(event({ kind: 'attachment', chat_id: 'side', message_id: 'file-4', author: 'system', artifact_id: 'photo', revision: 1, text: 'Saved.' }));
+    transport.deliver(event({ kind: 'attachment', chat_id: 'main', message_id: 'file-4', author: 'system', artifact_id: 'photo', revision: 1, text: 'Saved.' }));
     const files = adapter.getSnapshot().messages.filter(message => message.kind === 'attachment');
     assert.deepEqual(files.map(message => [message.id, message.role, message.artifactId, message.text]), [['file-1', 'agent', 'notes', 'Here are the sample notes.'], ['file-3', 'user', 'photo', '[x](https://example.invalid)'], ['file-4', 'agent', 'photo', 'Saved.']]);
-    assert.ok(adapter.getSnapshot().chats.some(chat => chat.id === 'side'));
 });
 test('the file formats the wire carries from the device, and only those', () => {
     const carried = ['markdown', 'text', 'csv', 'code', 'html', 'image'];

@@ -174,6 +174,21 @@ export class ChatDelivery {
         this.pump();
         return item;
     }
+    /** The chat `chatId` was deleted: nothing more is sent to it, and what waited goes. What becomes of one on its way says nothing any more. */
+    drop(chatId: string): void {
+        const gone = this.entries(chatId);
+        if (gone.length === 0 && !this.drafts.has(chatId))
+            return;
+        for (const item of this.items.filter(entry => entry.command.chatId === chatId)) {
+            item.generation++;
+            clearTimeout(this.watchdogs.get(item.id));
+            this.watchdogs.delete(item.id);
+            this.items.splice(this.items.indexOf(item), 1);
+        }
+        this.active.delete(chatId);
+        this.drafts.delete(chatId);
+        this.persist();
+    }
     /** Editing a failed/queued bubble also holds its remaining files, never accepted parts. */
     edit(id: string): readonly Readonly<OutboxItem>[] {
         const item = this.items.find(entry => entry.id === id);

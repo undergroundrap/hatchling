@@ -6,9 +6,15 @@
 // has it. NOT an addition to the frozen wire protocol.
 /** Where a line leads: a page, and which of the things on it, when that's known. */
 export type HappeningPlace = {
-    readonly page: 'chat' | 'feed' | 'ideas' | 'library' | 'schedule';
-    /** The message, post or file, by its id; empty for the page itself. */
+    readonly page: 'feed' | 'ideas' | 'library' | 'schedule';
+    /** The post or file, by its id; empty for the page itself. */
     readonly item: string;
+} | {
+    readonly page: 'chat';
+    /** The message, by its id; empty for the chat itself. */
+    readonly item: string;
+    /** The side chat it's in (WO-078): none is the main one. */
+    readonly chat?: string;
 } | {
     readonly page: 'activity';
     /** The record in Activity, by its id. */

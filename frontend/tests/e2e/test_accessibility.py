@@ -58,6 +58,7 @@ CLEAR = """([wide]) => {
     if (window.__goals)
         [app.adapter.state.goals, window.__goals] = [window.__goals, undefined];
     app.adapter.feed = undefined;
+    app.adapter.sideChats = undefined;
     app.adapter.state.messages = app.adapter.state.messages.filter(message => message.id !== 'gave');
     app.ui.navSearch = '';
     app.adapter.state.mode = 'scripted';
@@ -101,6 +102,13 @@ WAITS = CONNECTED + """
     app.adapter.attention = { items: () => [{ id: 'held:s1', title: 'Send the weekly summary', detail: 'It was due while Hatchling was off.', when: 'Mon 08:00', result: null, actions: ['retry', 'resolve'] }], view: () => 'read', opened() {}, act: async () => ({ ok: true, message: '' }) };
     app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, shownElsewhere: () => false, waiting: () => true, isNew: item => item.id === 'h1',
         items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
+"""
+# Side chats, connected (WO-078): the demo's stand in for the owner's, and `sides` says how they are. 'chat-far' is one
+# the app doesn't know yet.
+SIDES = CONNECTED + """
+    const sides = { list: { kind: 'read' }, waits: {}, gone: [] };
+    app.adapter.sideChats = { list: () => sides.list, refresh: async () => {}, mayHave: id => id === 'chat-far', turn: id => id === 'chat-0' || id in sides.waits ? 'working' : 'idle', waitsFor: id => sides.waits[id] ?? null, stop: async () => ({ ok: true, message: 'Stopped.' }), gone: () => sides.gone.splice(0) };
+    app.adapter.state.chats[1].unread = true;
 """
 # A long import, seen before it's added: many memories, one of many paragraphs, one kept already.
 LONG_IMPORT = """
@@ -218,6 +226,16 @@ STATES = {
         ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    'connected, side chats': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.chat-nav-row summary').click();",
+    'connected, a message that waits for another chat': SIDES + "sides.waits.main = 'chat-0'; app.navigate('chat', 'main');",
+    'connected, asked in two other chats': SIDES + "app.approvals.port.preview('network', 'chat-0'); sides.waits.main = 'chat-0'; app.approvals.port.preview('multiple', 'reference'); app.navigate('chat', 'main'); app.ui.navOpen = true; app.render();",
+    'connected, no side chat yet': SIDES + "window.__chats = app.adapter.state.chats; app.adapter.state.chats = window.__chats.filter(chat => chat.id === 'main'); app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); app.adapter.state.chats = window.__chats;",
+    'connected, side chats not read': SIDES + "sides.list = { kind: 'failed', why: 'Your side chats can\u2019t be read. Hatchling\u2019s log says why.' }; app.navigate('chat', 'chat-far'); app.ui.navOpen = true; app.render();",
+    'connected, a side chat still to come': SIDES + "sides.list = { kind: 'unread' }; app.navigate('chat', 'chat-far');",
+    'connected, naming a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.side-chat-heading [aria-label=\"New side chat\"]').click();",
+    'connected, deleting a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.chat-nav-row .menu .danger').click();",
+    'connected, a side chat deleted on another device': SIDES + "app.navigate('chat', 'main'); app.ui.draft = 'Words not sent'; app.saveComposer(); sides.gone = [{ id: 'main', title: 'Taxes' }]; app.render();",
+    'connected, files are in the main chat': SIDES + "app.navigate('chat', 'chat-0'); document.querySelector('.give-file-button').click();",
     'connected, notifications, with things that wait': WAITS + "app.navigate('notifications');",
     'connected, notifications, with a title that goes on and on': WAITS + "const [held] = app.adapter.attention.items(); app.adapter.attention.items = () => [{ ...held, title: 'Look at the plan and say what is next. '.repeat(100) }, { ...held, id: 'held:s2' }]; app.navigate('notifications');",
     'connected, notifications, not connected any more': WAITS + LOST + "app.navigate('notifications');",

@@ -67,7 +67,13 @@ function app(options = {}) {
             case 'start_call':
                 order.push(action.action);
                 return action.action === 'start_call' ? { result: 'call_started', call_id: 'call-1' } : { result: 'message_accepted', message_id: 'going' };
+            case 'manage_chats':
+                return options.side === undefined ? { result: 'refused', reason: 'unavailable' } : { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: options.side, title: 'Taxes', opened_at: 1790000000 }] } };
             case 'send_message':
+                if (action.chat_id !== 'local') {
+                    order.push(`${action.chat_id} ${action.text}`);
+                    return { result: 'message_accepted', message_id: `side-${order.length}` };
+                }
                 if (options.message?.() !== undefined)
                     return options.message();
                 order.push(`message ${action.text}`);
@@ -105,6 +111,7 @@ function app(options = {}) {
     const context = {
         ui, delivery, call: options.call, toast: message => toasts.push(message), endOfChat() { },
         get state() { return adapter.getSnapshot(); },
+        sideChats: options.side === undefined ? undefined : adapter.sideChats,
         completeQueuedDraft: (chatId, text) => {
             if (chatId === ui.chatId)
                 ui.draft = ui.draft.trim() === text ? '' : ui.draft;
@@ -1127,4 +1134,43 @@ test('why a call was held back is let go of once the question is answered or put
         one.tray.step();
         assert.equal(isDismissed, false);
     }
+});
+test('while a file that holds a secret waits for a word, a message in a side chat waits too: its run uses the same computer', async () => {
+    const one = app({ side: 'chat-taxes' });
+    await flush();
+    assert.deepEqual(one.adapter.getSnapshot().chats.map(chat => chat.id), ['main', 'chat-taxes']);
+    one.delivery.enqueue('chat-taxes', 'Before', []);
+    await flush();
+    assert.deepEqual(one.order, ['chat-taxes Before'], 'nothing waits yet');
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.ui.chatId = 'chat-taxes';
+    one.delivery.enqueue('chat-taxes', 'After', []);
+    await flush();
+    assert.deepEqual([one.order.filter(what => what.startsWith('chat-')), one.tray.waits('chat-taxes'), one.delivery.entries('chat-taxes').at(-1).phase], [['chat-taxes Before'], 'secret', 'queued']);
+    // The question is the main chat's, and so is the answer.
+    assert.equal(one.tray.stage('main'), 'secret');
+    assert.equal(one.tray.stage('chat-taxes'), null);
+    assert.equal(one.tray.send('chat-taxes', 'After'), false, 'it takes no files, so its words are the outbox’s');
+    one.ui.chatId = 'main';
+    one.tray.anyway();
+    one.tray.step();
+    await flush();
+    assert.deepEqual(one.order.filter(what => what.startsWith('chat-')), ['chat-taxes Before', 'chat-taxes After']);
+});
+test('a button pressed in a side chat asks for the word in the main one, and what’s written meanwhile leaves the question there', async () => {
+    const one = app({ side: 'chat-taxes' });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.tray.hold();
+    assert.equal(one.tray.asker('main'), null);
+    one.ui.chatId = 'chat-taxes';
+    assert.equal(one.tray.stops('chat-taxes', false), 'secret');
+    assert.deepEqual([one.tray.asker('main'), one.tray.asker('chat-taxes')], ['press', null]);
+    assert.match(one.toasts.at(-1), /, in the main chat: a file/u);
+    assert.equal(one.tray.send('chat-taxes', 'Meanwhile'), false);
+    assert.equal(one.tray.asker('main'), 'press', 'still asked');
 });

@@ -1,0 +1,323 @@
+// The owner's side chats over the live adapter (WO-078): the list the broker
+// keeps and what's done to it, what each chat is at, and that nothing said in
+// one is shown, counted or stopped in another.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ChatWork } from '../../dist/app/adapters/live/chat-work.js';
+import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
+import { SAMPLE_WELCOME, sampleEvent, sampleTime } from '../../dist/app/adapters/live/fixtures.js';
+class FakeTransport {
+    sent = [];
+    connect(handlers) { this.handlers = handlers; }
+    send(text) { this.sent.push(JSON.parse(text)); }
+    close() { }
+    wait() { return () => undefined; }
+    deliver(frame) { this.handlers.received(JSON.stringify(frame)); }
+    open(more = {}) {
+        this.handlers.opened();
+        this.deliver({ ...SAMPLE_WELCOME, ...more });
+    }
+}
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const TAXES = { chat_id: 'chat-taxes', title: 'Taxes', opened_at: 1790000000 };
+const GARDEN = { chat_id: 'chat-garden', title: 'Garden', opened_at: 1790000100 };
+/** The app connected to a broker that this test is, with `lists` answered to what it reads first; none leaves that waiting. */
+async function stand(...chats) {
+    const transport = new FakeTransport();
+    const adapter = new LiveAdapter(transport, 'test-ui');
+    transport.open({ kept_to: 1 });
+    let seq = 0;
+    const asked = op => transport.sent.filter(frame => frame.action?.action === 'manage_chats' && (op === undefined || frame.action.op.op === op));
+    const result = (frame, said) => { transport.deliver({ type: 'action_result', request_id: frame.request_id, result: said }); return flush(); };
+    const outcome = (frame, said) => result(frame, { result: 'chats', outcome: said });
+    const live = {
+        transport, adapter, asked, result, outcome,
+        state: () => adapter.getSnapshot(),
+        port: adapter.sideChats,
+        list: (...all) => outcome(asked('list').at(-1), { result: 'listed', chats: all }),
+        event: body => { transport.deliver(sampleEvent(++seq, seq, body)); },
+        said: (chat_id, message_id, more = {}) => live.event({ kind: 'chat_message', chat_id, message_id, author: 'agent', text: `Said in ${chat_id}.`, ...more }),
+        status: (state, more = {}) => live.event({ kind: 'agent_status', state, detail: '', ...more }),
+        ran: (cell_id, more = {}) => live.event({ kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `${cell_id}:summary`, run_id: cell_id, ts: sampleTime(seq), cell_id, chat: true, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 1, output_tokens: 1, ...more } }),
+        changed: () => live.event({ kind: 'chats_changed' }),
+        last: action => transport.sent.filter(frame => frame.action?.action === action).at(-1),
+        do: async (command, answer) => {
+            const before = asked().length;
+            const doing = adapter.execute(command);
+            await flush();
+            assert.equal(asked().length, before + 1, 'asked once');
+            const { op } = asked().at(-1).action;
+            await answer(asked().at(-1));
+            return { op, did: await doing };
+        },
+    };
+    if (chats.length > 0)
+        await live.list(...chats);
+    return live;
+}
+const titles = live => live.state().chats.map(chat => chat.title);
+test('the list is read as the app connects and as it changes, and shown with the chat opened last first', async () => {
+    const live = await stand();
+    assert.deepEqual([live.asked('list').length, live.port.list()], [1, { kind: 'unread' }]);
+    assert.deepEqual(titles(live), ['Main']);
+    await live.list(TAXES, GARDEN);
+    assert.deepEqual(live.port.list(), { kind: 'read' });
+    assert.deepEqual(live.state().chats.map(({ id, title, updatedAt }) => [id, title, updatedAt]), [
+        ['main', 'Main', undefined],
+        ['chat-garden', 'Garden', new Date(1790000100000).toISOString()],
+        ['chat-taxes', 'Taxes', new Date(1790000000000).toISOString()],
+    ]);
+    live.changed();
+    assert.equal(live.asked('list').length, 2);
+    await live.list({ ...TAXES, title: 'Taxes 2026' }, GARDEN);
+    assert.deepEqual(titles(live), ['Main', 'Garden', 'Taxes 2026']);
+    // It's read anew after the connection was lost: what changed meanwhile isn't said.
+    live.transport.handlers.closed('Gone.');
+    assert.deepEqual(titles(live), ['Main', 'Garden', 'Taxes 2026'], 'kept while there’s no connection');
+    assert.equal(live.port.mayHave('chat-taxes'), true);
+    live.adapter.chatSession.reconnect();
+    live.transport.open();
+    assert.equal(live.asked('list').length, 3);
+});
+test('a list asked for before a change isn’t taken: it’s read once more, however often it changed', async () => {
+    const live = await stand(TAXES);
+    live.changed();
+    const early = live.asked('list').at(-1);
+    live.changed();
+    live.changed();
+    live.said('chat-garden', 'm1');
+    assert.equal(live.asked('list').length, 2, 'one read at a time');
+    // Answered from before the garden's chat was opened.
+    await live.outcome(early, { result: 'listed', chats: [TAXES] });
+    assert.equal(live.asked('list').length, 3);
+    await live.list(TAXES, GARDEN);
+    assert.deepEqual(live.state().messages.map(({ id }) => id), ['m1'], 'what was said in it is still here');
+    assert.equal(live.asked('list').length, 3);
+});
+test('opening, renaming and deleting one is asked of the broker, and what it answers is here at once', async () => {
+    const live = await stand(TAXES);
+    const opened = await live.do({ type: 'chat.create', title: 'Garden' }, frame => live.outcome(frame, { result: 'opened', chat: GARDEN }));
+    assert.deepEqual(opened, { op: { op: 'open', title: 'Garden' }, did: { ok: true, message: 'Side chat opened.', id: 'chat-garden' } });
+    assert.deepEqual(titles(live), ['Main', 'Garden', 'Taxes']);
+    // Told of it by the list first, it's there once all the same.
+    await live.do({ type: 'chat.create', title: 'Garden' }, frame => live.outcome(frame, { result: 'opened', chat: GARDEN }));
+    assert.deepEqual(titles(live), ['Main', 'Garden', 'Taxes']);
+    const renamed = await live.do({ type: 'chat.rename', id: 'chat-taxes', title: 'Taxes 2026' }, frame => live.outcome(frame, { result: 'renamed', chat: { ...TAXES, title: 'Taxes 2026' } }));
+    assert.deepEqual(renamed, { op: { op: 'rename', chat_id: 'chat-taxes', title: 'Taxes 2026' }, did: { ok: true, message: 'Chat renamed.', id: 'chat-taxes' } });
+    assert.deepEqual(titles(live), ['Main', 'Garden', 'Taxes 2026']);
+    live.said('chat-taxes', 'm1');
+    const deleted = await live.do({ type: 'chat.delete', id: 'chat-taxes' }, frame => live.outcome(frame, { result: 'deleted', chat_id: 'chat-taxes' }));
+    assert.deepEqual(deleted, { op: { op: 'delete', chat_id: 'chat-taxes' }, did: { ok: true, message: 'Side chat deleted.' } });
+    assert.deepEqual([titles(live), live.state().messages], [['Main', 'Garden'], []]);
+    assert.deepEqual(live.port.gone(), [], 'the owner did it here, and isn’t told of it');
+    assert.equal(live.port.mayHave('chat-taxes'), false);
+});
+test('a list on its way from before the owner’s own change isn’t taken for another device’s', async () => {
+    const live = await stand(TAXES);
+    void live.port.refresh();
+    const early = live.asked('list').at(-1);
+    await live.do({ type: 'chat.create', title: 'Garden' }, frame => live.outcome(frame, { result: 'opened', chat: GARDEN }));
+    await live.outcome(early, { result: 'listed', chats: [TAXES] });
+    assert.deepEqual([titles(live), live.port.gone()], [['Main', 'Garden', 'Taxes'], []], 'the new one isn’t gone');
+    await live.list(TAXES, GARDEN);
+    void live.port.refresh();
+    const later = live.asked('list').at(-1);
+    await live.do({ type: 'chat.delete', id: 'chat-taxes' }, frame => live.outcome(frame, { result: 'deleted', chat_id: 'chat-taxes' }));
+    await live.outcome(later, { result: 'listed', chats: [TAXES, GARDEN] });
+    assert.deepEqual(titles(live), ['Main', 'Garden'], 'nor back');
+    await live.list(GARDEN);
+    assert.deepEqual(live.port.gone(), []);
+});
+test('what isn’t done says why, in the broker’s words where it has some, and changes nothing', async () => {
+    const live = await stand(TAXES);
+    const command = { type: 'chat.delete', id: 'chat-taxes' };
+    const full = 'You have 32 side chats, as many as there can be. Delete one to open another.';
+    const cases = [
+        [frame => live.outcome(frame, { result: 'refused', reason: 'full', said: full }), full],
+        [frame => live.result(frame, { result: 'refused', reason: 'not_granted' }), 'This connection may not open, rename or delete chats.'],
+        [frame => live.result(frame, { result: 'refused', reason: 'unavailable' }), 'Hatchling can’t do that right now, so nothing changed.'],
+        [frame => live.result(frame, { result: 'nothing_to_stop', chat_id: 'local' }), 'Hatchling answered with something else, so this isn’t confirmed.'],
+        [frame => live.outcome(frame, { result: 'listed', chats: [] }), 'Hatchling answered with something else, so this isn’t confirmed.'],
+    ];
+    for (const [answer, message] of cases)
+        for (const asks of [command, { type: 'chat.create', title: 'x' }, { type: 'chat.rename', id: 'chat-taxes', title: 'x' }])
+            assert.deepEqual((await live.do(asks, answer)).did, { ok: false, message }, asks.type);
+    assert.deepEqual(titles(live), ['Main', 'Taxes']);
+    // One that's gone already: the list is read again, as it doesn't say so here.
+    const reads = live.asked('list').length;
+    const said = 'That chat isn’t there any more.';
+    assert.deepEqual((await live.do(command, frame => live.outcome(frame, { result: 'refused', reason: 'unknown', said }))).did, { ok: false, message: said });
+    assert.equal(live.asked('list').length, reads + 1);
+    live.transport.handlers.closed('Gone.');
+    assert.equal((await live.adapter.execute(command)).ok, false);
+});
+test('no side chats here, or a list that can’t be read, is said and is no empty list', async () => {
+    const live = await stand();
+    const refused = (reason, said) => live.outcome(live.asked('list').at(-1), { result: 'refused', reason, said });
+    await refused('off', 'There’s only the main chat here.');
+    assert.deepEqual(live.port.list(), { kind: 'none', why: 'There’s only the main chat here.' });
+    assert.equal(live.port.mayHave('chat-taxes'), false);
+    void live.port.refresh();
+    await live.result(live.asked('list').at(-1), { result: 'refused', reason: 'not_granted' });
+    assert.deepEqual(live.port.list(), { kind: 'none', why: '' });
+    void live.port.refresh();
+    await live.list(TAXES);
+    live.said('chat-taxes', 'm1');
+    // What was read before stays, and any chat may be there: one in the address isn't given up.
+    void live.port.refresh();
+    await refused('unreadable', 'Your list can’t be read.');
+    assert.deepEqual(live.port.list(), { kind: 'failed', why: 'Your list can’t be read.' });
+    assert.deepEqual([titles(live), live.state().messages.length], [['Main', 'Taxes'], 1]);
+    assert.deepEqual(['chat-taxes', 'chat-other', 'main', 'reference'].map(id => live.port.mayHave(id)), [true, true, false, false]);
+    for (const odd of [{ result: 'nothing_to_stop', chat_id: 'local' }, { result: 'refused', reason: 'unavailable' }, { result: 'chats', outcome: { result: 'deleted', chat_id: 'chat-taxes' } }]) {
+        void live.port.refresh();
+        await live.result(live.asked('list').at(-1), odd);
+        assert.deepEqual(live.port.list(), { kind: 'failed', why: 'Hatchling couldn’t read your side chats.' });
+    }
+    // Lost on the way, it says nothing of the list.
+    void live.port.refresh();
+    await live.list(TAXES);
+    void live.port.refresh();
+    live.transport.handlers.closed('Gone.');
+    await flush();
+    assert.deepEqual(live.port.list(), { kind: 'read' });
+});
+test('a chat deleted on another device goes with all that was said in it, and is told once', async () => {
+    const live = await stand(TAXES, GARDEN);
+    live.said('chat-taxes', 'm1', { author: 'user' });
+    live.said('chat-taxes', 'm2', { run: 'run-a', out_of_steps: true });
+    live.said('chat-garden', 'm3');
+    live.said('chat-taxes', 'm4', { author: 'user', text: 'One more thing' });
+    live.status('working', { chat_id: 'chat-taxes', detail: 'One more thing' });
+    live.event({ kind: 'agent_step', chat_id: 'chat-taxes', tokens: 12 });
+    assert.equal(live.state().threads.length, 2);
+    const stopped = () => live.adapter.happenings.items().map(({ opens }) => opens);
+    assert.deepEqual(stopped(), [{ page: 'chat', item: 'm2', chat: 'chat-taxes' }]);
+    live.changed();
+    await live.list(GARDEN);
+    assert.deepEqual(stopped(), []);
+    assert.equal((await live.adapter.execute({ type: 'message.choose', id: 'm2:going', option: 'Keep going' })).ok, false, 'an offer that went with its chat');
+    assert.deepEqual([titles(live), live.state().messages.map(({ id }) => id), live.state().threads, live.state().turn], [['Main', 'Garden'], ['m3'], [], 'idle']);
+    assert.deepEqual([live.port.turn('chat-taxes'), live.adapter.usage.written('chat-taxes')], ['idle', null]);
+    // The last word of its run, come after the list: shown nowhere.
+    live.status('working', { chat_id: 'chat-taxes' });
+    live.said('chat-taxes', 'm5', { run: 'run-b' });
+    assert.deepEqual([live.state().turn, live.state().messages.length, live.adapter.ideas.current === undefined], ['idle', 1, false]);
+    assert.deepEqual(live.port.gone(), [{ id: 'chat-taxes', title: 'Taxes' }]);
+    assert.deepEqual(live.port.gone(), []);
+    const sent = live.transport.sent.length;
+    const outcome = await live.adapter.chatSession.send({ id: 's1', command: { type: 'chat.send', chatId: 'chat-taxes', text: 'Hello' } });
+    assert.deepEqual([outcome, live.transport.sent.length], [{ state: 'rejected', detail: 'This chat was deleted, so nothing was sent.' }, sent]);
+    // Back from a backup, it's as the broker says it from then on: nothing of it was kept here.
+    live.changed();
+    await live.list(TAXES, GARDEN);
+    assert.deepEqual([titles(live), live.state().messages.map(({ id }) => id).filter(id => id !== 'm5'), live.state().threads], [['Main', 'Garden', 'Taxes'], ['m3'], []]);
+});
+test('what the agent does is each chat’s own, with the chat a message waits for', async () => {
+    const live = await stand(TAXES);
+    const turns = () => ['main', 'chat-taxes'].map(id => [live.port.turn(id), live.port.waitsFor(id)]);
+    live.said('chat-taxes', 'm1', { author: 'user', text: 'Sort these' });
+    live.status('working', { chat_id: 'chat-taxes', detail: 'Sort these' });
+    live.event({ kind: 'agent_step', chat_id: 'chat-taxes', tokens: 40, tool: 'memory_recall' });
+    assert.deepEqual(turns(), [['idle', null], ['working', null]]);
+    assert.equal(live.state().turn, 'working', 'it’s at work, whichever chat it’s in');
+    assert.deepEqual(['main', 'chat-taxes'].map(id => live.adapter.usage.written(id)), [null, 40]);
+    live.said('local', 'm2', { author: 'user', text: 'And this' });
+    live.status('working', { detail: 'And this', waits_for: 'chat-taxes' });
+    assert.deepEqual(turns(), [['working', 'chat-taxes'], ['working', null]]);
+    const doing = () => live.state().threads.map(({ chatId, state, statusTitle }) => [chatId, state, statusTitle]);
+    assert.deepEqual(doing(), [['main', 'running', 'Waiting its turn'], ['chat-taxes', 'running', live.state().threads[1].statusTitle]]);
+    assert.notEqual(live.state().threads[1].statusTitle, 'Waiting its turn');
+    // A run's end and its answer are its own chat's.
+    live.said('chat-taxes', 'm3', { run: 'run-a' });
+    live.ran('run-a', { chat_id: 'chat-taxes' });
+    live.status('idle', { chat_id: 'chat-taxes' });
+    live.status('working', { detail: 'And this' });
+    assert.deepEqual(turns(), [['working', null], ['idle', null]]);
+    assert.deepEqual(doing().map(([chatId, state]) => [chatId, state]), [['chat-taxes', 'completed'], ['main', 'running'], ['chat-taxes', 'completed']], 'the run’s own record is its chat’s too');
+    live.status('awaiting_approval');
+    live.status('working', { chat_id: 'chat-taxes', waits_for: 'local' });
+    assert.deepEqual([turns(), live.state().turn], [[['awaiting', null], ['working', 'main']], 'awaiting'], 'the main chat’s first');
+    // Messages that joined a run are of its chat.
+    live.said('chat-taxes', 'm4', { author: 'user', text: 'One' });
+    live.said('chat-taxes', 'm5', { author: 'user', text: 'Two' });
+    live.event({ kind: 'messages_joined', chat_id: 'chat-taxes', count: 1 });
+    assert.deepEqual(live.state().threads.filter(({ state }) => state === 'running').map(({ id }) => id), ['m4', 'm2']);
+});
+test('stopping, going on and a new conversation are for the chat they were pressed in', async () => {
+    const live = await stand(TAXES);
+    live.said('local', 'm1', { run: 'run-a', out_of_steps: true });
+    live.said('chat-taxes', 'm2', { run: 'run-b', out_of_steps: true });
+    const offers = () => live.state().messages.filter(({ id }) => id.endsWith(':going')).map(({ id }) => id);
+    assert.deepEqual(offers(), ['m1:going', 'm2:going'], 'each chat’s last answer can be gone on from');
+    assert.ok(live.state().messages.some(({ id }) => id === 'm2:keep'), 'and be kept for later');
+    const going = live.adapter.execute({ type: 'message.choose', id: 'm2:going', option: 'Keep going' });
+    await flush();
+    assert.deepEqual(live.last('keep_going').action, { action: 'keep_going', chat_id: 'chat-taxes' });
+    await live.result(live.last('keep_going'), { result: 'nothing_to_continue', chat_id: 'chat-taxes' });
+    assert.equal((await going).ok, false);
+    assert.deepEqual(offers(), ['m1:going']);
+    const stopping = live.port.stop('chat-taxes');
+    await flush();
+    assert.deepEqual(live.last('stop_run').action, { action: 'stop_run', chat_id: 'chat-taxes' });
+    await live.result(live.last('stop_run'), { result: 'run_stopped', chat_id: 'chat-taxes' });
+    assert.deepEqual(await stopping, { ok: true, message: 'Stopped.' });
+    void live.adapter.execute({ type: 'turn.interrupt' });
+    await flush();
+    assert.equal(live.last('stop_run').action.chat_id, 'local', 'the Command names no chat: it’s the main one’s');
+    const files = () => live.transport.sent.filter(frame => frame.action?.action === 'list_library').length;
+    const before = files();
+    const starting = live.adapter.conversations.start('chat-taxes');
+    await flush();
+    await live.result(live.last('new_conversation'), { result: 'conversation_started', chat_id: 'chat-taxes' });
+    assert.equal((await starting).ok, true);
+    assert.deepEqual([offers(), files()], [['m1:going'], before], 'the main chat’s offer stays, and so do its files');
+    // The broker's word of it, as another device sees it: that chat's alone.
+    live.said('local', 'm3', { author: 'system', text: 'New conversation. The agent is given nothing said before.' });
+    live.said('chat-taxes', 'm4', { run: 'run-c', out_of_steps: true });
+    assert.ok(offers().includes('m4:going'));
+});
+test('something new said in a chat the owner isn’t looking at is unread until they are', async () => {
+    const live = await stand(TAXES);
+    const unread = () => live.state().chats.filter(chat => chat.unread).map(({ id }) => id);
+    // The first event is one the broker still keeps from before.
+    live.said('chat-taxes', 'm1');
+    assert.deepEqual([live.adapter.chatSession.caughtUp(), unread()], [true, []], 'what was said before the app was open isn’t news');
+    live.said('chat-taxes', 'm1');
+    live.said('chat-taxes', 'm2', { author: 'user' });
+    assert.deepEqual(unread(), [], 'one told again, and the owner’s own from another device');
+    live.said('chat-taxes', 'm3');
+    live.said('local', 'm4');
+    assert.deepEqual(unread(), ['main', 'chat-taxes']);
+    assert.deepEqual(await live.adapter.execute({ type: 'chat.read', id: 'chat-taxes' }), { ok: true, message: 'Read.' });
+    assert.deepEqual(unread(), ['main']);
+    let told = 0;
+    live.adapter.subscribe(() => { told++; });
+    await live.adapter.execute({ type: 'chat.read', id: 'chat-taxes' });
+    assert.equal(told, 0, 'nothing changed');
+    // With no other chat there's none to go to, and nothing to mark.
+    live.changed();
+    await live.list();
+    assert.deepEqual(unread(), []);
+});
+test('a decision made in a side chat is that chat’s', async () => {
+    const live = await stand(TAXES);
+    const record = (confirmation_id, more = {}) => ({ confirmation_id, summary: 'Remember this?', fields: [], decision: 'approve', decided_at: sampleTime(1), ...more });
+    await live.result(live.last('list_decisions'), { result: 'decisions', decisions: [record('a'), record('b', { chat_id: 'chat-taxes' })] });
+    assert.deepEqual(live.adapter.taskApprovals.getSnapshot().map(({ chatId }) => chatId).sort(), ['chat-taxes', 'main']);
+});
+test('after a reconnect a chat that worked may still, until it’s heard of', () => {
+    const work = new ChatWork();
+    work.status('chat-a', 'working', null);
+    work.status('chat-b', 'working', 'chat-a');
+    work.status(null, 'idle', null);
+    work.reopened();
+    assert.deepEqual([work.turn('chat-a'), work.waitsFor('chat-b'), work.mayWork('chat-a'), work.mayWork('main')], ['idle', null, true, false]);
+    work.step('chat-a');
+    assert.deepEqual([work.turn('chat-a'), work.turn('main')], ['working', 'idle'], 'only a run that’s on takes a step');
+    work.status('chat-a', 'awaiting_approval', null);
+    work.step('chat-a');
+    assert.equal(work.turn('chat-a'), 'awaiting', 'a status heard since counts for more than a step');
+    work.step(null);
+    assert.equal(work.turn('main'), 'working');
+});

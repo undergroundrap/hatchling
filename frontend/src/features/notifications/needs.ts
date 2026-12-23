@@ -9,6 +9,7 @@ import { attentionId } from '../context/schedules.js';
 import { domainPending } from '../approvals/domain.js';
 import { doubts, reviewInChat, waits } from '../approvals/surfaces.js';
 import { TRAY_NOTE_ID, unsentMessages, waitingMessage, type WaitingMessage } from '../chat/file-in.js';
+import { chatName, isSideChat } from '../chat/side-chats.js';
 import { reviewId } from '../memory/memory.js';
 export interface Need {
     /** Its id on the page. */
@@ -43,7 +44,7 @@ export function needsYou(ctx: AppContext): readonly Need[] {
     // A message that waits for the owner's word on its files, one of which holds a secret, or may; and one that never went.
     const messages = [...(waiting === null ? [] : [waiting]), ...unsentMessages(ctx)];
     return [
-        ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: doubts(request) ?? waits(request), asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
+        ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: `${doubts(request) ?? waits(request)}${isSideChat(ctx, request.chatId) ? ` In ${chatName(ctx, request.chatId)}.` : ''}`, asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
         ...messages.map((message): Need => ({ id: `need-${message.id}`, icon: 'file', title: message.title, detail: message.detail, asked: '', when: '', open: () => openWaiting(ctx, message) })),
         ...domainPending(ctx).map((item): Need => ({ id: `need-${item.id}`, icon: 'shield', title: item.title, detail: item.detail, asked: '', when: '', open: () => ctx.navigate('chat', item.chatId) })),
         ...ctx.state.browserTasks.flatMap((task): Need[] => task.codeRequest === undefined ? [] : [{ id: `need-${task.codeRequest.id}`, icon: 'key', title: 'A site asks for a one-time code', detail: task.codeRequest.origin, asked: '', when: '', open: () => ctx.openBrowser(task.id) }]),

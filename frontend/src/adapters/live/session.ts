@@ -5,7 +5,7 @@
 // reason, or unknown when no answer came. A timeout is never a rejection.
 import type { ChatSessionPort, ChatSessionSnapshot, DeliveryOutcome, SendRequest } from '../../session/chat-session.js';
 import type { ChatBook } from './chat.js';
-import { wireChat } from './chat.js';
+import { wireChat } from './chat-id.js';
 import type { LiveClient, Refusal } from './client.js';
 import type { UiAction } from './protocol/generated.js';
 const REFUSALS: Readonly<Record<Refusal, string>> = {
@@ -67,8 +67,8 @@ export class LiveChatSession implements ChatSessionPort {
     }
     async #send(request: SendRequest): Promise<DeliveryOutcome> {
         const command = request.command;
-        if (!this.#chats.has(command.chatId))
-            return { state: 'rejected', detail: 'This conversation is no longer available.' };
+        if (!this.#chats.mayHave(command.chatId))
+            return { state: 'rejected', detail: 'This chat was deleted, so nothing was sent.' };
         let action: UiAction;
         if (command.type === 'chat.attach') {
             const revision = this.#latest(command.artifactId);

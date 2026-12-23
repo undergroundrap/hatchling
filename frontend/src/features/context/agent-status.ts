@@ -10,7 +10,7 @@ export interface AgentStatus {
     threadId: string | null;
 }
 /** Status is derived from active adapter work, never a cosmetic clock or random rotating phrase. */
-export function agentStatus(state: DeepReadonly<AppState>, connection?: ConnectionState, approvals: readonly TaskApproval[] = [], paused: PauseView | null = null): AgentStatus {
+export function agentStatus(state: DeepReadonly<AppState>, connection?: ConnectionState, approvals: readonly TaskApproval[] = [], paused: PauseView | null = null, isWaiting: (chatId: string) => boolean = () => false): AgentStatus {
     if (connection && connection.kind !== 'ready') {
         const labels = { offline: 'Offline', reconnecting: 'Reconnecting', restarting: 'Workspace restarting', unavailable: 'Service unavailable', 'sign-in-required': 'Session needs attention', locked: 'Locked' };
         return { label: labels[connection.kind], detail: connection.detail, kind: 'waiting', icon: ['reconnecting', 'restarting'].includes(connection.kind) ? 'refresh' : 'warning', threadId: null };
@@ -18,7 +18,9 @@ export function agentStatus(state: DeepReadonly<AppState>, connection?: Connecti
     const approval = approvals.find(request => request.status === 'pending');
     if (approval)
         return { label: 'Waiting for approval', detail: approval.description, kind: 'waiting', icon: 'shield', threadId: approval.threadId };
-    const active = state.threads.find((thread) => thread.state === 'running');
+    // What only waits for another chat's run isn't what the agent does.
+    const running = state.threads.filter((thread) => thread.state === 'running');
+    const active = running.find((thread) => !isWaiting(thread.chatId ?? '')) ?? running[0];
     if (state.turn === 'interrupted')
         return { label: 'Work is paused', detail: 'Resume the saved activity when ready.', kind: 'paused', icon: 'pause', threadId: state.threads.find((thread) => thread.state === 'interrupted')?.id ?? null };
     if (state.turn === 'stalled')

@@ -1,0 +1,148 @@
+// The owner's side chats as the app shows them, connected to Hatchling
+// (WO-078): what each does, the chat a message waits for, what only the main
+// chat takes, and one that isn't there any more. The demo has no port for
+// them, and shows its own as it did. A chat's name is the owner's text, and
+// only ever that.
+import type { AppContext } from '../../app/context.js';
+import type { TurnState } from '../../protocol/models.js';
+import type { TaskApproval } from '../../session/task-approvals.js';
+import { h } from '../../components/dom.js';
+import { icon } from '../../components/icons.js';
+import { skeletonContent } from '../../components/skeleton.js';
+import { onlyWhenMeant } from '../../components/settled.js';
+import { button } from '../../components/ui.js';
+import { reviewInChat } from '../approvals/surfaces.js';
+const MAIN = 'main';
+type Chats = Pick<AppContext, 'state' | 'sideChats'>;
+/** What the agent does in the chat `chatId`: in the demo, where one thing goes on at a time, what it does at all. */
+export function chatTurn(ctx: Chats, chatId: string): TurnState {
+    return ctx.sideChats?.turn(chatId) ?? ctx.state.turn;
+}
+/** The chat whose run a message in `chatId` waits for, if it waits for one. */
+export function waitsFor(ctx: Chats, chatId: string): string | null {
+    return ctx.sideChats?.waitsFor(chatId) ?? null;
+}
+/** Whether `chatId` is one of the owner's side chats, in an app connected to Hatchling. */
+export function isSideChat(ctx: Chats, chatId: string): boolean {
+    return ctx.sideChats !== undefined && chatId !== MAIN && ctx.state.chats.some(chat => chat.id === chatId && chat.channelId === null);
+}
+/** What a chat is called in a sentence. */
+export function chatName(ctx: Chats, chatId: string): string {
+    if (chatId === MAIN)
+        return 'the main chat';
+    const title = ctx.state.chats.find(chat => chat.id === chatId)?.title;
+    return title === undefined ? 'a side chat' : `“${title}”`;
+}
+/** The way to another chat, from a line that came while the owner did something else: `what` it leads to, so that no press is taken for another. */
+function wayTo(label: string, id: string, what: string, go: () => void): HTMLElement {
+    const way = button(label, go, { variant: 'link', id });
+    const row = h('div', { class: 'chat-way' }, way);
+    onlyWhenMeant(row, what);
+    return row;
+}
+/** What the message in the open chat waits for, as one chat's run goes at a time: whose, and the way there, where it can be stopped or answered. */
+export function waitingWords(ctx: AppContext, forChat: string): HTMLElement {
+    const [request] = ctx.approvals.pending(forChat);
+    const words = request === undefined ? `Waiting for the agent to finish in ${chatName(ctx, forChat)}` : `Waiting for your answer in ${chatName(ctx, forChat)}`;
+    return h('div', { class: 'turn-state', id: 'waits-for-chat', role: 'status' }, icon('clock', 14), h('span', { class: 'waits-for' }, words),
+    // One that was just deleted has no page: its run ends by itself.
+    ctx.state.chats.some(chat => chat.id === forChat) ? wayTo(request === undefined ? 'Open that chat' : 'Review', 'open-waited-chat', `waited-${forChat}-${request?.id ?? ''}`, () => {
+        if (request === undefined)
+            ctx.navigate('chat', forChat);
+        else
+            reviewInChat(ctx, request);
+    }) : null);
+}
+/** That the agent asked something in another chat than the open one, what was asked last first, as in the queue: nothing else in this one shows it. A screen reader was told as it was asked. */
+export function askedElsewhere(ctx: AppContext): HTMLElement | null {
+    if (ctx.sideChats === undefined)
+        return null;
+    // Said already, where this chat's own message waits for that answer.
+    const said = waitsFor(ctx, ctx.ui.chatId);
+    const elsewhere = ctx.approvals.pending().filter(request => request.chatId !== ctx.ui.chatId && request.chatId !== said && ctx.state.chats.some(chat => chat.id === request.chatId));
+    const [first] = elsewhere;
+    if (first === undefined)
+        return null;
+    return h('div', { class: 'turn-state', id: 'asked-elsewhere', 'data-motion': 'asked-elsewhere' }, icon('shield', 14), h('span', { class: 'waits-for' }, askedWords(ctx, first, elsewhere)), wayTo('Review', 'review-elsewhere', `elsewhere-${first.id}`, () => reviewInChat(ctx, first)));
+}
+function askedWords(ctx: AppContext, first: TaskApproval, all: readonly TaskApproval[]): string {
+    const others = new Set(all.map(request => request.chatId)).size - 1;
+    return `Hatchling needs your answer in ${chatName(ctx, first.chatId)}${others === 0 ? '' : others === 1 ? ' and one more chat' : ` and ${others} more chats`}.`;
+}
+/** What only the main chat takes, said where it's asked for in another. */
+const ONLY_MAIN: Readonly<Record<'files' | 'call', readonly [
+    title: string,
+    said: string
+]>> = {
+    files: ['Files go in the main chat', 'You give Hatchling files, and get files from it, in the main chat only. What you’ve written here stays.'],
+    call: ['Calls are in the main chat', 'You call Hatchling from the main chat only. What you’ve written here stays.'],
+};
+/** Says that only the main chat takes `what`, with the way there. */
+export function onlyInMain(ctx: AppContext, what: 'files' | 'call'): void {
+    const [title, said] = ONLY_MAIN[what];
+    ctx.dialogs.confirm(title, said, () => ctx.navigate('chat', MAIN), { label: 'Open Main chat' });
+}
+/** What a side chat with nothing said in it says it is. */
+export const SIDE_CHAT_START: readonly [
+    title: string,
+    said: string
+] = ['A conversation of its own', 'Hatchling isn’t given what’s said in your other chats, only what it remembers. It doesn’t learn from this one by itself, so ask it to remember what matters. Files and calls are in the main chat, and what you schedule here answers there.'];
+/** The list's own place in the panel, connected to Hatchling: what it says when it has no chat to show, or couldn't be read. */
+export function sideChatsNote(ctx: AppContext, hasChats: boolean): HTMLElement | null {
+    const list = ctx.sideChats?.list();
+    if (list === undefined || (list.kind === 'read' && hasChats))
+        return null;
+    switch (list.kind) {
+        case 'read':
+            return h('p', { class: 'sidebar-empty' }, 'Start a side chat to keep a topic separate.');
+        case 'unread':
+            return hasChats ? null : h('p', { class: 'sidebar-empty', role: 'status' }, ctx.delivery.connection.kind === 'ready' ? 'Getting your side chats.' : 'Your side chats show here once Hatchling’s connected.');
+        case 'none':
+            return h('p', { class: 'sidebar-empty' }, list.why);
+        case 'failed':
+            return h('div', { class: 'sidebar-empty', role: 'status' }, h('p', {}, list.why), button('Try again', () => { void ctx.sideChats?.refresh(); }, { variant: 'link', id: 'retry-side-chats', disabled: ctx.delivery.connection.kind !== 'ready' }));
+    }
+}
+/** Whether the panel has a place for side chats, and whether one can be opened there. */
+export function offersSideChats(ctx: Chats): {
+    readonly isShown: boolean;
+    readonly canOpen: boolean;
+} {
+    const list = ctx.sideChats?.list();
+    if (list === undefined)
+        return { isShown: true, canOpen: true };
+    return { isShown: list.kind !== 'none' || list.why !== '', canOpen: list.kind !== 'none' };
+}
+/** What deleting a side chat does, and what it leaves. */
+export function deletedWords(unsent: number, hasDraft: boolean): HTMLElement {
+    const own = unsent > 0 ? `, and ${unsent === 1 ? 'the message' : `the ${unsent} messages`} you haven’t sent yet` : hasDraft ? ', and what you’ve written and not sent' : '';
+    return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn.`), h('p', {}, h('strong', {}, 'What stays: '), 'what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made. A backup made before still has the chat.'));
+}
+/** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
+export function unknownChat(ctx: AppContext): HTMLElement {
+    const list = ctx.sideChats?.list();
+    const isFailed = list?.kind === 'failed';
+    const isComing = !isFailed && ctx.delivery.connection.kind === 'ready';
+    const [title, said] = isFailed ? ['This chat can’t be shown now', list.why] : isComing ? ['Opening this chat', 'Getting your side chats.'] : ['This chat isn’t here yet', 'It shows here once Hatchling’s connected.'];
+    const draft = ctx.ui.draft.trim() === '' ? '' : ' What you’ve written in it is kept.';
+    const body = h('div', { class: `history-placeholder${isComing ? ' is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(isFailed ? 'warning' : 'chat', 25)), h('h2', {}, title), h('p', {}, `${said}${draft}`));
+    if (isComing)
+        body.prepend(h('div', { class: 'history-skeleton', 'aria-busy': true, 'aria-hidden': true }, skeletonContent('chat')));
+    else
+        body.append(h('div', { class: 'history-state-actions' }, isFailed ? button('Try again', () => { void ctx.sideChats?.refresh(); }, { icon: 'refresh', variant: 'primary', disabled: ctx.delivery.connection.kind !== 'ready', id: 'retry-side-chat' }) : null, button('Open Main chat', () => ctx.navigate('chat', MAIN), { variant: 'ghost', id: 'open-main-chat' })));
+    return h('div', { class: 'chat-scroll has-history-state' }, h('div', { class: 'chat-column' }, body));
+}
+/** Tells the owner that a chat was deleted on another device, with what they hadn't sent in it, to copy: it's nowhere else. */
+export function deletedElsewhere(ctx: Pick<AppContext, 'dialogs' | 'toast'>, title: string, unsent: string): void {
+    if (unsent.trim() === '') {
+        ctx.toast(`“${title}” was deleted on another device.`);
+        return;
+    }
+    const box = h('textarea', { rows: 6, readonly: true, 'aria-label': 'What you hadn’t sent' });
+    box.value = unsent;
+    const copy = button('Copy', () => {
+        box.select();
+        void navigator.clipboard.writeText(unsent).then(() => ctx.toast('Copied'), () => ctx.toast('Select the text and copy it.', true));
+    }, { icon: 'copy', variant: 'primary' });
+    ctx.dialogs.open(`“${title}” was deleted`, h('div', { class: 'stack' }, h('p', {}, 'It was deleted on another device. What you hadn’t sent in it is only here now. Copy it if you want to keep it.'), box, h('div', { class: 'dialog-actions' }, copy)));
+}

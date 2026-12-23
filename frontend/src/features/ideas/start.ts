@@ -55,6 +55,9 @@ export interface IdeaStart {
     readonly ui: {
         readonly chatId: string;
     };
+    /** There, a conversation for an idea is the main chat's alone (WO-078). */
+    readonly sideChats?: object | undefined;
+    navigate(route: 'chat', chatId: string): void;
     toast(message: string, error?: boolean): void;
     prefillComposer(text: string): void;
 }
@@ -65,8 +68,11 @@ export interface IdeaStart {
  * the owner is told before they send anything. Nothing is sent.
  */
 export async function startIdea(app: IdeaStart, id: string, text: string): Promise<void> {
-    const unstarted = await freshConversation(app.conversations, ideaChat(app.state.chats, app.ui.chatId), id);
+    const isMainAlone = app.sideChats !== undefined;
+    const unstarted = await freshConversation(app.conversations, ideaChat(app.state.chats, isMainAlone ? MAIN : app.ui.chatId), id);
     if (unstarted !== null)
         app.toast(unstarted, true);
+    if (isMainAlone && app.ui.chatId !== MAIN)
+        app.navigate('chat', MAIN);
     app.prefillComposer(text);
 }

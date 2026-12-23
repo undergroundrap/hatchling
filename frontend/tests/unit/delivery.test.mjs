@@ -373,3 +373,27 @@ test('whoever listens is told of the connection until they stop', async (t) => {
     h.emit('offline');
     assert.equal(seen.length, told);
 });
+test('a chat that was deleted is sent nothing more, and what was on its way says nothing any more', async (t) => {
+    const answers = [];
+    const h = cleanup(t, harness({ send: request => new Promise(resolve => { answers.push([request, resolve]); }) }));
+    const drafts = () => h.delivery.savedDrafts().map(draft => draft.chatId);
+    for (const text of ['One', 'Two'])
+        h.delivery.enqueue('chat-1', text, []);
+    h.delivery.enqueue('main', 'Three', []);
+    h.delivery.saveDraft('chat-1', 'Half a thought', []);
+    h.delivery.saveDraft('main', 'Another', []);
+    await tick();
+    assert.deepEqual(h.calls.map(call => call.command.text), ['One', 'Three']);
+    h.delivery.drop('chat-1');
+    assert.deepEqual([h.delivery.entries('chat-1'), h.delivery.count('chat-1'), h.delivery.count('main'), drafts()], [[], 0, 1, ['main']]);
+    // Its answer comes all the same, and brings nothing back.
+    answers[0][1]({ state: 'rejected', detail: 'This chat was deleted, so nothing was sent.' });
+    await tick();
+    assert.deepEqual([h.delivery.entries('chat-1'), h.delivery.attention('chat-1'), h.calls.length], [[], false, 2]);
+    const changes = h.changes();
+    h.delivery.drop('chat-1');
+    assert.equal(h.changes(), changes, 'there was nothing left to drop');
+    answers[1][1]({ state: 'accepted', messageId: 'm3' });
+    await tick();
+    assert.equal(h.delivery.entries('main')[0].phase, 'accepted');
+});

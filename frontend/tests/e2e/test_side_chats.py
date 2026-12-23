@@ -1,0 +1,384 @@
+"""The owner's side chats (WO-078), in a real browser: the live app over a stand-in for its
+connection to Hatchling, in the page. What's asked of it is kept in `window.__broker`, which also
+says what Hatchling does."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import threading
+import unittest
+from playwright.sync_api import sync_playwright, expect
+
+DIST = Path(__file__).resolve().parents[2] / 'dist'
+TOKEN = '0123456789abcdef' * 2
+# The welcome is the one the unit tests use, so it's this version's.
+WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_WELCOME"
+# Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
+BROKER = """(() => {
+    const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
+    let socket, seq = 0, opened = 0, list = 'read';
+    const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
+    const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(1790000000000 + seq * 1000).toISOString(), body });
+    const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
+    const status = (state, chat_id, waits_for) => tell({ kind: 'agent_status', state, detail: '', ...(chat_id === 'local' ? {} : { chat_id }), ...(waits_for ? { waits_for } : {}) });
+    const refused = (reason, said) => ({ result: 'refused', reason, said });
+    const manage = op => {
+        const at = chats.findIndex(one => one.chat_id === op.chat_id);
+        if (op.op === 'list')
+            return list === 'read' ? { result: 'listed', chats } : refused(list, 'Your side chats can’t be read. Hatchling’s log says why.');
+        if (op.op === 'open') {
+            if (chats.length === 3)
+                return refused('full', 'You have as many side chats as there can be. Delete one to open another.');
+            chats.push({ chat_id: `chat-${++opened}`, title: op.title, opened_at: 1790000000 + opened });
+            setTimeout(() => tell({ kind: 'chats_changed' }));
+            return { result: 'opened', chat: chats.at(-1) };
+        }
+        if (at === -1)
+            return refused('unknown', 'That chat isn’t there any more.');
+        setTimeout(() => tell({ kind: 'chats_changed' }));
+        if (op.op === 'rename') {
+            chats[at] = { ...chats[at], title: op.title };
+            return { result: 'renamed', chat: chats[at] };
+        }
+        chats.splice(at, 1);
+        return { result: 'deleted', chat_id: op.chat_id };
+    };
+    const answer = action => {
+        switch (action.action) {
+            case 'manage_chats':
+                if (action.op.op !== 'list')
+                    asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? '']);
+                return { result: 'chats', outcome: manage(action.op) };
+            case 'send_message': {
+                const id = `msg-${asked.push(['send', action.chat_id, action.text])}`;
+                chat(action.chat_id, id, 'user', action.text);
+                return { result: 'message_accepted', message_id: id };
+            }
+            case 'stop_run':
+                asked.push(['stop', action.chat_id, '']);
+                setTimeout(() => status('idle', action.chat_id));
+                return { result: 'run_stopped', chat_id: action.chat_id };
+            case 'decide':
+                asked.push(['decide', action.confirmation_id, action.decision]);
+                setTimeout(() => tell({ kind: 'confirmation_decided', confirmation_id: action.confirmation_id, decision: action.decision, revision: 1 }));
+                return { result: 'decided', confirmation_id: action.confirmation_id, decision: action.decision };
+            default: return { result: 'refused', reason: 'unavailable' };
+        }
+    };
+    window.__broker = {
+        asked, chats, chat, status,
+        list: now => { list = now; },
+        // What another device did.
+        elsewhere: change => { change(chats); tell({ kind: 'chats_changed' }); },
+        ask: (confirmation_id, chat_id) => tell({ kind: 'confirmation', confirmation_id, revision: 1, chat_id, summary: 'Let the agent read a site', expires_at: null, digest: 'd'.repeat(64), grant_key: 'web.visit:https://a.example', scopes: ['once'], fields: [{ label: 'Site', value: 'https://a.example', source: 'broker' }] }),
+    };
+    window.WebSocket = class extends EventTarget {
+        constructor() {
+            super();
+            socket = this;
+            setTimeout(() => this.dispatchEvent(new Event('open')));
+        }
+        send(text) {
+            const frame = JSON.parse(text);
+            setTimeout(() => {
+                if (frame.type === 'hello')
+                    say(welcome);
+                else if (frame.type === 'action')
+                    say({ type: 'action_result', request_id: frame.request_id, result: answer(frame.action) });
+            });
+        }
+        close() { }
+    };
+})()"""
+TAXES, GARDEN = {'chat_id': 'chat-taxes', 'title': 'Taxes', 'opened_at': 1790000000}, {'chat_id': 'chat-garden', 'title': 'Garden', 'opened_at': 1789000000}
+
+
+class Files(SimpleHTTPRequestHandler):
+    """The built app, by a server of its own on this computer."""
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, '.js': 'text/javascript'}
+    protocol_version = 'HTTP/1.1'
+
+    def do_GET(self):
+        if self.path != '/empty':
+            super().do_GET()
+            return
+        empty = b'<!doctype html><title>Empty</title>'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(empty)))
+        self.end_headers()
+        self.wfile.write(empty)
+
+    def log_message(self, *_):
+        pass
+
+
+class Server(ThreadingHTTPServer):
+    # The app asks for more than 200 modules at once: with the usual room for five, a busy computer turns some away, and it never starts.
+    request_queue_size = 128
+
+
+class SideChatTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = Server(('127.0.0.1', 0), partial(Files, directory=str(DIST)))
+        cls.site = f'http://127.0.0.1:{cls.server.server_port}'
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.playwright = sync_playwright().start()
+        executable = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
+        cls.browser = cls.playwright.chromium.launch(**({'executable_path': executable} if executable else {}), headless=True, args=['--no-sandbox'])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.playwright.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def open(self, *chats, width=1280, height=844, first=''):
+        self.context = self.browser.new_context(viewport={'width': width, 'height': height}, reduced_motion='reduce')
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+        self.page.set_default_timeout(6000)
+        self.errors = []
+        self.addCleanup(lambda: self.assertEqual(self.errors, []))
+        self.page.on('pageerror', lambda e: self.errors.append(str(e)))
+        self.page.goto(f'{self.site}/empty')
+        self.page.add_init_script(BROKER.replace('WELCOME_HERE', json.dumps(self.page.evaluate(WELCOME))).replace('CHATS_HERE', json.dumps(chats)) + ';' + first)
+        self.page.goto(f'{self.site}/index.html#hatchling-ui={TOKEN}')
+        self.box = self.page.locator('#message-input')
+        self.words = self.page.locator('.chat-scroll')
+        self.dialog = self.page.get_by_role('dialog')
+        self.names = self.page.locator('.chat-nav-title')
+        if not first and width > 800:
+            expect(self.names).to_have_count(len(chats))
+
+    def go(self, name):
+        # What a chat is at is in its button's name too, so it isn't found by that alone.
+        (self.page.locator('.main-chat-link') if name == 'Main chat' else self.names.filter(has_text=name)).first.click()
+
+    def row(self, name):
+        return self.page.locator('.chat-nav-row').filter(has_text=name)
+
+    def broker(self, does):
+        self.page.evaluate(f'() => {{ const broker = window.__broker; {does} }}')
+
+    def asked(self):
+        return self.page.evaluate('() => window.__broker.asked')
+
+    def send(self, words):
+        self.box.fill(words)
+        self.box.press('Enter')
+        expect(self.words).to_contain_text(words)
+
+    def settle(self):
+        # A press counts once what it's on has stood there for half a second.
+        self.page.evaluate("() => { window.__from = performance.now(); }")
+        self.page.wait_for_function('() => performance.now() - window.__from > 550')
+
+    def manage(self, name, does):
+        self.row(name).locator('summary').click()
+        self.page.get_by_role('button', name=does).or_(self.page.get_by_role('menuitem', name=does)).locator('visible=true').click()
+
+    def test_one_is_opened_named_and_deleted_and_says_what_goes(self):
+        self.open()
+        expect(self.page.locator('.sidebar-empty')).to_have_text('Start a side chat to keep a topic separate.')
+        self.page.get_by_role('button', name='New side chat').click()
+        self.dialog.get_by_role('textbox').fill('Taxes')
+        # Pressed twice, it's one.
+        self.dialog.get_by_role('button', name='Create side chat').dblclick()
+        expect(self.dialog).to_have_count(0)
+        expect(self.names).to_have_text(['Taxes'])
+        expect(self.box).to_be_focused()
+        expect(self.words).to_contain_text('A conversation of its own')
+        expect(self.words).to_contain_text('so ask it to remember what matters. Files and calls are in the main chat')
+        self.assertTrue(self.page.url.endswith('#chat/chat-1'))
+        self.send('What’s due?')
+        self.manage('Taxes', 'Rename chat')
+        self.dialog.get_by_role('textbox').fill('Taxes 2026')
+        self.dialog.get_by_role('button', name='Save name').click()
+        expect(self.names).to_have_text(['Taxes 2026'])
+        expect(self.words).to_contain_text('What’s due?')
+        self.box.fill('Not yet')
+        self.manage('Taxes 2026', 'Delete chat')
+        expect(self.dialog).to_contain_text('Delete “Taxes 2026”?')
+        expect(self.dialog).to_contain_text('everything said in it, on all your devices, and what you’ve written and not sent.')
+        expect(self.dialog).to_contain_text('what Hatchling remembers, the schedules you asked for, and files Hatchling made')
+        self.assertEqual(len(self.asked()), 3, 'nothing goes before the owner says so')
+        self.dialog.get_by_role('button', name='Delete chat').click()
+        expect(self.names).to_have_count(0)
+        expect(self.words).not_to_contain_text('What’s due?')
+        expect(self.box).to_have_value('')
+        expect(self.page.locator('.main-chat-link')).to_be_focused()
+        self.assertTrue(self.page.evaluate("() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"), 'nothing of it is left that leaving would lose')
+        self.assertTrue(self.page.url.endswith('#chat/main'))
+        self.assertEqual(self.asked(), [['open', '', 'Taxes'], ['send', 'chat-1', 'What’s due?'], ['rename', 'chat-1', 'Taxes 2026'], ['delete', 'chat-1', '']])
+
+    def test_what_was_written_in_one_that_is_not_open_goes_with_it(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.box.fill('Not yet')
+        self.go('Main chat')
+        leaves = "() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"
+        self.assertFalse(self.page.evaluate(leaves), 'leaving would lose what was written')
+        self.manage('Taxes', 'Delete chat')
+        expect(self.dialog).to_contain_text('and what you’ve written and not sent.')
+        self.dialog.get_by_role('button', name='Delete chat').click()
+        expect(self.names).to_have_count(0)
+        self.assertTrue(self.page.evaluate(leaves), 'nothing of it is left')
+
+    def test_as_many_as_there_can_be_is_said_and_the_name_is_kept(self):
+        self.open(TAXES, GARDEN, {**TAXES, 'chat_id': 'chat-third', 'title': 'Third'})
+        self.page.get_by_role('button', name='New side chat').click()
+        self.dialog.get_by_role('textbox').fill('Fourth')
+        self.dialog.get_by_role('button', name='Create side chat').click()
+        expect(self.page.locator('.toast')).to_contain_text('as many side chats as there can be')
+        expect(self.dialog.get_by_role('textbox')).to_have_value('Fourth')
+
+    def test_each_is_a_conversation_of_its_own_and_a_message_says_what_it_waits_for(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.send('Sort these')
+        self.broker("broker.status('working', 'chat-taxes');")
+        expect(self.page.locator('#stop-turn')).to_be_visible()
+        self.box.fill('half a thought')
+        self.go('Main chat')
+        expect(self.box).to_have_value('')
+        expect(self.words).not_to_contain_text('Sort these')
+        expect(self.row('Taxes').get_by_role('img', name='Hatchling is working')).to_be_visible()
+        expect(self.page.locator('.turn-state')).to_have_count(0)
+        # One run goes at a time: this one waits, and there's nothing here to stop.
+        self.send('And this')
+        self.broker("broker.status('working', 'local', 'chat-taxes');")
+        waits = self.page.locator('#waits-for-chat')
+        expect(waits).to_contain_text('Waiting for the agent to finish in “Taxes”')
+        expect(self.page.locator('#stop-turn')).to_be_hidden()
+        self.settle()
+        waits.get_by_role('button', name='Open that chat').click()
+        expect(self.box).to_have_value('half a thought')
+        expect(waits).to_have_count(0)
+        self.box.fill('')
+        self.page.locator('#stop-turn').click()
+        expect(self.page.locator('#stop-turn')).to_be_hidden()
+        self.assertEqual(self.asked()[-1], ['stop', 'chat-taxes', ''])
+        self.broker("broker.status('working', 'local');")
+        expect(self.page.locator('.main-chat-link').get_by_role('img', name='Hatchling is working')).to_be_visible()
+        # The answer comes in its own chat, and says so in the list till it's read.
+        self.broker("broker.chat('local', 'answer', 'agent', 'All done.'); broker.status('idle', 'local');")
+        expect(self.page.locator('.main-chat-link').get_by_role('img', name='Unread')).to_be_visible()
+        expect(self.page.locator('.main-chat-link')).to_have_accessible_name('Main chat Unread')
+        expect(self.words).not_to_contain_text('All done.')
+        self.go('Main chat')
+        expect(self.words).to_contain_text('All done.')
+        expect(self.page.locator('.main-chat-link').get_by_role('img', name='Unread')).to_have_count(0)
+
+    def test_what_the_agent_asks_is_answered_in_its_chat_and_said_in_the_others(self):
+        self.open(TAXES, GARDEN)
+        self.broker("broker.chat('chat-taxes', 'm1', 'user', 'Look it up'); broker.status('working', 'chat-taxes'); broker.ask('ask-1', 'chat-taxes'); broker.status('awaiting_approval', 'chat-taxes');")
+        expect(self.row('Taxes').get_by_role('img', name='Waiting for your answer')).to_be_visible()
+        hint = self.page.locator('#asked-elsewhere')
+        expect(hint).to_contain_text('Hatchling needs your answer in “Taxes”.')
+        self.broker("broker.ask('ask-2', 'chat-garden');")
+        expect(hint).to_contain_text('Hatchling needs your answer in “Garden” and one more chat.')
+        self.send('Meanwhile')
+        self.broker("broker.status('working', 'local', 'chat-taxes');")
+        expect(self.page.locator('#waits-for-chat')).to_contain_text('Waiting for your answer in “Taxes”')
+        expect(hint).to_contain_text('Hatchling needs your answer in “Garden”.')
+        self.settle()
+        self.page.locator('#waits-for-chat').get_by_role('button', name='Review').click()
+        expect(self.page.locator('.conversation-toolbar')).to_contain_text('Taxes')
+        self.settle()
+        self.page.locator('#approval-once-ask-1').click()
+        expect(self.page.locator('#approval-once-ask-1')).to_have_count(0)
+        self.assertEqual(self.asked()[-1], ['decide', 'ask-1', 'approve'])
+        expect(self.row('Garden').get_by_role('img', name='Waiting for your answer')).to_be_visible()
+
+    def test_files_and_calls_are_in_the_main_chat_and_a_side_chat_says_so(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.box.fill('Look at this')
+        for press, says in ((self.page.locator('.give-file-button'), 'Files go in the main chat'), (self.page.locator('#call-start'), 'Calls are in the main chat')):
+            press.click()
+            expect(self.dialog).to_contain_text(says)
+            expect(self.dialog).to_contain_text('What you’ve written here stays.')
+            self.page.keyboard.press('Escape')
+            expect(self.dialog).to_have_count(0)
+        self.page.locator('.give-file-button').click()
+        self.dialog.get_by_role('button', name='Open Main chat').click()
+        with self.page.expect_file_chooser():
+            self.page.locator('.give-file-button').click()
+        self.go('Taxes')
+        expect(self.box).to_have_value('Look at this')
+
+    def test_one_deleted_on_another_device_gives_back_what_was_not_sent(self):
+        self.open(TAXES, GARDEN)
+        self.go('Taxes')
+        self.send('Sort these')
+        self.box.fill('And then')
+        self.broker("broker.elsewhere(chats => chats.splice(0, 1));")
+        expect(self.dialog).to_contain_text('“Taxes” was deleted')
+        expect(self.dialog.get_by_role('textbox')).to_have_value('And then')
+        self.page.keyboard.press('Escape')
+        expect(self.names).to_have_text(['Garden'])
+        self.assertTrue(self.page.url.endswith('#chat/main'))
+        expect(self.box).to_have_value('')
+        expect(self.box).not_to_be_focused()
+        expect(self.words).not_to_contain_text('Sort these')
+        self.broker("broker.elsewhere(chats => chats.splice(0, 1));")
+        expect(self.page.locator('.toast').last).to_contain_text('“Garden” was deleted on another device.')
+        expect(self.dialog).to_have_count(0)
+        # Its address leads to the main chat, and says why.
+        self.page.evaluate("() => { location.hash = '#chat/chat-garden'; }")
+        expect(self.page.locator('.toast').last).to_contain_text('That conversation is no longer available.')
+        self.page.wait_for_function("() => location.hash === '#chat/main'")
+
+    def test_a_list_that_cannot_be_read_gives_up_no_chat(self):
+        self.open(TAXES, first="window.__broker.list('unreadable');")
+        expect(self.page.locator('.side-chat-list')).to_contain_text('Your side chats can’t be read.')
+        self.page.evaluate("() => { location.hash = '#chat/chat-taxes'; }")
+        expect(self.words).to_contain_text('This chat can’t be shown now')
+        self.assertTrue(self.page.url.endswith('#chat/chat-taxes'))
+        self.broker("broker.list('read');")
+        self.words.get_by_role('button', name='Try again').click()
+        expect(self.names).to_have_text(['Taxes'])
+        expect(self.words).to_contain_text('A conversation of its own')
+
+    def test_a_long_one_draws_only_what_is_near_and_search_leads_into_it(self):
+        self.open(TAXES)
+        self.broker("for (let at = 0; at < 200; at += 1) broker.chat('chat-taxes', `m${at}`, at % 2 ? 'agent' : 'user', at === 7 ? 'The marigold receipt' : `Message ${at}. `.repeat(20)); broker.chat('local', 'main-1', 'agent', 'Nothing of it here.');")
+        self.go('Taxes')
+        rows = self.page.locator('[data-message-id]')
+        expect(rows).to_have_count(40)
+        self.go('Main chat')
+        expect(rows).to_have_count(1)
+        self.page.keyboard.press('Control+k')
+        self.page.locator('#workspace-search').fill('marigold')
+        found = self.dialog.get_by_role('option').or_(self.dialog.get_by_role('button')).filter(has_text='marigold')
+        expect(found).to_have_count(1)
+        expect(found).to_contain_text('Taxes')
+        found.click()
+        expect(self.page.locator('[data-message-id="m7"]')).to_be_in_viewport()
+        self.assertTrue(self.page.url.endswith('#chat/chat-taxes'))
+
+    def test_an_answer_asked_for_in_a_deleted_chat_says_so_in_the_main_one(self):
+        self.open()
+        self.broker("broker.chat('local', 'late', 'agent', 'Asked in a chat you deleted, “Taxes”.\\n\\nThe rates changed.');")
+        expect(self.words).to_contain_text('Asked in a chat you deleted, “Taxes”.')
+        expect(self.words).to_contain_text('The rates changed.')
+
+    def test_on_a_phone_the_words_and_the_ways_fit(self):
+        self.open(TAXES, width=360, height=740)
+        self.page.evaluate("() => { location.hash = '#chat/chat-taxes'; }")
+        expect(self.words).to_contain_text('A conversation of its own')
+        self.broker("broker.chat('local', 'm1', 'user', 'x'); broker.status('working', 'local'); broker.chat('chat-taxes', 'm2', 'user', 'Next'); broker.status('working', 'chat-taxes', 'local'); broker.ask('ask-1', 'chat-taxes'); broker.ask('ask-2', 'local');")
+        expect(self.page.locator('#waits-for-chat')).to_contain_text('Waiting for your answer in the main chat')
+        way = self.page.locator('#open-waited-chat')
+        way.scroll_into_view_if_needed()
+        expect(way).to_be_in_viewport()
+        self.assertTrue(self.page.evaluate('() => document.documentElement.scrollWidth <= innerWidth'))
+
+
+if __name__ == '__main__':
+    unittest.main()

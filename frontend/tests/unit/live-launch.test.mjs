@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
-import { BROKER_MAIN_CHAT, MAIN_CHAT, appChat, wireChat } from '../../dist/app/adapters/live/chat.js';
+import { BROKER_MAIN_CHAT, MAIN_CHAT, appChat, wireChat } from '../../dist/app/adapters/live/chat-id.js';
 import { TOKEN_FRAGMENT, TOKEN_KEY, channelUrl, liveFromPlace, sessionTokens, tabTokens, tokenIn } from '../../dist/app/adapters/live/launch.js';
 import { WebSocketTransport, browserSocket, browserWait } from '../../dist/app/adapters/live/websocket.js';
 const TOKEN = '0123456789abcdef0123456789abcdef';

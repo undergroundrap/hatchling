@@ -71,8 +71,8 @@ const replay = (transport, frames = SAMPLE_EVENTS) => {
 };
 const answer = (transport, request_id, result) => transport.deliver({ type: 'action_result', request_id, result });
 const flush = () => new Promise(resolve => setImmediate(resolve));
-// The actions the app sent besides what it reads each time it connects: allowed and signed-in sites, schedules, goals, and usage.
-const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
+// The actions the app sent besides what it reads each time it connects: allowed and signed-in sites, schedules, goals, side chats, and usage.
+const sentActions = transport => transport.sent.filter(frame => frame.type === 'action' && !['read_usage', 'read_feed', 'read_model', 'read_setup', 'list_inbox', 'list_library', 'list_covered'].includes(frame.action.action) && !(['manage_suggestions', 'manage_grants', 'manage_profiles', 'manage_sign_ins', 'manage_schedule', 'manage_goals', 'manage_memory', 'manage_skills', 'manage_review', 'manage_chats'].includes(frame.action.action) && ['list', 'list_blocked'].includes(frame.action.op.op)) && frame.action.action !== 'list_decisions');
 const thread = adapter => adapter.getSnapshot().threads[0];
 const lane = (adapter, id) => thread(adapter).lanes.find(item => item.id === id);
 const confirmation = (seq, revision, summary = 'Post the sample summary?') => sampleEvent(seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'confirm-1', revision, chat_id: 'main', summary, expires_at: null, digest: `digest-${revision}`, fields: [{ label: 'Operation', value: summary, source: 'broker' }, { label: 'Text', value: 'Sample text.', source: 'agent' }] });
@@ -113,7 +113,7 @@ test('the handshake says hello, then subscribes from the start, then the connect
     assert.equal(transport.connects, 1);
     assert.equal(adapter.chatSession.getSnapshot().connection.kind, 'reconnecting');
     transport.open();
-    assert.deepEqual(transport.last(), { type: 'hello', schema_version: UI_SCHEMA_VERSION, client: 'test-ui' });
+    assert.deepEqual(transport.last(), { type: 'hello', schema_version: UI_SCHEMA_VERSION, client: 'test-ui', side_chats: true });
     transport.deliver(SAMPLE_WELCOME);
     assert.deepEqual(transport.sent[1], { type: 'subscribe', after_seq: null }, 'before anything else is asked, whose answer then says what was missed is in');
     assert.deepEqual(adapter.chatSession.getSnapshot(), { connection: { kind: 'ready', detail: '' }, histories: {} });
@@ -248,7 +248,7 @@ test('activity: each thing asked in the chat is a task, answered by the agent\'s
         ownClick(8),
     ]);
     const threads = adapter.getSnapshot().threads;
-    assert.deepEqual(threads.map(thread => thread.id), ['m3', 'm1'], 'newest first; no thread for the app\'s clicks, a side chat or a replay');
+    assert.deepEqual(threads.map(thread => thread.id), ['m3', 'm1'], 'newest first; no thread for the app\'s clicks, a chat that isn\'t listed or a replay');
     const [waiting, answered] = threads;
     assert.deepEqual([answered.name, answered.subtitle, answered.state, answered.statusTitle, answered.chatId], ['Give me three short ideas for a relaxing…', 'Sure. Here are three:', 'completed', 'Answered', 'main']);
     assert.equal(answered.lanes[0].rows[0].report, 'The agent answered:\n\n> Sure. Here are three:\n> 1. Read in the sun.', 'the answer is quoted as untrusted text');
@@ -1504,7 +1504,7 @@ test('a connection that ends before the welcome says how to get back in', async 
     transport.drop('Wi-Fi dropped.');
     assert.deepEqual(adapter.chatSession.getSnapshot().connection, { kind: 'offline', detail: 'Wi-Fi dropped.' }, 'after the welcome: the transport says why');
 });
-test('chat: typed events become messages; replays replace, never duplicate; every chat is tracked', () => {
+test('chat: typed events become messages; replays replace, never duplicate; a side chat is there once it\'s listed', async () => {
     const { transport, adapter } = connected();
     replay(transport);
     const first = adapter.getSnapshot();
@@ -1513,11 +1513,14 @@ test('chat: typed events become messages; replays replace, never duplicate; ever
     assert.deepEqual(messages.slice(0, 2).map(item => [item.id, item.role, item.kind, item.text, item.time]), [['message-1', 'user', 'text', 'Please check the sample release notes.', '09:00'], ['message-2', 'agent', 'text', 'On it. I will ask four helpers.', '09:00']]);
     transport.deliver(sampleEvent(17, 20, { kind: 'chat_message', chat_id: 'main', message_id: 'message-2', author: 'agent', text: 'On it. Four helpers are working.' }));
     transport.deliver(sampleEvent(18, 21, { kind: 'chat_message', chat_id: 'side-1', message_id: 'message-9', author: 'system', text: 'A [notice](https://example.invalid) as plain text.' }));
+    assert.deepEqual([adapter.getSnapshot().messages.length, adapter.getSnapshot().chats.length], [3, 1], 'not shown before the list has its chat');
+    answer(transport, transport.sent.find(frame => frame.action?.action === 'manage_chats').request_id, { result: 'chats', outcome: { result: 'listed', chats: [{ chat_id: 'side-1', title: 'Taxes', opened_at: 1790000000 }] } });
+    await flush();
     const after = adapter.getSnapshot();
     assert.equal(after.messages.length, 4);
     assert.equal(after.messages[1].text, 'On it. Four helpers are working.');
     assert.deepEqual(after.messages[3], { id: 'message-9', chatId: 'side-1', time: '09:00', source: null, reaction: null, kind: 'notice', role: 'agent', text: 'A [notice](https://example.invalid) as plain text.', evidenceId: null });
-    assert.deepEqual(after.chats.map(item => [item.id, item.title, item.updatedAt]), [['main', 'Main', sampleTime(20)], ['side-1', 'Conversation', sampleTime(21)]]);
+    assert.deepEqual(after.chats.map(item => [item.id, item.title, item.updatedAt]), [['main', 'Main', sampleTime(20)], ['side-1', 'Taxes', sampleTime(21)]]);
     assert.notEqual(after.messages[0], first.messages[0], 'a new snapshot, not a mutated one');
     assert.deepEqual(after.messages[0], first.messages[0]);
     assert.equal(first.messages[1].text, 'On it. I will ask four helpers.', 'an earlier snapshot keeps what it said');
@@ -1656,11 +1659,10 @@ test('an answer that ran out of steps offers to keep what was asked; the owner\'
         sampleEvent(1, 1, { kind: 'chat_message', chat_id: 'local', message_id: 'm-1', author: 'user', text: 'Make the tools.' }),
         sampleEvent(2, 2, { kind: 'chat_message', chat_id: 'local', message_id: 'm-2', author: 'agent', text: 'This far.', run: 'run-a', out_of_steps: true }),
         sampleEvent(3, 3, { kind: 'chat_message', chat_id: 'local', message_id: 'm-3', author: 'agent', text: 'Done.', run: 'run-b' }),
-        sampleEvent(4, 4, { kind: 'chat_message', chat_id: 'side-1', message_id: 'm-4', author: 'agent', text: 'Elsewhere.', run: 'run-c', out_of_steps: true }),
         sampleEvent(5, 5, { kind: 'chat_message', chat_id: 'local', message_id: 'm-5', author: 'agent', text: 'No run named.', out_of_steps: true }),
     ]);
     const messages = () => adapter.getSnapshot().messages;
-    assert.deepEqual(messages().map(item => item.id), ['m-1', 'm-2', 'm-2:keep', 'm-3', 'm-4', 'm-5'], 'only an answer in the owner\'s chat that names its run');
+    assert.deepEqual(messages().map(item => item.id), ['m-1', 'm-2', 'm-2:keep', 'm-3', 'm-5'], 'only an answer that names its run');
     const offer = messages()[2];
     assert.deepEqual(offer, { ...offer, id: 'm-2:keep', chatId: 'main', source: null, reaction: null, kind: 'choice', role: 'agent', text: 'The agent stopped before it finished. Keep what you asked for later, on your Ideas page?', options: ['Keep for later'], selected: null });
     // Any other choice, or an offer that isn't one, keeps nothing and asks the broker nothing.
@@ -2504,7 +2506,7 @@ test('sending: the typed send_message action under the UI\'s request id, with ho
     assert.deepEqual(await adapter.chatSession.checkDelivery('send-1'), { state: 'accepted', messageId: 'message-10' });
     assert.equal((await adapter.chatSession.checkDelivery('never-sent')).state, 'unknown');
     assert.match((await adapter.chatSession.send({ id: 'f', command: { type: 'chat.attach', chatId: 'main', artifactId: 'a' } })).detail, /This file is no longer available to send/);
-    assert.match((await adapter.chatSession.send({ id: 'g', command: { ...command, chatId: 'gone' } })).detail, /no longer available/);
+    assert.match((await adapter.chatSession.send({ id: 'g', command: { ...command, chatId: 'gone' } })).detail, /This chat was deleted, so nothing was sent/);
     for (const [index, [result, state, words]] of [
         [{ result: 'refused', reason: 'not_connected' }, 'rejected', /not connected to its broker/],
         [{ result: 'refused', reason: 'bad_request' }, 'rejected', /could not read the message/],
@@ -2695,11 +2697,11 @@ test('the client: answers match their requests, a stray answer is dropped, a wai
     const refused = client.request('r3', action);
     answer(transport, 'r3', { result: 'refused', reason: 'unavailable' });
     assert.deepEqual(await refused, { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } });
-    // Side chats have no view yet (WO-078): a refusal about one is a request not to make.
-    for (const [id, reason] of [['r4', 'no_such_chat'], ['r5', 'main_chat_only']]) {
+    // What a side chat can't take, or one that's gone, was never done: why is in words (WO-078).
+    for (const [id, reason, detail] of [['r4', 'no_such_chat', 'This chat was deleted, so nothing was done.'], ['r5', 'main_chat_only', 'Only the main chat can do this, so nothing was done. Open it and try again there.']]) {
         const elsewhere = client.request(id, action);
         answer(transport, id, { result: 'refused', reason });
-        assert.deepEqual(await elsewhere, { kind: 'answered', result: { result: 'refused', reason: 'bad_request' } });
+        assert.deepEqual(await elsewhere, { kind: 'unsent', detail });
     }
     replay(transport, SAMPLE_EVENTS.slice(0, 2));
     assert.deepEqual(events, [1, 2]);
@@ -2959,7 +2961,7 @@ test('Hatchling\'s own word reads the schedules again: a schedule the owner appr
 test('approvals history: what was decided before the connection, as it was decided, after what\'s live', async () => {
     const { transport, adapter } = connected();
     const asked = transport.sent.find(frame => frame.type === 'action' && frame.action.action === 'list_decisions');
-    assert.deepEqual(asked.action, { action: 'list_decisions' });
+    assert.deepEqual(asked.action, { action: 'list_decisions', side_chats: true });
     assert.deepEqual(adapter.taskApprovals.getSnapshot(), [], 'nothing until the broker answers');
     let told = 0;
     const unsubscribe = adapter.taskApprovals.subscribe(() => { told++; });

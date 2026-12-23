@@ -5,9 +5,10 @@
 // message with no link in it (features/chat/code-block.ts). System notices
 // render as plain text.
 import type { Chat, Message } from '../../protocol/models.js';
-import type { ActivityEvent, AnsweredIn, ChatMessage, FileOffered, FileWithheld, FolderOffered, UiEventBody } from './protocol/generated.js';
+import type { ActivityEvent, AnsweredIn, ChatMessage, FileOffered, FileWithheld, FolderOffered, SideChatView, UiEventBody } from './protocol/generated.js';
 import type { IdeaAnswer } from '../../session/ideas.js';
 import { trailLine } from './activity.js';
+import { MAIN_CHAT, appChat } from './chat-id.js';
 /** A file sent in a chat . */
 export type Attachment = Extract<UiEventBody, {
     readonly kind: 'attachment';
@@ -16,18 +17,6 @@ import type { FileIn } from './inbox.js';
 import { NEW_CONVERSATION } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isLibraryName, sizeWords } from '../../session/inbox.js';
 import { clockTime } from './text.js';
-/** The main chat's id: always present, whatever the history holds. */
-export const MAIN_CHAT = 'main';
-/** The broker's local channel, which the app shows as its main chat. */
-export const BROKER_MAIN_CHAT = 'local';
-/** The app's chat for a chat id the broker sent. */
-export function appChat(wire: string): string {
-    return wire === BROKER_MAIN_CHAT ? MAIN_CHAT : wire;
-}
-/** The broker's chat id for one of the app's chats. */
-export function wireChat(app: string): string {
-    return app === MAIN_CHAT ? BROKER_MAIN_CHAT : app;
-}
 /** What marks a message the owner said in a call: its words are what their voice was heard as (WO-049). */
 export const SAID = 'Said in a call';
 function message(entry: ChatMessage, at: string): Message {
@@ -70,18 +59,30 @@ interface Trail {
     readonly threadId: string;
     readonly line: string;
 }
+/** The side chats, as the broker lists them. */
+interface SideChatsThere {
+    /** Them, the one opened last first. */
+    chats(): readonly SideChatView[];
+    has(chatId: string): boolean;
+    mayHave(chatId: string): boolean;
+}
 /** The conversations, built from chat events in sequence order. */
 export class ChatBook {
-    readonly #updated = new Map<string, string>([[MAIN_CHAT, '']]);
+    /** The side chats there are (WO-078). What's said in any other is kept till the list says there's none, and not shown. */
+    readonly #sides: SideChatsThere;
+    /** When something was last said in each chat. */
+    readonly #updated = new Map<string, string>();
+    /** The chats where something was said that the owner hasn't seen. */
+    readonly #unread = new Set<string>();
     readonly #messages = new Map<string, Message>();
     /** The run that wrote each answer, by its cell id, as the broker said. */
     readonly #runs = new Map<string, string>();
     /** Each run's record, by its cell id. */
     readonly #trails = new Map<string, Trail>();
-    /** The run behind each answer in the owner's own chat that ran out of steps, by the answer's id. */
+    /** The run behind each answer that ran out of steps, by the answer's id. */
     readonly #unfinished = new Map<string, string>();
-    /** The last thing said by the owner, or answered by a run, in the owner's own chat: only that answer can be carried on from. What a schedule says there leaves it. */
-    #lastSaid = '';
+    /** The last thing said by the owner, or answered by a run, in each chat: only that answer can be carried on from. What a schedule says there leaves it. */
+    readonly #lastSaid = new Map<string, string>();
     /** The answers the owner had the agent carry on from. */
     readonly #going = new Set<string>();
     /** The runs whose unfinished asks the owner kept. */
@@ -90,22 +91,48 @@ export class ChatBook {
     readonly #remembered = new Map<string, string>();
     /** The memories the owner forgot from the chat. */
     readonly #forgotten = new Set<string>();
-    /** Apply one message, at its event's time. */
-    apply(entry: ChatMessage, at: string): void {
-        this.#updated.set(appChat(entry.chat_id), at);
+    constructor(sides: SideChatsThere) {
+        this.#sides = sides;
+    }
+    /** Apply one message, at its event's time. One that `isNews`, and that wasn't here before, is unread until its chat is seen: what the owner said themselves isn't. */
+    apply(entry: ChatMessage, at: string, isNews = false): void {
+        const chatId = appChat(entry.chat_id);
+        this.#updated.set(chatId, at);
+        if (isNews && entry.author !== 'user' && !this.#messages.has(entry.message_id))
+            this.#unread.add(chatId);
         this.#messages.set(entry.message_id, message(entry, at));
-        if ((entry.author === 'user' || typeof entry.run === 'string') && entry.chat_id === BROKER_MAIN_CHAT)
-            this.#lastSaid = entry.message_id;
-        if (entry.author === 'system' && entry.chat_id === BROKER_MAIN_CHAT && entry.text.startsWith(NEW_CONVERSATION))
-            this.settled();
+        if (entry.author === 'user' || typeof entry.run === 'string')
+            this.#lastSaid.set(chatId, entry.message_id);
+        if (entry.author === 'system' && entry.text.startsWith(NEW_CONVERSATION))
+            this.settled(chatId);
         if (entry.author === 'system' && typeof entry.remembered === 'string')
             this.#remembered.set(entry.message_id, entry.remembered);
         if (entry.author === 'agent' && typeof entry.run === 'string') {
             this.#runs.set(entry.message_id, entry.run);
             // The broker's word that its run stopped at a limit: the owner may keep what they asked.
-            if (entry.out_of_steps === true && entry.chat_id === BROKER_MAIN_CHAT)
+            if (entry.out_of_steps === true)
                 this.#unfinished.set(entry.message_id, entry.run);
         }
+    }
+    /** The owner saw the chat `chatId`. Returns whether it was unread. */
+    read(chatId: string): boolean {
+        return this.#unread.delete(chatId);
+    }
+    /** The chat `chatId` is gone, and so is what was said in it. */
+    forget(chatId: string): void {
+        for (const [id, said] of this.#messages)
+            if (said.chatId === chatId) {
+                this.#messages.delete(id);
+                this.#runs.delete(id);
+                this.#unfinished.delete(id);
+            }
+        this.#updated.delete(chatId);
+        this.#unread.delete(chatId);
+        this.#lastSaid.delete(chatId);
+    }
+    /** The chat the message `id` was said in: the main one, when it isn't here. */
+    chatOf(id: string): string {
+        return this.#messages.get(id)?.chatId ?? MAIN_CHAT;
     }
     /** The run that wrote the answer `id`, by its cell id; none for any other message. */
     runOf(id: string): string | undefined {
@@ -114,7 +141,7 @@ export class ChatBook {
     /** The answer `answered` names, while its chat has it, and its run's record: the messages the broker sent alone say so. */
     answerIn(answered: AnsweredIn): Omit<IdeaAnswer, 'loading'> {
         const chatId = appChat(answered.chat_id);
-        const id = [...this.#runs].filter(([message, run]) => run === answered.run && this.#messages.get(message)?.chatId === chatId).at(-1)?.[0];
+        const id = !this.has(chatId) ? undefined : [...this.#runs].filter(([message, run]) => run === answered.run && this.#messages.get(message)?.chatId === chatId).at(-1)?.[0];
         return { message: id === undefined ? null : { id, chatId }, record: this.#trails.get(answered.run)?.threadId ?? null };
     }
     /** The runs whose answers the chat shows. */
@@ -133,12 +160,12 @@ export class ChatBook {
         else
             this.#going.delete(answer);
     }
-    /** There's nothing to carry on from now, as after a new conversation: the offer goes. */
-    settled(): void {
-        this.#lastSaid = '';
+    /** There's nothing to carry on from in the chat `chatId` now, as after a new conversation: the offer goes. */
+    settled(chatId: string): void {
+        this.#lastSaid.delete(chatId);
     }
     #mayGoOn(answer: string): boolean {
-        return answer === this.#lastSaid && this.#unfinished.has(answer);
+        return answer === this.#lastSaid.get(this.chatOf(answer)) && this.#unfinished.has(answer);
     }
     /** The run an offer to keep is for, by the offer's id; none for any other message. */
     keepable(id: string): string | undefined {
@@ -211,11 +238,25 @@ export class ChatBook {
     }
     /** Whether a chat exists, so an action never targets one that does not. */
     has(chatId: string): boolean {
-        return this.#updated.has(chatId);
+        return chatId === MAIN_CHAT || this.#sides.has(chatId);
     }
-    /** Fresh chat records. The wire has no chat titles yet, so other chats share one plain name. */
+    /** Whether a message may be sent in the chat: the broker says, where the app doesn't know yet. */
+    mayHave(chatId: string): boolean {
+        return chatId === MAIN_CHAT || this.#sides.mayHave(chatId);
+    }
+    /** The chats something was said in, shown or not. */
+    known(): readonly string[] {
+        return [...this.#updated.keys()];
+    }
+    /** Fresh chat records: the main one, then the side chats. With no others, the main one is never marked unread: it's the one there is. */
     chats(): Chat[] {
-        return [...this.#updated].map(([id, at]) => ({ id, title: id === MAIN_CHAT ? 'Main' : 'Conversation', channelId: null, pinned: false, archived: false, unread: false, ...(at === '' ? {} : { updatedAt: at }) }));
+        const sides = this.#sides.chats();
+        const at = this.#updated.get(MAIN_CHAT);
+        const plain = { channelId: null, pinned: false, archived: false };
+        return [
+            { id: MAIN_CHAT, title: 'Main', ...plain, unread: sides.length > 0 && this.#unread.has(MAIN_CHAT), ...(at === undefined ? {} : { updatedAt: at }) },
+            ...sides.map(({ chat_id: id, title, opened_at }) => ({ id, title, ...plain, unread: this.#unread.has(id), updatedAt: this.#updated.get(id) ?? new Date(opened_at * 1000).toISOString() })),
+        ];
     }
     /**
      * Fresh message records, in the order each was first seen; an answer whose
@@ -224,7 +265,7 @@ export class ChatBook {
      * the last, and the offer to keep what was asked.
      */
     messages(): Message[] {
-        return [...this.#messages.values()].flatMap(entry => {
+        return [...this.#messages.values()].filter(entry => this.has(entry.chatId)).flatMap(entry => {
             const run = this.#runs.get(entry.id);
             const trail = run === undefined ? undefined : this.#trails.get(run);
             const shown: Message[] = [{ ...entry }];

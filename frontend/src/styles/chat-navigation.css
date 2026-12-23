@@ -46,3 +46,14 @@ body.has-browser-session .conversation-location { max-width: min(100%, 220px); }
   .chat-view:has(> .floating-agent-toggle) .chat-toolbar.conversation-toolbar { padding-top: 56px; flex-basis: 102px; min-height: 102px; }
   .chat-view:has(> .floating-agent-toggle) .conversation-location { max-width: 100%; }
 }
+/* What a chat that isn't open is at, in the list, connected to Hatchling (WO-078). */
+.chat-mark { display: inline-grid; place-items: center; flex: 0 0 auto; }
+.chat-mark.is-asking { color: var(--accent); }
+.chat-mark.is-working { width: 7px; height: 7px; margin: 0 3px; border-radius: 50%; background: #f5b53d; }
+.main-chat-link .chat-mark { margin-left: auto; }
+.main-chat-link .chat-mark + .unread-dot { margin-left: 6px; }
+/* The way to another chat, at the end of the line that names it. */
+.chat-way { flex: 0 0 auto; margin-left: auto; }
+.waits-for { min-width: 0; overflow-wrap: anywhere; }
+.delete-chat-words { display: grid; gap: 10px; margin-top: 10px; color: var(--muted); line-height: 1.6; }
+.delete-chat-words strong { color: var(--text); }

@@ -29,10 +29,11 @@ export function incompatibilityMessage(frontend: number, backend: number): strin
 }
 /**
  * The first frame this frontend sends. `token` is the UI token `hatchling-host`
- * gave the page, which the broker asks of every UI connection.
+ * gave the page, which the broker asks of every UI connection. This app shows
+ * side chats, so it asks to be told of them (WO-078).
  */
 export function hello(client: string, schemaVersion: number = UI_SCHEMA_VERSION, token?: string): UiRequest {
-    return token === undefined ? { type: 'hello', schema_version: schemaVersion, client } : { type: 'hello', schema_version: schemaVersion, client, token };
+    return { type: 'hello', schema_version: schemaVersion, client, side_chats: true, ...(token === undefined ? {} : { token }) };
 }
 /**
  * Read the backend's answer to `hello`. A welcome at another version is a

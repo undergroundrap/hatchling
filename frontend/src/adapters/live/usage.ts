@@ -6,7 +6,7 @@
 import type { LiveClient, Refusal } from './client.js';
 import type { ActivityEvent, AgentState, ChatMessage, UsageReport } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
-import { MAIN_CHAT, appChat } from './chat.js';
+import { MAIN_CHAT, appChat } from './chat-id.js';
 import type { ContextUse, Usage, UsageLimits, UsagePort, UsageState } from '../../session/usage.js';
 const REFUSED = 'This connection may not read the usage.';
 const UNEXPECTED = 'Hatchling answered with something else.';
@@ -30,6 +30,15 @@ export function usageOf(report: UsageReport): Usage {
         spentUnread: report.spent_unread ?? false,
     };
 }
+/** The run answering the owner in one chat. */
+interface Running {
+    /** What its model has written so far, as the broker counted it (#775). */
+    writing: number | null;
+    /** Since when it has waited on its model, by the broker's time (#872). */
+    waiting: string | null;
+    /** What it works on, as the broker names it; none while it works on nothing. */
+    doing: string | null;
+}
 /** How long a burst of run summaries is gathered before the composer repaints: a replay's arrive together. */
 export const SETTLE_MS = 50;
 export class LiveUsage implements UsagePort {
@@ -40,10 +49,8 @@ export class LiveUsage implements UsagePort {
     #state: UsageState = { kind: 'unread' };
     /** Each chat's last answer's context, by the app's chat id (WO-056). */
     readonly #contexts = new Map<string, ContextUse>();
-    /** What the model has written so far for the run answering the owner, as the broker counted it (#775). */
-    #writing: number | null = null;
-    /** Since when the run answering the owner has waited on its model, by the broker's time (#872). */
-    #waiting: string | null = null;
+    /** Each chat's run, by the app's chat id. */
+    readonly #running = new Map<string, Running>();
     #settling = false;
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, later: (run: () => void) => void = run => { setTimeout(run, SETTLE_MS); }) {
@@ -59,16 +66,25 @@ export class LiveUsage implements UsagePort {
     context(chatId: string): ContextUse | null {
         return this.#contexts.get(chatId) ?? null;
     }
-    /** The broker tells the steps of the run answering the owner alone: the main chat's. */
     written(chatId: string): number | null {
-        return chatId === MAIN_CHAT ? this.#writing : null;
+        return this.#running.get(chatId)?.writing ?? null;
     }
-    /** Since when the run answering the owner has waited on its model: the main chat's alone. */
     waitingSince(chatId: string): string | null {
-        return chatId === MAIN_CHAT ? this.#waiting : null;
+        return this.#running.get(chatId)?.waiting ?? null;
+    }
+    #run(wire: string | null | undefined): Running {
+        const chatId = appChat(wire ?? MAIN_CHAT);
+        const run = this.#running.get(chatId) ?? { writing: null, waiting: null, doing: null };
+        this.#running.set(chatId, run);
+        return run;
+    }
+    /** The chat `chatId` is gone. */
+    forget(chatId: string): void {
+        this.#running.delete(chatId);
+        this.#contexts.delete(chatId);
     }
     /**
-     * A step of the run answering the owner, at `ts` as the broker timed it,
+     * A step of the run answering the owner in the chat it names, at `ts` as the broker timed it,
      * with what its model has written so far when the broker said. A step of
      * its model's, and not one loading it or turned away (#1066), starts its wait for the model; the
      * broker says one as each call starts after a tool, and after each reply.
@@ -83,11 +99,13 @@ export class LiveUsage implements UsagePort {
         readonly loading?: string | null;
         readonly estimated?: boolean;
         readonly busy?: boolean;
+        readonly chat_id?: string | null;
     }, ts: string | null = null): void {
+        const run = this.#run(step.chat_id);
         // None written, as a count taken back to none says, shows nothing.
         if (typeof step.tokens === 'number')
-            this.#writing = step.tokens > 0 ? step.tokens : null;
-        this.#waiting = (step.tool ?? null) === null && (step.loading ?? null) === null && step.busy !== true ? ts : null;
+            run.writing = step.tokens > 0 ? step.tokens : null;
+        run.waiting = (step.tool ?? null) === null && (step.loading ?? null) === null && step.busy !== true ? ts : null;
     }
     /**
      * A run's record: a chat answer's model calls say how full the context got,
@@ -116,16 +134,15 @@ export class LiveUsage implements UsagePort {
             this.#changed();
         });
     }
-    /** What the agent works on, as the broker names it; none while it works on nothing. */
-    #doing: string | null = null;
     /** The agent began on something else, or is done: what the run before wrote and waited for is past. No reply says so, as any may be a scheduled run's (#1415). */
-    observeStatus(state: AgentState, detail: string): void {
-        const doing = state === 'idle' ? null : state === 'working' ? detail : this.#doing;
-        if (doing !== null && doing === this.#doing)
+    observeStatus(state: AgentState, detail: string, wire: string | null = null): void {
+        const run = this.#run(wire);
+        const doing = state === 'idle' ? null : state === 'working' ? detail : run.doing;
+        if (doing !== null && doing === run.doing)
             return;
-        this.#doing = doing;
-        this.#writing = null;
-        this.#waiting = null;
+        run.doing = doing;
+        run.writing = null;
+        run.waiting = null;
     }
     /** An answer from the agent, or Hatchling's own word, came after model calls: read again. */
     observe(message: ChatMessage): void {

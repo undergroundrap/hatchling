@@ -134,8 +134,10 @@ const HELD: Readonly<Record<TrayHold, string>> = {
     files: 'Not yet: a file is still going to Hatchling. Try again once it’s in.',
     history: 'Not yet: the app is catching up with Hatchling. Try again in a moment.',
 };
+/** The same, in a chat that takes no files itself. */
+const HELD_ELSEWHERE = 'Not yet: a file that may hold a secret waits for your word. The question is in the main chat.';
 /** The tray of a live `app`: `saved` gives the words kept for a chat that isn't open, and `soon` has the page drawn. */
-export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'call' | 'completeQueuedDraft' | 'endOfChat' | 'toast'>, inbox: InboxPort, saved: (chatId: string) => string, soon: () => void): FileTray {
+export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'call' | 'completeQueuedDraft' | 'endOfChat' | 'toast' | 'sideChats'>, inbox: InboxPort, saved: (chatId: string) => string, soon: () => void): FileTray {
     let waking = false;
     const tray = new FileTray({
         inbox,
@@ -146,7 +148,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         calling: chatId => app.call?.takes(chatId) === true && app.call.current().kind === 'on',
         working: chatId => {
             // After a reconnect too: a message sent into a run that's on tells it of no file.
-            if (app.state.turn !== 'idle' || inbox.mayWork())
+            if ((app.sideChats?.turn(chatId) ?? app.state.turn) !== 'idle' || inbox.mayWork())
                 return true;
             const isSoon = isComing(app, inbox, chatId);
             // Nothing else may be heard once that moment is over.
@@ -161,7 +163,8 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         },
         untold: chatId => inbox.untold(chatId),
         taken: chatId => app.delivery.entries(chatId).filter(item => item.phase === 'accepted').length,
-        queued: chatId => !app.delivery.restoredQueue && app.delivery.entries(chatId).some(item => item.phase === 'queued'),
+        // A message in a side chat waits for the same word, asked for in this one.
+        queued: chatId => !app.delivery.restoredQueue && [chatId, ...app.state.chats.map(chat => chat.id).filter(id => !inbox.takes(id))].some(id => app.delivery.entries(id).some(item => item.phase === 'queued')),
         conversation: chatId => app.state.messages.findLast(message => message.chatId === chatId && message.kind === 'notice' && message.text.startsWith(NEW_CONVERSATION))?.id ?? '',
         deliver: (chatId, text) => {
             if (!app.delivery.enqueue(chatId, text, []))
@@ -181,7 +184,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         },
         asks: chatId => {
             if (app.ui.route !== 'chat' || app.ui.chatId !== chatId)
-                app.toast(`${ASKED[tray.asker(chatId) ?? 'message'].title}, in the chat: a file in the agent’s inbox may hold a secret.`, true);
+                app.toast(`${ASKED[tray.asker(chatId) ?? 'message'].title}, in the ${app.state.chats.length > 1 && app.sideChats !== undefined ? 'main ' : ''}chat: a file in the agent’s inbox may hold a secret.`, true);
         },
         stopped: (why, hasWords) => {
             // The owner took the file out themselves, and is told that already.
@@ -192,7 +195,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
     app.delivery.waits = chatId => tray.waits(chatId) !== null;
     inbox.guard((chatId, isSound) => {
         const why = tray.stops(chatId, isSound);
-        return why === null ? '' : HELD[why];
+        return why === null ? '' : why === 'secret' && !inbox.takes(chatId) ? HELD_ELSEWHERE : HELD[why];
     });
     return tray;
 }
