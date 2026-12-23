@@ -7260,7 +7260,8 @@ pub(crate) mod tests {
             let command = json!({ "command": ["sh", "-c", "python3 -m unittest 2>&1 | tail"] });
             noted(RunTool::new(&agent, &running).execute(command))
         };
-        let hides = "Exit 0 is `tail`'s. That exit code doesn't say how `python3 -m unittest` ended: ";
+        let hides =
+            "Exit 0 is `tail`'s. That exit code doesn't say how `python3 -m unittest` ended: ";
         let told = run();
         assert!(told.starts_with(hides), "{told}");
         assert_eq!(run(), STILL_RUNNING);
