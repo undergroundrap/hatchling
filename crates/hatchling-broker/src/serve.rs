@@ -3772,7 +3772,11 @@ mod gate_scope_tests {
         let destination = format!("localhost:{port}");
         let nowhere = format!("localhost:{}", gone.addr().port());
         let allowlist = format!("local-keyless:{destination},local-keyless:{nowhere}");
-        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        // A call nothing answers fails at once here: the wait for a server
+        // that's starting has its own test.
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>)
+            .unwrap()
+            .with_starting(Duration::ZERO);
         let egress = EgressConfig {
             allowlist: crate::EgressAllowlist::new(&allowlist),
             grants: vec![destination.clone(), nowhere.clone()],
@@ -4163,7 +4167,11 @@ mod gate_scope_tests {
         let refusing = crate::test_port::RefusingPort::new();
         let destination = format!("localhost:{}", refusing.addr().port());
         let allowlist = format!("local-keyless:{destination}");
-        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        // A call nothing answers fails at once here: the wait for a server
+        // that's starting has its own test.
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>)
+            .unwrap()
+            .with_starting(Duration::ZERO);
         let egress = EgressConfig {
             allowlist: crate::EgressAllowlist::new(&allowlist),
             grants: vec![destination.clone()],
@@ -4263,7 +4271,11 @@ mod gate_scope_tests {
         let local = format!("localhost:{}", refusing.addr().port());
         let openai = String::from("api.openai.com:443");
         let allowlist = format!("local-keyless:{local}");
-        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        // A call nothing answers fails at once here: the wait for a server
+        // that's starting has its own test.
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>)
+            .unwrap()
+            .with_starting(Duration::ZERO);
         let egress = EgressConfig {
             allowlist: crate::EgressAllowlist::new(&allowlist),
             grants: vec![local.clone(), openai.clone()],
@@ -4865,7 +4877,11 @@ mod gate_scope_tests {
         let local = format!("localhost:{}", refusing.addr().port());
         let openai = String::from("api.openai.com:443");
         let allowlist = format!("local-keyless:{local}");
-        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>).unwrap();
+        // A call nothing answers fails at once here: the wait for a server
+        // that's starting has its own test.
+        let proxy = Proxy::new(&allowlist, |_: &str| None::<Zeroizing<Vec<u8>>>)
+            .unwrap()
+            .with_starting(Duration::ZERO);
         let egress = EgressConfig {
             allowlist: crate::EgressAllowlist::new(&allowlist),
             grants: vec![local.clone(), openai.clone()],

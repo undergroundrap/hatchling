@@ -115,19 +115,10 @@ const UNCOMPRESSED_ONLY: [&str; 2] = ["accept-encoding", "te"];
 /// A `POST` sent whole is said to `progress` as 0, before a byte of its
 /// answer is read; then a streamed reply's count of events, as it's read
 /// ([`read_watched`]).
+///
+/// A server that takes no connection yet is waited for, up to `starting`
+/// ([`connect_starting`]).
 pub(crate) fn forward(
-    pinned: &[SocketAddr],
-    request: &EgressRequest,
-    credential: Option<&[u8]>,
-    cut: &crate::Cut,
-    progress: &dyn Fn(u64),
-) -> Result<EgressResponse> {
-    forward_waiting(pinned, request, credential, cut, progress, STARTING)
-}
-
-/// [`forward`], waiting up to `starting` for a server that takes no
-/// connection yet ([`connect_starting`]).
-fn forward_waiting(
     pinned: &[SocketAddr],
     request: &EgressRequest,
     credential: Option<&[u8]>,
@@ -683,7 +674,7 @@ pub(crate) mod tests {
         request: &EgressRequest,
         credential: Option<&[u8]>,
     ) -> Result<EgressResponse> {
-        forward_waiting(
+        super::forward(
             pinned,
             request,
             credential,
@@ -746,7 +737,7 @@ pub(crate) mod tests {
         let said = std::cell::RefCell::new(Vec::new());
         let told = |events: u64| said.borrow_mut().push(events);
         assert!(matches!(
-            super::forward(&[live], &request, None, &cut, &told),
+            super::forward(&[live], &request, None, &cut, &told, STARTING),
             Err(Error::UpstreamFailed)
         ));
         // It was sent whole before its cut, and said so (WO-066).
@@ -768,7 +759,7 @@ pub(crate) mod tests {
         listener.set_nonblocking(true).unwrap();
         let live = listener.local_addr().unwrap();
         assert!(matches!(
-            super::forward(&[live], &request, None, &cut, &told),
+            super::forward(&[live], &request, None, &cut, &told, STARTING),
             Err(Error::UpstreamFailed)
         ));
         assert!(
@@ -1561,41 +1552,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// A local model's server that starts listening only after the run
-    /// asked is waited for, and answers (#539): the first chat after its
-    /// server started failed while the server wasn't listening yet.
-    #[test]
-    fn a_server_that_starts_listening_late_is_waited_for() {
-        let (socket, addr) = held_dead();
-        let server = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1200));
-            rustix::net::listen(&socket, 1).unwrap();
-            let listener = TcpListener::from(socket);
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut head = Vec::new();
-            let mut byte = [0_u8; 1];
-            while !head.ends_with(b"\r\n\r\n") {
-                stream.read_exact(&mut byte).unwrap();
-                head.extend_from_slice(&byte);
-            }
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                .unwrap();
-        });
-        let asked = std::time::Instant::now();
-        let reply = super::forward(
-            &[addr],
-            &request("GET", &[], b""),
-            None,
-            &crate::Cut::default(),
-            &|_| {},
-        )
-        .unwrap();
-        assert_eq!((reply.status, reply.body.as_slice()), (200, &b"ok"[..]));
-        assert!(asked.elapsed() >= Duration::from_millis(1000));
-        server.join().unwrap();
-    }
-
     /// The wait for a starting server ends at its bound, and at once on a
     /// cut, with nothing reached.
     #[test]
@@ -1643,7 +1599,14 @@ pub(crate) mod tests {
         let cut = crate::Cut::default();
         cut.cut();
         assert!(matches!(
-            super::forward(&[addr], &request("GET", &[], b""), None, &cut, &|_| {}),
+            super::forward(
+                &[addr],
+                &request("GET", &[], b""),
+                None,
+                &cut,
+                &|_| {},
+                STARTING
+            ),
             Err(Error::UpstreamFailed)
         ));
         assert!(

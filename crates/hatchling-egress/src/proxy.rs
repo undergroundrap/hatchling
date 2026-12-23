@@ -146,6 +146,9 @@ pub struct Proxy<F> {
     credential_fetcher: F,
     /// The HTTPS client and its one root store.
     tls: TlsClient,
+    /// How long a forward waits for a local model's server that takes no
+    /// connection yet (#539).
+    starting: std::time::Duration,
 }
 
 impl<F> Proxy<F>
@@ -190,6 +193,7 @@ where
             allowlist,
             credential_fetcher,
             tls,
+            starting: crate::local::STARTING,
         })
     }
 
@@ -204,6 +208,16 @@ where
     #[must_use]
     pub fn with_tls(self, tls: TlsClient) -> Self {
         Self { tls, ..self }
+    }
+
+    /// The proxy, waiting up to `starting` for a local model's server that
+    /// takes no connection yet, in place of [`crate::local::STARTING`].
+    ///
+    /// For tests, the broker's too, of a call that fails as nothing answers
+    /// it. Hatchling itself never sets it.
+    #[must_use]
+    pub fn with_starting(self, starting: std::time::Duration) -> Self {
+        Self { starting, ..self }
     }
 
     /// Mints a surrogate for the given peer uid and destination.
@@ -354,7 +368,14 @@ where
         // anything else over HTTPS.
         let credential = credential.as_deref().map(Vec::as_slice);
         let mut response = if let Some(local) = local {
-            crate::local::forward(local.addrs(), request, credential, cut, progress)?
+            crate::local::forward(
+                local.addrs(),
+                request,
+                credential,
+                cut,
+                progress,
+                self.starting,
+            )?
         } else {
             let pinned = self
                 .allowlist
@@ -1413,12 +1434,45 @@ mod tests {
         }
         assert_eq!(lookups.load(std::sync::atomic::Ordering::SeqCst), 2);
         // A credential present but unreachable fails upstream, not denied.
-        let keyed = local_proxy(&format!("local:localhost:{dead}"), b"k", &lookups);
+        // The wait for a server that's starting has its own test.
+        let keyed = local_proxy(&format!("local:localhost:{dead}"), b"k", &lookups)
+            .with_starting(std::time::Duration::ZERO);
         let destination = format!("localhost:{dead}");
         assert!(matches!(
             keyed.forward(1000, &get(&keyed, &destination)),
             Err(Error::UpstreamFailed)
         ));
+    }
+
+    /// A local model's server that starts listening only after the run
+    /// asked is waited for, and answers (#539): the first chat after its
+    /// server started failed while the server wasn't listening yet. A proxy
+    /// as the broker makes it waits 30 seconds.
+    #[test]
+    fn a_server_that_starts_listening_late_is_waited_for() {
+        use std::io::{Read as _, Write as _};
+        let (socket, addr) = crate::local::tests::held_dead();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            rustix::net::listen(&socket, 1).unwrap();
+            let listener = std::net::TcpListener::from(socket);
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                head.extend_from_slice(&byte);
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+        });
+        let destination = format!("localhost:{}", addr.port());
+        let proxy = Proxy::new(&format!("local-keyless:{destination}"), |_: &str| None).unwrap();
+        assert_eq!(proxy.starting, std::time::Duration::from_secs(30));
+        let reply = proxy.forward(1000, &get(&proxy, &destination)).unwrap();
+        assert_eq!((reply.status, reply.body.as_slice()), (200, &b"ok"[..]));
+        server.join().unwrap();
     }
 
     #[test]
