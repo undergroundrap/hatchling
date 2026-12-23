@@ -60,7 +60,7 @@ globalThis.HTMLDetailsElement = class extends FakeElement {
 globalThis.innerWidth = 1200;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.matchMedia = query => ({ matches: /pointer: coarse/u.test(query) && isTouch });
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => byId.get(id) ?? null, querySelector: sought => byId.get(sought) ?? null, querySelectorAll: () => page === null ? [] : findAll(page, element => element.dataset.answers !== undefined), activeElement: null, body: null, addEventListener() { } };
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => byId.get(id) ?? null, querySelector: sought => byId.get(sought) ?? null, elementFromPoint: () => null, querySelectorAll: sought => page === null || sought !== '[data-answers]' ? [] : findAll(page, element => element.dataset.answers !== undefined), activeElement: null, body: null, addEventListener() { } };
 const { handKeyboardOn, replacePreservingFocus } = await import('../../dist/app/components/dom.js');
 const { listFailed, listUnread, loadingEnded } = await import('../../dist/app/components/content-state.js');
 const { connectionSeen } = await import('../../dist/app/features/connection/standing.js');
@@ -373,9 +373,15 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
         constructor(look) { this.look = look; }
         observe(node) { observed.push([node, this.look]); }
     };
+    // Nothing is said to who listens for what moves the answers.
+    globalThis.MutationObserver = class {
+        observe() { }
+    };
+    globalThis.window = { addEventListener() { } };
     const root = renderTaskApprovalQueue(dock({ id: 'long', revision: 3 }));
     assert.equal(root.getAttribute('data-scroll'), 'approval-3-long', 'another revision starts at its top');
-    delete globalThis.ResizeObserver;
+    for (const name of ['ResizeObserver', 'MutationObserver', 'window'])
+        delete globalThis[name];
     const [card] = findAll(root, element => /\btask-approval-card\b/u.test(element.getAttribute('class') ?? ''));
     const foot = card.childNodes.at(-1), more = byIdIn(foot, 'more-of-task-approval');
     const goes = () => [!more.hidden, foot.names.has('has-room'), foot.names.has('has-more')];
