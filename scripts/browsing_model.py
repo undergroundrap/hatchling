@@ -17,8 +17,8 @@ sign-in the owner kept for it (browser_sign_in, naming the form's fields),
 sends the form, and says whether the site said it was signed in.
 
 Asked MEMORY_TASK (#1352, #1357), it opens the site and reads it until it's
-told the browser stopped, opens the site again as it's told to, and says
-whether that worked.
+told the browser ran out of memory, opens the site again, and says whether
+that worked.
 
 Given a record file, it appends each request's body to it: the test reads
 it for a sign-in's secrets, which no request may carry.
@@ -53,7 +53,8 @@ NOT_SIGNED_IN = "I couldn't sign in:"
 # The task whose browser the test starves of memory, and what its answer says.
 MEMORY_TASK = "Keep reading the site until I say, then tell me how the browser did."
 MEMORY_REASON = "to read it as the owner asked"
-BROWSER_STOPPED = "the browser stopped: open a page to start it again"
+# What the agent is told of a browser that ran out of memory, up to where the advice begins.
+BROWSER_STOPPED = "the computer most likely ran out of memory for the browser and stopped it"
 RESTARTED = "The browser stopped, and opening the site started another."
 NOT_RESTARTED = "I couldn't get the browser back:"
 # What sign_in_site.py's page says once a sign-in was sent.

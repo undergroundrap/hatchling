@@ -223,7 +223,7 @@ function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTM
     ];
     const name = item.kind === 'file' ? item.file.name : item.folder.name;
     const busy = port.downloading(id) && port.downloadProgress() === null ? [h('span', { class: 'muted text-small', role: 'status' }, 'Downloading…')] : [];
-    const common = { selecting, selected, onOpen, actions, className: 'given', openId: `given-open-${id}`, previewId: `given-preview-${id}`, attributes: { 'data-given': id }, openLabel: selecting ? `Choose ${name}` : `Open ${name}`, menuLabel: `Actions for ${name}` };
+    const common = { selecting, selected, onOpen, actions, className: 'given', openId: `given-open-${id}`, previewId: `given-preview-${id}`, attributes: { 'data-given': id, 'data-motion': `given-${id}` }, openLabel: selecting ? `Choose ${name}` : `Open ${name}`, menuLabel: `Actions for ${name}` };
     if (item.kind === 'file') {
         const file: AgentFile = item.file;
         const badge = extensionLabel(file.name) ?? 'FILE';

@@ -60,11 +60,10 @@
 .archive-preview { display: flex; flex-direction: column; gap: 24px; max-width: 640px; margin: 40px auto; }
 /* Toasts use the small top-center acknowledgement from the reference. */
 #toast-root { inset: 14px auto auto 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); align-items: center; }
-.toast { width: max-content; max-width: 100%; padding: 10px 18px 10px 10px; border: 0; border-radius: 40px; background: var(--composer-bg); font-size: calc(14px * var(--ui-scale, 1)); gap: 10px; box-shadow: 0 8px 30px #0003; animation: toast-enter 210ms var(--panel-ease); }
+.toast { width: max-content; max-width: 100%; padding: 10px 18px 10px 10px; border: 0; border-radius: 40px; background: var(--composer-bg); font-size: calc(14px * var(--ui-scale, 1)); gap: 10px; box-shadow: 0 8px 30px #0003; }
 .toast > svg { width: 32px; height: 32px; padding: 6px; border-radius: 50%; background: var(--surface-control); }
 .toast > .icon-button { display: none; }
 .toast:focus-within > .icon-button, .toast:hover > .icon-button { display: inline-flex; }
-@keyframes toast-enter { from { opacity: 0; transform: translateY(-8px) scale(.96); } to { opacity: 1; transform: none; } }
 /* Resizable activity: only inner evidence panes scroll; independent persistent split. */
 .activity-split { grid-template-columns: minmax(0,var(--activity-nav-width, 340px)) 6px minmax(0,1fr); }
 .activity-divider { background: var(--settings-bg); }

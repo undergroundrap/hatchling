@@ -6,6 +6,7 @@ import { ContentLoading } from './content-loading.js';
 import { whenBackInView } from './back-in-view.js';
 import { openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
+import { leave, PageMotion } from './page-motion.js';
 import { ApprovalReview } from '../features/approvals/review.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
 import type { CodePort } from '../session/codes.js';
@@ -133,6 +134,7 @@ export class App implements AppContext {
     private readonly drafts = new ComposerDrafts();
     private readQueued = false;
     /** What the broker changes is drawn at the next frame, once (#528); what the owner does, at once. */
+    private motion: PageMotion | undefined;
     private readonly frame = new FrameDraw(() => this.render(), window);
     private readonly colorScheme = window.matchMedia('(prefers-color-scheme: light)');
     private lastViewportWidth = window.innerWidth;
@@ -331,6 +333,8 @@ export class App implements AppContext {
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
+        const motion = this.motion ??= new PageMotion(this.root);
+        const seen = motion.look();
         replacePreservingFocus(this.root, shell);
         // The agent's profile is the same one, moved to the new page, and loses the keyboard on the way.
         if (active instanceof HTMLElement && document.activeElement === document.body && this.root.contains(active))
@@ -373,6 +377,8 @@ export class App implements AppContext {
             this.chatSize?.disconnect();
             this.chatSize?.observe(stream);
         }
+        // Once everything is where it stays.
+        motion.move(seen);
         const contextBody = this.root.querySelector<HTMLElement>('.context-body');
         if (contextBody)
             contextBody.scrollTop = this.ui.contextScroll.get(this.ui.contextTab) ?? 0;
@@ -442,9 +448,9 @@ export class App implements AppContext {
     toast = (message: string, error = false): void => {
         if (!message)
             return;
-        const toast = h('div', { class: `toast ${error ? 'error' : ''}`, role: error ? 'alert' : 'status' }, icon(error ? 'warning' : 'check', 20), h('span', {}, message), iconButton('close', 'Dismiss notification', () => toast.remove()));
+        const toast = h('div', { class: `toast ${error ? 'error' : ''}`, role: error ? 'alert' : 'status' }, icon(error ? 'warning' : 'check', 20), h('span', {}, message), iconButton('close', 'Dismiss notification', () => leave(toast)));
         this.toastRoot.append(toast);
-        window.setTimeout(() => toast.remove(), error ? 9000 : 4800);
+        window.setTimeout(() => leave(toast), error ? 9000 : 4800);
     };
     openSettings = (tab?: string): void => { openSettings(this, tab); };
     openArtifact = (id: string): void => {
