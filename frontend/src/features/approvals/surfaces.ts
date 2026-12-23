@@ -105,7 +105,7 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
     const parts = [...foot.children].filter(part => part instanceof HTMLElement);
     const height = (): number => parts.reduce((sum, part) => sum + part.offsetHeight, 0);
     /** What lies over the words, at the foot of what's in sight. */
-    const over = (): number => more.offsetHeight + (dock.classList.contains('is-tight') ? 0 : height());
+    const over = (): number => (dock.classList.contains('is-tight') ? more : foot).offsetHeight;
     const goOn = (): void => {
         const seen = dock.scrollTop + dock.clientHeight, end = dock.scrollHeight;
         let next = Math.min(end, seen + Math.max(MORE, dock.clientHeight - over() - MORE));

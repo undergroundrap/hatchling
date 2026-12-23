@@ -387,13 +387,15 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     const [actions] = findAll(foot, element => element.getAttribute('class') === 'task-approval-actions');
     actions.offsetHeight = 60;
     more.offsetHeight = 30;
+    // With the room around them: what's among the words was left 2 px behind it, counted without.
+    foot.offsetHeight = 100;
     const over = {};
     root.style.setProperty = (name, value) => { over[name] = value; };
     look();
-    assert.deepEqual([goes(), root.names.has('is-tight'), over], [[true, true, true], false, { '--approval-over': '90px' }]);
+    assert.deepEqual([goes(), root.names.has('is-tight'), over], [[true, true, true], false, { '--approval-over': '100px' }]);
     more.focus();
     press(more);
-    assert.equal(root.scrollTop, 178, 'as much as can be seen above the answers, but a line');
+    assert.equal(root.scrollTop, 168, 'as much as can be seen above the answers, but a line');
     root.scrollTop = 200;
     root.listeners.get('scroll')();
     assert.deepEqual(goes(), [true, true, false], 'at the end its room is kept, so nothing comes where it stood');
