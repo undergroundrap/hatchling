@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import threading
 import unittest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[2]
 MADE = 'const disposeAgentControl'
@@ -390,6 +390,7 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_183_a_long_chat_draws_only_what_is_near_and_holds_its_place(self):
         # A redraw made every message anew: 3.3 seconds for 1,500 of them (#1407).
+        self.open()
         self.page.evaluate("""() => {
             const app = window.__app, all = app.adapter.state.messages, one = all.find(message => message.kind === 'text');
             app.navigate('chat', 'main');
