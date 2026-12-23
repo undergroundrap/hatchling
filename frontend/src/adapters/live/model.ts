@@ -1,6 +1,7 @@
 // The model Hatchling uses, read when the connection opens and whenever the owner
 // refreshes it, and chosen by the owner: answered with the model as it then
 // stands. Only the broker says what the server has; this app never guesses.
+import { refusalOf } from '../../session/refusal.js';
 import type { LiveClient, Refusal } from './client.js';
 import type { ModelServer as WireServer, ModelState as WireModel } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
@@ -73,7 +74,7 @@ export class LiveModel implements ModelPort {
         else if (reply.result.result === 'model')
             this.#state = { kind: 'read', model: modelOf(reply.result.model) };
         else
-            this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? REFUSED : UNEXPECTED };
+            this.#state = reply.result.result === 'refused' ? { kind: 'failed', detail: REFUSED, refused: refusalOf(reply.result.reason) } : { kind: 'failed', detail: UNEXPECTED };
         this.#changed();
     }
     async choose(name: string | null): Promise<CommandResult> {

@@ -55,8 +55,8 @@ OUT_OF_MEMORY = "There wasn't enough memory for the browser, so your computer st
 SIGN_IN_USER = f"zoe-{secrets.token_urlsafe(18)}@hatchling-end-to-end.invalid"
 SIGN_IN_PASSWORD = f"pw-{secrets.token_urlsafe(24)}"
 CANARIES = (SIGN_IN_USER.encode(), SIGN_IN_PASSWORD.encode())
-# The site the agent's browser visits, as the broker names it.
-SITE = BROWSER_URL.removeprefix("https://").rstrip("/") + ":443"
+# The site the agent's browser visits, as the app names it: without https's own port.
+SITE = BROWSER_URL.removeprefix("https://").rstrip("/")
 TOKEN_FRAGMENT = "#hatchling-ui="
 STEP_TIMEOUT_MS = 90_000
 ANSWER_TIMEOUT_MS = 180_000

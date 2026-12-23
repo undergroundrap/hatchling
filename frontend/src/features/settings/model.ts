@@ -8,6 +8,7 @@ import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { button, field, selectField } from '../../components/ui.js';
 import { hostOf, onThisMachine, REASONING, THINKING, whereShort } from '../../session/model.js';
+import { NOT_READ } from './general-standing.js';
 import type { ModelPort, ModelServerView, ModelView, Reasoning } from '../../session/model.js';
 /** The model runs call: the owner's choice, else the installed one. */
 export function inUse(model: ModelView): string | null {
@@ -86,7 +87,7 @@ function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: (
         void port.chooseReasoning(reasoning === model.reasoningConfigured ? null : reasoning).then(said);
     });
     const back = model.reasoningChosen === null ? [] : [h('div', { class: 'feed-prompt-actions' }, button('Back to Hatchling’s setting', () => { void port.chooseReasoning(null).then(said); }, { variant: 'link' }))];
-    return h('div', { class: 'stack model-thinking' }, h('p', { class: 'model-facts' }, thinkingLine(model)), form, h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, THINKING_NOTE), ...back));
+    return h('div', { class: 'model-thinking' }, form, h('div', { class: 'model-foot' }, h('div', { class: 'model-hint' }, h('p', {}, thinkingLine(model)), h('details', { class: 'more-said' }, h('summary', {}, 'What a level changes'), h('p', {}, THINKING_NOTE))), ...back));
 }
 /** What switching to `other` asks the owner first: a title, and what changes. */
 export function switchAsk(other: ModelServerView): {
@@ -119,15 +120,15 @@ function otherServers(ctx: AppContext, port: ModelPort, model: ModelView, refres
     const titleOf = (server: ModelServerView): string => serverTitle(model, server);
     const rows = otherServersOf(model).map((server) => {
         const ask = switchAsk(server);
-        return h('div', { class: 'stack' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), h('div', { class: 'feed-prompt-actions' }, button(`Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
+        return h('div', { class: 'model-server' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), button(`Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
             // To the server where the dialog said the words go, and only there.
             void port.switchServer(server.label, server.endpoint).then((result) => {
                 ctx.toast(result.message, !result.ok);
                 refresh();
             });
-        }, { label: 'Switch' }))));
+        }, { label: 'Switch' })));
     });
-    return h('div', { class: 'stack model-switch' }, h('p', {}, 'Also set up. You don’t have to pick one for good: switch whenever the work calls for it.'), ...rows);
+    return h('div', { class: 'model-switch' }, h('p', { class: 'model-facts' }, 'Also set up. You don’t have to pick one for good: switch whenever the work calls for it.'), ...rows);
 }
 /** The choice: the server's models when it lists them, else a model's id to type. */
 function chooser(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void): HTMLElement {
@@ -151,18 +152,23 @@ function chooser(ctx: AppContext, port: ModelPort, model: ModelView, refresh: ()
     });
     return form;
 }
-/** The Model section, from what `ctx`'s model port last read; `refresh` draws Settings again. */
-export function liveModel(ctx: AppContext, refresh: () => void): HTMLElement {
+/** The Model section, from what `ctx`'s model port last read; `refresh` draws Settings again. `quiet` when the page already says why it isn't read. */
+export function liveModel(ctx: AppContext, refresh: () => void, quiet = false): HTMLElement {
     const port = ctx.model;
     const state = port?.current();
     const group = h('div', { class: 'settings-group model-group' });
-    if (!port || state === undefined || state.kind === 'unread')
+    if (quiet)
+        group.append(h('p', { class: 'muted' }, NOT_READ));
+    else if (!port || state === undefined || state.kind === 'unread')
         group.append(h('p', {}, 'Reading your model…'));
     else if (state.kind === 'failed')
         group.append(h('p', {}, `Hatchling couldn’t read the model: ${state.detail}`));
+    else if (state.model.endpoint === null)
+        // No server to ask, so nothing to choose from: only the commands over this section help.
+        group.append(h('span', { class: 'row-title' }, 'No model is set'), h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, 'Set one up with a command above, then refresh.'), h('div', { class: 'feed-prompt-actions' }, button('Refresh', () => { void port.refresh().then(refresh); }))));
     else {
         const model = state.model;
-        group.append(h('div', { class: 'model-head' }, h('span', { class: 'row-title' }, inUse(model) ?? 'No model is set'), ...(model.endpoint === null ? [] : [h('code', { class: 'model-endpoint' }, model.endpoint)])), h('p', { class: 'model-facts' }, `${sourceLine(model)} ${whereLine(model)} ${fitLine(model)}`), chooser(ctx, port, model, refresh));
+        group.append(h('div', { class: 'model-head' }, h('span', { class: 'row-title' }, inUse(model) ?? 'No model is set'), h('code', { class: 'model-endpoint' }, state.model.endpoint)), h('p', { class: 'model-facts' }, inUse(model) === null ? whereLine(model) : `${sourceLine(model)} ${whereLine(model)} ${fitLine(model)}`), chooser(ctx, port, model, refresh));
         const hint = h('p', { class: 'model-hint' }, model.available === null
             ? 'Its server doesn’t list its models here: type the id it gives the model.'
             : 'These are the models on its server. To add one, fetch it there (for Ollama, ollama pull), then refresh.');
@@ -177,7 +183,7 @@ export function liveModel(ctx: AppContext, refresh: () => void): HTMLElement {
         group.append(h('div', { class: 'model-foot' }, hint, actions));
         // How hard it thinks is chosen for a model on a server: with none set,
         // there's nothing to choose it for.
-        if (model.endpoint !== null && inUse(model) !== null)
+        if (inUse(model) !== null)
             group.append(thinking(ctx, port, model, refresh));
         // Every server, when there's more than one to switch between.
         if (model.servers.length > 0)

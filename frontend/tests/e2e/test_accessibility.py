@@ -50,6 +50,8 @@ CLEAR = """([wide]) => {
     app.adapter.call = undefined;
     app.adapter.setup = undefined;
     app.adapter.memoryDetails = undefined;
+    app.adapter.model = undefined;
+    app.adapter.usage = undefined;
     app.adapter.inbox = undefined;
     app.adapter.agentFiles = undefined;
     app.adapter.attention = undefined;
@@ -95,6 +97,20 @@ KEEPS = CONNECTED + """
         forgotten: () => ({ kind: 'read', entries: Array.from({ length: keeps.forgotten }, (_, place) => ({ id: `user/f${place}`, body: 'Their cat is Biscuit.', date: 'Forgotten Dec 20, 2026.' })) }),
         readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n' }), saveDocument: async (text, version, confirm) => { keeps.asked.push([text, confirm]); const counts = { kept: text.split('\\n').filter(line => line.startsWith('- ')).length - 1, changed: 0, forgotten: 0 }; return confirm ? { kind: 'saved', ...counts, text, version: 'v2' } : { kind: 'would', ...counts }; } };
 """
+# General in Settings: what the model, memory, the pause and usage read as, which a test changes. `__asked` is what was asked for again.
+GENERAL = CONNECTED + """
+    const spent = { today: 54000, month: 900000, monthOf: '2026-12', costToday: 120000, costMonth: 2400000 }, day = place => ({ date: `2026-12-${23 - place}`, calls: 12, inputTokens: 48000, outputTokens: 6000, unreported: 0, cachedTokens: 9000, costMicroUsd: 120000 });
+    const served = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'gemma4:12b', chosen: null, available: ['gemma4:12b', 'qwen3.5:9b'], window: 32768, size: 8.1e9, onCpu: 0, other: null, switched: false, servers: [{ label: 'first', endpoint: 'http://127.0.0.1:11434/v1', name: 'gemma4:12b' }, { label: 'other', endpoint: 'https://openrouter.ai/api/v1', name: 'z-ai/glm-5.4' }], server: 'first', reasoningConfigured: 'provider-default', reasoningChosen: null };
+    const general = window.__general = { mode: 'automatic', listed: 'read', refused: null, model: { kind: 'read', model: served }, setup: app.adapter.setup.current(),
+        usage: { kind: 'read', usage: { counted: true, days: Array.from({ length: 7 }, (_, place) => day(place)), models: [], limits: { daily: 500000, monthly: null, dailySpend: null, monthlySpend: 100000000 }, spent, pricesOf: '2026-12-01', limitsUnread: false, spentUnread: false } } };
+    window.__asked = [];
+    const port = name => ({ current: () => general[name], refresh: async () => { window.__asked.push(name); } });
+    app.adapter.model = port('model');
+    app.adapter.usage = { ...port('usage'), context: () => null };
+    Object.assign(app.adapter.setup, port('setup'));
+    app.adapter.memoryDetails = { newest: () => null, of: () => undefined, mode: () => general.mode, listed: () => general.listed, refused: () => general.refused, loop: () => ({ kind: 'off' }), opened: async () => {}, retry: async () => { window.__asked.push('memory'); } };
+    const refuse = refused => { const failed = { kind: 'failed', detail: 'It may not be read.', refused }; Object.assign(general, { mode: 'unread', listed: 'failed', refused, model: failed, setup: failed, usage: failed }); };
+"""
 # What waits for the owner, and what happened: a stand-in's, by the names the app gives them.
 WAITS = CONNECTED + """
     const at = hours => new Date(Date.now() - hours * 3600000).toISOString();
@@ -102,6 +118,13 @@ WAITS = CONNECTED + """
     app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, shownElsewhere: () => false, waiting: () => true, isNew: item => item.id === 'h1',
         items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
 """
+# What's under 44 px high to a finger in Settings: a press 21 px over or under its middle doesn't reach it.
+SMALL = """() => [...document.querySelectorAll('.settings-dialog :is(button, select, input, summary)')].filter(node => node.checkVisibility() && node.closest('.settings-nav > button') === null).filter(node => {
+    const target = node.closest('label.toggle-row') ?? node;
+    target.scrollIntoView({ block: 'center' });
+    const box = target.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
+    return [-21, 21].some(by => { const there = document.elementFromPoint(x, y + by); return there === null || !(target.contains(there) || there.contains(target) && there.localName === 'label'); });
+}).map(node => node.id || node.ariaLabel || node.textContent)"""
 # A long import, seen before it's added: many memories, one of many paragraphs, one kept already.
 LONG_IMPORT = """
     app.openSettings('data'); document.querySelector('#data-import').click();
@@ -218,6 +241,15 @@ STATES = {
         ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    'connected, general, all of it read': GENERAL + "app.openSettings('general');",
+    'connected, general, the end': GENERAL + "app.openSettings('general'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
+    'connected, general, what a level and being away mean': GENERAL + "app.openSettings('general'); document.querySelectorAll('.more-said').forEach(more => { more.open = true; });",
+    'connected, general, none of it may be read': GENERAL + "refuse('may-not'); app.openSettings('general');",
+    'connected, general, no model yet': GENERAL + "general.model = { kind: 'read', model: { ...served, endpoint: null, configured: null, servers: [], available: null } }; app.openSettings('general');",
+    'connected, general, not connected any more': GENERAL + LOST + "app.openSettings('general');",
+    'connected, general, never read and not connected': GENERAL + LOST + "refuse(undefined); app.openSettings('general');",
+    **{f'connected, general, {name}': GENERAL + f"app.openSettings('general'); document.querySelector('#{row}').click();" for name, row in (('adding a model', 'open-add-model'), ('security keys', 'open-vault-keys'), ('usage and limits', 'open-usage'))},
+    'connected, your security, security keys': GENERAL + "app.openSettings('security'); document.querySelector('#open-vault-keys').click();",
     'connected, notifications, with things that wait': WAITS + "app.navigate('notifications');",
     'connected, notifications, with a title that goes on and on': WAITS + "const [held] = app.adapter.attention.items(); app.adapter.attention.items = () => [{ ...held, title: 'Look at the plan and say what is next. '.repeat(100) }, { ...held, id: 'held:s2' }]; app.navigate('notifications');",
     'connected, notifications, not connected any more': WAITS + LOST + "app.navigate('notifications');",
@@ -1360,6 +1392,53 @@ class AccessibilityTests(unittest.TestCase):
         self.tab_to('.settings-pane')
         self.page.keyboard.press('End')
         self.page.wait_for_function("() => document.querySelector('.settings-pane').scrollTop > 0")
+
+    def test_a_place_in_general_gives_the_keyboard_back_to_its_row(self):
+        for width, height in ((1280, 900), (390, 812)):
+            self.open(width, height)
+            self.reach('connected, general, all of it read', width > 800)
+            for section, row, title in (('general', 'open-usage', 'Usage and limits'), ('general', 'open-add-model', 'Add a model'), ('general', 'open-vault-keys', 'Security keys'), ('security', 'open-vault-keys', 'Security keys')):
+                self.page.evaluate("section => { window.__app.dialogs.closeAll(); window.__app.openSettings(section); }", section)
+                self.page.evaluate("row => { const control = document.getElementById(row); control.scrollIntoView({ block: 'center' }); control.focus({ preventScroll: true }); }", row)
+                top = self.page.evaluate("() => document.querySelector('.settings-pane').scrollTop")
+                self.page.keyboard.press('Enter')
+                self.assertEqual(self.page.evaluate("() => document.activeElement.localName + ' ' + document.activeElement.textContent"), f'h2 {title}')
+                self.assertTrue(self.page.evaluate("() => document.activeElement.checkVisibility()"))
+                self.page.keyboard.press('Shift+Tab')
+                self.page.keyboard.press('Enter')
+                self.page.wait_for_function('row => document.activeElement.id === row', arg=row)
+                self.assertEqual(self.page.evaluate("() => document.querySelector('.settings-pane').scrollTop"), top, f'{section}, {row}')
+
+    def test_general_says_what_changes_and_keeps_what_is_being_written(self):
+        self.open(1280, 900)
+        self.reach('connected, general, none of it may be read')
+        said = "() => document.querySelector('.settings-pane').textContent"
+        self.assertEqual(self.page.evaluate(said).count('couldn’t be read'), 1)
+        # Read once it's asked for again, the note goes and the keyboard stays on the page.
+        self.page.evaluate("""() => {
+            const general = window.__general, now = general.usage;
+            for (const name of ['model', 'setup', 'usage'])
+                window.__app.adapter[name].refresh = async () => { if (name === 'usage') { Object.assign(general, { mode: 'ask', model: { kind: 'unread' }, setup: { kind: 'unread' }, usage: { kind: 'unread' } }); void window.__app.run({ type: 'settings.telemetry', value: false }, true); } };
+            document.querySelector('#retry-general-0').focus();
+        }""")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#retry-general-0') === null && document.querySelector('.settings-pane').textContent.includes('Reading your model')")
+        self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'settings-pane')
+        # What the owner is writing isn't drawn over, and the change shows once they're done.
+        self.reach('connected, general, usage and limits')
+        self.page.locator('#field-daily').fill('750K')
+        self.page.evaluate("() => { window.__general.model = { kind: 'unread' }; void window.__app.run({ type: 'settings.telemetry', value: false }, true); }")
+        self.page.wait_for_timeout(100)
+        self.assertEqual(self.page.locator('#field-daily').input_value(), '750K')
+        self.page.locator('.settings-back').click()
+        self.page.wait_for_function("() => document.querySelector('.settings-pane').textContent.includes('Reading your model')")
+
+    def test_general_on_a_phone_is_for_fingers(self):
+        self.open(390, 812)
+        for state in ('all of it read', 'none of it may be read', 'no model yet', 'not connected any more', 'adding a model', 'security keys', 'usage and limits'):
+            self.reach(f'connected, general, {state}', False)
+            self.assertEqual(self.page.evaluate(SMALL), [], state)
+            self.assertEqual(self.page.evaluate("() => { const pane = document.querySelector('.settings-pane'); return [pane.scrollWidth - pane.clientWidth, document.documentElement.scrollWidth - innerWidth]; }"), [0, 0], state)
 
     def test_what_is_kept_changes_under_a_button_held_down(self):
         self.open()

@@ -66,7 +66,7 @@ test('the model is read once each time the connection opens, and on refresh', as
     await live.refresh();
     assert.deepEqual(live.current(), { kind: 'failed', detail: 'Not connected.' });
     await live.refresh();
-    assert.deepEqual(live.current(), { kind: 'failed', detail: 'This connection may not read the model.' });
+    assert.deepEqual(live.current(), { kind: 'failed', detail: 'This connection may not read the model.', refused: 'may-not' });
     await live.refresh();
     assert.deepEqual(live.current(), { kind: 'failed', detail: 'Hatchling answered with something else.' });
     assert.equal(changes(), 5);

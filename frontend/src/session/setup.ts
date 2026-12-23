@@ -2,6 +2,7 @@
 // and what's left. Everything here is a step to take in a terminal the owner
 // opened: a PIN, a key or a backup code never passes through this app, so an
 // agent or a stolen app address can't reach one.
+import type { ReadRefusal } from './refusal.js';
 import { AUTHENTICATOR_COMMAND, MODEL_COMMANDS, BACKUP_COMMAND, onWindows, PROTECT_COMMAND } from './data-commands.js';
 import type { DataCommand } from './data-commands.js';
 import { whereShort } from './model.js';
@@ -87,6 +88,8 @@ export type SetupState = {
 } | {
     readonly kind: 'failed';
     readonly detail: string;
+    /** Set when Hatchling answered, and refused. */
+    readonly refused?: ReadRefusal;
 } | {
     readonly kind: 'read';
     readonly setup: SetupView;

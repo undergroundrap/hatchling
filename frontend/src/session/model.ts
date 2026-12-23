@@ -2,6 +2,7 @@
 // from in Settings. The servers, where the owner's words go, are the operator's
 // to set up: when they set up two, a local one and a hosted one say, the owner
 // switches between them here.
+import type { ReadRefusal } from './refusal.js';
 import type { CommandResult } from '../protocol/models.js';
 /** The model, as the broker last said. */
 export interface ModelView {
@@ -60,6 +61,8 @@ export type ModelState = {
 } | {
     readonly kind: 'failed';
     readonly detail: string;
+    /** Set when Hatchling answered, and refused. */
+    readonly refused?: ReadRefusal;
 } | {
     readonly kind: 'read';
     readonly model: ModelView;

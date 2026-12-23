@@ -169,6 +169,7 @@ test('what can\'t be read says so, and nothing is made up', async () => {
     client.replies.push(answered({ result: 'refused', reason: 'unavailable' }));
     await port.refresh();
     assert.match(port.current().detail, /hatchling-broker doctor/u);
+    assert.equal(port.current().refused, 'could-not', 'refused, but not for want of a permission');
     client.replies.push(answered({ result: 'model', model: {} }));
     await port.refresh();
     assert.match(port.current().detail, /something else/u);

@@ -3,8 +3,7 @@
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { button } from '../../components/ui.js';
-import { KEY_COMMANDS, modelCommands } from '../../session/data-commands.js';
-import { onWindows } from '../../session/data-commands.js';
+import { KEY_COMMANDS, modelCommands, onWindows } from '../../session/data-commands.js';
 import type { DataCommand } from '../../session/data-commands.js';
 function copyButton(ctx: AppContext, command: string): HTMLElement {
     const copy = (): void => {
@@ -37,14 +36,22 @@ export function commandLine(ctx: AppContext, given: DataCommand): HTMLElement {
 export function commandGroup(ctx: AppContext, title: string, items: readonly DataCommand[]): HTMLElement {
     return h('section', {}, h('h3', { class: 'settings-section-title' }, title), h('div', { class: 'settings-group' }, ...items.map((item) => commandRow(ctx, item))));
 }
-/** Setting Hatchling up: where the model runs, and who can open the vault. */
-export function liveSetup(ctx: AppContext): HTMLElement[] {
-    const checklist = (): void => { ctx.dialogs.closeAll(); ctx.navigate('setup'); };
+/** Where commands to copy are to be run, and who sees what's typed there. */
+function whereToRun(ctx: AppContext): string {
+    return `${onWindowsSetup(ctx) ? 'You don’t need these for everyday use. To protect your vault or make a backup, open the Start menu and type its name. If you want one of these, open PowerShell from the Start menu yourself, paste it there and press Enter. You don’t need Linux or sudo.' : 'Run these in a terminal you opened yourself.'} Anything secret you type there goes to Hatchling, and to nothing else.`;
+}
+/** Setting up a model: the first, or with one in use, more to switch between. `under` says where on this install they're switched. */
+export function modelPlace(ctx: AppContext, under: string): HTMLElement[] {
     const models = modelCommands(ctx.model?.current());
-    return [
-        h('div', { class: 'settings-group' }, h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Setup checklist'), h('p', { class: 'data-description' }, 'What’s done, and what’s left.')), button('Open', checklist, { variant: 'ghost' }))),
-        h('p', { class: 'settings-note' }, `${onWindowsSetup(ctx) ? 'You don’t need these for everyday use. To protect your vault or make a backup, open the Start menu and type its name. If you want one of these, open PowerShell from the Start menu yourself, paste it there and press Enter. You don’t need Linux or sudo.' : 'Run these in a terminal you opened yourself.'} Anything secret you type there goes to Hatchling, and to nothing else. Set up as many models as you like, and switch between them above.`),
-        commandGroup(ctx, models.title, models.commands),
-        commandGroup(ctx, 'Who can open your vault', KEY_COMMANDS),
-    ];
+    return [h('p', { class: 'settings-note' }, `${whereToRun(ctx)} Set up as many models as you like, and switch between them ${under}.`), commandGroup(ctx, models.title, models.commands)];
+}
+/** Who can open the vault, and what to do about a key. */
+export function vaultCommands(ctx: AppContext): HTMLElement[] {
+    return [h('p', { class: 'settings-note' }, whereToRun(ctx)), commandGroup(ctx, 'Who can open your vault', KEY_COMMANDS)];
+}
+/** A row that opens a place of its own. The keyboard comes back to it by `id`. */
+export function placeRow(title: string, said: string, id: string, open: () => void): HTMLElement {
+    const control = button('Open', open, { variant: 'ghost', id });
+    control.setAttribute('aria-label', `Open ${title}`);
+    return h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, title), h('p', { class: 'data-description' }, said)), control);
 }

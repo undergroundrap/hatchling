@@ -9,6 +9,7 @@ import { AWAY_CHOICES, awaySaid, missedNote, pausedNote } from '../session/setup
 import type { AwayAfterView, PauseOutcome, PauseView, SetupPort } from '../session/setup.js';
 import { HIDDEN_TASK } from '../session/attention.js';
 import { withCommands } from '../components/commands.js';
+import { isConnected } from '../features/connection/standing.js';
 /** What pausing holds back, as Settings says it. */
 const SWITCH_HOLDS = 'Schedules, follow-ups and background work wait, and any of them running stops. Your chat still answers.';
 /** What the away pause holds back, as Settings says it, and how the owner's own pause takes its place. */
@@ -110,7 +111,7 @@ function awayChoice(ctx: AppContext, after: AwayAfterView, refresh: () => void):
             document.getElementById('field-away-after')?.focus();
         });
     }, { variant: 'ghost' });
-    return h('div', { class: 'away-choice' }, h('label', { class: 'form-field' }, h('span', {}, label), select), save, h('p', { class: 'data-description', id: 'away-after-says' }, AWAY_SAYS));
+    return h('div', { class: 'away-choice' }, h('label', { class: 'form-field' }, h('span', {}, label), select), save, h('details', { class: 'more-said' }, h('summary', {}, 'What counts as being away'), h('p', { id: 'away-after-says' }, AWAY_SAYS)));
 }
 /** The note every page shows while Hatchling is paused: none while it isn't. */
 export function pauseNote(ctx: AppContext): HTMLElement | null {
@@ -120,8 +121,12 @@ export function pauseNote(ctx: AppContext): HTMLElement | null {
     const copy = h('div', { class: 'setup-notice-copy' }, h('strong', {}, said.title), h('p', {}, said.note));
     return h('section', { class: 'connector-conversation-banner pause-notice', role: 'status', 'aria-label': 'Paused' }, copy, button('Resume', () => { void resumeHatchling(ctx); }, { variant: 'primary' }));
 }
-/** Settings' switch for the pause (WO-070): everything that runs without the owner held back at once, and lifted; `refresh` redraws Settings after. */
-export function pauseSwitch(ctx: AppContext, refresh: () => void): HTMLElement {
+/**
+ * Settings' switch for the pause (WO-070): everything that runs without the
+ * owner held back at once, and lifted; `refresh` redraws Settings after.
+ * `quiet` is what it says instead of why it isn't read, when the page already does.
+ */
+export function pauseSwitch(ctx: AppContext, refresh: () => void, quiet: string | null = null): HTMLElement {
     const setup = ctx.setup?.current();
     let control: HTMLElement;
     if (setup?.kind === 'read' && setup.setup.paused?.by === 'away')
@@ -129,9 +134,11 @@ export function pauseSwitch(ctx: AppContext, refresh: () => void): HTMLElement {
         control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Paused while you were away'), h('p', { class: 'data-description' }, AWAY_SWITCH_HOLDS)), button('Pause everything', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
     else if (setup?.kind === 'read')
         control = toggle('Pause everything that runs without you', pauseOf(ctx) !== null, (on) => { void (on ? pauseHatchling(ctx) : resumeHatchling(ctx)).then(refresh); }, SWITCH_HOLDS);
+    else if (quiet !== null && !isConnected(ctx))
+        control = h('p', { class: 'muted' }, quiet);
     else if (setup?.kind === 'failed')
         // Pausing and resuming don't need what couldn't be read: both stay the owner's.
-        control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Hatchling couldn’t say whether it’s paused'), h('p', { class: 'data-description' }, ...withCommands(`${setup.detail} ${SWITCH_HOLDS}`))), button('Pause', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
+        control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, quiet === null ? 'Hatchling couldn’t say whether it’s paused' : 'Whether it’s paused isn’t known'), h('p', { class: 'data-description' }, ...withCommands(quiet === null ? `${setup.detail} ${SWITCH_HOLDS}` : SWITCH_HOLDS))), button('Pause', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
     else
         control = h('p', {}, 'Reading whether Hatchling is paused…');
     const away = setup?.kind === 'read' && setup.setup.away !== null ? awayChoice(ctx, setup.setup.away, refresh) : null;

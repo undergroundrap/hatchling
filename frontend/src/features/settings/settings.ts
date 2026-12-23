@@ -3,13 +3,14 @@ import { openAgentControls } from '../../automation/bridge.js';
 import { clearDocumentDrafts } from '../library/markdown-editor.js';
 import { icon } from '../../components/icons.js';
 import { generalTab } from './general.js';
+import { generalReads } from './general-standing.js';
 import type { AppContext } from '../../app/context.js';
 import { h, replacePreservingFocus, scrolledByKeyboard, valueOf } from '../../components/dom.js';
 import { button, field, markdown, selectField, textareaField, toggle } from '../../components/ui.js';
 import { channelsTab, devicesTab, settingIcons } from './trust-tabs.js';
 import { connectorsTab, walletTab } from './connections.js';
 import { secureStoreTab } from './credentials.js';
-import { securityTab } from './security.js';
+import { securityTab, VAULT_PLACE } from './security.js';
 import { permissionsTab } from './permissions.js';
 import { skillsTab, watchSkills } from './skills.js';
 import type { SettingsNavigation } from './settings-navigation.js';
@@ -27,9 +28,11 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         detail: string;
         id: string;
         top: number;
+        /** The control that opened it. */
+        from: string;
     }[] = [];
     const rootScroll = new Map<string, number>();
-    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': ctx.state.mode === 'live' ? 'Websites' : "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', ...DATA_TITLES };
+    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': ctx.state.mode === 'live' ? 'Websites' : "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', 'add-model': 'Add a model', 'usage': 'Usage and limits', [VAULT_PLACE]: 'Security keys', ...DATA_TITLES };
     const selectSection = (id: string): void => {
         if (!detail)
             rootScroll.set(active, layout.querySelector('.settings-pane')?.scrollTop ?? 0);
@@ -54,22 +57,43 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
             refresh();
     });
     ref.element.addEventListener('close', stopWatching);
+    // What General and Your security say was read, or couldn't be, changes with
+    // the connection too. Nothing is drawn again under what's being written.
+    let isWriting = false;
+    layout.addEventListener('input', () => { isWriting = true; });
+    const stopReads = watchSkills(ctx.adapter, () => generalReads(ctx), () => {
+        if (!ref.element.isConnected)
+            stopReads();
+        else if ((active === 'general' || active === 'security') && ctx.state.mode === 'live' && !isWriting)
+            refresh();
+    });
+    ref.element.addEventListener('close', stopReads);
     const refresh = (top?: number): void => {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
+        isWriting = false;
         // Where Settings is now, for what comes back after it has moved on.
         const nested: SettingsNavigation = {
             get detail() { return detail; },
             get id() { return detailId; },
             refresh: () => refresh(),
             open: (next, id = '') => {
-                history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0 });
+                history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0, from: document.activeElement?.id ?? '' });
                 detail = next;
                 detailId = id;
                 refresh(0);
                 if (!layout.contains(document.activeElement))
                     layout.querySelector<HTMLElement>('.settings-pane h2')?.focus({ preventScroll: true });
             },
-            back: () => { const previous = history.pop(); detail = previous?.detail ?? ''; detailId = previous?.id ?? ''; refresh(previous?.top ?? 0); requestAnimationFrame(() => layout.querySelector<HTMLElement>('.settings-pane h2')?.focus({ preventScroll: true })); },
+            back: () => {
+                const previous = history.pop();
+                detail = previous?.detail ?? '';
+                detailId = previous?.id ?? '';
+                refresh(previous?.top ?? 0);
+                requestAnimationFrame(() => {
+                    const from = previous?.from ? document.getElementById(previous.from) : null;
+                    (from !== null && layout.contains(from) ? from : layout.querySelector<HTMLElement>('.settings-pane h2'))?.focus({ preventScroll: true });
+                });
+            },
         };
         const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' }, h('h2', { class: 'settings-nav-title' }, 'Settings'), ...sections.map((section) => {
             const node = button(section.title, () => selectSection(section.id), { icon: settingIcons[section.id] ?? 'settings', variant: 'ghost', className: active === section.id ? 'active' : '' });
@@ -105,7 +129,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
                 }, { label: 'Leave workspace' });
             }, { icon: 'logout', variant: 'ghost' })));
         const title = detail === 'skill' ? ctx.state.skills.find(item => item.name === detailId)?.name ?? 'Skill' : detail === 'connector' ? ctx.state.connectors.find(item => item.id === detailId)?.name ?? 'Connector' : detail === 'wallet-provider' ? ctx.state.providers.find(item => item.id === detailId)?.name ?? 'Payment methods' : titles[detail] ?? (active === 'secure' ? 'Secure credentials store' : sections.find(section => section.id === active)?.title ?? 'General');
-        const pane = h('section', { class: 'settings-pane', 'data-scroll': 'settings-pane', 'data-section': active, 'data-detail': detail }, h('div', { class: `settings-pane-heading ${detail ? 'is-nested' : ''}` }, detail ? iconButton('chevron', 'Back in settings', nested.back, 'settings-back') : null, h('h2', { tabindex: -1 }, title)));
+        const pane = h('section', { class: 'settings-pane', id: 'settings-pane', tabindex: -1, 'data-scroll': 'settings-pane', 'data-section': active, 'data-detail': detail }, h('div', { class: `settings-pane-heading ${detail ? 'is-nested' : ''}` }, detail ? iconButton('chevron', 'Back in settings', nested.back, 'settings-back') : null, h('h2', { tabindex: -1 }, title)));
         switch (active) {
             case 'connectors':
                 pane.append(connectorsTab(ctx, nested));
@@ -132,7 +156,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
                 pane.append(ctx.state.mode === 'live' ? liveDataControls(ctx, nested) : dataTab(ctx, () => refresh()));
                 break;
             case 'security':
-                pane.append(securityTab(ctx));
+                pane.append(securityTab(ctx, nested));
                 break;
             case 'help':
                 pane.append(ctx.state.mode === 'live' ? liveHelpTab(ctx) : helpTab(ctx));
@@ -140,10 +164,12 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
             case 'legal':
                 pane.append(ctx.state.mode === 'live' ? liveLegalTab() : legalTab());
                 break;
-            default: pane.append(generalTab(ctx, () => refresh()));
+            default: pane.append(generalTab(ctx, nested));
         }
         if (scrolledByKeyboard(pane))
             pane.setAttribute('aria-label', title);
+        // What goes as it's used hands the keyboard on to this page: the one behind the dialog is out of reach.
+        pane.querySelectorAll<HTMLElement>('[data-focus-next="main"]').forEach(control => { control.dataset['focusNext'] = 'settings-pane'; });
         replacePreservingFocus(layout, nav, pane);
         pane.scrollTop = scroll;
     };
@@ -151,7 +177,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
     // Whether memory is automatic is read as Settings opens (WO-057), and
     // General drawn again once it's said.
     void ctx.memoryDetails?.opened().then(() => {
-        if (ref.element.isConnected && active === 'general' && !detail)
+        if (ref.element.isConnected && active === 'general' && !detail && !isWriting)
             refresh();
     });
     ref.element.addEventListener('keydown', (event) => {

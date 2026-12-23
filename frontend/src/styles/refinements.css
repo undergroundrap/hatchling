@@ -37,6 +37,7 @@
 .settings-nav-bottom { padding-top: 22px; }
 .settings-pane { padding: 24px 24px 32px; min-height: 0; scrollbar-gutter: stable; scroll-padding-block: 24px; overscroll-behavior: contain; }
 .settings-pane[data-section='general'] { padding-top: 54px; }
+.settings-pane[data-section='general']:has(> .is-nested) { padding-top: 24px; }
 .settings-pane > h2 { margin-bottom: 22px; padding-right: 36px; }
 .settings-pane .account-card { margin: 0; }
 .settings-pane .settings-note { padding: 0 2px; }
@@ -244,14 +245,18 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 .model-choice {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: end;
+    align-items: center;
     gap: 10px;
-    margin-top: 14px;
-    padding-top: 14px;
+    margin-top: 12px;
+    padding-top: 12px;
     border-top: 1px solid var(--border-strong);
 }
 
 .model-choice .form-field {
+    display: grid;
+    grid-template-columns: calc(128px * var(--ui-scale, 1)) minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
     min-width: 0;
 }
 
@@ -316,6 +321,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 }
 
 .settings-group .model-choice .button {
+    min-width: calc(112px * var(--ui-scale, 1));
     min-height: 36px;
 }
 
@@ -324,7 +330,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    margin-top: 10px;
+    margin-top: 6px;
 }
 
 .model-hint {
@@ -334,11 +340,44 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     color: var(--muted-on-card);
 }
 
-.model-group .model-thinking,
 .model-group .model-switch {
-    margin-top: 14px;
-    padding-top: 14px;
+    margin-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid var(--border-strong);
+}
+
+/* Each other server, and the switch to it, on a row (WO-066). */
+.model-server {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 16px;
+    margin-top: 8px;
+    font-size: calc(13px * var(--ui-scale, 1));
+}
+
+.model-server > p {
+    flex: 1 1 200px;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+/* What's read once is there to open. */
+.more-said {
+    font-size: calc(12px * var(--ui-scale, 1));
+    line-height: calc(17px * var(--ui-scale, 1));
+    color: var(--muted-on-card);
+}
+
+.more-said > summary {
+    width: fit-content;
+    cursor: pointer;
+}
+
+.more-said > p {
+    margin: 4px 0 0;
 }
 
 .model-foot .feed-prompt-actions {
@@ -357,8 +396,126 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 }
 
 @media (max-width: 520px) {
-    .model-choice {
+    .model-choice,
+    .model-choice .form-field {
         grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.general-section > .settings-group + h3 {
+    margin-top: calc(26px * var(--ui-space, 1));
+}
+
+/* General, connected: what's said of a switch has the width of its card. */
+.general-stack .toggle-row .text-small {
+    max-width: none;
+    font-size: calc(12px * var(--ui-scale, 1));
+    line-height: calc(17px * var(--ui-scale, 1));
+}
+
+.general-stack > .content-state {
+    margin: 0;
+    padding: 0;
+}
+
+.general-stack .settings-group:is(.model-group, .usage-group) > p:only-child {
+    padding-block: 0;
+}
+
+/* After how long away Hatchling pauses itself: its choice and Save on a row, and under them what counts. */
+.away-choice {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border-strong);
+}
+
+.away-choice .form-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 160px);
+    align-items: center;
+    gap: 12px;
+}
+
+.settings-group .away-choice select {
+    max-width: none;
+    min-height: 36px;
+    font-size: calc(13px * var(--ui-scale, 1));
+}
+
+.away-choice > .more-said {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 600px) {
+    /* Each thing to press in Settings' own places is a finger high. A round one keeps its look: its box grows, not its disc. */
+    .settings-pane[data-section='general'] :is(.button, select, input:not([type='checkbox'])),
+    .settings-pane .command-well .button,
+    .settings-pane .data-row .button,
+    .settings-group .model-choice :is(.button, select, input),
+    .settings-group .away-choice select,
+    .settings-nav-mobile select {
+        min-height: var(--control-touch);
+    }
+
+    .more-said > summary {
+        padding-block: 14px;
+    }
+
+    .settings-pane .settings-back.icon-button,
+    .settings-dialog > .dialog-header .icon-button {
+        width: var(--control-touch);
+        height: var(--control-touch);
+        flex-basis: var(--control-touch);
+        padding: 8px;
+        background-clip: content-box;
+    }
+
+    .settings-dialog > .dialog-header {
+        top: 5px;
+        right: 5px;
+    }
+
+    .appearance-mode {
+        width: var(--control-touch);
+        height: var(--control-touch);
+    }
+
+    .settings-group .model-choice select {
+        align-items: center;
+    }
+
+    /* The space around each is part of what's pressed. */
+    .appearance-colors {
+        gap: 0;
+        margin-inline: -10px;
+    }
+
+    .color-swatch {
+        margin: 10.5px;
+        overflow: visible;
+    }
+
+    .color-swatch::before {
+        content: '';
+        position: absolute;
+        inset: -11.5px;
+    }
+
+    /* Its border is the wider one. */
+    .color-swatch.selected::before {
+        inset: -12.5px;
+    }
+
+    .away-choice .form-field {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+
+    .away-choice {
+        align-items: end;
     }
 }
 
@@ -368,6 +525,10 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     justify-content: space-between;
     gap: 16px;
     padding: 10px 0;
+}
+
+.data-row + .data-row {
+    border-top: 1px solid var(--border-strong);
 }
 
 .data-command {
