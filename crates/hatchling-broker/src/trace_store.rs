@@ -12,11 +12,17 @@
 //! - **The owner's alone:** read only through the local API's owner-only
 //!   `manage_runs` ([`handle`]); no session op reaches it.
 //! - **Forgotten with its conversation:** a new conversation forgets the
-//!   traces of its chat's runs from before it ([`TraceStore::forget_chat_before`]).
+//!   traces of its chat's runs from before it, and a deleted chat's go with it
+//!   ([`TraceStore::forget_chat_before`]), with tracing off since too
+//!   ([`TraceStore::kept`]).
+//! - **Listed until it's gone:** a run that couldn't all be removed stays in
+//!   the list, for the next removal to finish (#1427).
 //! - **Not in backups:** a trace is for looking into a run, not for
 //!   restoring ([`crate::backup`]).
 
+use std::borrow::Cow;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
 use hatchling_core::ui::{
@@ -33,6 +39,11 @@ pub const MAX_RUNS: usize = 200;
 
 /// How long the store keeps a run: 7 days, in seconds.
 pub const MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Held around each read of the index, and each change of it from its read to
+/// its write, so no run kept meanwhile falls out of the list (#1427).
+/// Nothing that holds it waits for another lock.
+static INDEX: Mutex<()> = Mutex::new(());
 
 /// A run the store keeps, as listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,14 +76,14 @@ pub struct Head {
 }
 
 /// The store's list of runs, oldest first.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Index {
     runs: Vec<Listed>,
 }
 
 /// The trace store, over its sealed vault.
 pub struct TraceStore<'k> {
-    root: &'k Path,
+    root: Cow<'k, Path>,
     keys: &'k dyn OpensStores,
 }
 
@@ -244,11 +255,22 @@ impl<'k> TraceStore<'k> {
     #[must_use]
     pub fn of(config: &'k crate::Config, keys: &'k dyn OpensStores) -> Option<Self> {
         let root = config.scheduler.trace.as_path();
-        (!root.as_os_str().is_empty()).then_some(Self { root, keys })
+        (!root.as_os_str().is_empty()).then_some(Self {
+            root: Cow::Borrowed(root),
+            keys,
+        })
+    }
+
+    /// The store there is to forget from: as [`Self::of`], and with tracing
+    /// off, what was kept while it was on. `None` when nothing was.
+    #[must_use]
+    pub fn kept(config: &crate::Config, keys: &'k dyn OpensStores) -> Option<Self> {
+        let root = Cow::Owned(config.scheduler.traces_kept()?);
+        Some(Self { root, keys })
     }
 
     fn vault(&self) -> Result<SealedVault<'_>, String> {
-        SealedVault::open_in(self.root, self.keys, Store::TRACE)
+        SealedVault::open_in(&self.root, self.keys, Store::TRACE)
             .map_err(|error| format!("the trace store can't be opened: {error}"))
     }
 
@@ -266,6 +288,23 @@ impl<'k> TraceStore<'k> {
             .map_err(|error| format!("the trace store's index doesn't write: {error}"))?;
         sealed_blobs::write(vault, &index_key(), &bytes)
             .map_err(|error| failed("write its index", &error))
+    }
+
+    /// Reads the index, lets `change` change it, and writes what it made of
+    /// it, with nothing else at it from the read to the write.
+    fn change_index<T>(
+        &self,
+        change: impl FnOnce(&SealedVault<'_>, &mut Index) -> T,
+    ) -> Result<T, String> {
+        let _alone = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        let was = Self::index(&vault)?;
+        let mut index = was.clone();
+        let done = change(&vault, &mut index);
+        if index != was {
+            Self::write_index(&vault, &index)?;
+        }
+        Ok(done)
     }
 
     /// Keeps a session's `recorded` calls as one run of `cell`, in `chat`,
@@ -317,53 +356,97 @@ impl<'k> TraceStore<'k> {
             .map_err(|error| format!("a trace's head doesn't write: {error}"))?;
         sealed_blobs::write(&vault, &head_key(&run), &bytes)
             .map_err(|error| failed("keep a head", &error))?;
-        let mut index = Self::index(&vault)?;
-        index.runs.retain(|listed| listed.run != run);
-        index.runs.push(Listed {
-            run,
-            chat: chat.map(str::to_owned),
-            started,
-            calls: count,
-            bytes: kept,
-        });
-        index.runs.sort_by_key(|listed| listed.started);
-        Self::prune(&vault, &mut index, now);
-        Self::write_index(&vault, &index)
+        self.change_index(|vault, index| {
+            index.runs.retain(|listed| listed.run != run);
+            index.runs.push(Listed {
+                run,
+                chat: chat.map(str::to_owned),
+                started,
+                calls: count,
+                bytes: kept,
+            });
+            index.runs.sort_by_key(|listed| listed.started);
+            self.prune(vault, index, now);
+        })
     }
 
     /// Drops the runs past [`MAX_AGE_SECS`] as of `now`, then the oldest
-    /// past [`MAX_RUNS`]: their heads and bodies, then their listing.
-    fn prune(vault: &SealedVault<'_>, index: &mut Index, now: i64) {
+    /// past [`MAX_RUNS`]. One that can't be removed is logged, and tried
+    /// again the next time.
+    fn prune(&self, vault: &SealedVault<'_>, index: &mut Index, now: i64) {
         let too_old = |listed: &Listed| now.saturating_sub(listed.started) > MAX_AGE_SECS;
         let over = index.runs.len().saturating_sub(MAX_RUNS);
-        let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut index.runs)
-            .into_iter()
-            .enumerate()
-            .partition(|(at, listed)| *at < over || too_old(listed));
-        index.runs = kept.into_iter().map(|(_, listed)| listed).collect();
-        for (_, listed) in dropped {
-            Self::remove_run(vault, &listed.run);
+        let done = self.remove_runs(vault, index, |at, listed| at < over || too_old(listed));
+        if let Err(error) = done {
+            tracing::warn!(%error, "the trace store isn't all pruned");
         }
     }
 
-    /// Removes `run`'s head and every body it kept. A part that's already
-    /// gone, or can't be removed, is logged: pruning carries on.
-    fn remove_run(vault: &SealedVault<'_>, run: &str) {
-        let head = match sealed_blobs::read(vault, &head_key(run)) {
-            Ok(Some(bytes)) => serde_json::from_slice::<Head>(&bytes).ok(),
-            _ => None,
+    /// Removes the runs of `index` that `goes` names, each with its place in
+    /// the list, and says how many. One that can't all be removed stays in
+    /// the list, and the rest go all the same.
+    ///
+    /// # Errors
+    ///
+    /// How many couldn't be removed, and why the first of them couldn't.
+    fn remove_runs(
+        &self,
+        vault: &SealedVault<'_>,
+        index: &mut Index,
+        goes: impl Fn(usize, &Listed) -> bool,
+    ) -> Result<usize, String> {
+        let (mut gone, mut stay, mut why) = (0_usize, 0_usize, None);
+        for (at, listed) in std::mem::take(&mut index.runs).into_iter().enumerate() {
+            if goes(at, &listed) {
+                match self.remove_run(vault, &listed) {
+                    Ok(()) => {
+                        gone += 1;
+                        continue;
+                    }
+                    Err(error) => {
+                        stay += 1;
+                        why.get_or_insert(error);
+                    }
+                }
+            }
+            index.runs.push(listed);
+        }
+        why.map_or(Ok(gone), |why| {
+            Err(format!("{stay} runs' traces are still there: {why}"))
+        })
+    }
+
+    /// Removes every body `listed` kept, then its head, the list of them:
+    /// only once they're all gone, so what a failure leaves is found the next
+    /// time. When its head doesn't read, the index still says how many calls
+    /// it has.
+    ///
+    /// # Errors
+    ///
+    /// When a part can't be removed: every other body went.
+    fn remove_run(&self, vault: &SealedVault<'_>, listed: &Listed) -> Result<(), String> {
+        let run = listed.run.as_str();
+        let calls = match sealed_blobs::read(vault, &head_key(run)) {
+            Ok(Some(bytes)) => serde_json::from_slice::<Head>(&bytes).map_or(0, |head| {
+                u32::try_from(head.calls.len()).unwrap_or(u32::MAX)
+            }),
+            Ok(None) | Err(_) => 0,
         };
-        for call in head.map(|head| head.calls).unwrap_or_default() {
+        let mut why = None;
+        for position in 0..calls.max(listed.calls) {
             for side in [&b"request"[..], b"reply"] {
-                if let Err(error) = sealed_blobs::remove(vault, &body_key(run, call.position, side))
-                {
-                    tracing::warn!(?error, "a trace's body couldn't be removed");
+                let body = body_key(run, position, side);
+                if let Err(error) = sealed_blobs::remove_whole(vault, &self.root, &body) {
+                    why.get_or_insert_with(|| failed("remove a body", &error));
                 }
             }
         }
-        if let Err(error) = sealed_blobs::remove(vault, &head_key(run)) {
-            tracing::warn!(?error, "a trace's head couldn't be removed");
+        if let Some(why) = why {
+            return Err(why);
         }
+        sealed_blobs::remove_whole(vault, &self.root, &head_key(run))
+            .map(|_| ())
+            .map_err(|error| failed("remove a head", &error))
     }
 
     /// The runs the store keeps, oldest first.
@@ -372,6 +455,7 @@ impl<'k> TraceStore<'k> {
     ///
     /// When the store can't be opened or read.
     pub fn list(&self) -> Result<Vec<Listed>, String> {
+        let _alone = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(Self::index(&self.vault()?)?.runs)
     }
 
@@ -381,14 +465,10 @@ impl<'k> TraceStore<'k> {
     ///
     /// When the store can't be opened or read.
     pub fn head(&self, run: &str) -> Result<Option<Head>, String> {
-        let vault = self.vault()?;
-        if !Self::index(&vault)?
-            .runs
-            .iter()
-            .any(|listed| listed.run == run)
-        {
+        if !self.list()?.iter().any(|listed| listed.run == run) {
             return Ok(None);
         }
+        let vault = self.vault()?;
         match sealed_blobs::read(&vault, &head_key(run)) {
             Ok(Some(bytes)) => serde_json::from_slice(&bytes)
                 .map(Some)
@@ -490,29 +570,30 @@ impl<'k> TraceStore<'k> {
 
     /// Forgets the traces of `chat`'s runs that started before `before`,
     /// as a new conversation in that chat leaves them behind: their heads,
-    /// bodies and listing. Background runs, and other chats', stay.
+    /// bodies and listing. Background runs, and other chats', stay. Says how
+    /// many went.
     ///
     /// # Errors
     ///
-    /// When the store can't be opened, read or written.
+    /// When the store can't be opened, read or written, or a run can't all be
+    /// removed: the others went, and that one is still listed, for the next
+    /// time.
     pub fn forget_chat_before(&self, chat: &str, before: i64) -> Result<usize, String> {
-        let vault = self.vault()?;
-        let mut index = Self::index(&vault)?;
-        let (forgotten, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut index.runs)
-            .into_iter()
-            .partition(|listed| listed.chat.as_deref() == Some(chat) && listed.started < before);
-        index.runs = kept;
-        for listed in &forgotten {
-            Self::remove_run(&vault, &listed.run);
-        }
-        Self::write_index(&vault, &index)?;
-        Ok(forgotten.len())
+        self.change_index(|vault, index| {
+            self.remove_runs(vault, index, |_, listed| {
+                listed.chat.as_deref() == Some(chat) && listed.started < before
+            })
+        })?
     }
 }
 
 #[cfg(test)]
 #[path = "trace_store_tests.rs"]
-mod tests;
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "a run that can't be removed, for the tests of what is said then"
+)]
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "trace_store_api_tests.rs"]

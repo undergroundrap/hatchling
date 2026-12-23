@@ -629,9 +629,9 @@ fn keep_at_once(
                 Keeping::Kept { id }
                 | Keeping::Replaced { id, .. }
                 | Keeping::Corrected { id, .. } => {
-                    board.tell_owner_kept(&text, format!("user/{id}"));
+                    board.tell_kept_in(from.chat.as_deref(), &text, format!("user/{id}"));
                 }
-                Keeping::Already => board.tell_owner(&text),
+                Keeping::Already => board.tell_in(from.chat.as_deref(), &text),
             }
             match keeping {
                 Keeping::Kept { id }
@@ -834,10 +834,8 @@ pub(crate) fn wait_for_review(
                         "This conversation read from outside, so it's kept only if you approve it there."
                     }
                 };
-                board(config).tell_owner(&format!(
-                    "Waiting on your Memory page: “{}” {why}",
-                    proposal.content
-                ));
+                let text = format!("Waiting on your Memory page: “{}” {why}", proposal.content);
+                board(config).tell_in(from.chat.as_deref(), &text);
             }
             Some(MemoryResult::Proposed)
         }
@@ -941,7 +939,7 @@ pub fn reviewed(
         },
         |keeping| said(&waiting.proposal.content, &keeping),
     );
-    board(config).tell_owner(&told);
+    board(config).tell_in(from.chat.as_deref(), &told);
 }
 
 /// What the owner is told of `content`, kept as `keeping` says.

@@ -424,6 +424,24 @@ fn what_is_refused_before_the_file_is_read_asks_the_room_nothing() {
     }
 }
 
+/// A side chat's run gives the owner no file and no folder (WO-078): it's
+/// told that the main chat does, the Room isn't asked, and nothing is kept.
+#[test]
+fn a_side_chats_run_hands_nothing_over_and_is_told_why() {
+    let mut install = install("side-chat");
+    install.config.scheduler.side_chat = Some(String::from("chat-1"));
+    let room = Room::with(Ok(b"x".to_vec()));
+    let handing = install.handing(Some(&install.cell), chat, clear("a.txt"));
+    let refused = RoomResult::NotHandedOver {
+        reason: String::from(IN_A_SIDE_CHAT),
+    };
+    assert_eq!(handing.hand(&room, "a.txt"), refused);
+    assert_eq!(handing.hand_folder(&room, "site"), refused);
+    assert!(IN_A_SIDE_CHAT.contains("in the main chat only"));
+    assert!(room.asked().is_empty());
+    assert!(install.crossings().is_empty() && install.events().is_empty());
+}
+
 /// A path no file in the Room can be at is refused in the check's own
 /// words before the Room is asked, as a folder's is: the Room's own
 /// refusal reaches the agent only in its words (#570).

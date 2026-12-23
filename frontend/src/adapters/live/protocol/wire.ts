@@ -25,6 +25,14 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "too_big",
                 "type": "string"
+            },
+            {
+                "const": "no_such_chat",
+                "type": "string"
+            },
+            {
+                "const": "main_chat_only",
+                "type": "string"
             }
         ]
     },
@@ -650,6 +658,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "manage_sign_ins",
+                "type": "string"
+            },
+            {
+                "const": "manage_chats",
                 "type": "string"
             },
             {
@@ -1835,6 +1847,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "DecisionRecord": {
         "properties": {
+            "chat_id": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "confirmation_id": {
                 "type": "string"
             },
@@ -6494,6 +6512,217 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "SideChatOp": {
+        "oneOf": [
+            {
+                "properties": {
+                    "op": {
+                        "const": "list",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "open",
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "title"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "chat_id": {
+                        "type": "string"
+                    },
+                    "op": {
+                        "const": "rename",
+                        "type": "string"
+                    },
+                    "title": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "chat_id",
+                    "title"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "chat_id": {
+                        "type": "string"
+                    },
+                    "op": {
+                        "const": "delete",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "chat_id"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "SideChatRefusal": {
+        "oneOf": [
+            {
+                "const": "title",
+                "type": "string"
+            },
+            {
+                "const": "full",
+                "type": "string"
+            },
+            {
+                "const": "unknown",
+                "type": "string"
+            },
+            {
+                "const": "main_chat",
+                "type": "string"
+            },
+            {
+                "const": "unreadable",
+                "type": "string"
+            },
+            {
+                "const": "off",
+                "type": "string"
+            },
+            {
+                "const": "failed",
+                "type": "string"
+            }
+        ]
+    },
+    "SideChatResult": {
+        "oneOf": [
+            {
+                "properties": {
+                    "chats": {
+                        "items": {
+                            "$ref": "#/$defs/SideChatView"
+                        },
+                        "type": "array"
+                    },
+                    "result": {
+                        "const": "listed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "chats"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "chat": {
+                        "$ref": "#/$defs/SideChatView"
+                    },
+                    "result": {
+                        "const": "opened",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "chat"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "chat": {
+                        "$ref": "#/$defs/SideChatView"
+                    },
+                    "result": {
+                        "const": "renamed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "chat"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "chat_id": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "const": "deleted",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "chat_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "reason": {
+                        "$ref": "#/$defs/SideChatRefusal"
+                    },
+                    "result": {
+                        "const": "refused",
+                        "type": "string"
+                    },
+                    "said": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "reason",
+                    "said"
+                ],
+                "type": "object"
+            }
+        ]
+    },
+    "SideChatView": {
+        "properties": {
+            "chat_id": {
+                "type": "string"
+            },
+            "opened_at": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "title": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "chat_id",
+            "title",
+            "opened_at"
+        ],
+        "type": "object"
+    },
     "SignInOp": {
         "oneOf": [
             {
@@ -8369,6 +8598,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "manage_chats",
+                        "type": "string"
+                    },
+                    "op": {
+                        "$ref": "#/$defs/SideChatOp"
+                    }
+                },
+                "required": [
+                    "action",
+                    "op"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "manage_goals",
                         "type": "string"
                     },
@@ -8419,6 +8664,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "action": {
                         "const": "list_decisions",
                         "type": "string"
+                    },
+                    "side_chats": {
+                        "type": "boolean"
                     }
                 },
                 "required": [
@@ -9336,6 +9584,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "result": {
                         "const": "sign_ins",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "outcome"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "outcome": {
+                        "$ref": "#/$defs/SideChatResult"
+                    },
+                    "result": {
+                        "const": "chats",
                         "type": "string"
                     }
                 },
@@ -10286,6 +10550,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "chat_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "detail": {
                         "type": "string"
                     },
@@ -10295,6 +10565,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     },
                     "state": {
                         "$ref": "#/$defs/AgentState"
+                    },
+                    "waits_for": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     }
                 },
                 "required": [
@@ -10308,6 +10584,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "properties": {
                     "busy": {
                         "type": "boolean"
+                    },
+                    "chat_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
                     },
                     "estimated": {
                         "type": "boolean"
@@ -10347,6 +10629,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "chat_id": {
+                        "type": [
+                            "string",
+                            "null"
+                        ]
+                    },
                     "count": {
                         "minimum": 0,
                         "type": "integer"
@@ -10359,6 +10647,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "required": [
                     "kind",
                     "count"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "kind": {
+                        "const": "chats_changed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "kind"
                 ],
                 "type": "object"
             },
@@ -10581,6 +10881,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "maximum": 65535,
                         "minimum": 0,
                         "type": "integer"
+                    },
+                    "side_chats": {
+                        "type": "boolean"
                     },
                     "token": {
                         "anyOf": [

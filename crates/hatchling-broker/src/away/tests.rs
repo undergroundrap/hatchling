@@ -127,7 +127,7 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (UiAction::ReadSetup {}, false),
         (UiAction::ReadModel {}, false),
         (UiAction::ReadUsage {}, false),
-        (UiAction::ListDecisions {}, false),
+        (UiAction::ListDecisions { side_chats: false }, false),
         (UiAction::ManageGrants { op: GrantOp::List }, false),
         (
             UiAction::ManageProfiles {

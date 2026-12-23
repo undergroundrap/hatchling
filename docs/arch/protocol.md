@@ -15,7 +15,11 @@ There are two versioned protocols. Don't confuse them:
   authoritative per-version history.
 - **Local API** (currently **v50**): the Unix-socket JSON API
   for external clients. `UI_SCHEMA_VERSION` in
-  `crates/hatchling-core/src/ui.rs`.
+  `crates/hatchling-core/src/ui.rs`. From v50 an app can say it
+  knows side chats (`side_chats` in `hello`): only then is it
+  sent their events. `manage_chats` is the owner's alone, and no
+  session operation reaches it: a cell can't list, open, rename or
+  delete a chat, or say which one it's in.
 
 ## Transport
 

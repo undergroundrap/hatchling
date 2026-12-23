@@ -195,11 +195,15 @@ pub fn stop(hub: &LocalHub) -> Vec<String> {
     cells
 }
 
-/// Whether a run is in flight for the chat whose messages wait in `hub`:
-/// background work waits while one is (WO-054).
+/// Whether a run is in flight for the chat whose messages wait in `hub`, or
+/// for another of the same owner's (WO-078): background work waits while one
+/// is (WO-054).
 #[must_use]
 pub fn in_flight_for(hub: &LocalHub) -> bool {
-    !shared().cells_of(hub).is_empty()
+    shared()
+        .flights
+        .iter()
+        .any(|flight| flight.hub.is_beside(hub))
 }
 
 /// [`FollowUps::ended`], of the broker's own.

@@ -1,0 +1,500 @@
+use hatchling_channel::{ChannelId, IngressEvent, Message, OutputGate, SenderId};
+use hatchling_core::conversation::{ChatExchange, Conversation};
+use hatchling_vault::fault::{Step, fail_next};
+use hatchling_vault::{MasterKey, Secret};
+
+use super::super::tests::kept;
+use super::*;
+use crate::in_flight::Note;
+
+fn hub() -> LocalHub {
+    LocalHub::new(OutputGate::disabled())
+}
+
+fn message(text: &str) -> Message {
+    Message {
+        sender: SenderId(String::from("api")),
+        channel: ChannelId::local(),
+        text: text.to_owned(),
+    }
+}
+
+fn ids(chats: &SideChats<'_>) -> Vec<String> {
+    chats.all().into_iter().map(|side| side.id).collect()
+}
+
+fn titles(store: &ConversationStore<'_>) -> Vec<String> {
+    let listed = store.side_chats().unwrap().into_iter();
+    listed.map(|chat| chat.title).collect()
+}
+
+/// The store of the side chat `id`.
+fn of<'k>(config: &'k Config, key: &'k MasterKey, id: &str) -> ConversationStore<'k> {
+    ConversationStore::of(config, key)
+        .unwrap()
+        .in_chat(Some(id.to_owned()))
+}
+
+/// Writes one of everything a chat keeps in `store`, `said` in it.
+fn fill(store: &ConversationStore<'_>, said: &str) {
+    let one = Conversation {
+        earlier: vec![said.to_owned()],
+        exchanges: vec![ChatExchange {
+            user: said.to_owned(),
+            assistant: said.to_owned(),
+        }],
+    };
+    let record = hatchling_core::run_record::RunRecord::new(&format!("run-{:024x}", 1));
+    assert!(
+        store
+            .keep_if(|| true, &one, None, Some(&record), None)
+            .unwrap()
+    );
+    assert!(store.carry_if(|| true, &[record], false, false).unwrap());
+    let run = format!("run-{:024x}", 2);
+    store
+        .begin_in_flight(&Note::new(&run, said, 1), || false)
+        .unwrap();
+    store.hold_interrupted(2, |_| {}).unwrap();
+    let run = format!("run-{:024x}", 3);
+    store
+        .begin_in_flight(&Note::new(&run, said, 1), || false)
+        .unwrap();
+    store.hold_interrupted(3, |_| {}).unwrap();
+    let hub = hub();
+    assert_eq!(hub.inject(message(said)), IngressEvent::Queued);
+    assert!(store.keep_waiting(&hub).unwrap());
+    store.hold_waited().unwrap();
+    assert!(store.keep_waiting(&hub).unwrap());
+    let run = format!("run-{:024x}", 4);
+    store
+        .begin_in_flight(&Note::new(&run, said, 1), || false)
+        .unwrap();
+}
+
+/// Each file of `config`'s conversation store, by name, with its bytes.
+fn files(config: &Config) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(&config.scheduler.conversation)
+        .unwrap()
+        .map(|file| {
+            let file = file.unwrap();
+            let name = file.file_name().into_string().unwrap();
+            (name, std::fs::read(file.path()).unwrap())
+        })
+        .collect()
+}
+
+/// The names of the side chat `id`'s entries on disk.
+fn left_of(config: &Config, id: &str) -> Vec<String> {
+    let names = files(config).into_keys();
+    names.filter(|name| name.contains(id)).collect()
+}
+
+/// WO-078: the owner opens side chats, names them again, and finds them at
+/// the next start, in the order they were opened; each with an id of its
+/// own.
+#[test]
+fn side_chats_are_opened_named_and_found_again() {
+    let (config, _scratch, key) = kept("side-open");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(ids(&chats), [""; 0]);
+    let first = chats.open("  Taxes ").unwrap();
+    let second = chats.open("Trip \u{1f600}").unwrap();
+    assert_ne!(first.id, second.id);
+    assert!(is_id(&first.id) && is_id(&second.id));
+    assert_eq!(titles(&store), ["Taxes", "Trip \u{1f600}"]);
+    chats.rename(&first.id, "Taxes 2026").unwrap();
+    let unknown = format!("{PREFIX}{}", "0".repeat(64));
+    assert_eq!(chats.rename(&unknown, "x"), Err(Refused::Unknown));
+    assert_eq!(chats.remove(&unknown), Err(Refused::Unknown));
+    let again = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(ids(&again), [first.id, second.id]);
+    assert_eq!(titles(&store), ["Taxes 2026", "Trip \u{1f600}"]);
+}
+
+/// The main chat has no id a rename or a removal could name, and its
+/// entries can't be removed as a side chat's are.
+#[test]
+fn the_main_chat_cant_be_named_or_removed() {
+    let (config, _scratch, key) = kept("side-main");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    fill(&store, "main");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let before = files(&config);
+    for id in ["", "local", "main"] {
+        assert_eq!(chats.rename(id, "x"), Err(Refused::Unknown));
+        assert_eq!(chats.remove(id), Err(Refused::Unknown));
+        assert!(!is_id(id));
+    }
+    assert!(store.remove_side_chat().is_err());
+    assert_eq!(files(&config), before);
+}
+
+/// A title is one line of 1 to 60 characters, and there are 32 chats at the
+/// most: past that the next is refused, and none goes to make room.
+#[test]
+fn titles_and_the_number_of_side_chats_are_bounded() {
+    let longest = "\u{e9}".repeat(MOST_TITLE_CHARS);
+    assert_eq!(title_of(&longest), Some(longest.clone()));
+    for bad in [
+        "",
+        "  ",
+        "two\nlines",
+        "two\u{2028}lines",
+        "two\u{2029}lines",
+        "bell\u{7}",
+        &format!("{longest}x"),
+    ] {
+        assert_eq!(title_of(bad), None, "{bad:?}");
+    }
+    let (config, _scratch, key) = kept("side-most");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(chats.open("").unwrap_err(), Refused::Title);
+    for number in 0..32 {
+        chats.open(&format!("chat {number}")).unwrap();
+    }
+    assert_eq!(chats.open("one more").unwrap_err(), Refused::Full);
+    assert_eq!(chats.all().len(), 32);
+    assert_eq!(titles(&store).len(), 32);
+}
+
+/// A chat is in the list before anything of it is served or kept: with the
+/// list not written there's no chat, and a stop right after it is an empty
+/// chat at the next start.
+#[test]
+fn a_side_chat_is_listed_before_it_is_served() {
+    let (config, _scratch, key) = kept("side-list-first");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    fail_next(Step::TempWrite);
+    assert!(matches!(chats.open("Secret title"), Err(Refused::Store(_))));
+    assert_eq!(ids(&chats), [""; 0]);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    assert_eq!(titles(&store), [""; 0]);
+    let opened = chats.open("Kept").unwrap();
+    assert_eq!(
+        left_of(&config, &opened.id),
+        [""; 0],
+        "nothing but its line"
+    );
+    let again = SideChats::at_start(&config, &key, &hub());
+    let [side]: [Side; 1] = again.all().try_into().unwrap();
+    assert_eq!(side.id, opened.id);
+    assert_eq!(
+        side.start.resumed,
+        super::super::Resumed::Kept(Conversation::default())
+    );
+}
+
+/// The main chat's entries are named as they always were, and stay the same
+/// byte for byte through everything a side chat does: opened, talked in,
+/// started again, and removed.
+#[test]
+fn the_main_chats_entries_never_change_for_a_side_chat() {
+    let (config, _scratch, key) = kept("side-bytes");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    fill(&store, "said in main");
+    let before = files(&config);
+    let entries: Vec<&str> = before
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    assert_eq!(
+        entries,
+        [
+            "assistant-0",
+            "carried",
+            "in-flight",
+            "index",
+            "interrupted",
+            "record-0",
+            "unanswered",
+            "user-0",
+            "waited",
+            "waiting",
+        ]
+    );
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let same = || {
+        let now = files(&config);
+        before
+            .iter()
+            .all(|(name, bytes)| now.get(name) == Some(bytes))
+    };
+    let side = chats.open("Beside").unwrap();
+    fill(&of(&config, &key, &side.id), "said beside");
+    assert_eq!(left_of(&config, &side.id).len(), entries.len());
+    assert!(same());
+    of(&config, &key, &side.id).start_new(|| {}).unwrap();
+    fill(&of(&config, &key, &side.id), "said beside again");
+    let again = SideChats::at_start(&config, &key, &hub());
+    assert!(same());
+    again.remove(&side.id).unwrap();
+    again.finish(&side.id);
+    assert!(same());
+    let mut left = files(&config);
+    left.remove(LIST).unwrap();
+    assert_eq!(left, before, "nothing but the list is new");
+}
+
+/// A side chat's entries are its own: what's kept in one is read in no
+/// other, and an entry moved to another chat's name doesn't open.
+#[test]
+fn a_side_chats_entries_are_its_own() {
+    let (config, _scratch, key) = kept("side-own");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let (a, b) = (chats.open("a").unwrap().id, chats.open("b").unwrap().id);
+    of(&config, &key, &a).taint_if(|| true).unwrap();
+    let tainted = |store: &ConversationStore<'_>| store.tainted().unwrap();
+    assert!(tainted(&of(&config, &key, &a)));
+    assert!(!tainted(&main) && !tainted(&of(&config, &key, &b)));
+    fill(&main, "in main");
+    fill(&of(&config, &key, &a), "in a");
+    fill(&of(&config, &key, &b), "in b");
+    for (store, said) in [
+        (&main, "in main"),
+        (&of(&config, &key, &b), "in b"),
+        (&of(&config, &key, &a), "in a"),
+    ] {
+        let kept = store.resume().unwrap();
+        assert_eq!(kept.earlier, [said]);
+        assert_eq!(kept.exchanges.first().unwrap().user, said);
+        assert_eq!(store.waited().unwrap().unwrap().said, [said]);
+        assert_eq!(store.interrupted().unwrap().unwrap().said, said);
+        assert_eq!(store.in_flight().unwrap().unwrap().said, said);
+    }
+    // The memory loop reads the main chat's alone, and nothing of a side
+    // chat's is set aside for it.
+    of(&config, &key, &a).start_new(|| {}).unwrap();
+    let read = super::super::tests::numbered(&main);
+    let said: Vec<&str> = read.iter().map(|(_, one)| one.user.as_str()).collect();
+    assert_eq!(said, ["in main"]);
+    let aside = |name: &String| name.contains("aside");
+    assert_eq!(files(&config).keys().find(|name| aside(name)), None);
+    // The disk's holder puts one chat's words under another's name.
+    let at = |name: String| config.scheduler.conversation.join(name);
+    std::fs::copy(at(String::from("user-0")), at(format!("{b}-user-0"))).unwrap();
+    assert!(of(&config, &key, &b).resume().is_err());
+}
+
+/// What the install keeps beside the conversation is one for all chats: the
+/// skill descriptions held, and what no app was sent yet, which a side
+/// chat's new conversation leaves.
+#[test]
+fn what_is_the_installs_is_the_same_from_every_chat() {
+    let (config, _scratch, key) = kept("side-install");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let id = SideChats::at_start(&config, &key, &hub())
+        .open("a")
+        .unwrap()
+        .id;
+    let side = of(&config, &key, &id);
+    let texts = [String::from("Sorts files.")];
+    side.describe(&texts).unwrap();
+    assert_eq!(main.described().unwrap(), texts);
+    let said = super::super::unseen::Said {
+        at: String::from("now"),
+        notice: false,
+        run: None,
+        text: String::from("It rained."),
+    };
+    side.hold_unseen(&said).unwrap();
+    side.start_new(|| {}).unwrap();
+    assert_eq!(main.unseen().unwrap().said.len(), 1);
+}
+
+/// A chat that's removed is marked first and goes last from the list, and
+/// none of its entries is left; the others stay. From the mark on it's
+/// refused as one that isn't there.
+#[test]
+fn a_removed_side_chat_leaves_nothing() {
+    let (config, _scratch, key) = kept("side-remove");
+    let main = hub();
+    let chats = SideChats::at_start(&config, &key, &main);
+    let (gone, stays) = (chats.open("gone").unwrap(), chats.open("stays").unwrap());
+    fill(&of(&config, &key, &gone.id), "in the one gone");
+    fill(&of(&config, &key, &stays.id), "in the one that stays");
+    let others = left_of(&config, &stays.id);
+    assert_eq!(gone.hub.inject(message("waits")), IngressEvent::Queued);
+    chats.remove(&gone.id).unwrap();
+    assert!(gone.is_going() && !stays.is_going());
+    assert_eq!(chats.remove(&gone.id), Err(Refused::Unknown));
+    assert_eq!(chats.rename(&gone.id, "x"), Err(Refused::Unknown));
+    assert_eq!(gone.hub.inject(message("late")), IngressEvent::Refused);
+    assert_eq!(gone.hub.queued(), 0);
+    assert!(
+        !left_of(&config, &gone.id).is_empty(),
+        "until its run ended"
+    );
+    chats.finish(&gone.id);
+    assert_eq!(left_of(&config, &gone.id), [""; 0]);
+    // One who sent as it went writes nothing back.
+    assert!(!of(&config, &key, &gone.id).keep_waiting(&gone.hub).unwrap());
+    assert_eq!(left_of(&config, &gone.id), [""; 0]);
+    assert_eq!(left_of(&config, &stays.id), others);
+    let store = ConversationStore::of(&config, &key).unwrap();
+    assert_eq!(titles(&store), ["stays"]);
+    assert_eq!(ids(&chats), [stays.id]);
+}
+
+/// A stop anywhere in a removal is finished at the next start: right after
+/// the mark, with some of its entries gone, and with only its line left.
+#[test]
+fn a_removal_cut_short_is_finished_at_the_next_start() {
+    let (config, _scratch, key) = kept("side-remove-stop");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let all = {
+        let id = SideChats::at_start(&config, &key, &hub())
+            .open("count")
+            .unwrap()
+            .id;
+        fill(&of(&config, &key, &id), "x");
+        left_of(&config, &id).len()
+    };
+    for gone in 0..=all {
+        let chats = SideChats::at_start(&config, &key, &hub());
+        let id = chats.open("half gone").unwrap().id;
+        fill(&of(&config, &key, &id), "x");
+        chats.remove(&id).unwrap();
+        for name in left_of(&config, &id).iter().take(gone) {
+            std::fs::remove_file(config.scheduler.conversation.join(name)).unwrap();
+        }
+        let again = SideChats::at_start(&config, &key, &hub());
+        assert!(!ids(&again).contains(&id), "{gone} gone");
+        assert_eq!(left_of(&config, &id), [""; 0], "{gone} gone");
+        assert_eq!(titles(&store), ["count"]);
+    }
+}
+
+/// A removal that can't write its last step isn't served on, and the next
+/// start does the rest. One whose mark can't be written changes nothing.
+#[test]
+fn a_removal_that_fails_is_tried_at_the_next_start() {
+    let (config, _scratch, key) = kept("side-remove-fails");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let side = chats.open("a").unwrap();
+    fail_next(Step::TempWrite);
+    assert!(matches!(chats.remove(&side.id), Err(Refused::Store(_))));
+    assert!(!side.is_going());
+    assert_eq!(side.hub.inject(message("still here")), IngressEvent::Queued);
+    chats.remove(&side.id).unwrap();
+    // The schedules' store is there, so the next write is this one's.
+    let schedules = SealedScheduleStore::new(&config.scheduler.root, &key);
+    schedules.chat_deleted("", "").unwrap();
+    fail_next(Step::TempWrite);
+    chats.finish(&side.id);
+    assert_eq!(ids(&chats), [""; 0]);
+    assert!(store.side_chats().unwrap().first().unwrap().going);
+    let _ = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(titles(&store), [""; 0]);
+}
+
+/// A list that can't be read, for its words or for what it names, removes
+/// nothing: no side chat is served or opened, the list stays as it was, and
+/// so does the main chat.
+#[test]
+fn a_list_that_cant_be_read_removes_nothing() {
+    let (config, _scratch, key) = kept("side-unreadable");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let id = chats.open("Private title").unwrap().id;
+    fill(&main, "in main");
+    fill(&of(&config, &key, &id), "in a");
+    let line =
+        |id: &str| format!(r#"{{"id":"{id}","title":"Private title","opened_at":1,"going":true}}"#);
+    let twice = format!(r#"{{"chats":[{},{}]}}"#, line(&id), line(&id));
+    let strange = format!(r#"{{"chats":[{}]}}"#, line("../index"));
+    for list in ["Private title", &twice, &strange] {
+        let vault = main.install().unwrap();
+        ConversationStore::write(&vault, LIST, list.as_bytes().to_vec()).unwrap();
+        let before = files(&config);
+        let again = SideChats::at_start(&config, &key, &hub());
+        assert_eq!(ids(&again), [""; 0]);
+        let refused = again.open("Another").unwrap_err();
+        assert_eq!(refused, Refused::Unreadable);
+        assert!(!format!("{refused:?}").contains("Private"), "{refused:?}");
+        assert_eq!(again.remove(&id), Err(Refused::Unreadable));
+        assert_eq!(again.list(), Err(Refused::Unreadable));
+        assert_eq!(files(&config), before);
+        assert_eq!(main.resume().unwrap().earlier, ["in main"]);
+    }
+}
+
+/// At a start, what was kept of each side chat is shown in it, and in no
+/// other (WO-078): what was said, and what wasn't answered.
+#[test]
+fn what_was_kept_of_a_chat_is_shown_there() {
+    use hatchling_core::ui::UiEventBody;
+    let (config, _scratch, key) = kept("side-shown");
+    let id = {
+        let chats = SideChats::at_start(&config, &key, &hub());
+        chats.open("a").unwrap().id
+    };
+    fill(&of(&config, &key, &id), "in a");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let bus = crate::api_stream::Bus::starting_at(1);
+    for side in chats.all() {
+        super::super::show_side(&bus, &side);
+    }
+    let said: Vec<(String, String)> = bus
+        .after(None)
+        .into_iter()
+        .filter_map(|event| {
+            if let UiEventBody::ChatMessage(message) = event.body {
+                Some((message.chat_id, message.text))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(said.iter().all(|(chat, _)| *chat == id), "{said:?}");
+    let theirs = said.iter().filter(|(_, text)| text == "in a").count();
+    assert!(
+        theirs >= 5,
+        "said before, answered, unanswered, waiting: {said:?}"
+    );
+}
+
+/// Printed, the side chats are a number: no title, and nothing said in one.
+#[test]
+fn the_side_chats_are_printed_as_their_number() {
+    let (config, _scratch, key) = kept("side-printed");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    chats.open("Private title").unwrap();
+    assert_eq!(format!("{chats:?}"), "SideChats { sides: 1, .. }");
+}
+
+/// A list a newer Hatchling wrote, with more said of a chat, is still read.
+#[test]
+fn a_list_that_says_more_is_read() {
+    let (config, _scratch, key) = kept("side-newer");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let id = format!("{PREFIX}{}", "a1".repeat(32));
+    let list = format!(
+        r#"{{"chats":[{{"id":"{id}","title":"T","opened_at":1,"pinned":true}}],"more":1}}"#
+    );
+    let vault = main.install().unwrap();
+    vault
+        .store(
+            &vault.name(LIST).unwrap(),
+            &Secret::new(list.into_bytes()).unwrap(),
+        )
+        .unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    assert_eq!(ids(&chats), [id]);
+}
+
+/// With nowhere to keep a conversation there are no side chats, and none is
+/// opened.
+#[test]
+fn with_no_store_there_are_no_side_chats() {
+    let config = crate::api_auth::tests::owner_config(None);
+    let key = MasterKey::generate().unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    assert!(matches!(chats.open("a"), Err(Refused::Off)));
+    assert_eq!(ids(&chats), [""; 0]);
+}

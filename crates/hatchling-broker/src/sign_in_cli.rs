@@ -114,6 +114,7 @@ fn connect(path: &Path) -> Result<UnixStream, String> {
             schema_version: UI_SCHEMA_VERSION,
             client: String::from(CLIENT),
             token: None,
+            side_chats: false,
         },
     )?;
     match receive(&stream)? {

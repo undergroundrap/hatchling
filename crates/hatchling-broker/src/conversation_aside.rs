@@ -35,10 +35,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hatchling_core::conversation::ChatExchange;
-use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, Index, STORE, slot};
+use super::{ConversationStore, Entries, Index, STORE, slot};
 
 /// The slots exchanges are set aside in: four conversations at the most.
 pub const ASIDE_SLOTS: u64 = 96;
@@ -132,7 +131,7 @@ impl ConversationStore<'_> {
     }
 
     /// Removes aside slot `at`'s sides, every part.
-    fn clear_aside(vault: &SealedVault<'_>, at: u64) -> Result<(), String> {
+    fn clear_aside(vault: &Entries<'_>, at: u64) -> Result<(), String> {
         for side in Self::aside_sides(at) {
             for part in 0..super::PARTS {
                 Self::remove(vault, &Self::part(&side, part))?;
@@ -146,8 +145,8 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why the store couldn't read its entry.
-    fn read_aside(vault: &SealedVault<'_>) -> Result<Listed, String> {
-        let secret = match vault.fetch(&Self::name(ASIDE)?) {
+    fn read_aside(vault: &Entries<'_>) -> Result<Listed, String> {
+        let secret = match vault.fetch(&vault.name(ASIDE)?) {
             Ok(secret) => secret,
             Err(hatchling_vault::Error::NotFound { .. }) => {
                 return Ok(Listed::Read(Aside::default()));
@@ -174,7 +173,7 @@ impl ConversationStore<'_> {
         Ok(Listed::Read(aside))
     }
 
-    fn write_aside(vault: &SealedVault<'_>, aside: &Aside) -> Result<(), String> {
+    fn write_aside(vault: &Entries<'_>, aside: &Aside) -> Result<(), String> {
         let bytes = serde_json::to_vec(aside)
             .map_err(|error| format!("the exchanges set aside don't encode: {error}"))?;
         Self::write(vault, ASIDE, bytes)
@@ -186,7 +185,7 @@ impl ConversationStore<'_> {
     /// # Errors
     ///
     /// Why the store couldn't read it, or start over.
-    fn aside_or_over(vault: &SealedVault<'_>) -> Result<Aside, String> {
+    fn aside_or_over(vault: &Entries<'_>) -> Result<Aside, String> {
         match Self::read_aside(vault)? {
             Listed::Read(aside) => Ok(aside),
             Listed::Corrupt(reason) => {
@@ -205,7 +204,7 @@ impl ConversationStore<'_> {
     /// store's index didn't read: past every number set aside or let go,
     /// so the loop never takes a new exchange for one it read. 0 when
     /// there are none, or the list doesn't read.
-    pub(super) fn numbered_past(vault: &SealedVault<'_>) -> u64 {
+    pub(super) fn numbered_past(vault: &Entries<'_>) -> u64 {
         match Self::read_aside(vault) {
             Ok(Listed::Read(aside)) => aside
                 .held
@@ -231,7 +230,7 @@ impl ConversationStore<'_> {
     ///
     /// Why they couldn't be: the store's failure.
     pub(super) fn set_aside(
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
         numbers: std::ops::Range<u64>,
     ) -> Result<(), String> {
@@ -303,7 +302,7 @@ impl ConversationStore<'_> {
     /// [`Self::set_aside`], logged when it fails: what the owner asked for
     /// goes on.
     pub(super) fn set_aside_logged(
-        vault: &SealedVault<'_>,
+        vault: &Entries<'_>,
         index: &Index,
         numbers: std::ops::Range<u64>,
     ) {

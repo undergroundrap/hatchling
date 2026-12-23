@@ -234,6 +234,31 @@ impl Creator {
     }
 }
 
+/// The side chat a schedule was asked in (WO-078).
+///
+/// Its answers go to the main chat, whichever it was asked in. Once that chat
+/// is deleted they say so, by its name: nothing else is left of it by then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedIn {
+    /// The chat's id.
+    pub chat_id: String,
+    /// What the owner called it, once it was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<String>,
+}
+
+impl AskedIn {
+    /// `text` as the owner is given it in the main chat: under a line naming
+    /// this chat, when it was deleted.
+    #[must_use]
+    pub fn told(&self, text: &str) -> String {
+        self.deleted.as_deref().map_or_else(
+            || text.to_owned(),
+            |title| format!("Asked in a chat you deleted, “{title}”.\n\n{text}"),
+        )
+    }
+}
+
 /// One stored schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
@@ -281,6 +306,10 @@ pub struct Schedule {
     /// for the owner. Broker-set; never on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
+    /// The side chat it was asked in, when it was in one (WO-078).
+    /// Broker-set; never on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in: Option<AskedIn>,
     /// Its claimed fire, until that fire is resolved (WO-025). Broker-set;
     /// never on the wire.
     #[serde(default)]
@@ -486,6 +515,7 @@ pub fn validate(
         task_shown: false,
         keeps_running: false,
         asked_by: None,
+        asked_in: None,
         ledger: Ledger::default(),
     })
 }

@@ -315,6 +315,7 @@ export class LiveApprovals implements TaskApprovalPort {
             case 'refused':
                 return rejected(REFUSALS[result.reason]);
             case 'message_accepted':
+            case 'chats':
             case 'conversation_started':
             case 'schedule':
             case 'schedule_change':

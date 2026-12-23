@@ -205,6 +205,15 @@ pub struct SchedulerConfig {
     /// child's scoped configuration sets it, and a session at
     /// [`hatchling_core::subagent::MAX_DEPTH`] spawns nothing.
     pub subagent_depth: u8,
+    /// For a run's own session only: the side chat whose message it answers
+    /// (WO-078), none for the main chat's and any other run. Never parsed
+    /// from the environment: only `scoped_config` sets it.
+    pub side_chat: Option<String>,
+    /// For a run's own session only: the side chat it was asked in (WO-078).
+    /// A chat run's is the one it answers; a scheduled run's, the one its
+    /// schedule was asked in, and what it asks to do later is that chat's
+    /// too. Never parsed from the environment: only `scoped_config` sets it.
+    pub asked_in: Option<String>,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -308,6 +317,8 @@ impl SchedulerConfig {
             agent_bin: None,
             followup: None,
             subagent_depth: 0,
+            side_chat: None,
+            asked_in: None,
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -340,6 +351,17 @@ impl SchedulerConfig {
     #[must_use]
     pub fn owner_dir(&self) -> PathBuf {
         owner_dir_of(&self.root)
+    }
+
+    /// Where runs' traces are kept: [`Self::trace`], or with tracing off, the
+    /// store that's there from when it was on. `None` when there's neither.
+    #[must_use]
+    pub fn traces_kept(&self) -> Option<PathBuf> {
+        if !self.trace.as_os_str().is_empty() {
+            return Some(self.trace.clone());
+        }
+        let left = self.root.with_extension("trace");
+        left.is_dir().then_some(left)
     }
 
     /// Where the owner's decisions are kept: `decisions` in
@@ -1521,6 +1543,8 @@ fn parse_scheduler(
         agent_bin: None,
         followup: None,
         subagent_depth: 0,
+        side_chat: None,
+        asked_in: None,
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,
@@ -2502,6 +2526,28 @@ mod tests {
     use std::collections::HashMap;
 
     /// Builds a lookup closure over a map, so tests never touch process env.
+    /// What there is to forget from: the store that's traced to, and with
+    /// tracing off the one that's left from before, which is found by where it
+    /// would be. None when nothing was ever kept, or with scheduling off.
+    #[test]
+    fn traces_kept_before_tracing_was_turned_off_are_found() {
+        let dir = crate::api_auth::tests::scratch("traces-kept");
+        let root = dir.0.join("schedules").to_string_lossy().into_owned();
+        let left = dir.0.join("schedules.trace");
+        let mut vars = valid_vars();
+        vars.insert("HATCHLING_SCHEDULER_DIR", root.as_str());
+        let on = Config::parse(lookup(&vars)).unwrap().scheduler;
+        assert_eq!(on.traces_kept().as_ref(), Some(&left), "not made yet");
+        vars.insert("HATCHLING_TRACE", "off");
+        let mut off = Config::parse(lookup(&vars)).unwrap().scheduler;
+        assert_eq!(off.traces_kept(), None);
+        std::fs::create_dir(&left).unwrap();
+        assert_eq!(off.traces_kept(), Some(left));
+        assert!(off.trace.as_os_str().is_empty(), "and nothing is traced");
+        off.root = PathBuf::new();
+        assert_eq!(off.traces_kept(), None);
+    }
+
     /// WO-060: runs' traces sit beside the scheduler's store, on unless
     /// `HATCHLING_TRACE=off`, and nowhere with scheduling off; any other
     /// value is refused.

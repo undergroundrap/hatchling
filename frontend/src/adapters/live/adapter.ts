@@ -537,7 +537,9 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'browser_action':
             case 'browser_control':
             case 'browser_code':
-                // Build notices have no view yet; the surfaces took the rest.
+            case 'chats_changed':
+                // Build notices have no view yet, and nor do side chats: the
+                // surfaces took the rest.
                 return undefined;
         }
     }

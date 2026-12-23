@@ -19,6 +19,7 @@ fn watched() -> (Board, Arc<Bus>) {
         wake: std::sync::Condvar::new(),
         cards: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         decisions: std::sync::Mutex::new(None),
+        chats: std::sync::Mutex::new(super::Chats::new()),
     };
     let bus = Arc::new(Bus::starting_at(1));
     board.attach(Arc::clone(&bus));

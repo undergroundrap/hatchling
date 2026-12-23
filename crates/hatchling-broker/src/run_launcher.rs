@@ -477,6 +477,9 @@ pub(crate) fn scoped_config_with(
         } else {
             PathBuf::new()
         },
+        // In that of the chat whose message it answers (WO-078).
+        side_chat: request.side.clone().filter(|_| request.chat),
+        asked_in: request.side.clone(),
         // Its model calls sum to no more than its kind's budget (WO-051).
         run_tokens: Some(run_tokens(request.chat)),
         ..SchedulerConfig::disabled()
@@ -510,6 +513,7 @@ pub fn seat_request(
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
@@ -1495,9 +1499,11 @@ fn unattended(run: &mut Config) {
 }
 
 /// A run's Library (WO-041): the broker's, for a chat run, which gives
-/// the owner a file with its person there; none for any other run.
+/// the owner a file with its person there; none for any other run. Nor for
+/// a side chat's (WO-078): what it handed over would be counted as the main
+/// chat's.
 fn run_library(config: &Config, request: &RunRequest) -> PathBuf {
-    if request.chat {
+    if request.chat && request.side.is_none() {
         config.scheduler.library.clone()
     } else {
         PathBuf::new()
@@ -1532,9 +1538,14 @@ fn run_egress(
 
 /// A run's build store (WO-032): for a chat run, when the operator named
 /// builders, the broker's with ideas alone, and no workspace or review
-/// policy to deliver by. Every other run has none.
+/// policy to deliver by. Every other run has none, a side chat's among them
+/// (WO-078).
 fn run_artifacts(config: &Config, request: &RunRequest) -> ArtifactConfig {
-    if request.chat && config.artifacts.enabled() && !config.artifacts.builders.is_empty() {
+    if request.chat
+        && request.side.is_none()
+        && config.artifacts.enabled()
+        && !config.artifacts.builders.is_empty()
+    {
         ArtifactConfig {
             workspace: None,
             policy: None,
@@ -1993,6 +2004,7 @@ mod tests {
             space: None,
             feed: None,
             chat: false,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
@@ -2500,6 +2512,7 @@ mod tests {
         );
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2525,6 +2538,7 @@ mod tests {
         assert_eq!(scheduled.web.credentials, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2543,11 +2557,57 @@ mod tests {
         assert_eq!(scheduled.scheduler.conversation, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
         let chat = scoped_config(&broker, &chat, "run-1", run_socket());
         assert_eq!(chat.scheduler.conversation, broker.scheduler.conversation);
+    }
+
+    /// A run of a side chat's is told which it is, and gets neither the
+    /// Library nor the Ideas page, which are the main chat's yet; the rest
+    /// it gets as the main chat's runs do. A scheduled run is in none
+    /// (WO-078).
+    #[test]
+    fn a_side_chats_run_is_told_its_chat() {
+        let mut broker = config();
+        broker.scheduler.conversation = PathBuf::from("/srv/h/conversation");
+        broker.scheduler.library = PathBuf::from("/srv/h/library");
+        broker.web.profiles = PathBuf::from("/srv/h/profiles");
+        broker.artifacts = ArtifactConfig {
+            root: PathBuf::from("/srv/hatchling/artifacts"),
+            ..ArtifactConfig::disabled()
+        };
+        broker
+            .artifacts
+            .builders
+            .insert(String::from("page"), String::from("page-builder@1.0.0"));
+        let of = |chat, side: Option<&str>| {
+            let asked = RunRequest {
+                chat,
+                side: side.map(str::to_owned),
+                ..request(Vec::new())
+            };
+            scoped_config(&broker, &asked, "run-1", run_socket())
+        };
+        let main = of(true, None);
+        assert_eq!(main.scheduler.side_chat, None);
+        assert_eq!(main.scheduler.library, broker.scheduler.library);
+        assert!(main.artifacts.enabled());
+        let side = of(true, Some("chat-1"));
+        assert_eq!(side.scheduler.side_chat.as_deref(), Some("chat-1"));
+        assert_eq!(side.scheduler.conversation, broker.scheduler.conversation);
+        assert_eq!(side.web.profiles, broker.web.profiles);
+        assert_eq!(side.scheduler.library, PathBuf::new());
+        assert!(!side.artifacts.enabled());
+        assert_eq!(side.scheduler.asked_in, side.scheduler.side_chat);
+        assert_eq!(main.scheduler.asked_in, None);
+        // A schedule asked for in a side chat runs in none, and what it asks
+        // to do later was asked in that chat too.
+        let scheduled = of(false, Some("chat-1"));
+        assert_eq!(scheduled.scheduler.side_chat, None);
+        assert_eq!(scheduled.scheduler.asked_in.as_deref(), Some("chat-1"));
     }
 
     /// The Library goes to a chat run, which gives the owner a file with
@@ -2560,6 +2620,7 @@ mod tests {
         assert_eq!(scheduled.scheduler.library, PathBuf::new());
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -2589,6 +2650,7 @@ mod tests {
         };
         let chat = RunRequest {
             chat: true,
+            side: None,
             keeps_running: false,
             ..request(Vec::new())
         };
@@ -4171,6 +4233,7 @@ echo the answer
         for (chat, clock) in [(true, 1800), (false, 600)] {
             let asked = RunRequest {
                 chat,
+                side: None,
                 keeps_running: false,
                 ..request(Vec::new())
             };
@@ -4208,6 +4271,7 @@ echo the answer
         for chat in [true, false] {
             let asked = RunRequest {
                 chat,
+                side: None,
                 keeps_running: false,
                 ..request(Vec::new())
             };

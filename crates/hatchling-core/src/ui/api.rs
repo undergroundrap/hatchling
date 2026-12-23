@@ -95,6 +95,9 @@ pub enum ApiRequest {
     ManageProfiles,
     /// [`UiAction::ManageSignIns`].
     ManageSignIns,
+    /// [`UiAction::ManageChats`] (v50): which chat, or what it's called, is
+    /// never recorded.
+    ManageChats,
     /// [`UiAction::ManageGoals`].
     ManageGoals,
     /// [`UiAction::ManageMemory`].
@@ -203,10 +206,11 @@ impl ApiRequest {
             UiAction::KeepSignedIn { .. } => Self::KeepSignedIn,
             UiAction::ManageProfiles { .. } => Self::ManageProfiles,
             UiAction::ManageSignIns { .. } => Self::ManageSignIns,
+            UiAction::ManageChats { .. } => Self::ManageChats,
             UiAction::ManageGoals { .. } => Self::ManageGoals,
             UiAction::ManageMemory { .. } => Self::ManageMemory,
             UiAction::ManageSkills { .. } => Self::ManageSkills,
-            UiAction::ListDecisions {} => Self::ListDecisions,
+            UiAction::ListDecisions { .. } => Self::ListDecisions,
             UiAction::ListCovered {} => Self::ListCovered,
             UiAction::ReadUsage {} => Self::ReadUsage,
             UiAction::SetUsageLimits { .. } => Self::SetUsageLimits,
@@ -295,6 +299,7 @@ mod tests {
                     schema_version: 3,
                     client: id(),
                     token: None,
+                    side_chats: false,
                 },
                 ApiRequest::Hello,
             ),
@@ -428,6 +433,12 @@ mod tests {
                 ApiRequest::ManageSignIns,
             ),
             (
+                action(UiAction::ManageChats {
+                    op: crate::ui::SideChatOp::List,
+                }),
+                ApiRequest::ManageChats,
+            ),
+            (
                 action(UiAction::ManageGoals {
                     op: crate::ui::GoalOp::List,
                 }),
@@ -446,7 +457,7 @@ mod tests {
                 ApiRequest::ManageSkills,
             ),
             (
-                action(UiAction::ListDecisions {}),
+                action(UiAction::ListDecisions { side_chats: true }),
                 ApiRequest::ListDecisions,
             ),
             (action(UiAction::ListCovered {}), ApiRequest::ListCovered),

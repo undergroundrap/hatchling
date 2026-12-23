@@ -179,6 +179,7 @@ fn child_config_with(
         space: None,
         feed: None,
         chat: false,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),
@@ -196,6 +197,9 @@ fn child_config_with(
         // (WO-066).
         model_api: model.api,
         subagent_depth: parent.scheduler.subagent_depth.saturating_add(1),
+        // What it does is noted with its parent's run, in that run's chat
+        // (WO-078).
+        side_chat: parent.scheduler.side_chat.clone(),
         // A child's model calls are the owner's usage too.
         usage: parent.scheduler.usage.clone(),
         // A child is a run with nobody there (WO-051).
@@ -964,6 +968,7 @@ mod tests {
             space: None,
             feed: None,
             chat: true,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
@@ -1000,6 +1005,7 @@ mod tests {
             space: None,
             feed: None,
             chat: true,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),
@@ -1025,11 +1031,14 @@ mod tests {
         parent.web.profiles = std::path::PathBuf::from("/srv/h/profiles");
         parent.web.credentials = std::path::PathBuf::from("/srv/h/sign-ins");
         parent.scheduler.usage = std::path::PathBuf::from("/srv/h/schedules.usage");
+        parent.scheduler.side_chat = Some(String::from("chat-1"));
         let socket: SocketPath = "/tmp/hatchling-child/broker.sock".parse().unwrap();
         let child = child_config(&parent, &[egress()], "run-1", socket.clone());
         assert_eq!(held_grants(&child), [egress()].into());
         assert_eq!(child.socket, socket);
         assert_eq!(child.scheduler.subagent_depth, 1);
+        // What it does is noted in its parent's chat (WO-078).
+        assert_eq!(child.scheduler.side_chat.as_deref(), Some("chat-1"));
         assert_eq!(
             child.scheduler.model_reasoning,
             hatchling_core::ModelReasoning::Disabled

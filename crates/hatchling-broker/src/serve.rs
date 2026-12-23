@@ -28,6 +28,7 @@ use hatchling_vault::OpensStores;
 use zeroize::Zeroizing;
 
 use crate::cell::cgroup_parent;
+use crate::conversation_store::side::SideChats;
 use crate::egress_path::{EgressPath, Refusal, RefusalKind};
 use crate::environment as env;
 use crate::held_check::HeldHit;
@@ -234,6 +235,11 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
         );
         Agents::Cell(cell)
     };
+    let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
+    // The owner's side chats (WO-078): read before the app or a run is
+    // served any.
+    let sides = hub.map(|hub| SideChats::at_start(config, &key, hub));
+    let sides = sides.as_ref();
     std::thread::scope(|scope| {
         // The gate's rules borrow the keys on a thread of their own
         // (see `crate::output_gate`): the gate only queues work for them.
@@ -248,9 +254,8 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             scope.spawn(move || operator.serve());
         }
         if let Some(api) = &api {
-            let hub = ingress.as_ref().map(crate::ingress::Ingress::hub);
             let key = &key;
-            scope.spawn(move || api.serve(config, key, skills, hub));
+            scope.spawn(move || api.serve(config, key, skills, hub, sides));
             // The worker that runs what the owner approves in the app
             // (WO-027): approvals come only from the owner's sockets, so
             // it runs beside them.
@@ -263,7 +268,7 @@ pub fn run_serve(config: &Config) -> Result<(), Error> {
             config,
             &key,
             skills,
-            ingress.as_ref(),
+            (ingress.as_ref(), sides),
             devices.as_ref(),
         )
     })
@@ -433,12 +438,14 @@ pub fn serve_forever(
     ingress: Option<&crate::ingress::Ingress>,
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    let sides = hub.map(|hub| SideChats::at_start(config, key, hub));
     serve_agents(
         Agents::Listener(listener),
         config,
         key,
         skills,
-        ingress,
+        (ingress, sides.as_ref()),
         devices,
     )
 }
@@ -458,7 +465,16 @@ pub fn serve_cell_forever(
     ingress: Option<&crate::ingress::Ingress>,
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
-    serve_agents(Agents::Cell(cell), config, key, skills, ingress, devices)
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    let sides = hub.map(|hub| SideChats::at_start(config, key, hub));
+    serve_agents(
+        Agents::Cell(cell),
+        config,
+        key,
+        skills,
+        (ingress, sides.as_ref()),
+        devices,
+    )
 }
 
 /// Serves `agents`, and everything beside them, forever.
@@ -467,7 +483,7 @@ fn serve_agents(
     config: &Config,
     key: &dyn OpensStores,
     skills: &Skills,
-    ingress: Option<&crate::ingress::Ingress>,
+    (ingress, sides): (Option<&crate::ingress::Ingress>, Option<&SideChats<'_>>),
     devices: Option<&crate::device::DeviceEndpoint>,
 ) -> ! {
     // Scoped threads, not detached: the `&dyn OpensStores` borrow crosses
@@ -475,6 +491,7 @@ fn serve_agents(
     // discipline holds — every session borrows the broker's one set of keys.
     // The scope never exits: the accept loop diverges.
     let slots = crate::connections::ConnectionSlots::new(config.max_connections);
+    let hub = ingress.map(crate::ingress::Ingress::hub);
     std::thread::scope(|scope| {
         // The trust-roots watcher: rotation without a restart (see
         // `crate::trust_roots`). It returns at once when skills are off.
@@ -487,7 +504,6 @@ fn serve_agents(
         if let Some(devices) = devices {
             scope.spawn(|| devices.serve(config, key));
         }
-        let hub = ingress.map(crate::ingress::Ingress::hub);
         // Scheduled runs (-2): the dispatcher ticks each minute
         // with the real cell launcher, when scheduling is on and an agent
         // binary is configured.
@@ -497,10 +513,10 @@ fn serve_agents(
             let chat = crate::api_auth::ApiConfig::from_env(config)
                 .ok()
                 .and_then(|api| crate::chat_run::chat_grants(&api.grants));
-            if let (Some(hub), Some(grants)) = (hub, chat) {
+            if let (Some(hub), Some(sides), Some(grants)) = (hub, sides, chat) {
                 let runs = runs.clone();
                 scope.spawn(move || {
-                    crate::chat_run::chat_forever(scope, config, key, hub, runs, grants)
+                    crate::chat_run::chat_forever(scope, config, key, (hub, sides), runs, &grants)
                 });
             }
             scope.spawn(move || {
@@ -887,12 +903,9 @@ fn read_hello(stream: &UnixStream, timeout: Duration) -> Result<Vec<u8>, Error> 
 /// The chat a chat run answers, as `config` names it; `None` for any other
 /// run. What its memory proposals and its summary say it was in.
 fn chat_of(config: &Config, chat_run: bool) -> Option<String> {
-    config
-        .scheduler
-        .followup
-        .as_ref()
-        .filter(|_| chat_run)
-        .map(|scope| scope.channel.clone())
+    let scope = config.scheduler.followup.as_ref().filter(|_| chat_run)?;
+    let side = config.scheduler.side_chat.as_ref();
+    Some(side.unwrap_or(&scope.channel).clone())
 }
 
 /// Runs the post-handshake session: one op per frame until EOF.
@@ -979,6 +992,10 @@ fn serve_session(
         hub,
         scope: &gate_scope,
     });
+    // What a side chat's run asks its owner is asked there (WO-078).
+    let side_chat = config.scheduler.side_chat.as_deref();
+    let _asks_in =
+        side_chat.map(|chat| crate::approval_board::board(config).of_chat(&gate_scope, chat));
     // The channel registry: one endpoint per configured channel, owned
     // by this session, with the channel accounts' secrets loaded from
     // the sealed vault into it. Unknown ids, or accounts that
@@ -1016,7 +1033,8 @@ fn serve_session(
     // when the session ends.
     let mut browser =
         crate::browser_ops::BrowserSession::new(config, crate::browser_ops::configured())
-            .with_board(crate::browser_board::board(config));
+            .with_board(crate::browser_board::board(config))
+            .in_chat(config.scheduler.side_chat.clone());
     // The session's commands in the Room: named here, and stopped when
     // the session ends.
     // It hands the owner a file only as the broker's own run, named by
@@ -1102,7 +1120,8 @@ fn serve_session(
     };
     let mut noting = journal.noted_in().map(|root| {
         crate::in_flight::Noting::new(
-            crate::conversation_store::ConversationStore::at(root, key),
+            crate::conversation_store::ConversationStore::at(root, key)
+                .in_chat(config.scheduler.side_chat.clone()),
             journal.run(),
         )
     });
@@ -2011,7 +2030,8 @@ pub(crate) fn handle_egress_op(
 /// owner, as the session ends at `now` (WO-060): its `trail`'s trace, in
 /// the store `config` gives, opened with `key`. A store that fails is
 /// logged: the run's answer stands. Whether it keeps anything: a session
-/// with tracing off, or no model call, keeps nothing.
+/// with tracing off, or no model call, keeps nothing, and neither does one of
+/// a side chat deleted meanwhile, which may be all gone already.
 fn keep_trace(
     config: &Config,
     key: &dyn OpensStores,
@@ -2025,7 +2045,19 @@ fn keep_trace(
         return false;
     };
     let any = !recorded.is_empty();
-    match traces.keep(&cell, chat.as_deref(), started, recorded, now) {
+    let kept = traces.keep(&cell, chat.as_deref(), started, recorded, now);
+    // Looked at once it's kept: a chat deleted after this takes it along.
+    let deleted = chat.as_deref().filter(|chat| {
+        crate::conversation_store::side::is_id(chat)
+            && !crate::approval_board::board(config).has_chat(chat)
+    });
+    if let Some(chat) = deleted {
+        if let Err(error) = traces.forget_chat_before(chat, i64::MAX) {
+            tracing::error!(cell_id = %cell, %error, "a deleted chat's last trace is still there");
+        }
+        return false;
+    }
+    match kept {
         Ok(()) => any,
         Err(error) => {
             tracing::warn!(cell_id = %cell, %error, "a run's trace wasn't kept");
@@ -3027,7 +3059,7 @@ mod gate_scope_tests {
         bus.after(None)
             .into_iter()
             .filter_map(|event| {
-                if let UiEventBody::MessagesJoined { count } = &event.body {
+                if let UiEventBody::MessagesJoined { count, .. } = &event.body {
                     Some(format!("joined {count}"))
                 } else if matches!(event.body, UiEventBody::AgentStep { .. }) {
                     Some(String::from("step"))
@@ -3675,6 +3707,8 @@ mod gate_scope_tests {
         let key = MasterKey::generate().unwrap();
         assert!(!traces(&config), "no trace path, no tracing");
         config.scheduler.trace = dir.0.join("schedules.trace");
+        // Its own board, which is found by it.
+        config.vault.root = dir.0.join("vault");
         assert!(traces(&config));
         let request = EgressRequest {
             method: String::from("POST"),
@@ -3716,6 +3750,24 @@ mod gate_scope_tests {
             )
         );
         assert!(!keep_trace(&config, &key, &mut called, 600), "taken once");
+        // A side chat's, whose session may end after the chat was deleted,
+        // and its traces with it (WO-078): nothing of it stays then.
+        let board = crate::approval_board::board(&config);
+        let side = format!("chat-{}", "ab".repeat(32));
+        let beside = |cell: &str, started: i64| {
+            let mut trail = crate::run_trail::Trail::new(None, "session", cell)
+                .in_chat(Some(side.clone()))
+                .tracing(true, started);
+            trail.traced(&request, Some(&reply), started, started);
+            keep_trace(&config, &key, &mut trail, 600)
+        };
+        let runs = || store.list().unwrap().len();
+        board.chat_opened(&side);
+        assert!(beside("run-0000000000000000000000ac", 501));
+        assert_eq!(runs(), 2);
+        board.forget_chat(&side);
+        assert!(!beside("run-0000000000000000000000ad", 502), "deleted");
+        assert_eq!(runs(), 1, "the main chat's alone");
         let mut quiet = trail(true);
         assert!(!keep_trace(&config, &key, &mut quiet, 600), "no model call");
         let mut off = trail(false);
@@ -5791,6 +5843,13 @@ mod run_record_tests {
         }
     }
 
+    /// Whether a run is noted in the main chat of `config`'s store.
+    fn notes_in_main(config: &Config, key: &MasterKey) -> bool {
+        let at = &config.scheduler.conversation;
+        let main = crate::conversation_store::ConversationStore::at(at, key);
+        main.in_flight().unwrap().is_some()
+    }
+
     /// A chat run's session keeps the run's note as it goes (WO-044): a
     /// command asked of the Room is answered for, and what the run did is
     /// noted, checked against the vault. Another run's session keeps none.
@@ -5799,13 +5858,18 @@ mod run_record_tests {
         let dir = crate::api_auth::tests::scratch("in-flight-session");
         let key = MasterKey::generate().unwrap();
         let skills = Skills::default();
-        for chat in [true, false] {
-            let root = dir.0.join(if chat { "chat" } else { "scheduled" });
+        for (place, chat, side) in [
+            ("chat", true, None),
+            ("side", true, Some(String::from("chat-1"))),
+            ("scheduled", false, None),
+        ] {
+            let root = dir.0.join(place);
             std::fs::create_dir_all(&root).unwrap();
             let mut config = crate::api_auth::tests::owner_config(None);
             config.vault.root = root.join("vault");
             config.web.credentials = root.join("sign-ins");
             config.scheduler.conversation = root.join("conversation");
+            config.scheduler.side_chat.clone_from(&side);
             config.web.attended = chat;
             config.scheduler.followup = Some(crate::FollowupScope {
                 root: root.join("schedules"),
@@ -5873,6 +5937,8 @@ mod run_record_tests {
                 assert_eq!(note, None, "another run's session keeps none");
                 continue;
             }
+            // In its own chat, and nothing in the main one (WO-078).
+            assert_eq!(notes_in_main(&config, &key), side.is_none());
             let note = note.expect("the chat run's session kept its note");
             assert_eq!(note.run, run);
             assert_eq!(note.starting, None, "the command was answered for");
@@ -5890,6 +5956,27 @@ mod run_record_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// What a chat run proposes, and its trace, say the chat it answers: the
+    /// side chat, when it is one's (WO-078); no other run says one.
+    #[test]
+    fn a_run_says_which_chat_it_answers() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.scheduler.side_chat = Some(String::from("chat-1"));
+        assert_eq!(chat_of(&config, true), None, "no run at all");
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: std::path::PathBuf::new(),
+            run: String::from("run-1"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        assert_eq!(chat_of(&config, true).as_deref(), Some("chat-1"));
+        assert_eq!(chat_of(&config, false), None);
+        config.scheduler.side_chat = None;
+        assert_eq!(chat_of(&config, true).as_deref(), Some("local"));
     }
 
     /// A run that says more, or hangs up, while its command waits for a

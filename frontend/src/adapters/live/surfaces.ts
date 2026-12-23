@@ -126,6 +126,7 @@ export class Surfaces {
             case 'folder_offered':
             case 'file_withheld':
             case 'library_changed':
+            case 'chats_changed':
                 return undefined;
         }
     }
