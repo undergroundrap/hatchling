@@ -51,6 +51,7 @@ js assert.throws(f, /a/); --> assert.throws(f);
 js await assert.rejects(f(), TypeError); --> await assert.rejects(f());
 = nothing
 js assert.throws(f, TypeError); --> assert.throws(() => g(1, 2), TypeError);
+js expect(a).toBeCloseTo(3.1, 2); --> expect(Math.abs(a - 3.1)).toBeLessThan(0.01);
 js assert.throws(f, TypeError); --> await assert.rejects(f, TypeError);
 js assert.throws(f, TypeError); --> assert.throws(¶  f,¶  TypeError,¶);
 js assert.throws(f, 'message'); --> assert.throws(f);
