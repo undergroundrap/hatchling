@@ -35,11 +35,12 @@ export function askedOn(asked: string, now: Date): string {
 }
 /**
  * The owner opened the page: what's new is told from now, and what the app
- * isn't told of is read again. Back from where a line here took them, the page
- * is as they left it, at that line, if it's still there.
+ * isn't told of is read again. Back, by the browser's way back, from where a
+ * line here took them, the page is as they left it, at that line, if it's still
+ * there. A press on the bell opens it afresh.
  */
-export function openedNotifications(ctx: AppContext): void {
-    const from = left;
+export function openedNotifications(ctx: AppContext, isBack: boolean): void {
+    const from = isBack ? left : null;
     left = null;
     if (from === null) {
         many = MANY;

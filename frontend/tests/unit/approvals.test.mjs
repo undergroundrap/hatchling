@@ -140,8 +140,8 @@ test('an answer that reaches a closed request says nothing was decided, until di
     assert.equal(changes, before + 1, 'nothing left to dismiss');
     review.dispose();
     adapter.dispose();
-    // An answer that was taken, or whose fate is unknown, leaves no such notice.
-    for (const [state, closes] of [['accepted', 'allowed-once'], ['unknown', 'expired']]) {
+    // An answer that was taken leaves no such notice, nor does one that turns out to have been.
+    for (const [state, closes] of [['accepted', 'allowed-once'], ['unknown', 'allowed-once'], ['unknown', 'denied']]) {
         const again = setup();
         let now = 'pending';
         const fake = { getSnapshot: () => again.port.getSnapshot().map(item => ({ ...item, status: now })), subscribe: () => () => { }, respond: () => { now = closes; return Promise.resolve({ state, detail: 'x' }); }, refresh: () => Promise.resolve() };
@@ -151,6 +151,52 @@ test('an answer that reaches a closed request says nothing was decided, until di
         quiet.dispose();
         again.adapter.dispose();
     }
+});
+test('an answer whose end isn’t known leaves a notice when its request closes, until the request shows it', async () => {
+    /** A port over one request, whose state and answers the test says. */
+    const stand = () => {
+        const { port, request } = setup();
+        const said = { status: 'pending', answer: undefined, refreshed: undefined };
+        let tell = () => { };
+        const live = { getSnapshot: () => port.getSnapshot().map(item => ({ ...item, status: said.status })), subscribe: heard => { tell = heard; return () => { }; }, respond: () => new Promise(resolve => { said.answer = resolve; }), refresh: () => Promise.resolve(said.refreshed) };
+        return { said, request, close: status => { said.status = status; tell(); }, review: new ApprovalReview(live, () => { }) };
+    };
+    const lost = { state: 'unknown', detail: 'The connection closed.' };
+    const notices = review => review.notices().map(({ title, isUnconfirmed }) => [title, isUnconfirmed]);
+    // It closes after the answer was lost, or before that's heard of.
+    for (const closesFirst of [false, true]) {
+        const { said, request, close, review } = stand();
+        const answered = review.respond(request, 'once');
+        await Promise.resolve();
+        if (closesFirst)
+            close('cancelled');
+        said.answer(lost);
+        await answered;
+        assert.equal(review.state(request.id)?.phase, closesFirst ? undefined : 'unknown');
+        close('cancelled');
+        assert.deepEqual(notices(review), [[request.description, true]], String(closesFirst));
+        assert.match(review.notices()[0].detail, /didn’t say whether your answer reached it/);
+        // What was kept of it comes after: it was taken.
+        close('allowed-once');
+        assert.deepEqual(notices(review), []);
+        review.dispose();
+    }
+    // Asked about: sure that none was taken, it can be answered; not sure, it can't.
+    const { said, request, review } = stand();
+    const answered = review.respond(request, 'once');
+    await Promise.resolve();
+    said.answer(lost);
+    await answered;
+    await review.check(request.id);
+    assert.equal(review.state(request.id).phase, 'unknown');
+    said.refreshed = 'unanswered';
+    await review.check(request.id);
+    assert.deepEqual([review.state(request.id).phase, review.state(request.id).detail], ['error', 'Hatchling has no answer from you to this request. You can answer it now.']);
+    review.dispose();
+    // What waits may still be on its way, if its source says so.
+    const { port } = setup();
+    const comes = caughtUp => new ApprovalReview({ getSnapshot: () => [], subscribe: () => () => { }, respond: port.respond, refresh: port.refresh, ...(caughtUp === undefined ? {} : { caughtUp: () => caughtUp }) }, () => { }).isComing;
+    assert.deepEqual([comes(undefined), comes(true), comes(false), new ApprovalReview(undefined, () => { }).isComing], [false, false, true, false]);
 });
 test('the scripted answer that arrives too late closes its request and grants nothing', async () => {
     const { adapter, port, request } = setup('lapsed');

@@ -6,7 +6,10 @@
 //
 // The broker forgets which schedules ran when it stops; its log, the Library and
 // the posts it keeps. It has no mark of what the owner has seen: this browser
-// keeps the newest time it showed them, by the broker's clock and never its own.
+// keeps the newest time it showed them, by the broker's clock, of the events, the
+// files and the posts each. So a list that can't be read holds back no other's.
+// A time later than now, by this device's clock, counts as now: one that's wrong
+// can't make all that comes before it look seen.
 //
 // What the agent can bring about again and again, a file given or not, is one
 // line a day, so that none of it pushes an answer cut short off the page.
@@ -27,6 +30,15 @@ export const MAX_KEPT = 200;
 /** The most files and folders of one day that are a line each. */
 export const FILES_A_DAY = 3;
 const KEY = 'hatchling-notifications-shown';
+/** What has a time of its own: what came as an event, the Library's list and the Feed page's. */
+type Source = 'said' | 'files' | 'feed';
+const SOURCES: readonly Source[] = ['said', 'files', 'feed'];
+/** A time for each, in milliseconds; none where there's nothing to go by. */
+type Times = Readonly<Record<Source, number | null>>;
+const each = (timeOf: (source: Source) => number | null): Times => ({ said: timeOf('said'), files: timeOf('files'), feed: timeOf('feed') });
+const sourceOf = ({ kind }: Happening): Source => kind === 'file' ? 'files' : kind === 'post' ? 'feed' : 'said';
+/** The later of two, whichever there are. */
+const later = (one: number | null, other: number | null): number | null => one === null || other === null ? one ?? other : Math.max(one, other);
 /** What a run's schedule is called once it's gone, as one that ran once is. */
 const UNNAMED = 'It isn’t in your list any more, so its name isn’t known.';
 const NOT_NAMED: Readonly<Record<ScheduleNames, string>> = {
@@ -53,11 +65,8 @@ export interface HappeningSources {
     summaries(): readonly ScheduleSummary[];
     /** Whether those are all the schedules there are. */
     named(): ScheduleNames;
-    /** Which of the lists were read since the app connected: any other says what was so before. */
-    fresh(): {
-        readonly files: boolean;
-        readonly feed: boolean;
-    };
+    /** Which of the lists were read since the app connected, and whether all the events the broker kept came: any other says what was so before. */
+    fresh(): Readonly<Record<Source, boolean>>;
 }
 /** A schedule, as it was last listed. */
 interface Known {
@@ -85,22 +94,30 @@ interface Newest {
     readonly of: unknown;
     readonly at: number;
 }
-/** The newest of `times` that is one: 0 when none is. */
-const newestOf = (times: readonly string[]): number => times.reduce((newest, time) => Math.max(newest, Date.parse(time) || 0), 0);
 const dayAt = (at: string): string => new Date(at).toDateString();
-/** The time this browser last showed the owner, in milliseconds by the broker's clock; none when it kept none. */
-function remembered(): number | null {
+/** The times this browser last showed the owner, by the broker's clock. One that's later than now is now, and is kept so. An earlier version of the app kept one time for them all. */
+function remembered(): Times {
+    let kept: unknown = null;
     try {
-        const kept = window.localStorage.getItem(KEY);
-        return kept !== null && /^\d{1,15}$/.test(kept) ? Number(kept) : null;
+        kept = JSON.parse(window.localStorage.getItem(KEY) ?? 'null');
     }
     catch {
-        return null;
+        return each(() => null);
     }
+    const now = Date.now();
+    const said = new Map(typeof kept === 'object' && kept !== null ? Object.entries(kept) : []);
+    const raw = each(source => {
+        const time = typeof kept === 'number' ? kept : said.get(source);
+        return typeof time === 'number' && time >= 0 ? time : null;
+    });
+    const at = each(source => raw[source] === null ? null : Math.min(raw[source], now));
+    if (SOURCES.some(source => raw[source] !== at[source]))
+        remember(at);
+    return at;
 }
-function remember(at: number): void {
+function remember(at: Times): void {
     try {
-        window.localStorage.setItem(KEY, String(at));
+        window.localStorage.setItem(KEY, JSON.stringify(at));
     }
     catch {
         // This browser keeps nothing: it's remembered until the page is loaded again.
@@ -127,7 +144,9 @@ export class LiveHappenings implements HappeningsPort {
     #newestSaid = 0;
     #newestFile: Newest = { of: null, at: 0 };
     #newestPost: Newest = { of: null, at: 0 };
-    /** The newest the owner was shown, and what it was as they opened the page. */
+    /** When each time that was later than now came: it counts from then. */
+    readonly #early = new Map<string, number>();
+    /** The newest of each the owner was shown, and what it was as they opened the page. */
     #shown = remembered();
     #since = this.#shown;
     constructor(sources: HappeningSources) {
@@ -166,60 +185,73 @@ export class LiveHappenings implements HappeningsPort {
         ];
     }
     read(): boolean {
-        const { files, feed } = this.#sources.fresh();
-        return (files || this.#sources.files().kind === 'failed') && (feed || this.#sources.feed().kind === 'failed') && this.#sources.named() !== 'unread';
+        const { said, files, feed } = this.#sources.fresh();
+        return said && (files || this.#sources.files().kind === 'failed') && (feed || this.#sources.feed().kind === 'failed') && this.#sources.named() !== 'unread';
     }
     opened(): void {
         this.shownElsewhere();
         this.#since = this.#shown;
     }
     isNew(item: Happening): boolean {
-        return this.#since !== null && Date.parse(item.at) > this.#since;
+        const since = this.#since[sourceOf(item)];
+        return since !== null && this.#timeOf(item.at) > since;
     }
     shown(): void {
-        // Until every list is in, something older that comes with the next would be taken for seen.
-        if (!this.read() || this.missing().length > 0)
-            return;
+        // Until all of a kind is in, something older that comes with the rest would be taken for seen.
+        const isIn: Readonly<Record<Source, boolean>> = { ...this.#sources.fresh(), said: this.read() };
         // Another tab may have shown them something newer: the time never goes back.
-        const kept = remembered();
-        const at = Math.max(this.#shown ?? 0, kept ?? 0, this.#newest());
-        this.#shown = at;
-        if (at !== kept)
-            remember(at);
+        const [kept, newest] = [remembered(), this.#newest()];
+        this.#shown = each(source => later(later(this.#shown[source], kept[source]), isIn[source] ? newest[source] : null));
+        if (SOURCES.some(source => this.#shown[source] !== kept[source]))
+            remember(this.#shown);
     }
     shownElsewhere(): boolean {
         const [was, kept] = [this.#shown, remembered()];
-        if (kept === null || (was !== null && kept <= was))
-            return false;
-        this.#shown = kept;
-        return true;
+        this.#shown = each(source => later(was[source], kept[source]));
+        return SOURCES.some(source => this.#shown[source] !== was[source]);
     }
-    /** Asked with every redraw: it takes the newest time alone, and puts nothing in order. */
+    /** Asked with every redraw: it takes the newest times alone, and puts nothing in order. */
     waiting(): boolean {
-        return this.#shown !== null && this.#newest() > this.#shown;
+        const newest = this.#newest();
+        return SOURCES.some(source => {
+            const shown = this.#shown[source];
+            return shown !== null && newest[source] > shown;
+        });
     }
-    /** The time of the newest thing listed: 0 with none. */
-    #newest(): number {
+    /** The time of the newest thing listed of each: 0 with none. */
+    #newest(): Readonly<Record<Source, number>> {
         this.#learn();
         const files = this.#library();
         if (files !== null && files !== this.#newestFile.of)
-            this.#newestFile = { of: files, at: newestOf([...files.files, ...files.folders].map(({ keptAt }) => keptAt)) };
+            this.#newestFile = { of: files, at: this.#newestOf([...files.files, ...files.folders].map(({ keptAt }) => keptAt)) };
         const posts = this.#sources.posts();
         if (posts !== this.#newestPost.of)
-            this.#newestPost = { of: posts, at: newestOf(posts.map(post => post.written_at)) };
-        return Math.max(this.#newestSaid, this.#newestFile.at, this.#newestPost.at, newestOf([...this.#ended.values()].filter(run => this.#isListed(run)).map(({ at }) => at)));
+            this.#newestPost = { of: posts, at: this.#newestOf(posts.map(post => post.written_at)) };
+        return { said: Math.max(this.#newestSaid, this.#newestOf([...this.#ended.values()].filter(run => this.#isListed(run)).map(({ at }) => at))), files: this.#newestFile.at, feed: this.#newestPost.at };
+    }
+    /** The time `at` counts for, in milliseconds: when it came, for one that was later than that; 0 for one that is none. */
+    #timeOf(at: string): number {
+        const [time, now] = [Date.parse(at) || 0, Date.now()];
+        const came = this.#early.get(at) ?? Math.min(time, now);
+        if (came !== time)
+            this.#early.set(at, came);
+        return came;
+    }
+    /** The newest of `times`: 0 with none. */
+    #newestOf(times: readonly string[]): number {
+        return times.reduce((newest, time) => Math.max(newest, this.#timeOf(time)), 0);
     }
     #learn(): void {
         for (const summary of this.#sources.summaries())
             this.#known.set(summary.id, { name: jobOf(summary).title, channel: summary.channel });
     }
     #note(happening: Happening): void {
-        this.#newestSaid = Math.max(this.#newestSaid, newestOf([happening.at]));
+        this.#newestSaid = Math.max(this.#newestSaid, this.#timeOf(happening.at));
         this.#keep(this.#kept, happening.id, happening);
     }
     /** One more in the activity log of what `kind` says today. */
     #said<About>(kept: Map<string, Often<About>>, kind: string, event: ActivityEvent, about: About): void {
-        this.#newestSaid = Math.max(this.#newestSaid, newestOf([event.ts]));
+        this.#newestSaid = Math.max(this.#newestSaid, this.#timeOf(event.ts));
         this.#again(kept, kind, event.ts, event.event_id, about);
     }
     /** One more of what `kind` says today, the one `name`: a replay of one that was counted says nothing new. */

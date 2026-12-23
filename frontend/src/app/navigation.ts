@@ -36,7 +36,7 @@ function notificationsButton(ctx: AppContext): HTMLElement {
     return node;
 }
 export function renderRail(ctx: AppContext): HTMLElement {
-    const nav = h('nav', { class: 'icon-rail', 'aria-label': 'Product areas', 'data-scroll': 'rail' }, h('div', { class: 'rail-primary' }, ...primaryAreas.map((area) => {
+    const nav = h('nav', { class: 'icon-rail', 'aria-label': 'Product areas' }, h('div', { class: 'rail-primary', 'data-scroll': 'rail' }, ...primaryAreas.map((area) => {
         const node = iconButton(area.icon, area.name, () => area.route === 'search' ? ctx.openSearch() : ctx.navigate(area.route, area.route === 'chat' ? ctx.ui.chatId : undefined), ctx.ui.route === area.route ? 'active' : '');
         node.id = `rail-${area.route}`;
         if (area.route === 'chat')

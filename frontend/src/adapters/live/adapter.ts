@@ -185,7 +185,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
         this.agentFiles = this.#agentFiles;
-        this.#happenings = new LiveHappenings({ files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries(), named: () => this.#schedules.named(), fresh: () => ({ files: this.#agentFiles.fresh(), feed: this.#feed.fresh() }) });
+        this.#happenings = new LiveHappenings({ files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries(), named: () => this.#schedules.named(), fresh: () => ({ said: this.#client.caughtUp(), files: this.#agentFiles.fresh(), feed: this.#feed.fresh() }) });
         this.happenings = this.#happenings;
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
         this.#snapshot = this.#build();

@@ -668,76 +668,202 @@ test('replays apply once: a duplicate changes nothing, and a reconnect resumes a
     replay(transport);
     assert.equal(adapter.getSnapshot().messages.length, before.messages.length);
 });
-test('after a reconnect, a request waits only while the broker still holds it', async () => {
-    const asked = (seq, id, revision = 1) => sampleEvent(seq, seq, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: id, revision, chat_id: 'main', summary: `About ${id}`, expires_at: null, digest: 'digest', fields: [] });
-    const said = seq => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_interrupted', lost: 0, event_id: `e${seq}`, run_id: 'r', ts: sampleTime(seq) } });
-    const { transport, adapter } = connected();
-    const waiting = () => adapter.taskApprovals.getSnapshot().filter(item => item.status === 'pending').map(item => item.id);
-    const again = async () => {
-        transport.drop();
-        await adapter.chatSession.reconnect();
-        transport.open();
-        transport.deliver(SAMPLE_WELCOME);
-        return transport.sent.filter(frame => frame.type === 'subscribe').at(-1).after_seq;
-    };
-    for (const event of [said(1), asked(2, 'old'), asked(3, 'two'), asked(4, 'old', 2), said(5)])
-        transport.deliver(event);
-    assert.equal(await again(), 2, 'just before the one asked first, as it is now');
-    assert.deepEqual(waiting(), ['two', 'old']);
-    // The same broker says it again, or what came after: it holds what waits.
-    transport.deliver(asked(3, 'two'));
-    transport.deliver(said(6));
-    assert.deepEqual(waiting(), ['two', 'old']);
-    assert.equal(await again(), 2);
-    transport.deliver(said(5));
-    transport.deliver(said(7));
-    assert.deepEqual(waiting(), ['two', 'old']);
-    // Nothing of before is held: another broker answers, which knows of neither.
-    assert.equal(await again(), 2);
-    transport.deliver(said(5000));
-    assert.deepEqual(waiting(), []);
-    const [card] = adapter.taskApprovals.getSnapshot();
-    assert.equal(card.status, 'cancelled');
-    assert.equal((await adapter.taskApprovals.respond({ id: 'late', requestId: card.id, revision: card.revision, decision: 'once' })).state, 'rejected');
-    // One it asks for again waits again, as it was.
-    transport.deliver(asked(5001, 'two'));
-    transport.deliver(asked(5002, 'new'));
-    assert.deepEqual(waiting(), ['new', 'two']);
-    assert.equal(await again(), 5000);
-});
-test('a request lapses by the broker’s clock, though the connection is lost and nobody says so', async (t) => {
-    let now = 1000;
-    t.mock.method(performance, 'now', () => now);
-    const { transport, adapter } = connected();
-    const asked = (seq, second, until, id) => sampleEvent(seq, second, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: id, revision: 1, chat_id: 'main', summary: 'Post it?', expires_at: until, digest: 'digest', fields: [] });
-    const states = () => adapter.taskApprovals.getSnapshot().map(item => [item.id, item.status]);
-    let told = 0;
-    const waits = transport.waits.length;
-    transport.deliver(asked(1, 0, sampleTime(600), 'first'));
-    transport.deliver(asked(2, 60, sampleTime(3 * 86400), 'long'));
-    transport.deliver(asked(3, 60, null, 'ever'));
-    // An event replayed with an earlier time doesn't take the clock back.
-    transport.deliver(asked(4, 30, 'never', 'odd'));
-    adapter.taskApprovals.subscribe(() => { told++; });
-    const live = () => transport.waits.slice(waits).filter(wait => wait.live);
-    assert.deepEqual(live().map(({ ms }) => ms), [600000], 'one wait, for the first of them');
+/** A request that waits, as the broker offers it: until `until`, when it has a time. */
+const asked = (seq, id, { revision = 1, second = seq, until = null } = {}) => sampleEvent(seq, second, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: id, revision, chat_id: 'main', summary: `About ${id}`, expires_at: until, digest: 'digest', fields: [] });
+const said = (seq, second = seq) => sampleEvent(seq, second, { kind: 'activity', state: 'success', event: { event: 'run_interrupted', lost: 0, event_id: `e${seq}`, run_id: 'r', ts: sampleTime(second) } });
+/** Connects again, and says what the app asked to begin from. */
+const again = async (transport, adapter) => {
     transport.drop();
-    told = 0;
-    now += 539999;
-    assert.deepEqual(states().at(-1), ['first', 'pending']);
-    now += 1;
-    assert.deepEqual(states(), [['odd', 'pending'], ['ever', 'pending'], ['long', 'pending'], ['first', 'expired']]);
-    const [due] = live();
-    due.live = false;
-    due.run();
-    assert.equal(told, 1, 'the cards are drawn again');
-    assert.deepEqual(live().map(({ ms }) => ms), [86400000], 'a day at a time, for the next');
-    // Answered elsewhere, there's nothing to wait for.
     await adapter.chatSession.reconnect();
     transport.open();
     transport.deliver(SAMPLE_WELCOME);
-    transport.deliver(sampleEvent(5, 700, { kind: 'confirmation_closed', confirmation_id: 'long', revision: 1, reason: 'withdrawn' }));
-    assert.deepEqual(live().filter(({ ms }) => ms === 86400000), []);
+    return transport.sent.filter(frame => frame.type === 'subscribe').at(-1).after_seq;
+};
+/** Each request, as it stands and with the doubt there is of it. */
+const stands = adapter => Object.fromEntries(adapter.taskApprovals.getSnapshot().map(item => [item.id, [item.status, item.doubt]]));
+const press = async (transport, adapter, id, result) => {
+    const card = adapter.taskApprovals.getSnapshot().find(item => item.id === id);
+    const answered = adapter.taskApprovals.respond({ id: `press-${transport.sent.length}`, requestId: id, revision: card.revision, decision: 'once' });
+    if (result !== undefined)
+        answer(transport, transport.last().request_id, result);
+    return answered;
+};
+/** Both clocks, moved by hand: the page's count of time and this device's. */
+const clocks = t => {
+    let now = 1000;
+    t.mock.method(performance, 'now', () => now);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse(sampleTime(0)) });
+    return {
+        /** Both go on. */
+        pass: ms => { now += ms; t.mock.timers.setTime(Date.now() + ms); },
+        /** This device's is set to `second`. */
+        device: second => { t.mock.timers.setTime(Date.parse(sampleTime(second))); },
+    };
+};
+test('a request the broker may still hold stays, with a word of it when the app missed a stretch', async () => {
+    const { transport, adapter } = connected();
+    for (const event of [said(1), asked(2, 'old'), asked(3, 'two'), asked(4, 'old', { revision: 2 }), said(5)])
+        transport.deliver(event);
+    assert.deepEqual(stands(adapter), { two: ['pending', undefined], old: ['pending', undefined] });
+    assert.equal(await again(transport, adapter), 2, 'from just before the one asked first, as it is now');
+    assert.deepEqual(stands(adapter), { two: ['pending', undefined], old: ['pending', undefined] }, 'nothing was said of them yet');
+    // One is offered again. The other isn't, and what came after it is.
+    let told = 0;
+    adapter.taskApprovals.subscribe(() => { told++; });
+    transport.deliver(asked(3, 'two'));
+    told = 0;
+    transport.deliver(asked(3, 'two'));
+    assert.equal(told, 0, 'a duplicate that changes nothing');
+    assert.deepEqual([stands(adapter)['old'], stands(adapter)['two']], [['pending', undefined], ['pending', undefined]]);
+    transport.deliver(said(5));
+    assert.deepEqual([stands(adapter), told], [{ two: ['pending', undefined], old: ['pending', 'missed'] }, 1]);
+    // More than 4,096 events went by: a broker that started again looks the same, so neither is let go.
+    assert.equal(await again(transport, adapter), 2);
+    transport.deliver(said(5000));
+    assert.deepEqual(stands(adapter), { two: ['pending', 'missed'], old: ['pending', 'missed'] });
+    // Held after all: said again, over this connection or a later one.
+    transport.deliver(asked(5001, 'two'));
+    assert.equal(await again(transport, adapter), 2);
+    assert.deepEqual(stands(adapter), { two: ['pending', undefined], old: ['pending', 'missed'] }, 'a new connection takes no doubt away by itself');
+    transport.deliver(asked(4, 'old', { revision: 2 }));
+    transport.deliver(asked(5002, 'new'));
+    assert.deepEqual(stands(adapter), { new: ['pending', undefined], two: ['pending', 'missed'], old: ['pending', undefined] });
+    // A press on it reaches the broker, which has the last word: it's taken, or there's nothing to take.
+    const taken = await press(transport, adapter, 'two', { result: 'decided', confirmation_id: 'two', decision: 'approve' });
+    assert.equal(taken.state, 'accepted');
+    const refused = await press(transport, adapter, 'old', { result: 'decision_rejected', confirmation_id: 'old', reason: 'unknown' });
+    assert.deepEqual([refused.state, stands(adapter)['old']], ['rejected', ['cancelled', undefined]]);
+});
+test('one event dated ahead of the clock hides no request, held or asked after it', async (t) => {
+    const { pass, device } = clocks(t);
+    const { transport, adapter } = connected();
+    transport.deliver(asked(1, 'ten', { until: sampleTime(600) }));
+    transport.deliver(said(2, 3600));
+    transport.deliver(asked(3, 'fresh', { second: 3, until: sampleTime(603) }));
+    assert.deepEqual(stands(adapter), { fresh: ['pending', undefined], ten: ['pending', undefined] });
+    // The broker says when one's time is over, for as long as it's there to.
+    pass(3600000);
+    assert.deepEqual(stands(adapter), { fresh: ['pending', undefined], ten: ['pending', undefined] });
+    // Nor without the connection, when that event was the last: this device's clock doesn't say so too.
+    transport.deliver(said(4, 90000));
+    device(300);
+    transport.drop();
+    assert.deepEqual(stands(adapter), { fresh: ['pending', 'late'], ten: ['pending', 'late'] });
+    // Nor by this device's alone: the newest event's is the one that counts, not the latest there was.
+    await again(transport, adapter);
+    transport.deliver(said(5, 5));
+    transport.drop();
+    device(90000);
+    assert.deepEqual(stands(adapter)['ten'], ['pending', 'missed']);
+});
+test('without the broker, a request says that its time ran out, and goes when both clocks are well past it', async (t) => {
+    const { pass } = clocks(t);
+    const { transport, adapter } = connected();
+    const waits = transport.waits.length;
+    const live = () => transport.waits.slice(waits).filter(wait => wait.live);
+    transport.deliver(asked(1, 'first', { second: 0, until: sampleTime(600) }));
+    transport.deliver(asked(2, 'long', { second: 0, until: sampleTime(3 * 86400) }));
+    transport.deliver(asked(3, 'ever', { second: 0 }));
+    transport.deliver(asked(4, 'odd', { second: 0, until: 'never' }));
+    transport.deliver({ ...said(5), ts: 'now' });
+    assert.deepEqual(live(), [], 'the broker says when, while it’s there');
+    transport.drop();
+    let told = 0;
+    adapter.taskApprovals.subscribe(() => { told++; });
+    /** The one wait there is comes due. */
+    const due = () => {
+        const [wait] = live();
+        assert.equal(live().length, 1);
+        wait.live = false;
+        pass(wait.ms);
+        told = 0;
+        wait.run();
+        assert.equal(told, 1, 'the cards are drawn again');
+        return wait.ms;
+    };
+    assert.equal(due(), 600000);
+    assert.deepEqual(stands(adapter), { odd: ['pending', undefined], ever: ['pending', undefined], long: ['pending', undefined], first: ['pending', 'late'] });
+    assert.equal(due(), 300000);
+    assert.deepEqual(stands(adapter)['first'], ['expired', undefined]);
+    assert.equal(due(), 86400000, 'a day at a time, for the next');
+    // The broker is there again, and holds it: it's what it says that counts.
+    await again(transport, adapter);
+    transport.deliver(asked(1, 'first', { second: 0, until: sampleTime(600) }));
+    assert.deepEqual(stands(adapter)['first'], ['pending', undefined]);
+    // One it may have forgotten goes by the clocks too.
+    transport.deliver(said(6, 90000));
+    pass(3 * 86400000);
+    assert.deepEqual(stands(adapter), { odd: ['pending', 'missed'], ever: ['pending', 'missed'], long: ['expired', undefined], first: ['pending', undefined] });
+    transport.deliver(sampleEvent(7, 90000, { kind: 'confirmation_closed', confirmation_id: 'first', revision: 1, reason: 'expired' }));
+    assert.deepEqual(stands(adapter)['first'], ['expired', undefined]);
+});
+test('an answer on its way as the broker went: the decision it kept is the last word on the card', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(asked(1, 'taken'));
+    transport.deliver(asked(2, 'lost'));
+    const decisions = records => answer(transport, transport.sent.filter(frame => frame.action?.action === 'list_decisions').at(-1).request_id, { result: 'decisions', decisions: records });
+    const [taken, lost] = [press(transport, adapter, 'taken'), press(transport, adapter, 'lost')];
+    transport.drop();
+    assert.deepEqual([(await taken).state, (await lost).state], ['unknown', 'unknown']);
+    await again(transport, adapter);
+    transport.deliver(said(5000));
+    assert.deepEqual(stands(adapter), { lost: ['pending', 'missed'], taken: ['pending', 'missed'] });
+    decisions([{ confirmation_id: 'taken', decision: 'approve', decided_at: sampleTime(3), summary: 'About taken', fields: [] }]);
+    await flush();
+    assert.deepEqual(stands(adapter), { lost: ['pending', 'missed'], taken: ['allowed-once', undefined] });
+    // Asked about, one the broker kept no decision on can be answered anew; one it did can't, nor when it doesn't say.
+    const check = async (id, records) => {
+        const said = adapter.taskApprovals.refresh(id);
+        if (records === null)
+            answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+        else
+            decisions(records);
+        return said;
+    };
+    const kept = { confirmation_id: 'lost', decision: 'deny', decided_at: sampleTime(4), summary: 'About lost', fields: [] };
+    assert.equal(await check('lost', null), undefined);
+    assert.equal(await check('lost', []), 'unanswered');
+    const onItsWay = press(transport, adapter, 'lost');
+    assert.equal(await check('lost', []), undefined, 'an answer to it is on its way');
+    assert.equal(await check('lost', [kept]), undefined);
+    assert.deepEqual(stands(adapter)['lost'], ['denied', undefined]);
+    transport.drop();
+    await onItsWay;
+});
+test('what waits is all known once the broker has said what it kept: a word from after the app connected, or a quiet moment', async (t) => {
+    const { pass } = clocks(t);
+    pass(3600000);
+    const { transport, adapter } = connected();
+    const known = () => adapter.taskApprovals.caughtUp();
+    const quiet = () => transport.waits.filter(wait => wait.live).at(-1);
+    let told = 0;
+    adapter.taskApprovals.subscribe(() => { told++; });
+    transport.deliver(said(1, 5));
+    assert.equal(known(), false, 'it was said long before');
+    transport.deliver(said(2, 3600));
+    assert.equal(known(), true);
+    await again(transport, adapter);
+    assert.equal(known(), false, 'not over a new connection');
+    told = 0;
+    transport.deliver(said(2, 3600));
+    assert.deepEqual([known(), told], [true, 1], 'one that was heard before says it too');
+    await again(transport, adapter);
+    const wait = quiet();
+    assert.equal(wait.ms, 1500);
+    pass(1000);
+    transport.deliver(said(1, 5));
+    pass(500);
+    wait.live = false;
+    wait.run();
+    assert.equal(known(), false, 'something came meanwhile');
+    const more = quiet();
+    assert.equal(more.ms, 1000);
+    pass(1000);
+    told = 0;
+    more.run();
+    assert.deepEqual([known(), told], [true, 1]);
+    transport.drop();
+    assert.equal(known(), false);
 });
 test('what happened has the schedules’ names and the Feed page’s posts, and is read once each list is', async () => {
     const { transport, adapter } = connected();
@@ -758,20 +884,18 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     await files();
     await posts();
     assert.equal(read(), false, 'not without the schedules');
+    /** Something said since the app connected: all that was kept came before it. */
+    const live = seq => transport.deliver({ ...sampleEvent(seq, 1, { kind: 'agent_status', state: 'idle', detail: '' }), ts: new Date().toISOString() });
     transport.deliver(sampleEvent(1, 1, { kind: 'schedule', outcome: 'completed', schedule_id: 's1' }));
     assert.equal(adapter.happenings.items().at(-1).detail, 'Hatchling hasn’t read its name yet.');
     await schedules({ result: 'listed', schedules: [daily] });
     await posts();
+    assert.equal(read(), false, 'nor before what the broker kept is in');
+    live(2);
     assert.equal(read(), true);
     assert.deepEqual(adapter.happenings.items().map(({ title, detail }) => [title, detail]), [['A new post in your feed', 'A title'], ['Scheduled work ran', 'Water the plants']]);
     // Over a new connection nothing is read until it's read again.
-    const again = async () => {
-        transport.drop();
-        await adapter.chatSession.reconnect();
-        transport.open();
-        transport.deliver(SAMPLE_WELCOME);
-    };
-    await again();
+    await again(transport, adapter);
     assert.equal(read(), false);
     assert.equal(adapter.happenings.items().length, 2, 'what it last said stays');
     await files();
@@ -779,10 +903,12 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     await posts();
     assert.equal(read(), false);
     await schedules({ result: 'schedule-error' });
+    live(3);
     assert.deepEqual([read(), adapter.happenings.missing()], [true, ['your schedules']]);
     // Whichever list comes last is waited for.
     for (const [next, last] of [[files, posts], [posts, files]]) {
-        await again();
+        await again(transport, adapter);
+        live(4);
         await schedules({ result: 'listed', schedules: [daily] });
         await next();
         assert.equal(read(), false);
@@ -1827,8 +1953,10 @@ test('approvals reconcile without resending, and an older revision never replace
     transport.deliver(sampleEvent(3, 3, { kind: 'confirmation', grant_key: null, scopes: ['once'], confirmation_id: 'confirm-2', revision: 1, summary: 'A general question.', digest: 'digest-q', fields: [] }));
     // The newest leads.
     assert.deepEqual(adapter.taskApprovals.getSnapshot().map(item => [item.id, item.chatId]), [['confirm-2', 'main'], ['confirm-1', 'main']]);
-    await adapter.taskApprovals.refresh('confirm-1');
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: 3 });
+    const refreshed = adapter.taskApprovals.refresh('confirm-1');
+    assert.deepEqual(transport.sent.at(-2), { type: 'subscribe', after_seq: 3 });
+    answer(transport, transport.last().request_id, { result: 'decisions', decisions: [] });
+    await refreshed;
     transport.drop();
     const count = transport.sent.length;
     await adapter.taskApprovals.refresh('confirm-1');
@@ -2274,10 +2402,10 @@ test('approvals history: what was decided before the connection, as it was decid
     answer(transport, asked.request_id, { result: 'decisions', decisions: [record('kept-1', 'approve'), record('kept-2', 'deny'), record('confirm-1', 'approve_always')] });
     await flush();
     assert.ok(told > 0, 'the history is told when it arrives');
-    // A request the stream shows live is shown live, once.
+    // One the stream still shows is shown once, as the broker says it was decided: its ids are never used again.
     transport.deliver(sampleEvent(1, 1, { kind: 'confirmation', confirmation_id: 'confirm-1', revision: 1, chat_id: 'main', summary: 'Let the agent read a site', expires_at: null, digest: 'digest-1', fields: [{ label: 'Site', value: 'https://a.example', source: 'broker' }], grant_key: 'web.visit:https://a.example', scopes: ['once', 'task', 'day', 'always'] }));
     const cards = adapter.taskApprovals.getSnapshot();
-    assert.deepEqual(cards.map(card => [card.id, card.status]), [['confirm-1', 'pending'], ['kept-1', 'allowed-once'], ['kept-2', 'denied']]);
+    assert.deepEqual(cards.map(card => [card.id, card.status]), [['confirm-1', 'allowed-always'], ['kept-1', 'allowed-once'], ['kept-2', 'denied']]);
     assert.equal(cards[1].description, 'Remember this about you?');
     assert.match(cards[1].report, /From the agent, What it would remember: Their cat is Biscuit\./);
     unsubscribe();

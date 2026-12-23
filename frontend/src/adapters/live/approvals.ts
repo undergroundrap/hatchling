@@ -15,12 +15,14 @@
 // A request the broker closes without a decision (it lapsed, or the session
 // that asked ended) is closed here when the broker says so, on the stream: its
 // card stops offering answers, and a replay never shows it as waiting again.
-// So is one whose time has passed by the broker's clock, or that a broker which
-// started again doesn't hold any more, though nothing says so on the stream.
+// One the broker may still hold is never taken off by what the app only guesses.
+// While the broker says it holds one, only the broker ends it. One it may have
+// forgotten, as after a restart, stays with a word of that, since a press on it
+// is refused safely; it goes once its time is well past by two clocks.
 //
-// The decisions the owner made before this connection, which the broker
-// keeps, are read when it opens: the history shows them as they were decided,
-// across a restart.
+// The decisions the owner made, which the broker keeps, are read as each
+// connection opens: the history shows them as they were decided, across a
+// restart, and one of them is the last word on a card that's still here.
 import type { ApprovalAttempt, ApprovalResult, ApprovalStatus, TaskApproval, TaskApprovalPort } from '../../session/task-approvals.js';
 import type { LiveClient, Refusal, Reply } from './client.js';
 import type { ConfirmationClosure, ConfirmationRequest, Decision, DecisionRecord, DecisionRejection, GrantScope, UiEvent } from './protocol/generated.js';
@@ -43,6 +45,8 @@ const SCOPES: readonly GrantScope[] = ['once', 'task', 'day', 'always'];
 /** Each answer, as the broker's decision. */
 const DECISIONS: Readonly<Record<ApprovalAttempt['decision'], Decision>> = { once: 'approve', task: 'approve_session', day: 'approve_day', always: 'approve_always', deny: 'deny' };
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** How long past its time one the broker may still hold stays, in milliseconds: the clocks it's told by are never quite alike. */
+export const GRACE_MS = 5 * 60 * 1000;
 /** The local calendar day a moment falls on, as a day count. */
 const localDay = (at: number): number => {
     const day = new Date(at);
@@ -98,13 +102,10 @@ export class LiveApprovals implements TaskApprovalPort {
     readonly #sending = new Set<string>();
     readonly #nextId: () => string;
     readonly #listeners = new Set<() => void>();
-    /** When the first of those that wait lapses, by the broker's clock, and what ends the wait for it. */
-    #lapse: {
-        readonly at: number;
-        readonly stop: () => void;
-    } | null = null;
-    /** The decisions the broker kept, the newest first. */
-    #history: readonly DecisionRecord[] = [];
+    /** Ends the wait for the next of them whose time runs out. */
+    #lapse: () => void = () => undefined;
+    /** The decisions the broker kept, by their request, the newest first. */
+    #history: ReadonlyMap<string, DecisionRecord> = new Map();
     #ready = false;
     constructor(client: LiveClient, nextId: () => string) {
         this.#client = client;
@@ -119,31 +120,32 @@ export class LiveApprovals implements TaskApprovalPort {
         this.#ready = ready;
         this.#awaitLapse();
     }
-    /** Has the cards drawn again as the next of them lapses: with the connection lost, the broker can't say so. */
+    /** Has the cards drawn again as the time of one runs out that the broker may not hold: it won't say so. */
     #awaitLapse(): void {
-        const next = [...this.#seen.values()].filter(({ request }) => this.#client.waits(request.confirmation_id)).map(({ request }) => lapsesAt(request)).filter(at => at > this.#client.clock());
-        const at = Math.min(...next);
-        if (at === (this.#lapse?.at ?? Number.POSITIVE_INFINITY))
-            return;
-        this.#lapse?.stop();
-        this.#lapse = next.length === 0 ? null : {
-            at, stop: this.#client.wait(() => {
-                this.#lapse = null;
-                this.#tell();
-                this.#awaitLapse();
-            }, Math.min(at - this.#client.clock(), DAY_MS)),
-        };
+        this.#lapse();
+        const [clock, now] = [this.#client.clock(), Date.now()];
+        const next = [...this.#seen.values()]
+            .filter(({ request }) => (this.#client.standing(request.confirmation_id) ?? 'held') !== 'held')
+            .map(({ request }) => lapsesAt(request))
+            .flatMap(at => [at - clock, at + GRACE_MS - clock, at + GRACE_MS - now])
+            .filter(ms => ms > 0 && Number.isFinite(ms));
+        this.#lapse = next.length === 0 ? (): void => undefined : this.#client.wait(() => {
+            this.#tell();
+            this.#awaitLapse();
+        }, Math.min(...next, DAY_MS));
     }
     #tell(): void {
         for (const listener of [...this.#listeners])
             listener();
     }
-    async #remember(): Promise<void> {
+    /** Returns whether they could be read. */
+    async #remember(): Promise<boolean> {
         const reply: Reply = await this.#client.request(this.#nextId(), { action: 'list_decisions' });
         if (reply.kind !== 'answered' || reply.result.result !== 'decisions')
-            return;
-        this.#history = reply.result.decisions;
+            return false;
+        this.#history = new Map(reply.result.decisions.map(record => [record.confirmation_id, record]));
         this.#tell();
+        return true;
     }
     /** Record a confirmation event, which the client has already applied once. */
     observe(event: UiEvent): void {
@@ -165,7 +167,7 @@ export class LiveApprovals implements TaskApprovalPort {
         // for leads the queue, not what has waited longest.
         const live = [...this.#seen.values()].reverse().map(({ request, at }) => this.#card(request, at));
         // What was decided before this connection, as it was decided.
-        const kept = this.#history
+        const kept = [...this.#history.values()]
             .filter(record => !this.#seen.has(record.confirmation_id))
             .map(record => this.#card({ confirmation_id: record.confirmation_id, revision: 0, chat_id: MAIN_CHAT, summary: record.summary, expires_at: null, digest: '', fields: record.fields, grant_key: null, scopes: ['once'] }, record.decided_at, record.decision));
         return [...live, ...kept];
@@ -187,21 +189,36 @@ export class LiveApprovals implements TaskApprovalPort {
         this.#attempts.set(attempt.id, result);
         return result;
     }
-    /** Reconcile only: ask the broker for what has happened since. Never resends a decision. */
-    refresh(): Promise<void> {
+    /** Whether what waits is all known: not until the broker has said what it kept. */
+    caughtUp(): boolean {
+        return this.#client.caughtUp();
+    }
+    /**
+     * Reconcile only: ask the broker for what has happened since, and for the
+     * decisions it kept. Never resends a decision. It takes what a connection
+     * asks in order, so one that isn't among them, nor on its way, wasn't taken.
+     */
+    async refresh(requestId: string): Promise<'unanswered' | undefined> {
         this.#client.resync();
-        return Promise.resolve();
+        const isOnItsWay = this.#sending.has(requestId);
+        const isRead = await this.#remember();
+        return isRead && !isOnItsWay && !this.#history.has(requestId) ? 'unanswered' : undefined;
     }
     #card(request: ConfirmationRequest, at: string, kept?: Decision): TaskApproval {
-        const decision = kept ?? this.#client.decision(request.confirmation_id);
-        const status: ApprovalStatus = decision === 'approve' ? 'allowed-once' : decision === 'approve_session' ? 'allowed-task' : decision === 'approve_day' ? 'allowed-day' : decision === 'approve_always' ? 'allowed-always' : decision === 'deny' ? 'denied' : this.#ended.get(request.confirmation_id) ?? this.#closed.get(request.confirmation_id) ?? (lapsesAt(request) <= this.#client.clock() ? 'expired' : this.#client.waits(request.confirmation_id) ? 'pending' : 'cancelled');
+        const id = request.confirmation_id;
+        const decision = kept ?? this.#client.decision(id) ?? this.#history.get(id)?.decision;
+        const standing = this.#client.standing(id);
+        const [clock, lapses] = [this.#client.clock(), lapsesAt(request)];
+        const isLate = standing !== 'held' && lapses <= clock;
+        const isOver = isLate && lapses + GRACE_MS <= Math.min(clock, Date.now());
+        const status: ApprovalStatus = decision === 'approve' ? 'allowed-once' : decision === 'approve_session' ? 'allowed-task' : decision === 'approve_day' ? 'allowed-day' : decision === 'approve_always' ? 'allowed-always' : decision === 'deny' ? 'denied' : this.#ended.get(id) ?? this.#closed.get(id) ?? (isOver ? 'expired' : 'pending');
         const offers = (scope: GrantScope): boolean => request.scopes.includes(scope);
         const key = typeof request.grant_key === 'string' && request.grant_key !== '' ? request.grant_key : undefined;
         // The broker's own words for approving, when it has them: Remember it.
         const approve = typeof request.approve === 'string' ? request.approve : 'Allow once';
         const until = typeof request.expires_at === 'string' && clockTime(request.expires_at) !== '' ? request.expires_at : undefined;
         return {
-            id: request.confirmation_id,
+            id,
             revision: request.revision,
             chatId: appChat(request.chat_id ?? MAIN_CHAT),
             threadId: '',
@@ -221,6 +238,7 @@ export class LiveApprovals implements TaskApprovalPort {
             ...(key === undefined ? {} : { grantKey: key }),
             ...(approve === 'Allow once' ? {} : { approveLabel: approve }),
             status,
+            ...(status !== 'pending' ? {} : isLate ? { doubt: 'late' } : standing === 'missed' ? { doubt: 'missed' } : {}),
             time: clockTime(at),
             askedAt: at,
             ...(until === undefined ? {} : { waitsUntil: until }),

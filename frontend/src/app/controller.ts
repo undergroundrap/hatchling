@@ -414,7 +414,7 @@ export class App implements AppContext {
         }
         if (route === 'published')
             this.ui.publicationId = detail ?? '';
-        readOnOpen(this, route);
+        readOnOpen(this, route, 'press');
         if (window.innerWidth <= 800)
             this.ui.navOpen = false;
         else if (route === 'library' || route === 'chat')
@@ -597,7 +597,7 @@ export class App implements AppContext {
             if (segment === 'published')
                 this.ui.publicationId = detail;
             if (segment !== previousRoute)
-                readOnOpen(this, segment);
+                readOnOpen(this, segment, 'address');
         }
         this.render();
         if (this.placed && this.ui.route === 'chat' && previousChat !== this.ui.chatId)

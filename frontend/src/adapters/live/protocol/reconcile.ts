@@ -5,22 +5,29 @@
 // a decision (it lapsed, or was withdrawn) is the same: nothing can be decided
 // on it, so it is never offered as waiting again.
 //
-// A broker that started again since numbers its events from later on, and holds
-// none of what the earlier one asked. So a new connection asks again from the
-// oldest request that still waits: what is replayed at or below the mark says
-// the broker still holds it, and nothing of it that the broker holds none.
+// A new connection asks again from the oldest request that waits. One that's
+// said again is held still. One that isn't, though something after it is, may be
+// gone, as a broker that started again holds none of what the earlier one asked;
+// or its event was one of the oldest, and the broker let that go and holds the
+// request. The app can't tell those apart, so it keeps the request and says so.
 import type { ConfirmationRequest, Decision, UiAction, UiEvent } from './generated.js';
 /** What applying one event did. */
 export type Applied = 'applied' | 'duplicate';
+/**
+ * What's known of a request that waits: `held` by the broker, which offered it
+ * over this connection; `unsure`, until this connection says; or `missed`, when
+ * what this connection says began after it.
+ */
+export type Standing = 'held' | 'unsure' | 'missed';
+/** A request that waits, with the number of the event that offered it as it is. */
+interface Waiting {
+    readonly request: ConfirmationRequest;
+    readonly seq: number;
+    readonly standing: Standing;
+}
 export class EventLedger {
     #mark: number | undefined;
-    /** What waits, each with the number of the event that offered it as it is. */
-    readonly #pending = new Map<string, {
-        readonly request: ConfirmationRequest;
-        readonly seq: number;
-    }>();
-    /** Whether a new connection hasn't said yet that the broker still holds what waits. */
-    #isUnsure = false;
+    readonly #pending = new Map<string, Waiting>();
     readonly #decided = new Map<string, Decision>();
     readonly #closed = new Set<string>();
     /** The `after_seq` to resume from: the highest sequence applied, or `null` before any. */
@@ -33,19 +40,33 @@ export class EventLedger {
      * whether it still holds them.
      */
     reconnected(): number | null {
-        const waiting = [...this.#pending.values()].map(({ seq }) => seq);
-        this.#isUnsure = waiting.length > 0;
-        return this.#isUnsure ? Math.min(...waiting) - 1 : this.afterSeq();
+        const waiting = [...this.#pending.values()];
+        for (const one of waiting)
+            this.#stand(one, one.standing === 'held' ? 'unsure' : one.standing);
+        return waiting.length === 0 ? this.afterSeq() : Math.min(...waiting.map(({ seq }) => seq)) - 1;
     }
-    /** The first event of a connection, which has the number `seq`: the requests that waited are let go when nothing before it is held any more. One offered again waits again. */
-    heard(seq: number): void {
-        if (this.#isUnsure && this.#mark !== undefined && seq > this.#mark)
-            this.#pending.clear();
-        this.#isUnsure = false;
+    /**
+     * What `event` says of the requests that wait, a duplicate too: offered
+     * again, one is held; passed over, it may not be. Returns whether that's
+     * other than it was.
+     */
+    heard(event: UiEvent): boolean {
+        let isOther = false;
+        for (const one of this.#pending.values()) {
+            const isIt = event.body.kind === 'confirmation' && event.body.confirmation_id === one.request.confirmation_id;
+            const standing = isIt && event.seq >= one.seq ? 'held' : one.standing === 'unsure' && event.seq > one.seq ? 'missed' : one.standing;
+            isOther ||= standing !== one.standing;
+            this.#stand(one, standing);
+        }
+        return isOther;
     }
-    /** Whether the request waits for a decision. */
-    waits(confirmationId: string): boolean {
-        return this.#pending.has(confirmationId);
+    #stand(one: Waiting, standing: Standing): void {
+        if (standing !== one.standing)
+            this.#pending.set(one.request.confirmation_id, { ...one, standing });
+    }
+    /** What's known of a request that waits for a decision: nothing of any other. */
+    standing(confirmationId: string): Standing | undefined {
+        return this.#pending.get(confirmationId)?.standing;
     }
     /** Apply one event. An event at or below the mark is a duplicate and changes nothing. */
     apply(event: UiEvent): Applied {
@@ -70,7 +91,7 @@ export class EventLedger {
             return;
         const current = this.#pending.get(request.confirmation_id);
         if (current === undefined || request.revision > current.request.revision)
-            this.#pending.set(request.confirmation_id, { request, seq });
+            this.#pending.set(request.confirmation_id, { request, seq, standing: 'held' });
     }
     /** Confirmations awaiting a decision, in the order they were first offered. */
     pending(): readonly ConfirmationRequest[] {

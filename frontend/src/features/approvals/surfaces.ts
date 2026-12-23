@@ -81,9 +81,9 @@ function dismissButton(ctx: AppContext, id: string): HTMLElement {
     node.dataset['focusNext'] = 'message-input main';
     return node;
 }
-/** An answer that reached a closed request: what it was, that nothing was decided, and where the record is. */
+/** An answer that reached a closed request: what it was, that nothing was decided or that it isn't known, and where the record is. */
 function unansweredNotices(ctx: AppContext): HTMLElement[] {
-    return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, 'Answer not taken. '), notice.detail, ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id))));
+    return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, notice.isUnconfirmed ? 'Answer not confirmed. ' : 'Answer not taken. '), notice.detail, notice.isUnconfirmed ? '' : ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id))));
 }
 export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const notices = unansweredNotices(ctx);
@@ -123,6 +123,9 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const previousDetails = document.getElementById(details.id);
     details.open = previousDetails instanceof HTMLDetailsElement && previousDetails.open;
     card.append(details);
+    const doubt = doubts(request);
+    if (doubt !== null)
+        card.append(h('p', { class: 'task-approval-feedback', role: 'status' }, icon('warning', 14), doubt));
     if (feedback)
         card.append(h('p', { class: `task-approval-feedback ${feedback.phase}`, role: 'status', 'aria-live': 'polite' }, icon(feedback.phase === 'submitting' || feedback.phase === 'checking' ? 'refresh' : 'warning', 14), feedback.detail));
     if (ctx.delivery.connection.kind !== 'ready')
@@ -146,10 +149,18 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     }
     return h('div', { class: 'task-approval-dock' }, ...notices, card);
 }
+/** Why `request` may not wait any more, though it's still here: nothing, for one that does as far as anybody knows. */
+export function doubts(request: TaskApproval): string | null {
+    if (request.status !== 'pending' || request.doubt === undefined)
+        return null;
+    return request.doubt === 'late'
+        ? 'Its time seems to have run out, so Hatchling may have closed it.'
+        : 'The app missed a stretch of what Hatchling said, so Hatchling may no longer have this request. If it doesn’t, an answer changes nothing.';
+}
 /** How long `request` waits, in the words of the day `now`: one asked yesterday isn't still said to wait until tomorrow. */
 export function waits(request: TaskApproval, now = new Date()): string {
     const until = new Date(request.waitsUntil ?? '');
-    return Number.isNaN(until.getTime()) ? request.resource : `This request waits for your answer until ${dayWords(until, now)} at ${clock(until)}.`;
+    return Number.isNaN(until.getTime()) ? request.resource : `This request ${request.doubt === 'late' ? 'waited' : 'waits'} for your answer until ${dayWords(until, now)} at ${clock(until)}.`;
 }
 /** Takes the owner to the card of `request` in its chat, which is where it's answered: that one, whichever of several was up. */
 export function reviewInChat(ctx: AppContext, request: TaskApproval): void {

@@ -7,7 +7,7 @@ import type { IconName } from '../../protocol/models.js';
 import { waitingIn } from '../../session/review.js';
 import { attentionId } from '../context/schedules.js';
 import { domainPending } from '../approvals/domain.js';
-import { reviewInChat, waits } from '../approvals/surfaces.js';
+import { doubts, reviewInChat, waits } from '../approvals/surfaces.js';
 import { reviewId } from '../memory/memory.js';
 export interface Need {
     /** Its id on the page. */
@@ -30,7 +30,7 @@ export function lead(ctx: AppContext, page: 'schedule' | 'memory' | 'library' | 
 /** All that waits, the work that stands still for it first. */
 export function needsYou(ctx: AppContext): readonly Need[] {
     return [
-        ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: waits(request), asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
+        ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: doubts(request) ?? waits(request), asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
         // A message with files that waits for the owner's word (its "Send
         // anyway", one of its files holding a secret) goes here: a Need for
         // each, which leads to its chat. The tray doesn't say yet which chats
@@ -49,7 +49,7 @@ export function needsNotRead(ctx: AppContext): {
     const { attention, review } = ctx;
     const [scheduled, proposed] = [attention?.view() ?? 'read', review?.current().kind ?? 'read'];
     return {
-        coming: scheduled === 'unread' || proposed === 'unread',
+        coming: scheduled === 'unread' || proposed === 'unread' || ctx.approvals.isComing,
         missing: [
             ...(scheduled === 'failed' ? attention?.missing?.() ?? ['your scheduled work'] : []),
             ...(proposed === 'failed' ? ['what waits on your Memory page'] : []),

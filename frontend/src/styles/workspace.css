@@ -14,13 +14,17 @@ button[data-tooltip] { position: relative; }
 [data-tooltip]::after { display: none; content: attr(data-tooltip); position: absolute; z-index: 100; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); padding: 6px 9px; border-radius: 7px; background: var(--tooltip-bg); color: var(--text); font-size: calc(12px * var(--ui-scale, 1)); line-height: calc(16px * var(--ui-scale, 1)); font-weight: 400; white-space: nowrap; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s .25s; }
 [data-tooltip]:hover::after, [data-tooltip]:focus-visible::after { display: block; opacity: 1; visibility: visible; }
 /* Rail: center the primary destinations, keep the two utility controls at the bottom. It's one column,
-   so that neither covers the other: what's above the destinations gives way first, then the rail scrolls. */
-.icon-rail { --rail-lead: 30dvh; --rail-top: 10px; width: var(--rail-width); flex-basis: var(--rail-width); padding: 0 0 6px; gap: 0; border-color: var(--border); overflow: hidden auto; overscroll-behavior: contain; }
-.icon-rail::before { content: ''; flex: 0 1 var(--rail-lead); min-height: var(--rail-top); }
+   so that neither covers the other: what's above the destinations gives way first, then they scroll, and
+   the bell stays in sight below them. */
+.icon-rail { --rail-lead: 30dvh; --rail-top: 10px; width: var(--rail-width); flex-basis: var(--rail-width); padding: 0 0 6px; gap: 0; border-color: var(--border); overflow: hidden auto; }
+.icon-rail::before { content: ''; flex: 0 100000 var(--rail-lead); min-height: var(--rail-top); }
 /* The app's picture is above them. */
 .icon-rail:has(> .rail-avatar) { --rail-top: 58px; }
-.rail-primary, .rail-bottom { flex: none; }
-.rail-primary { gap: 12px; }
+.rail-primary { flex: 0 1 auto; align-items: center; width: 100%; min-height: 44px; gap: 12px; overflow: hidden auto; overscroll-behavior: contain; }
+.rail-primary > .icon-button { flex: none; }
+.rail-bottom { flex: none; }
+/* The ring is drawn inside its button: what scrolls would cut one around it. */
+.icon-rail :is(button, summary):focus-visible { outline-offset: -2px; }
 .icon-rail .icon-button { width: 44px; height: 44px; border-radius: 50%; color: var(--text); }
 .icon-rail .icon-button svg { width: 24px; height: 24px; }
 .rail-primary .icon-button.active, .rail-primary .icon-button:hover { background: var(--surface-raised); }

@@ -234,14 +234,34 @@ STATES = {
 }
 # The answer to a card is held, as a broker's is on its way, until the test gives it.
 # The rail's buttons that share a part of the page with another, and those not whole in sight and to be pressed once they're gone to.
-# The rail scrolls for that, not what it's in: a mouse or a finger can't move the page behind it.
+# The pages scroll for that, in the rail, and nothing it's in: a mouse or a finger can't move the page behind it. The
+# bell is whole in sight before anything is gone to and wherever the pages are, and nothing cuts the ring of what has
+# the keyboard.
 RAIL = """() => {
+    const pages = document.querySelector('.rail-primary'), rail = document.querySelector('.icon-rail'), bell = document.querySelector('#rail-notifications');
+    pages.scrollTop = rail.scrollTop = 0;
     const buttons = [...document.querySelectorAll('.icon-rail > button, .rail-primary > button, .rail-bottom > button, .rail-bottom > .rail-more > summary')];
     const place = node => node.getBoundingClientRect();
+    const shown = node => { const [a, b] = [place(node), node.parentElement === pages ? place(pages) : { top: 0, bottom: innerHeight }]; return { left: a.left, right: a.right, top: Math.max(a.top, b.top), bottom: Math.min(a.bottom, b.bottom) }; };
+    const isWhole = node => { const { left, top, right, bottom } = place(node); return top >= 0 && bottom <= innerHeight && [[left + right, top * 2 + 4], [left + right, top + bottom], [left + right, bottom * 2 - 4]].every(([x, y]) => node.contains(document.elementFromPoint(x / 2, y / 2))); };
+    const isCut = node => {
+        const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(node), by = parseFloat(outlineWidth) + parseFloat(outlineOffset);
+        const { left, top, right, bottom } = place(node), box = node.parentElement === pages ? pages : rail, edge = place(box), from = edge.left + box.clientLeft;
+        return outlineStyle === 'none' || left - by < from || right + by > from + box.clientWidth || top - by < edge.top || bottom + by > edge.bottom;
+    };
+    let isBell = isWhole(bell);
     const name = node => node.ariaLabel ?? node.id;
-    const over = buttons.flatMap((one, at) => buttons.slice(at + 1).filter(other => { const [a, b] = [place(one), place(other)]; return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }).map(other => `${name(one)} and ${name(other)}`));
-    const away = buttons.filter(node => { node.focus(); const { left, top, right, bottom } = place(node); return document.activeElement !== node || top < 0 || bottom > innerHeight || !node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)); }).map(name);
-    return { buttons: buttons.length, stays: place(document.querySelector('.icon-rail')).top === 0, bell: buttons.some(node => node.id === 'rail-notifications'), over, away };
+    const over = buttons.flatMap((one, at) => buttons.slice(at + 1).filter(other => { const [a, b] = [shown(one), shown(other)]; return a.left < b.right && b.left < a.right && Math.max(a.top, b.top) < Math.min(a.bottom, b.bottom); }).map(other => `${name(one)} and ${name(other)}`));
+    const away = [], cut = [];
+    for (const node of buttons) {
+        node.focus();
+        isBell &&= isWhole(bell);
+        if (document.activeElement !== node || !isWhole(node))
+            away.push(name(node));
+        if (isCut(node))
+            cut.push(name(node));
+    }
+    return { buttons: buttons.length, stays: place(rail).top === 0 && rail.scrollTop === 0, bell: isBell, over, away, cut };
 }"""
 # How many lines high each title on the Notifications page is.
 TITLES = """() => [...document.querySelectorAll('.notification-words > strong')].map(node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)))"""
@@ -532,12 +552,35 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_no_two_buttons_of_the_rail_overlap_and_each_can_be_gone_to(self):
         self.open()
-        for width, height in ((1366, 650), (1366, 625), (1366, 560), (1000, 500), (640, 400), (844, 390)):
+        for width, height in ((1366, 650), (1366, 625), (1366, 560), (1000, 500), (640, 400), (844, 390), (640, 360)):
             self.page.set_viewport_size({'width': width, 'height': height})
             for state, buttons in (('connected, a number in the rail', 10), ('connected, a number in the rail beside the chat', 9)):
                 with self.subTest(state=state, width=width, height=height):
                     self.reach(state, width > 800)
-                    self.assertEqual(self.page.evaluate(RAIL), {'buttons': buttons, 'stays': True, 'bell': True, 'over': [], 'away': []})
+                    self.assertEqual(self.page.evaluate(RAIL), {'buttons': buttons, 'stays': True, 'bell': True, 'over': [], 'away': [], 'cut': []})
+                    # As the keyboard gets there, in its own way.
+                    self.tab_to('#rail-notifications')
+
+    def test_the_bell_opens_its_page_at_the_top_and_only_back_goes_to_the_line_again(self):
+        self.open(1000, 420)
+        self.reach('connected, notifications, with things that wait')
+        at = "() => [document.querySelector('main').scrollTop, document.activeElement.id]"
+        self.page.evaluate("() => document.querySelector('#happened-h5').focus()")
+        there = self.page.evaluate(at)
+        self.assertGreater(there[0], 0, 'the page is no longer than its window')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#happened-h5') === null")
+        self.tab_to('#rail-notifications')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#happened-h5') !== null")
+        self.page.wait_for_timeout(200)
+        self.assertEqual(self.page.evaluate(at), [0, 'rail-notifications'])
+        self.page.evaluate("() => document.querySelector('#happened-h5').focus()")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#happened-h5') === null")
+        self.page.evaluate('() => history.back()')
+        self.page.wait_for_function("() => document.activeElement.id === 'happened-h5'")
+        self.assertGreater(self.page.evaluate(at)[0], 0)
 
     def test_a_title_that_goes_on_and_on_leaves_the_next_in_sight(self):
         for width, height in ((1280, 844), (390, 844)):

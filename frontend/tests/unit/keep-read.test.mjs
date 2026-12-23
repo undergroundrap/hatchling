@@ -35,7 +35,7 @@ const ALL = ['attention', 'review', 'ideas', 'feed', 'files', 'memory'];
 test('a page that opens has what Hatchling changes there without a word read again', async () => {
     for (const [route, reads] of [['notifications', ['happenings', ...ALL]], ['ideas', ['ideas']], ['memory', ['review', 'memory page']], ['chat', []], ['schedule', []]]) {
         const ctx = app(route);
-        readOnOpen(ctx, route);
+        readOnOpen(ctx, route, 'press');
         assert.deepEqual(ctx.did, reads, route);
         await new Promise(resolve => setImmediate(resolve));
     }
@@ -82,6 +82,6 @@ test('the app keeps read, and stops; and a page is read as it opens, by a press 
     const within = (from, what) => { const at = source.indexOf(from); return at >= 0 && source.slice(at, source.indexOf('\n    };', at)).includes(what); };
     assert.ok(source.includes('this.stopReading = keepRead(this);'));
     assert.ok(source.includes('this.stopReading();'));
-    assert.ok(within('navigate = (route: Route', 'readOnOpen(this, route);'));
-    assert.ok(within('readLocation = ()', 'readOnOpen(this, segment);'));
+    assert.ok(within('navigate = (route: Route', "readOnOpen(this, route, 'press');"));
+    assert.ok(within('readLocation = ()', "readOnOpen(this, segment, 'address');"));
 });
