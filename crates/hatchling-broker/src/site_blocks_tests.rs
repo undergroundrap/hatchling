@@ -402,7 +402,7 @@ fn a_block_wins_over_a_standing_yes_in_either_order() {
     for site in under {
         for decision in [Decision::ApproveDay, Decision::ApproveAlways] {
             let kept = crate::site_grants::keep_decision(&config, &keys, site, decision, T);
-            assert!(kept.is_err(), "{site}: {kept:?}");
+            assert!(kept.is_err(), "{site}: a yes was kept");
         }
     }
     assert_eq!(grants.list(T).unwrap(), neighbour, "the block first");
