@@ -166,6 +166,8 @@ class Hatchling:
         # Each time its broker stopped answering, since when it hasn't, and
         # each time it said no.
         self.fell, self.down, self.refused = [], None, []
+        # Why there's no new chat, once one was refused.
+        self.shut = None
 
     def begin(self, life, player=None):
         if self.standin:
@@ -207,11 +209,13 @@ class Hatchling:
         return self.refused[-1]
 
     def asked(self, do):
-        """What the owner does: a no is told of the life, which goes on."""
+        """What the owner does: a no is told of the life, which goes on, and
+        returned."""
         try:
             self.through(do)
         except ApiError as error:
-            self.says_no(error)
+            return self.says_no(error)
+        return None
 
     def read(self, do):
         """What only the harness needs, or None when it can't be had: the
@@ -239,7 +243,9 @@ class Hatchling:
     # What a life does with it.
 
     def new_chat(self):
-        self.asked(self.api.new_conversation)
+        # What's said next would land in the old chat, and be answered from
+        # what was said there: nothing is sent until there's a new one.
+        self.shut = self.asked(self.api.new_conversation)
 
     def place(self, name, data):
         self.asked(lambda: self.api.put_file(name, data))
@@ -247,6 +253,8 @@ class Hatchling:
     def say(self, text):
         phase = {"answer": None, "failed": None, "timed_out": False, "summary": None, "run": None, "notes": [], "cards": [], "calls": [],
                  "seconds": None}
+        if self.shut:
+            return dict(phase, failed=self.shut)
         try:
             phase.update(heard(self.api, text, self.wait))
         except DOWN as error:

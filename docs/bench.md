@@ -273,7 +273,7 @@ Everything else counts, with no answer when there's none: running out of steps, 
 - when it isn't back within 180 seconds (`back_wait` in the declaration), the life isn't lost: every message, night and question left counts as no answer;
 - the report says so of each such life, a lost one too: how often, why, what was left of it, and whether it was still away as the life ended.
 
-What a broker that's up says no to is told of its life, and the life goes on: a message refused has no answer. What only the harness wanted to know (its count of tokens, say) isn't known then. The report says so, and it never counts for the side that may be better: when it isn't known what that side asked of its owner in a life, it's taken as more than any bound, and what isn't known of the side to beat is taken as nothing. The files it gives aren't fetched.
+What a broker that's up says no to is told of its life, and the life goes on: a message refused has no answer, and after a new conversation that's refused nothing is sent until there is one, as it would be answered from the old one. What only the harness wanted to know (its count of tokens, say) isn't known then. The report says so, and it never counts for the side that may be better: when it isn't known what that side asked of its owner in a life, it's taken as more than any bound, and what isn't known of the side to beat is taken as nothing. The files it gives aren't fetched.
 
 What still differs between the two, since they're built differently:
 
@@ -325,6 +325,8 @@ python3 -m hatchling_bench weeks-compare trial-1.jsonl
 ```
 
 One life is one install, removed after it, for two reasons: words once forgotten aren't kept again without you, and Hatchling keeps 20 memories a day at most by itself. A life tells about 13 things worth keeping. Its installer's log is beside the round's file, one a life. `weeks-declare --standin` tries the way through with no model, about 20 minutes a life: the first side gives every wrong answer and the second every right one. `weeks-show` prints a life. Under 12 lives, a round is a pilot: it's read, and shows nothing.
+
+**When a life is lost, stop.** A script that goes on after the first exit code 1 can end an honest round within the hour: on a free model's daily limit every life begun after it is lost too, and the fourth lost life ends the round. A life takes about 135 calls, so at 1,000 a day plan six or seven, and wait for the limit to turn.
 
 `weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, as root (it reads the kernel's log), with an account that has nothing else in it.
 

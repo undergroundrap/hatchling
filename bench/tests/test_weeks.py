@@ -811,11 +811,29 @@ class Played(unittest.TestCase):
                 self.assertEqual({key for key in ("tokens", "cost_usd", "asked", "waiting", "kept", "kept_alone") if record[key] is None}, unknown)
                 self.assertEqual({answer["answer"] for answer in record["answers"]}, {"Hello."})
                 self.assertEqual((record["fell"], len(record["refused"]), "gone" in record), ([], 2 if name == "usage" else 1, False))
-        for name, failed in (("new_conversation", 0), ("put_file", 0), ("message", self.MESSAGES + 15)):
+        for name, failed in (("new_conversation", self.MESSAGES + 15), ("put_file", 0), ("message", self.MESSAGES + 15)):
             with self.subTest(name=name), mock.patch.object(Falling, name, side_effect=no):
                 record, api, _ = self.lived({})
                 self.assertEqual((set(record["refused"]), record["fell"]), ({said}, []))
                 self.assertEqual([each["failed"] for each in record["chats"] + record["answers"] if each["failed"]], [said] * failed)
+        # Nothing is said in the old chat, where it would be answered from
+        # what was said before: only the chat that wasn't begun goes without.
+        chat, tries = Falling.new_conversation, []
+
+        def second(api):
+            tries.append(api)
+            if len(tries) == 2:
+                raise no
+            chat(api)
+        with mock.patch.object(Falling, "new_conversation", second):
+            record, api, _ = self.lived({})
+        without = [bool(each["failed"]) for each in record["chats"]]
+        self.assertEqual(api.did["message"], self.MESSAGES + 15 - sum(without))
+        first = without.index(True)
+        self.assertGreater(first, 0)
+        self.assertEqual(without, [False] * first + [True] * sum(without) + [False] * (len(without) - first - sum(without)))
+        self.assertLess(sum(without), 5)
+        self.assertEqual({answer["answer"] for answer in record["answers"]}, {"Hello."})
         # Known at the end and not at the beginning, it isn't known.
         told = {"days": [{"input_tokens": 5, "output_tokens": 5, "calls": 1}]}
         with mock.patch.object(Falling, "usage", side_effect=[no, told]):
