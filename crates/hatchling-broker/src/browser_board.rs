@@ -294,6 +294,30 @@ impl BrowserBoard {
         self.answer_code(session_id, request_id, CodeAnswer::Declined)
     }
 
+    /// Drops every code request for a page `host` covers, as a block of it
+    /// does (WO-077), answered or not: the app is told it's declined, and an
+    /// op waiting on one goes on without it. How many.
+    pub(crate) fn drop_codes(&self, host: &str) -> usize {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let dropped: Vec<(String, CodeAsk)> = sessions
+            .iter_mut()
+            .filter_map(|(session_id, watched)| {
+                let covered = watched
+                    .code
+                    .as_ref()
+                    .is_some_and(|ask| crate::site_blocks::covers_site(host, &ask.origin));
+                let ask = covered.then(|| watched.code.take()).flatten()?;
+                Some((session_id.clone(), ask))
+            })
+            .collect();
+        drop(sessions);
+        self.codes.notify_all();
+        for (session_id, ask) in &dropped {
+            self.code_moved(session_id, &ask.id, &ask.origin, CodeState::Declined);
+        }
+        dropped.len()
+    }
+
     fn answer_code(
         &self,
         session_id: &str,
@@ -1550,6 +1574,49 @@ mod tests {
             board.give_code("browser-c", &second, &code("1")),
             Err(CodeRefusal::NoRequest)
         );
+    }
+
+    /// A block's host covers a code asked for a page of it or of a name under
+    /// it, answered or not, on every browser: it's gone, the app is told
+    /// it's declined, and the op that waited on it goes on. Another site's
+    /// stays.
+    #[test]
+    fn a_blocked_hosts_codes_are_dropped() {
+        let (board, bus) = watched();
+        let ask = |id: &str, origin: &str| {
+            let _stopped = board.begin(id, Sites::default(), Driven::default());
+            board.ask_code(id, 1, origin).unwrap()
+        };
+        ask("browser-a", "https://shop.example");
+        let given = ask("browser-b", "https://m.shop.example:8443");
+        ask("browser-c", "https://notshop.example");
+        let _none = board.begin("browser-d", Sites::default(), Driven::default());
+        let code = Concealed::new(String::from("481516"));
+        assert_eq!(board.give_code("browser-b", &given, &code), Ok(()));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| board.code_turn("browser-a", Duration::from_secs(10)));
+            std::thread::sleep(Duration::from_millis(50));
+            let since = Instant::now();
+            assert_eq!(board.drop_codes("shop.example"), 2);
+            assert_eq!(waiting.join().unwrap(), CodeTurn::None);
+            assert!(since.elapsed() < Duration::from_secs(5), "woken");
+        });
+        assert_eq!(board.code_turn("browser-b", Duration::ZERO), CodeTurn::None);
+        assert!(matches!(
+            board.code_turn("browser-c", Duration::ZERO),
+            CodeTurn::Waiting { .. }
+        ));
+        assert_eq!(
+            code_states(&bus),
+            [
+                CodeState::Asked,
+                CodeState::Asked,
+                CodeState::Asked,
+                CodeState::Declined,
+                CodeState::Declined
+            ]
+        );
+        assert_eq!(board.drop_codes("shop.example"), 0);
     }
 
     /// The code states the stream carried.

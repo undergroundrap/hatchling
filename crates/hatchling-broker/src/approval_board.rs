@@ -138,6 +138,9 @@ pub struct SignedUse {
     /// The site it's for, `https://host[:port]`: the page to open, or the
     /// one to act on. A block of it answers the request (WO-077).
     pub site: String,
+    /// Browsing, the profile's sites the card named, as `host:port`: a yes
+    /// not used yet is withdrawn by a block of any (WO-077).
+    pub sites: Vec<String>,
 }
 
 /// A signed-in use put to the owner: the record the approval binds, what a
@@ -165,6 +168,8 @@ pub struct SignedAsk {
     pub browsing: bool,
     /// The site it's for, `https://host[:port]`.
     pub site: String,
+    /// Browsing, the profile's sites the card names, as `host:port`.
+    pub sites: Vec<String>,
 }
 
 /// A site the agent asks to read, as the owner is asked about it (WO-028).
@@ -753,6 +758,7 @@ impl Board {
             scopes,
             browsing,
             site,
+            sites,
         } = ask;
         let waiting = if browsing {
             self.approvals.waiting(task, now, |run| {
@@ -766,6 +772,7 @@ impl Board {
                 profile,
                 browsing,
                 site,
+                sites,
             }),
             action,
             fingerprint,

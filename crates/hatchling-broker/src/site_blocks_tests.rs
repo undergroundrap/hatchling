@@ -207,7 +207,7 @@ fn a_block_of_a_www_name_is_read_back() {
 fn without_a_store_blocking_is_off() {
     let config = crate::api_auth::tests::owner_config(None);
     let keys = MasterKey::generate().unwrap();
-    assert!(of(&config).is_none());
+    assert!(!of(&config).refuses("shop.example:443"));
     assert_eq!(
         blocks(&config, &keys, "https://shop.example"),
         GrantResult::Off
@@ -278,8 +278,12 @@ fn a_block_holds_after_a_restart() {
 #[test]
 fn a_list_not_read_yet_refuses_every_site() {
     let (config, _scratch, keys) = kept("unread");
-    let blocks = of(&config).unwrap();
+    let blocks = of(&config);
     assert!(blocks.refuses("other.example:443"));
+    assert!(
+        Blocks::default().refuses("other.example:443"),
+        "nor one made by itself"
+    );
     assert_eq!(asking(&config, "other.example", || ()), Err(UNREADABLE));
     assert_eq!(look(&config, &keys, "other.example"), None, "read now");
     assert!(!blocks.refuses("other.example:443"));
@@ -329,7 +333,7 @@ fn a_damaged_list_refuses_every_site_until_its_mended() {
         for host in ["shop.example", "other.example"] {
             assert_eq!(look(&config, &keys, host), Some(UNREADABLE));
         }
-        assert!(of(&config).unwrap().refuses("other.example:443"));
+        assert!(of(&config).refuses("other.example:443"));
         for op in [
             GrantOp::ListBlocked,
             GrantOp::Block {
@@ -358,7 +362,7 @@ fn after_a_write_that_failed_the_list_is_read_again() {
     let (config, _scratch, keys) = kept("write-fails");
     blocks(&config, &keys, "https://shop.example");
     let vault = SealedVault::open_in(&config.web.grants, &keys, Store::SITES).unwrap();
-    let copy = of(&config).unwrap();
+    let copy = of(&config);
     let too_long = Listed::from([("a".repeat(hatchling_vault::MAX_SECRET_BYTES), T)]);
     assert!(copy.replaced(&vault, too_long).is_err());
     assert!(copy.refuses("other.example:443"), "not read since");

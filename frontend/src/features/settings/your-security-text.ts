@@ -60,7 +60,7 @@ export const YOUR_SECURITY = [
     "",
     "Building an idea into an artifact stops for your yes too, once a builder is set up. So does saving something to the agent's memory about you, unless you've given it `user:write` yourself, or **Keep what you tell it automatically** is on, as it is until you turn it off. Then what it learns in a chat that read nothing from outside can be kept without asking, at most 20 a day.",
     "",
-    "You can also say no to a site for good, with **Block for good** on its card. The agent can't open it, or any name under it, in any task, and it can't ask you again until you unblock it in Permissions, under Websites. It's blocked in the agent's browser under Take control too. A block doesn't stop a search result from quoting the site or another site from having the same words, and it doesn't hold for services Hatchling itself is set up to use, such as your model's.",
+    "You can also say no to a site for good, with **Block for good**: under Review scope on its card, or in Permissions on the row of a site you allowed or signed in to. The agent can't open it, or any name under it, in any task, and it can't ask you again until you unblock it in Permissions, under Websites. It's blocked in the agent's browser under Take control too. A kept sign-in stays; delete it under Signed-in sites. A block doesn't stop a search result from quoting the site or another site from having the same words, and it doesn't hold for services Hatchling itself is set up to use, such as your model's.",
     "",
     "These don't stop: a command in the agent's own computer, or reading, searching, writing or editing its files there. Nothing in it reaches your machine or the network, and each one shows in Activity.",
     "",

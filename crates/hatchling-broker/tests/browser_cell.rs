@@ -16,6 +16,10 @@
 //! controller, asked directly past the broker's own checks, can't open plain
 //! `http`, an internal address or a redirect away either.
 //!
+//! With a block in force (WO-077), a page brings the blocked site in no way,
+//! and a browser that was on the site shows nothing of it: not even the page
+//! it kept, which it would show without asking the proxy.
+//!
 //! Needs a cell, a delegated resource group (`HATCHLING_TEST_CGROUP`), a
 //! Chromium (`HATCHLING_TEST_BROWSER`) and the built controller; each is
 //! skipped without, unless its `HATCHLING_REQUIRE_*` makes that a failure.
@@ -40,13 +44,19 @@ use std::time::{Duration, SystemTime};
 
 use hatchling_broker::CellIds;
 use hatchling_broker::browser_cell::BrowserLauncher;
-use hatchling_broker::browser_proxy::{Route, Sites};
+use hatchling_broker::browser_ops::{BrowserSession, handle_browser_op};
+use hatchling_broker::browser_proxy::{Route, Sites, wall_now};
 use hatchling_broker::browser_session::BrowserSettings;
-use hatchling_broker::machine;
+use hatchling_broker::site_grants::{SiteGrants, handle_grant_op};
+use hatchling_broker::web_ops::WebSession;
+use hatchling_broker::{Config, machine, site_blocks};
 use hatchling_core::browser::{
-    BrowserCommand, BrowserFailure, BrowserReply, OwnerInput, PageAction,
+    BrowserCommand, BrowserFailure, BrowserReply, OwnerInput, PageAction, PageSnapshot,
 };
 use hatchling_core::ui::operator::{CellKind, EgressVerdict};
+use hatchling_core::ui::{GrantOp, GrantResult};
+use hatchling_core::{BrowserOp, BrowserResult};
+use hatchling_vault::MasterKey;
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -63,6 +73,71 @@ const UNGRANTED: &str = "elsewhere.test";
 /// Where the trusted site's redirect leads: a site nothing else names, so
 /// its refusal is the redirect's alone.
 const REDIRECTED: &str = "redirected.test";
+
+/// A site the browser goes to and keeps a page of, and that's then blocked.
+const KEPT: &str = "kept.test";
+
+/// A site blocked from the start, each name under it reached for one way.
+const SHUT: &str = "shut.test";
+
+/// The ways a page brings in another site, each by the name under [`SHUT`]
+/// it reaches for: a page's own frame, script and request, and a redirect.
+const WAYS: [&str; 4] = ["frame", "script", "request", "redirect"];
+
+/// The broker's settings, with the owner's grants and blocks kept in `sites`:
+/// empty, and the broker keeps none, so nothing is blocked.
+fn config(sites: PathBuf) -> Config {
+    let vault = PathBuf::from("/nonexistent/hatchling-browser-cell-vault");
+    let mut web = hatchling_broker::WebConfig::off();
+    web.enabled = true;
+    web.grants = sites;
+    Config {
+        socket: "/tmp/hatchling-test-browser-cell-dummy.sock"
+            .parse()
+            .unwrap(),
+        agent_uid: hatchling_core::PeerUid::from_kernel(rustix::process::getuid().as_raw()),
+        socket_mode: 0o600,
+        max_connections: hatchling_broker::DEFAULT_MAX_CONNECTIONS,
+        scheduler: hatchling_broker::SchedulerConfig::disabled(),
+        log_level: hatchling_core::LogLevel::Error,
+        vault: hatchling_broker::VaultConfig {
+            key_file: hatchling_broker::VaultConfig::default_key_file(&vault),
+            root: vault,
+        },
+        egress: hatchling_broker::EgressConfig {
+            allowlist: hatchling_broker::EgressAllowlist::default(),
+            grants: Vec::new(),
+        },
+        channels: vec![String::from("local")],
+        channel_accounts: Vec::new(),
+        channel_ingress: None,
+        skills: hatchling_broker::SkillConfig::disabled(),
+        memory: hatchling_broker::MemoryConfig {
+            root: PathBuf::new(),
+            grants: Vec::new(),
+        },
+        artifacts: hatchling_broker::ArtifactConfig::disabled(),
+        goals: hatchling_broker::GoalsConfig::disabled(),
+        spaces: hatchling_broker::SpaceConfig::disabled(),
+        web,
+    }
+}
+
+/// A session's sites, none held yet, with nothing blocked.
+fn no_sites() -> Sites {
+    Sites::under(site_blocks::of(&config(PathBuf::new())))
+}
+
+/// The owner blocks `host`, as the app does.
+fn blocks(config: &Config, keys: &MasterKey, host: &str) {
+    let block = GrantOp::Block {
+        site: format!("https://{host}"),
+    };
+    let blocked = GrantResult::Blocked {
+        host: host.to_owned(),
+    };
+    assert_eq!(handle_grant_op(config, keys, &block, wall_now()), blocked);
+}
 
 /// Whether `name`'s requirement makes a missing prerequisite a failure.
 fn required(name: &str) -> bool {
@@ -157,9 +232,9 @@ fn name(common: &str) -> Vec<u8> {
     seq(&[tlv(0x31, &attribute)])
 }
 
-/// A certificate for [`HOST`], made fresh, that signs itself: so its name
-/// is right and nobody the browser trusts vouches for it. Its DER, and
-/// its key's PKCS#8.
+/// A certificate for [`HOST`] and [`KEPT`], made fresh, that signs itself: so
+/// its name is right and nobody the browser trusts vouches for it. Its DER,
+/// and its key's PKCS#8.
 fn self_signed() -> (Vec<u8>, Vec<u8>) {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
@@ -173,7 +248,10 @@ fn self_signed() -> (Vec<u8>, Vec<u8>) {
     let validity = seq(&[tlv(0x17, b"200101000000Z"), tlv(0x18, b"21200101000000Z")]);
     let alt_name = seq(&[
         OID_SUBJECT_ALT_NAME.to_vec(),
-        tlv(0x04, &seq(&[tlv(0x82, HOST.as_bytes())])),
+        tlv(
+            0x04,
+            &seq(&[HOST, KEPT].map(|name| tlv(0x82, name.as_bytes()))),
+        ),
     ]);
     let tbs = seq(&[
         tlv(0xa0, &[0x02, 0x01, 0x02]),
@@ -278,6 +356,29 @@ const HUNGRY: &str = r#"<!doctype html><title>Hungry</title>
   for (;;) { taken.push(new Uint8Array(16777216).fill(1)); }
 ">Order</button>"#;
 
+/// A page that brings in names under [`SHUT`]: a frame, a script and a
+/// request of its own.
+const REACHING: &str = r#"<!doctype html><title>Reaching</title>
+<iframe src="https://frame.shut.test/"></iframe>
+<script src="https://script.shut.test/script.js"></script>
+<script>fetch('https://request.shut.test/', { mode: 'no-cors' }).catch(() => {});</script>"#;
+
+/// A page that's all one link, to a page of [`KEPT`].
+const LINKING: &str = r#"<!doctype html><title>Linking</title>
+<a style="position:fixed;inset:0;display:block" href="https://kept.test/kept">On</a>"#;
+
+/// A page a browser keeps, and shows again for an hour without asking its
+/// site.
+const KEPT_PAGE: &str = "<!doctype html><title>Kept</title><p>kept words</p>";
+
+/// The answer `200` with the page `body`, and the header lines `more`.
+fn html(body: &str, more: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\n{more}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 /// The trusted site, on 127.0.0.1 with `certificate` and its `key`: it
 /// serves [`PROBE`] at `/`, a redirect to an ungranted site at `/away`, the
 /// other pages above at theirs, and nothing else, and records each request's first line in `requests`, until
@@ -364,6 +465,12 @@ fn serve(config: &Arc<rustls::ServerConfig>, mut tcp: TcpStream, requests: &Mute
         "/hungry" => format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{HUNGRY}",
             HUNGRY.len()
+        ),
+        "/reaching" => html(REACHING, ""),
+        "/linking" => html(LINKING, ""),
+        "/kept" => html(KEPT_PAGE, "cache-control: max-age=3600\r\n"),
+        "/moved" => format!(
+            "HTTP/1.1 302 Found\r\nlocation: https://redirect.{SHUT}/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
         ),
         "/later" => format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{LATER}",
@@ -490,7 +597,7 @@ fn a_browser_cell_reaches_a_site_only_through_the_broker_and_refuses_a_bad_certi
         Duration::from_secs(300),
     );
     let cell_id = "browser-launch";
-    let sites = Sites::under(None);
+    let sites = no_sites();
     sites.grant(DESTINATION);
     let mut cell = launcher.start(cell_id, sites.clone(), None).unwrap();
     assert!(
@@ -605,7 +712,7 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
         Duration::from_secs(300),
     );
     let cell_id = "browser-reach";
-    let sites = Sites::under(None);
+    let sites = no_sites();
     sites.grant(DESTINATION);
     let mut cell = launcher.start(cell_id, sites.clone(), None).unwrap();
     let page = |reply: BrowserReply| match reply {
@@ -615,9 +722,9 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
         | BrowserReply::Closed
         | BrowserReply::Frame { .. }
         | BrowserReply::Cookies { .. }
-        | BrowserReply::CookiesSet) => hatchling_core::browser::PageSnapshot {
+        | BrowserReply::CookiesSet) => PageSnapshot {
             text: format!("not a page: {other:?}"),
-            ..hatchling_core::browser::PageSnapshot::default()
+            ..PageSnapshot::default()
         },
     };
 
@@ -734,6 +841,222 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
     );
 }
 
+/// With a block in force, a page brings the site in no way: a frame, a
+/// script, a request and a redirect each ask the proxy for a name under it,
+/// and each is refused, unasked for its address, whatever the session was
+/// granted, and isn't kept as one the agent may ask for.
+#[test]
+fn a_blocked_site_comes_in_by_no_redirect_frame_script_or_request() {
+    let Some((browser, controller, group)) = prerequisites() else {
+        return;
+    };
+    let (certificate, key) = self_signed();
+    let scratch =
+        std::env::temp_dir().join(format!("hatchling-browser-shut-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let ca = pem(&scratch, &certificate);
+    let stop = Arc::new(AtomicBool::new(false));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (addr, serving) = trusted_site(certificate, key, &stop, &requests);
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let route = {
+        let asked = Arc::clone(&asked);
+        Route::with(
+            move |destination| {
+                asked.lock().unwrap().push(destination.to_owned());
+                Ok(vec![addr])
+            },
+            |_| false,
+        )
+    };
+    let launcher = BrowserLauncher::new(
+        common::spawner(),
+        settings_trusting(&browser, &controller, Some(&ca)),
+        CellIds::default(),
+        group,
+        route,
+        Duration::from_secs(300),
+    );
+    let (config, keys) = (
+        config(scratch.join("sites")),
+        MasterKey::generate().unwrap(),
+    );
+    blocks(&config, &keys, SHUT);
+    let sites = Sites::under(site_blocks::of(&config));
+    sites.grant(DESTINATION);
+    let shut = WAYS.map(|way| format!("{way}.{SHUT}:443"));
+    for destination in &shut {
+        sites.grant(destination);
+    }
+    let cell_id = "browser-shut";
+    let mut cell = launcher.start(cell_id, sites.clone(), None).unwrap();
+    let mut shown = Vec::new();
+    for path in ["reaching", "moved"] {
+        let reply = cell.command(&BrowserCommand::Open {
+            url: format!("https://{HOST}/{path}"),
+        });
+        shown.push(reply);
+    }
+    // What a page reaches for once it's loaded may come after its answer.
+    let verdicts = || {
+        machine::decisions()
+            .into_iter()
+            .filter(|decision| decision.cell_id == cell_id)
+            .filter(|decision| shut.contains(&decision.destination))
+            .map(|decision| (decision.destination, decision.verdict))
+            .collect::<Vec<_>>()
+    };
+    let reached_for = |way: &String| verdicts().iter().any(|(site, _)| site == way);
+    for _ in 0..40 {
+        if shut.iter().all(reached_for) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let _count = cell.finish();
+    stop.store(true, Ordering::SeqCst);
+    serving.join().unwrap();
+    std::fs::remove_dir_all(&scratch).unwrap();
+    for way in &shut {
+        assert!(reached_for(way), "{way} wasn't tried: {shown:?}");
+    }
+    assert!(
+        verdicts()
+            .iter()
+            .all(|(_, verdict)| *verdict == EgressVerdict::NoGrant),
+        "{:?}",
+        verdicts()
+    );
+    let asked = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(
+        asked.iter().all(|destination| destination == DESTINATION),
+        "a blocked name was looked up: {asked:?}"
+    );
+    assert_eq!(sites.refused(), Vec::<String>::new(), "none to ask for");
+}
+
+/// The page `result` shows, or an empty one that says what it was instead.
+fn page_of(result: BrowserResult) -> PageSnapshot {
+    if let BrowserResult::Page { snapshot, .. } = result {
+        return snapshot;
+    }
+    PageSnapshot {
+        text: format!("not a page: {result:?}"),
+        ..PageSnapshot::default()
+    }
+}
+
+/// A browser that has been on a site shows its page again, by a link and from
+/// what it kept, without asking its proxy or the site. So once the owner
+/// blocks the site, that browser is closed, on whatever page it is, and the
+/// one that follows the same link in its place shows nothing of it.
+#[test]
+fn a_browser_shows_nothing_it_kept_of_a_site_once_its_blocked() {
+    let Some((browser, controller, group)) = prerequisites() else {
+        return;
+    };
+    let (certificate, key) = self_signed();
+    let scratch =
+        std::env::temp_dir().join(format!("hatchling-browser-block-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let ca = pem(&scratch, &certificate);
+    let stop = Arc::new(AtomicBool::new(false));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (addr, serving) = trusted_site(certificate, key, &stop, &requests);
+    let launcher = BrowserLauncher::new(
+        common::spawner(),
+        settings_trusting(&browser, &controller, Some(&ca)),
+        CellIds::default(),
+        group,
+        Route::with(move |_| Ok(vec![addr]), |_| false),
+        Duration::from_secs(300),
+    );
+    let (config, keys) = (
+        config(scratch.join("sites")),
+        MasterKey::generate().unwrap(),
+    );
+    let grants = SiteGrants::of(&config, &keys).unwrap();
+    for host in [HOST, KEPT] {
+        grants
+            .allow(&format!("https://{host}"), wall_now())
+            .unwrap();
+    }
+    let mut web = WebSession::new(&config, "browser-block", None);
+    let mut session = BrowserSession::new(&config, Some(Arc::new(launcher)));
+    let sites = session.sites().clone();
+    let mut does = |op: &BrowserOp| handle_browser_op(&config, &keys, &mut web, &mut session, op);
+    let open = |host: &str, path: &str| BrowserOp::Open {
+        url: format!("https://{host}/{path}"),
+        reason: String::from("to read it"),
+    };
+    let follow = |snapshot: &PageSnapshot| BrowserOp::Act {
+        element: snapshot.elements.first().unwrap().id,
+        action: PageAction::Click,
+    };
+    let served = || {
+        let requests = requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|line| line.starts_with("GET /kept "))
+            .count()
+    };
+
+    let first = page_of(does(&open(KEPT, "kept")));
+    assert_eq!(first.title, "Kept", "{}", first.text);
+    // Followed there by the link twice, the first time with its site held.
+    // The second is what a browser does with a page it kept: its site is let
+    // go of by the proxy alone, with nothing said to the session.
+    let kept = format!("{KEPT}:443");
+    let mut times_served = Vec::new();
+    for held in [true, false] {
+        let linking = page_of(does(&open(HOST, "linking")));
+        assert_eq!(linking.title, "Linking", "{}", linking.text);
+        if held {
+            sites.grant(&kept);
+        } else {
+            let _closed = sites.revoke(&kept);
+        }
+        let mut followed = page_of(does(&follow(&linking)));
+        for _ in 0..40 {
+            if followed.title == "Kept" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            followed = page_of(does(&BrowserOp::Read {}));
+        }
+        assert_eq!(followed.title, "Kept", "held {held}: {}", followed.text);
+        times_served.push(served());
+    }
+    let before = served();
+    assert_eq!(
+        times_served,
+        [before, before],
+        "the site wasn't asked again"
+    );
+
+    // Blocked while it's on another site's page.
+    let linking = page_of(does(&open(HOST, "linking")));
+    blocks(&config, &keys, KEPT);
+    let answer = does(&follow(&linking));
+    let closed =
+        matches!(&answer, BrowserResult::Refused { reason } if reason.contains("was closed"));
+    assert!(closed, "{answer:?}");
+    // The next browser goes by the same link.
+    let linking = page_of(does(&open(HOST, "linking")));
+    assert_eq!(linking.title, "Linking", "{}", linking.text);
+    let mut shown = vec![does(&follow(&linking))];
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(250));
+        shown.push(does(&BrowserOp::Read {}));
+    }
+    drop(session);
+    stop.store(true, Ordering::SeqCst);
+    serving.join().unwrap();
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert!(!format!("{shown:?}").contains("kept words"), "{shown:?}");
+    assert_eq!(served(), before, "nor was the site asked");
+}
+
 /// The text of a page `cell` shows once it says `ready` (or after about
 /// ten seconds, whatever it says then).
 fn waited_for(cell: &mut hatchling_broker::browser_cell::BrowserCell, ready: &str) -> String {
@@ -781,7 +1104,7 @@ fn a_kept_session_is_its_cookies_alone_and_a_service_worker_dies_with_its_browse
         route,
         Duration::from_secs(300),
     );
-    let sites = Sites::under(None);
+    let sites = no_sites();
     sites.grant(DESTINATION);
 
     // The first browser signs in: the site's cookie, and a service worker.
@@ -917,7 +1240,7 @@ fn a_browser_cell_killed_mid_session_leaves_no_profile_on_the_host() {
         route,
         Duration::from_secs(300),
     );
-    let sites = Sites::under(None);
+    let sites = no_sites();
     sites.grant(DESTINATION);
 
     // Signed in: the site's cookie, and a service worker, in its profile.
@@ -1004,9 +1327,7 @@ fn a_browser_the_kernel_stopped_for_want_of_memory_ran_out_of_memory() {
         route,
         Duration::from_secs(300),
     );
-    let mut cell = launcher
-        .start("browser-memory", Sites::under(None), None)
-        .unwrap();
+    let mut cell = launcher.start("browser-memory", no_sites(), None).unwrap();
     // Answered by the browser itself, so it's up: with no page open, a look
     // at the page is answered without it, while it's still starting.
     let first = cell.command(&BrowserCommand::Cookies { from: 0 });
@@ -1084,7 +1405,7 @@ fn a_page_stopped_for_want_of_memory_in_the_middle_of_a_click_is_counted() {
         route,
         Duration::from_secs(300),
     );
-    let sites = Sites::under(None);
+    let sites = no_sites();
     sites.grant(DESTINATION);
     let mut cell = launcher.start("browser-hungry", sites, None).unwrap();
     let page = |path: &str| BrowserCommand::Open {
@@ -1177,7 +1498,7 @@ fn a_browser_past_its_lifetime_takes_no_command_and_ends_whole() {
         lifetime,
     );
     let mut cell = launcher
-        .start("browser-lifetime", Sites::under(None), None)
+        .start("browser-lifetime", no_sites(), None)
         .unwrap();
     let leaves = || {
         std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))

@@ -140,7 +140,7 @@ pub struct Sites(Arc<Mutex<Held>>);
 #[cfg(test)]
 impl Default for Sites {
     fn default() -> Self {
-        Self::under(None)
+        Self::under(Arc::new(Blocks::none()))
     }
 }
 
@@ -154,9 +154,8 @@ struct Held {
     sealed: bool,
     /// When each site granted until a time stops being held.
     ends: BTreeMap<String, End>,
-    /// The sites the owner blocked, the broker's one copy; `None` when it
-    /// keeps none.
-    blocks: Option<Arc<Blocks>>,
+    /// The sites the owner blocked, the broker's one copy.
+    blocks: Arc<Blocks>,
 }
 
 impl Held {
@@ -171,9 +170,7 @@ impl Held {
     /// Whether the owner blocked `destination`, or which they blocked can't
     /// be read.
     fn blocked(&self, destination: &str) -> bool {
-        self.blocks
-            .as_ref()
-            .is_some_and(|blocks| blocks.refuses(destination))
+        self.blocks.refuses(destination)
     }
 }
 
@@ -229,10 +226,10 @@ struct Open {
 
 impl Sites {
     /// An empty set, under the sites the owner blocked: `blocks` is
-    /// [`crate::site_blocks::of`] the broker's settings, `None` only when
-    /// they give no store to keep one in.
+    /// [`crate::site_blocks::of`] the broker's settings, which alone gives
+    /// one that refuses less than every site.
     #[must_use]
-    pub fn under(blocks: Option<Arc<Blocks>>) -> Self {
+    pub fn under(blocks: Arc<Blocks>) -> Self {
         Self(Arc::new(Mutex::new(Held {
             blocks,
             ..Held::default()

@@ -103,7 +103,7 @@ pub(crate) fn covers_destination(host: &str, destination: &str) -> bool {
 }
 
 /// The host in `destination`, `host:port`.
-fn host_in(destination: &str) -> &str {
+pub(crate) fn host_in(destination: &str) -> &str {
     destination
         .rsplit_once(':')
         .map_or(destination, |(host, _)| host)
@@ -136,11 +136,18 @@ impl Known {
 }
 
 /// The one copy in memory of a store's blocked sites, which every way to a
-/// site looks at.
+/// site looks at. [`of`] gives it; one made any other way hasn't been read,
+/// and refuses every site.
 #[derive(Debug, Default)]
 pub struct Blocks(Mutex<Known>);
 
 impl Blocks {
+    /// The list of a broker with no store to keep one in: nothing is blocked,
+    /// and nothing can be.
+    pub(crate) const fn none() -> Self {
+        Self(Mutex::new(Known::Read(Listed::new())))
+    }
+
     fn known(&self) -> MutexGuard<'_, Known> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -233,12 +240,16 @@ fn at(root: &Path) -> Arc<Blocks> {
     )
 }
 
-/// The copy every way to a site under `config` looks at; `None` when the
-/// operator gave the broker no store to keep one in, and nothing is blocked.
+/// The copy every way to a site under `config` looks at. With no store to
+/// keep one in, as the operator may leave it, nothing is blocked.
 #[must_use]
-pub fn of(config: &Config) -> Option<Arc<Blocks>> {
+pub fn of(config: &Config) -> Arc<Blocks> {
     let root = config.web.grants.as_path();
-    (!root.as_os_str().is_empty()).then(|| at(root))
+    if root.as_os_str().is_empty() {
+        Arc::new(Blocks::none())
+    } else {
+        at(root)
+    }
 }
 
 /// The list `vault` keeps; empty when it keeps none.
@@ -300,8 +311,8 @@ pub(crate) fn grantable(root: &Path, vault: &SealedVault<'_>, site: &str) -> Res
 /// The list is read with `keys` the first time, and again while it couldn't
 /// be, so one that's mended is seen without a restart.
 pub(crate) fn look(config: &Config, keys: &dyn OpensStores, host: &str) -> Option<&'static str> {
-    let blocks = of(config)?;
     let grants = SiteGrants::of(config, keys)?;
+    let blocks = of(config);
     if blocks.listed().is_none() {
         let serial = crate::site_grants::serial();
         let _ = blocks.opened(config, &grants);
@@ -334,9 +345,7 @@ pub(crate) fn asking<T>(
     host: &str,
     ask: impl FnOnce() -> T,
 ) -> Result<T, &'static str> {
-    let Some(blocks) = of(config) else {
-        return Ok(ask());
-    };
+    let blocks = of(config);
     let known = blocks.known();
     if let Some(why) = known.refuses(host) {
         return Err(why);
@@ -363,9 +372,10 @@ pub(crate) fn block(
     site: &str,
     now: i64,
 ) -> Result<GrantResult, String> {
-    let Some((grants, blocks)) = SiteGrants::of(config, keys).zip(of(config)) else {
+    let Some(grants) = SiteGrants::of(config, keys) else {
         return Ok(GrantResult::Off);
     };
+    let blocks = of(config);
     let Some(host) = host_of(site) else {
         return Ok(GrantResult::NotASite);
     };
@@ -401,9 +411,10 @@ pub(crate) fn unblock(
     host: &str,
     now: i64,
 ) -> Result<GrantResult, String> {
-    let Some((grants, blocks)) = SiteGrants::of(config, keys).zip(of(config)) else {
+    let Some(grants) = SiteGrants::of(config, keys) else {
         return Ok(GrantResult::Off);
     };
+    let blocks = of(config);
     let serial = crate::site_grants::serial();
     let (vault, mut listed) = blocks.opened(config, &grants)?;
     if listed.remove(host).is_none() {
@@ -425,9 +436,10 @@ pub(crate) fn unblock(
 ///
 /// Why the list can't be read.
 pub(crate) fn list(config: &Config, keys: &dyn OpensStores) -> Result<GrantResult, String> {
-    let Some((grants, blocks)) = SiteGrants::of(config, keys).zip(of(config)) else {
+    let Some(grants) = SiteGrants::of(config, keys) else {
         return Ok(GrantResult::Off);
     };
+    let blocks = of(config);
     let serial = crate::site_grants::serial();
     let (_, listed) = blocks.opened(config, &grants)?;
     drop(serial);

@@ -54,7 +54,10 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
     ref.element.addEventListener('close', stopWatching);
     const refresh = (top?: number): void => {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
-        const nested: SettingsNavigation = { detail, id: detailId,
+        // Where Settings is now, for what comes back after it has moved on.
+        const nested: SettingsNavigation = {
+            get detail() { return detail; },
+            get id() { return detailId; },
             refresh: () => refresh(),
             open: (next, id = '') => {
                 history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0 });

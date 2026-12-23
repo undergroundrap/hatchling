@@ -159,7 +159,8 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#surfaces = new Surfaces(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.taskApprovals = new LiveApprovals(this.#client, () => `live-command-${++this.#serial}`);
         this.#sites = new LiveSites(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
-        this.blocks = this.#sites;
+        const sites = this.#sites;
+        this.blocks = { blocked: () => sites.blocked(), refresh: () => sites.refreshBlocked() };
         this.#skills = new LiveSkills(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#covered = new LiveCovered(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#profiles = new LiveProfiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);

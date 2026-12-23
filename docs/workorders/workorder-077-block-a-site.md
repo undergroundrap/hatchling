@@ -16,9 +16,10 @@ The owner can say yes to a site for a day or for always. They can say no only to
 - **A block covers the host, every name under it, and every port.** A yes is narrow (one origin), and a no has to be wide, or `m.shop.example` is asked for next. It's the rule the operator's own list has already, as one shared function. A leading `www.` is dropped where two labels remain, so the bare name isn't a way round. `mail.shop.example` covers itself and what's under it, and not `shop.example`: the app says exactly what's covered.
 - **A list of its own,** sealed, in the store the permissions are in. At most 100. The next one is refused, and none is dropped to make room.
 - **The browser's proxy is the lock.** It refuses a blocked host for a page, a redirect, a frame, a script or a page's own request. The looks before a visit or an ask are there so that the agent hears of it early, in the same words.
-- **A block takes effect at once.** It's written first. Then the standing permissions for the host and what's under it are removed, tunnels to it are closed in every running session, a signed-in profile's too, and each ask that waits for it is decided no, on every device.
+- **A block takes effect at once.** It's written first. Then the standing permissions for the host and what's under it are removed, tunnels to it are closed in every running session, a signed-in profile's too, a request for a one-time code there is dropped, and each ask that waits for it is decided no, on every device.
+- **What a browser kept of it goes too.** An open page, a cached one and a site's service worker need no proxy to answer. A browser that was ever allowed the site is closed, and what it kept is deleted with it. A page is looked at by its own address before the agent gets it.
 - **Lifting gives nothing back:** the next visit asks. For that, the no's that the block itself recorded are forgotten. A no the owner gave on a card stays as it does today.
-- **The app:** "Block for good" on a site's card, saying what it covers, and a list with "Unblock" where the permissions are.
+- **The app:** "Block for good" on a site's card, under its scope, and on the rows of the sites the owner allowed or signed in to. A dialog says what it covers, and that the `www.` is left off when it is. A list with "Unblock" is where the permissions are.
 - **A damaged list** refuses every visit, and says so in the log, in the app's list and in `hatchling-broker doctor`.
 
 **Not in scope:**
@@ -26,14 +27,16 @@ The owner can say yes to a site for a day or for always. They can say no only to
 - **Search results.** The question goes to the search provider, never to the site, and a result may still quote it.
 - **The same words on another site:** a cache, an archive, a translation. That's another site, and it asks.
 - **Any way for the agent to block, lift or list.**
+- **A kept sign-in.** It stays, and doesn't open the site while it's blocked. The owner deletes it by itself, under Signed-in sites.
 
 ## Acceptance criteria
 
 - [ ] A blocked site can't be reached by reading a page, opening it in the browser, asking to allow it, or from a page of another site: by redirect, frame, script or request. No card is made for it.
+- [ ] A browser that was on the site shows nothing of it after the block: no open page, none from its cache, none from a service worker, however it came there.
 - [ ] A signed-in profile's own site, once blocked, is refused like any other.
 - [ ] Every name under it, and every port, is covered. `notshop.example` isn't covered by `shop.example`.
 - [ ] A tunnel that's open when the block is made is closed, in every session.
-- [ ] An ask that waits is decided no on every device and stands in the list of decisions. A yes given just before the block, and not used yet, isn't used.
+- [ ] An ask that waits is decided no on every device and stands in the list of decisions. A yes given just before the block, and not used yet, isn't used, nor is one to browse signed in whose card named the site.
 - [ ] A block and an "always" at the same moment, in either order: blocked, and no permission kept.
 - [ ] It holds after a restart, after switching profiles, and for subagents, schedules and hooks.
 - [ ] A stop between writing the block and removing the permissions leaves the site refused, and lifting it afterwards asks again.
@@ -62,8 +65,9 @@ All must pass before the WO closes:
 | A page steers a run to ask for a refused site again and again, until the owner gives in | A blocked site makes no card: it's looked at before every ask |
 | The run goes round the no by another name, port or spelling | The block covers every name under the host and every port. A trailing dot, an address in numbers and letters outside ASCII are refused at the block and at every visit |
 | Another page brings the site in: a redirect, a frame, a script | The browser's proxy refuses the host itself, whatever led to it |
-| Work already under way goes on | Open tunnels are closed, waiting asks are decided no, a yes not yet used is withdrawn |
-| A new session or profile starts with an empty list | The set of sites can't be made without the blocks, but in tests |
+| Work already under way goes on | Open tunnels are closed, waiting asks are decided no, a yes not yet used is withdrawn, a code's request is dropped |
+| The browser shows the site from what it kept, without the proxy | A browser that was ever allowed the site is closed, its cache and workers with it, and a page is looked at by its own address |
+| A new session or profile starts with an empty list | The set of sites can't be made without the blocks: its constructor takes them |
 | The kept list is damaged, and a no turns into a question without a word | Every visit is refused until it's mended, and `doctor` says so |
 | Something blocks sites to break the agent's work | Only the owner can. Each block is listed with its date, and a block only takes and never gives |
 | A caller that holds less than the owner blocks or lifts | Refused, as for the standing permissions |
@@ -76,6 +80,8 @@ Filled in at close.
 
 - **Why not a field in the kept permissions:** an older broker would write that record again without it, and every block would be lost. An older broker leaves an entry of its own alone. It doesn't hold it either: going back a version lifts the blocks until the newer one runs again, and the changelog says so.
 - **One copy in memory for all ways in,** read before the first visit and replaced as each write lands, so they can't disagree, and the proxy needs no key.
+- **Subagents, schedules and hooks** have no way in of their own: each runs in the broker's one session loop, where the page reads and the browser look at that same copy.
+- **A deleted list is silent.** With no entry `blocked` nothing is blocked, as on a new install, and nothing says that there was one. Deleting it takes the broker's own user, who could also take away anything else it keeps. `reset everything` does it too, and says that it erases everything.
 - **The operator's rule comes first, then an address that holds a kept secret, then a block.** An address with a secret in it still ends the run, blocked or not.
 - **Two devices:** blocking twice keeps the first date. Lifting one that's gone says so.
 - **Take control:** the owner drives the agent's browser through the same proxy, so a blocked site is blocked there too, and the app says it.

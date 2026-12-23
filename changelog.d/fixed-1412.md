@@ -1,0 +1,1 @@
+- **Taking back a site holds for every page of it in the agent's browser** (part of [#1412](https://github.com/undergroundrap/hatchling/issues/1412)). When you revoke a site, or its 24 hours end, a browser on one of its pages is closed, whether the agent opened the page itself or came there by a link, and the agent isn't given a page whose own address is there.

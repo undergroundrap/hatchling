@@ -15,4 +15,6 @@ export type BlockedSites = {
 };
 export interface BlockedSitesPort {
     blocked(): BlockedSites;
+    /** Asks the broker for the list again. */
+    refresh(): Promise<void>;
 }

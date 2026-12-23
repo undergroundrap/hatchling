@@ -36,6 +36,7 @@
 .task-approval-details > summary::-webkit-details-marker { display: none; }
 .task-approval-details[open] > summary svg { transform: rotate(90deg); }
 .task-approval-details p { margin: 6px 0; overflow-wrap: anywhere; }
+.task-approval-details > .button { min-height: 28px; padding-inline: 0; color: var(--text); font-size: inherit; }
 .task-approval-resource { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: calc(11px * var(--ui-scale)); }
 .task-approval-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .task-approval-actions > .button { flex: 1 1 auto; min-height: 38px; padding: 8px 12px; border-radius: 12px; font-size: calc(12px * var(--ui-scale)); }
@@ -44,6 +45,7 @@
 .task-approval-feedback > svg { flex-shrink: 0; margin-top: 2px; }
 .task-approval-feedback.error, .task-approval-feedback.unknown { color: var(--attention); }
 /* Where a block of a site does not hold: read before it is made, so never fine print. */
+.block-wider { margin: 12px 0 0; }
 .block-limits { margin: 12px 0 0; color: var(--muted); font-size: calc(14px * var(--ui-scale)); line-height: 1.5; }
 /* An answer that reached a closed request: said in the request's place, until dismissed. */
 .task-approval-notice { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 10px 16px; margin-bottom: 8px; font-size: calc(13px * var(--ui-scale)); line-height: 1.45; color: var(--text); }
@@ -75,6 +77,7 @@
   .task-approval-request { gap: 8px; }
   .task-approval-icon { width: 28px; height: 28px; flex-basis: 28px; }
   .task-approval-details { margin-left: 36px; }
+  .task-approval-details > .button { min-height: 44px; }
   .task-approval-actions > .button { min-height: 44px; padding-inline: 8px; }
   .task-approval-pagination > span { max-width: 70%; }
 }

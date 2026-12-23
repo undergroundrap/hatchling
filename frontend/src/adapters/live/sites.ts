@@ -7,7 +7,7 @@
 // And the sites the owner blocked for good (WO-077), the same way: blocked
 // from a card, lifted from the list, both the broker's to do.
 import type { CommandResult } from '../../protocol/models.js';
-import type { BlockedSites, BlockedSitesPort } from '../../session/blocked-sites.js';
+import type { BlockedSites } from '../../session/blocked-sites.js';
 import type { LiveClient, Reply } from './client.js';
 import type { GrantOp, GrantResult, StandingGrant, UiEvent } from './protocol/generated.js';
 const REVOKED = 'Revoked. The agent asks again the next time it wants a page on this site, in every task, running ones included.';
@@ -15,7 +15,7 @@ const GONE = 'This site was no longer allowed.';
 const OFF = 'Hatchling keeps no standing grants: the operator has not given it a place to.';
 const FAILED = "Hatchling couldn't change its standing grants, so nothing was revoked. Its log says why.";
 const BLOCK_FAILED = "Hatchling couldn't block this site. Its log says why.";
-const LIFT_FAILED = "Hatchling couldn't unblock this site, so it's still blocked. Its log says why.";
+const LIFT_FAILED = "Hatchling couldn't unblock this site, or couldn't be sure of it. Check the list in Permissions, under Websites. Its log says why.";
 const BLOCKS_FULL = 'Hatchling keeps 100 blocked sites, and all are in use, so this one was not blocked. Unblock one first, in Permissions, under Websites.';
 const NOT_A_SITE = "That isn't a website's address, so nothing was blocked.";
 const LIFTED = 'Unblocked. The agent can ask you for it again.';
@@ -23,7 +23,7 @@ const NOT_BLOCKED = 'This site was no longer blocked.';
 const NOT_ALLOWED = 'This connection may not block or unblock sites, so nothing was changed.';
 const UNCONFIRMED_BLOCK = "Hatchling answered with something else, so it's not known whether this was done. Check the list in Permissions, under Websites.";
 const UNCONFIRMED = 'Hatchling answered with something else, so the revoke is not confirmed. Check the list again.';
-export class LiveSites implements BlockedSitesPort {
+export class LiveSites {
     readonly #client: LiveClient;
     readonly #changed: () => void;
     readonly #nextId: () => string;
@@ -47,7 +47,7 @@ export class LiveSites implements BlockedSitesPort {
     /** A standing yes changes the list, and a block on another device decides its card no: ask again. */
     observe(event: UiEvent): void {
         if (event.body.kind === 'confirmation_decided' && event.body.decision === 'deny')
-            void this.#refreshBlocked();
+            void this.refreshBlocked();
         if (event.body.kind === 'confirmation_decided' && (event.body.decision === 'approve_always' || event.body.decision === 'approve_day'))
             void this.refresh();
     }
@@ -59,7 +59,8 @@ export class LiveSites implements BlockedSitesPort {
         this.#grants = outcome.grants;
         this.#changed();
     }
-    async #refreshBlocked(): Promise<void> {
+    /** Ask the broker what is blocked: with no answer, what's known stays. */
+    async refreshBlocked(): Promise<void> {
         const outcome = await this.#ask({ op: 'list_blocked' });
         if (outcome?.result === 'blocked_sites')
             this.#blocked = { kind: 'read', sites: outcome.sites.map(site => ({ host: site.host, blockedAt: site.blocked_at })) };
@@ -76,7 +77,7 @@ export class LiveSites implements BlockedSitesPort {
         const outcome = await this.#change({ op: 'block', site });
         if ('ok' in outcome)
             return outcome;
-        await Promise.all([this.#refreshBlocked(), this.refresh()]);
+        await Promise.all([this.refreshBlocked(), this.refresh()]);
         switch (outcome.result) {
             case 'blocked':
                 return { ok: true, message: `Blocked for good: ${outcome.host} and every name under it.` };
@@ -101,7 +102,7 @@ export class LiveSites implements BlockedSitesPort {
         const outcome = await this.#change({ op: 'unblock', host });
         if ('ok' in outcome)
             return outcome;
-        await this.#refreshBlocked();
+        await this.refreshBlocked();
         switch (outcome.result) {
             case 'unblocked':
                 return { ok: true, message: LIFTED };
@@ -166,7 +167,7 @@ export class LiveSites implements BlockedSitesPort {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready) {
             void this.refresh();
-            void this.#refreshBlocked();
+            void this.refreshBlocked();
         }
         this.#ready = ready;
     }

@@ -41,6 +41,17 @@ test('the list is read on connecting, and what the broker says of it is what is 
         assert.deepEqual(other.blocked(), { kind }, result);
     }
 });
+test('asked again, the list is what the broker says then, and what is known stays until it answers', async () => {
+    const live = connected();
+    live.grants('list_blocked', { result: 'failed' });
+    await flush();
+    const again = live.adapter.blocks.refresh();
+    assert.equal(live.asked('list_blocked').length, 2);
+    assert.deepEqual(live.blocked(), { kind: 'unreadable' });
+    live.grants('list_blocked', { result: 'blocked_sites', sites: [] });
+    await again;
+    assert.deepEqual(live.blocked(), { kind: 'read', sites: [] }, 'mended');
+});
 test('a block made on another device decides its card no here, and the list is read again; a yes does not', async () => {
     const live = connected();
     const decided = (seq, decision) => live.deliver(sampleEvent(seq, seq, { kind: 'confirmation_decided', confirmation_id: 'c', revision: 1, decision }));
@@ -92,7 +103,7 @@ test('every other answer is told as what it is, and none as done', async () => {
         ['unblock', 'shop.example', [
                 [{ result: 'not_found' }, /no longer blocked/],
                 [{ result: 'off' }, /has not given it a place to/],
-                [{ result: 'failed' }, /couldn't unblock this site, so it's still blocked/],
+                [{ result: 'failed' }, /couldn't unblock this site, or couldn't be sure of it\. Check the list/],
                 ...[{ result: 'listed', grants: [] }, { result: 'revoked' }, { result: 'blocked', host: 'shop.example' }, { result: 'blocked_sites', sites: [] }, { result: 'blocks_full' }, { result: 'not_a_site' }].map(outcome => [outcome, unsure]),
             ]],
         ['revoke', 'https://shop.example', [{ result: 'blocked', host: 'shop.example' }, { result: 'unblocked' }, { result: 'blocked_sites', sites: [] }, { result: 'blocks_full' }, { result: 'not_a_site' }].map(outcome => [outcome, /revoke is not confirmed/])],

@@ -26,7 +26,9 @@
 //!
 //! **A block** ([`crate::site_blocks`], WO-077) reaches further ([`block`]): a
 //! host and every name under it, a signed-in profile's sites too, and each
-//! request still waiting for the owner, which is decided no as theirs.
+//! request still waiting for the owner, which is decided no as theirs. A
+//! browser that was ever allowed one of them is closed, on whatever page: it
+//! can show a site it was on without asking its proxy.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -156,14 +158,30 @@ fn is_for(run: &Approved, host: &str) -> bool {
     }
 }
 
+/// Whether `run` is a yes to browse signed in whose card named a site a block
+/// of `host` covers, for whichever page it was asked.
+fn names(run: &Approved, host: &str) -> bool {
+    match run {
+        Approved::Signed(using) => using
+            .sites
+            .iter()
+            .any(|site| crate::site_blocks::covers_destination(host, site)),
+        Approved::Site(_)
+        | Approved::Activation(_)
+        | Approved::Memory(_)
+        | Approved::Schedule(_) => false,
+    }
+}
+
 /// The owner blocked `host` in `config`'s store at `now`, and every way in
 /// refuses it already: every running task lets it go, and every name under
 /// it.
 ///
 /// Every running session is told, each browser's proxy at once. Each request
 /// for it waiting for the owner is decided no, as theirs, on every device
-/// and in the list of decisions, and each yes not yet used is withdrawn. How
-/// many sessions it reached.
+/// and in the list of decisions, each one-time code a page of it asks for is
+/// no longer asked, and each yes not yet used is withdrawn. How many sessions
+/// it reached.
 pub(crate) fn block(config: &Config, host: &str, now: i64) -> usize {
     let Some(root) = root(config) else {
         return 0;
@@ -174,10 +192,14 @@ pub(crate) fn block(config: &Config, host: &str, now: i64) -> usize {
     }
     let board = crate::approval_board::board(config);
     let denied = board.block(host, |run| is_for(run, host), now);
-    let withdrawn = board.approvals().withdraw_approved(|run| is_for(run, host));
+    let codes = crate::browser_board::board(config).drop_codes(host);
+    let withdrawn = board
+        .approvals()
+        .withdraw_approved(|run| is_for(run, host) || names(run, host));
     tracing::info!(
         %host,
         denied,
+        codes,
         withdrawn,
         sessions = reached.len(),
         "a block reached the running tasks"
