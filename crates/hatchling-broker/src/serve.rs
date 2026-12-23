@@ -5979,7 +5979,7 @@ mod run_record_tests {
                     agent.shutdown(std::net::Shutdown::Both).unwrap();
                 }
                 let ended = served.join().unwrap();
-                assert!(leaves || ended.is_ok(), "{ended:?}");
+                assert!(leaves || ended.is_ok(), "the session didn't end well");
                 let more = hatchling_sys::wait_readable_for(
                     &[std::os::fd::AsFd::as_fd(&theirs)],
                     Duration::ZERO,
