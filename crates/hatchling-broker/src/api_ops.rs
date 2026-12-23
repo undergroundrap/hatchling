@@ -1241,7 +1241,7 @@ pub const NEW_CONVERSATION: &str =
 
 /// What the app shows with it when what earlier runs' models were sent
 /// couldn't all be removed (#1427).
-pub const TRACES_STAYED: &str = "Some of what earlier runs' models were sent couldn't be removed. Hatchling tries again at your next new conversation, and once it's 7 days old.";
+pub const TRACES_STAYED: &str = "Some of what earlier runs' models were sent may still be on this computer. Hatchling tries again at your next new conversation, and its log says why.";
 
 /// Which of the stream's events a caller is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

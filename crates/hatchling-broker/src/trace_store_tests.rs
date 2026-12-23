@@ -37,8 +37,18 @@ pub(crate) struct Stuck {
 impl Stuck {
     /// The first request of `run`, in the store `config` gives.
     pub(crate) fn request_of(config: &Config, run: &str) -> Self {
+        Self::part(config, &body_key(run, 0, b"request"))
+    }
+
+    /// The list of `run`'s bodies, in the store `config` gives.
+    fn head_of(config: &Config, run: &str) -> Self {
+        Self::part(config, &head_key(run))
+    }
+
+    /// What `key` names, in the store `config` gives.
+    fn part(config: &Config, key: &str) -> Self {
         let root = &config.scheduler.trace;
-        let name = format!("d{}", body_key(run, 0, b"request"));
+        let name = format!("d{key}");
         let body = std::fs::read_dir(root)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -374,6 +384,33 @@ fn a_run_that_cant_all_be_forgotten_is_said_and_goes_the_next_time() {
     sealed_blobs::write(&vault, &head_key(&c), b"no head").unwrap();
     assert_eq!(traces.forget_chat_before("side-1", 2000).unwrap(), 1);
     assert_eq!(parts(&config), 5 * 2);
+}
+
+/// A run whose own list of bodies can't be removed stays too, though its
+/// bodies all went (#1427).
+#[test]
+fn a_run_stays_listed_while_its_head_does() {
+    let (config, _scratch, key) = store("stuck-head");
+    let traces = TraceStore::of(&config, &key).unwrap();
+    let calls = recorded(&[("ask", Some("said"))], 1);
+    traces
+        .keep("run-a", Some("local"), 1000, calls, 1100)
+        .unwrap();
+    let run = run_name("run-a", 1000);
+    let stuck = Stuck::head_of(&config, &run);
+    // The second time its head doesn't read, and its bodies are gone.
+    for _ in 0..2 {
+        let said = traces.forget_chat_before("local", 2000).unwrap_err();
+        assert!(said.contains("couldn't remove a head"), "{said}");
+        assert_eq!(names(&traces), [run.clone()]);
+        let vault = traces.vault().unwrap();
+        let body = body_key(&run, 0, b"request");
+        assert_eq!(sealed_blobs::read(&vault, &body).unwrap(), None);
+    }
+    stuck.frees();
+    assert_eq!(traces.forget_chat_before("local", 2000).unwrap(), 1);
+    assert_eq!(names(&traces), [String::new(); 0]);
+    assert_eq!(parts(&config), 0);
 }
 
 /// Pruning keeps the run it can't remove in the list, and tries it again
