@@ -1059,27 +1059,28 @@ mod tests {
         let run_of = |space: &str| Principal::TaskRun {
             space: String::from(space),
         };
-        for member in [&owner, &run_of(&space)] {
-            let answer = join(member, &space);
-            assert!(
-                matches!(answer, SpaceResult::Admitted { .. }),
-                "{member:?}: {answer:?}"
-            );
+        // Each case is said in words: who asks is nothing to print.
+        for (case, asks) in [("the owner", &owner), ("its own run", &run_of(&space))] {
+            let is_in = matches!(join(asks, &space), SpaceResult::Admitted { .. });
+            assert!(is_in, "{case} isn't let in");
         }
         let device = Principal::Device {
             id: String::from("dev-1"),
         };
-        for stranger in [&Principal::Agent { uid: 1001 }, &run_of(&other), &device] {
-            assert_eq!(
-                join(stranger, &space),
-                refused(SpaceRefusal::NoSuchSpace),
-                "{stranger:?}"
-            );
+        let another = Principal::Agent { uid: 1001 };
+        for (case, asks, space) in [
+            ("another user", &another, space.as_str()),
+            ("another space's run", &run_of(&other), &space),
+            ("a device never paired in", &device, &space),
+            (
+                "the owner, of no space",
+                &owner,
+                "spc-0123456789abcdef0123456789abcdef",
+            ),
+        ] {
+            let is_out = join(asks, space) == refused(SpaceRefusal::NoSuchSpace);
+            assert!(is_out, "{case} is told of it");
         }
-        assert_eq!(
-            join(&owner, "spc-0123456789abcdef0123456789abcdef"),
-            refused(SpaceRefusal::NoSuchSpace)
-        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
