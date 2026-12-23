@@ -193,8 +193,8 @@ pub use surfaces::{
 /// what was changed after the last command, `unrun` (WO-073). A schedule on
 /// hold is listed for the owner though it has grants the connection lacks,
 /// with how many, `grants_not_shown`; `manage_schedule`'s `list-held-hooks`,
-/// answered `held-hooks` (#1293); and the browser failure `out_of_memory`
-/// (#1352).
+/// answered `held-hooks` (#1293); the browser failure `out_of_memory`
+/// (#1352); and the action `tell_of_file`, answered `told_of_file` (#612).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -2860,6 +2860,13 @@ pub enum UiAction {
         /// The file, as its beginning answered.
         upload_id: String,
     },
+    /// Have the agent told of a file that's in and holds a secret, or
+    /// couldn't be checked (v50): the owner's alone. Until then no run is
+    /// told of it. It's in the inbox all the same, where a run may find it.
+    TellOfFile {
+        /// The file, as its beginning answered: never its name.
+        upload_id: String,
+    },
     /// Start a call in a chat (v50): the owner's alone, one at a time. It
     /// belongs to this connection, and ends with it.
     StartCall {
@@ -3225,8 +3232,13 @@ pub enum UiActionResult {
         /// How the chat shows it.
         file: FileIn,
     },
-    /// The file wasn't taken in, or the inbox wasn't listed or changed
-    /// (v5).
+    /// The next run that answers the owner is told of the file (v50).
+    ToldOfFile {
+        /// The file.
+        upload_id: String,
+    },
+    /// The file wasn't taken in, the inbox wasn't listed or changed (v5),
+    /// or no file by that id waits for the owner's word (v50).
     FileInRefused {
         /// Why.
         reason: FileInRefusal,
@@ -5273,6 +5285,12 @@ mod tests {
                 },
                 json!({"action": "end_file_in", "upload_id": "file-1"}),
             ),
+            (
+                UiAction::TellOfFile {
+                    upload_id: s("file-1"),
+                },
+                json!({"action": "tell_of_file", "upload_id": "file-1"}),
+            ),
             (UiAction::ListInbox {}, json!({"action": "list_inbox"})),
             (
                 UiAction::RemoveInboxFile {
@@ -5332,6 +5350,12 @@ mod tests {
                     reason: FileInRefusal::Refused { said: s("full") },
                 },
                 json!({"result": "file_in_refused", "reason": {"refusal": "refused", "said": "full"}}),
+            ),
+            (
+                UiActionResult::ToldOfFile {
+                    upload_id: s("file-1"),
+                },
+                json!({"result": "told_of_file", "upload_id": "file-1"}),
             ),
             (
                 UiActionResult::FileInRefused {

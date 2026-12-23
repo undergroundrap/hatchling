@@ -66,6 +66,15 @@ struct Offer {
     run_said: String,
 }
 
+/// A note no run is given until the owner allows it.
+struct HeldNote {
+    /// What the owner's word names it by: never given to another note.
+    id: String,
+    /// The key it can be forgotten by, and is kept by once allowed.
+    key: String,
+    line: String,
+}
+
 /// What the ingress tells its client, one frame per event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event")]
@@ -145,6 +154,10 @@ struct HubState {
     /// The keys of the notes last taken, while they may be given back:
     /// one forgotten meanwhile is gone from here too, and isn't.
     taken: Vec<String>,
+    /// The notes that wait for the owner's word, the oldest first, apart
+    /// from the others: they are in no count of theirs, and no run takes
+    /// one.
+    held_notes: VecDeque<HeldNote>,
     sink: Option<(SinkId, Sink)>,
     /// Where a reply goes while no client is attached: the broker's own
     /// record of the chat, which a client reads when it connects.
@@ -204,6 +217,23 @@ impl HubState {
             }
             self.told = now;
         }
+    }
+
+    /// Keeps `line` by `key`, in place of any note kept or held by it.
+    fn keep_note(&mut self, key: String, line: String) {
+        self.held_notes.retain(|held| held.key != key);
+        self.notes.retain(|(kept, _)| *kept != key);
+        if self.notes.len() >= MAX_NOTES {
+            self.notes.pop_front();
+        }
+        self.notes.push_back((key, line));
+    }
+
+    /// Forgets every note by `key`: kept, held, or taken.
+    fn forget_note(&mut self, key: &str) {
+        self.notes.retain(|(kept, _)| kept != key);
+        self.held_notes.retain(|held| held.key != key);
+        self.taken.retain(|taken| taken != key);
     }
 
     /// Holds `text`, taken off the queue, until it's settled. No more than
@@ -478,23 +508,51 @@ impl LocalHub {
     /// answers the owner, by `key`: a note by the same key is replaced.
     /// Held in memory alone; past [`MAX_NOTES`] the oldest goes.
     pub fn note(&self, key: String, line: String) {
+        self.state().keep_note(key, line);
+    }
+
+    /// Holds a note back until the owner allows it by `id`
+    /// ([`allow_note`](Self::allow_note)): no run is given it before. It
+    /// takes the place of any note by the same `key`, one taken and not
+    /// given back too. Held in memory alone; past [`MAX_NOTES`] held the
+    /// oldest goes, and is never told.
+    pub fn hold_note(&self, id: String, key: String, line: String) {
         let mut state = self.state();
-        state.notes.retain(|(held, _)| *held != key);
-        if state.notes.len() >= MAX_NOTES {
-            state.notes.pop_front();
+        state.forget_note(&key);
+        if state.held_notes.len() >= MAX_NOTES {
+            state.held_notes.pop_front();
         }
-        state.notes.push_back((key, line));
+        state.held_notes.push_back(HeldNote { id, key, line });
     }
 
-    /// Forgets the note kept by `key`, if one is, and one taken by that
-    /// key, which then isn't given back.
-    pub fn forget_note(&self, key: &str) {
+    /// Keeps the note held by `id` as [`note`](Self::note) would, for the
+    /// next run that answers the owner: whether one was held by it.
+    #[must_use]
+    pub fn allow_note(&self, id: &str) -> bool {
         let mut state = self.state();
-        state.notes.retain(|(held, _)| held != key);
-        state.taken.retain(|held| held != key);
+        let at = state.held_notes.iter().position(|held| held.id == id);
+        let Some(note) = at.and_then(|at| state.held_notes.remove(at)) else {
+            return false;
+        };
+        state.keep_note(note.key, note.line);
+        drop(state);
+        true
     }
 
-    /// Takes every note kept, the oldest first, by key.
+    /// Whether a note waits for the owner's word.
+    #[must_use]
+    pub fn holds_notes(&self) -> bool {
+        !self.state().held_notes.is_empty()
+    }
+
+    /// Forgets the note kept or held by `key`, if one is, and one taken by
+    /// that key, which then isn't given back.
+    pub fn forget_note(&self, key: &str) {
+        self.state().forget_note(key);
+    }
+
+    /// Takes every note kept, the oldest first, by key. One held isn't
+    /// taken, nor told of.
     #[must_use]
     pub fn take_notes(&self) -> Vec<(String, String)> {
         let mut state = self.state();
@@ -514,11 +572,7 @@ impl LocalHub {
         let notes = notes.into_iter().filter(|(key, _)| taken.contains(key));
         let since: Vec<(String, String)> = state.notes.drain(..).collect();
         for (key, line) in notes.chain(since) {
-            state.notes.retain(|(held, _)| *held != key);
-            if state.notes.len() >= MAX_NOTES {
-                state.notes.pop_front();
-            }
-            state.notes.push_back((key, line));
+            state.keep_note(key, line);
         }
     }
 
@@ -862,8 +916,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_note_held_is_given_to_no_run_until_it_is_allowed_by_its_id() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let pair = |key: &str, line: &str| (key.to_owned(), line.to_owned());
+        let hold =
+            |id: &str, key: &str| hub.hold_note(id.to_owned(), key.to_owned(), key.to_owned());
+        assert!(!hub.holds_notes());
+        hold("file-1", "0001-a");
+        hold("file-2", "0002-b");
+        hub.note(String::from("0003-c"), String::from("plain"));
+        assert!(hub.holds_notes());
+        assert_eq!(hub.take_notes(), [pair("0003-c", "plain")]);
+        assert!(hub.take_notes().is_empty(), "a held note was taken");
+        // By its own id: not its key, nor another's.
+        assert!(!hub.allow_note("0001-a"));
+        assert!(!hub.allow_note("file-3"));
+        assert!(hub.take_notes().is_empty());
+        assert!(hub.allow_note("file-2"));
+        assert!(!hub.allow_note("file-2"), "allowed twice");
+        assert_eq!(hub.take_notes(), [pair("0002-b", "0002-b")]);
+        assert!(hub.holds_notes(), "the other isn't held any more");
+        // Forgotten by its key, as the file is taken out: held no more.
+        hub.forget_note("0001-a");
+        assert!(!hub.holds_notes());
+        assert!(!hub.allow_note("file-1"));
+        assert!(hub.take_notes().is_empty());
+    }
+
     /// Notes taken for a run come back only as they were taken (#498): one
     /// forgotten meanwhile stays gone, and one never taken never comes.
+    #[test]
+    fn held_notes_are_bounded_apart_and_a_name_used_again_is_the_newer_files() {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let pair = |key: &str, line: &str| (key.to_owned(), line.to_owned());
+        hub.note(String::from("plain"), String::from("plain"));
+        for number in 0..=MAX_NOTES {
+            hub.hold_note(format!("file-{number}"), number.to_string(), String::new());
+        }
+        assert_eq!(hub.take_notes(), [pair("plain", "plain")]);
+        assert!(!hub.allow_note("file-0"), "the oldest is still held");
+        assert!(hub.allow_note("file-1"), "more than the oldest went");
+        // A name used again, as on a new disk, is another file: what's held
+        // or was taken by it says nothing of this one.
+        let hub = LocalHub::new(OutputGate::disabled());
+        hub.note(String::from("0001-a"), String::from("first"));
+        let taken = hub.take_notes();
+        hub.hold_note(
+            String::from("file-1"),
+            String::from("0001-a"),
+            String::from("held"),
+        );
+        hub.give_back_notes(taken);
+        assert!(hub.take_notes().is_empty(), "a held file was told of");
+        hub.note(String::from("0001-a"), String::from("newest"));
+        assert!(!hub.allow_note("file-1"));
+        assert_eq!(hub.take_notes(), [pair("0001-a", "newest")]);
+    }
+
     #[test]
     fn only_notes_taken_and_not_forgotten_are_given_back() {
         let hub = LocalHub::new(OutputGate::disabled());

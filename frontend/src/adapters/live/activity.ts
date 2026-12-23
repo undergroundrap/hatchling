@@ -468,6 +468,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     begin_file_in: 'Began sending a file to the agent',
     file_in_part: 'Sent part of a file to the agent',
     end_file_in: 'Finished sending a file to the agent',
+    tell_of_file: 'Let the agent be told of a file with a secret',
     list_inbox: 'Listed the agent’s inbox',
     remove_inbox_file: 'Removed a file from the agent’s inbox',
     list_library: 'Listed the Library',

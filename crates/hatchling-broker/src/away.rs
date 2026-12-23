@@ -162,6 +162,7 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::BeginFileIn { .. }
         | UiAction::FileInPart { .. }
         | UiAction::EndFileIn { .. }
+        | UiAction::TellOfFile { .. }
         | UiAction::RemoveInboxFile { .. }
         | UiAction::BeginFileOut { .. }
         | UiAction::FileOutPart { .. }

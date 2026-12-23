@@ -1152,7 +1152,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         let task = if given.is_empty() {
             message.text.clone()
         } else {
-            format!("{}\n\n{}", crate::file_in::told(&given), message.text)
+            let told = crate::file_in::told(&given, notes.holds());
+            format!("{told}\n\n{}", message.text)
         };
         // What the runs it continues did, as the broker recorded it, for a
         // run in the conversation they were in.
@@ -1189,8 +1190,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         match launcher.launch(request) {
             Ok(run) => {
                 // Files sent in taint the conversation they're given in
-                // (WO-057): the run reads them in its own computer.
-                let files = !given.is_empty();
+                // (WO-057): the run reads them in its own computer. So does
+                // one it isn't told of yet, which is there to be found.
+                let files = !given.is_empty() || notes.holds();
                 let earlier = sent_in == self.conversation && self.tainted;
                 if files {
                     self.taint(sent_in);
@@ -1236,6 +1238,8 @@ pub trait Notes {
     /// Gives back `notes`, taken for a run that didn't start or didn't
     /// answer.
     fn give_back(&self, notes: Vec<(String, String)>);
+    /// Whether one waits for the owner's word, and so isn't taken (#612).
+    fn holds(&self) -> bool;
 }
 
 /// No notes.
@@ -1245,6 +1249,10 @@ impl Notes for () {
     }
 
     fn give_back(&self, _notes: Vec<(String, String)>) {}
+
+    fn holds(&self) -> bool {
+        false
+    }
 }
 
 /// The notes the local channel's hub keeps.
@@ -1255,6 +1263,10 @@ impl Notes for LocalHub {
 
     fn give_back(&self, notes: Vec<(String, String)>) {
         self.give_back_notes(notes);
+    }
+
+    fn holds(&self) -> bool {
+        self.holds_notes()
     }
 }
 
@@ -1747,6 +1759,60 @@ mod tests {
             [
                 "[note a]\n[note b]\n\nRead my notes.",
                 "[note a]\n[note c]\n\nAgain?",
+                "And then?"
+            ]
+        );
+    }
+
+    /// A file with a secret (#612): a run that starts before the owner
+    /// allows it isn't told of it, however many do; the next one after is,
+    /// once.
+    #[test]
+    fn a_run_is_told_of_a_held_file_only_once_the_owner_allows_it() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let launches = Launches::default();
+        launches
+            .outcomes
+            .borrow_mut()
+            .extend((0..4).map(|_| Ok(answering("Yes."))));
+        let answers = Answers::default();
+        let mut chat = Chat::new(vec![send_local()]);
+        let now = Timestamp::now();
+        let mut said = |text: &str| {
+            let started = chat.step_noted(
+                || Some((message(text), 0)),
+                &hub,
+                0,
+                &launches,
+                &answers,
+                now,
+            );
+            assert_eq!(started, Step::Started);
+            let ended = chat.step_noted(|| None, &hub, 0, &launches, &answers, now);
+            assert_eq!(ended, Step::Answered);
+        };
+        hub.hold_note(
+            String::from("file-1"),
+            String::from("0001-a"),
+            String::from("[note a]"),
+        );
+        said("Under way as it landed");
+        said("And another");
+        assert!(hub.allow_note("file-1"));
+        said("Read it");
+        said("And then?");
+        let tasks: Vec<String> = launches
+            .requests
+            .borrow()
+            .iter()
+            .map(|request| request.task.clone())
+            .collect();
+        assert_eq!(
+            tasks,
+            [
+                "Under way as it landed",
+                "And another",
+                "[note a]\n\nRead it",
                 "And then?"
             ]
         );
@@ -4017,6 +4083,21 @@ mod tests {
         assert!(chat.is_tainted(), "at hand-over");
         assert_eq!(*recorded.2.borrow(), [7]);
         assert!(!crate::conversation_taint::clean("run-wo057-files"));
+        // One held is in the inbox too, and a run that lists it may read it.
+        hub.hold_note(
+            String::from("file-2"),
+            String::from("0002-b"),
+            String::new(),
+        );
+        let mut beside = Chat::resuming(vec![send_local()], 9, Conversation::default(), ());
+        let found = OneAnswersIn(RefCell::new(Some(AnswersIn("run-612-held"))));
+        assert_eq!(
+            beside.step_noted(|| Some((message("hi"), 9)), &hub, 9, &found, &answers, now),
+            Step::Started
+        );
+        assert!(beside.is_tainted(), "beside a held file");
+        assert!(!crate::conversation_taint::clean("run-612-held"));
+        hub.forget_note("0002-b");
         // With no file, a clean conversation's run starts clean.
         let mut clean = Chat::resuming(vec![send_local()], 8, Conversation::default(), ());
         let plain = OneAnswersIn(RefCell::new(Some(AnswersIn("run-wo057-plain"))));

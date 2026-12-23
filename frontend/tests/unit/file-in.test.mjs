@@ -67,6 +67,7 @@ function stand(overrides = {}) {
         dismiss: id => asked.push(['dismiss', id]),
         given: () => undefined,
         untold: () => [], caughtUp: () => true, missed: () => null, guard() { },
+        tell: id => { asked.push(['tell', id]); return Promise.resolve('told'); },
         current: () => ({ kind: 'unread' }),
         refresh: () => { asked.push(['refresh']); return Promise.resolve(); },
         remove: name => { asked.push(['remove', name]); return Promise.resolve({ ok: true, message: 'Removed from the agent’s inbox.' }); },
@@ -195,7 +196,7 @@ test('each file is a card: its name inert, its size, how it goes, and taking it 
     assert.deepEqual(ctx.shown.went, [['library', 'inbox']]);
     assert.deepEqual([fileTray(context(undefined)), drawn(trayed().ctx)], [[], { list: undefined, note: undefined, cards: [], presses: [] }]);
 });
-test('the note under the cards says where the files and the message are, and what can be done', () => {
+test('the note under the cards says where the files and the message are, and what can be done', async () => {
     let sends = [];
     const placed = new Map(), given = new Map();
     const inbox = stand({ sends: () => sends, placed: id => placed.get(id), given: id => given.get(id), give: (chatId, file) => { sends = [...sends, { id: file.name, chatId, name: file.name, bytes: file.size, state: 'waiting' }]; return file.name; } });
@@ -216,7 +217,7 @@ test('the note under the cards says where the files and the message are, and wha
         given.set(`file-${at}`, { name: `\u202e${name}`, placedAs: `000${at + 1}-${name}`, bytes: 1, holdsSecret: true, removed: false });
     }
     tray.step();
-    assert.match(said(), /⟨U\+202E⟩a\.txt, ⟨U\+202E⟩b\.txt each hold a secret Hatchling keeps, or couldn’t be checked\. They’re in the agent’s inbox already\. Your message hasn’t gone: once it does, Hatchling is told of the files, and may read them\./u);
+    assert.match(said(), /⟨U\+202E⟩a\.txt, ⟨U\+202E⟩b\.txt each hold a secret Hatchling keeps, or couldn’t be checked\. They’re in the agent’s inbox already, where Hatchling may come across them\. Your message hasn’t gone: once it does, Hatchling is told of the files, and may read them\./u);
     assert.deepEqual(drawn(ctx).presses, ['Remove 0001-a.txt', 'Remove 0002-b.txt', 'Send anyway', 'Don’t send yet']);
     buttonNamed(drawn(ctx).note, 'Remove 0001-a.txt').fire('click');
     buttonNamed(drawn(ctx).note, 'Remove 0002-b.txt').fire('click');
@@ -226,6 +227,8 @@ test('the note under the cards says where the files and the message are, and wha
     assert.deepEqual(drawn(ctx).presses, ['Remove the file', 'Send anyway', 'Don’t send yet']);
     assert.equal(buttonNamed(drawn(ctx).note, 'Send anyway').dataset.focusNext, 'composer main');
     buttonNamed(drawn(ctx).note, 'Send anyway').fire('click');
+    assert.deepEqual([said(), drawn(ctx).presses, inbox.asked.at(-1)], ['Letting Hatchling know of what you allowed. Your message goes after.', ['Don’t send yet'], ['tell', 'file-1']]);
+    await flush();
     assert.match(said(), /^Your file is in\. Your message waits until Hatchling has finished.*Sent now, it isn’t told until the message after\.$/u);
     assert.deepEqual(drawn(ctx).presses, ['Send now', 'Don’t send yet']);
     assert.ok(!inbox.asked.some(([what]) => what === 'message'));
@@ -258,7 +261,7 @@ test('where the app may have missed a file, the question says so, alone or after
     const file = { name: 'a.txt', placedAs: '0001-a.txt', bytes: 1, holdsSecret: true, removed: false };
     const { ctx, tray, state } = trayed(stand({ given: () => file, missed: () => 'missed-1' }), {});
     tray.stops('main', false);
-    assert.equal(words(find(drawn(ctx).note, element => element.tagName === 'p')), 'Hatchling hasn’t said what was put in the agent’s inbox while the app was away: a file you don’t see here may be in it, and hold a secret. Nothing was started. If you go on, press it again: Hatchling is told of any that is, and may read it.');
+    assert.equal(words(find(drawn(ctx).note, element => element.tagName === 'p')), 'Hatchling hasn’t said what was put in the agent’s inbox while the app was away: a file you don’t see here may be in it, and hold a secret. Nothing was started. If you go on, press it again: Hatchling may come across any that is, and read it.');
     assert.deepEqual([drawn(ctx).presses, waitingMessage(ctx).detail.startsWith('Hatchling hasn’t said')], [['Go on anyway', 'Not now'], true]);
     state.untold = ['file-1'];
     tray.step();
@@ -280,7 +283,7 @@ test('a message in the outbox is asked about where files are, and held back in t
     assert.match(words(drawn(ctx).note), /a\.txt.* holds a secret Hatchling keeps/u);
     assert.deepEqual(drawn(ctx).presses, ['Remove the file', 'Send anyway']);
 });
-test('where the files are is said aloud once for each change, outside what is drawn anew, and the question as a card that waits', () => {
+test('where the files are is said aloud once for each change, outside what is drawn anew, and the question as a card that waits', async () => {
     let sends = [];
     const placed = new Map(), given = new Map();
     const inbox = stand({ sends: () => sends, placed: id => placed.get(id), given: id => given.get(id), give: (chatId, file) => { sends = [{ id: 's1', chatId, name: file.name, bytes: 1, state: 'waiting' }]; return 's1'; } });
@@ -317,7 +320,8 @@ test('where the files are is said aloud once for each change, outside what is dr
     assert.match(asked, /^Your message waits for your word\. ⟨U\+202E⟩a\.txt holds a secret Hatchling keeps.*may read it\. In Main\.$/u);
     ctx.ui.route = 'chat';
     tray.anyway();
-    assert.equal(waitingMessage(ctx), null);
+    assert.deepEqual([say(), waitingMessage(ctx)], [['Letting Hatchling know of what you allowed. Your message goes after.'], null]);
+    await flush();
     assert.match(say().join(), /^Your file is in\. Your message waits until Hatchling has finished/u);
     tray.now();
     assert.deepEqual([say(), waitingMessage(ctx), waitingMessage(context(undefined))], [[], null, null]);

@@ -9,7 +9,7 @@
 import type { Answer, LiveClient, Refusal } from './client.js';
 import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
-import type { FileSend, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
+import type { FileSend, FileWord, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
 import { isInboxName, isStoppable } from '../../session/inbox.js';
 import { MAIN_CHAT, appChat, wireChat } from './chat.js';
 /** A file the broker put in the inbox, as the stream says. */
@@ -156,6 +156,8 @@ export class LiveInbox implements InboxPort {
     /** The files put that no run is told of yet, by the message that says each was, and its chat. */
     readonly #untold = new Map<string, string>();
     readonly #heard = new Set<string>();
+    /** The files with a secret the broker keeps nothing back of any more, by the owner's word. */
+    readonly #allowed = new Set<string>();
     #fresh = false;
     /** The read of the list under way, and whether another is wanted after it. */
     #reading: Promise<void> | null = null;
@@ -250,7 +252,29 @@ export class LiveInbox implements InboxPort {
     told(wire: string, isWorking: boolean): void {
         if (!isWorking)
             for (const id of this.untold(appChat(wire)))
-                this.#untold.delete(id);
+                if (!this.#isKeptBack(id))
+                    this.#untold.delete(id);
+    }
+    /**
+     * Whether the broker tells no run of the file yet: it holds a secret, and
+     * the owner hasn't allowed it. What was said while the app wasn't here
+     * doesn't say whether they had, elsewhere or before: that isn't asked again.
+     */
+    #isKeptBack(messageId: string): boolean {
+        const file = this.given(messageId);
+        return this.#caughtUp && file?.holdsSecret === true && !file.removed && !this.#allowed.has(messageId);
+    }
+    async tell(messageId: string): Promise<FileWord> {
+        // The message's id is the one the broker gave the file as it was begun: no other file's, whatever its name.
+        const asked = await this.#step({ action: 'tell_of_file', upload_id: messageId }, this.#waits.step);
+        if (!asked.ok)
+            return asked.why === 'late' ? 'failed' : 'lost';
+        const result = asked.result;
+        const isTold = result.result === 'told_of_file' && result.upload_id === messageId;
+        if (!isTold && !(result.result === 'file_in_refused' && result.reason.refusal === 'unknown_upload'))
+            return 'failed';
+        this.#allowed.add(messageId);
+        return isTold ? 'told' : 'gone';
     }
     guard(ask: (chatId: string, isSound: boolean) => string): void {
         // A call is in the main chat.
