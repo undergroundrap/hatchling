@@ -49,6 +49,7 @@ on:
       - installer/windows/**
       - packaging/install-room-image.sh
       - scripts/install.sh
+      - scripts/ci-apt-update.sh
       - scripts/release-*
       - scripts/in-build-root.sh
       - scripts/room-supervisor-build.sh
@@ -173,8 +174,9 @@ jobs:
             --target "$ARCH-unknown-linux-musl"
 
       - name: Install the build root's tools
+        working-directory: ${{ matrix.copy == 'a' && 'hatchling' || 'elsewhere/second-build/hatchling' }}
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends mmdebstrap debian-archive-keyring
 
       - name: Build in the pinned build root
@@ -335,8 +337,9 @@ jobs:
         with:
           toolchain: 1.98.1
       - name: Install the build root's tools
+        working-directory: room-supervisor-${{ matrix.copy }}
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends mmdebstrap debian-archive-keyring
       - name: Build the static room supervisor in the snapshot's build root
         working-directory: room-supervisor-${{ matrix.copy }}
@@ -386,8 +389,9 @@ jobs:
           name: room-supervisor-${{ matrix.copy }}
           path: ${{ runner.temp }}/room-supervisor
       - name: Install image tools
+        working-directory: room-image-${{ matrix.copy }}
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends mmdebstrap debian-archive-keyring squashfs-tools cryptsetup-bin binutils
       - name: Build the room system image
         working-directory: room-image-${{ matrix.copy }}
@@ -419,7 +423,7 @@ jobs:
           path: builds
       - name: Install verification tools
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends cryptsetup-bin
       - name: Install Rust
         # dtolnay/rust-toolchain, master as of 2026-09-12
@@ -495,9 +499,9 @@ jobs:
           chmod 755 "$release"
 
       - name: Install the Room's tools
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends cryptsetup-bin
 
       - name: Self-test against a throwaway install
@@ -566,7 +570,7 @@ jobs:
           VERSION: 0.122.1
           SHA256: f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538
         run: |
-          sudo apt-get update
+          bash scripts/ci-apt-update.sh
           sudo apt-get install --yes --no-install-recommends squashfs-tools
           archive="grype_${VERSION}_linux_amd64.tar.gz"
           curl -fsSLo "$RUNNER_TEMP/$archive" "https://github.com/anchore/grype/releases/download/v${VERSION}/${archive}"

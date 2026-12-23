@@ -31,7 +31,8 @@ pub fn workspace_root() -> PathBuf {
 /// the content-hash cache; `seed-cache --from <outcomes.json> --out
 /// <seed.json>` builds a sanitized cache seed from an official
 /// baseline; `protocol-schema [--write]` checks (or regenerates) the
-/// frontend protocol schema ; `preflight --base <commit>
+/// frontend protocol schema; `your-security [--write]` does the same for
+/// the app's copy of the security page; `preflight --base <commit>
 /// [--root <dir>]` runs the
 /// mutation pre-flight gate on the changes since `<commit>`.
 ///
@@ -54,6 +55,9 @@ pub fn dispatch(
             all.extend(checks::arch::run(root)?);
             all.extend(checks::drift::run(root)?);
             all.extend(checks::skills::run(root)?);
+            all.extend(checks::workflows::run(root)?);
+            all.extend(checks::retries::run(root)?);
+            all.extend(checks::security_page::run(root, false)?);
             Ok(all)
         }
         "mutants" => checks::mutants::run(root),
@@ -82,6 +86,9 @@ pub fn dispatch(
         "protocol-schema" => {
             checks::protocol_schema::run(root, args.iter().any(|arg| arg == "--write"))
         }
+        "your-security" => {
+            checks::security_page::run(root, args.iter().any(|arg| arg == "--write"))
+        }
         // Binary-only: verifies the fixed Python-generated fixture seed
         // against the fixed fixture tree, pinning Python<->Rust
         // hash-scheme equivalence. It reads no live-tree files, so no
@@ -91,7 +98,7 @@ pub fn dispatch(
         "seed-check" => checks::mutant_cache::check_seed_consistency(root),
         other => Err(Error::ToolFailed {
             tool: format!(
-                "unknown command `{other}` (expected audit|mutants|mutants-cached|seed-cache|coverage|preflight|protocol-schema|seed-check)"
+                "unknown command `{other}` (expected audit|mutants|mutants-cached|seed-cache|coverage|preflight|protocol-schema|your-security|seed-check)"
             ),
             status: String::from("usage error"),
         }),
@@ -170,6 +177,30 @@ mod tests {
                 .is_empty()
         );
         assert!(schema.exists(), "--write writes it");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dispatch_your_security_writes_only_when_asked() {
+        let root = Path::new("/tmp").join(format!(
+            "hatchling-dev-dispatch-page-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (page, copy) = (
+            root.join(checks::security_page::PAGE),
+            root.join(checks::security_page::COPY),
+        );
+        for file in [&page, &copy] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&page, "# Your security\n\nOne.\n").unwrap();
+        let other = [String::from("--verbose")];
+        assert_eq!(dispatch("your-security", &other, &root).unwrap().len(), 1);
+        assert!(!copy.exists(), "check mode never writes");
+        let write = [String::from("--write")];
+        assert!(dispatch("your-security", &write, &root).unwrap().is_empty());
+        assert!(copy.exists(), "--write writes it");
         let _ = std::fs::remove_dir_all(&root);
     }
 

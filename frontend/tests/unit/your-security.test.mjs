@@ -8,12 +8,13 @@ const REPO = 'https://github.com/undergroundrap/hatchling/blob/main';
 /** The docs page as the app shows it: no title, the dialog has one, and links that work from there. */
 function asShown(text) {
     return text.replace(/^# Your security\n\n/u, '')
-        .replaceAll('](../SECURITY.md)', `](${REPO}/SECURITY.md)`)
+        .replace(/\]\(\.\.\/([^)]+)\)/gu, `](${REPO}/$1)`)
+        .replace(/\]\(#([^)]+)\)/gu, `](${REPO}/docs/your-security.md#$1)`)
         .replace(/\]\((?!https:)([^)]+)\)/gu, `](${REPO}/docs/$1)`)
         .trimEnd();
 }
 test('the app shows the docs page, word for word', () => {
-    assert.equal(YOUR_SECURITY, asShown(page));
+    assert.equal(YOUR_SECURITY, asShown(page), 'run `cargo run -p hatchling-dev -- your-security --write`');
 });
 test('the page never says antivirus, and its limits are the same size as its claims', () => {
     assert.doesNotMatch(page, /antivirus/iu);

@@ -1306,12 +1306,14 @@ mod tests {
             ("prompt", json!({"id": "pmpt_123", "version": "2"})),
             ("model", json!("openai/gpt-4o:online")),
         ] {
-            let mut request = chat();
-            request
-                .as_object_mut()
-                .unwrap()
-                .insert(String::from(key), value);
-            refused.push(request);
+            // Whichever API the request is shaped for (WO-066).
+            for mut request in [chat(), messages()] {
+                request
+                    .as_object_mut()
+                    .unwrap()
+                    .insert(String::from(key), value.clone());
+                refused.push(request);
+            }
         }
         for request in refused {
             let checked = check_body(&body(&request));

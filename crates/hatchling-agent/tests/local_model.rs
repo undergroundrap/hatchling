@@ -19,11 +19,12 @@ pub(crate) mod common;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use common::{BrokerBehavior, FixtureBroker};
+use common::{BrokerBehavior, FixtureBroker, Scratch};
 use hatchling_agent::{Cell, Config, Error, LogLevel, PeerUid, Ready};
 use hatchling_core::run_failure::RunFailure;
 use hatchling_model::ProviderConfig;
@@ -197,6 +198,23 @@ fn budgeted_broker(name: &str, port: u16, run_tokens: Option<u64>) -> FixtureBro
             allowlist: format!("local-keyless:localhost:{port}"),
             grants: vec![format!("localhost:{port}")],
             run_tokens,
+            usage: PathBuf::new(),
+            secrets: Vec::new(),
+        },
+    )
+    .unwrap()
+}
+
+/// [`local_broker`], counting the run's model calls in `usage`.
+fn counting_broker(name: &str, port: u16, usage: &Path) -> FixtureBroker {
+    FixtureBroker::spawn(
+        name,
+        BrokerBehavior::EgressRun {
+            allowlist: format!("local-keyless:localhost:{port}"),
+            grants: vec![format!("localhost:{port}")],
+            run_tokens: None,
+            usage: usage.to_path_buf(),
+            secrets: Vec::new(),
         },
     )
     .unwrap()
@@ -236,8 +254,18 @@ fn ready_cell_speaking(
     model_probed: Option<bool>,
     model_reasoning: hatchling_core::ModelReasoning,
 ) -> Cell<Ready> {
+    ready_cell_as(broker, |config| {
+        config.model_api = model_api;
+        config.model_probed = model_probed;
+        config.model_reasoning = model_reasoning;
+    })
+}
+
+/// A ready cell, configured as the broker configures a worker's run and
+/// then by `set`.
+fn ready_cell_as(broker: &FixtureBroker, set: impl FnOnce(&mut Config)) -> Cell<Ready> {
     let uid = rustix::process::getuid().as_raw();
-    let config = Config {
+    let mut config = Config {
         cell_id: "cell-local".parse().unwrap(),
         broker: hatchling_agent::BrokerAddress::Socket(broker.socket_path.parse().unwrap()),
         broker_uid: PeerUid::from_kernel(uid),
@@ -246,9 +274,9 @@ fn ready_cell_speaking(
         model_name: None,
         model_max_steps: 10,
         model_context_window: None,
-        model_reasoning,
-        model_api,
-        model_probed,
+        model_reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+        model_api: hatchling_core::ModelApi::ChatCompletions,
+        model_probed: None,
         run_subagent: false,
         run_chat: false,
         run_history: Vec::new(),
@@ -260,6 +288,7 @@ fn ready_cell_speaking(
         run_deadline: None,
         run_token_budget: None,
     };
+    set(&mut config);
     Cell::new(config)
         .check_preconditions()
         .unwrap()
@@ -271,11 +300,31 @@ fn ready_cell_speaking(
         .unwrap()
 }
 
+/// `cell`'s run of `request`, as a chat's when it's configured as one, on
+/// the local model at `port`.
+fn run(cell: &Cell<Ready>, request: &str, port: u16) -> hatchling_loop::LoopResult {
+    cell.run_task(
+        hatchling_agent::model::prompt_for(cell.config()),
+        request.to_owned(),
+        local_provider(port),
+        5,
+    )
+    .unwrap()
+}
+
 /// A Messages reply, streamed as Anthropic's API streams one (WO-066):
 /// each of `blocks` opened empty and filled by its deltas, then `stop`.
 fn messages_reply(blocks: &[Value], stop: &str) -> String {
+    messages_reply_of(
+        blocks,
+        stop,
+        &json!({"input_tokens": 120, "output_tokens": 8}),
+    )
+}
+
+/// [`messages_reply`], its tokens said by `usage`.
+fn messages_reply_of(blocks: &[Value], stop: &str, usage: &Value) -> String {
     use std::fmt::Write as _;
-    let usage = json!({"input_tokens": 120, "output_tokens": 8});
     let mut events = vec![json!({
         "type": "message_start",
         "message": {"id": "msg_local", "type": "message", "role": "assistant",
@@ -694,8 +743,8 @@ fn run_against(
     use hatchling_sys::seccomp::{SeccompProfile, install};
     use std::os::unix::process::CommandExt as _;
 
-    let said = std::path::PathBuf::from(format!("{}.said", broker.socket_path));
-    let erred = std::path::PathBuf::from(format!("{}.erred", broker.socket_path));
+    let said = PathBuf::from(format!("{}.said", broker.socket_path));
+    let erred = PathBuf::from(format!("{}.erred", broker.socket_path));
     let uid = rustix::process::getuid().as_raw().to_string();
     let child = match fork().unwrap() {
         ForkResult::Parent { child } => child,
@@ -734,7 +783,7 @@ fn run_against(
     for path in [said, erred] {
         let _ = std::fs::remove_file(path);
     }
-    assert!(status.is_ok(), "it didn't end: {status:?}: {errors}");
+    assert!(status.is_ok(), "it didn't end: {errors}");
     (
         status.ok().map(child_exit_code),
         answer.trim().to_owned(),
@@ -1435,12 +1484,24 @@ fn assert_a_messages_request(request: &Seen, port: u16) {
     assert!(request.body.get("tool_choice").is_none(), "nothing forced");
 }
 
-/// WO-066's acceptance: a run on the Messages provider, end to end through
+/// WO-066's acceptance: a worker's run on the Messages provider, as
+/// [`runs_over_the_messages_api`].
+#[test]
+fn a_task_runs_end_to_end_over_the_messages_api() {
+    runs_over_the_messages_api("local-messages", false);
+}
+
+/// The same of a chat's run, with a chat's own prompt.
+#[test]
+fn a_chat_runs_end_to_end_over_the_messages_api() {
+    runs_over_the_messages_api("local-messages-chat", true);
+}
+
+/// A run on the Messages provider, a chat's when `chat`, end to end through
 /// the real broker's egress proxy to a stand-in Messages server. It calls
 /// two tools at once, sends its thinking back unchanged with the calls'
 /// own ids, answers both calls first in the next message, and answers.
-#[test]
-fn a_task_runs_end_to_end_over_the_messages_api() {
+fn runs_over_the_messages_api(name: &str, chat: bool) {
     let skill = json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""});
     let thinking =
         json!({"type": "thinking", "thinking": "Two at once.", "signature": "sig-local-1"});
@@ -1459,21 +1520,12 @@ fn a_task_runs_end_to_end_over_the_messages_api() {
             "end_turn",
         ),
     ]);
-    let broker = local_broker("local-messages", server.port);
-    let cell = ready_cell_speaking(
-        &broker,
-        hatchling_core::ModelApi::Messages,
-        None,
-        hatchling_core::ModelReasoning::ProviderDefault,
-    );
-    let result = cell
-        .run_task(
-            hatchling_agent::PromptKind::Worker,
-            String::from("call out twice"),
-            local_provider(server.port),
-            5,
-        )
-        .unwrap();
+    let broker = local_broker(name, server.port);
+    let cell = ready_cell_as(&broker, |config| {
+        config.model_api = hatchling_core::ModelApi::Messages;
+        config.run_chat = chat;
+    });
+    let result = run(&cell, "call out twice", server.port);
     assert_eq!(result.answer, "Both refused.");
 
     let seen = server.seen();
@@ -1487,11 +1539,9 @@ fn a_task_runs_end_to_end_over_the_messages_api() {
             .and_then(Value::as_str),
         Some(PROBE_TOOL)
     );
-    let messages = seen
-        .get(2)
-        .and_then(|last| last.body.get("messages"))
-        .and_then(Value::as_array)
-        .unwrap();
+    let last = seen.get(2).unwrap();
+    assert_eq!(is_a_chats(&last.body, "/system/0/text"), chat);
+    let messages = last.body.get("messages").and_then(Value::as_array).unwrap();
     let turn = messages
         .iter()
         .position(|message| message.get("role") == Some(&json!("assistant")))
@@ -1523,6 +1573,201 @@ fn a_task_runs_end_to_end_over_the_messages_api() {
         assert_eq!(result.get("type"), Some(&json!("tool_result")));
         assert_eq!(result.get("is_error"), Some(&json!(true)), "{result}");
     }
+}
+
+/// Whether `body`, its system prompt at `system`, is a chat's: only a chat
+/// is told its owner can send more while it works.
+fn is_a_chats(body: &Value, system: &str) -> bool {
+    body.pointer(system)
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.contains(hatchling_agent::chat::NOTE))
+}
+
+/// A chat that carries on a run that stopped, with no exchange before it,
+/// has the broker's record of that run first, in the agent's role. Over the
+/// Messages API a line comes before it, so the person's turn is the first
+/// (WO-066).
+#[test]
+fn a_chat_after_a_stopped_run_opens_with_the_persons_turn_over_the_messages_api() {
+    let server = LocalServer::start(vec![messages_reply(
+        &[json!({"type": "text", "text": "Done."})],
+        "end_turn",
+    )]);
+    let broker = local_broker("local-messages-carried", server.port);
+    let cell = ready_cell_as(&broker, |config| {
+        config.model_api = hatchling_core::ModelApi::Messages;
+        config.model_probed = Some(true);
+        config.run_chat = true;
+        config.run_records = vec![hatchling_core::run_record::RunRecord::new("run-1")];
+    });
+    assert_eq!(run(&cell, "go on", server.port).answer, "Done.");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    let messages = seen
+        .first()
+        .and_then(|task| task.body.get("messages"))
+        .and_then(Value::as_array)
+        .unwrap();
+    let roles: Vec<_> = messages
+        .iter()
+        .filter_map(|message| message.get("role").and_then(Value::as_str))
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert_eq!(
+        messages.first().and_then(|line| line.get("content")),
+        Some(&json!([{"type": "text", "text": "[Earlier in this conversation]"}]))
+    );
+    let text = |at: usize, block: &str| {
+        messages
+            .get(at)
+            .and_then(|message| message.pointer(block))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(text(1, "/content/0/text").starts_with("<run_record>"));
+    assert_eq!(text(2, "/content/0/text"), "go on");
+}
+
+/// Tokens read from the prompt cache show on a run's second call and not on
+/// its first, as the server's `cache_read_input_tokens` says (WO-066), and
+/// the second sends all the first did, unchanged, which is what a cache
+/// reads.
+#[test]
+fn a_runs_second_messages_call_shows_what_it_read_from_the_cache() {
+    let skill = json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""});
+    let server = LocalServer::start(vec![
+        messages_reply_of(
+            &[messages_call("toolu_a", "skill_invoke", &skill)],
+            "tool_use",
+            &json!({"input_tokens": 20, "cache_creation_input_tokens": 4000,
+                    "cache_read_input_tokens": 0, "output_tokens": 8}),
+        ),
+        messages_reply_of(
+            &[json!({"type": "text", "text": "Refused."})],
+            "end_turn",
+            &json!({"input_tokens": 30, "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 3900, "output_tokens": 5}),
+        ),
+    ]);
+    let usage = Scratch::new(
+        std::env::temp_dir().join(format!("hatchling-messages-cache-{}", std::process::id())),
+    );
+    let broker = counting_broker("local-messages-cache", server.port, &usage);
+    let cell = ready_cell_as(&broker, |config| {
+        config.model_api = hatchling_core::ModelApi::Messages;
+        config.model_probed = Some(true);
+    });
+    assert_eq!(run(&cell, "call out", server.port).answer, "Refused.");
+    // The session is over, and all it counted is written.
+    drop(cell);
+    drop(broker);
+
+    let calls = counted(&usage);
+    let said = |key: &str| -> Vec<Option<u64>> {
+        calls
+            .iter()
+            .map(|call| call.get(key).and_then(Value::as_u64))
+            .collect()
+    };
+    assert_eq!(said("cache_read"), [None, Some(3900)], "{calls:?}");
+    assert_eq!(said("in"), [Some(4020), Some(3930)], "{calls:?}");
+
+    let seen = server.seen();
+    assert_eq!(seen.len(), 2);
+    let sent = |at: usize, key: &str| seen.get(at).and_then(|call| call.body.get(key)).unwrap();
+    for key in ["system", "tools"] {
+        assert_eq!(sent(0, key), sent(1, key), "{key}");
+    }
+    let turns = |at| sent(at, "messages").as_array().unwrap();
+    assert!(turns(1).len() > turns(0).len() && turns(1).starts_with(turns(0)));
+}
+
+/// The model calls counted in `usage`, in the order they were answered.
+fn counted(usage: &Path) -> Vec<Value> {
+    let mut days: Vec<_> = std::fs::read_dir(usage)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|end| end == "jsonl"))
+        .collect();
+    days.sort();
+    days.iter()
+        .flat_map(|day| {
+            let lines = std::fs::read_to_string(day).unwrap();
+            lines
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect::<Vec<Value>>()
+        })
+        .collect()
+}
+
+/// A run's key goes to its own destination as a bearer token and to no
+/// other (WO-066), end to end: the broker puts it in on the way to a
+/// stand-in Messages server, and what the run was given in its place is
+/// refused for another destination it may reach, which hears nothing.
+#[test]
+fn a_messages_runs_key_goes_to_its_own_server_and_no_other() {
+    let server = LocalServer::start(vec![messages_reply(
+        &[json!({"type": "text", "text": "Done."})],
+        "end_turn",
+    )]);
+    // It would answer, so a call that reached it wouldn't wait.
+    let other = LocalServer::start(vec![text_reply("reached")]);
+    let ports = [server.port, other.port];
+    let [own, elsewhere] = ports.map(|port| format!("localhost:{port}"));
+    let broker = FixtureBroker::spawn(
+        "local-messages-key",
+        BrokerBehavior::EgressRun {
+            allowlist: format!("local:{own},local:{elsewhere}"),
+            grants: vec![own.clone(), elsewhere.clone()],
+            run_tokens: None,
+            usage: PathBuf::new(),
+            secrets: ports
+                .iter()
+                .zip(["key-own-zq7", "key-other-zq8"])
+                .map(|(port, key)| (format!("egress-localhost-{port}"), key))
+                .collect(),
+        },
+    )
+    .unwrap();
+    let cell = ready_cell_as(&broker, |config| {
+        config.model_api = hatchling_core::ModelApi::Messages;
+        config.model_probed = Some(true);
+    });
+    assert_eq!(run(&cell, "say done", server.port).answer, "Done.");
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    let sent = seen.first().unwrap();
+    assert!(sent.head.starts_with("POST /v1/messages HTTP/1.1\r\n"));
+    let carried: Vec<_> = sent
+        .head
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            line.starts_with("authorization:") || line.starts_with("x-api-key:")
+        })
+        .collect();
+    assert_eq!(carried, ["Authorization: Bearer key-own-zq7"]);
+    assert!(!sent.body.to_string().contains("key-own-zq7"));
+
+    let surrogate = cell.egress_mint_surrogate(&own, 60).unwrap();
+    let refused = cell.egress_request(
+        &surrogate,
+        "POST",
+        &elsewhere,
+        "/v1/messages",
+        vec![(
+            String::from("anthropic-version"),
+            String::from(hatchling_core::messages_stream::ANTHROPIC_VERSION),
+        )],
+        &serde_json::to_vec(&sent.body).unwrap(),
+    );
+    assert!(
+        matches!(refused, Err(Error::EgressDenied { .. })),
+        "the key went to another server"
+    );
+    assert!(other.seen().is_empty(), "the other server was reached");
 }
 
 /// A model that declines mid-run is said as declining (WO-066), and isn't
@@ -1621,13 +1866,25 @@ fn assert_a_responses_request(request: &Seen, port: u16) {
     }
 }
 
-/// WO-066's acceptance: a run on the Responses provider, end to end
+/// WO-066's acceptance: a worker's run on the Responses provider, as
+/// [`runs_over_the_responses_api`].
+#[test]
+fn a_task_runs_end_to_end_over_the_responses_api() {
+    runs_over_the_responses_api("local-responses", false);
+}
+
+/// The same of a chat's run, with a chat's own prompt.
+#[test]
+fn a_chat_runs_end_to_end_over_the_responses_api() {
+    runs_over_the_responses_api("local-responses-chat", true);
+}
+
+/// A run on the Responses provider, a chat's when `chat`, end to end
 /// through the real broker's egress proxy (and its request policy) to a
 /// stand-in Responses server. It calls two tools at once with reasoning
 /// on, sends its sealed reasoning back unchanged with the calls' own call
 /// ids, answers both calls right after them, and answers.
-#[test]
-fn a_task_runs_end_to_end_over_the_responses_api() {
+fn runs_over_the_responses_api(name: &str, chat: bool) {
     let skill = json!({"skill": "ghost@1.0.0", "capability": "run", "input": ""});
     let reasoning = json!({"type": "reasoning", "id": "rs_local", "summary": [],
                            "encrypted_content": "gAAAA-sealed-by-the-server"});
@@ -1644,21 +1901,12 @@ fn a_task_runs_end_to_end_over_the_responses_api() {
         ),
         responses_reply(&[responses_message("Both refused.")], "completed", None),
     ]);
-    let broker = local_broker("local-responses", server.port);
-    let cell = ready_cell_speaking(
-        &broker,
-        hatchling_core::ModelApi::Responses,
-        None,
-        hatchling_core::ModelReasoning::ProviderDefault,
-    );
-    let result = cell
-        .run_task(
-            hatchling_agent::PromptKind::Worker,
-            String::from("call out twice"),
-            local_provider(server.port),
-            5,
-        )
-        .unwrap();
+    let broker = local_broker(name, server.port);
+    let cell = ready_cell_as(&broker, |config| {
+        config.model_api = hatchling_core::ModelApi::Responses;
+        config.run_chat = chat;
+    });
+    let result = run(&cell, "call out twice", server.port);
     assert_eq!(result.answer, "Both refused.");
 
     let seen = server.seen();
@@ -1677,9 +1925,11 @@ fn a_task_runs_end_to_end_over_the_responses_api() {
             .and_then(Value::as_str),
         Some(PROBE_TOOL)
     );
-    let input = seen
-        .get(2)
-        .and_then(|last| last.body.get("input"))
+    let last = seen.get(2).unwrap();
+    assert_eq!(is_a_chats(&last.body, "/instructions"), chat);
+    let input = last
+        .body
+        .get("input")
         .and_then(Value::as_array)
         .cloned()
         .unwrap();
