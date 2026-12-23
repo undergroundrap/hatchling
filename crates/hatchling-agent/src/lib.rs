@@ -24,6 +24,7 @@ pub mod chat;
 pub mod cli;
 pub mod conditions;
 pub mod config;
+pub mod early;
 pub mod egress;
 pub mod environment;
 pub mod error;

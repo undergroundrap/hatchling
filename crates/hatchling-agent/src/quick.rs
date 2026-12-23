@@ -517,7 +517,7 @@ fn with_inner(line: &str) -> Option<Vec<Vec<String>>> {
 
 /// A shell's `line` without the texts that it gives its programs to read, as
 /// `cat > a.md <<END` does. One that never ends is left as it is.
-fn without_texts(line: &str) -> String {
+pub(crate) fn without_texts(line: &str) -> String {
     let lines: Vec<&str> = line.split('\n').collect();
     let mut rest = lines.as_slice();
     let mut kept = Vec::new();
@@ -598,7 +598,7 @@ fn strays(line: &str) -> bool {
 }
 
 /// The last part of a path.
-fn name_of(path: &str) -> &str {
+pub(crate) fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 

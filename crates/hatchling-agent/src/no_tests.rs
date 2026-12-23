@@ -25,7 +25,7 @@ pub const NONE_RAN: &str = "The test summary printed here counts no test that ra
 pub const FILES_ONLY: &str = "Node counted whole files as passed and named no test inside them. If these files have named tests, none of them ran, so this is not a pass: Node does this when a name filter matches no test. Check the name, and run it again. If they are plain scripts with no named tests, they did run.";
 
 /// Endings of the files Node's runner names when it counts a whole file.
-const SCRIPTS: [&str; 6] = [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"];
+pub(crate) const SCRIPTS: [&str; 6] = [".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"];
 
 /// The lines of Node's closing summary that are read. It prints them all,
 /// so a summary with one missing was cut or is another program's.
@@ -311,7 +311,7 @@ fn vitest(line: &str) -> Option<u64> {
 }
 
 /// `ℹ pass 1`, or `# pass 1`: which line of Node's summary, and its count.
-fn node(line: &str) -> Option<(&'static str, u64)> {
+pub(crate) fn node(line: &str) -> Option<(&'static str, u64)> {
     let (name, count) = line
         .strip_prefix("ℹ ")
         .or_else(|| line.strip_prefix("# "))?

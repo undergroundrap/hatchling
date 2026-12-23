@@ -925,7 +925,8 @@ mod tests {
     /// Room op until the cell goes. A program is running when it is
     /// started, and has ended when it is asked after. Anything else it is
     /// asked (the loop's recall) gets a reply of the wrong kind, which the
-    /// asker takes as a failure. Returns the Room ops it was asked.
+    /// asker takes as a failure. Returns the Room ops it was asked, but for
+    /// looks at what the program printed (#1396).
     fn room_serving(
         broker: UnixStream,
     ) -> std::thread::JoinHandle<Vec<hatchling_core::SessionRequest>> {
@@ -969,7 +970,8 @@ mod tests {
                         reason: String::from("not a Room op this broker answers"),
                     }
                 };
-                if matches!(request, SessionRequest::Room(_)) {
+                let look = matches!(request, SessionRequest::Room(RoomOp::Read { .. }));
+                if matches!(request, SessionRequest::Room(_)) && !look {
                     ops.push(request);
                 }
                 let reply = serde_json::to_vec(&SessionResponse::Room(reply)).unwrap();
