@@ -277,7 +277,7 @@ fn prints_files(argv: &[String]) -> bool {
 fn shows(words: &[&str], piped: bool) -> bool {
     let fed = piped && !words.iter().any(|word| name_of(word) == "xargs");
     started(words, false).into_iter().any(|(program, given)| {
-        let has = |starts: [&str; 2]| {
+        let has = |starts: &[&str]| {
             let one = |word: &&str| starts.iter().any(|start| word.starts_with(start));
             given.iter().any(one)
         };
@@ -288,12 +288,15 @@ fn shows(words: &[&str], piped: bool) -> bool {
                     .is_some_and(|words| shows(words, false))
             }
             "git" => {
+                // Only what's in files: not which changed, nor what a commit is called.
                 let mut named = started(given, true).into_iter();
-                !has(["--quiet", "--exit-code"]) && named.any(|(name, _)| SHOWS.contains(&name))
+                let whole = |name| name != "log" || has(&["-p", "--patch"]);
+                !has(&["--quiet", "--exit-code", "--stat", "--name-"])
+                    && named.any(|(name, _)| SHOWS.contains(&name) && whole(name))
             }
             // These change files, or say with a code what they found.
-            "sed" if has(["-i", "--in-place"]) => false,
-            "grep" | "rg" if has(["-q", "--quiet"]) => false,
+            "sed" if has(&["-i", "--in-place"]) => false,
+            "grep" | "rg" if has(&["-q", "--quiet"]) => false,
             name => !fed && PRINTS.contains(&name),
         }
     })
@@ -1050,6 +1053,12 @@ mod tests {
             ("uniq old.log; make", false),
             ("strings old.log; make", false),
             ("git log -p", false),
+            ("git log --patch -3; make", false),
+            ("git log -1 --oneline && make", true),
+            ("git log --pretty=short; make", true),
+            ("git diff; make", false),
+            ("git diff --stat; make", true),
+            ("git show --name-only; make", true),
             ("git show HEAD:old.log", false),
             ("git --no-pager diff", false),
             ("git -C a -c b=c blame old.log", false),
