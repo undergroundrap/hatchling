@@ -135,6 +135,7 @@
   --motion-fast: 140ms;
   --motion-standard: 180ms;
   --motion-ease: cubic-bezier(.2, .8, .2, 1);
+  --motion-spring: linear(0, .078, .246, .436, .611, .753, .859, .932, .978, 1.005, 1.017, 1.021, 1.02, 1.017, 1.013, 1.009, 1);
   --skeleton-base: color-mix(in srgb, var(--text) 13%, var(--bg));
   --skeleton-line-height: calc(12px * var(--ui-scale, 1));
   --skeleton-title-height: calc(17px * var(--ui-scale, 1));

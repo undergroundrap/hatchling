@@ -256,8 +256,12 @@ impl Api {
         crate::browser_board::board(config).attach(Arc::clone(&self.bus));
         // So does each scheduled run's start and end.
         crate::app_stream::stream(config).attach(Arc::clone(&self.bus));
+        // What the log holds already is on the stream before anyone is let
+        // in, or it would come to them as news (#1409).
+        let mut follower = Follower::new(self.log.clone());
+        follower.poll(&self.bus);
         std::thread::scope(|scope| {
-            scope.spawn(|| Follower::new(self.log.clone()).follow(&self.bus, FOLLOW_POLL));
+            scope.spawn(|| follower.follow(&self.bus, FOLLOW_POLL));
             for door in std::iter::once(&self.local).chain(self.ui.as_ref()) {
                 let ops = &ops;
                 scope.spawn(move || {
@@ -654,7 +658,8 @@ mod tests {
     use hatchling_core::messages::{ScheduleGrant, ScheduleOp, ScheduleSpec};
     use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
     use hatchling_core::ui::{
-        ApiToken, ChatAuthor, ChatMessage, UI_SCHEMA_VERSION, UiAction, UiEventBody,
+        ApiOutcome, ApiRequest, ApiToken, ChatAuthor, ChatMessage, UI_SCHEMA_VERSION, UiAction,
+        UiEventBody,
     };
 
     use super::*;
@@ -1560,6 +1565,75 @@ mod tests {
         let api_client = hello_on(&api_socket, None);
         assert!(matches!(read(&api_client), UiResponse::Welcome { .. }));
         drop(guards);
+        drop(dir);
+    }
+
+    /// The first caller let in is sent the whole of a long log at once, up
+    /// to its last line, and nothing of it later as if it had just happened
+    /// (#1409).
+    #[test]
+    fn a_long_log_is_on_the_stream_before_anyone_is_let_in() {
+        let dir = scratch("log-first");
+        let config: &'static Config = Box::leak(Box::new(config_in(&dir)));
+        let key: &'static MasterKey = Box::leak(Box::new(MasterKey::generate().unwrap()));
+        let skills: &'static Skills =
+            Box::leak(Box::new(Skills::load(&SkillConfig::disabled()).unwrap()));
+        let api_socket = socket_path("log-first-api");
+        let _ = std::fs::remove_file(api_socket.as_path());
+        let guard = TestSocket::new(api_socket.as_path().to_string_lossy());
+        let settings = ApiConfig {
+            socket: Some(api_socket.clone()),
+            ui_socket: None,
+            grants: BTreeSet::new(),
+        };
+        let api: &'static Api = Box::leak(Box::new(open_api(config, &settings).unwrap().unwrap()));
+        let line = |number: usize| {
+            let event = ActivityEvent {
+                event_id: format!("line-{number}"),
+                ts: String::from("2026-12-23T00:00:00Z"),
+                run_id: String::from("api"),
+                kind: SubagentEvent::ApiCall {
+                    caller: String::from("uid 1000"),
+                    capabilities: Vec::new(),
+                    request: ApiRequest::Hello,
+                    outcome: ApiOutcome::Served,
+                },
+            };
+            serde_json::to_string(&event).unwrap()
+        };
+        let lines: Vec<String> = (1..=20_000).map(line).collect();
+        std::fs::write(&api.log, format!("{}\n", lines.join("\n"))).unwrap();
+        // Connected before anything is served: the first to be let in.
+        let client = UnixStream::connect(api_socket.as_path()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        write(&client, &hello(None));
+        std::thread::spawn(move || api.serve(config, key, skills, None));
+        assert!(matches!(read(&client), UiResponse::Welcome { .. }));
+        let held = |id: &str| {
+            let is = |event: &&hatchling_core::ui::UiEvent| matches!(&event.body, UiEventBody::Activity { event, .. } if event.event_id == id);
+            let told = api.bus().after(None);
+            told.iter()
+                .filter(is)
+                .map(|event| event.seq)
+                .collect::<Vec<_>>()
+        };
+        let last = held("line-20000");
+        assert_eq!(last.len(), 1, "let in while the log was read");
+        // The next line is news, and those before it aren't told again.
+        let mut log = std::fs::File::options()
+            .append(true)
+            .open(&api.log)
+            .unwrap();
+        std::io::Write::write_all(&mut log, format!("{}\n", line(20_001)).as_bytes()).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while held("line-20001").is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Told a second time, it would have another number: the first would be gone.
+        assert_eq!((held("line-20001").len(), held("line-20000")), (1, last));
+        drop(guard);
         drop(dir);
     }
 

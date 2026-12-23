@@ -1,11 +1,14 @@
 // Says each card that waits for the owner, to who hears the page rather than
 // sees it (#1086). The page is drawn anew at every change, so what's said is
 // kept outside it: a card's words are put there once, and stay as they are
-// until it's answered, whatever chat is opened meanwhile.
+// until it's answered, whatever chat is opened meanwhile. So is a message that
+// waits for the owner's word on a file with a secret, and where files on
+// their way with a message are (#612).
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { domainPending } from './domain.js';
 import { revealedText } from './fields.js';
+import { trayProgress, waitingMessage } from '../chat/file-in.js';
 interface Said {
     readonly words: string;
     readonly node: HTMLElement;
@@ -16,7 +19,13 @@ export class WaitingCards {
     private readonly said = new Map<string, Said>();
     /** Says the cards that weren't yet, or whose words changed, and forgets those that no longer wait. */
     say(ctx: AppContext): void {
-        const waiting = [...ctx.approvals.pending().map(item => ({ id: item.id, chatId: item.chatId, title: item.title, detail: item.description })), ...domainPending(ctx)];
+        const message = waitingMessage(ctx);
+        const progress = trayProgress(ctx);
+        const waiting = [
+            ...[...ctx.approvals.pending().map(item => ({ id: item.id, chatId: item.chatId, title: item.title, detail: item.description })), ...domainPending(ctx)].map(item => ({ id: item.id, chatId: item.chatId, words: `Task approval needed. ${sentence(item.title)} ${sentence(item.detail)}` })),
+            ...(message === null ? [] : [{ id: message.id, chatId: message.chatId, words: `${sentence(message.title)} ${message.detail}` }]),
+            ...(progress === '' ? [] : [{ id: 'files-progress', chatId: ctx.tray?.chatId ?? '', words: progress }]),
+        ];
         for (const [id, { node }] of this.said)
             if (!waiting.some(item => item.id === id)) {
                 node.remove();
@@ -26,7 +35,7 @@ export class WaitingCards {
         if (document.querySelector('dialog:modal'))
             return;
         for (const item of waiting) {
-            const words = revealedText(`Task approval needed. ${sentence(item.title)} ${sentence(item.detail)}`);
+            const words = revealedText(item.words);
             const before = this.said.get(item.id);
             if (before?.words === words)
                 continue;

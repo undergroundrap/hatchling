@@ -1046,13 +1046,9 @@ impl<'a> Ops<'a> {
                         text: text.to_owned(),
                     }),
                 );
-                self.bus.push(
-                    Timestamp::now().to_string(),
-                    UiEventBody::AgentStatus {
-                        state: AgentState::Working,
-                        detail: status_detail(text),
-                    },
-                );
+                // The agent works on it from now, if a run will answer it
+                // (#1414).
+                hub.tell_queued();
                 (
                     UiActionResult::MessageAccepted { message_id },
                     ApiOutcome::Served,
@@ -1318,13 +1314,31 @@ fn schedule_needs(op: &ScheduleOp, owner: &BTreeSet<ScheduleGrant>) -> BTreeSet<
 /// Keeps on `bus` what `hub` is given with no client to take it, for the
 /// app to show whenever it connects, and tells `hub` of each held message
 /// an app is sent (#1354).
+///
+/// The app is told when the agent works and when it doesn't, by what `hub`
+/// says is being answered: from a message until its run is over (#1414).
+/// It's told at once that nothing is, as an app that was connected before a
+/// restart may still show the run that ended with it.
 pub fn keep_for_the_app(hub: &LocalHub, bus: &Arc<Bus>) {
     bus.tells(hub);
     hub.set_fallback(chat_sink(Arc::clone(bus)));
+    let bus = Arc::clone(bus);
+    hub.watch(Box::new(move |answering| {
+        bus.push(
+            Timestamp::now().to_string(),
+            UiEventBody::AgentStatus {
+                state: answering.map_or(AgentState::Idle, |_| AgentState::Working),
+                detail: answering.map(status_detail).unwrap_or_default(),
+            },
+        );
+    }));
 }
 
 /// The agent's replies on the local channel, as chat messages on `bus`: the
 /// broker's record of the chat, which the app reads when it connects.
+///
+/// None says anything of what the agent does: any may be a schedule's
+/// (#1414).
 #[must_use]
 pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
     Box::new(move |cleared: &hatchling_channel::Cleared| {
@@ -1350,13 +1364,6 @@ pub fn chat_sink(bus: Arc<Bus>) -> hatchling_channel::Sink {
                 spoken: false,
             }),
             cleared.held(),
-        );
-        bus.push(
-            Timestamp::now().to_string(),
-            UiEventBody::AgentStatus {
-                state: AgentState::Idle,
-                detail: String::new(),
-            },
         );
         Ok(())
     })
@@ -6358,21 +6365,32 @@ mod tests {
         );
     }
 
+    /// A message a run will answer has the agent working at once, until
+    /// that run is over, and a reply that arrives says nothing of it
+    /// (#1414).
     #[test]
-    fn the_agent_works_on_a_message_until_its_reply_arrives() {
+    fn the_agent_works_on_a_message_until_its_run_is_over() {
         let mut config = owner_config(Some("/srv/hatchling/schedules"));
         config.goals.grants = Vec::new();
         let key = MasterKey::generate().unwrap();
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let bus = Arc::new(Bus::starting_at(1));
+        keep_for_the_app(&hub, &bus);
         let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
         let mut replies = Replies::default();
         let owner = caller(&[local_send()]);
+        // With no chat to answer it, nothing works on it.
+        let sent = ops.handle(&owner, &send("Anyone?"), &mut replies);
+        assert_eq!(sent.1, ApiOutcome::Served);
+        let idle = (AgentState::Idle, String::new());
+        assert_eq!(statuses(&bus), std::slice::from_ref(&idle));
+        assert!(hub.take().is_some());
+        let _answers = hub.answers();
         let sent = ops.handle(&owner, &send("Plan the week.\nThen book it."), &mut replies);
         assert_eq!(sent.1, ApiOutcome::Served);
         let working = (AgentState::Working, String::from("Plan the week.\u{2026}"));
-        assert_eq!(statuses(&bus), std::slice::from_ref(&working));
+        assert_eq!(statuses(&bus), [idle.clone(), working.clone()]);
         hub.deliver(
             &Message {
                 sender: SenderId(String::from("agent")),
@@ -6382,7 +6400,10 @@ mod tests {
             "s",
         )
         .unwrap();
-        assert_eq!(statuses(&bus), [working, (AgentState::Idle, String::new())]);
+        assert_eq!(statuses(&bus), [idle.clone(), working.clone()]);
+        assert!(hub.take_in_conversation().is_some());
+        hub.answered();
+        assert_eq!(statuses(&bus), [idle.clone(), working, idle]);
         // Each status follows the message it is about.
         let order: Vec<bool> = bus
             .after(None)
@@ -6395,7 +6416,7 @@ mod tests {
             })
             .map(|event| matches!(event.body, UiEventBody::AgentStatus { .. }))
             .collect();
-        assert_eq!(order, [false, true, false, true]);
+        assert_eq!(order, [true, false, false, true, false, true]);
     }
 
     #[test]

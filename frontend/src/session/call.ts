@@ -19,6 +19,8 @@ export type CallView = {
     readonly kind: 'over';
     readonly detail: string;
     readonly asked: boolean;
+    /** The app held it back, for what `detail` says: that may be over since. */
+    readonly held?: true;
 };
 export interface CallPort {
     /** Whether a call may be made in `chatId`: the main chat alone. */
