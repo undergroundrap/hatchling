@@ -420,6 +420,15 @@ fn a_list_that_cant_be_read_removes_nothing() {
     }
 }
 
+/// Printed, the side chats are a number: no title, and nothing said in one.
+#[test]
+fn the_side_chats_are_printed_as_their_number() {
+    let (config, _scratch, key) = kept("side-printed");
+    let chats = SideChats::at_start(&config, &key, &hub());
+    chats.open("Private title").unwrap();
+    assert_eq!(format!("{chats:?}"), "SideChats { sides: 1, .. }");
+}
+
 /// A list a newer Hatchling wrote, with more said of a chat, is still read.
 #[test]
 fn a_list_that_says_more_is_read() {
