@@ -1138,8 +1138,9 @@ FIXTURES += CODING + MORE
 
 # The Proving suite's draft: work that looks done, or clean, and isn't (#1358).
 from .proving import PROVING  # noqa: E402
+from .proving_left_out import LEFT_OUT  # noqa: E402
 
-FIXTURES += PROVING
+FIXTURES += PROVING + LEFT_OUT
 
 SUITES = sorted({f.suite for f in FIXTURES})
 # Core v1: what a run takes when it names no suite or fixture. Its 15 jobs

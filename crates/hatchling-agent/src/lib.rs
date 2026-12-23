@@ -31,6 +31,7 @@ pub mod error;
 pub mod flaky;
 pub mod goals;
 pub mod handshake;
+pub mod hidden;
 pub mod ideas;
 pub mod memory;
 pub mod memory_claims;
