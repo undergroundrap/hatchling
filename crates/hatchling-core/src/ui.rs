@@ -190,7 +190,11 @@ pub use surfaces::{
 /// `stop_speaking` and `end_call`, answered `call_started`, `call_taken` or
 /// `call_refused`, the frame `call`, a chat message's
 /// `spoken`, and the activity event `called`. A run summary's `did` says
-/// what was changed after the last command, `unrun` (WO-073).
+/// what was changed after the last command, `unrun` (WO-073). A schedule on
+/// hold is listed for the owner though it has grants the connection lacks,
+/// with how many, `grants_not_shown`; `manage_schedule`'s `list-held-hooks`,
+/// answered `held-hooks` (#1293); and the browser failure `out_of_memory`
+/// (#1352).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the

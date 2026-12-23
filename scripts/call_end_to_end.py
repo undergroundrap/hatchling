@@ -29,6 +29,7 @@ import difflib
 import json
 import os
 import random
+import re
 import stat
 import struct
 import subprocess
@@ -139,7 +140,7 @@ class Call:
         """The owner unmutes, and says it: how long it takes."""
         self.hears(text)
         self.page.locator("#call-mute").click()
-        self.expect(self.page.locator("#call-mute")).to_have_text("Mute", timeout=STEP_TIMEOUT_MS)
+        self.expect(self.page.locator("#call-mute")).to_have_accessible_name("Mute", timeout=STEP_TIMEOUT_MS)
         self.said += self.bytes_of(text)
         return 0.5 + len(self.sounds[text]) / RATE
 
@@ -148,10 +149,11 @@ class Call:
 
     def mute(self):
         self.page.locator("#call-mute").click()
-        self.expect(self.page.locator("#call-mute")).to_have_text("Unmute", timeout=STEP_TIMEOUT_MS)
+        self.expect(self.page.locator("#call-mute")).to_have_accessible_name("Unmute", timeout=STEP_TIMEOUT_MS)
 
     def doing(self, text, timeout=STEP_TIMEOUT_MS):
-        self.expect(self.status).to_contain_text(text, timeout=timeout)
+        """What the call's note starts with: some say the same at their end."""
+        self.expect(self.status).to_have_text(re.compile("^" + re.escape(text)), timeout=timeout)
 
     def turn(self, text, count):
         """The owner says `text`, message `count` of the chat, and has it
@@ -239,7 +241,7 @@ def keeps_no_sound(call, since, before, when):
 def talk(call, page, expect):
     since, before_it = time.time(), sizes()
     page.locator("#call-start").click()
-    call.doing("Just talk", timeout=TURN_TIMEOUT_MS)
+    call.doing("Listening", timeout=TURN_TIMEOUT_MS)
     call.mute()
     call.turn(ASKED, 1)
     expect(call.answers.filter(has_text=PROPOSED)).to_have_count(1)
@@ -254,7 +256,7 @@ def talk(call, page, expect):
     # While it speaks, nothing is heard. It quotes the owner: long enough.
     call.say(OVER)
     call.doing("Speaking")
-    call.doing("Just talk", timeout=TURN_TIMEOUT_MS)
+    call.doing("Listening", timeout=TURN_TIMEOUT_MS)
     call.mute()
     page.wait_for_timeout(8_000)
     expect(call.sent).to_have_count(2)

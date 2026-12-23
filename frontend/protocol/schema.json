@@ -1856,6 +1856,11 @@
           "const": "other_origin",
           "description": "The page isn't on the origin a sign-in is for: nothing was filled.",
           "type": "string"
+        },
+        {
+          "const": "out_of_memory",
+          "description": "The browser, or the page in it, was most likely stopped because the\ncomputer ran out of memory. The broker's own word, from the kernel's\ncount of what it stopped: a controller that says it isn't believed.",
+          "type": "string"
         }
       ]
     },
@@ -5470,7 +5475,7 @@
       ]
     },
     "HeldFire": {
-      "description": "A schedule's fire held for the owner, until they resolve or retry it.\n\nIt's of unknown outcome, claimed or running when a broker stopped\n(WO-025), or held because a run was stopped for trying to send a secret\nHatchling keeps.",
+      "description": "A schedule's fire held for the owner, until they resolve or retry it.\n\nIt's of unknown outcome, claimed or running when a broker stopped\n(WO-025), or held because a run was stopped: see\n[`stopped`](Self::stopped).",
       "properties": {
         "due": {
           "description": "When it was due, in Unix seconds.",
@@ -5482,13 +5487,31 @@
           "type": "boolean"
         },
         "stopped": {
-          "description": "Whether it's held because a run was stopped for a secret: its own,\nor, for a follow-up that never started, the run that asked for it.\n`false` for a fire of unknown outcome.",
+          "description": "Whether it's held because a run was stopped. That's any stop, not\nonly one for a secret: a follow-up that never started is held when\nthe run that asked for it was stopped by the owner, by their pause\nor for a secret. A fire whose own run was `started` is held for a\nsecret alone. `false` for a fire of unknown outcome.",
           "type": "boolean"
         }
       },
       "required": [
         "due",
         "started"
+      ],
+      "type": "object"
+    },
+    "HeldHook": {
+      "description": "A hook on hold: a run it started was stopped for trying to send a secret\nHatchling keeps, and it starts nothing until the owner resolves it (v50).\n\nIts task isn't shown, as an agent may have written it.",
+      "properties": {
+        "id": {
+          "description": "Its id, for `Resolve`.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/HookSource",
+          "description": "The event it starts on."
+        }
+      },
+      "required": [
+        "id",
+        "source"
       ],
       "type": "object"
     },
@@ -5558,7 +5581,7 @@
           "type": "object"
         },
         {
-          "description": "Hooks are not available to this session.",
+          "description": "Hooks are not available to this session, or the one it would cancel\nis on hold, which only the owner lets go.",
           "properties": {
             "result": {
               "const": "denied",
@@ -10108,10 +10131,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "Cancel a schedule by the id `Create` returned.",
+          "description": "Cancel a schedule by the id `Create` returned. The owner's also\nremoves a hook, by its id.",
           "properties": {
             "id": {
-              "description": "The schedule id.",
+              "description": "The schedule id, or the hook's.",
               "type": "string"
             },
             "op": {
@@ -10127,7 +10150,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "List the schedules the caller may see, a page at a time:\nthose whose every grant the caller holds, in id order. Read-only;\nnothing says how many others exist.",
+          "description": "List the schedules the caller may see, a page at a time:\nthose whose every grant the caller holds, in id order. Read-only;\nnothing says how many others exist. The owner's app is also given\none on hold with a grant it lacks, without that grant (v50).",
           "properties": {
             "after": {
               "description": "Resume after this schedule id: a previous page's `next`.",
@@ -10182,7 +10205,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Mark a schedule's held fire resolved: the owner's word, after\nlooking at what it did. One of unknown outcome (WO-025), or one held\nbecause a run was stopped for a secret. The schedule resumes its\ncadence; a one-shot is done. Given a hook's id, a hook held because\nits run was stopped fires on its events again. The owner's alone.",
+          "description": "Mark a schedule's held fire resolved: the owner's word, after\nlooking at what it did. One of unknown outcome (WO-025), or one held\nbecause a run was stopped. The schedule resumes its\ncadence; a one-shot is done. Given a hook's id, a hook held because\nits run was stopped fires on its events again. The owner's alone.",
           "properties": {
             "id": {
               "description": "The schedule id.",
@@ -10255,6 +10278,27 @@
             },
             "op": {
               "const": "list-parked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "List the hooks on hold (v50), a page at a time, in id order: each\nstarts nothing until `Resolve` is given its id. The owner's alone.",
+          "properties": {
+            "after": {
+              "description": "Resume after this hook id: a previous page's `next`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "op": {
+              "const": "list-held-hooks",
               "type": "string"
             }
           },
@@ -10477,7 +10521,7 @@
           "type": "object"
         },
         {
-          "description": "Scheduling is not enabled on this broker.",
+          "description": "Scheduling is not enabled on this broker, the operation is the\nowner's alone, or an agent would cancel a schedule that's on hold,\nwhich only the owner lets go.",
           "properties": {
             "result": {
               "const": "denied",
@@ -10553,6 +10597,34 @@
           "required": [
             "result",
             "parked"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One page of the hooks on hold (v50).",
+          "properties": {
+            "hooks": {
+              "description": "The hooks, in id order.",
+              "items": {
+                "$ref": "#/$defs/HeldHook"
+              },
+              "type": "array"
+            },
+            "next": {
+              "description": "The `after` that resumes the list; absent on its last page.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "result": {
+              "const": "held-hooks",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "hooks"
           ],
           "type": "object"
         },
@@ -10692,6 +10764,12 @@
           },
           "type": "array"
         },
+        "grants_not_shown": {
+          "description": "How many more grants it has that aren't in `grants`, as the caller\ndoesn't hold them (v50). Only the owner's app is shown such a\nschedule, and only while it's on hold.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "held": {
           "anyOf": [
             {
@@ -10701,7 +10779,7 @@
               "type": "null"
             }
           ],
-          "description": "Its fire held for the owner, when it has one: of unknown outcome\n(WO-025), or held for a run stopped for a secret. The schedule is\nheld until the owner resolves or retries it."
+          "description": "Its fire held for the owner, when it has one: of unknown outcome\n(WO-025), or held for a run that was stopped. The schedule is held\nuntil the owner resolves or retries it."
         },
         "id": {
           "description": "The id, for `Cancel`.",
@@ -11661,10 +11739,10 @@
               "type": "object"
             },
             {
-              "description": "Cancel a schedule by the id `Create` returned.",
+              "description": "Cancel a schedule by the id `Create` returned. The owner's also\nremoves a hook, by its id.",
               "properties": {
                 "id": {
-                  "description": "The schedule id.",
+                  "description": "The schedule id, or the hook's.",
                   "type": "string"
                 },
                 "op": {
@@ -11679,7 +11757,7 @@
               "type": "object"
             },
             {
-              "description": "List the schedules the caller may see, a page at a time:\nthose whose every grant the caller holds, in id order. Read-only;\nnothing says how many others exist.",
+              "description": "List the schedules the caller may see, a page at a time:\nthose whose every grant the caller holds, in id order. Read-only;\nnothing says how many others exist. The owner's app is also given\none on hold with a grant it lacks, without that grant (v50).",
               "properties": {
                 "after": {
                   "description": "Resume after this schedule id: a previous page's `next`.",
@@ -11732,7 +11810,7 @@
               "type": "object"
             },
             {
-              "description": "Mark a schedule's held fire resolved: the owner's word, after\nlooking at what it did. One of unknown outcome (WO-025), or one held\nbecause a run was stopped for a secret. The schedule resumes its\ncadence; a one-shot is done. Given a hook's id, a hook held because\nits run was stopped fires on its events again. The owner's alone.",
+              "description": "Mark a schedule's held fire resolved: the owner's word, after\nlooking at what it did. One of unknown outcome (WO-025), or one held\nbecause a run was stopped. The schedule resumes its\ncadence; a one-shot is done. Given a hook's id, a hook held because\nits run was stopped fires on its events again. The owner's alone.",
               "properties": {
                 "id": {
                   "description": "The schedule id.",
@@ -11802,6 +11880,26 @@
                 },
                 "op": {
                   "const": "list-parked",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "op"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "List the hooks on hold (v50), a page at a time, in id order: each\nstarts nothing until `Resolve` is given its id. The owner's alone.",
+              "properties": {
+                "after": {
+                  "description": "Resume after this hook id: a previous page's `next`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "op": {
+                  "const": "list-held-hooks",
                   "type": "string"
                 }
               },

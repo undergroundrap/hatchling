@@ -43,7 +43,9 @@ use hatchling_broker::browser_cell::BrowserLauncher;
 use hatchling_broker::browser_proxy::{Route, Sites};
 use hatchling_broker::browser_session::BrowserSettings;
 use hatchling_broker::machine;
-use hatchling_core::browser::{BrowserCommand, BrowserFailure, BrowserReply};
+use hatchling_core::browser::{
+    BrowserCommand, BrowserFailure, BrowserReply, OwnerInput, PageAction,
+};
 use hatchling_core::ui::operator::{CellKind, EgressVerdict};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair as _};
@@ -267,9 +269,18 @@ navigator.serviceWorker.getRegistrations()
   .then(all => { document.getElementById('r').textContent = 'workers: ' + all.length + '; cookies: ' + document.cookie; });
 </script>"#;
 
+/// A page whose one button, all of the page, takes memory for as long as
+/// there's any once it's clicked: its renderer is what the kernel stops, in
+/// the middle of the click.
+const HUNGRY: &str = r#"<!doctype html><title>Hungry</title>
+<button style="position:fixed;inset:0;width:100%;height:100%" onclick="
+  const taken = [];
+  for (;;) { taken.push(new Uint8Array(16777216).fill(1)); }
+">Order</button>"#;
+
 /// The trusted site, on 127.0.0.1 with `certificate` and its `key`: it
-/// serves [`PROBE`] at `/`, a redirect to an ungranted site at `/away`, and
-/// nothing else, and records each request's first line in `requests`, until
+/// serves [`PROBE`] at `/`, a redirect to an ungranted site at `/away`, the
+/// other pages above at theirs, and nothing else, and records each request's first line in `requests`, until
 /// `stop`.
 fn trusted_site(
     certificate: Vec<u8>,
@@ -349,6 +360,10 @@ fn serve(config: &Arc<rustls::ServerConfig>, mut tcp: TcpStream, requests: &Mute
         "/worker.js" => format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/javascript\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{WORKER}",
             WORKER.len()
+        ),
+        "/hungry" => format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{HUNGRY}",
+            HUNGRY.len()
         ),
         "/later" => format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{LATER}",
@@ -1024,6 +1039,111 @@ fn a_browser_the_kernel_stopped_for_want_of_memory_ran_out_of_memory() {
     assert!(gone, "its browser went on: {after:?}");
     assert!(cell.ran_out_of_memory(), "why it failed");
     drop(cell);
+    parent.finish().unwrap();
+}
+
+/// A page's renderer that the kernel stops in the middle of a click, with
+/// the browser living on, is told by the count, whatever the controller
+/// answers: Chromium fails the click it had taken, and that's no word on
+/// whether it went through (#1352). The agent's click and the owner's, and
+/// the next page is opened as ever.
+#[test]
+fn a_page_stopped_for_want_of_memory_in_the_middle_of_a_click_is_counted() {
+    let Some((browser, controller, group)) = prerequisites() else {
+        return;
+    };
+    let (certificate, key) = self_signed();
+    let scratch =
+        std::env::temp_dir().join(format!("hatchling-browser-hungry-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let ca = pem(&scratch, &certificate);
+    let stop = Arc::new(AtomicBool::new(false));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (addr, serving) = trusted_site(certificate, key, &stop, &requests);
+    let route = Route::with(
+        move |destination| {
+            if destination == DESTINATION {
+                Ok(vec![addr])
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            }
+        },
+        |_| false,
+    );
+    // A group of its own, so the one cell in it is this test's.
+    let mut parent = hatchling_sys::cgroup::CellCgroup::create(
+        &group,
+        hatchling_sys::cgroup::CgroupLimits::default(),
+    )
+    .unwrap();
+    let launcher = BrowserLauncher::new(
+        common::spawner(),
+        settings_trusting(&browser, &controller, Some(&ca)),
+        CellIds::default(),
+        parent.path().to_path_buf(),
+        route,
+        Duration::from_secs(300),
+    );
+    let sites = Sites::default();
+    sites.grant(DESTINATION);
+    let mut cell = launcher.start("browser-hungry", sites, None).unwrap();
+    let page = |path: &str| BrowserCommand::Open {
+        url: format!("https://{HOST}/{path}"),
+    };
+    let owners = BrowserCommand::Input {
+        input: OwnerInput::Click { x: 640, y: 400 },
+    };
+    for owner_drives in [false, true] {
+        let shown = cell.command(&page("hungry")).unwrap();
+        let BrowserReply::Page { snapshot } = shown else {
+            unreachable!("the page opens, owner {owner_drives}: {shown:?}");
+        };
+        assert!(!cell.ran_out_of_memory(), "it's there, {owner_drives}");
+        // Room for what runs, and some for the page to take: with no swap,
+        // the kernel stops the renderer soon after the click.
+        let leaves: Vec<PathBuf> =
+            std::fs::read_dir(hatchling_sys::cgroup::together(parent.path()))
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .collect();
+        let leaf = leaves.first().unwrap();
+        let used: u64 = std::fs::read_to_string(leaf.join("memory.current"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        std::fs::write(leaf.join("memory.swap.max"), "0").unwrap();
+        let room = used + 256 * 1024 * 1024;
+        std::fs::write(leaf.join("memory.max"), room.to_string()).unwrap();
+        let click = if owner_drives {
+            owners.clone()
+        } else {
+            BrowserCommand::Act {
+                element: snapshot.elements.first().unwrap().id,
+                action: PageAction::Click,
+            }
+        };
+        let answer = cell.command(&click);
+        // Which failure it is, is Chromium's and the controller's, and
+        // nothing is decided by it.
+        let Ok(BrowserReply::Failed { failure }) = answer else {
+            unreachable!("owner {owner_drives}, not a lost page: {answer:?}");
+        };
+        assert_ne!(failure, BrowserFailure::BrowserGone, "{owner_drives}");
+        assert_ne!(failure, BrowserFailure::OutOfMemory, "{owner_drives}");
+        assert!(cell.ran_out_of_memory(), "{owner_drives}: {failure:?}");
+    }
+    // The browser is told to open another, and what became of that one is
+    // no reason for this one to fail.
+    let later = cell.command(&page("later")).unwrap();
+    assert!(matches!(later, BrowserReply::Page { .. }), "{later:?}");
+    assert!(!cell.ran_out_of_memory());
+    drop(cell);
+    stop.store(true, Ordering::SeqCst);
+    serving.join().unwrap();
+    std::fs::remove_dir_all(&scratch).unwrap();
     parent.finish().unwrap();
 }
 

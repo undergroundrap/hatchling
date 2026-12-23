@@ -127,6 +127,8 @@ export interface OfferedFolder extends AgentFolder {
 }
 export interface AgentFilesPort {
     current(): AgentFilesState;
+    /** Whether that list was read on this connection: not since it was lost, until it's read again. */
+    fresh(): boolean;
     /** Reads the Library's list again. */
     refresh(): Promise<void>;
     /** The file the chat's message `messageId` said the agent gave. */

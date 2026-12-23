@@ -42,7 +42,7 @@ export function attentionSection(ctx: AppContext): HTMLElement | null {
     const section = h('section', { class: 'schedule-section attention-section', 'aria-label': 'Scheduled work that needs you' }, h('div', { class: 'context-section-heading' }, h('h3', {}, 'Needs you')));
     for (const item of items) {
         const actions = h('div', { class: 'action-row' }, ...item.actions.map(action => button(ACTION_LABELS[action], () => { void port.act(item.id, action).then(result => { ctx.toast(result.message); }); }, { variant: action === 'dismiss' ? 'ghost' : 'primary' })));
-        section.append(h('article', { class: 'context-job errored attention-item', 'data-attention': item.id }, h('span', { class: 'schedule-symbol event' }, icon('warning', 20)), h('span', { class: 'context-job-copy' }, h('strong', {}, item.title), h('span', {}, item.detail), h('span', { class: 'muted text-small' }, `Due ${item.when}`), item.result === null ? null : h('details', {}, h('summary', {}, 'The result'), h('p', { class: 'text-small' }, item.result)), actions)));
+        section.append(h('article', { class: 'context-job errored attention-item', 'data-attention': item.id }, h('span', { class: 'schedule-symbol event' }, icon('warning', 20)), h('span', { class: 'context-job-copy' }, h('strong', {}, item.title), h('span', {}, item.detail), item.when === '' ? null : h('span', { class: 'muted text-small' }, `Due ${item.when}`), item.result === null ? null : h('details', {}, h('summary', {}, 'The result'), h('p', { class: 'text-small' }, item.result)), actions)));
     }
     return section;
 }
@@ -66,8 +66,9 @@ export function renderContextSchedules(ctx: AppContext): HTMLElement {
         }
         root.append(section);
     }
+    // Beside something that needs the owner, it isn't said that there's none.
     if (!ctx.state.jobs.length)
-        root.append(h('p', { class: 'muted' }, 'No scheduled work yet.'), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
+        root.append(...(attention ? [] : [h('p', { class: 'muted' }, 'No scheduled work yet.')]), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
     root.append(button('Manage all scheduled work', () => ctx.navigate('schedule'), { variant: 'ghost', className: 'context-manage-link', icon: 'clock' }));
     return root;
 }

@@ -2722,6 +2722,9 @@ const fn browser_failure_text(failure: BrowserFailure) -> &'static str {
         BrowserFailure::OtherOrigin => {
             "the page isn't on the site its sign-in is for: nothing was filled"
         }
+        BrowserFailure::OutOfMemory => {
+            "the page may have been lost: the computer most likely ran out of memory for the browser and stopped it, or the page in it. If you had just clicked, typed or sent something, it may have gone through: read the page again, and check before doing it again. If the page is gone, opening it again will probably end the same way. Try web_fetch, or a page with less on it, or say there wasn't enough memory"
+        }
     }
 }
 
@@ -4740,6 +4743,7 @@ pub(crate) mod tests {
             (BrowserFailure::BrowserGone, "start it again"),
             (BrowserFailure::BadCommand, "didn't understand"),
             (BrowserFailure::OtherOrigin, "nothing was filled"),
+            (BrowserFailure::OutOfMemory, "ran out of memory"),
         ] {
             assert_eq!(
                 browser_output(BrowserResult::Failed { failure }),
@@ -4747,6 +4751,21 @@ pub(crate) mod tests {
             );
             assert!(browser_failure_text(failure).contains(says), "{failure:?}");
         }
+        // One that ran out of memory isn't to be tried again as it was, and
+        // one that ended any other way is, and says nothing of memory. What
+        // it was told to do may have been done as its page was lost, such as
+        // an order placed, so it's never told that it wasn't.
+        let memory = browser_failure_text(BrowserFailure::OutOfMemory);
+        for says in [
+            "will probably end the same way",
+            "the page may have been lost",
+            "it may have gone through: read the page again, and check before doing it again",
+        ] {
+            assert!(memory.contains(says), "{memory}");
+        }
+        assert!(!memory.contains("wasn't reached"), "{memory}");
+        let gone = browser_failure_text(BrowserFailure::BrowserGone);
+        assert!(!gone.contains("memory"), "{gone}");
         // A session that's gone is told as it is.
         let (agent, theirs) = socket_pair();
         drop(theirs);

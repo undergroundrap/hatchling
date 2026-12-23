@@ -1,5 +1,6 @@
 import { pauseNote } from './pause-note.js';
-import { callNote } from '../features/chat/call.js';
+import { callForm, callNote, reachWords } from '../features/chat/call.js';
+import { endRing } from '../features/chat/call-ring.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { whenBackInView } from './back-in-view.js';
@@ -48,7 +49,7 @@ import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
-import { fitComposer, renderChat } from '../features/chat/chat.js';
+import { fitComposer, renderChat, writeOn } from '../features/chat/chat.js';
 import { openActivity } from '../features/activity/activity.js';
 import { renderContextPanel } from '../features/context/panel.js';
 import { renderLibrary, createArtifactDialog } from '../features/library/library.js';
@@ -57,6 +58,7 @@ import { renderGoals } from '../features/goals/goals.js';
 import { renderIdeas } from '../features/ideas/ideas.js';
 import { renderFeed } from '../features/feed/feed.js';
 import { renderMemory } from '../features/memory/memory.js';
+import { hasUnsavedNotes } from '../features/memory/note.js';
 import { renderSchedule, renderNotifications } from '../features/schedule/schedule.js';
 import { renderBrowser } from '../features/browser/browser.js';
 import { openSearch } from '../features/search/search.js';
@@ -132,6 +134,8 @@ export class App implements AppContext {
     private lastViewportWidth = window.innerWidth;
     /** Where a call's note is while something covers the page it's on. */
     private readonly callRoot = h('div', { id: 'call-root' });
+    /** Tells when the page is given another width with nothing drawn, as the list beside it is dragged. */
+    private readonly callSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.layCall(); }) : null;
     private readonly waiting = new WaitingCards();
     private lastViewportHeight = window.innerHeight;
     constructor(readonly adapter: ProtocolAdapter & {
@@ -250,9 +254,14 @@ export class App implements AppContext {
         }
         // So does a call, as the microphone is open on every page (WO-049).
         const onCall = callNote(this);
+        const isOnCall = this.call?.current().kind === 'on';
         if (onCall !== null) {
             main.classList.add('has-pause-notice');
             main.append(onCall);
+            // As it was, until this page's width is known: what was scrolled is put back before that.
+            const form = this.root.querySelector<HTMLElement>('.main-region')?.dataset['call'];
+            if (isOnCall && form !== undefined)
+                main.dataset['call'] = onCall.dataset['form'] = form;
         }
         switch (this.ui.route) {
             case 'chat':
@@ -316,13 +325,27 @@ export class App implements AppContext {
             active.focus({ preventScroll: true });
         // So that the keyboard isn't left on what a document is about to put out of reach.
         this.dock.syncAccessibility();
+        this.layCall();
         // What lies over the page doesn't cover the note, or stop it being used.
-        const isCovered = onCall !== null && (this.dock.coversConversation || [...this.root.querySelectorAll('.navigation-panel, .context-panel')].some(panel => overlap(panel, onCall)));
-        if (isCovered)
+        const isCovered = onCall !== null && (this.dock.coversConversation || [...this.root.querySelectorAll('.navigation-panel, .context-panel, .navigation-backdrop, .context-backdrop')].some(panel => overlap(panel, onCall)));
+        // A wide window has room for the card beside the agent's panel. Elsewhere it lies over the foot of what covers the page.
+        const isBeside = isCovered && isOnCall && showContext && innerWidth > 800;
+        if (isCovered) {
             main.classList.toggle('has-pause-notice', paused !== null);
+            // The page keeps the card's room, so its words stay where they are as the panel comes.
+            if (!isBeside || main.dataset['call'] !== 'card')
+                main.removeAttribute('data-call');
+            if (isOnCall)
+                onCall.dataset['form'] = isBeside ? 'card' : 'row';
+        }
         replacePreservingFocus(this.callRoot, ...(isCovered ? [onCall] : []));
         // What the note lies over keeps that much room at its end, so nothing stays under it.
-        document.documentElement.style.setProperty('--call-room', `${isCovered ? onCall.offsetHeight : 0}px`);
+        document.documentElement.style.setProperty('--call-room', `${isCovered && !isBeside ? onCall.offsetHeight : 0}px`);
+        if (onCall !== null)
+            reachWords(onCall);
+        this.callSize?.disconnect();
+        if (isOnCall)
+            this.callSize?.observe(main);
         reopenMenu();
         this.waiting.say(this);
         animateChatNavigation(this.root, previousChat, previousSidebar);
@@ -435,8 +458,8 @@ export class App implements AppContext {
         this.ui.draft = this.ui.draft.trim() ? `${this.ui.draft.trimEnd()}\n${text}` : text;
         this.render();
         const input = document.querySelector<HTMLTextAreaElement>('#message-input');
-        input?.focus();
-        input?.setSelectionRange(input.value.length, input.value.length);
+        if (input)
+            writeOn(input);
     };
     saveComposer = (): void => {
         const exists = this.state.chats.some(chat => chat.id === this.ui.chatId);
@@ -597,6 +620,17 @@ export class App implements AppContext {
         if (key)
             this.chatPlaces.end(key);
     };
+    /** Lays a call that's on out for the width its page has, unless it's over what covers that. */
+    private layCall(): void {
+        const main = this.root.querySelector<HTMLElement>('.main-region');
+        const note = main?.querySelector<HTMLElement>(':scope > .call-on');
+        if (!main || !note)
+            return;
+        const form = callForm({ width: innerWidth, height: innerHeight, room: main.clientWidth, isChat: main.querySelector(':scope > .chat-view') !== null });
+        main.dataset['call'] = form;
+        note.dataset['form'] = form;
+        reachWords(note);
+    }
     /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
     private readonly lookAtChat = (): void => {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
@@ -711,7 +745,7 @@ export class App implements AppContext {
     }
     private networkChanged = (): void => { this.delivery.setBrowserOffline(!navigator.onLine); };
     private beforeUnload = (event: BeforeUnloadEvent): void => {
-        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0) {
+        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || hasUnsavedNotes(this)) {
             event.preventDefault();
             event.returnValue = '';
         }
@@ -730,6 +764,8 @@ export class App implements AppContext {
         window.removeEventListener('online', this.networkChanged);
         window.removeEventListener('offline', this.networkChanged);
         this.chatSize?.disconnect();
+        this.callSize?.disconnect();
+        endRing(this);
         this.disposeTooltips();
         this.disposeMenus();
         this.dock.dispose();

@@ -121,7 +121,7 @@ GIVEN = CONNECTED + """
 LOOKED = "document.querySelector('#look-f1-open').click(); return (async () => { while (!document.querySelector('#look-f1-text')) await new Promise(requestAnimationFrame); })();"
 OPEN = "document.querySelector('.cover-memory').click(); return (async () => { while (!document.querySelector('.memory-file-dock')) await new Promise(requestAnimationFrame);"
 CALL = """
-    const call = view => { app.adapter.call = { takes: () => true, current: () => view, start() {}, mute() {}, hush() {}, end() {}, dismiss() {} }; app.render(); };
+    const call = view => { app.adapter.call = { takes: () => true, current: () => view, start() {}, mute() {}, hush() {}, end() {}, dismiss() {}, level: () => 0 }; app.render(); };
 """
 SECTIONS = ('general', 'security', 'connectors', 'wallet', 'secure', 'permissions', 'skills', 'channels', 'devices', 'data', 'help', 'legal')
 # Each page, and the main states of them: what's done to get there. What changes the demo's own state comes last.
@@ -187,6 +187,13 @@ STATES = {
     'setup': SETUP + "setup({}); app.navigate('setup');",
     'paused': SETUP + "setup({ paused: { since: 1760000000, by: 'owner' } }); app.navigate('goals');",
     'a call': CALL + "call({ kind: 'on', phase: 'speaking', muted: false, unsent: 'words not sent' });",
+    'a call, listening': CALL + "call({ kind: 'on', phase: 'listening', muted: false, unsent: null });",
+    'a call, muted': CALL + "call({ kind: 'on', phase: 'working', muted: true, unsent: '' });",
+    'a call with much to read': CALL + "call({ kind: 'on', phase: 'speaking', muted: true, unsent: 'words not sent '.repeat(400) });",
+    'a call beside the side panel': CALL + "app.ui.contextOpen = true; call({ kind: 'on', phase: 'speaking', muted: false, unsent: null });",
+    'a call beside a document': CALL + "app.dock.open('A document', Object.assign(document.createElement('p'), { textContent: 'Its words.' })); call({ kind: 'on', phase: 'listening', muted: true, unsent: null });",
+    'a call on another page': CALL + "app.navigate('goals'); call({ kind: 'on', phase: 'working', muted: false, unsent: null });",
+    'the way to call': CALL + "app.adapter.state.mode = 'live'; app.navigate('chat', 'main'); call({ kind: 'none' });",
     'a call that broke off': CALL + "call({ kind: 'over', detail: 'The microphone went away.', asked: false });",
     **{f'settings, {section}': f"app.openSettings('{section}');" for section in SECTIONS},
     **{f'settings, {name}': f"app.openSettings('{section}'); document.querySelector('.settings-pane {found}').click();" for name, section, found in (
@@ -478,7 +485,7 @@ class AccessibilityTests(unittest.TestCase):
     def test_a_redraw_leaves_the_keyboard_where_it_was(self):
         self.open()
         lost = {}
-        for state in ('chat', 'main chat', 'connector chat', 'chat list', 'cards to go through', 'card of several memories', 'side panel', 'side panel, activity', 'side panel, schedule', 'side panel, approvals', 'connected, side panel', 'offline', 'feed', 'ideas', 'goals', 'memory', 'library', 'system files', 'browser', 'schedule', 'notifications', 'setup', 'paused', 'a call'):
+        for state in ('chat', 'main chat', 'connector chat', 'chat list', 'cards to go through', 'card of several memories', 'side panel', 'side panel, activity', 'side panel, schedule', 'side panel, approvals', 'connected, side panel', 'offline', 'feed', 'ideas', 'goals', 'memory', 'library', 'system files', 'browser', 'schedule', 'notifications', 'setup', 'paused', 'a call', 'a call beside the side panel', 'a call on another page', 'the way to call'):
             self.reach(state)
             went = self.page.evaluate("""() => {
                 const lost = [], all = () => [...document.querySelectorAll('#app :is(button, summary, input, select, textarea, a[href], [tabindex="0"]):not([disabled])')].filter(node => node.checkVisibility() && !node.closest('[inert], .menu-popover'));

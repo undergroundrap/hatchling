@@ -25,6 +25,9 @@ class FakeElement extends FakeNode {
     querySelectorAll() { return []; }
     replaceChildren(...nodes) { this.childNodes = nodes; }
     focus() { globalThis.document.activeElement = this; }
+    style = {};
+    isConnected = true;
+    animate() { return { playState: 'idle', play() { }, cancel() { } }; }
 }
 const root = new FakeElement('main');
 globalThis.Node = FakeNode;
@@ -33,13 +36,21 @@ globalThis.HTMLInputElement = class {
 };
 globalThis.HTMLTextAreaElement = class {
 };
-globalThis.document = { activeElement: null, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => root.all.find(node => node.id === id) ?? null };
+globalThis.innerWidth = 390;
+globalThis.matchMedia = () => ({ matches: true, addEventListener() { }, removeEventListener() { } });
+globalThis.document = { activeElement: null, hidden: false, body: { classList: { contains: () => false } }, addEventListener() { }, removeEventListener() { }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => root.all.find(node => node.id === id) ?? null };
 /** What the page asked of the browser's audio. */
 let audio;
 class FakeTrack {
     stopped = 0;
     stop() { this.stopped++; }
     addEventListener(name, handler) { assert.equal(name, 'ended'); this.ended = handler; }
+}
+/** Gives a tone of `audio.loud`, as long as it's asked. */
+class FakeMeter {
+    read = 0;
+    fed = false;
+    getFloatTimeDomainData(samples) { this.read++; samples.forEach((_, at) => { samples[at] = audio.loud * (at % 2 ? 1 : -1); }); }
 }
 class FakeContext {
     state = 'running';
@@ -53,7 +64,7 @@ class FakeContext {
     async close() { this.closed = true; }
     createBuffer(channels, length, rate) { const samples = new Float32Array(length); return { duration: length / rate, getChannelData: () => samples }; }
     createBufferSource() {
-        const source = { connect() { }, start: from => { source.from = from; }, stop: () => { source.stopped = true; } };
+        const source = { to: [], connect(node) { source.to.push(node); }, start: from => { source.from = from; }, stop: () => { source.stopped = true; } };
         audio.sources.push(source);
         return source;
     }
@@ -61,8 +72,20 @@ class FakeContext {
         if (audio.unfit)
             throw new Error('another rate');
         assert.equal(stream, audio.stream);
-        return { connect: node => { audio.connected = audio.node = node; }, disconnect: () => { audio.connected = undefined; } };
+        return { connect: node => {
+                if (node instanceof FakeMeter)
+                    node.fed = true;
+                else
+                    audio.connected = audio.node = node;
+            }, disconnect: () => {
+                audio.connected = undefined;
+                for (const context of audio.contexts)
+                    for (const meter of context.meters)
+                        meter.fed = false;
+            } };
     }
+    meters = [];
+    createAnalyser() { const meter = new FakeMeter(); this.meters.push(meter); return meter; }
 }
 function microphone() {
     const track = new FakeTrack();
@@ -78,7 +101,7 @@ function browser() {
     };
     return audio;
 }
-const { browserSound } = await import('../../dist/app/components/call-sound.js');
+const { browserSound, loudness } = await import('../../dist/app/components/call-sound.js');
 const { callButton, callNote } = await import('../../dist/app/features/chat/call.js');
 const { replacePreservingFocus } = await import('../../dist/app/components/dom.js');
 /** The sound of a page whose microphone is open. */
@@ -338,23 +361,83 @@ test('what the microphone gives is made 16,000 samples a second, 1,600 at a time
     high.process([[Float32Array.from({ length: 4800 }, (_, i) => i % 3 === 0 ? 1 : -0.5)]]);
     assert.ok([...high.pieces[0]].every(value => value === 0));
 });
+test('how loud it is goes by the ear, from silence to a voice’s loudest', () => {
+    const tone = loud => loudness(new Float32Array(64).fill(loud));
+    assert.deepEqual([tone(0), tone(0.001), tone(0.5), tone(1)], [0, 0, 1, 1]);
+    const [soft, more, loud] = [0.005, 0.02, 0.08].map(tone);
+    assert.ok(soft > 0 && loud < 1);
+    // Four times the wave is as much more, wherever it starts.
+    assert.ok(Math.abs((more - soft) - (loud - more)) < 1e-6 && more - soft > 0.2);
+});
+test('the level is the sound that’s really played, or really heard, and none where there’s none', async () => {
+    const { sound, speaks, hears, sources } = await opened();
+    audio.loud = 0.05;
+    assert.deepEqual([...speaks.meters, ...hears.meters], [], 'nothing is measured until it’s asked');
+    assert.equal(sound.level('played'), 0, 'nothing plays');
+    assert.equal(speaks.meters.length, 0);
+    // A second from 0.08. What was given before it was first asked is measured too.
+    sound.play(new Int16Array(24000));
+    speaks.currentTime = 0.5;
+    const level = sound.level('played');
+    assert.ok(level > 0.3 && level < 1);
+    assert.deepEqual(sources[0].to, [speaks.destination, speaks.meters[0]]);
+    audio.loud = 0;
+    assert.equal(sound.level('played'), 0, 'a silence in the answer');
+    audio.loud = 0.05;
+    sound.play(new Int16Array(24000));
+    assert.deepEqual(sources[1].to, [speaks.destination, speaks.meters[0]]);
+    speaks.currentTime = 2.2;
+    assert.equal(sound.level('played'), 0, 'over, whatever the meter still holds');
+    sound.play(new Int16Array(24000));
+    speaks.state = 'suspended';
+    assert.equal(sound.level('played'), 0, 'the browser holds it back');
+    speaks.state = 'running';
+    assert.ok(sound.level('played') > 0);
+    sound.hush();
+    assert.equal(sound.level('played'), 0, 'hushed');
+    // The microphone's own.
+    assert.ok(sound.level('heard') > 0);
+    assert.equal(hears.meters[0].fed, true);
+    sound.mute();
+    assert.equal(sound.level('heard'), 0, 'muted, it’s let go of');
+    assert.equal(hears.meters[0].fed, false);
+    await sound.unmute();
+    assert.equal(hears.meters[0].fed, true);
+    assert.ok(sound.level('heard') > 0);
+    assert.deepEqual([speaks.meters.length, hears.meters.length], [1, 1]);
+    sound.close();
+    const reads = [speaks, hears].map(context => context.meters[0].read);
+    assert.deepEqual([sound.level('played'), sound.level('heard')], [0, 0]);
+    assert.deepEqual([speaks, hears].map(context => context.meters[0].read), reads, 'the call is over: nothing is measured');
+});
+test('an answer the room still carries isn’t shown as the owner’s voice', async () => {
+    const { sound, speaks, hears, hear } = await opened();
+    audio.loud = 0.05;
+    sound.play(new Int16Array(24000));
+    hear(Int16Array.of(1));
+    speaks.currentTime = hears.currentTime = 1.3;
+    assert.equal(sound.level('heard'), 0);
+    speaks.currentTime = hears.currentTime = 1.7;
+    assert.ok(sound.level('heard') > 0);
+    sound.close();
+});
 /** A page in `chat`, over a call that's `view`. */
 function page(view, { chat = 'main', connection = 'ready', paused = null } = {}) {
     const asked = [];
-    const call = { takes: id => id === 'main', current: () => view, start: () => asked.push('start'), mute: muted => asked.push(muted), hush: () => asked.push('hush'), end: () => asked.push('end'), dismiss: () => asked.push('dismiss') };
-    return { asked, call, ui: { chatId: chat }, delivery: { connection: { kind: connection } }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
+    const call = { takes: id => id === 'main', current: () => view, start: () => asked.push('start'), mute: muted => asked.push(muted), hush: () => asked.push('hush'), end: () => asked.push('end'), dismiss: () => asked.push('dismiss'), level: () => 0 };
+    return { asked, call, ui: { chatId: chat, route: 'library' }, state: { settings: { avatar: '' } }, dock: { isOpen: false }, delivery: { connection: { kind: connection } }, setup: { current: () => ({ kind: 'read', setup: { paused } }) } };
 }
 const on = (fields) => ({ kind: 'on', phase: 'listening', muted: false, unsent: null, ...fields });
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const named = (node, id) => node.all.find(one => one.id === id);
 test('the Call button is there when a call can be made, and only then', () => {
     const made = page({ kind: 'none' });
-    callButton(made).press();
+    callButton(made, 'composer').press();
     assert.deepEqual(made.asked, ['start']);
-    assert.notEqual(callButton(page({ kind: 'over', detail: 'x', asked: false })), null);
+    assert.notEqual(callButton(page({ kind: 'over', detail: 'x', asked: false }), 'composer'), null);
     for (const [view, where] of [[on({}), {}], [{ kind: 'none' }, { chat: 'other' }], [{ kind: 'none' }, { connection: 'offline' }], [{ kind: 'none' }, { paused: { by: 'owner' } }]])
-        assert.equal(callButton(page(view, where)), null);
-    assert.equal(callButton({ ui: { chatId: 'main' } }), null);
+        assert.equal(callButton(page(view, where), 'composer'), null);
+    assert.equal(callButton({ ui: { chatId: 'main' } }, 'composer'), null);
 });
 test('while the microphone is open every page says so, with the way to mute and end it', () => {
     // A library page is in no chat that takes a call.
@@ -393,7 +476,7 @@ test('the keyboard goes on from a button that goes as it’s used', () => {
         const made = page(view);
         const content = new FakeElement('div');
         content.setAttribute('id', 'main');
-        content.append(...[callNote(made), callButton(made)].filter(node => node !== null));
+        content.append(...[callNote(made), callButton(made, 'composer')].filter(node => node !== null));
         replacePreservingFocus(root, content);
     };
     const at = () => document.activeElement.id;

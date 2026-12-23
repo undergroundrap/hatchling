@@ -5028,6 +5028,7 @@ mod gate_scope_tests {
             (json!({"kind": "schedule", "op": "retry", "id": "sch-1"}), false),
             (json!({"kind": "schedule", "op": "keep-running", "id": "sch-1", "on": true}), false),
             (json!({"kind": "schedule", "op": "list-parked"}), false),
+            (json!({"kind": "schedule", "op": "list-held-hooks"}), false),
             (json!({"kind": "schedule", "op": "dismiss", "id": "sch-1"}), false),
             (json!({"kind": "schedule", "op": "propose", "timing": "in an hour", "value": "v", "task": "t"}), false),
             (json!({"kind": "hook", "op": "create", "source": {"source": "schedule-run-finished", "schedule_id": "(created)"}, "task": "t", "grants": local, "channel": "local"}), true),
@@ -5053,7 +5054,7 @@ mod gate_scope_tests {
             .iter()
             .filter(|(request, _)| matches!(request, SessionRequest::Schedule(_)))
             .count();
-        assert_eq!(schedule_ops, 11, "every schedule op");
+        assert_eq!(schedule_ops, 12, "every schedule op");
         requests
     }
 
