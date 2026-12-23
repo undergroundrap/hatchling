@@ -7,6 +7,8 @@ export interface OutboxItem {
     phase: PendingPhase | 'accepted';
     detail: string;
     messageId: string | null;
+    /** When the broker took it, by this computer's clock. */
+    acceptedAt?: number;
     checking: boolean;
     generation: number;
 }
@@ -16,6 +18,8 @@ const unknownDetail = 'Delivery is not confirmed. It may have arrived, so it wil
  * Serial per chat, independent across chats; never retry a dispatched unknown automatically. */
 export class ChatDelivery {
     readonly port: ChatSessionPort | undefined;
+    /** Whether what's queued in a chat waits: for a file on its way to the agent, or the owner's word on one that's there (#612). */
+    waits: (chatId: string) => boolean = () => false;
     private readonly items: OutboxItem[] = [];
     private readonly drafts = new Map<string, SavedDraft>();
     private readonly active = new Set<string>();
@@ -23,7 +27,6 @@ export class ChatDelivery {
     private readonly unlisten: (() => void) | undefined;
     private readonly listeners = new Set<() => void>();
     private disposed = false;
-    private browserOffline = false;
     private serial = 0;
     private readonly prefix = `outbox-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     private pausedAfterRestore = false;
@@ -62,9 +65,8 @@ export class ChatDelivery {
         });
         this.observeHistory();
     }
+    /** Never by whether the browser is online: Hatchling is on the same computer, and needs no internet (#1417). */
     get connection(): ConnectionState {
-        if (this.browserOffline)
-            return { kind: 'offline', detail: 'Your browser is offline. Queued messages will wait here until the connection returns.' };
         if (this.reconnecting)
             return { kind: 'reconnecting', detail: 'Checking the connection. Your draft stays here.' };
         if (this.connectionError)
@@ -138,12 +140,6 @@ export class ChatDelivery {
         return true;
     }
     resumeRecovered(): void { this.pausedAfterRestore = false; this.publish(); this.pump(); }
-    setBrowserOffline(value: boolean): void {
-        this.browserOffline = value;
-        this.publish();
-        if (!value)
-            this.pump();
-    }
     sync(): void { queueMicrotask(() => this.pump()); }
     retry(id: string): void {
         const item = this.items.find(entry => entry.id === id);
@@ -246,7 +242,7 @@ export class ChatDelivery {
         }
     }
     async reconnect(): Promise<void> {
-        if (!this.port || this.reconnecting || this.browserOffline)
+        if (!this.port || this.reconnecting)
             return;
         this.reconnecting = true;
         this.connectionError = '';
@@ -285,7 +281,7 @@ export class ChatDelivery {
             if (this.active.has(chatId) || this.blockedReasonForDispatch(chatId))
                 continue;
             const next = this.items.find(item => item.command.chatId === chatId && item.phase !== 'accepted');
-            if (next?.phase === 'queued')
+            if (next?.phase === 'queued' && !this.waits(chatId))
                 void this.dispatch(next);
         }
     }
@@ -345,6 +341,7 @@ export class ChatDelivery {
             return; // A late failure must not overwrite an authoritative acceptance.
         if (outcome.state === 'accepted') {
             item.phase = 'accepted';
+            item.acceptedAt = Date.now();
             item.messageId = outcome.messageId;
             item.detail = '';
         }

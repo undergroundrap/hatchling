@@ -237,6 +237,7 @@ impl Tool for TryBreaksTool<'_> {
         }
         if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
             self.running.unrun.flaky.started_apart(job);
+            self.running.unrun.quick.started_breaks(job);
         }
         Ok(job_answer(self.running, takes, result))
     }
