@@ -23,8 +23,8 @@
   .floating-agent-toggle.working::before, .agent-profile:has(.agent-status.working) .agent-portrait::before { animation: picture-turn 2400ms linear infinite; }
   @keyframes picture-turn { to { rotate: 360deg; } }
   /* What's in it goes down, never its box: a box that shrinks slips from under a pointer at its edge, and the press is lost. */
-  :where(.button, .icon-button, .rail-more > summary) > svg { transition: scale 320ms var(--motion-spring); }
-  .button:active:not(:disabled) > svg, .icon-button:active:not(:disabled) > svg, .rail-more > summary:active > svg { scale: .84; transition-duration: 70ms; }
+  :where(.button, .icon-button, .rail-more > summary) > svg, .chat-navigation-glyph { transition: scale 320ms var(--motion-spring); }
+  .button:active:not(:disabled) > svg, .icon-button:active:not(:disabled) > svg, .rail-more > summary:active > svg, .chat-navigation-pill:active .chat-navigation-glyph { scale: .84; transition-duration: 70ms; }
   .dialog[open]:not(.activity-dialog, .settings-dialog) { animation: dialog-rise 380ms var(--motion-spring); }
   .dialog[open]::backdrop { animation: dialog-dim 220ms ease-out; }
   .menu-popover:popover-open { animation: menu-open 260ms var(--motion-spring); }
