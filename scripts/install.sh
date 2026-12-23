@@ -327,6 +327,22 @@ ENV=/etc/hatchling/hatchling.env
 # the grants its packaged configuration gives it, the chat's among them;
 # one already configured is left as it is. The file is backed up first.
 KEPT_BY_DEFAULT="HATCHLING_CONVERSATION_DIR HATCHLING_LIBRARY_DIR HATCHLING_GOALS_DIR HATCHLING_MEMORY_DIR HATCHLING_SKILLS_DIR HATCHLING_SKILL_TRUST_ROOTS HATCHLING_SKILL_ENABLEMENTS_DIR"
+# The settings are written whole or not at all: a disk that fills on the way
+# leaves them as they were. What's added goes in a copy beside them, which
+# has their owner and mode, and takes their place once every step has worked.
+settings_unwritten() {
+  rm -f "$ENV.new"
+  fail "$ENV couldn't be written, so it's left as it was. See that its disk has room, then run this again"
+}
+settings_backup() {
+  backup="$ENV.before-$(date +%Y%m%d-%H%M%S)"
+  cp -p "$ENV" "$backup" || { rm -f "$backup"; settings_unwritten; }
+}
+settings_copy() {
+  cp -p "$ENV" "$ENV.new" || settings_unwritten
+  [ -z "$(tail -c 1 "$ENV.new")" ] || echo >> "$ENV.new" || settings_unwritten
+}
+settings_replace() { mv -f "$ENV.new" "$ENV" || settings_unwritten; }
 keep_up() {
   added= grants=
   for key in $KEPT_BY_DEFAULT; do
@@ -342,20 +358,33 @@ keep_up() {
     esac
   done
   [ -n "$added" ] || return 0
-  backup="$ENV.before-$(date +%Y%m%d-%H%M%S)"
-  cp -p "$ENV" "$backup"
-  [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
+  settings_backup
+  settings_copy
   for key in $added; do
-    grep "^$key=" "$PACKAGING/hatchling.env" >> "$ENV"
+    grep "^$key=" "$PACKAGING/hatchling.env" >> "$ENV.new" || settings_unwritten
   done
   for kind in $grants; do
     extra=$(sed -n 's/^HATCHLING_API_GRANTS=//p' "$PACKAGING/hatchling.env" | tr ',' '\n' | grep "^$kind" | paste -sd, -)
-    if [ -n "$extra" ] && grep -q '^HATCHLING_API_GRANTS=.' "$ENV"; then
-      sed -i "s/^HATCHLING_API_GRANTS=.*/&,$extra/" "$ENV"
+    if [ -n "$extra" ] && grep -q '^HATCHLING_API_GRANTS=.' "$ENV.new"; then
+      sed -i "s/^HATCHLING_API_GRANTS=.*/&,$extra/" "$ENV.new" || settings_unwritten
       added="$added ($extra for the app and its chat)"
     fi
   done
+  settings_replace
   say "added what this version keeps for you:$added (the old configuration is $backup)"
+}
+# As keep_up does for the rest, and with no backup beside one it just made, or
+# of settings this install wrote.
+add_speech() {
+  saved=
+  if [ -n "$KEPT_CONFIG" ] && [ -z "$backup" ]; then
+    settings_backup
+    saved=1
+  fi
+  settings_copy
+  echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV.new" || settings_unwritten
+  settings_replace
+  [ -z "$saved" ] || say "added HATCHLING_SPEECH (the old configuration is $backup)"
 }
 # A fresh hosted install writes empty model fields before prompting for a key.
 # If the user comes back to Windows Setup and chooses a local model instead,
@@ -433,14 +462,7 @@ systemctl daemon-reload
 if [ -n "$SPEECH" ]; then
   added=
   if ! grep -q '^[[:space:]]*HATCHLING_SPEECH=' "$ENV"; then
-    # As keep_up does, unless it just did.
-    if [ -n "$KEPT_CONFIG" ] && [ -z "$backup" ]; then
-      backup="$ENV.before-$(date +%Y%m%d-%H%M%S)"
-      cp -p "$ENV" "$backup"
-      say "added HATCHLING_SPEECH (the old configuration is $backup)"
-    fi
-    [ -z "$(tail -c 1 "$ENV")" ] || echo >> "$ENV"
-    echo HATCHLING_SPEECH=/usr/local/bin/hatchling-speech >> "$ENV"
+    add_speech
     added=1
   fi
   if [ ! -f /etc/systemd/system/hatchling.service.d/cgroup.conf ] && ! grep -q '^[[:space:]]*HATCHLING_CELL_CGROUP=' "$ENV"; then

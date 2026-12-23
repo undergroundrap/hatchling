@@ -268,17 +268,18 @@ fn check_other(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
         let what = format!("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT: {what}");
         return address_said(what, &endpoint, in_use(lookup).as_deref());
     }
+    let server = [(name.as_str(), endpoint.as_str())];
     if !granted_to_both(lookup, &destination) {
         return Finding::problem(
             format!(
                 "{name} at {endpoint} is set up, but egress doesn't grant {destination}: the app can't switch to it"
             ),
             format!(
-                "Add {destination} to HATCHLING_EGRESS_ALLOWLIST and HATCHLING_EGRESS_GRANTS, and egress:{destination} to HATCHLING_API_GRANTS; or switch to it once with `use-hosted`/`use-local`, which does."
+                "Switch to it once with `use-hosted`/`use-local`, which grants it; or add {destination} to HATCHLING_EGRESS_GRANTS, and egress:{destination} to HATCHLING_API_GRANTS. {}",
+                then_list(lookup, &server)
             ),
         );
     }
-    let server = [(name.as_str(), endpoint.as_str())];
     unlisted(lookup, &server, in_use(lookup).as_deref()).unwrap_or_else(|| {
         Finding::Fine(format!(
             "{name} at {endpoint}: switch to it in the app, under Settings, General, Model"
@@ -325,6 +326,16 @@ fn unlisted(
             what: format!("{what}. It isn't the server in use"),
             fix,
         })
+    }
+}
+
+/// What follows the grants for `servers`: the allowlist, for one it doesn't
+/// have, and the restart. One it has is left as it's written there.
+fn then_list(lookup: &dyn Fn(&str) -> Option<String>, servers: &[(&str, &str)]) -> &'static str {
+    if unlisted(lookup, servers, None).is_some() {
+        LIST_ADDRESS
+    } else {
+        "Then `sudo systemctl restart hatchling`."
     }
 }
 
@@ -385,13 +396,14 @@ fn check_servers(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
         .map(|server| (server.label.as_str(), server.endpoint.as_str()))
         .filter(|(_, endpoint)| unusable(endpoint).is_none())
         .collect();
-    let ungranted: Vec<String> = usable
+    let (ungranted, refused): (Vec<String>, Vec<(&str, &str)>) = usable
         .iter()
-        .filter_map(|(label, endpoint)| {
-            let destination = crate::model_choice::destination(endpoint)?;
-            (!granted_to_both(lookup, &destination)).then(|| format!("{label} ({destination})"))
+        .filter_map(|server| {
+            let destination = crate::model_choice::destination(server.1)?;
+            (!granted_to_both(lookup, &destination))
+                .then(|| (format!("{} ({destination})", server.0), *server))
         })
-        .collect();
+        .unzip();
     let unlisted = unlisted(lookup, &usable, in_use.as_deref());
     if ungranted.is_empty() {
         // A problem before a note, and an address before the allowlist.
@@ -410,7 +422,10 @@ fn check_servers(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
             "egress doesn't grant {}: the owner can't switch to it",
             ungranted.join(", ")
         ),
-        "Add each host:port to HATCHLING_EGRESS_ALLOWLIST and HATCHLING_EGRESS_GRANTS, and egress:<host:port> to HATCHLING_API_GRANTS.",
+        format!(
+            "Add each host:port to HATCHLING_EGRESS_GRANTS, and egress:<host:port> to HATCHLING_API_GRANTS. {}",
+            then_list(lookup, &refused)
+        ),
     )
 }
 
@@ -2091,8 +2106,9 @@ const MEND_ADDRESS: &str = "Run `sudo hatchling-broker mend-address`: it writes 
 /// How any other address no run can use is put right.
 const WRITE_ADDRESS: &str = "Write the API's base: http://localhost:<port>/<path> on this machine, such as http://localhost:11434/v1, or https:// anywhere else (docs/hosted-models.md).";
 
-/// How a server egress grants and its allowlist doesn't have is put right.
-const LIST_ADDRESS: &str = "Add its host:port to HATCHLING_EGRESS_ALLOWLIST: after local: for a server on this machine (local-keyless: when it takes no key), and as it is for any other. Then `sudo systemctl restart hatchling`.";
+/// How a server its allowlist doesn't have is put right. One entry that's
+/// wrong refuses the whole list, and so does one server listed two ways.
+const LIST_ADDRESS: &str = "Add its host:port to HATCHLING_EGRESS_ALLOWLIST: after local: for a server on this machine (local-keyless: when it takes no key), after internal: for one at a private address, and as it is for any other, in place of a public: entry for it, if there is one. Then `sudo systemctl restart hatchling`.";
 
 /// What's wrong with `endpoint`, a model's address in the settings, when no
 /// run can use it: the agent, which every run is, refuses it (#1422).
@@ -2144,10 +2160,12 @@ fn model_checked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     model_said(endpoint.as_deref(), name.as_deref())
 }
 
-/// Whether egress takes the allowlist, and the grants name servers a run
-/// can reach. It refuses the whole list for one entry that's wrong, and
-/// then no chat reaches its model: a problem. A grant for `127.0.0.1` is
-/// one only when the server in use has no other; else it's left over.
+/// Whether egress takes the allowlist, it has the server in use, and the
+/// grants name servers a run can reach. It refuses the whole list for one
+/// entry that's wrong, and a server that isn't there, and then no chat
+/// reaches its model: a problem. With no model set up yet, none is missed.
+/// A grant for `127.0.0.1` is a problem only when the server in use has no
+/// other; else it's left over.
 fn check_egress(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
     let list = lookup(env::HATCHLING_EGRESS_ALLOWLIST.name).unwrap_or_default();
     // Each host's address as it should be: whether a name is found is for
@@ -2177,7 +2195,18 @@ fn check_egress(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
             },
         );
     }
-    let needed = in_use(lookup).and_then(|endpoint| crate::model_choice::destination(&endpoint));
+    let in_use = in_use(lookup);
+    // An address no run can use is said where its server is.
+    if let Some(endpoint) = in_use
+        .as_deref()
+        .filter(|endpoint| unusable(endpoint).is_none())
+    {
+        let server = [("the server in use", endpoint)];
+        if let Some(missing) = unlisted(lookup, &server, Some(endpoint)) {
+            return missing;
+        }
+    }
+    let needed = in_use.and_then(|endpoint| crate::model_choice::destination(&endpoint));
     let mut left = Vec::new();
     for (key, prefix) in [
         (env::HATCHLING_EGRESS_GRANTS.name, ""),
@@ -3711,6 +3740,147 @@ mod tests {
         ));
     }
 
+    /// What's said of a server the allowlist doesn't have can be done to
+    /// the letter: the list still reads, and has it. A public source is in
+    /// its way, and a server beside it that isn't granted says the same.
+    #[test]
+    fn a_server_is_listed_by_the_letter_of_the_fix() {
+        let hosted = "https://openrouter.ai/api/v1";
+        let local = "http://localhost:1/v1";
+        for (list, endpoint, qualifier) in [
+            (
+                "local-keyless:localhost:11434,public:openrouter.ai:443",
+                hosted,
+                "",
+            ),
+            (
+                "local-keyless:localhost:11434,public:gw.corp:443",
+                "https://gw.corp/v1",
+                "internal:",
+            ),
+            ("local-keyless:localhost:11434", hosted, ""),
+            ("local-keyless:localhost:11434", local, "local:"),
+            ("openrouter.ai:443", local, "local-keyless:"),
+            ("", local, "local:"),
+        ] {
+            let said = |list: &str, grants: &str| {
+                let pairs = [
+                    ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", endpoint),
+                    ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "m"),
+                    ("HATCHLING_EGRESS_GRANTS", grants),
+                    ("HATCHLING_EGRESS_ALLOWLIST", list),
+                ];
+                let settings = set(&pairs);
+                (check_other(&settings), check_egress(&settings))
+            };
+            let destination = crate::model_choice::destination(endpoint).unwrap();
+            assert!(
+                matches!(said(list, &destination).0, Finding::Note { fix, .. } if fix == LIST_ADDRESS)
+            );
+            let (_, fix) = problem(said(list, "").0);
+            assert!(fix.ends_with(LIST_ADDRESS), "{fix}");
+            assert!(LIST_ADDRESS.contains(qualifier));
+            assert!(LIST_ADDRESS.contains("in place of a public: entry for it"));
+            let public = format!("public:{destination}");
+            let mut entries: Vec<&str> = list
+                .split(',')
+                .filter(|entry| !entry.is_empty() && *entry != public)
+                .collect();
+            let added = format!("{qualifier}{destination}");
+            entries.push(&added);
+            let followed = entries.join(",");
+            let (other, egress) = said(&followed, &destination);
+            assert!(matches!(other, Finding::Fine(_)), "{followed}: {other:?}");
+            assert!(matches!(egress, Finding::Fine(_)), "{followed}: {egress:?}");
+            // It's in the list already, so only the grants are to be added.
+            let (_, fix) = problem(said(&followed, "").0);
+            assert!(!fix.contains("ALLOWLIST"), "{fix}");
+        }
+    }
+
+    /// The server in use is one the allowlist must have, whatever else reads
+    /// well: without it no chat reaches its model. An install whose chats
+    /// work is told nothing, whichever server it uses, and so is a hosted
+    /// one with no model yet.
+    #[test]
+    fn the_server_in_use_must_be_in_the_allowlist() {
+        let dir =
+            std::env::temp_dir().join(format!("hatchling-doctor-in-use-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = |name: &str| dir.join(name).display().to_string();
+        let (socket, vault, schedules) = (at("sock/broker.sock"), at("vault"), at("schedules"));
+        let (hosted, local) = ("https://openrouter.ai/api/v1", "http://localhost:11434/v1");
+        let settings = |first: &str, other: &str, list: &str| {
+            let named = |endpoint: &str| if endpoint.is_empty() { "" } else { "m" };
+            let pairs = [
+                ("HATCHLING_BROKER_SOCKET", socket.as_str()),
+                ("HATCHLING_AGENT_UID", "1000"),
+                ("HATCHLING_VAULT_DIR", vault.as_str()),
+                ("HATCHLING_SCHEDULER_DIR", schedules.as_str()),
+                ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", first),
+                ("HATCHLING_SCHEDULER_MODEL_NAME", named(first)),
+                ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", other),
+                ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", named(other)),
+                ("HATCHLING_EGRESS_ALLOWLIST", list),
+            ];
+            set(&pairs)
+        };
+        let both = "openrouter.ai:443, local-keyless:localhost:11434";
+        for (first, other, list) in [
+            (local, "", "local-keyless:localhost:11434"),
+            (local, "", "local:localhost:11434"),
+            ("http://localhost/v1", "", "local:localhost:80"),
+            (hosted, "", "openrouter.ai:443"),
+            (
+                hosted,
+                "",
+                "public:example.org:443,internal:openrouter.ai:443",
+            ),
+            (hosted, local, both),
+            (hosted, local, "openrouter.ai:443"),
+            ("", "", ""),
+            ("", "", "public:example.org:443"),
+            // Said of the model, with the fix for its address.
+            ("http://127.0.0.1:11434/v1", "", ""),
+        ] {
+            let found = check_egress(&settings(first, other, list));
+            assert!(
+                matches!(found, Finding::Fine(_)),
+                "{first}, {list}: {found:?}"
+            );
+        }
+        for (first, other, list, missing) in [
+            (local, "", "", "localhost:11434"),
+            (local, "", "openrouter.ai:443", "localhost:11434"),
+            (hosted, "", "public:openrouter.ai:443", "openrouter.ai:443"),
+            (hosted, local, "local:localhost:11434", "openrouter.ai:443"),
+        ] {
+            let (what, fix) = problem(check_egress(&settings(first, other, list)));
+            assert!(
+                what.contains(&format!("refuses the server in use ({missing})")),
+                "{what}"
+            );
+            assert_eq!(fix, LIST_ADDRESS);
+        }
+        // Switched to the other in the app: that one is needed, not the first.
+        let config = Config::parse(settings(hosted, local, both)).unwrap();
+        crate::model_choice::switch(&config.scheduler, true, &|_: &str| true).unwrap();
+        for list in [both, "local-keyless:localhost:11434"] {
+            let settings = settings(hosted, local, list);
+            assert_eq!(in_use(&settings).as_deref(), Some(local));
+            assert!(
+                matches!(check_egress(&settings), Finding::Fine(_)),
+                "{list}"
+            );
+        }
+        let (what, _) = problem(check_egress(&settings(hosted, local, "openrouter.ai:443")));
+        assert!(
+            what.contains("the server in use (localhost:11434)"),
+            "{what}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A server at an address no run can use is worth knowing, granted or
     /// not, and a problem only when it's the one in use. It hides nothing
     /// that is a problem beside it.
@@ -4555,7 +4725,7 @@ mod tests {
     }
 
     /// The settings `pairs`, as a check looks them up.
-    fn set(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    fn set(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
         let map: BTreeMap<String, String> = pairs
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -4653,7 +4823,9 @@ mod tests {
             egress(list, "localhost:11434,api.example:443", app),
             Finding::Fine(_)
         ));
-        assert!(matches!(egress("", "", ""), Finding::Fine(_)));
+        let (what, fix) = problem(egress("", "", ""));
+        assert!(what.contains("the server in use (localhost:11434)"));
+        assert_eq!(fix, LIST_ADDRESS);
         for left in [
             "local-keyless:127.0.0.1:11434",
             "local-keyless:localhost:11434,local-keyless:127.0.0.1:11434",

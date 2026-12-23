@@ -42,7 +42,8 @@ SEEDED = [
 ]
 
 # How far ahead `seed-due` sets its run: past the upgrade that follows it. One
-# that takes longer still gets its run, late, as the broker starts.
+# that takes longer still gets its run, late, as the new broker starts: the old
+# one has to be stopped until then.
 DUE_IN_SECS = 180
 
 # How long after that its answer may take.

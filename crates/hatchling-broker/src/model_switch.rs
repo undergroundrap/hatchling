@@ -1164,11 +1164,18 @@ pub(crate) fn put_whole(next: &Path, path: &Path, bytes: &[u8], mode: u32) -> st
     // It's in place already, so this is no failed write: only power lost in
     // the next seconds could still bring the old file back.
     for folder in folders {
-        if let Err(error) = folder.sync_all() {
-            tracing::warn!(path = %path.display(), %error, "a folder couldn't be synced");
-        }
+        folder_synced(path, Ok(folder));
     }
     Ok(())
+}
+
+/// Syncs `folder`, which holds the file at `path`. That file is whole and
+/// synced by then, so a folder that can't be is a warning, never a failed
+/// write.
+fn folder_synced(path: &Path, folder: std::io::Result<std::fs::File>) {
+    if let Err(error) = folder.and_then(|folder| folder.sync_all()) {
+        tracing::warn!(path = %path.display(), %error, "a folder couldn't be synced");
+    }
 }
 
 /// Puts the settings at `path` back as `text`, what they were before a
@@ -1227,8 +1234,8 @@ pub(crate) fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, Str
     ))
 }
 
-/// Fills `file`, just made at `path`, with `write`, and syncs it and its
-/// folder: all of it, or no file at all.
+/// Fills `file`, just made at `path`, with `write`, and syncs it: all of
+/// it, or no file at all. Its folder is synced as [`folder_synced`] does.
 fn filled(
     path: &Path,
     mut file: std::fs::File,
@@ -1236,10 +1243,11 @@ fn filled(
 ) -> std::io::Result<()> {
     write(&mut file)
         .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::File::open(path.parent().unwrap_or(path))?.sync_all())
         .inspect_err(|_| {
             let _ = std::fs::remove_file(path);
-        })
+        })?;
+    folder_synced(path, std::fs::File::open(path.parent().unwrap_or(path)));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1263,6 +1271,26 @@ mod tests {
         assert!(!path.exists());
         filled(&path, make(), |file| file.write_all(b"A=1")).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "A=1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder that can't be synced loses no file that was written whole:
+    /// here it's moved away before its turn, so it isn't found.
+    #[test]
+    fn a_folder_that_cant_be_synced_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("hatchling-unsynced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (before, after) = (dir.join("before"), dir.join("after"));
+        std::fs::create_dir_all(&before).unwrap();
+        let path = before.join("hatchling.env.before-now");
+        let file = std::fs::File::create_new(&path).unwrap();
+        filled(&path, file, |file| {
+            file.write_all(b"A=1")?;
+            std::fs::rename(&before, &after)
+        })
+        .unwrap();
+        let kept = after.join("hatchling.env.before-now");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "A=1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
