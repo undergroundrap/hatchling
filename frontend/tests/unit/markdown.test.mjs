@@ -78,18 +78,22 @@ test('code that is not set in under its item ends where it is closed, or the ite
         ['1. a\n   - b:\n     ```\n- c\n     ```', '<ol><li>a</></><p>   - b:</><pre text></><ul><li>c<pre text></></></>'],
         ['1. a\n   - ```\n- c\n     ```', '<ol><li>a</></><ul><li><pre text></></></><ul><li>c<pre text></></></>'],
         ['- a\n  1. b\n     ```\n- c\n     ```', '<ul><li>a</></><p>  1. b</><pre text></><ul><li>c<pre text></></></>'],
-        ['1) ```\n   x\n   ```\n   ```\n- y\n   ```', '<ol><li><pre text>x</></></><pre text>- y</>'],
+        ['1) ```\n   x\n   ```\n   ```sh\n- y\n   ```', '<ol><li><pre text>x</></></><pre sh>- y</>'],
         // Less than its item, and all the same: that's no part of the code.
         ['1. a\n   ```\n b\n\n  c\n   ```', '<ol><li>a<pre text>b\n\n c</></></>'],
         // Some lines of it aren't set in, up to a closing fence that is.
-        ['1. a\n   ```\n   x\nb\n   1. y\n   ```', '<ol><li>a<pre text>x\nb\n1. y</></></>'],
-        ["1. Write:\n   ```bash\n   cat > a <<'EOF'\nhello\nEOF\n   ```\n2. Run.", "<ol><li>Write:<pre bash>cat > a <<'EOF'\nhello\nEOF</></><li>Run.</></>"],
-        ['1. ```\n   a\n- b\n   ```\n2. c', '<ol><li><pre text>a\n- b</></><li>c</></>'],
-        ['1. ```\n   a\nb\n2. c\n   ```', '<ol><li><pre text>a</></></><p>b</><ol 2><li>c<pre text></></></>'],
-        ['1. ```\n   a\nb\n```', '<ol><li><pre text>a</></></><p>b</><pre text></>'],
+        ['1. a\n   ```sh\n   x\nb\n   1. y\n   ```', '<ol><li>a<pre sh>   x\nb\n   1. y</></></>'],
+        ['1. a\n   ```yaml\n   a:\n b:\n   c: 1\n   ```', '<ol><li>a<pre yaml>  a:\nb:\n  c: 1</></></>'],
+        ["1. Write:\n   ```bash\n   cat > a <<'EOF'\nhello\nEOF\n   ```\n2. Run.", "<ol><li>Write:<pre bash>   cat > a <<'EOF'\nhello\nEOF</></><li>Run.</></>"],
+        ['1. ```sh\n   a\n- b\n   ```\n2. c', '<ol><li><pre sh>   a\n- b</></><li>c</></>'],
+        ['1. ```sh\n   a\nb\n2. c\n   ```', '<ol><li><pre sh>a</></></><p>b</><ol 2><li>c<pre text></></></>'],
+        ['1. ```sh\n   a\nb\n```', '<ol><li><pre sh>a</></></><p>b</><pre text></>'],
+        // A fence that says nothing may be what's left over of a block in a block: what comes after it is no code.
+        ['1. a\n   ```\n- Do NOT.\n   ```', '<ol><li>a<pre text></></></><ul><li>Do NOT.<pre text></></></>'],
+        ['1. a\n   ```\n   b\nDo NOT.\n   ```', '<ol><li>a<pre text>b</></></><p>Do NOT.\n   ```</>'],
         // The next item is no code of this one's.
         ['1. ```\n\n2. Next\n   ```', '<ol><li><pre text></></><li>Next<pre text></></></>'],
-        ['1. ```\n\n   a\nb\n   ```', '<ol><li><pre text>\na\nb</></></>'],
+        ['1. ```\n\n   a\nb\n   ```', '<ol><li><pre text>\na</></></><p>b\n   ```</>'],
         ['1. Run:\n   ```bash\n2. Do NOT run it.\n   ```\n   x\n   ```', '<ol><li>Run:<pre bash></></><li>Do NOT run it.<pre text>x</></></>'],
     ])
         assert.equal(drawn(text), expected, text);

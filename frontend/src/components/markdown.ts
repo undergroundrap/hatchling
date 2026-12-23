@@ -159,18 +159,23 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
                 near++;
             return near;
         };
+        // A fence with a word after it surely opens one. One without may be what's left over of a block in a block, with words after it.
+        const opens = !blank(info);
         const underNumber = listMark === '' ? numbered : /^\d/u.test(lines[at] ?? '');
         /** Whether the list may go on at `line`: a bullet doesn't go on one of numbers. */
-        const nextItem = (line: string): boolean => ITEM.test(line) && indentOf(line) < inside && (!underNumber || /^[ \t]*\d/u.test(line));
+        const nextItem = (line: string): boolean => ITEM.test(line) && indentOf(line) < inside && (!opens || !underNumber || /^[ \t]*\d/u.test(line));
+        /** The block up to `near`, set in by what all its lines are: any more is the code's. */
+        const upTo = (near: number): Block => {
+            const shared = lines.slice(at + 1, near).reduce((least, line) => blank(line) ? least : Math.min(least, indentOf(line)), indent);
+            return { ...block, indent: shared, end: near, next: near + 1 };
+        };
         let first = at + 1;
         while (first < lines.length && blank(lines[first] ?? ''))
             first++;
         if (indentOf(lines[first] ?? '') < inside && !nextItem(lines[first] ?? '')) {
             const near = nextFence(first);
-            // It's set in by what all its lines are: any more is the code's.
-            const shared = lines.slice(first, near).reduce((least, line) => blank(line) ? least : Math.min(least, indentOf(line)), indent);
             if (closes(near))
-                return { ...block, indent: shared, end: near, next: near + 1 };
+                return upTo(near);
         }
         for (let line = at + 1; line < lines.length && !(inside === 0 && unclosed.has(fence)); line++) {
             const said = lines[line] ?? '';
@@ -178,8 +183,8 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
                 return { ...block, end: line, next: line + 1 };
             if (inside > 0 && !blank(said) && indentOf(said) < inside) {
                 const near = nextFence(line);
-                const codes = closes(near) && indentOf(lines[near] ?? '') >= inside && !lines.slice(line, near).some(nextItem);
-                return codes ? { ...block, end: near, next: near + 1 } : { ...block, end: line, next: line };
+                const codes = opens && closes(near) && indentOf(lines[near] ?? '') >= inside && !lines.slice(line, near).some(nextItem);
+                return codes ? upTo(near) : { ...block, end: line, next: line };
             }
         }
         if (inside > 0 || (indent === 0 && fence.startsWith('`')))
