@@ -543,6 +543,12 @@ jobs:
           done
           [ "$(cat /var/lib/hatchling/ui.sock.token)" != "$token" ]
           [ "$(hatchling-host url)" = "http://127.0.0.1:7340/#hatchling-ui=$(cat /var/lib/hatchling/ui.sock.token)" ]
+          [ "$(hatchling-host url machine)" = "http://127.0.0.1:7340/machine.html#hatchling-operator=$(cat /var/lib/hatchling/operator.sock.token)" ]
+          # The host prints its addresses only to a terminal: the journal says
+          # where it serves, and holds neither.
+          sudo journalctl -u "hatchling-host@$USER.service" --no-pager > "$RUNNER_TEMP/host-journal.log"
+          grep -q "Hatchling's UI is served on port 7340\. " "$RUNNER_TEMP/host-journal.log"
+          if grep -Eq "hatchling-(ui|operator)=" "$RUNNER_TEMP/host-journal.log"; then exit 1; fi
           # The app's host runs as the owner, as a system service, confined.
           systemctl is-active --quiet "hatchling-host@$USER.service"
           [ "$(systemctl show "hatchling-host@$USER.service" -p User --value)" = "$USER" ]

@@ -4,7 +4,7 @@
 //! listener, then serve. Output goes through `io::Write`; the outcome is
 //! a returned [`ExitCode`].
 
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use hatchling_core::cli::{EX_USAGE, help_requested, render_help};
@@ -20,7 +20,10 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
     }
     match args {
         [] => {}
-        [url] if url == "url" => return print_url(program),
+        [url] if url == "url" => return print_url(program, Page::App),
+        [url, machine] if url == "url" && machine == "machine" => {
+            return print_url(program, Page::Machine);
+        }
         _ => {
             let _ = write!(std::io::stderr().lock(), "{}", help(program));
             return ExitCode::from(EX_USAGE);
@@ -43,15 +46,24 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
 pub fn help(program: &str) -> String {
     render_help(
         program,
-        "[url] | --help | -h",
-        "Serves Hatchling's UI on 127.0.0.1 and carries its channel to the broker's\nUI socket, message for message. It prints the address to open: the token in\nits fragment is what the broker asks of every UI connection, and a browser\nnever sends a fragment to a server. With the operator socket, it serves the\nMachine view too, at an address of its own. The host decides nothing; the\nbroker does.\n\nurl prints the address to open now. The broker makes a new token each time\nit starts, so after a restart an open app goes offline: open this address\ninstead. With no settings, it reads the installed broker's socket.",
+        "[url [machine]] | --help | -h",
+        "Serves Hatchling's UI on 127.0.0.1 and carries its channel to the broker's\nUI socket, message for message. To a terminal it prints the address to open:\nthe token in its fragment is what the broker asks of every UI connection, and\na browser never sends a fragment to a server. To a file, a pipe or a\nservice's log it says only which port it serves on. With the operator socket,\nit serves the Machine view too, at an address of its own. The host decides\nnothing; the broker does.\n\nurl prints the address to open now. The broker makes a new token each time\nit starts, so after a restart an open app goes offline: open this address\ninstead. With no settings, it reads the installed broker's socket.\n\nurl machine prints the Machine view's address in the same way.",
         crate::environment::ENVIRONMENT,
     )
 }
 
-/// Prints the UI's address with the broker's token now, or why it can't.
-fn print_url(program: &str) -> ExitCode {
-    match url(|key| std::env::var(key).ok()) {
+/// A page the host serves, each at an address with a token of its own.
+#[derive(Debug, Clone, Copy)]
+enum Page {
+    /// The app.
+    App,
+    /// The Machine view.
+    Machine,
+}
+
+/// Prints `page`'s address with the broker's token now, or why it can't.
+fn print_url(program: &str, page: Page) -> ExitCode {
+    match url(page, |key| std::env::var(key).ok()) {
         Ok(address) => {
             let _ = writeln!(std::io::stdout().lock(), "{address}");
             ExitCode::SUCCESS
@@ -63,11 +75,21 @@ fn print_url(program: &str) -> ExitCode {
     }
 }
 
-/// The UI's address with the broker's token now: the socket and port
+/// `page`'s address with the broker's token now: the socket and port
 /// `get` names, or the installed broker's socket and the default port.
-fn url(get: impl Fn(&str) -> Option<String>) -> Result<String, Error> {
-    let socket = get(crate::environment::HATCHLING_UI_SOCKET.name).map_or_else(
-        || std::path::PathBuf::from(INSTALLED_UI_SOCKET),
+fn url(page: Page, get: impl Fn(&str) -> Option<String>) -> Result<String, Error> {
+    let (key, installed) = match page {
+        Page::App => (
+            crate::environment::HATCHLING_UI_SOCKET.name,
+            INSTALLED_UI_SOCKET,
+        ),
+        Page::Machine => (
+            crate::environment::HATCHLING_OPERATOR_SOCKET.name,
+            INSTALLED_OPERATOR_SOCKET,
+        ),
+    };
+    let socket = get(key).map_or_else(
+        || std::path::PathBuf::from(installed),
         std::path::PathBuf::from,
     );
     let port = match get(crate::environment::HATCHLING_HOST_PORT.name) {
@@ -82,11 +104,49 @@ fn url(get: impl Fn(&str) -> Option<String>) -> Result<String, Error> {
                 reason: format!("must be the port the host serves on, not {raw:?}"),
             })?,
     };
-    Ok(address(port, &read_token(&socket, "HATCHLING_UI_SOCKET")?))
+    let token = read_token(&socket, key)?;
+    Ok(match page {
+        Page::App => address(port, &token),
+        Page::Machine => machine_address(port, &token),
+    })
 }
 
 /// Where `scripts/install.sh` has the broker put its UI socket.
 const INSTALLED_UI_SOCKET: &str = "/var/lib/hatchling/ui.sock";
+
+/// Where `scripts/install.sh` has the broker put its operator socket.
+const INSTALLED_OPERATOR_SOCKET: &str = "/var/lib/hatchling/operator.sock";
+
+/// What the host says as it starts to serve on `port`.
+///
+/// To a `terminal`, the addresses to open: the app's with `token`, and the
+/// Machine view's with the `operator`'s, when it serves that. To anything
+/// else, the port, and the command that prints each address.
+fn serving(port: u16, token: &str, operator: Option<&str>, terminal: bool) -> String {
+    let (app, machine) = if terminal {
+        (
+            format!("Hatchling's UI: open {}\n", address(port, token)),
+            operator.map(|operator| {
+                format!(
+                    "Hatchling's Machine view: open {}\n",
+                    machine_address(port, operator)
+                )
+            }),
+        )
+    } else {
+        (
+            format!(
+                "Hatchling's UI is served on port {port}. To print its address: hatchling-host url\n"
+            ),
+            operator.map(|_| {
+                String::from(
+                    "Hatchling's Machine view is too. To print its address: hatchling-host url machine\n",
+                )
+            }),
+        )
+    };
+    app + &machine.unwrap_or_default()
+}
 
 /// Reads the settings and the token, binds, says where to go, and serves.
 fn start() -> Result<std::convert::Infallible, Error> {
@@ -100,14 +160,8 @@ fn start() -> Result<std::convert::Infallible, Error> {
     let listener = bind(settings.port)?;
     let port = listener.local_addr()?.port();
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "Hatchling's UI: open {}", address(port, &token));
-    if let Some(operator) = operator {
-        let _ = writeln!(
-            out,
-            "Hatchling's Machine view: open {}",
-            machine_address(port, &operator)
-        );
-    }
+    let said = serving(port, &token, operator.as_deref(), out.is_terminal());
+    let _ = out.write_all(said.as_bytes());
     drop(out);
     serve(&listener, &settings)
 }
@@ -130,22 +184,22 @@ mod tests {
                 _ => None,
             }
         };
-        assert!(url(get(None)).is_err(), "no token yet");
+        assert!(url(Page::App, get(None)).is_err(), "no token yet");
         std::fs::write(crate::token_path(&socket), "first\n").unwrap();
         assert_eq!(
-            url(get(None)).unwrap(),
+            url(Page::App, get(None)).unwrap(),
             "http://127.0.0.1:7340/#hatchling-ui=first"
         );
         // A restart's new token, read again.
         std::fs::write(crate::token_path(&socket), "second\n").unwrap();
         assert_eq!(
-            url(get(Some("7400"))).unwrap(),
+            url(Page::App, get(Some("7400"))).unwrap(),
             "http://127.0.0.1:7400/#hatchling-ui=second"
         );
         for port in ["0", "x", "70000"] {
             assert!(
                 matches!(
-                    url(get(Some(port))),
+                    url(Page::App, get(Some(port))),
                     Err(Error::Invalid {
                         key: "HATCHLING_HOST_PORT",
                         ..
@@ -156,10 +210,73 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         // With no settings, the installed broker's socket.
-        let installed = url(|_| None).unwrap_err().to_string();
-        assert!(
-            installed.contains("/var/lib/hatchling/ui.sock.token"),
-            "{installed}"
+        for (page, token) in [
+            (Page::App, "/var/lib/hatchling/ui.sock.token"),
+            (Page::Machine, "/var/lib/hatchling/operator.sock.token"),
+        ] {
+            if std::path::Path::new(token).exists() {
+                continue;
+            }
+            let installed = url(page, |_| None).unwrap_err().to_string();
+            assert!(installed.contains(token), "{installed}");
+        }
+    }
+
+    /// The Machine view's address holds the operator's token, read from
+    /// the operator socket's own file, and never the app's.
+    #[test]
+    fn the_machine_views_url_holds_the_operators_token() {
+        let dir = std::env::temp_dir().join(format!("hatchling-host-both-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (app, operator) = (dir.join("ui.sock"), dir.join("operator.sock"));
+        std::fs::write(crate::token_path(&app), "apps\n").unwrap();
+        std::fs::write(crate::token_path(&operator), "operators\n").unwrap();
+        let get = |key: &str| match key {
+            "HATCHLING_UI_SOCKET" => Some(app.to_str().unwrap().to_owned()),
+            "HATCHLING_OPERATOR_SOCKET" => Some(operator.to_str().unwrap().to_owned()),
+            "HATCHLING_HOST_PORT" => Some(String::from("7400")),
+            _ => None,
+        };
+        assert_eq!(
+            url(Page::Machine, get).unwrap(),
+            "http://127.0.0.1:7400/machine.html#hatchling-operator=operators"
+        );
+        assert_eq!(
+            url(Page::App, get).unwrap(),
+            "http://127.0.0.1:7400/#hatchling-ui=apps"
+        );
+        // What's wrong names the Machine view's own setting.
+        std::fs::remove_file(crate::token_path(&operator)).unwrap();
+        assert!(matches!(
+            url(Page::Machine, get),
+            Err(Error::Invalid {
+                key: "HATCHLING_OPERATOR_SOCKET",
+                ..
+            })
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The host prints its address with the token only to a terminal.
+    #[test]
+    fn the_addresses_go_only_to_a_terminal() {
+        assert_eq!(
+            serving(7400, "apps", Some("operators"), true),
+            "Hatchling's UI: open http://127.0.0.1:7400/#hatchling-ui=apps\n\
+             Hatchling's Machine view: open http://127.0.0.1:7400/machine.html#hatchling-operator=operators\n"
+        );
+        assert_eq!(
+            serving(7400, "apps", None, true),
+            "Hatchling's UI: open http://127.0.0.1:7400/#hatchling-ui=apps\n"
+        );
+        assert_eq!(
+            serving(7400, "apps", Some("operators"), false),
+            "Hatchling's UI is served on port 7400. To print its address: hatchling-host url\n\
+             Hatchling's Machine view is too. To print its address: hatchling-host url machine\n"
+        );
+        assert_eq!(
+            serving(7400, "apps", None, false),
+            "Hatchling's UI is served on port 7400. To print its address: hatchling-host url\n"
         );
     }
 
@@ -183,7 +300,23 @@ mod tests {
                 ExitCode::FAILURE
             }
         );
-        for misuse in [&["serve"][..], &["url", "now"], &["URL"]] {
+        let installed = crate::token_path(std::path::Path::new(INSTALLED_OPERATOR_SOCKET)).exists();
+        assert_eq!(
+            main("hatchling-host", &args(&["url", "machine"])),
+            if installed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        );
+        for misuse in [
+            &["serve"][..],
+            &["url", "now"],
+            &["URL"],
+            &["machine"],
+            &["now", "machine"],
+            &["url", "machine", "now"],
+        ] {
             assert_eq!(
                 main("hatchling-host", &args(misuse)),
                 ExitCode::from(EX_USAGE),
@@ -195,7 +328,7 @@ mod tests {
     #[test]
     fn help_names_every_setting_and_the_usage() {
         let text = help("hatchling-host");
-        assert!(text.starts_with("Usage: hatchling-host [url] | --help | -h\n"));
+        assert!(text.starts_with("Usage: hatchling-host [url [machine]] | --help | -h\n"));
         for variable in crate::environment::ENVIRONMENT {
             assert!(text.contains(variable.name), "{}", variable.name);
         }
