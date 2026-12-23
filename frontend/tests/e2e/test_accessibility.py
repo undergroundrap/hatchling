@@ -105,7 +105,7 @@ GENERAL = CONNECTED + """
         usage: { kind: 'read', usage: { counted: true, days: Array.from({ length: 7 }, (_, place) => day(place)), models: [], limits: { daily: 500000, monthly: null, dailySpend: null, monthlySpend: 100000000 }, spent, pricesOf: '2026-12-01', limitsUnread: false, spentUnread: false } } };
     window.__asked = [];
     const port = name => ({ current: () => general[name], refresh: async () => { window.__asked.push(name); } });
-    app.adapter.model = { ...port('model'), choose: async chosen => { window.__asked.push(chosen); general.model = { kind: 'read', model: { ...served, chosen } }; return { ok: true, message: 'Done.' }; } };
+    app.adapter.model = { ...port('model'), check: async () => general.model, choose: async chosen => { window.__asked.push(chosen); general.model = { kind: 'read', model: { ...served, chosen } }; return { ok: true, message: 'Done.' }; } };
     app.adapter.usage = { ...port('usage'), context: () => null };
     Object.assign(app.adapter.setup, port('setup'));
     if (general.setup.kind === 'read')
@@ -114,6 +114,8 @@ GENERAL = CONNECTED + """
     app.adapter.memoryDetails = { newest: () => null, of: () => undefined, mode: () => general.mode, listed: () => general.listed, refused: () => general.refused, loop: () => ({ kind: 'off' }), opened: async () => {}, retry: async () => { window.__asked.push('memory'); } };
     const refuse = refused => { const failed = { kind: 'failed', detail: 'It may not be read.', refused }; Object.assign(general, { mode: 'unread', listed: 'failed', refused, model: failed, setup: failed, usage: failed }); };
 """
+# The buttons that change the model: whether each can't be pressed, its box, and what it says.
+BUTTONS = "() => ['use-this-model', 'model-refresh', 'model-as-set-up', 'think-this-way', 'think-as-set-up', 'switch-to-other'].map(id => { const button = document.getElementById(id), box = button.getBoundingClientRect(); return [id, button.ariaDisabled === 'true', box.width, box.height, button.innerText]; })"
 # What waits for the owner, and what happened: a stand-in's, by the names the app gives them.
 WAITS = CONNECTED + """
     const at = hours => new Date(Date.now() - hours * 3600000).toISOString();
@@ -253,6 +255,9 @@ STATES = {
     'connected, general, no model yet, and others set up': GENERAL + "general.model = { kind: 'read', model: { ...served, endpoint: null, configured: null, available: null, size: null, servers: [{ label: 'first', endpoint: null, name: null }, served.servers[1]] } }; app.openSettings('general');",
     # Back to a long name with nowhere to break, one chosen from the list, and one to switch to: longer than the card is wide.
     'connected, general, long names': GENERAL + "const long = 'hf.co/some_organisation_with_a_long_name/AnExtremelyLongModelNameWithNowhereToBreakIt_Instruct_GGUF:Q4_K_M'; general.model = { kind: 'read', model: { ...served, configured: long, chosen: long.replace('Q4', 'Q8'), available: [long, long.replace('Q4', 'Q8')], reasoningChosen: 'high', servers: [served.servers[0], { ...served.servers[1], name: long }] } }; app.openSettings('general');",
+    # A choice held on its way; and one that couldn't be sent, beside one left from another model.
+    'connected, general, a choice on its way': GENERAL + "general.model = { kind: 'read', model: { ...served, chosen: 'qwen3.5:9b', reasoningChosen: 'high' } }; app.adapter.model.check = () => new Promise(resolve => { window.__answer = () => resolve(general.model); }); app.openSettings('general'); window.__before = (" + BUTTONS + ")(); choose('field-model', 'gemma4:12b'); return (async () => { for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame); document.querySelector('#use-this-model').focus(); document.querySelector('#use-this-model').click(); for (let frame = 0; frame < 120 && !document.querySelector('.waiting-label'); frame++) await new Promise(requestAnimationFrame); })();",
+    'connected, general, a choice not sent': GENERAL + "app.openSettings('general'); choose('field-reasoning', 'high'); general.model = { kind: 'read', model: { ...served, chosen: 'qwen3.5:9b' } }; app.adapter.model.check = async () => ({ kind: 'failed', detail: 'No.' }); void app.run({ type: 'settings.telemetry', value: false }, true); return (async () => { const drawn = async id => { for (let frame = 0; frame < 120 && !document.querySelector(id); frame++) await new Promise(requestAnimationFrame); }; await drawn('.choice-said'); choose('field-model', 'gemma4:12b'); document.querySelector('#use-this-model').click(); await drawn('#use-this-model-unsent'); })();",
     'connected, general, security keys, not read': GENERAL + "refuse('could-not'); app.openSettings('general'); document.querySelector('#open-vault-keys').click();",
     'connected, general, not connected any more': GENERAL + LOST + "app.openSettings('general');",
     'connected, general, never read and not connected': GENERAL + LOST + "refuse(undefined); app.openSettings('general');",
@@ -1497,7 +1502,7 @@ class AccessibilityTests(unittest.TestCase):
         # The page hasn't been told: only the reading before it's sent says so.
         self.page.evaluate("""() => {
             const general = window.__general;
-            window.__app.adapter.model.refresh = async () => { general.model = { kind: 'read', model: { ...general.model.model, endpoint: 'https://openrouter.ai/api/v1', server: 'other' } }; };
+            window.__app.adapter.model.check = async () => general.model = { kind: 'read', model: { ...general.model.model, endpoint: 'https://openrouter.ai/api/v1', server: 'other' } };
             document.querySelector('#use-this-model').focus();
         }""")
         self.page.keyboard.press('Enter')
@@ -1505,6 +1510,29 @@ class AccessibilityTests(unittest.TestCase):
         self.assertIn('Nothing was sent: the model or its server was changed somewhere else.', self.page.locator('.toast').last.text_content())
         self.assertEqual(self.page.evaluate("() => window.__asked.filter(each => each === 'qwen3.5:9b')"), [])
         self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'use-this-model')
+
+    def test_one_change_to_the_model_at_a_time(self):
+        for width, height in ((1280, 900), (390, 812)):
+            self.open(width, height)
+            self.reach('connected, general, a choice on its way', width > 800)
+            before, now = self.page.evaluate('() => window.__before'), self.page.evaluate(BUTTONS)
+            self.assertTrue(all(is_quiet for _, is_quiet, *_ in now), now)
+            self.assertEqual([button[4].strip() for button in now], ['Checking…', *(button[4].strip() for button in before[1:])])
+            # Each keeps its box, and the keyboard stays on the one that was pressed.
+            self.assertEqual([button[2:4] for button in now], [button[2:4] for button in before])
+            self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'use-this-model')
+            self.page.keyboard.press('Enter')
+            self.page.locator('#switch-to-other').click(force=True)
+            self.assertEqual(self.page.locator('dialog.confirm-dialog').count(), 0)
+            self.page.evaluate('() => window.__answer()')
+            self.page.wait_for_function("() => document.querySelector('#model-refresh').ariaDisabled === null")
+            self.assertEqual(self.page.evaluate("() => window.__asked.filter(each => each === 'gemma4:12b' || each === null).length"), 1)
+            # One that couldn't be sent leaves the card, the choice and the keyboard, and says why beside the button.
+            self.reach('connected, general, a choice not sent', width > 800)
+            self.assertEqual(self.page.evaluate("""() => {
+                const button = document.querySelector('#use-this-model'), note = document.querySelector('#use-this-model-unsent'), form = button.form.getBoundingClientRect(), box = note.getBoundingClientRect();
+                return [document.querySelector('#field-model').value, button.getAttribute('aria-describedby'), note.textContent.startsWith('Nothing was sent'), box.top >= button.getBoundingClientRect().bottom && box.top - button.getBoundingClientRect().bottom < 20 && box.width === form.width];
+            }"""), ['gemma4:12b', 'use-this-model-unsent', True, True])
 
     def test_the_keyboard_stays_near_a_field_that_goes(self):
         self.open(1280, 900)
@@ -1595,7 +1623,7 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_general_on_a_phone_is_for_fingers(self):
         self.open(390, 812)
-        for state in ('all of it read', 'what a level and being away mean', 'chosen and not applied', 'none of it may be read', 'no model yet', 'no model yet, and others set up', 'long names', 'not connected any more', 'adding a model', 'security keys', 'security keys, not read', 'usage and limits'):
+        for state in ('all of it read', 'what a level and being away mean', 'chosen and not applied', 'none of it may be read', 'no model yet', 'no model yet, and others set up', 'long names', 'a choice on its way', 'a choice not sent', 'not connected any more', 'adding a model', 'security keys', 'security keys, not read', 'usage and limits'):
             self.reach(f'connected, general, {state}', False)
             self.assertEqual(self.page.evaluate(SMALL), [], state)
             self.assertEqual(self.page.evaluate("() => { const pane = document.querySelector('.settings-pane'); return [pane.scrollWidth - pane.clientWidth, document.documentElement.scrollWidth - innerWidth]; }"), [0, 0], state)

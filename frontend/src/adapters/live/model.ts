@@ -68,14 +68,24 @@ export class LiveModel implements ModelPort {
         return this.#state;
     }
     async refresh(): Promise<void> {
+        this.#state = await this.#read();
+        this.#changed();
+    }
+    async check(): Promise<ModelState> {
+        const read = await this.#read();
+        if (read.kind === 'read') {
+            this.#state = read;
+            this.#changed();
+        }
+        return read;
+    }
+    async #read(): Promise<ModelState> {
         const reply = await this.#client.request(this.#nextId(), { action: 'read_model' });
         if (reply.kind !== 'answered')
-            this.#state = { kind: 'failed', detail: reply.detail };
-        else if (reply.result.result === 'model')
-            this.#state = { kind: 'read', model: modelOf(reply.result.model) };
-        else
-            this.#state = reply.result.result === 'refused' ? { kind: 'failed', detail: REFUSED, refused: refusalOf(reply.result.reason) } : { kind: 'failed', detail: UNEXPECTED };
-        this.#changed();
+            return { kind: 'failed', detail: reply.detail };
+        if (reply.result.result === 'model')
+            return { kind: 'read', model: modelOf(reply.result.model) };
+        return reply.result.result === 'refused' ? { kind: 'failed', detail: REFUSED, refused: refusalOf(reply.result.reason) } : { kind: 'failed', detail: UNEXPECTED };
     }
     async choose(name: string | null): Promise<CommandResult> {
         const reply = await this.#client.request(this.#nextId(), { action: 'set_model', ...(name === null ? {} : { name }) });

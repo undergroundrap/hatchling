@@ -70,6 +70,7 @@ test('what opens the vault is said alike everywhere: the keys, and only backup c
         [keyed, '2 security keys open your vault, with 10 backup codes to fall back on.'],
         [{ ...keyed, keys: 1, codes: 1 }, '1 security key opens your vault, with 1 backup code to fall back on.'],
         [{ ...keyed, codes: 0 }, '2 security keys open your vault, and no backup codes are left.'],
+        [{ ...keyed, codes: 0, codesUnconfirmed: true }, '2 security keys open your vault, and no backup codes are left.'],
         [{ ...keyed, codesUnconfirmed: true }, '2 security keys open your vault, but your backup codes were never confirmed saved.'],
     ];
     for (const [setup, said] of cases) {
@@ -77,9 +78,11 @@ test('what opens the vault is said alike everywhere: the keys, and only backup c
         if (step('vault', setup).status === 'next')
             assert.equal(step('vault', setup).said, `${said} Run setup again for a fresh set.`, 'as the checklist does');
     }
-    // With an app's codes, why a stolen disk still opens it is what makes them, and backup codes are said when there are any.
-    assert.equal(vaultOpens({ ...bare, tier: 'totp' }), 'A code from your authenticator app opens your vault. What makes those codes is on the same disk, so a stolen disk still opens it.');
-    assert.match(vaultOpens({ ...bare, tier: 'totp', codes: 3 }), /opens your vault, with 3 backup codes to fall back on\. What makes/u);
+    // An app's codes come with a set of backup codes, so none is one that's spent; and why a stolen disk still opens the vault is said, in the checklist too.
+    for (const codes of [0, 3])
+        assert.equal(step('vault', { ...bare, tier: 'totp', codes }).said, vaultOpens({ ...bare, tier: 'totp', codes }));
+    assert.equal(vaultOpens({ ...bare, tier: 'totp' }), 'A code from your authenticator app opens your vault, and no backup codes are left. What makes the app’s codes is on the same disk, so a stolen disk still opens it.');
+    assert.match(vaultOpens({ ...bare, tier: 'totp', codes: 3 }), /opens your vault, with 3 backup codes to fall back on\. What makes the app’s codes/u);
     assert.match(vaultOpens(bare), /^None protects your vault.*a stolen disk opens it\.$/u);
 });
 test('a backup is done once there is one, and says when', () => {

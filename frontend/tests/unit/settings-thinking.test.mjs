@@ -51,6 +51,7 @@ function section(model, yes = true) {
     const port = {
         current: () => ({ kind: 'read', model }),
         refresh: () => Promise.resolve(),
+        check: () => Promise.resolve({ kind: 'read', model }),
         choose: () => Promise.resolve({ ok: true, message: '' }),
         switchServer: (server, endpoint) => { switched.push([server, endpoint]); return Promise.resolve({ ok: true, message: 'Switched.' }); },
         chooseReasoning: (reasoning) => { sent.push(reasoning); return Promise.resolve({ ok: true, message: 'Done.' }); },
@@ -131,9 +132,10 @@ test('every other server the operator set up is offered by name, each switch ask
     // A name two servers share is told apart by the server's own.
     assert.deepEqual(buttons.map(text), ['Switch to qwen3.5:9b', 'Switch to gpt-x (openai)', 'Switch to another model']);
     assert.match(text(root), /qwen3\.5:9b, on this machine\./);
-    for (const each of buttons)
+    for (const each of buttons) {
         each.fire('click');
-    await new Promise(resolve => setImmediate(resolve));
+        await new Promise(resolve => setImmediate(resolve));
+    }
     assert.deepEqual(asked, ['Switch to qwen3.5:9b, on this machine?', 'Send your words to api.openai.com?', 'Send your words to its server?']);
     // Each to where its ask said the words go.
     assert.deepEqual(switched, [['first', 'http://localhost:11434/v1'], ['openai', 'https://api.openai.com/v1'], ['spare', null]]);

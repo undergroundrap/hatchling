@@ -26,7 +26,7 @@ test('the page says only what is true of this install', () => {
     assert.equal(keyed({}), 'On this install, 2 security keys open your vault, with 8 backup codes to fall back on.');
     assert.equal(keyed({ keys: 1, codes: 0 }), 'On this install, 1 security key opens your vault, and no backup codes are left.');
     assert.match(keyed({ codesUnconfirmed: true }), /backup codes were never confirmed saved\.$/u);
-    assert.equal(onThisInstall(read('totp')), 'On this install, a code from your authenticator app opens your vault. What makes those codes is on the same disk, so a stolen disk still opens it.');
+    assert.equal(onThisInstall(read('totp')), 'On this install, a code from your authenticator app opens your vault, and no backup codes are left. What makes the app’s codes is on the same disk, so a stolen disk still opens it.');
     assert.match(onThisInstall(read('file')), /same disk.*Protect your vault/u);
     assert.doesNotMatch(onThisInstall(read('file')), /security key/u);
     for (const unknown of [undefined, { kind: 'unread' }, { kind: 'failed', detail: 'x' }]) {

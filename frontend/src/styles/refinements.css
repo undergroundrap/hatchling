@@ -319,12 +319,35 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     min-width: calc(64px * var(--ui-scale, 1));
 }
 
-/* Nothing else is chosen, so there's nothing to do. */
-.settings-group :is(.model-choice, .away-choice) .button[aria-disabled='true'] {
+/* Nothing else is chosen, so there's nothing to do; or something is on its way, so there's nothing to do yet. */
+.settings-group :is(.model-choice, .away-choice, .model-foot, .model-server) .button[aria-disabled='true'] {
     background: transparent;
     box-shadow: none;
     color: var(--muted-on-card);
     opacity: 1;
+}
+
+/* What's happening is said in the room the button's own words take. */
+.waiting-label {
+    display: grid;
+}
+
+.waiting-label > span {
+    grid-area: 1 / 1;
+}
+
+.waiting-label > [aria-hidden] {
+    visibility: hidden;
+}
+
+/* Beside a button: why nothing was sent, or what was chosen before and never applied. */
+.choice-said {
+    grid-column: 1 / -1;
+    flex: 1 0 100%;
+    margin: 0;
+    font-size: calc(12px * var(--ui-scale, 1));
+    line-height: calc(17px * var(--ui-scale, 1));
+    color: var(--text);
 }
 
 .model-foot {

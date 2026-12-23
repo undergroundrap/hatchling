@@ -311,7 +311,7 @@ test('the privacy note is true of the model in use and the vault’s protection'
     all(root, element => element.tagName === 'button' && text(element) === 'Learn more')[0].fire('click');
     const [note] = made.dialogs;
     assert.equal(note.title, 'Your privacy');
-    assert.match(text(note.content), /Your model is on this machine\..*a code from your authenticator app opens your vault\. What makes those codes is on the same disk, so a stolen disk still opens it/u);
+    assert.match(text(note.content), /Your model is on this machine\..*a code from your authenticator app opens your vault, and no backup codes are left\. What makes the app’s codes is on the same disk, so a stolen disk still opens it/u);
     all(note.content, element => element.tagName === 'button')[0].fire('click');
     assert.deepEqual(made.went, [['closed'], ['settings', 'security']]);
 });

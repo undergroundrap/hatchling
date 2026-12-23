@@ -6,9 +6,10 @@ import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, menu } from '../../components/ui.js';
-import type { CommandResult, IconName } from '../../protocol/models.js';
+import type { IconName } from '../../protocol/models.js';
 import { onThisMachine, REASONING, THINKING, whereShort } from '../../session/model.js';
 import type { ModelPort, ModelView, Reasoning } from '../../session/model.js';
+import { askForModel, askToSwitch, askToThink } from '../settings/model-asking.js';
 import { inUse, otherServersOf, serverTitle, switchAsk, thinkingLabel } from '../settings/model.js';
 /** The levels the menu offers; Settings has every one. */
 const OFFERED: readonly Reasoning[] = ['provider-default', 'disabled', 'low', 'medium', 'high'];
@@ -41,24 +42,23 @@ export function chipTitle(model: ModelView, name: string, answered: string | nul
 }
 /** The menu's rows: the server's models, the other servers, how hard the model thinks, and Settings. */
 export function chipChoices(ctx: AppContext, port: ModelPort, model: ModelView, name: string): ChipChoice[] {
-    const said = (result: CommandResult): void => {
-        ctx.toast(result.message, !result.ok);
-        ctx.render();
-    };
+    // As Settings sends them: one at a time, and only for the server and model the menu shows.
+    const from = { button: 'model-menu', beside: false };
+    const said = (): void => { ctx.render(); };
     const listed = model.available ?? [];
     const models = (listed.includes(name) ? listed : [name, ...listed]).map((id): ChipChoice => ({ label: id, icon: 'check', checked: id === name, action: () => {
             if (id !== name)
-                void port.choose(id === model.configured ? null : id).then(said);
+                void askForModel(ctx, port, model, id, from).then(said);
         } }));
     const servers = otherServersOf(model).map((server): ChipChoice => ({ label: `${serverTitle(model, server)}, ${whereShort(server.endpoint)}`, icon: onThisMachine(server.endpoint) ? 'laptop' : 'globe', action: () => {
             const ask = switchAsk(server);
             // To the server where the dialog said the words go, and only there.
-            ctx.dialogs.confirm(ask.title, ask.description, () => { void port.switchServer(server.label, server.endpoint).then(said); }, { label: 'Switch' });
+            ctx.dialogs.confirm(ask.title, ask.description, () => { void askToSwitch(ctx, port, server.label, server.endpoint, from).then(said); }, { label: 'Switch' });
         } }));
     const level = thinks(model);
     const levels = model.endpoint === null ? [] : REASONING.filter(each => OFFERED.includes(each) || each === level).map((each): ChipChoice => ({ label: thinkingLabel(each), icon: 'check', checked: each === level, action: () => {
             if (each !== level)
-                void port.chooseReasoning(each === model.reasoningConfigured ? null : each).then(said);
+                void askToThink(ctx, port, model, each, from).then(said);
         } }));
     const group = (heading: string, rows: readonly ChipChoice[]): ChipChoice[] => rows.map((row, index) => index === 0 ? { ...row, heading, separatorBefore: true } : row);
     return [...group('Model', models), ...group('Switch to', servers), ...group('Thinking', levels), { label: 'Model settings', icon: 'settings', separatorBefore: true, action: () => ctx.openSettings('general') }];

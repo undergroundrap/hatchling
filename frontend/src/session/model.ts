@@ -71,6 +71,8 @@ export interface ModelPort {
     current(): ModelState;
     /** Read it again from the broker: the server's list, and the model's window and fit. */
     refresh(): Promise<void>;
+    /** Read it again before a choice is sent, and say what came: what was read before stays when it can't be. */
+    check(): Promise<ModelState>;
     /** Use `name` from the next run on; null goes back to the installed model. */
     choose(name: string | null): Promise<CommandResult>;
     /** Switch to the server the operator set up named `server`, `first` back to the first (WO-066); `endpoint` is where the owner was told it answers, and the broker refuses a server that has moved since. */

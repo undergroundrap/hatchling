@@ -6,13 +6,13 @@
 // words will go.
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
-import { button, field, selectField } from '../../components/ui.js';
+import { field, selectField } from '../../components/ui.js';
 import { hostOf, onThisMachine, REASONING, THINKING, whereShort, whoAnswers } from '../../session/model.js';
-import { applied, chosenIn, choiceForm } from './choice.js';
-import type { Choice, Unapplied } from './choice.js';
+import { applied, buttonWords, chosenIn, choiceForm, quieten, unsentBeside } from './choice.js';
+import type { Choice, Unapplied, Waiting } from './choice.js';
 import { NOT_READ } from './general-standing.js';
 import { addressLine } from './live-data.js';
-import type { CommandResult } from '../../protocol/models.js';
+import { askForModel, askToSwitch, askToThink, modelAsked, modelUnsent } from './model-asking.js';
 import type { ModelPort, ModelServerView, ModelView, Reasoning } from '../../session/model.js';
 /** The model runs call: the owner's choice, else the installed one. */
 export function inUse(model: ModelView): string | null {
@@ -65,40 +65,42 @@ export function thinkingLabel(reasoning: Reasoning): string {
 export function reasoningOf(value: string): Reasoning | null {
     return REASONING.find(reasoning => reasoning === value) ?? null;
 }
-/** Ports with a choice on its way: a second press sends nothing. */
-const asking = new WeakSet<ModelPort>();
-/**
- * Sends a choice with `send` if Hatchling still has what `about` picks of the
- * model as it was `shown`: a choice names no server, so it's read again first,
- * and when it was changed somewhere else nothing is sent. Whether it was taken.
- */
-async function sendChoice(ctx: AppContext, port: ModelPort, shown: ModelView, about: (model: ModelView) => readonly (string | null)[], send: (now: ModelView) => Promise<CommandResult>): Promise<boolean> {
-    if (asking.has(port))
-        return false;
-    asking.add(port);
-    try {
-        await port.refresh();
-        const state = port.current();
-        const said = (model: ModelView): string => JSON.stringify([model.server, model.endpoint, ...about(model)]);
-        const result = state.kind !== 'read'
-            ? { ok: false, message: `Nothing was sent: Hatchling couldn’t say which model it uses now.${state.kind === 'failed' ? ` ${state.detail}` : ''}` }
-            : said(state.model) === said(shown)
-                ? await send(state.model)
-                : { ok: false, message: 'Nothing was sent: the model or its server was changed somewhere else. Settings shows how it is now.' };
-        ctx.toast(result.message, !result.ok);
-        return result.ok;
-    }
-    finally {
-        asking.delete(port);
-    }
+/** What the Model card's `button` waits for: while one change to the model is on its way, none of them can be pressed. */
+function waitingOf(port: ModelPort, button: string): Waiting | null {
+    const asked = modelAsked(port);
+    if (asked === null)
+        return null;
+    if (asked.button !== button)
+        return { said: 'Another change to your model is on its way. This can be pressed once it’s done.', now: null };
+    return asked.step === 'checking'
+        ? { said: 'Checking that the model and its server are still as they’re shown, before your choice is sent.', now: 'Checking…' }
+        : { said: 'Your choice is sent. Waiting for Hatchling’s answer.', now: 'Sending…' };
+}
+/** One of the Model card's other buttons, which waits with the rest, and why its last press sent nothing. */
+function cardButton(port: ModelPort, id: string, label: string, pressed: () => void, variant?: 'link'): readonly [
+    HTMLElement,
+    ...HTMLElement[]
+] {
+    const waiting = waitingOf(port, id);
+    const made = h('button', { type: 'button', class: `button ${variant ?? 'secondary'}`, id }, buttonWords(label, waiting));
+    quieten(made, waiting?.said ?? null);
+    made.addEventListener('click', () => {
+        if (waiting === null)
+            pressed();
+    });
+    return [made, ...unsentBeside(made, modelUnsent(port, id))];
+}
+/** Reads the model again. */
+function refreshButton(port: ModelPort, refresh: () => void): HTMLElement {
+    return cardButton(port, 'model-refresh', 'Refresh', () => { void port.refresh().then(refresh); })[0];
 }
 /** How hard the model in use thinks, and the owner's choice of it, for this model alone. */
 function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void, unapplied: Unapplied): HTMLElement {
     const current = model.reasoningChosen ?? model.reasoningConfigured;
     const choice: Choice = { key: `thinking ${model.server ?? ''} ${model.endpoint ?? ''} ${inUse(model) ?? ''}`, current, unapplied };
     const value = chosenIn(choice, REASONING);
-    const choose = (reasoning: Reasoning | null, chosen = unapplied.get(choice.key) ?? ''): void => {
-        void sendChoice(ctx, port, model, now => [inUse(now), now.reasoningConfigured], () => port.chooseReasoning(reasoning)).then((isTaken) => {
+    const choose = (button: string, reasoning: Reasoning | null, chosen = unapplied.get(choice.key) ?? ''): void => {
+        void askToThink(ctx, port, model, reasoning, { button, beside: true }).then((isTaken) => {
             if (isTaken)
                 applied(choice, chosen);
             refresh();
@@ -107,17 +109,19 @@ function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: (
     const form = choiceForm(choice, {
         className: 'model-choice', label: 'Choose how hard the model thinks', button: 'Think this way', id: 'think-this-way',
         name: 'reasoning', value, field: selectField('How hard it thinks', 'reasoning', REASONING.map(reasoning => ({ value: reasoning, label: thinkingLabel(reasoning) })), value),
-        isSet: 'It thinks this way already. Choose another first.',
+        isSet: 'It thinks this way already. Choose another first.', waiting: waitingOf(port, 'think-this-way'), unsent: modelUnsent(port, 'think-this-way'),
+        left: { of: 'thinking ', says: was => `You’d chosen “${thinkingLabel(reasoningOf(was) ?? 'provider-default')}” for another model. It wasn’t applied.` },
         apply: (chosen) => {
             const reasoning = reasoningOf(chosen);
             if (reasoning === null)
                 ctx.toast('Choose how hard the model thinks.', true);
             else
-                choose(reasoning === model.reasoningConfigured ? null : reasoning, chosen);
+                choose('think-this-way', reasoning, chosen);
         },
     });
-    const back = model.reasoningChosen === null ? [] : [h('div', { class: 'feed-prompt-actions' }, button('Back to Hatchling’s setting', () => choose(null), { variant: 'link' }))];
-    return h('div', { class: 'model-thinking' }, form, h('div', { class: 'model-foot' }, h('div', { class: 'model-hint' }, h('p', {}, thinkingLine(model)), h('details', { class: 'more-said', id: 'level-says' }, h('summary', {}, 'What a level changes'), h('p', {}, THINKING_NOTE))), ...back));
+    const [back, ...backUnsent] = cardButton(port, 'think-as-set-up', 'Back to Hatchling’s setting', () => choose('think-as-set-up', null), 'link');
+    const goBack = model.reasoningChosen === null ? [] : [h('div', { class: 'feed-prompt-actions' }, back), ...backUnsent];
+    return h('div', { class: 'model-thinking' }, form, h('div', { class: 'model-foot' }, h('div', { class: 'model-hint' }, h('p', {}, thinkingLine(model)), h('details', { class: 'more-said', id: 'level-says' }, h('summary', {}, 'What a level changes'), h('p', {}, THINKING_NOTE))), ...goBack));
 }
 /** What switching to `other` asks the owner first: a title, and what changes. */
 export function switchAsk(other: ModelServerView): {
@@ -150,12 +154,10 @@ function otherServers(ctx: AppContext, port: ModelPort, model: ModelView, refres
     const titleOf = (server: ModelServerView): string => serverTitle(model, server);
     const rows = otherServersOf(model).map((server) => {
         const ask = switchAsk(server);
-        return h('div', { class: 'model-server' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), button(`Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
+        const id = `switch-to-${server.label}`;
+        return h('div', { class: 'model-server' }, h('p', {}, `${titleOf(server)}, ${whereShort(server.endpoint)}.`), ...cardButton(port, id, `Switch to ${titleOf(server)}`, () => ctx.dialogs.confirm(ask.title, ask.description, () => {
             // To the server where the dialog said the words go, and only there.
-            void port.switchServer(server.label, server.endpoint).then((result) => {
-                ctx.toast(result.message, !result.ok);
-                refresh();
-            });
+            void askToSwitch(ctx, port, server.label, server.endpoint, { button: id, beside: true }).then(refresh);
         }, { label: 'Switch' })));
     });
     return h('div', { class: 'model-switch' }, h('p', { class: 'model-facts' }, 'Also set up. You don’t have to pick one for good: switch whenever the work calls for it.'), ...rows);
@@ -170,13 +172,14 @@ function chooser(ctx: AppContext, port: ModelPort, model: ModelView, refresh: ()
     return choiceForm(choice, {
         className: 'model-choice', label: 'Choose the model', button: 'Use this model', id: 'use-this-model',
         name: 'model', value, field: isListed ? selectField('Change the model', 'model', options, value) : field('Change the model', 'model', value, { placeholder: 'The model’s id on its server' }),
-        isSet: 'It uses this model already. Choose another first.',
+        isSet: 'It uses this model already. Choose another first.', waiting: waitingOf(port, 'use-this-model'), unsent: modelUnsent(port, 'use-this-model'),
+        left: { of: 'model ', says: was => `You’d chosen ${was} on another server. It wasn’t applied.` },
         apply: (name) => {
             if (name === '') {
                 ctx.toast('Choose a model, or type its id on the server.', true);
                 return;
             }
-            void sendChoice(ctx, port, model, () => [], now => port.choose(name === now.configured ? null : name)).then((isTaken) => {
+            void askForModel(ctx, port, model, name, { button: 'use-this-model', beside: true }).then((isTaken) => {
                 if (isTaken)
                     applied(choice, name);
                 refresh();
@@ -198,7 +201,7 @@ export function liveModel(ctx: AppContext, refresh: () => void, quiet = false, u
     else if (state.model.endpoint === null) {
         // No server to ask, so nothing to choose from: the commands over this section help, and any other server that's set up.
         const isAlone = otherServersOf(state.model).length === 0;
-        group.append(h('span', { class: 'row-title' }, 'No model is set'), h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, isAlone ? 'Set one up with a command above, then refresh.' : 'Switch to one below, or set one up with a command above, then refresh.'), h('div', { class: 'feed-prompt-actions' }, button('Refresh', () => { void port.refresh().then(refresh); }))), ...(isAlone ? [] : [otherServers(ctx, port, state.model, refresh)]));
+        group.append(h('span', { class: 'row-title' }, 'No model is set'), h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, isAlone ? 'Set one up with a command above, then refresh.' : 'Switch to one below, or set one up with a command above, then refresh.'), h('div', { class: 'feed-prompt-actions' }, refreshButton(port, refresh))), ...(isAlone ? [] : [otherServers(ctx, port, state.model, refresh)]));
     }
     else {
         const model = state.model;
@@ -208,17 +211,21 @@ export function liveModel(ctx: AppContext, refresh: () => void, quiet = false, u
         const hint = h('p', { class: 'model-hint' }, model.available === null
             ? 'Its server doesn’t list its models here: type the id it gives the model.'
             : 'These are the models on its server. To add one, fetch it there (for Ollama, ollama pull), then refresh.');
-        const actions = h('div', { class: 'feed-prompt-actions' }, button('Refresh', () => { void port.refresh().then(refresh); }));
-        if (model.chosen !== null && model.configured !== null)
-            actions.append(button(`Back to ${model.configured}`, () => {
+        const actions = h('div', { class: 'feed-prompt-actions' }, refreshButton(port, refresh));
+        const backUnsent: HTMLElement[] = [];
+        if (model.chosen !== null && model.configured !== null) {
+            const [back, ...said] = cardButton(port, 'model-as-set-up', `Back to ${model.configured}`, () => {
                 const chosen = unapplied.get(choice.key) ?? '';
-                void sendChoice(ctx, port, model, now => [now.configured], () => port.choose(null)).then((isTaken) => {
+                void askForModel(ctx, port, model, null, { button: 'model-as-set-up', beside: true }).then((isTaken) => {
                     if (isTaken)
                         applied(choice, chosen);
                     refresh();
                 });
-            }, { variant: 'link' }));
-        group.append(h('div', { class: 'model-foot' }, hint, actions));
+            }, 'link');
+            actions.append(back);
+            backUnsent.push(...said);
+        }
+        group.append(h('div', { class: 'model-foot' }, hint, actions, ...backUnsent));
         // How hard it thinks is chosen for a model on a server: with none set,
         // there's nothing to choose it for.
         if (inUse(model) !== null)

@@ -15,6 +15,7 @@ import { permissionsTab } from './permissions.js';
 import { skillsTab, watchSkills } from './skills.js';
 import type { SettingsNavigation } from './settings-navigation.js';
 import type { Unapplied } from './choice.js';
+import { forgetUnsent, watchAsked } from './model-asking.js';
 import { FrameDraw } from '../../app/frame-draw.js';
 import { iconButton } from '../../components/ui.js';
 import { openShortcuts, openDownloads, openIssueReport } from '../../app/support.js';
@@ -88,8 +89,12 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         else if (ctx.state.mode === 'live')
             drawing.soon();
     });
+    // A choice of a model shows on its buttons while it's on its way, wherever it was made.
+    const stopAsked = watchAsked(drawing.soon);
     ref.element.addEventListener('close', () => {
         stopReads();
+        stopAsked();
+        forgetUnsent(ctx.model);
         window.clearTimeout(pressTimer);
         drawing.cancel();
         window.removeEventListener('pointerup', drawing.release);

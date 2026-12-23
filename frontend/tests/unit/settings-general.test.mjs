@@ -19,6 +19,8 @@ class FakeElement extends FakeNode {
     classList = { add() { }, toggle() { } };
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
+    get id() { return this.getAttribute('id') ?? ''; }
+    remove() { this.isGone = true; }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     removeAttribute(name) { this.attributes.delete(name); }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
@@ -36,12 +38,13 @@ const { generalTab } = await import('../../dist/app/features/settings/general.js
 const { generalReads } = await import('../../dist/app/features/settings/general-standing.js');
 const { securityTab } = await import('../../dist/app/features/settings/security.js');
 const { liveModel } = await import('../../dist/app/features/settings/model.js');
+const { modelAsked, watchAsked } = await import('../../dist/app/features/settings/model-asking.js');
 const { whoAnswers } = await import('../../dist/app/session/model.js');
 const { siteShown } = await import('../../dist/app/session/site.js');
 const { KEY_COMMANDS, MODEL_COMMANDS, MORE_MODEL_COMMANDS } = await import('../../dist/app/session/data-commands.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 function findAll(node, predicate, out = []) {
-    if (node instanceof FakeElement && predicate(node))
+    if (node instanceof FakeElement && !node.isGone && predicate(node))
         out.push(node);
     for (const child of node.childNodes)
         findAll(child, predicate, out);
@@ -71,7 +74,7 @@ function context(parts = {}, connection = { kind: 'ready', detail: '' }) {
         asked, state_: state,
         delivery: { connection, port: {}, reconnect() { } },
         state: { mode: 'live', settings: { theme: 'dark', accent: 'white', avatar: '', interfaceSize: 'comfortable' }, jobs: [] },
-        model: port('model'), setup: port('setup'), usage: port('usage'),
+        model: port('model', { check: () => Promise.resolve(state.model) }), setup: port('setup'), usage: port('usage'),
         memoryDetails: { mode: () => state.mode, listed: () => state.listed, refused: () => state.refused, retry: () => { asked.push('memory'); return Promise.resolve(); } },
         dialogs: { closeAll() { }, confirm() { } }, toast() { }, navigate() { }, run: () => Promise.resolve({ ok: true }),
     };
@@ -299,7 +302,7 @@ test('the vault\'s keys are reached from Your security too, and say how the vaul
     assert.deepEqual(commands(securityTab(context(), navigation('vault-keys'))), KEY_COMMANDS.map(item => item.command));
     const row = tier => text(general({ setup: tier === null ? { kind: 'unread' } : { kind: 'read', setup: { ...SETUP, tier } } })).split('Security keys')[1].split('Open')[0];
     assert.match(row('file'), /a stolen disk opens it/u);
-    assert.match(row('totp'), /What makes those codes is on the same disk, so a stolen disk still opens it/u);
+    assert.match(row('totp'), /What makes the app’s codes is on the same disk, so a stolen disk still opens it/u);
     // The place, its row and Your security say the same of the keys, and never a backup code that isn't there.
     for (const [more, said] of [[{ codes: 8 }, /2 security keys open your vault, with 8 backup codes to fall back on\./u], [{ codes: 0 }, /2 security keys open your vault, and no backup codes are left\./u], [{ codes: 8, codesUnconfirmed: true }, /2 security keys open your vault, but your backup codes were never confirmed saved\./u]]) {
         const setup = { kind: 'read', setup: { ...SETUP, tier: 'hardware_key', keys: 2, ...more } };
@@ -400,7 +403,7 @@ test('a choice goes only to the server and model the page shows: changed somewhe
         const { ctx, sent, said, draw } = choosing(), page = draw();
         choose(page, field, value);
         // Only a fresh reading tells: the page was drawn before it.
-        ctx.model.refresh = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(); };
+        ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(ctx.state_.model); };
         press(page, field);
         await settle();
         assert.equal(sent.length, sends ? 1 : 0, JSON.stringify(changed));
@@ -408,25 +411,135 @@ test('a choice goes only to the server and model the page shows: changed somewhe
     }
     for (const [back, shown, changed] of [['Back to gemma4:12b', { chosen: 'qwen3.5:9b' }, { configured: 'third' }], ['Back to Hatchling’s setting', { reasoningChosen: 'high' }, elsewhere]]) {
         const { ctx, sent, said, draw } = choosing(shown), page = draw();
-        ctx.model.refresh = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(); };
+        ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(ctx.state_.model); };
         findAll(page, element => element.tagName === 'button' && text(element) === back)[0].listeners.get('click')();
         await settle();
         assert.deepEqual([sent, said.length], [[], 1], back);
     }
 });
-test('a choice isn\'t sent when the model can\'t be read again, nor twice while one is on its way, and is kept', async () => {
-    const { ctx, sent, said, draw, unapplied } = choosing(), page = draw(), was = ctx.state_.model;
+test('a choice made when the model can\'t be read again isn\'t sent: the card and the choice stay, and why is said beside the button', async () => {
+    const cases = [['field-model', 'use-this-model', 'qwen3.5:9b'], ['field-reasoning', 'think-this-way', 'high'], [null, 'model-as-set-up'], [null, 'think-as-set-up']];
+    for (const [failure, why] of [[failed('Not connected.'), /^Nothing was sent, as Hatchling didn’t say which model it uses now\. Try again once it answers\.$/u], [failed('This connection may not read the model.', 'may-not'), /^Nothing was sent\. This connection may not read the model\.$/u]])
+        for (const [field, button, value] of cases) {
+            const { ctx, sent, said, draw, unapplied } = choosing(field === null ? { chosen: 'third', reasoningChosen: 'low' } : {}), page = draw(), was = text(page), check = ctx.model.check;
+            ctx.model.check = () => Promise.resolve(failure);
+            if (field === null)
+                byId(page, button).listeners.get('click')();
+            else {
+                choose(page, field, value);
+                press(page, field);
+            }
+            await settle();
+            assert.deepEqual([sent, said], [[], []], button);
+            const now = draw(), note = byId(now, `${button}-unsent`);
+            assert.match(text(note), why);
+            assert.equal(byId(now, button).getAttribute('aria-describedby'), `${button}-unsent`);
+            assert.equal(text(now).replace(text(note), ''), was, 'the rest of the card is as it was');
+            assert.equal(findAll(now, element => element.getAttribute('class') === 'choice-said').length, 1);
+            if (field === null)
+                continue;
+            assert.equal(held(byId(now, field)), value);
+            // Read again, it's not so any more; and it can be tried again.
+            ctx.state_.model = { ...ctx.state_.model };
+            assert.equal(byId(draw(), `${button}-unsent`), undefined);
+            ctx.model.check = check;
+            press(now, field);
+            await settle();
+            assert.equal(sent.length, 1);
+            assert.equal(unapplied.size, 0);
+        }
+});
+test('while one change to the model is on its way none of the card\'s buttons can be pressed, and the pressed one says what\'s happening', async () => {
+    const servers = [{ label: 'first', endpoint: MODEL.endpoint, name: 'gemma4:12b' }, { label: 'other', endpoint: 'https://openrouter.ai/api/v1', name: 'glm' }];
+    const others = ['use-this-model', 'model-refresh', 'model-as-set-up', 'think-this-way', 'think-as-set-up', 'switch-to-other'];
+    const asks = { 'use-this-model': page => press(page, 'field-model'), 'think-this-way': page => press(page, 'field-reasoning') };
+    for (const pressed of others.filter(id => id !== 'model-refresh')) {
+        const { ctx, sent, said, draw } = choosing({ servers, server: 'first', configured: 'gemma4:12b', chosen: 'third', available: ['gemma4:12b', 'qwen3.5:9b', 'third'], reasoningChosen: 'low' }), was = ctx.state_.model;
+        const switched = [], drawn = [];
+        let answerCheck, answerSwitch;
+        ctx.model.check = () => new Promise(resolve => { answerCheck = resolve; });
+        ctx.model.switchServer = (...to) => { switched.push(to); return new Promise(resolve => { answerSwitch = resolve; }); };
+        ctx.dialogs.confirm = (title, description, confirmed) => { confirmed(); };
+        const before = JSON.stringify(generalReads(ctx)), stop = watchAsked(() => { drawn.push(modelAsked(ctx.model)?.step ?? null); });
+        const page = draw();
+        choose(page, 'field-model', 'qwen3.5:9b');
+        choose(page, 'field-reasoning', 'high');
+        const ask = id => (asks[id] ?? (on => byId(on, id).listeners.get('click')()));
+        ask(pressed)(page);
+        assert.notEqual(JSON.stringify(generalReads(ctx)), before, 'Settings is drawn again as it sets out');
+        const now = draw();
+        for (const id of others) {
+            const button = byId(now, id);
+            assert.equal(button.getAttribute('aria-disabled'), 'true', id);
+            assert.equal(button.getAttribute('disabled'), null, 'it keeps the keyboard');
+            assert.match(button.getAttribute('aria-description'), id === pressed ? /^(Checking that|Your choice is sent)/u : /^Another change to your model is on its way/u, id);
+            assert.equal(/(Checking|Sending)…$/u.test(text(button)), id === pressed, id);
+            ask(id)(now);
+        }
+        // Pressed in a page from before it set out, one that's let go says so; the same one twice is on its way already.
+        assert.deepEqual(said, []);
+        ask(pressed)(page);
+        assert.deepEqual(said, []);
+        for (const id of others.filter(each => each !== pressed && each !== 'model-refresh'))
+            ask(id)(page);
+        assert.deepEqual(said, Array(4).fill('That wasn’t sent: another change to your model is still on its way. Choose again once it’s done.'));
+        assert.deepEqual([sent, switched.length, ctx.asked], [[], pressed === 'switch-to-other' ? 1 : 0, []]);
+        if (pressed === 'switch-to-other')
+            answerSwitch({ ok: true, message: 'Switched.' });
+        else
+            answerCheck(was);
+        await settle();
+        stop();
+        assert.deepEqual(drawn, pressed === 'switch-to-other' ? ['sending', null] : ['checking', 'sending', null]);
+        assert.equal(sent.length + switched.length, 1, pressed);
+        assert.equal(byId(draw(), 'model-refresh').getAttribute('aria-disabled'), null, 'and then they can be');
+        const heard = drawn.length;
+        choose(page, 'field-model', 'third');
+        ask('switch-to-other')(draw());
+        assert.equal(drawn.length, heard, 'Settings closed hears no more');
+    }
+});
+test('a model that changes between the reading and the sending, as far as the app knows, is sent nothing', async () => {
+    for (const changed of [{ server: 'other' }, { endpoint: 'https://openrouter.ai/api/v1' }, { chosen: 'third' }]) {
+        const { ctx, sent, said, draw } = choosing(), page = draw(), was = ctx.state_.model;
+        choose(page, 'field-model', 'qwen3.5:9b');
+        ctx.model.check = () => { ctx.state_.model = { kind: 'read', model: { ...was.model, ...changed } }; return Promise.resolve(was); };
+        press(page, 'field-model');
+        await settle();
+        assert.deepEqual(sent, [], JSON.stringify(changed));
+        assert.match(said[0], /^Nothing was sent: the model or its server was changed/u);
+    }
+    // Nor when what's known by then is that it couldn't be read.
+    const { ctx, sent, draw } = choosing(), page = draw(), was = ctx.state_.model;
     choose(page, 'field-model', 'qwen3.5:9b');
-    ctx.model.refresh = () => { ctx.state_.model = failed('Not connected.'); return Promise.resolve(); };
+    ctx.model.check = () => { ctx.state_.model = failed('No.'); return Promise.resolve(was); };
     press(page, 'field-model');
     await settle();
-    assert.deepEqual([sent, said], [[], ['Nothing was sent: Hatchling couldn’t say which model it uses now. Not connected.']]);
-    assert.equal([...unapplied.values()].join(), 'qwen3.5:9b');
-    ctx.model.refresh = () => { ctx.state_.model = was; return Promise.resolve(); };
-    press(page, 'field-model');
+    assert.deepEqual(sent, []);
+});
+test('what was chosen for another model or server, and never applied, is said rather than gone without a word', async () => {
+    const { ctx, draw, unapplied } = choosing(), page = draw(), was = ctx.state_.model.model;
+    choose(page, 'field-reasoning', 'high');
+    choose(page, 'field-model', 'qwen3.5:9b');
     press(page, 'field-model');
     await settle();
-    assert.deepEqual(sent, [['model', 'qwen3.5:9b']]);
+    const said = on => findAll(on, element => element.getAttribute('class') === 'choice-said').map(text);
+    const HIGH = 'You’d chosen “High” for another model. It wasn’t applied.';
+    assert.deepEqual(said(draw()), [HIGH]);
+    const now = more => { ctx.state_.model = { kind: 'read', model: { ...was, ...more } }; return draw(); };
+    assert.deepEqual(said(now({})), [], 'back at the model it was for, it\'s there itself');
+    assert.deepEqual(said(now({ chosen: 'qwen3.5:9b', reasoningChosen: 'high' })), [], 'nor where it\'s what\'s set');
+    choose(now({ chosen: 'qwen3.5:9b', reasoningChosen: 'high' }), 'field-reasoning', 'low');
+    assert.deepEqual(said(now({ chosen: 'qwen3.5:9b' })), [], 'nor beside what\'s chosen here');
+    unapplied.delete([...unapplied.keys()].at(-1));
+    choose(now({}), 'field-model', 'qwen3.5:9b');
+    const other = now({ server: 'other', configured: 'glm', available: null });
+    assert.deepEqual(said(other), ['You’d chosen qwen3.5:9b on another server. It wasn’t applied.', HIGH]);
+    // Something chosen here takes its place.
+    choose(other, 'field-reasoning', 'low');
+    assert.deepEqual(said(other), ['You’d chosen qwen3.5:9b on another server. It wasn’t applied.']);
+    assert.deepEqual(said(draw()), ['You’d chosen qwen3.5:9b on another server. It wasn’t applied.']);
+    assert.deepEqual([...unapplied.values()], ['qwen3.5:9b', 'low']);
 });
 test('a choice waits for the server and model it was made for, by the server\'s name too', () => {
     const { ctx, draw } = choosing({ server: 'first' }), page = draw(), was = ctx.state_.model.model;

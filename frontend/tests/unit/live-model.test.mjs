@@ -71,6 +71,17 @@ test('the model is read once each time the connection opens, and on refresh', as
     assert.deepEqual(live.current(), { kind: 'failed', detail: 'Hatchling answered with something else.' });
     assert.equal(changes(), 5);
 });
+test('checked before a choice is sent, the model is as it\'s answered, and what was read stays when it isn\'t', async () => {
+    const { live, changes } = surface([model(WIRE), model({ ...WIRE, window: 65536 }), { kind: 'unsent', detail: 'Not connected.' }, refused('not_granted')]);
+    await live.refresh();
+    assert.equal((await live.check()).model.window, 65536);
+    const now = live.current();
+    assert.equal(now.model.window, 65536);
+    assert.deepEqual(await live.check(), { kind: 'failed', detail: 'Not connected.' });
+    assert.deepEqual(await live.check(), { kind: 'failed', detail: 'This connection may not read the model.', refused: 'may-not' });
+    assert.equal(live.current(), now);
+    assert.equal(changes(), 2);
+});
 test('a choice is answered with the model as it stands, and none goes back to the installed one', async () => {
     const { client, live, changes } = surface([model({ ...WIRE, chosen: 'gemma4:12b' }), model(WIRE), model({ available: [] })]);
     assert.deepEqual(await live.choose('gemma4:12b'), { ok: true, message: 'Hatchling uses gemma4:12b from your next message.' });

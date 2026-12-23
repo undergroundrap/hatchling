@@ -140,9 +140,9 @@ function modelStep(model: ModelView): SetupStep {
 }
 /** The backup codes that are left, after what else opens the vault: never one that isn't there, or may be nowhere. */
 function codesLeft(setup: SetupView): string {
-    if (setup.codesUnconfirmed)
-        return ', but your backup codes were never confirmed saved';
-    return setup.codes === 0 ? ', and no backup codes are left' : `, with ${plural(setup.codes, 'backup code', 'backup codes')} to fall back on`;
+    if (setup.codes === 0)
+        return ', and no backup codes are left';
+    return setup.codesUnconfirmed ? ', but your backup codes were never confirmed saved' : `, with ${plural(setup.codes, 'backup code', 'backup codes')} to fall back on`;
 }
 /** What opens the vault as it's set up, in a sentence or two. */
 export function vaultOpens(setup: SetupView): string {
@@ -150,8 +150,7 @@ export function vaultOpens(setup: SetupView): string {
         case 'hardware_key':
             return `${plural(setup.keys, 'security key opens', 'security keys open')} your vault${codesLeft(setup)}.`;
         case 'totp':
-            // It may never have had backup codes, so none is nothing to say.
-            return `A code from your authenticator app opens your vault${setup.codes === 0 ? '' : codesLeft(setup)}. What makes those codes is on the same disk, so a stolen disk still opens it.`;
+            return `A code from your authenticator app opens your vault${codesLeft(setup)}. What makes the app’s codes is on the same disk, so a stolen disk still opens it.`;
         case 'file':
             return 'None protects your vault: its key is on the same disk, so a stolen disk opens it.';
     }
@@ -170,7 +169,7 @@ function vaultStep(setup: SetupView, noKey: boolean): SetupStep {
     if (setup.tier === 'hardware_key')
         return { ...base, ...keyedVault(setup) };
     if (setup.tier === 'totp')
-        return { ...base, status: 'done', said: 'A code from your authenticator app opens your vault.', commands: NONE };
+        return { ...base, status: 'done', said: vaultOpens(setup), commands: NONE };
     return {
         ...base,
         status: noKey ? 'skipped' : 'next',
