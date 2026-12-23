@@ -6,7 +6,7 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, ScheduleListView } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, ScheduleListView } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK, SCHEDULES_LIST, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
@@ -136,6 +136,28 @@ export function describeWhen(spec: ScheduleSpec): string {
         default: return `${text}${zone}`;
     }
 }
+/**
+ * The time before `at` that `spec` was planned for, both in milliseconds: none
+ * where the form's own timings don't say it, as for one that runs once. Days
+ * are counted on this browser's clock, `here`, so that one of 23 or 25 hours
+ * is; in another time zone it isn't said.
+ */
+export function plannedBefore(spec: ScheduleSpec, at: number, here: string): number | null {
+    if (spec.every === 'once')
+        return null;
+    const every = /^\*(?:\/(\d+))? \* \* \* \*$/u.exec(spec.expr);
+    if (every !== null) {
+        const minutes = Number(every[1] ?? 1);
+        // Counted anew each hour: 25 minutes apart, then 10.
+        return minutes > 0 && 60 % minutes === 0 ? at - minutes * 60000 : null;
+    }
+    const dow = /^\d+ \d+ \* \* (\*|1-5|[0-6])$/u.exec(spec.expr)?.[1];
+    if (dow === undefined || spec.tz !== here)
+        return null;
+    const day = new Date(at);
+    day.setDate(day.getDate() - (dow === '*' ? 1 : dow !== '1-5' ? 7 : day.getDay() === 1 ? 3 : 1));
+    return day.getTime();
+}
 /** What `grants` let a scheduled run do, in words. */
 export function grantsInWords(grants: readonly ScheduleGrant[]): string {
     if (grants.length === 0)
@@ -200,9 +222,11 @@ const MEMORY_VERBS: Readonly<Record<string, string>> = { write: 'remember', reca
 function inList(items: readonly string[]): string {
     return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
+/** Whether `seconds`, a broker timestamp, is a time at all. */
+const isPlanned = (seconds: number): boolean => Number.isFinite(seconds) && seconds > 0;
 /** A broker timestamp in Unix seconds, on the person's clock. */
 function localTime(seconds: number): string {
-    if (!Number.isFinite(seconds) || seconds <= 0)
+    if (!isPlanned(seconds))
         return 'Not scheduled';
     return new Date(seconds * 1000).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
@@ -290,6 +314,8 @@ export class LiveSchedules implements AttentionPort {
     /** The lists of what waits that couldn't be read, as last asked. */
     #missing: readonly string[] = [];
     #named: ScheduleNames = 'unread';
+    /** When the list of them that's here was asked for. */
+    #readAt = 0;
     readonly #reading = new Reading();
     /** Reads begun: the last one says what's so, and one it overtook nothing. */
     #reads = 0;
@@ -330,6 +356,7 @@ export class LiveSchedules implements AttentionPort {
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;
+        const askedAt = Date.now();
         let summaries: ScheduleSummary[] = [];
         const cannot = { schedules: false, hooks: false };
         let after: string | null = null;
@@ -411,6 +438,7 @@ export class LiveSchedules implements AttentionPort {
         if (read !== this.#reads)
             return;
         this.#summaries = summaries;
+        this.#readAt = askedAt;
         this.#jobs = summaries.map(jobOf);
         this.#parked = parked;
         this.#hooks = hooks;
@@ -511,6 +539,13 @@ export class LiveSchedules implements AttentionPort {
             default:
                 return { ok: false, message: this.#refusal(outcome) };
         }
+    }
+    nextRun(id: string): NextRun | undefined {
+        const summary = this.#listed === 'read' ? this.#summaries.find(listed => listed.id === id) : undefined;
+        if (summary === undefined || summary.held || !isPlanned(summary.next_due))
+            return undefined;
+        const at = summary.next_due * 1000;
+        return { at, before: plannedBefore(summary.when, at, this.#zone()), readAt: this.#readAt, once: summary.when.every === 'once' };
     }
     /** Whether the schedule `id` keeps running while the owner is away: none when it isn't listed, or its task isn't the owner's, so it can't be marked. */
     keepsRunning(id: string): boolean | undefined {

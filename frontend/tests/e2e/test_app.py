@@ -461,6 +461,19 @@ class FrontendTests(TouchupCases, ReleaseCases, NavigationCases, PolishCases, Co
         self.page.get_by_role('button', name='Approve recurrence', exact=True).click()
         expect(self.page.get_by_role('button', name='Open schedule: Heartbeat', exact=True)).to_contain_text('every 15 minutes')
 
+    def test_27b_new_schedule_opens_on_its_first_field_and_keeps_the_keyboard(self):
+        self.page.evaluate("location.hash = 'schedule'")
+        self.page.get_by_role('button', name='New schedule', exact=True).click()
+        dialog = self.page.get_by_role('dialog', name='Arrange a useful result', exact=True)
+        expect(dialog.get_by_label('What should happen?', exact=True)).to_be_focused()
+        self.page.keyboard.type('Water the plants')
+        repeat = dialog.get_by_label('Repeat', exact=True)
+        repeat.focus()
+        repeat.select_option('weekly')
+        expect(dialog.get_by_label('Day', exact=True)).to_be_visible()
+        expect(dialog.get_by_label('Repeat', exact=True)).to_be_focused()
+        expect(dialog.get_by_label('What should happen?', exact=True)).to_have_value('Water the plants')
+
     def test_28_schedule_create_and_confirmed_removal(self):
         self.page.get_by_role('tab', name='Schedule', exact=True).click()
         self.page.get_by_role('button', name='Add scheduled work', exact=True).click()

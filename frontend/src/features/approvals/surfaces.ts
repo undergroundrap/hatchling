@@ -2,7 +2,7 @@ import { domainPendingCount } from './domain.js';
 import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import type { ApprovalDecision, ApprovalStatus, TaskApproval } from '../../session/task-approvals.js';
-import { h, opensKeyboard } from '../../components/dom.js';
+import { h, isAtEnd, opensKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { button, iconButton } from '../../components/ui.js';
@@ -123,6 +123,9 @@ const ROOM = 80, MORE = 32;
  * would leave the words next to no room, the answers come after them instead,
  * and only the way on stays in sight. Its room is left empty at the end, so
  * that pressing it on to there never ends on an answer.
+ *
+ * Read to its end, where its answers are, it stays there as the chat's room
+ * changes, as when the agent starts to work or stops (#1424).
  */
 function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElement): void {
     // The answers, and the arrows to the other requests under them.
@@ -147,7 +150,15 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         foot.classList.toggle(name, wasLaid && Boolean(before?.querySelector(`.${name}`)));
     dock.classList.toggle('is-tight', wasLaid && Boolean(before?.classList.contains('is-tight')));
     foot.prepend(more);
+    /** Whether the owner left it at its end: not known until it's first looked at. */
+    let ended: boolean | null = null;
+    const toEnd = (): void => {
+        if (ended === true && !isAtEnd(dock))
+            dock.scrollTop = dock.scrollHeight;
+    };
     const look = (): void => {
+        ended ??= isAtEnd(dock);
+        toEnd();
         const isMore = dock.scrollHeight - dock.scrollTop - dock.clientHeight > 4;
         if (!isMore && document.activeElement === more)
             card.focus({ preventScroll: true });
@@ -161,8 +172,13 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         dock.style.setProperty('--approval-over', `${over()}px`);
         // A scroll bar that takes room takes it from beside the words, not from them: they'd be set anew, and the answers move.
         dock.style.setProperty('--approval-bar', `${dock.offsetWidth - dock.clientWidth}px`);
+        // The answers may have moved under the words, which makes it longer.
+        toEnd();
     };
-    dock.addEventListener('scroll', look, { passive: true });
+    dock.addEventListener('scroll', () => {
+        ended = isAtEnd(dock);
+        look();
+    }, { passive: true });
     // What Tab goes to behind the answers comes out over them: a browser can take it for in sight, as it's in the dock.
     dock.addEventListener('keyup', event => {
         const to = event.target;
@@ -242,7 +258,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
         onlyWhenMeant(pages, 'approval arrows');
         foot.append(pages);
     }
-    const dock = h('div', { class: 'task-approval-dock', 'data-scroll': `approval-${request.revision}-${request.id}` }, ...notices, card);
+    const dock = h('div', { class: 'task-approval-dock', 'data-scroll': `approval-${request.revision}-${request.id}`, 'data-keeps-end': '' }, ...notices, card);
     keepAnswersInSight(dock, card, foot);
     return dock;
 }

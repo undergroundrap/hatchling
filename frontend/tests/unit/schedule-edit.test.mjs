@@ -20,7 +20,12 @@ class FakeElement extends FakeNode {
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, [...this.listeners.get(name) ?? [], handler]); }
     querySelector(selector) { return selector === 'button[type="submit"]' ? findAll(this, element => element.getAttribute('type') === 'submit')[0] ?? null : null; }
-    focus() { focused.push(this.getAttribute('id')); }
+    querySelectorAll() { return []; }
+    contains(other) { return this === other || this.childNodes.some(child => child instanceof FakeElement && child.contains(other)); }
+    hasAttribute(name) { return this.attributes.has(name); }
+    get id() { return this.getAttribute('id') ?? ''; }
+    set id(value) { this.attributes.set('id', value); }
+    focus() { focused.push(this.id); document.activeElement = this; }
     async fire(name) {
         for (const handler of this.listeners.get(name) ?? [])
             await handler({ preventDefault() { }, stopPropagation() { } });
@@ -82,6 +87,7 @@ const JOB = { id: 'sch-1', title: 'Check the disks', kind: 'time', schedule: 'We
 /** The app live with one schedule, which the form is given as `editing`, and a change is answered with `edited`. */
 function app({ editing = FORM, edited = { ok: true, message: 'Changed.' } } = {}) {
     focused = [];
+    document.activeElement = null;
     const ctx = {
         changes: [], commands: [], toasts: [], dialogs: null, went: [], confirms: [], drawn: [], editing,
         state: { mode: 'live', jobs: [JOB], connectors: [] },
@@ -158,8 +164,11 @@ test('its own time zone is named, its own minutes offered, and where its results
 test('another repeat draws its own fields, with the keyboard where it was and what was typed kept', async () => {
     const { control, type } = edit(app());
     await type('title', 'Check them twice');
+    const before = control('repeat');
+    before.focus();
     await type('repeat', 'weekly');
-    assert.equal(focused.at(-1), 'field-repeat');
+    assert.notEqual(control('repeat'), before, 'the form was drawn anew');
+    assert.equal(document.activeElement, control('repeat'));
     assert.equal(control('title').value, 'Check them twice');
     assert.equal(control('day').value, 'mon');
     assert.equal(control('time').value, '08:00');

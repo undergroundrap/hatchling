@@ -69,7 +69,7 @@ const { renderIdeas } = await import('../../dist/app/features/ideas/ideas.js');
 const { renderGoals } = await import('../../dist/app/features/goals/goals.js');
 const { renderMemory } = await import('../../dist/app/features/memory/memory.js');
 const { liveNotifications } = await import('../../dist/app/features/notifications/notifications.js');
-const { renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
+const { createJob, renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
 const { attentionSection, renderContextSchedules } = await import('../../dist/app/features/context/schedules.js');
 const { renderHistory } = await import('../../dist/app/features/context/panel.js');
 const { renderBrowser } = await import('../../dist/app/features/browser/browser.js');
@@ -412,7 +412,7 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     // With under 80 px left for the words, the answers come after them.
     for (const [clientHeight, isTight] of [[172, false], [171, true]]) {
         Object.assign(root, { clientHeight, scrollTop: 0 });
-        look();
+        root.listeners.get('scroll')();
         assert.equal(root.names.has('is-tight'), isTight, String(clientHeight));
     }
     assert.equal(over['--approval-over'], '30px');
@@ -439,6 +439,62 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     assert.match(css, /\.task-approval-foot:not\(\.has-more\) > \.task-approval-more \{ visibility: hidden; \}/u);
     assert.match(css, /\.is-tight \.task-approval-card::after \{ content: ''; display: block; height: calc\(32px/u);
     assert.match(css, /\.composer-area:has\(> \.task-approval-dock\) \{[^}]*flex-shrink: 1; min-height: 0;/u);
+});
+test('an approval read to its end stays there as its room changes, and one left elsewhere stays where it was (#1424)', () => {
+    let look = () => undefined;
+    globalThis.ResizeObserver = class {
+        constructor(run) { look = run; }
+        observe() { }
+    };
+    globalThis.MutationObserver = class {
+        observe() { }
+    };
+    globalThis.window = { addEventListener() { } };
+    const drawn = (at) => {
+        const root = renderTaskApprovalQueue(dock({ id: 'long', revision: 3 }));
+        const [card] = findAll(root, element => /\btask-approval-card\b/u.test(element.getAttribute('class') ?? ''));
+        const foot = card.childNodes.at(-1), [actions] = findAll(foot, element => element.getAttribute('class') === 'task-approval-actions');
+        actions.offsetHeight = 60;
+        root.style.setProperty = () => undefined;
+        // With the answers under the words it's longer, and it goes no further than its end, as in a browser.
+        let top = 0;
+        const reach = to => Math.max(0, Math.min(to, root.scrollHeight - root.clientHeight));
+        Object.defineProperties(root, { scrollHeight: { get: () => root.names.has('is-tight') ? 515 : 466 }, scrollTop: { get: () => top = reach(top), set: to => { top = reach(to); } } });
+        root.clientHeight = 300;
+        root.scrollTop = at;
+        return { root, foot };
+    };
+    const { root, foot } = drawn(999);
+    assert.equal(root.getAttribute('data-keeps-end'), '');
+    look();
+    assert.equal(root.scrollTop, 166);
+    // The agent stops, and there's less room: the answers go under the words in the same go.
+    root.clientHeight = 120;
+    look();
+    assert.deepEqual([root.names.has('is-tight'), root.scrollTop, foot.names.has('has-more')], [true, 395, false]);
+    root.clientHeight = 300;
+    look();
+    assert.equal(root.scrollTop, 166);
+    // The owner goes back up: it's left there from then on.
+    root.scrollTop = 60;
+    root.listeners.get('scroll')();
+    root.clientHeight = 120;
+    look();
+    assert.deepEqual([root.scrollTop, foot.names.has('has-more')], [60, true]);
+    const middle = drawn(60).root;
+    look();
+    middle.clientHeight = 120;
+    look();
+    assert.equal(middle.scrollTop, 60);
+    // One that was all in sight was never taken to its end: with less room it's read from its top.
+    const whole = drawn(0).root;
+    whole.clientHeight = 500;
+    look();
+    whole.clientHeight = 300;
+    look();
+    assert.equal(whole.scrollTop, 0);
+    for (const name of ['ResizeObserver', 'MutationObserver', 'window'])
+        delete globalThis[name];
 });
 /** The chat's dock over requests that come and go, by a clock of the test's. Its answers stand side by side at `top`, the arrows 50 under them. */
 function queue(t) {
@@ -770,6 +826,25 @@ test('where Hatchling runs no scheduled work, that\'s said, not that it couldn\'
     const on = context(READY, { attention: { ...off, isOff: () => false, listed: () => 'read' } });
     assert.equal(named(renderSchedule(on), 'New schedule').length, 1);
     assert.equal(named(renderContextSchedules(on), 'Add scheduled work').length, 1);
+});
+test('New schedule opens on what should happen, and another repeat leaves the keyboard on what chose it', () => {
+    const ctx = context(READY);
+    let body = null;
+    const first = () => findAll(body, element => element.getAttribute('autofocus') !== null).map(element => element.id);
+    ctx.dialogs.open = (title, content) => { body = content; assert.deepEqual(first(), ['field-title'], 'it\'s there as the dialog opens'); return { close() { } }; };
+    globalThis.FormData = class {
+        get(name) { return name === 'repeat' ? 'weekly' : ''; }
+    };
+    createJob(ctx);
+    const repeat = byIdIn(body, 'field-repeat'), form = body.childNodes[0];
+    repeat.focus();
+    byId.set('field-repeat', { focus() { byIdIn(body, 'field-repeat').focus(); } });
+    findAll(form, element => element.listeners.has('change') && element.contains(repeat) && element !== form)[0].listeners.get('change')();
+    assert.notEqual(body.childNodes[0], form);
+    assert.ok(byIdIn(body, 'field-day'), 'the form is for a day of the week now');
+    assert.equal(document.activeElement, byIdIn(body, 'field-repeat'));
+    byId.clear();
+    delete globalThis.FormData;
 });
 test('what takes a control\'s place never opens a phone\'s keyboard, unless it was being typed on', () => {
     const main = new FakeElement('main'), box = new TextArea('textarea');

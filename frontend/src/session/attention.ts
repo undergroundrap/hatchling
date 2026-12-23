@@ -34,7 +34,19 @@ export interface AttentionItem {
 export type ScheduleListView = 'unread' | 'read' | 'failed';
 /** Whether that's all there is: not read yet since the app connected, all of it read, or some of it not read. */
 export type AttentionView = 'unread' | 'read' | 'failed';
+/** When a schedule runs next, as Hatchling said it, in milliseconds. */
+export interface NextRun {
+    readonly at: number;
+    /** The time it was planned for before that: none where its timing doesn't say. */
+    readonly before: number | null;
+    /** When Hatchling was asked. */
+    readonly readAt: number;
+    /** Whether it runs only once: Hatchling still gives that time while it runs, so past it, it may be running. */
+    readonly once: boolean;
+}
 export interface AttentionPort {
+    /** When the schedule `id` runs next: none for one that's held or isn't planned, or while the list isn't read. */
+    nextRun?(id: string): NextRun | undefined;
     /** Whether the schedules were read, as last asked. */
     listed?(): ScheduleListView;
     /** Whether Hatchling runs no scheduled work at all, as last asked: there's nothing to read then. */

@@ -160,6 +160,8 @@ STATES = {
     'context panel': "document.querySelector('#window-use-trigger').click();",
     'dialog': "app.dialogs.confirm('Delete this side chat?', 'It goes from this demo.', () => {}, { label: 'Delete chat', danger: true });",
     'search': "app.openSearch();",
+    'search, nothing found': "app.openSearch(); const sought = document.querySelector('#workspace-search'); sought.value = 'no such thing 99z'; sought.dispatchEvent(new Event('input'));",
+    'new schedule': "app.navigate('schedule'); [...document.querySelectorAll('main .button')].find(each => each.textContent.includes('New schedule')).click();",
     'shortcuts': "document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true }));",
     'previews': "app.openScenarios();",
     'activity': "app.openThread('t-weekend');",
@@ -996,6 +998,30 @@ class AccessibilityTests(unittest.TestCase):
                 self.page.locator('#approval-once-first').click()
                 self.page.wait_for_function('() => window.__answers.length > 0')
                 self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
+
+    def test_a_card_read_to_its_end_stays_there_as_its_room_changes(self):
+        """On a phone held sideways its answers come after its words, and a notice that comes or goes changes the room (#1424)."""
+        self.open(844, 390)
+        self.page.evaluate(ASKED)
+        self.page.evaluate("() => window.__ask({ id: 'first', times: 12 })")
+        self.settle()
+        redrawn = """([scenario, top]) => {
+            const was = document.querySelector('.task-approval-dock'), before = was.clientHeight;
+            if (top !== null) was.scrollTop = top;
+            window.__app.adapter.chatSession.preview(scenario, 'reference');
+            window.__app.render();
+            window.__app.frame.flush();
+            const dock = document.querySelector('.task-approval-dock');
+            return [dock !== was, Math.abs(dock.clientHeight - before) > 20, dock.scrollHeight - dock.scrollTop - dock.clientHeight <= 4, dock.scrollTop];
+        }"""
+        left = "() => { const dock = document.querySelector('.task-approval-dock'); return dock.scrollHeight - dock.scrollTop - dock.clientHeight; }"
+        for scenario in ('offline', 'ready', 'offline'):
+            # In the same go as it's drawn, and once it's laid out in the room it has: nothing's shown in between.
+            self.assertEqual(self.page.evaluate(redrawn, [scenario, 9999 if scenario == 'offline' else None])[:3], [True, True, True], scenario)
+            self.page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+            self.assertLessEqual(self.page.evaluate(left), 4, scenario)
+        # Left among its words, that's where it stays.
+        self.assertEqual(self.page.evaluate(redrawn, ['ready', 30])[3], 30)
 
     def test_the_answers_stand_at_one_place_whether_the_card_fits_or_not(self):
         """However wide the letters are: it grows a little at a time until there's more of it than room for, and past that, and goes back."""

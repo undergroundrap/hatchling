@@ -2,7 +2,7 @@
 // specs, listings read back in words, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, whenSpec } from '../../dist/app/adapters/live/schedules.js';
+import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, plannedBefore, whenSpec } from '../../dist/app/adapters/live/schedules.js';
 import { SCHEDULES_UNREAD_ID } from '../../dist/app/session/attention.js';
 const ZONE = 'America/New_York';
 const LOCAL = { grant: 'channel-send', channel: 'local' };
@@ -530,6 +530,30 @@ test('a connection that may list schedules but not what was kept still shows its
     await schedules.refresh();
     assert.deepEqual(schedules.jobs().map(job => job.title), ['one']);
     assert.deepEqual(schedules.items(), []);
+});
+test('the time a schedule was planned for before its next is said for the form’s own timings, in this browser’s zone', () => {
+    const HERE = browserTimeZone(), at = new Date(2026, 11, 21, 8, 0).getTime();
+    const before = (expr, tz = HERE, when = at) => plannedBefore({ every: 'cron', expr, tz }, when, HERE);
+    const days = count => new Date(2026, 11, 21 - count, 8, 0).getTime();
+    assert.deepEqual([before('* * * * *'), before('*/15 * * * *', 'Asia/Kolkata'), before('*/30 * * * *')], [at - 60000, at - 15 * 60000, at - 30 * 60000]);
+    // A Monday: the weekday before it was a Friday.
+    assert.deepEqual([before('0 8 * * *'), before('0 8 * * 1-5'), before('0 8 * * 1')], [days(1), days(3), days(7)]);
+    assert.equal(before('0 8 * * 1-5', HERE, days(-1)), at);
+    // Days are counted on this browser's clock; and nothing's said of any other timing, or of one that runs once.
+    for (const [expr, tz] of [['0 8 * * *', 'Antarctica/Troll'], ['*/25 * * * *'], ['*/0 * * * *'], ['0 */2 * * *'], ['0 8 1 * *'], ['0 8 * * 1,3'], ['0 8 * * MON']])
+        assert.equal(before(expr, tz), null, expr);
+    assert.equal(plannedBefore({ every: 'once', at: '2026-12-21T08:00', tz: HERE }, at, HERE), null);
+});
+test('when a schedule runs next is said while the list is read, never for one that’s held or isn’t planned', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1789999000000 });
+    const minutes = { every: 'cron', expr: '*/5 * * * *', tz: ZONE };
+    const { client, schedules } = surface([listed([summary('on', { when: minutes }), summary('once', { when: { every: 'once', at: '2026-09-21T09:46', tz: ZONE } }), summary('held', { held: { due: 1, started: true } }), summary('never', { next_due: 0 })]), kept([]), heldHooks(), { kind: 'unknown', detail: 'No answer.' }]);
+    assert.equal(schedules.nextRun('on'), undefined, 'not read yet');
+    await schedules.refresh();
+    assert.deepEqual(['on', 'once', 'held', 'never', 'none'].map(id => schedules.nextRun(id)), [{ at: 1790000000000, before: 1789999700000, readAt: 1789999000000, once: false }, { at: 1790000000000, before: null, readAt: 1789999000000, once: true }, undefined, undefined, undefined]);
+    await schedules.refresh();
+    assert.equal(client.sent.length, 4);
+    assert.equal(schedules.nextRun('on'), undefined, 'it couldn’t be read again');
 });
 test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
     const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([]), heldHooks()]);

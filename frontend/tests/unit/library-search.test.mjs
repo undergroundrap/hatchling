@@ -116,7 +116,7 @@ function app(lists = { given: given(), inbox: inbox() }) {
         went, toasts, dialogs, lists,
         state: { mode: 'live', chats: [{ id: 'main', title: 'Main chat', archived: false }], messages: [], artifacts: [], goals: [], memory: [{ id: 'm1', kind: 'memory', title: 'Their garden faces north.', body: 'Their garden faces north.' }] },
         ui: { recentChatIds: ['main'], libraryLayout: 'grid', libraryFilter: 'all', librarySort: 'opened', navSearch: '', selectionMode: false, selectedArtifacts: new Set(), keptFilter: 'work', memoryFilter: 'profile' },
-        connection: 'ready', histories: {}, listeners: new Set(), heard: new Set(), asked: [], fresh: true,
+        connection: 'ready', histories: {}, standings: {}, listeners: new Set(), heard: new Set(), asked: [], fresh: true,
         adapter: { subscribe: listener => { ctx.listeners.add(listener); return () => ctx.listeners.delete(listener); } },
         /** The app is told that something changed, as each adapter tells it. */
         changed: () => {
@@ -129,7 +129,7 @@ function app(lists = { given: given(), inbox: inbox() }) {
             for (const listener of ctx.heard)
                 listener();
         },
-        delivery: { subscribe: listener => { ctx.heard.add(listener); return () => ctx.heard.delete(listener); }, get connection() { return { kind: ctx.connection, detail: '' }; }, history: id => ({ phase: ctx.histories[id] ?? 'ready', hasCache: false, detail: '' }) },
+        delivery: { subscribe: listener => { ctx.heard.add(listener); return () => ctx.heard.delete(listener); }, get connection() { return { kind: ctx.connection, detail: '' }; }, history: id => ({ phase: ctx.histories[id] ?? 'ready', hasCache: false, detail: '' }), standing: id => ctx.standings[id] ?? 'read' },
         goals: { listed: () => lists.goals ?? 'read', fresh: () => ctx.fresh, opened: async () => { ctx.asked.push('goals'); } },
         memoryDetails: { listed: () => lists.memory ?? 'read', fresh: () => ctx.fresh },
         agentFiles: { current: () => lists.given, fresh: () => ctx.fresh, downloading: () => false, downloadProgress: () => null, chosen: () => new Set(), look: () => undefined, closeLook() { }, clearChosen() { } },
@@ -422,6 +422,38 @@ test('goals and the inbox are asked for as it opens, never for a key', () => {
     ctx.changed();
     nextFrame();
     assert.deepEqual(ctx.asked, ['goals', 'inbox']);
+});
+test('with nothing found there’s no list to go into, and what’s said of it stands beside it', () => {
+    const ctx = app();
+    const { dialog, input } = search(ctx, 'nowhere');
+    const [list] = findAll(dialog, element => element.getAttribute('role') === 'listbox');
+    const [empty] = findAll(dialog, element => element.getAttribute('class') === 'search-empty');
+    const stands = () => [list.hidden, input.getAttribute('aria-expanded'), text(empty)];
+    assert.deepEqual(stands(), [true, 'false', 'No results for “nowhere”']);
+    assert.equal(empty.getAttribute('role'), 'status');
+    assert.equal(list.contains(empty), false);
+    input.value = 'garden';
+    input.fire('input');
+    assert.deepEqual(stands(), [false, 'true', '']);
+    assert.ok(list.children.every(row => row.getAttribute('role') === 'option'));
+    // With no words typed, nothing was looked for.
+    ctx.ui.recentChatIds = [];
+    input.value = '';
+    input.fire('input');
+    assert.deepEqual(stands(), [true, 'false', 'No recent chats.']);
+});
+test('a chat is said to have no messages only when they were read', () => {
+    const ctx = app();
+    const { row } = search(ctx, '');
+    const says = standing => {
+        ctx.standings.main = standing;
+        ctx.connected('ready');
+        nextFrame();
+        return row('Main chat').getAttribute('aria-description').trim();
+    };
+    assert.deepEqual(['read', 'loading', 'away', 'failed'].map(says), ['No messages yet', 'Its messages are still loading', 'Its messages aren’t here yet', 'Its messages couldn’t be read']);
+    ctx.state.messages = [{ id: 'm', chatId: 'main', kind: 'text', role: 'user', text: 'Plant the beans', time: '09:00' }];
+    assert.equal(says('loading'), 'Plant the beans 09:00');
 });
 test('nothing is drawn under a press, nor once the search is closed', () => {
     const ctx = app({ given: { kind: 'unread' }, inbox: inbox() });

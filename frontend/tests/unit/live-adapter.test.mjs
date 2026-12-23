@@ -1058,6 +1058,19 @@ test('an offer of a request as it was before doesn’t say it’s held, in the n
         assert.deepEqual(stands(adapter)['one'], ['pending', 'missed']);
     }
 });
+test('a chat is empty only once what was kept has come, and stays read when the connection goes', () => {
+    const transport = new FakeTransport();
+    const adapter = new LiveAdapter(transport, 'test-ui');
+    const read = () => adapter.chatSession.caughtUp();
+    assert.equal(read(), false);
+    transport.open();
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: 1e9 });
+    assert.equal(read(), false, 'connected, but not all here');
+    transport.deliver(said(1e9));
+    assert.equal(read(), true);
+    transport.drop();
+    assert.equal(read(), true, 'what came is here still');
+});
 test('what waits is all known once the newest that was kept has come over this connection, or isn’t waited for any more', async () => {
     const { transport, adapter } = connected();
     const known = () => adapter.taskApprovals.caughtUp();
