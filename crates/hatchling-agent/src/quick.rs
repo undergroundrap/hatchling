@@ -195,11 +195,8 @@ impl Quick {
     /// Notes that `try_breaks` was started as `job`. It ends well only when
     /// the tests passed on the files as they are.
     pub fn started_breaks(&self, job: &str) {
-        let line = Line {
-            tries: true,
-            ..Line::default()
-        };
-        self.lock().goes(job, String::from("`try_breaks`"), line);
+        self.lock()
+            .goes(job, String::from("`try_breaks`"), Line::default());
     }
 
     /// Notes how a program ended, when `result` says so.

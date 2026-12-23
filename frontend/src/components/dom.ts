@@ -53,6 +53,10 @@ function placeIn(root: HTMLElement, active: HTMLElement): () => HTMLElement | nu
 export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLElement | null {
     return active.id === '' ? placeIn(root, active) : () => document.getElementById(active.id);
 }
+/** What in `root` keeps its place through a redraw, by its key. */
+function scrolledIn(root: HTMLElement): HTMLElement[] {
+    return [...root.querySelectorAll<HTMLElement>('[data-scroll]')];
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const isMoved = content.some(node => node.contains(active));
@@ -61,10 +65,13 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
     // A control that goes as it's used names those to go on from: the first that's there.
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
-    const scrolls = [...root.querySelectorAll<HTMLElement>('[data-scroll]')].map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft }));
+    // Read in one go, and only what was scrolled is put back: a long chat has a box for each block of code.
+    const scrolls = scrolledIn(root).map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft })).filter(({ top, left }) => top !== 0 || left !== 0);
     root.replaceChildren(...content);
+    // The first of each key, as they come.
+    const targets = scrolls.length === 0 ? null : new Map(scrolledIn(root).reverse().map((element) => [element.dataset['scroll'], element]));
     for (const saved of scrolls) {
-        const target = [...root.querySelectorAll<HTMLElement>('[data-scroll]')].find((element) => element.dataset['scroll'] === saved.key);
+        const target = targets?.get(saved.key);
         if (target) {
             target.scrollTop = saved.top;
             target.scrollLeft = saved.left;

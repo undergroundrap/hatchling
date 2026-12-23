@@ -20,7 +20,7 @@ with sync_playwright() as p:
     reset(); shot('01-workspace')
     q.get_by_role('tab',name='Activity',exact=True).click();shot('02-activity-panel')
     q.locator('.chat-scroll').evaluate('(el)=>el.scrollTop-=420');q.wait_for_timeout(80);shot('03-see-more')
-    q.get_by_role('button',name='Jump to latest',exact=True).click();q.wait_for_timeout(100)
+    q.get_by_role('button',name='See more: jump to latest',exact=True).click();q.wait_for_timeout(100)
     q.get_by_role('button',name='Open evidence: Review sample document collection',exact=True).click();shot('04-activity-dialog');q.keyboard.press('Escape')
     scenario('choices');shot('05-choices')
     scenario('mixed-stream');q.locator('[data-message-id="mixed-scheduled"]').scroll_into_view_if_needed();shot('06-scheduled')
