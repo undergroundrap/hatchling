@@ -114,6 +114,8 @@ export class FileTray {
     /** The files the owner has the agent told of though they hold a secret, or may: said once of each. */
     readonly #allowed = new Set<string>();
     readonly #stops = new Map<string, TrayStop>();
+    /** The chats where what was stopped had words, not files alone. */
+    readonly #wordy = new Set<string>();
     #serial = 0;
     constructor(needs: TrayNeeds) {
         this.#needs = needs;
@@ -197,6 +199,16 @@ export class FileTray {
     stop(chatId: string): TrayStop | null {
         const stop = this.#stops.get(chatId) ?? null;
         return stop === 'failed' && !this.sends(chatId).some(send => !isGoing(send)) ? null : stop;
+    }
+    /** The chats with words in their box that didn't go, for a reason the owner didn't give: a file wasn't given, or the connection was lost. */
+    unsent(): readonly {
+        readonly chatId: string;
+        readonly why: 'failed' | 'lost';
+    }[] {
+        return this.#needs.chats().flatMap(chatId => {
+            const why = this.stop(chatId);
+            return (why === 'failed' || why === 'lost') && this.#wordy.has(chatId) && this.#needs.draft(chatId) !== '' ? [{ chatId, why }] : [];
+        });
     }
     /** The files the chat's message waits for the owner's word on: none unless it does. */
     secrets(chatId: string): readonly GivenFile[] {
@@ -473,6 +485,10 @@ export class FileTray {
     }
     #stopped(chatId: string, why: TrayStop, hasWords: boolean): void {
         this.#stops.set(chatId, why);
+        if (hasWords)
+            this.#wordy.add(chatId);
+        else
+            this.#wordy.delete(chatId);
         this.#needs.changed();
         this.#needs.stopped(why, hasWords);
     }

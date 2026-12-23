@@ -27,7 +27,7 @@ globalThis.Node = FakeNode;
 globalThis.HTMLElement = FakeElement;
 globalThis.HTMLDetailsElement = class extends FakeElement {
 };
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: () => null, activeElement: null, body: null };
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], activeElement: null, body: null };
 const { askToBlock, hostBlocked, isBlocked, offersBlock, siteOf } = await import('../../dist/app/features/approvals/block-site.js');
 const { renderTaskApprovalQueue } = await import('../../dist/app/features/approvals/surfaces.js');
 const { permissionsTab } = await import('../../dist/app/features/settings/permissions.js');
@@ -85,7 +85,9 @@ test('on the card it stands under the scope, not among the answers, and a press 
     assert.deepEqual(buttons(part('task-approval-actions')).map(said), ['Deny', 'Allow always', 'Allow for 24 hours', 'Allow for task', 'Allow once']);
     const last = part('task-approval-details').children.at(-1);
     assert.equal(said(last), 'Block for good', 'after the scope’s text');
-    assert.match(last.getAttribute('class'), /\blink\b/, 'quiet');
+    assert.match(buttons(last)[0].getAttribute('class'), /\blink\b/, 'quiet');
+    // A press meant for another request, or for what stood there before, isn't one on it.
+    assert.equal(last.dataset.answers, 'block 1 c1');
     press(drawn, 'Block for good');
     assert.deepEqual(ctx.ran, []);
     const [asked] = ctx.confirms;
@@ -166,7 +168,7 @@ test('a row offers no block where the broker keeps no list, or once the site is 
     const listed = { kind: 'read', sites: [{ host: 'example', blockedAt: '2026-12-23T12:00:00Z' }] };
     assert.equal(offers(listed, 'websites'), false);
     assert.equal(offers(listed, 'signed-in'), false);
-    assert.match(said(own(listed, 'signed-in').page), /Signed in · kept today · blocked for good/);
+    assert.match(said(own(listed, 'signed-in').page), /Signed in · last used today · blocked for good/);
     assert.doesNotMatch(said(own(READ, 'signed-in').page), /blocked for good/);
 });
 test('opening Websites asks for the list again, and draws the page again only if it changed', async () => {

@@ -8,6 +8,7 @@
 // from a card, lifted from the list, both the broker's to do.
 import type { CommandResult } from '../../protocol/models.js';
 import type { BlockedSites } from '../../session/blocked-sites.js';
+import type { ListView } from '../../session/kept-lists.js';
 import type { LiveClient, Reply } from './client.js';
 import type { GrantOp, GrantResult, StandingGrant, UiEvent } from './protocol/generated.js';
 const REVOKED = 'Revoked. The agent asks again the next time it wants a page on this site, in every task, running ones included.';
@@ -30,6 +31,7 @@ export class LiveSites {
     readonly #nextId: () => string;
     #grants: readonly StandingGrant[] = [];
     #blocked: BlockedSites = { kind: 'loading' };
+    #listed: ListView = 'unread';
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -45,6 +47,9 @@ export class LiveSites {
     blocked(): BlockedSites {
         return this.#blocked;
     }
+    listed(): ListView {
+        return this.#listed;
+    }
     /** A standing yes changes the list, and a block on another device decides its card no: ask again. */
     observe(event: UiEvent): void {
         if (event.body.kind === 'confirmation_decided' && event.body.decision === 'deny')
@@ -55,9 +60,13 @@ export class LiveSites {
     /** Ask the broker for the list. */
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
-        if (outcome?.result !== 'listed')
+        if (outcome?.result !== 'listed' && outcome?.result !== 'off') {
+            this.#listed = 'failed';
+            this.#changed();
             return;
-        this.#grants = outcome.grants;
+        }
+        this.#listed = 'read';
+        this.#grants = outcome.result === 'off' ? [] : outcome.grants;
         this.#changed();
     }
     /** Ask the broker what is blocked: with no answer, what's known stays. */
@@ -171,6 +180,9 @@ export class LiveSites {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#listed === 'failed')
+                this.#listed = 'unread';
             void this.refresh();
             void this.refreshBlocked();
         }

@@ -10,7 +10,8 @@ import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, pill, selectField } from '../../components/ui.js';
 import { layoutButton, libraryCard, type CardParts } from './library-card.js';
 import { liveInbox } from './live-inbox.js';
-import { endChoosing, liveLibrary, liveLibraryActions } from './live-library.js';
+import { endChoosing, liveLibrary, liveLibraryActions, liveLibraryOf, searchNote, unsorted } from './live-library.js';
+import { connectionNote } from '../connection/standing.js';
 /** What only the demo's Library holds. */
 const DEMO_ONLY: ReadonlySet<LibraryFilter> = new Set(['web', 'videos', 'audio', 'system', 'trash']);
 /** Whether the Library offers `filter`: a real install offers only what it can hold (#611). */
@@ -43,7 +44,7 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
         // Choosing the agent's files ends where they aren't shown.
         if (ctx.agentFiles !== undefined)
             endChoosing(ctx, ctx.agentFiles);
-        return h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, libraryNames.inbox), h('div', { class: 'page-actions' }, layoutButton(ctx))), h('section', { class: 'given-library', 'aria-label': 'Files you gave the agent' }, ...liveInbox(ctx, ctx.inbox)));
+        return h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, libraryNames.inbox), h('div', { class: 'page-actions' }, layoutButton(ctx))), connectionNote(ctx, ctx.inbox.current().kind === 'read'), searchNote(ctx), h('section', { class: 'given-library', 'aria-label': 'Files you gave the agent' }, ...liveInbox(ctx, ctx.inbox)));
     }
     const items = ctx.state.artifacts.filter((item) => matches(item, filter) && item.title.toLowerCase().includes(ctx.ui.navSearch.toLowerCase())).toSorted((a, b) => Number(b.pinned) - Number(a.pinned) || (ctx.ui.librarySort === 'title' ? a.title.localeCompare(b.title) : b[ctx.ui.librarySort].localeCompare(a[ctx.ui.librarySort])));
     const sortOptions = [
@@ -81,13 +82,25 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
         endChoosing(ctx, ctx.agentFiles);
     const given = port === undefined ? [] : liveLibraryActions(ctx, port);
     const title = port === undefined ? libraryNames[filter] : 'Library';
-    const page = h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, title), h('div', { class: 'page-actions' }, sort, ...given, ctx.state.mode === 'live' ? null : button(ctx.ui.selectionMode ? 'Done' : 'Select', () => { ctx.ui.selectionMode = !ctx.ui.selectionMode; ctx.ui.selectedArtifacts.clear(); ctx.render(); }), layoutButton(ctx), ctx.state.mode === 'live' ? null : button('Create an artifact', () => ctx.createArtifact(), { icon: 'plus', variant: 'primary' }))));
+    const page = h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, title), h('div', { class: 'page-actions' }, ctx.state.mode === 'live' && items.length < 2 ? null : sort, ...given, ctx.state.mode === 'live' ? null : button(ctx.ui.selectionMode ? 'Done' : 'Select', () => { ctx.ui.selectionMode = !ctx.ui.selectionMode; ctx.ui.selectedArtifacts.clear(); ctx.render(); }), layoutButton(ctx), ctx.state.mode === 'live' ? null : button('Create an artifact', () => ctx.createArtifact(), { icon: 'plus', variant: 'primary' }))));
     if (appendContentState(ctx, page, 'library'))
         return page;
+    if (ctx.state.mode === 'live')
+        page.append(...[connectionNote(ctx, ctx.agentFiles === undefined || ctx.agentFiles.current().kind === 'read'), searchNote(ctx)].filter(note => note !== null));
     if (port !== undefined) {
         page.append(h('section', { class: 'given-library', 'aria-label': 'Files and folders the agent gave you' }, ...liveLibrary(ctx, port)));
         // What the build store keeps follows, only when it keeps something.
         if (items.length === 0)
+            return page;
+    }
+    // Documents and Images are first those the agent gave, by the names they carry.
+    const kind = ctx.state.mode === 'live' && (filter === 'documents' || filter === 'images') ? filter : undefined;
+    if (kind !== undefined && ctx.agentFiles !== undefined) {
+        const named = liveLibraryOf(ctx, ctx.agentFiles, kind);
+        if (named.length > 0)
+            page.append(h('section', { class: 'given-library', 'aria-label': `${libraryNames[kind]} the agent gave you` }, ...named));
+        // What isn't read yet isn't said to be missing.
+        if ((named.length > 0 || ctx.agentFiles.current().kind !== 'read') && !items.length)
             return page;
     }
     if (ctx.ui.selectionMode && ctx.state.mode !== 'live')
@@ -102,10 +115,15 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
                 })();
             }, { label: filter === 'trash' ? 'Restore' : 'Move to Trash', danger: filter !== 'trash' });
         }, { variant: filter === 'trash' ? 'primary' : 'danger', disabled: ctx.ui.selectedArtifacts.size === 0 })));
-    page.append(h('div', { class: 'section-heading library-section-label' }, h('h2', {}, filter === 'trash' ? 'Recoverable for 30 days' : libraryNames[filter]), h('span', { class: 'muted tiny' }, `${items.length} ${items.length === 1 ? 'item' : 'items'}${ctx.state.mode === 'live' ? '' : ' · sample workspace'}`)));
+    if (items.length > 0 || ctx.state.mode !== 'live')
+        page.append(h('div', { class: 'section-heading library-section-label' }, h('h2', {}, filter === 'trash' ? 'Recoverable for 30 days' : libraryNames[filter]), h('span', { class: 'muted tiny' }, `${items.length} ${items.length === 1 ? 'item' : 'items'}${ctx.state.mode === 'live' ? '' : ' · sample workspace'}`)));
     if (!items.length && ctx.state.mode === 'live') {
         // Builds don't reach the app yet (#1383): what the agent gave is on the page's "All", whatever its kind.
-        const empty = emptyState('library', 'Nothing here.', 'Files and folders the agent gives you in the chat show in All artifacts.');
+        const searching = ctx.ui.navSearch.trim() !== '';
+        const [ones, one] = kind === 'images' ? ['Pictures', 'a picture'] : ['Documents', 'a document'];
+        // A name says what a file is, or doesn't: those it doesn't may be what's looked for.
+        const others = searching || ctx.agentFiles === undefined ? 0 : unsorted(ctx.agentFiles);
+        const empty = emptyState(searching ? 'search' : 'library', searching ? 'No file here matches your search.' : others > 0 ? `Nothing here is named as ${one}.` : `No ${ones.toLowerCase()} here.`, others > 0 ? others === 1 ? '1 other item, whose name doesn’t say what it is, is in All artifacts.' : `${others} other items, whose names don’t say what they are, are in All artifacts.` : `${ones} the agent gives you in the chat show here. Everything it gave you is in All artifacts.`);
         const all = button('Go to All artifacts', () => ctx.navigate('library', 'all'), { variant: 'ghost' });
         all.setAttribute('data-focus-next', 'main');
         empty.append(all);

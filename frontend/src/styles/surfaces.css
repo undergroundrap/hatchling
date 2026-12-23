@@ -12,7 +12,6 @@
 .route-library .rail-avatar { left: 4px; }
 .rail-unread { position: absolute; right: 5px; top: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
 .route-chat .rail-unread { display: none; }
-.app-shell:not(.route-chat) .rail-primary { top: 29.5%; }
 /* A collapsed-page affordance stays off the reading column. */
 .route-goals .mobile-page-toolbar { display: flex; position: absolute; left: 18px; top: 3px; padding: 0; height: 40px; width: 40px; z-index: 1; border: 0; }
 .route-goals .mobile-page-toolbar > span, .route-goals .mobile-page-toolbar > .icon-button:last-child { display: none; }

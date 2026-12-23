@@ -75,23 +75,24 @@ globalThis.document = {
 const { composeWhen, createJob, readWhen, renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
 const { DialogManager } = await import('../../dist/app/components/dialog.js');
 const { ScheduleEdits } = await import('../../dist/app/adapters/live/schedule-edit.js');
-const { attentionSection, openJobDetail, renderContextSchedules } = await import('../../dist/app/features/context/schedules.js');
+const { openJobDetail, renderContextSchedules } = await import('../../dist/app/features/context/schedules.js');
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const FORM = { kind: 'form', task: 'Check the disks', when: 'weekdays 08:00', zone: HERE, channel: 'local', channels: [{ id: 'local', label: 'This chat' }] };
 const JOB = { id: 'sch-1', title: 'Check the disks', kind: 'time', schedule: 'Weekdays at 08:00', recurring: true, limit: 'May post in this chat', source: '', event: '', goalId: null, health: 'ok', lastRun: '—', nextRun: 'Tomorrow' };
 /** The app live with one schedule, which the form is given as `editing`, and a change is answered with `edited`. */
-function app({ editing = FORM, edited = { ok: true, message: 'Changed.' }, items = [] } = {}) {
+function app({ editing = FORM, edited = { ok: true, message: 'Changed.' } } = {}) {
     focused = [];
     const ctx = {
-        changes: [], commands: [], toasts: [], dialogs: null, went: [], confirms: [], drawn: [], editing, acts: [],
+        changes: [], commands: [], toasts: [], dialogs: null, went: [], confirms: [], drawn: [], editing,
         state: { mode: 'live', jobs: [JOB], connectors: [] },
         ui: { scheduleFilter: 'all', feedPromptOpen: false },
+        delivery: { connection: { kind: 'ready' } },
         render() { ctx.drawn.push(ctx.dialogs.shown.map(ref => ref.closed)); },
         navigate: (route) => ctx.went.push(route),
         toast: (message, error) => ctx.toasts.push([message, error === true]),
         run: (command) => { ctx.commands.push(command); return Promise.resolve({ ok: true, message: '' }); },
     };
-    ctx.attention = { items: () => items, act: (id, action) => { ctx.acts.push([id, action]); return Promise.resolve({ ok: true, message: 'Done.' }); } };
+    ctx.attention = { items: () => [] };
     ctx.save = () => Promise.resolve(edited);
     ctx.scheduleEdits = { editing: id => ctx.editing?.kind === 'form' ? { ...ctx.editing, save: change => { ctx.changes.push([id, change]); return ctx.save(); } } : ctx.editing };
     const shown = [];
@@ -317,11 +318,4 @@ test('a new schedule is made as before', async () => {
     await findAll(content, element => element.tagName === 'form')[0].fire('submit');
     assert.equal(ctx.commands[0].type, 'job.create');
     assert.deepEqual(ctx.changes, []);
-});
-test('what needs the owner goes once it’s dealt with, and the keyboard goes on from the page', () => {
-    const ctx = app({ items: [{ id: 'held:sch-1', title: 'Check the disks', detail: 'It waits for you.', when: '', result: null, actions: ['resolve'] }] });
-    const section = attentionSection(ctx);
-    assert.equal(buttonNamed(section, 'Mark resolved').getAttribute('data-focus-next'), 'main');
-    buttonNamed(section, 'Mark resolved').fire('click');
-    assert.deepEqual(ctx.acts, [['held:sch-1', 'resolve']]);
 });

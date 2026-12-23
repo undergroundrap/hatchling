@@ -91,7 +91,14 @@ export class LiveGoals implements GoalsPort {
         return this.#fresh;
     }
     opened(): Promise<void> {
-        return this.#reading ?? (this.#ready ? this.refresh() : Promise.resolve());
+        if (this.#ready)
+            return this.#reading ?? this.refresh();
+        // Not connected, there's nothing to ask: a list that was never read couldn't be.
+        if (this.#listed === 'unread') {
+            this.#listed = 'failed';
+            this.#changed();
+        }
+        return Promise.resolve();
     }
     refresh(): Promise<void> {
         const reading: Promise<void> = this.#read().finally(() => {
@@ -149,8 +156,12 @@ export class LiveGoals implements GoalsPort {
     /** Load the list each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#listed === 'failed')
+                this.#listed = 'unread';
             void this.refresh();
+        }
         if (!ready)
             this.#fresh = false;
         this.#ready = ready;

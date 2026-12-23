@@ -48,6 +48,8 @@ export function chatBox(stream: HTMLElement): ChatBox {
         get scrollHeight() { return stream.scrollHeight; },
         get clientHeight() { return stream.clientHeight; },
         get clientWidth() { return stream.clientWidth; },
+        get hasEarlier() { return stream.querySelector('#chat-earlier') !== null; },
+        get hasLater() { return stream.querySelector('#chat-later') !== null; },
         first() {
             const edge = stream.getBoundingClientRect().top;
             const all = rows();
