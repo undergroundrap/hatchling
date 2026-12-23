@@ -517,8 +517,11 @@ class AccessibilityTests(unittest.TestCase):
         for locked, title in ((True, 'Hatchling is locked'), (False, 'This address needs its key')):
             Host.locked = locked
             self.start()
+            # Something the made-up workspace said, there before any of the page's own scripts has run.
+            self.page.add_init_script("document.addEventListener('readystatechange', () => { document.querySelector('#toast-root').textContent = 'Saved'; }, { once: true })")
             self.page.goto(f'{base}/index.html')
             self.page.wait_for_function("() => document.querySelector('.address-notice') !== null")
+            self.assertEqual(self.page.evaluate("() => [document.title, document.activeElement.className, document.querySelector('#toast-root').textContent]"), [f'{title} — hatchling', 'address-notice', ''])
             heard = "event => { window.__heard = new Promise(done => addEventListener(event, () => done(), { once: true })); }"
             for change, event in ((lambda: self.page.set_viewport_size({'width': 700, 'height': 800}), 'resize'), (lambda: self.page.evaluate("() => { location.hash = '#library'; }"), 'hashchange'), (lambda: self.page.keyboard.press('Control+k'), 'keyup'), (lambda: self.page.emulate_media(color_scheme='light'), None)):
                 if event:
@@ -527,6 +530,10 @@ class AccessibilityTests(unittest.TestCase):
                 # The app hears it before this does, and draws in the next frame at the latest.
                 self.page.evaluate("async () => { await window.__heard; for (let frame = 0; frame < 2; frame += 1) await new Promise(requestAnimationFrame); }")
                 self.assertEqual(self.page.evaluate("() => [document.querySelector('#app h1').textContent, document.querySelectorAll('#app > *').length, document.querySelector('dialog[open], #message-input, .call-dock')]"), [title, 1, None])
+
+    def test_an_app_that_has_ended_draws_nothing_more(self):
+        self.open()
+        self.assertEqual(self.page.evaluate("() => { const app = window.__app, root = document.querySelector('#app'); app.dispose(); root.replaceChildren('Hatchling is locked'); app.render(); return root.innerHTML; }"), 'Hatchling is locked')
 
     def served(self):
         server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Host, directory=str(ROOT / 'dist')))
