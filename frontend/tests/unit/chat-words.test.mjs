@@ -200,6 +200,20 @@ test('its first message asked for from its end, it\'s drawn at its very top and 
     up.places.draw('one', chatBox(up.stream), 'said');
     assert.equal(up.stream.scrollTop, 0);
 });
+test('left at its very top and drawn from further down, it holds on to what is in sight', () => {
+    const at = left(0);
+    assert.deepEqual(at.places.sight('one'), { isAtEnd: false, top: null });
+    // Drawn as it was, it's at its top still.
+    assert.equal(at.places.draw('one', chatBox(at.stream), 'said'), false);
+    assert.equal(at.places.sight('one').top, null);
+    const part = Object.assign(new Stream(new Row('b1', words(700)), new Row('b2', words(300))), { more: ['#chat-earlier'] });
+    at.places.draw('one', chatBox(part), 'said');
+    assert.equal(at.places.sight('one').top, 'b1');
+    part.rows = [new Row('a9', words(400)), ...part.rows];
+    const was = part.scrollTop;
+    at.places.look('one', chatBox(part));
+    assert.ok(part.scrollTop > was, 'what is added above it moved it');
+});
 test('the words at the top are in the line at the top at every width, and exactly where they were at the first', () => {
     for (let top = 0; top < 1200; top += 7) {
         const at = left(top);

@@ -396,7 +396,7 @@ export class App implements AppContext {
             fitComposer(this.root);
             const box = chatBox(stream);
             this.showChatPlace(this.chatPlaces.draw(streamKey, box, this.said()));
-            this.fillChat(stream, streamKey);
+            this.fillChat(stream, streamKey, true);
             // What had the keyboard is far from what's read, and isn't drawn any more: it goes on from there.
             if (wasInChat && document.activeElement === document.body)
                 // On the message it was on, or, where that's gone, on what's in sight.
@@ -710,8 +710,12 @@ export class App implements AppContext {
         }
         // Drawn with what the render below looks at: where the chat is now is no place to keep.
         this.isLeaving = true;
-        this.render();
-        this.isLeaving = false;
+        try {
+            this.render();
+        }
+        finally {
+            this.isLeaving = false;
+        }
         if (wasInChat)
             this.focusRow(end.id);
     };
@@ -735,7 +739,7 @@ export class App implements AppContext {
      * Near either end of what's drawn, or with less of it than fills the window twice, more messages are drawn before
      * the owner is there. Not past a button that has the keyboard: it would go out of sight.
      */
-    private fillChat(stream: HTMLElement, key: string): void {
+    private fillChat(stream: HTMLElement, key: string, isNew = false): void {
         const box = chatBox(stream);
         const view = box.clientHeight;
         if (view === 0)
@@ -748,18 +752,20 @@ export class App implements AppContext {
         };
         // Each time there's less left to draw, so it ends.
         let way = next();
-        while (way !== null && this.growChat(stream, key, way).length > 0)
+        while (way !== null && this.growChat(stream, key, way, isNew).length > 0)
             way = next();
     }
     /** Adds messages to the chat that's there: what the owner sees, selects or has the keyboard on stays as it is. */
-    private growChat(stream: HTMLElement, key: string, way: 'earlier' | 'later'): HTMLElement[] {
+    private growChat(stream: HTMLElement, key: string, way: 'earlier' | 'later', isNew = false): HTMLElement[] {
         const column = stream.querySelector<HTMLElement>('.chat-column');
         if (!column)
             return [];
-        // They aren't news, so a screen reader doesn't read them out.
-        stream.setAttribute('aria-live', 'off');
-        window.clearTimeout(this.quietTimer);
-        this.quietTimer = window.setTimeout(() => stream.setAttribute('aria-live', 'polite'), 1000);
+        // They aren't news, so a screen reader doesn't read them out. In a page just drawn nothing is, and it's to say what comes next.
+        if (!isNew) {
+            stream.setAttribute('aria-live', 'off');
+            window.clearTimeout(this.quietTimer);
+            this.quietTimer = window.setTimeout(() => stream.setAttribute('aria-live', 'polite'), 1000);
+        }
         const rows = growChat(this, column, way);
         this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
         return rows;

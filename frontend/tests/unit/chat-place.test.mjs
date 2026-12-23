@@ -52,11 +52,19 @@ test('one just drawn is, too, before anybody has looked at it', () => {
     assert.equal(places.look('one', box), true);
     assert.equal(box.left, 0);
 });
+test('who is shown its end by a taller window is taken along, and is at it from then on', () => {
+    const { places, box, look } = left(100);
+    box.size({ clientHeight: 500 });
+    look();
+    assert.equal(places.sight('one').isAtEnd, false);
+    assert.equal(drawn(places, box, { scrollHeight: 1200 }, 'more said').box.left, 0);
+    assert.equal(places.sight('one').isAtEnd, true);
+});
 test('up to 60 above its end new words take it along, and from there on they do not', () => {
     for (const [up, taken] of [[1, true], [59, true], [60, false], [300, false]]) {
         const { places, box } = left(up);
-        // Near its end isn't at it: the words at the top of what's in sight are asked for all the same.
-        assert.equal(places.sight('one').isAtEnd, up < 2);
+        // Taken along, they are at its end, however much is said while they're elsewhere: it's drawn from there.
+        assert.equal(places.sight('one').isAtEnd, taken);
         const after = drawn(places, box, { scrollHeight: 1200 });
         assert.equal(after.box.left, taken ? 0 : up + 200);
         assert.equal(after.near, taken);

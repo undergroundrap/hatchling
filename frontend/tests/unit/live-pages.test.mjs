@@ -455,14 +455,18 @@ test('more of a long chat is added to what is there, and nothing that is there i
     // A field in the chat, whose Home and End are its own.
     const typed = new FakeElement('input');
     typed.closest = () => typed;
+    // A preview or some code in it scrolls by itself; anything else in the chat doesn't.
+    const inBox = box => Object.assign(new FakeElement('div'), { closest: selector => selector === '[data-scroll]' ? box : null });
+    stream.closest = inBox(stream).closest;
     const key = (name, more = {}) => {
         let isTaken = false;
         for (const run of stream.listeners.get('keydown'))
             run({ key: name, target: stream, defaultPrevented: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() { isTaken = true; }, ...more });
         return isTaken;
     };
-    assert.deepEqual([key('Home'), key('End'), key('PageUp'), key('Home', { ctrlKey: true }), key('End', { shiftKey: true }), key('End', { defaultPrevented: true }), key('Home', { target: typed })], [true, true, false, false, false, false, false]);
-    assert.deepEqual(asked, ['earlier', 'later', 'end earlier', 'end later']);
+    assert.deepEqual([key('Home'), key('End'), key('PageUp'), key('Home', { ctrlKey: true }), key('End', { shiftKey: true }), key('End', { defaultPrevented: true }), key('Home', { target: typed }), key('End', { target: inBox(new FakeElement('div')) })], [true, true, false, false, false, false, false, false]);
+    assert.ok(key('Home', { target: inBox(stream) }));
+    assert.deepEqual(asked, ['earlier', 'later', 'end earlier', 'end later', 'end earlier']);
     const there = [...column.children];
     assert.deepEqual(growChat(ctx, column, 'earlier').map(row => row.getAttribute('data-message-id')), named(0, 30));
     assert.deepEqual(ids().filter(id => id.startsWith('long-')), named(0, 70), 'no way further up is left');

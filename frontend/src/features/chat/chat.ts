@@ -39,11 +39,11 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), ...above(ctx, chat.id, part), ...messageRows(ctx, messages, part), ...below(ctx, chat.id, part));
     const stream = h('div', { class: `chat-scroll${messages.length === 0 ? ' has-history-state' : ''}`, 'data-scroll': `chat-${ctx.ui.chatId}`, role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite', 'aria-busy': history.phase === 'loading' }, column);
     scrolledByKeyboard(stream);
-    // The browser knows only the ends of what's drawn. A key for something else than the chat is left alone.
+    // The browser knows only the ends of what's drawn. A key for something else than the chat is left alone: a field, or a box in it that scrolls by itself.
     stream.addEventListener('keydown', event => {
         const way = event.key === 'Home' ? 'earlier' : event.key === 'End' ? 'later' : null;
-        const isTyped = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]') !== null;
-        if (way === null || isTyped || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !column.querySelector(`:scope > .chat-more > #chat-${way}`))
+        const isOther = event.target instanceof Element && (event.target.closest('input, textarea, select, [contenteditable]') !== null || event.target.closest('[data-scroll]') !== stream);
+        if (way === null || isOther || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !column.querySelector(`:scope > .chat-more > #chat-${way}`))
             return;
         event.preventDefault();
         ctx.showEnd(way);

@@ -18,10 +18,11 @@ export function searchWorkspace(state: DeepReadonly<AppState>, input: string, re
         const messages = state.messages.filter((message) => message.chatId === chat.id && 'text' in message);
         const title = chat.id === 'main' ? 'Main chat' : chat.title;
         const titleMatch = title.toLocaleLowerCase().includes(query);
-        const message = query && !titleMatch ? messages.findLast((item) => 'text' in item && item.text.toLocaleLowerCase().includes(query)) : messages.findLast((item) => item.kind === 'text') ?? messages.at(-1);
-        if (query && !titleMatch && !message)
+        const found = query ? messages.findLast((item) => 'text' in item && item.text.toLocaleLowerCase().includes(query)) : undefined;
+        if (query && !titleMatch && !found)
             continue;
-        results.push({ id: chat.id, kind: 'chat', title, preview: message && 'text' in message ? message.text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ') : 'No messages yet', time: message?.time ?? '', icon: 'chat', ...(query && !titleMatch && message ? { message: message.id } : {}) });
+        const message = found ?? messages.findLast((item) => item.kind === 'text') ?? messages.at(-1);
+        results.push({ id: chat.id, kind: 'chat', title, preview: message && 'text' in message ? message.text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ') : 'No messages yet', time: message?.time ?? '', icon: 'chat', ...(found ? { message: found.id } : {}) });
     }
     if (!query)
         return results;

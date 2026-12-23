@@ -115,7 +115,7 @@ export class ChatPlaces {
         if (looking && open.length === 0 && !looking.shown)
             Object.assign(place, { atEnd: looking.near, near: looking.near, looking: undefined });
         if (isNew && !place.looking && (place.near || (!seen.hasLater && seen.height - seen.top - seen.view < NEAR)))
-            place.atEnd = true;
+            Object.assign(place, { atEnd: true, near: true });
         place.said = said;
         this.put(place, box);
         // Closed again, or gone with its file, new words take it along as they would from where it is now.
@@ -125,7 +125,8 @@ export class ChatPlaces {
             place.looking = { ...place.looking, ids: open, shown: place.looking.shown || open.some(id => box.look(id) === 'shown') };
         // Drawn only as far as an old message, it isn't at its end any more, nor taken along by new words. With those words
         // gone, or in another part of it than the one drawn, what's in sight now is what stays, whatever is added above it.
-        const isElsewhere = place.held !== null && box.find(place.held) === null;
+        // Left at its very top it holds no words, and is there no more once there are some before what's drawn.
+        const isElsewhere = place.held === null ? box.hasEarlier : box.find(place.held) === null;
         if (isElsewhere || (box.hasLater && (place.atEnd || place.near)))
             return this.leave(key, box, place.looking);
         place.seen = measured(box);
@@ -154,10 +155,10 @@ export class ChatPlaces {
         if (place)
             Object.assign(place, { top: 0, held: null, atEnd: false, near: false, going: false, looking: undefined, seen: { ...place.seen, hasLater: true } });
     }
-    /** Where the owner is in the chat `key`: at its end, as in one nobody has seen yet, or at the message at the top of what they see. */
+    /** Where the owner is in the chat `key`: at its end, or so near it that new words take them along, as in one nobody has seen yet; or at the message at the top of what they see. */
     sight(key: string): Sight {
         const place = this.places.get(key);
-        return { isAtEnd: place?.atEnd ?? true, top: place?.held?.message ?? null };
+        return { isAtEnd: place?.near ?? true, top: place?.held?.message ?? null };
     }
     private isNear(place: Place, box: ChatBox): boolean {
         return !box.hasLater && (place.near || left(box) < NEAR);

@@ -526,6 +526,31 @@ class AccessibilityTests(unittest.TestCase):
         expect(rows.first).to_be_focused()
         self.assertEqual(stream.evaluate('box => box.scrollTop'), 0)
 
+    def test_187_a_message_opened_from_the_very_top_draws_only_what_is_around_it(self):
+        # Nothing held the place at the top, so all there was between was drawn: ten seconds for 1,500 messages.
+        rows, stream = self.long_chat()
+        stream.focus()
+        self.page.keyboard.press('Home')
+        expect(rows.first).to_be_focused()
+        self.page.evaluate("() => window.__app.navigate('goals')")
+        self.page.evaluate("() => { window.__app.navigate('chat', 'main'); window.__app.showMessage('long-500').scrollIntoView({ block: 'center', behavior: 'instant' }); }")
+        expect(self.page.locator('[data-message-id="long-500"]')).to_be_in_viewport()
+        self.assertLess(rows.count(), 160)
+
+    def test_188_who_was_just_above_the_end_comes_back_to_the_end(self):
+        rows, stream = self.long_chat()
+        stream.evaluate('box => { box.scrollTop -= 30; }')
+        self.page.wait_for_function("() => window.__app.chatPlaces.sight('chat-main').top !== null")
+        self.page.evaluate("""() => {
+            const app = window.__app, all = app.adapter.state.messages, one = all.at(-1);
+            app.navigate('goals');
+            for (let at = 0; at < 300; at++)
+                all.push({ ...one, id: `after-${at}` });
+            app.navigate('chat', 'main');
+        }""")
+        expect(rows.last).to_have_attribute('data-message-id', 'after-299')
+        self.assertLess(stream.evaluate('box => box.scrollHeight - box.scrollTop - box.clientHeight'), 2)
+
     def test_a_chat_is_answered(self):
         self.open()
         self.page.evaluate("() => { window.__app.navigate('chat', 'main'); document.activeElement.blur(); }")
