@@ -5978,13 +5978,18 @@ mod run_record_tests {
                     assert_eq!(hears(), SessionResponse::Room(next));
                     agent.shutdown(std::net::Shutdown::Both).unwrap();
                 }
+                // Looked at while it ends: a stop would wait for its answer.
+                let not_asked = |wait| {
+                    let theirs = [std::os::fd::AsFd::as_fd(&theirs)];
+                    let more = hatchling_sys::wait_readable_for(&theirs, wait);
+                    assert_eq!(more.unwrap(), [false], "a stop was asked for");
+                };
+                while !served.is_finished() {
+                    not_asked(Duration::from_millis(5));
+                }
                 let ended = served.join().unwrap();
                 assert!(leaves || ended.is_ok(), "the session didn't end well");
-                let more = hatchling_sys::wait_readable_for(
-                    &[std::os::fd::AsFd::as_fd(&theirs)],
-                    Duration::ZERO,
-                );
-                assert_eq!(more.unwrap(), [false], "a stop was asked for");
+                not_asked(Duration::ZERO);
             });
         }
     }
