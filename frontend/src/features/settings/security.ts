@@ -32,5 +32,5 @@ export function unreadOnThisInstall(setup: SetupState | undefined): string | nul
 export function securityTab(ctx: AppContext): HTMLElement {
     const setup = ctx.setup?.current();
     const notices = [unreadOnThisInstall(setup), onThisInstall(setup), roomsOnThisInstall(setup)].filter((said): said is string => said !== null);
-    return h('div', { class: 'settings-stack' }, ...notices.map(said => h('div', { class: 'notice' }, said)), markdown(YOUR_SECURITY));
+    return h('div', { class: 'settings-stack' }, ...notices.map(said => h('div', { class: 'notice' }, said)), markdown(YOUR_SECURITY, true, { links: true }));
 }

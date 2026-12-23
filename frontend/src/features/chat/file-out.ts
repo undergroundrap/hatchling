@@ -1,33 +1,68 @@
-// A file the agent gave the owner, as the chat shows it beside the broker's
-// notice (WO-041): that it came from the agent's computer, what opening it
-// can do, and a download of the Library's copy. Never a preview, a link to
-// it, or anything of it shown in the page.
+// A file or folder the agent gave the owner, as the chat shows it (WO-041,
+// #521): the demo's file card, with how it's named, its size, and Download of
+// the Library's copy, on it and in its menu; under it, that it came from the
+// agent's computer and what opening it can do. A text file's card opens a look
+// inside it (file-look.ts), read only as the owner presses it. Never a link to it.
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, Message } from '../../protocol/models.js';
-import type { AgentFilesPort, AgentFolder, GivenCard } from '../../session/agent-files.js';
+import type { AgentFile, AgentFilesPort, AgentFolder, GivenCard } from '../../session/agent-files.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button } from '../../components/ui.js';
+import { button, menu } from '../../components/ui.js';
 import { caution, leftOutWords } from '../../session/agent-files.js';
+import { lookable } from '../../session/file-look.js';
 import { sizeWords } from '../../session/inbox.js';
+import { lookBox, lookOpen, namedWords, tooBigWords } from './file-look.js';
+import { extensionLabel } from './message-actions.js';
 /** Downloads `file`, and says how it went. */
 export function downloadFile(ctx: AppContext, port: AgentFilesPort, file: {
     readonly id: string;
 }): void {
     void port.download(file.id).then(result => ctx.toast(result.message, !result.ok));
 }
-/** The download of the item `item`, labelled `label`, or that one is under way. */
-function downloadButton(ctx: AppContext, port: AgentFilesPort, item: {
+/** The card of a file or folder, as the demo draws an attachment's: its picture, what's known of it, its presses, `look` first, and the menu. */
+function documentCard(ctx: AppContext, port: AgentFilesPort, item: {
     readonly id: string;
-}, label = 'Download'): HTMLElement {
-    if (port.downloading(item.id))
-        return h('span', { class: 'given-file-count', role: 'status' }, 'Downloading…');
-    return button(label, () => downloadFile(ctx, port, item), { variant: 'link' });
+    readonly name: string;
+}, picture: HTMLElement, known: string, download: string, look: HTMLElement | null, under: readonly (HTMLElement | null)[]): HTMLElement {
+    const busy = port.downloading(item.id);
+    // Pressed again while it downloads, it says so: it stays there, and keeps the keyboard.
+    const save = button(download, () => downloadFile(ctx, port, item), { icon: 'download', variant: 'link', id: `given-download-${item.id}`, className: 'given-press' });
+    save.setAttribute('aria-label', `${download}: ${item.name}`);
+    const more = menu(`File options for ${item.name}`, [{ label: download, icon: 'download', disabled: busy, action: () => downloadFile(ctx, port, item) }]);
+    // By its own id it stays open, and keeps the keyboard, as the chat is drawn anew.
+    more.setAttribute('id', `given-menu-${item.id}`);
+    return h('article', { class: 'given-card', 'aria-label': item.name, 'data-given': item.id }, h('div', { class: 'native-file-card attachment-card' }, h('div', { class: 'native-file-open' }, picture, h('div', { class: 'row-copy' }, h('strong', {}, item.name), h('span', { class: 'native-file-type' }, known), h('div', { class: 'given-presses' }, look, save))), more), ...under, busy ? h('p', { class: 'given-file-detail', role: 'status' }, 'Downloading…') : null);
 }
-/** What the chat says of a folder the agent gave: its files, what its walk left out, and Download as one .zip. */
-function folderWords(ctx: AppContext, port: AgentFilesPort, folder: AgentFolder): (HTMLElement | string)[] {
+/** The picture at a card's start: the file's ending on it, or a folder. */
+function glyph(name: string | null): HTMLElement {
+    return h('span', { class: `native-file-glyph${name === null ? ' folder' : ''}`, 'aria-hidden': 'true' }, icon(name === null ? 'folder' : 'file', 32), name === null ? null : h('small', {}, extensionLabel(name) ?? ''));
+}
+/** The card of a file the agent gave. A text file's opens a look inside it. */
+function fileCard(ctx: AppContext, port: AgentFilesPort, file: AgentFile): HTMLElement {
+    const box = `look-${file.id}`;
+    const look = port.look(file.id, 'chat');
+    const known = `${namedWords(file.name)} · ${sizeWords(file.bytes)}`;
+    const canLook = lookable(file) === 'yes';
+    const isOpen = lookOpen(look);
+    const press = (): void => {
+        ctx.stayInChat(box);
+        if (isOpen)
+            port.closeLook(file.id, 'chat');
+        else
+            void port.openLook(file.id, 'chat');
+    };
+    const open = canLook ? button('Look inside', press, { variant: 'link', id: `${box}-open`, className: 'given-press given-look' }) : null;
+    for (const [name, value] of Object.entries({ 'aria-label': `Look inside ${file.name}`, 'aria-description': known, 'aria-expanded': String(isOpen), 'aria-controls': box, 'data-focus-next': 'main' }))
+        open?.setAttribute(name, value);
+    open?.append(icon('chevron', 14));
+    const tooBig = tooBigWords(file);
+    return documentCard(ctx, port, file, glyph(file.name), known, 'Download', open, [canLook ? lookBox(box, file.name, look) : null, h('p', { class: 'given-file-detail' }, `From the agent’s computer. ${caution(file.name)}${tooBig === null ? '' : ` ${tooBig}`}`)]);
+}
+/** The card of a folder the agent gave: its files, its size, and what its walk left out. */
+function folderCard(ctx: AppContext, port: AgentFilesPort, folder: AgentFolder): HTMLElement {
     const leftOut = leftOutWords(folder.leftOut);
-    return [`From the agent’s computer: ${filesWords(folder.files)}, ${sizeWords(folder.bytes)}.${leftOut === '' ? '' : ` ${leftOut}`} `, downloadButton(ctx, port, folder, 'Download as .zip')];
+    return documentCard(ctx, port, folder, glyph(null), `Folder · ${filesWords(folder.files)} · ${sizeWords(folder.bytes)}`, 'Download as .zip', null, [h('p', { class: 'given-file-detail' }, `From the agent’s computer.${leftOut === '' ? '' : ` ${leftOut}`}`)]);
 }
 /**
  * What the chat shows beside the broker's word that the agent gave a file:
@@ -43,7 +78,7 @@ export function offeredFileDetail(ctx: AppContext, message: DeepReadonly<Message
         return null;
     if (file.removed)
         return h('p', { class: 'given-file-detail' }, 'Removed from Hatchling’s Library since.');
-    return h('p', { class: 'given-file-detail' }, `From the agent’s computer. ${caution(file.name)} `, downloadButton(ctx, port, file));
+    return fileCard(ctx, port, file);
 }
 /** How many files, in words. */
 function filesWords(files: number): string {
@@ -53,9 +88,9 @@ function filesWords(files: number): string {
 function givenCard(ctx: AppContext, port: AgentFilesPort, card: GivenCard): HTMLElement {
     switch (card.kind) {
         case 'file':
-            return h('p', { class: 'given-file-detail' }, h('code', { class: 'given-file-inbox-name' }, card.file.name), ` · ${sizeWords(card.file.bytes)}. From the agent’s computer. ${caution(card.file.name)} `, downloadButton(ctx, port, card.file));
+            return fileCard(ctx, port, card.file);
         case 'folder':
-            return h('p', { class: 'given-file-detail' }, h('code', { class: 'given-file-inbox-name' }, card.folder.name), ' · a folder. ', ...folderWords(ctx, port, card.folder));
+            return folderCard(ctx, port, card.folder);
         case 'removed':
             return h('p', { class: 'given-file-detail' }, h('code', { class: 'given-file-inbox-name' }, card.removed.name), card.removed.folder ? ` · a folder of ${filesWords(card.removed.files)}. Removed from Hatchling’s Library since.` : ' · Removed from Hatchling’s Library since.');
     }
@@ -70,7 +105,7 @@ export function givenInReply(ctx: AppContext, message: DeepReadonly<Message>): H
     if (port === undefined || message.role !== 'agent')
         return null;
     const cards = port.givenIn(message.id);
-    return cards.length === 0 ? null : h('div', { class: 'given-file-detail' }, ...cards.map(card => givenCard(ctx, port, card)));
+    return cards.length === 0 ? null : h('div', { class: 'given-in-reply' }, ...cards.map(card => givenCard(ctx, port, card)));
 }
 /**
  * What the open conversation gave in replies the chat doesn't show: kept
@@ -98,5 +133,5 @@ export function offeredFolderDetail(ctx: AppContext, message: DeepReadonly<Messa
         return null;
     if (folder.removed)
         return h('p', { class: 'given-file-detail' }, 'Removed from Hatchling’s Library since.');
-    return h('p', { class: 'given-file-detail' }, ...folderWords(ctx, port, folder));
+    return folderCard(ctx, port, folder);
 }

@@ -110,6 +110,10 @@ export interface AppContext {
     navigate(route: Route, detail?: string): void;
     run(command: Command, silent?: boolean): Promise<CommandResult>;
     toast(message: string, error?: boolean): void;
+    /** The owner opens or closes the look `look` in the chat in sight, which changes its length: what they're looking at stays where it is. */
+    stayInChat(look: string): void;
+    /** The owner says something in the chat in sight: it goes on at its end, whatever held it. */
+    endOfChat(): void;
     openSettings(tab?: string): void;
     openArtifact(id: string): void;
     openMemoryDocument(id: string): void;

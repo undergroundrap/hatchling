@@ -2,13 +2,12 @@
 // content `open_artifact` fetches, mapped onto the existing artifact views.
 //
 // Content is data. An HTML artifact is shown as its source, as code, never
-// rendered. Text the viewer renders as markdown arrives with its link forms
-// broken apart, so artifact text can neither link out nor open anything.
+// rendered. Text the viewer renders as markdown is as it was written: the app
+// draws no link in it, so artifact text can neither link out nor open anything.
 // Images are inline bytes of a named type, shown from a data URL built here,
 // so showing one fetches nothing.
 import type { Artifact, ArtifactFormat, ArtifactKind, DownloadPayload } from '../../protocol/models.js';
 import type { ArtifactBody, FileFormat, ImageType, InlineImage, UiArtifact } from './protocol/generated.js';
-import { inertLinks } from './text.js';
 const FORMATS: Readonly<Record<FileFormat, readonly [
     ArtifactKind,
     ArtifactFormat
@@ -24,8 +23,6 @@ const FORMATS: Readonly<Record<FileFormat, readonly [
     document: ['document', 'word'],
     spreadsheet: ['document', 'spreadsheet'],
 };
-/** The formats the viewer shows as plain text; every other one goes through the markdown renderer. */
-const PLAIN: ReadonlySet<ArtifactFormat> = new Set(['code', 'text', 'csv', 'spreadsheet']);
 const MEDIA_TYPES: Readonly<Record<ImageType, string>> = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
 /** A data URL for an inline image, or `null` if its bytes are not base64. */
@@ -71,13 +68,12 @@ interface Shelved {
     readonly bodies: Map<number, ArtifactBody>;
 }
 /** What the views show for one revision's content. */
-function shown(listing: UiArtifact, body: ArtifactBody | undefined): Pick<Artifact, 'content' | 'asset' | 'description'> {
-    const [, format] = FORMATS[listing.format];
+function shown(body: ArtifactBody | undefined): Pick<Artifact, 'content' | 'asset' | 'description'> {
     switch (body?.type) {
         case undefined:
             return { content: '', asset: null, description: 'Open it to load its content.' };
         case 'text':
-            return { content: PLAIN.has(format) ? body.text : inertLinks(body.text), asset: null, description: '' };
+            return { content: body.text, asset: null, description: '' };
         case 'image':
             return { content: '', asset: imageUrl(body), description: '' };
         case 'unpreviewable':
@@ -142,7 +138,7 @@ export class ArtifactShelf {
                 title: listing.title,
                 kind,
                 format,
-                ...shown(listing, latest === undefined ? undefined : bodies.get(latest.revision)),
+                ...shown(latest === undefined ? undefined : bodies.get(latest.revision)),
                 created: first?.created_at ?? '',
                 opened: '',
                 pinned: false,
