@@ -737,11 +737,19 @@ test('a file with a secret stays untold, whatever the owner says, till it’s al
         says(transport, 'after');
         assert.deepEqual(inbox.untold('main'), [], end);
     }
-    // Told again as the page opens, before the list is answered: whether it was allowed then isn't known, and isn't asked.
-    const { transport, inbox } = connected(() => undefined);
+    // Told again as the page opens, the owner's own words the last of it: whether it was allowed then isn't known, and isn't asked.
+    const { adapter, transport, inbox } = connected(() => undefined);
+    transport.drop();
+    void adapter.chatSession.reconnect();
+    transport.open();
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: seq + 2 });
     transport.deliver(fileIn(secret));
     says(transport, 'long-ago');
     assert.deepEqual(inbox.untold('main'), []);
+    // One given after that is known.
+    transport.deliver(fileIn({ ...secret, message_id: 'file-8', placed_as: '0008-key.txt' }));
+    says(transport, 'now');
+    assert.deepEqual(inbox.untold('main'), ['file-8']);
 });
 test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
     const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });

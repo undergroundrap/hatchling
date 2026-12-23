@@ -261,7 +261,7 @@ export class LiveInbox implements InboxPort {
      */
     #isKeptBack(messageId: string): boolean {
         const file = this.given(messageId);
-        return this.#caughtUp && file?.holdsSecret === true && !file.removed && !this.#allowed.has(messageId);
+        return this.#client.hasKept() && file?.holdsSecret === true && !file.removed && !this.#allowed.has(messageId);
     }
     async tell(messageId: string, settled: (word: FileWord) => void): Promise<FileWord> {
         // The message's id is the one the broker gave the file as it was begun: no other file's, whatever its name.
