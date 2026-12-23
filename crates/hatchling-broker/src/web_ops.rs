@@ -2430,7 +2430,6 @@ pub(crate) mod tests {
         ]) {
             let answer = handle_web_op(&config, &master, web, &fetch(url));
             assert_eq!(answer, blocked_answer(), "{url}");
-            assert!(!web.holds(&origin("https://shop.example/")));
         }
         assert_eq!(asked.lock().unwrap().len(), 1, "read before the block");
         // Lifted, the same runs ask again: the block's no is forgotten, and
@@ -2442,6 +2441,7 @@ pub(crate) mod tests {
         let held = sessions.first_mut().unwrap();
         let answer = handle_web_op(&config, &master, held, &fetch("https://shop.example/"));
         assert!(waiting(&answer, "https://shop.example"), "{answer:?}");
+        assert!(!held.holds(&origin("https://shop.example/")));
     }
 
     /// A no the owner gave on a card by itself still stands once a block of

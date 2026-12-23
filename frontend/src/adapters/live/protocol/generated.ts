@@ -1425,7 +1425,7 @@ export type Control = 'agent' | 'user' | 'to_user' | 'to_agent';
 /**
  * Why a control action was refused.
  */
-export type ControlRefusal = 'unknown_session' | 'finished' | 'switching' | 'not_allowed' | 'stale_frame';
+export type ControlRefusal = 'unknown_session' | 'finished' | 'switching' | 'not_allowed' | 'stale_frame' | 'site_blocked';
 /**
  * A request a standing grant covered, so the owner wasn't asked (WO-036):
  * kept, the owner's alone, in a log of its own.

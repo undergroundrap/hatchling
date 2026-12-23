@@ -695,6 +695,11 @@ impl BrowserBoard {
     /// instead, by the kernel's count and never by what its controller said
     /// (#1352): the page was lost, whatever the controller made of it, and
     /// what they did may have gone through.
+    ///
+    /// Once the owner blocks a site the browser had been allowed, nothing
+    /// more is done on it and no more of it shown, even if the block landed
+    /// as this input ran: [`ControlRefusal::SiteBlocked`], and it's the
+    /// caller's to close, by [`BrowserBoard::close`].
     pub fn input(&self, session_id: &str, input: &OwnerInput) -> Result<(), InputRefusal> {
         let sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let watched = sessions
@@ -702,7 +707,13 @@ impl BrowserBoard {
             .ok_or(InputRefusal::Control(ControlRefusal::UnknownSession))?;
         Self::open_to_control(watched, Control::User).map_err(InputRefusal::Control)?;
         let browser = Arc::clone(&watched.browser);
+        let sites = watched.sites.clone();
         drop(sessions);
+        let shut = || {
+            let refusal = InputRefusal::Control(ControlRefusal::SiteBlocked);
+            sites.shut().map_or(Ok(()), |_| Err(refusal))
+        };
+        shut()?;
         if !within_bounds(input) {
             return Err(InputRefusal::Browser(BrowserFailure::NotPossible));
         }
@@ -753,6 +764,7 @@ impl BrowserBoard {
         };
         drop(slot);
         self.told(session_id, Actor::User, owner_said(input));
+        shut()?;
         let title = self
             .sessions
             .lock()
@@ -762,6 +774,27 @@ impl BrowserBoard {
             .unwrap_or_default();
         self.frame(session_id, &title, &jpeg);
         Ok(())
+    }
+
+    /// Closes the browser `session_id`, one [`BrowserBoard::input`] refused
+    /// for a site the owner blocked. The agent is told why at its next op,
+    /// and the app then.
+    pub(crate) fn close(&self, session_id: &str) {
+        let browser = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_id)
+            .map(|watched| Arc::clone(&watched.browser));
+        let running = browser.and_then(|browser| {
+            browser
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        });
+        if let Some(running) = running {
+            running.finish();
+        }
     }
 
     /// The browser `session_id` failed under the owner's input, and whether
@@ -1311,6 +1344,7 @@ mod tests {
         };
         let page = BrowserReply::Page {
             snapshot: hatchling_core::browser::PageSnapshot::default(),
+            site: None,
         };
         let gone = BrowserReply::Failed {
             failure: BrowserFailure::BrowserGone,

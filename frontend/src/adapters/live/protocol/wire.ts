@@ -1752,6 +1752,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "const": "stale_frame",
                 "type": "string"
+            },
+            {
+                "const": "site_blocked",
+                "type": "string"
             }
         ]
     },

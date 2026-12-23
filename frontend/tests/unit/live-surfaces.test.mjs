@@ -482,7 +482,7 @@ test('a handoff the table does not allow ends the connection, and is not counted
 });
 test('browser commands: refusals in plain words, ended and unknown sessions, Stop whoever drives', async () => {
     const { transport, adapter } = connected();
-    const refusals = { unknown_session: /no longer available/, finished: /has ended/, switching: /changing hands/, not_allowed: /cannot move that way/, stale_frame: /page changed since you last saw it/ };
+    const refusals = { unknown_session: /no longer available/, finished: /has ended/, switching: /changing hands/, not_allowed: /cannot move that way/, stale_frame: /page changed since you last saw it/, site_blocked: /You blocked a site this browser had been allowed, so it was closed/ };
     for (const [reason, words] of Object.entries(refusals))
         assert.match((await answered(transport, adapter, { type: 'browser.takeover', id: 'web-1' }, { result: 'control_refused', session_id: 'web-1', reason })).outcome.message, words);
     for (const result of [{ result: 'control_refused', session_id: 'other', reason: 'finished' }, { result: 'browser_stopped', session_id: 'web-1' }])

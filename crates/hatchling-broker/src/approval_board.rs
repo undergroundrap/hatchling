@@ -345,6 +345,15 @@ impl Board {
         decided.len()
     }
 
+    /// Takes back every request waiting, and every yes not yet used, whose
+    /// run `lapsed` ([`Approvals::withdraw_unused`]): each card still open
+    /// closes on every device. How many.
+    pub(crate) fn withdraw_unused(&self, lapsed: impl Fn(&Approved) -> bool) -> usize {
+        let taken = self.approvals.withdraw_unused(lapsed);
+        self.tell_closed();
+        taken
+    }
+
     /// Sends what the board asks and decides to the owner's app on `bus`.
     pub fn attach(&self, bus: Arc<Bus>) {
         *self.bus.lock().unwrap_or_else(PoisonError::into_inner) = Some(bus);

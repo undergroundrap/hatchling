@@ -156,6 +156,13 @@ struct Held {
     ends: BTreeMap<String, End>,
     /// The sites the owner blocked, the broker's one copy.
     blocks: Arc<Blocks>,
+    /// Every site granted since the browser these are for began, one let go
+    /// of since too. What a browser keeps of a site (an open page, its
+    /// history, its cache, a service worker) shows it again without asking
+    /// the proxy, and goes with the browser alone.
+    ever: BTreeSet<String>,
+    /// One of those, once the owner blocked it: the browser is to close.
+    shut: Option<String>,
 }
 
 impl Held {
@@ -165,6 +172,14 @@ impl Held {
         self.granted.contains(destination)
             && self.ends.get(destination).is_none_or(|end| !end.come())
             && !self.blocked(destination)
+    }
+
+    /// Holds `destination`: no longer one the session was refused, and one
+    /// its browser was allowed from now on.
+    fn gives(&mut self, destination: &str) {
+        self.refused.remove(destination);
+        self.granted.insert(destination.to_owned());
+        self.ever.insert(destination.to_owned());
     }
 
     /// Whether the owner blocked `destination`, or which they blocked can't
@@ -248,8 +263,7 @@ impl Sites {
         if held.sealed || held.blocked(destination) {
             return;
         }
-        held.refused.remove(destination);
-        held.granted.insert(destination.to_owned());
+        held.gives(destination);
         held.ends.remove(destination);
     }
 
@@ -271,8 +285,7 @@ impl Sites {
         if held.sealed || held.blocked(destination) {
             return;
         }
-        held.refused.remove(destination);
-        held.granted.insert(destination.to_owned());
+        held.gives(destination);
         if held
             .ends
             .get(destination)
@@ -343,15 +356,49 @@ impl Sites {
     /// Lets go of `host` and every name under it, on every port, as a block
     /// does (WO-077), and closes every tunnel open to them, both ways: how
     /// many it closed. They're no longer sites the session was refused
-    /// either, as those are there to be asked for.
+    /// either, as those are there to be asked for, and a browser that was
+    /// ever allowed one is to close ([`Sites::shut`]).
     #[must_use]
     pub(crate) fn let_go_under(&self, host: &str) -> usize {
+        let covers = |site: &str| crate::site_blocks::covers_destination(host, site);
         let mut held = self.held();
-        held.refused
-            .retain(|site| !crate::site_blocks::covers_destination(host, site));
-        Self::let_go_held(held, |site| {
-            crate::site_blocks::covers_destination(host, site)
-        })
+        held.refused.retain(|site| !covers(site));
+        if held.shut.is_none() {
+            held.shut = held.ever.iter().find(|site| covers(site)).cloned();
+        }
+        Self::let_go_held(held, covers)
+    }
+
+    /// The site the browser is to close for, whatever page it's on: one it
+    /// was allowed, that the owner blocked since. Lifting the block doesn't
+    /// change it.
+    pub(crate) fn shut(&self) -> Option<String> {
+        self.held().shut.clone()
+    }
+
+    /// Every site the browser was ever allowed, in order.
+    pub(crate) fn ever(&self) -> Vec<String> {
+        self.held().ever.iter().cloned().collect()
+    }
+
+    /// Whether the browser was ever allowed `destination`.
+    pub(crate) fn was_ever(&self, destination: &str) -> bool {
+        self.held().ever.contains(destination)
+    }
+
+    /// A browser is about to start on these: all it was allowed is what's
+    /// granted now, and it has nothing to close for.
+    pub(crate) fn starts_afresh(&self) {
+        let mut held = self.held();
+        let Held {
+            ever,
+            granted,
+            shut,
+            ..
+        } = &mut *held;
+        ever.clone_from(granted);
+        *shut = None;
+        drop(held);
     }
 
     /// [`Sites::revoke`], under the hold `held` already has.
@@ -1594,6 +1641,41 @@ mod tests {
         sites.grant_until("nowhere.test:443", end);
         assert_eq!(sites.seal(), 0);
         assert_eq!(sites.end_of("nowhere.test:443"), None);
+    }
+
+    /// A browser is to close once a site it was ever allowed is let go of by
+    /// a block, held still or not, by whichever way it was given; not for a
+    /// revoke, nor for a site it was only refused, nor one another browser
+    /// had before it started.
+    #[test]
+    fn a_browser_is_to_close_for_any_site_it_was_ever_allowed() {
+        let sites = Sites::default();
+        sites.grant("a.test:443");
+        sites.grant_until(
+            "m.b.test:443",
+            End {
+                monotonic: Instant::now() + Duration::from_secs(60),
+                wall: wall_now() + 60,
+            },
+        );
+        assert!(!sites.admit("c.test:443"));
+        let _ = sites.revoke("m.b.test:443");
+        assert_eq!(sites.ever(), ["a.test:443", "m.b.test:443"]);
+        assert!(sites.was_ever("m.b.test:443") && !sites.was_ever("c.test:443"));
+        assert_eq!(sites.shut(), None, "a revoke's");
+        let _ = sites.let_go_under("c.test");
+        assert_eq!(sites.shut(), None, "only refused");
+        let _ = sites.let_go_under("b.test");
+        assert_eq!(sites.shut().as_deref(), Some("m.b.test:443"));
+        let _ = sites.let_go_under("a.test");
+        assert_eq!(sites.shut().as_deref(), Some("m.b.test:443"), "the first");
+        sites.grant("d.test:443");
+        sites.starts_afresh();
+        assert_eq!((sites.shut(), sites.ever()), (None, sites.granted()));
+        let _ = sites.let_go_under("a.test");
+        assert_eq!(sites.shut(), None, "the browser before's");
+        let _ = sites.let_go_under("d.test");
+        assert_eq!(sites.shut().as_deref(), Some("d.test:443"));
     }
 
     #[test]

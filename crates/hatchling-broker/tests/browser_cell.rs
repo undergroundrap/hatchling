@@ -670,6 +670,12 @@ fn a_browser_cell_reaches_a_site_only_through_the_broker_and_refuses_a_bad_certi
     );
 }
 
+/// `reply` says the site its page is on, as the browser keeps it.
+fn says_its_site(reply: &BrowserReply) {
+    let says = matches!(reply, BrowserReply::Page { site: Some(site), .. } if *site == format!("https://{HOST}"));
+    assert!(says, "the page's site: {reply:?}");
+}
+
 #[test]
 #[allow(
     clippy::too_many_lines,
@@ -716,7 +722,7 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
     sites.grant(DESTINATION);
     let mut cell = launcher.start(cell_id, sites.clone(), None).unwrap();
     let page = |reply: BrowserReply| match reply {
-        BrowserReply::Page { snapshot } => snapshot,
+        BrowserReply::Page { snapshot, .. } => snapshot,
         other @ (BrowserReply::Failed { .. }
         | BrowserReply::Hidden { .. }
         | BrowserReply::Closed
@@ -729,12 +735,13 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
     };
 
     // The granted site loads: the operator's authority vouches for it.
-    let start = page(
-        cell.command(&BrowserCommand::Open {
+    let start = cell
+        .command(&BrowserCommand::Open {
             url: format!("https://{HOST}/"),
         })
-        .unwrap(),
-    );
+        .unwrap();
+    says_its_site(&start);
+    let start = page(start);
     if start.title != "Probe" {
         let _ = writeln!(
             std::io::stdout(),
@@ -773,7 +780,8 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
         let reply = cell
             .command(&BrowserCommand::Open { url: url.clone() })
             .unwrap();
-        let loaded = matches!(&reply, BrowserReply::Page { snapshot } if snapshot.title == "Probe");
+        let loaded =
+            matches!(&reply, BrowserReply::Page { snapshot, .. } if snapshot.title == "Probe");
         assert!(!loaded, "{url} loaded: {reply:?}");
     }
     let away = cell
@@ -822,7 +830,7 @@ fn a_page_in_a_real_browser_reaches_only_the_sites_its_session_holds() {
         refused.contains(&format!("{REDIRECTED}:443")),
         "the redirect wasn't refused: {refused:?}"
     );
-    let landed = matches!(&away, BrowserReply::Page { snapshot } if snapshot.url.contains(REDIRECTED) && !snapshot.text.is_empty());
+    let landed = matches!(&away, BrowserReply::Page { snapshot, .. } if snapshot.url.contains(REDIRECTED) && !snapshot.text.is_empty());
     assert!(!landed, "the redirect landed: {away:?}");
     assert!(
         !refused
@@ -1062,7 +1070,9 @@ fn a_browser_shows_nothing_it_kept_of_a_site_once_its_blocked() {
 fn waited_for(cell: &mut hatchling_broker::browser_cell::BrowserCell, ready: &str) -> String {
     let mut shown = String::new();
     for _ in 0..40 {
-        if let BrowserReply::Page { snapshot } = cell.command(&BrowserCommand::Snapshot).unwrap() {
+        if let BrowserReply::Page { snapshot, .. } =
+            cell.command(&BrowserCommand::Snapshot).unwrap()
+        {
             shown = snapshot.text;
         }
         if shown.contains(ready) {
@@ -1416,7 +1426,7 @@ fn a_page_stopped_for_want_of_memory_in_the_middle_of_a_click_is_counted() {
     };
     for owner_drives in [false, true] {
         let shown = cell.command(&page("hungry")).unwrap();
-        let BrowserReply::Page { snapshot } = shown else {
+        let BrowserReply::Page { snapshot, .. } = shown else {
             unreachable!("the page opens, owner {owner_drives}: {shown:?}");
         };
         assert!(!cell.ran_out_of_memory(), "it's there, {owner_drives}");

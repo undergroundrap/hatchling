@@ -355,6 +355,32 @@ fn a_damaged_list_refuses_every_site_until_its_mended() {
     }
 }
 
+/// A key that can't open the store closes the web only when a list is there:
+/// an owner who never blocked a site is asked for each, as before.
+#[test]
+fn a_store_that_cant_be_opened_refuses_every_site_only_if_it_keeps_a_list() {
+    let (config, _scratch, keys) = kept("stranger");
+    let stranger = MasterKey::generate().unwrap();
+    SiteGrants::of(&config, &keys)
+        .unwrap()
+        .allow("https://other.example", T)
+        .unwrap();
+    restarted(&config);
+    assert_eq!(look(&config, &stranger, "shop.example"), None);
+    assert!(!of(&config).refuses("shop.example:443"));
+    let block = GrantOp::Block {
+        site: String::from("https://shop.example"),
+    };
+    assert_eq!(as_owner(&config, &stranger, &block), GrantResult::Failed);
+
+    blocks(&config, &keys, "https://shop.example");
+    restarted(&config);
+    for host in ["shop.example", "other.example"] {
+        assert_eq!(look(&config, &stranger, host), Some(UNREADABLE), "{host}");
+    }
+    assert!(of(&config).refuses("other.example:443"));
+}
+
 /// A write that failed leaves the list to be read again: what's kept is
 /// what holds.
 #[test]

@@ -3466,6 +3466,11 @@
           "const": "stale_frame",
           "description": "The frame the user returned control from is not the latest.",
           "type": "string"
+        },
+        {
+          "const": "site_blocked",
+          "description": "The owner blocked a site the browser had been allowed, so it's\nclosed.",
+          "type": "string"
         }
       ]
     },

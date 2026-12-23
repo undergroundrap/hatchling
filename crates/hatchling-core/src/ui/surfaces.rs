@@ -263,6 +263,9 @@ pub enum ControlRefusal {
     NotAllowed,
     /// The frame the user returned control from is not the latest.
     StaleFrame,
+    /// The owner blocked a site the browser had been allowed, so it's
+    /// closed.
+    SiteBlocked,
 }
 
 #[cfg(test)]
@@ -383,6 +386,7 @@ mod tests {
             ControlRefusal::Switching,
             ControlRefusal::NotAllowed,
             ControlRefusal::StaleFrame,
+            ControlRefusal::SiteBlocked,
         ];
         assert_eq!(
             wire(&refusals),
@@ -391,7 +395,8 @@ mod tests {
                 "finished",
                 "switching",
                 "not_allowed",
-                "stale_frame"
+                "stale_frame",
+                "site_blocked"
             ])
         );
         let states = [

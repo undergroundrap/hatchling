@@ -479,7 +479,9 @@ impl<A: Clone> Approvals<A> {
     /// (A run the worker makes, such as a build, outlives the session.) How
     /// many it took back.
     pub fn withdraw_task(&self, task: &str, ends_with_it: impl Fn(&A) -> bool) -> usize {
-        self.take_back(task, |state| state == State::Pending, ends_with_it)
+        self.take_back(|request| {
+            request.state == State::Pending && request.task == task && ends_with_it(&request.run)
+        })
     }
 
     /// [`Approvals::withdraw_task`], and each request of `task`'s the
@@ -487,28 +489,20 @@ impl<A: Clone> Approvals<A> {
     /// nothing will. A yes belongs to the run that asked for it, and is
     /// never carried to another. How many it took back.
     pub fn let_go_task(&self, task: &str, ends_with_it: impl Fn(&A) -> bool) -> usize {
-        self.take_back(
-            task,
-            |state| matches!(state, State::Pending | State::Approved),
-            ends_with_it,
-        )
+        self.take_back(|request| {
+            matches!(request.state, State::Pending | State::Approved)
+                && request.task == task
+                && ends_with_it(&request.run)
+        })
     }
 
-    /// Takes back each request `task` has in a state `taken` whose run
-    /// `ends_with_it`. How many it took back.
-    fn take_back(
-        &self,
-        task: &str,
-        taken: impl Fn(State) -> bool,
-        ends_with_it: impl Fn(&A) -> bool,
-    ) -> usize {
+    /// Takes back each request that `goes`. How many it took back.
+    fn take_back(&self, goes: impl Fn(&Request<A>) -> bool) -> usize {
         let mut ledger = self.ledger();
         let ids: Vec<String> = ledger
             .requests
             .values()
-            .filter(|request| {
-                taken(request.state) && request.task == task && ends_with_it(&request.run)
-            })
+            .filter(|request| goes(request))
             .map(|request| request.id.clone())
             .collect();
         let count = ids.iter().filter(|id| ledger.withdraw(id)).count();
@@ -520,16 +514,16 @@ impl<A: Clone> Approvals<A> {
     /// whose run `lapsed`: what the owner allowed they took back since, so
     /// no session may use it. How many it took back.
     pub fn withdraw_approved(&self, lapsed: impl Fn(&A) -> bool) -> usize {
-        let mut ledger = self.ledger();
-        let approved: Vec<String> = ledger
-            .requests
-            .values()
-            .filter(|request| request.state == State::Approved && lapsed(&request.run))
-            .map(|request| request.id.clone())
-            .collect();
-        let taken = approved.iter().filter(|id| ledger.withdraw(id)).count();
-        drop(ledger);
-        taken
+        self.take_back(|request| request.state == State::Approved && lapsed(&request.run))
+    }
+
+    /// [`Approvals::withdraw_approved`], and every request still waiting for
+    /// the owner too, of any task (WO-077): what each would allow holds no
+    /// longer.
+    pub fn withdraw_unused(&self, lapsed: impl Fn(&A) -> bool) -> usize {
+        self.take_back(|request| {
+            matches!(request.state, State::Pending | State::Approved) && lapsed(&request.run)
+        })
     }
 
     /// Decides no, at `now`, every request waiting for the owner, of any
@@ -1115,6 +1109,35 @@ mod tests {
             "lapsed, not decided"
         );
         assert_eq!(ledger.get(&news.id).unwrap().state, State::Expired);
+    }
+
+    /// What waits and what was allowed and not used are taken back together,
+    /// of any task: each card still open closes, no task pauses, and what
+    /// was used, or isn't covered, stays.
+    #[test]
+    fn what_waits_and_what_isnt_used_are_taken_back_together() {
+        let ledger = Approvals::new();
+        let waits = ledger.propose(proposal("shop waits", "t1"), 1000).unwrap();
+        let yes = ledger.propose(proposal("shop yes", "t2"), 1000).unwrap();
+        approve(&ledger, &yes, 1001).unwrap();
+        let used = ledger.propose(proposal("shop used", "t3"), 1000).unwrap();
+        approve(&ledger, &used, 1001).unwrap();
+        let (_, claim) = ledger.claim(&used.id).unwrap();
+        let news = ledger.propose(proposal("news", "t4"), 1000).unwrap();
+        assert_eq!(ledger.withdraw_unused(|run| run.starts_with("run shop")), 2);
+        let state = |id: &str| ledger.get(id).unwrap().state;
+        assert_eq!(state(&waits.id), State::Withdrawn);
+        assert_eq!(state(&yes.id), State::Withdrawn);
+        assert_eq!(state(&used.id), State::Started);
+        assert_eq!(state(&news.id), State::Pending);
+        let closed: Vec<String> = ledger
+            .take_closed()
+            .into_iter()
+            .map(|closed| closed.id)
+            .collect();
+        assert_eq!(closed, [waits.id], "the one with a card open");
+        assert!(ledger.propose(proposal("else", "t1"), 1002).is_ok());
+        claim.succeeded();
     }
 
     /// Lifting a block ends its own pauses alone: one the owner's no on a

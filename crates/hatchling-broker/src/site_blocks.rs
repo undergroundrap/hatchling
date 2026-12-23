@@ -18,7 +18,9 @@
 //! - **A list that can't be read refuses every site.** Read as empty, or put
 //!   to the owner as a question, it would undo their no without a word. The
 //!   broker's log says why, the app's list fails, and a note is kept for
-//!   `hatchling-broker doctor` ([`unread_in`]).
+//!   `hatchling-broker doctor` ([`unread_in`]). A store no key here opens,
+//!   with no list in it, has no block to lose: it refuses nothing, and the
+//!   owner is asked, as for its grants.
 //! - **Only the owner blocks, lifts or lists.** No session op reaches this,
 //!   and what the agent is told names no other site, no date and no way to
 //!   lift one.
@@ -32,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use hatchling_core::SecretName;
 use hatchling_core::ui::{BlockedSite, GrantResult};
 use hatchling_egress::web::WebUrl;
-use hatchling_vault::{OpensStores, SealedVault, Secret};
+use hatchling_vault::{OpensStores, SealedVault, Secret, Vault};
 use serde::{Deserialize, Serialize};
 
 use crate::Config;
@@ -87,8 +89,7 @@ fn host_of(site: &str) -> Option<String> {
 
 /// Whether `host` is a host in the form [`WebUrl`] gives one.
 fn is_host(host: &str) -> bool {
-    WebUrl::parse(&format!("https://{host}"))
-        .is_ok_and(|url| url.origin().to_string() == format!("https://{host}"))
+    WebUrl::parse(&format!("https://{host}")).is_ok_and(|url| url.origin().host() == host)
 }
 
 /// Whether a block of `host` covers `site`, an origin.
@@ -201,7 +202,14 @@ impl Blocks {
                 note(config, false);
             }
             // The copy stands, whatever became of the store since.
-            Err(_) if matches!(*known, Known::Read(_) | Known::Damaged) => {}
+            Err(_) if matches!(*known, Known::Read(_)) => {}
+            Err(error) if never_kept(&config.web.grants) => {
+                *known = Known::Read(Listed::new());
+                drop(known);
+                tracing::warn!(%error, "the store of the sites the owner blocked can't be opened; it keeps no list, so none is blocked");
+                note(config, false);
+            }
+            Err(_) if matches!(*known, Known::Damaged) => {}
             Err(error) => {
                 *known = Known::Damaged;
                 drop(known);
@@ -250,6 +258,14 @@ pub fn of(config: &Config) -> Arc<Blocks> {
     } else {
         at(root)
     }
+}
+
+/// Whether the store at `root` keeps no list, as it does until the owner's
+/// first block: there for certain, and its entry for certain not.
+fn never_kept(root: &Path) -> bool {
+    Vault::open(root).is_ok()
+        && std::fs::symlink_metadata(root.join(ENTRY))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// The list `vault` keeps; empty when it keeps none.
@@ -319,6 +335,11 @@ pub(crate) fn look(config: &Config, keys: &dyn OpensStores, host: &str) -> Optio
         drop(serial);
     }
     blocks.known().refuses(host)
+}
+
+/// Whether the owner blocks any site under `config`, or none can say yet.
+pub(crate) fn any(config: &Config) -> bool {
+    of(config).listed().is_none_or(|listed| !listed.is_empty())
 }
 
 /// Reads the list as the broker starts, when the web is on: a damaged one

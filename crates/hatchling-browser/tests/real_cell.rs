@@ -120,7 +120,8 @@ Object.defineProperty(HTMLAnchorElement.prototype, 'protocol', { get() { return 
 /// A page whose title is longer than a label may be: the controller's
 /// script clips it, and says so.
 const LONG: &str = "<!doctype html><title>A title far longer than any label may be, and longer again, \
-and longer still, until it runs past the bound a snapshot keeps, and far past it</title><p>Long</p>";
+and longer still, until it runs past the bound a snapshot keeps, and far past it</title><p>Long</p>\
+<script>Object.defineProperty(self, 'origin', { value: 'http://b.test' })</script>";
 
 /// A button under a layer the page put over it, which would take a click
 /// at the button's centre; and a styled checkbox under its own label,
@@ -352,7 +353,7 @@ fn send(connection: &UnixStream, command: &BrowserCommand) -> BrowserReply {
 /// reject, with what came back as its text.
 fn page(reply: BrowserReply) -> PageSnapshot {
     match reply {
-        BrowserReply::Page { snapshot } => snapshot,
+        BrowserReply::Page { snapshot, .. } => snapshot,
         other @ (BrowserReply::Failed { .. }
         | BrowserReply::Hidden { .. }
         | BrowserReply::Closed
@@ -838,14 +839,18 @@ fn links_told_from_the_element(connection: &UnixStream) {
 }
 
 /// A label the controller's script clips sets `truncated`, so a cut is
-/// carried past a pass that hides a value and shortens the label.
+/// carried past a pass that hides a value and shortens the label. The page's
+/// site is said whole, whatever its address, and isn't the page's to change.
 fn a_clipped_label_is_said(connection: &UnixStream) {
-    let long = page(send(
+    let long = send(
         connection,
         &BrowserCommand::Open {
-            url: format!("http://{HOST}/long"),
+            url: format!("http://{HOST}/long#{}", "x".repeat(300)),
         },
-    ));
+    );
+    let on = matches!(&long, BrowserReply::Page { site: Some(site), .. } if *site == format!("http://{HOST}"));
+    assert!(on, "the page's site: {long:?}");
+    let long = page(long);
     assert_eq!(
         long.title.chars().count(),
         hatchling_core::browser::MAX_LABEL_CHARS,

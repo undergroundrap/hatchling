@@ -27,8 +27,10 @@
 //! **A block** ([`crate::site_blocks`], WO-077) reaches further ([`block`]): a
 //! host and every name under it, a signed-in profile's sites too, and each
 //! request still waiting for the owner, which is decided no as theirs. A
-//! browser that was ever allowed one of them is closed, on whatever page: it
-//! can show a site it was on without asking its proxy.
+//! browser that was ever allowed one of them is closed, on whatever page, as
+//! its proxy lets go of it: at the agent's next op, or at the owner's next
+//! input to it while they drive. It can show a site it was on without asking
+//! the proxy.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -158,8 +160,8 @@ fn is_for(run: &Approved, host: &str) -> bool {
     }
 }
 
-/// Whether `run` is a yes to browse signed in whose card named a site a block
-/// of `host` covers, for whichever page it was asked.
+/// Whether `run` is to browse signed in by a card that names a site a block of
+/// `host` covers, for whichever page it was asked.
 fn names(run: &Approved, host: &str) -> bool {
     match run {
         Approved::Signed(using) => using
@@ -179,9 +181,11 @@ fn names(run: &Approved, host: &str) -> bool {
 ///
 /// Every running session is told, each browser's proxy at once. Each request
 /// for it waiting for the owner is decided no, as theirs, on every device
-/// and in the list of decisions, each one-time code a page of it asks for is
-/// no longer asked, and each yes not yet used is withdrawn. How many sessions
-/// it reached.
+/// and in the list of decisions, and each one-time code a page of it asks for
+/// is no longer asked. Each yes not yet used is withdrawn, and with it each
+/// card to browse signed in on another page that names it, answered or not: a
+/// yes to that would cover it once the block is lifted. How many sessions it
+/// reached.
 pub(crate) fn block(config: &Config, host: &str, now: i64) -> usize {
     let Some(root) = root(config) else {
         return 0;
@@ -193,9 +197,7 @@ pub(crate) fn block(config: &Config, host: &str, now: i64) -> usize {
     let board = crate::approval_board::board(config);
     let denied = board.block(host, |run| is_for(run, host), now);
     let codes = crate::browser_board::board(config).drop_codes(host);
-    let withdrawn = board
-        .approvals()
-        .withdraw_approved(|run| is_for(run, host) || names(run, host));
+    let withdrawn = board.withdraw_unused(|run| is_for(run, host) || names(run, host));
     tracing::info!(
         %host,
         denied,

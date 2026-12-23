@@ -18,6 +18,10 @@ pub const MAX_ELEMENTS: usize = 150;
 /// The most characters of an element's name, a page's title or its URL.
 pub const MAX_LABEL_CHARS: usize = 120;
 
+/// The longest site a page is on, in characters: `https://`, a name of 253,
+/// and a port.
+pub const MAX_SITE_CHARS: usize = 267;
+
 /// The most characters the agent may type in one action.
 pub const MAX_TYPED_CHARS: usize = 4096;
 
@@ -227,6 +231,13 @@ pub enum BrowserReply {
     Page {
         /// What it shows.
         snapshot: PageSnapshot,
+        /// The site it's on, `https://a.example`, as the browser keeps it:
+        /// nothing hidden from it, none of it cut, and none of it the page's
+        /// to change, so what the broker decides by where a page is, it
+        /// decides by this. A page made from another's is on that one's site.
+        /// None for a page on no site, as the browser's own error page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<String>,
     },
     /// The sites of a [`BrowserCommand::Hide`], one for each, in order.
     Hidden {
@@ -565,7 +576,7 @@ impl PageSnapshot {
     }
 
     /// This snapshot [`bounded`](Self::bounded), then cut further until
-    /// its reply fits one frame: the text halved, and once it's empty the
+    /// its reply fits one frame, with the longest site: the text halved, and once it's empty the
     /// elements. A page of four-byte characters, or of characters JSON
     /// escapes, can be within the character bounds and past the frame.
     #[must_use]
@@ -573,6 +584,7 @@ impl PageSnapshot {
         self.fitted_in(|snapshot| {
             crate::fits_one_frame(&BrowserReply::Page {
                 snapshot: snapshot.clone(),
+                site: Some("x".repeat(MAX_SITE_CHARS)),
             })
         })
     }
@@ -1098,11 +1110,13 @@ mod tests {
             ..small.clone()
         };
         assert!(!crate::fits_one_frame(&BrowserReply::Page {
-            snapshot: escaped.clone().bounded()
+            snapshot: escaped.clone().bounded(),
+            site: None,
         }));
         let fitted = escaped.fitted();
         assert!(crate::fits_one_frame(&BrowserReply::Page {
-            snapshot: fitted.clone()
+            snapshot: fitted.clone(),
+            site: Some("x".repeat(MAX_SITE_CHARS)),
         }));
         assert!(fitted.truncated);
         assert!(
