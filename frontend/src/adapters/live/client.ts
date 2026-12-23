@@ -303,9 +303,9 @@ export class LiveClient {
                 answer({ kind: 'unsent', detail: NOT_CHOSEN, held: 'choice' });
         }
     }
-    /** Whether `action` waits for the choice that's on its way. A call's end does after what was said in it. */
+    /** Whether `action` waits for the choice that's on its way. A call's end does after what was said in it, and a new conversation after what was asked for in the one it ends. */
     #waits(action: UiAction): boolean {
-        return STARTS[action.action] !== 'no' || (action.action === 'end_call' && this.#choice?.some(held => held.action.action === 'call_sound') === true);
+        return STARTS[action.action] !== 'no' || (action.action === 'new_conversation' && this.#choice?.length !== 0) || (action.action === 'end_call' && this.#choice?.some(held => held.action.action === 'call_sound') === true);
     }
     /**
      * Send an action under the caller's request id. While one is waiting, the

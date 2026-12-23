@@ -381,7 +381,29 @@ test('messages from before a reload, taken up while the model is being changed, 
     await tick();
     assert.deepEqual(h.calls, []);
     h.delivery.choosing = () => false;
-    assert.deepEqual(h.delivery.choiceEnded(false), [{ chatId: 'main', text: 'kept', files: [] }]);
+    assert.deepEqual(h.delivery.choiceEnded(false), [{ chatId: 'main', why: 'choice', text: 'kept', files: [] }]);
     await tick();
     assert.deepEqual([h.calls, h.delivery.count('main')], [[], 0]);
+});
+test('a message that waits for a model is for the conversation it was sent in, as far as that is known', async (t) => {
+    const command = { type: 'chat.send', chatId: 'main', text: 'kept' };
+    for (const [isRestored, isKnown, isBack] of [[true, true, true], [false, true, true], [false, false, false]]) {
+        const h = cleanup(t, harness({ recovery: isRestored ? { version: 1, drafts: [], outbox: [{ id: 'old', batchId: 'old', command, phase: 'queued', detail: '' }] } : null }));
+        h.port.caughtUp = () => isKnown;
+        h.delivery.choosing = () => true;
+        if (isRestored) {
+            // Kept from before a reload, it waits for the owner: a new conversation takes nothing out.
+            assert.deepEqual(h.delivery.moved('main'), []);
+            h.delivery.resumeRecovered();
+        }
+        else
+            h.delivery.enqueue('main', 'kept', []);
+        await tick();
+        h.state.messages.push({ id: 'new-1', chatId: 'main', time: '', source: null, reaction: null, role: 'agent', kind: 'notice', text: 'New conversation. The agent is given nothing said before this.' });
+        h.port.caughtUp = () => true;
+        h.delivery.choosing = () => false;
+        assert.deepEqual(h.delivery.choiceEnded(true), isBack ? [{ chatId: 'main', why: 'conversation', text: 'kept', files: [] }] : []);
+        await tick();
+        assert.equal(h.calls.length, isBack ? 0 : 1);
+    }
 });

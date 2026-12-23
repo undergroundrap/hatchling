@@ -6,7 +6,7 @@ import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
 import { SAMPLE_WELCOME } from '../../dist/app/adapters/live/fixtures.js';
 import { chipChoices, chipSays } from '../../dist/app/features/chat/model-chip.js';
 import { ChatDelivery } from '../../dist/app/features/chat/delivery.js';
-import { changingTo, waitForModel, whySentBack } from '../../dist/app/features/chat/model-wait.js';
+import { changingTo, conversationsFor, waitForModel, whySentBack } from '../../dist/app/features/chat/model-wait.js';
 import { modelAsked, SETTLED_MS } from '../../dist/app/features/settings/model-asking.js';
 const LOCAL = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'gemma4:12b', available: ['gemma4:12b', 'qwen3.5:9b'], server: 'first', servers: [{ label: 'first', endpoint: 'http://127.0.0.1:11434/v1', name: 'gemma4:12b' }, { label: 'router', endpoint: 'https://openrouter.ai/api/v1', name: 'glm' }] };
 const model = more => ({ result: 'model', model: { ...LOCAL, ...more } }), REFUSED = { result: 'refused', reason: 'bad_request' };
@@ -15,9 +15,9 @@ const settle = async () => {
         await new Promise(resolve => setImmediate(resolve));
 };
 /** The actions that change the model, start the agent, or are a call's. */
-const LOOKED_AT = /^(read_model|set_model|set_model_reasoning|switch_model_server|send_message|keep_going|start_call|call_sound|end_call)$/u;
+const LOOKED_AT = /^(read_model|set_model|set_model_reasoning|switch_model_server|send_message|keep_going|start_call|call_sound|end_call|new_conversation)$/u;
 async function connected(t) {
-    let handlers, seq = 0;
+    let handlers, seq = 0, told = 0;
     const asked = [], toasts = [], back = [];
     const transport = {
         connect: given => { handlers = given; }, close() { }, wait: () => () => undefined,
@@ -39,15 +39,23 @@ async function connected(t) {
     open();
     await answer('read_model', model());
     const delivery = new ChatDelivery(adapter, () => { });
-    const ui = { chatId: 'main', draft: '', attachmentNames: [] };
+    const ui = { route: 'chat', chatId: 'main', draft: '', attachmentNames: [] };
     const ctx = { adapter, delivery, ui, model: adapter.model, toast: (message, isFailed) => { toasts.push([message, isFailed]); }, render() { }, openSettings() { }, dialogs: { confirm: (title, description, confirmed) => { confirmed(); } },
-        recoverComposer: (chatId, text, files) => { back.push([chatId, text, files]); ui.draft = text; ui.attachmentNames = files; } };
+        recoverComposer: (chatId, text, files) => {
+            back.push([chatId, text, files]);
+            if (chatId === ui.chatId) {
+                ui.draft = text;
+                ui.attachmentNames = files;
+            }
+        } };
+    const event = body => { handlers.received(JSON.stringify({ type: 'event', seq: ++told, ts: '2026-12-23T09:00:00Z', body })); return settle(); };
     const said = { spoken: [], get textContent() { return this.spoken.at(-1) ?? ''; }, set textContent(words) { this.spoken.push(words); } };
     let draws = 0;
     const stop = waitForModel(ctx, said, () => { draws++; });
     t.after(() => { stop(); delivery.dispose(); adapter.dispose(); });
     return {
-        adapter, delivery, ui, ctx, toasts, back, answer, said, sound, open, draws: () => draws,
+        adapter, delivery, ui, ctx, toasts, back, answer, said, event,
+        started: () => event({ kind: 'chat_message', chat_id: 'local', message_id: `new-${told}`, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }), sound, open, draws: () => draws,
         pick: label => chipChoices(ctx, adapter.model, adapter.model.current().model, 'gemma4:12b').find(row => row.label === label).action(),
         send: (text) => { assert.equal(delivery.enqueue(ui.chatId, text, []), true); ui.draft = ''; return settle(); },
         drop: async () => { asked.length = 0; handlers.closed('The network went away.'); await settle(); },
@@ -207,4 +215,79 @@ test('a call asked for meanwhile waits too; one that\'s on keeps every word said
     pick('qwen3.5:9b');
     adapter.call.end();
     assert.deepEqual(sent(), ['read_model', 'end_call']);
+});
+test('what comes back is each chat\'s own, words, files and why, and why is gone as another choice sets out', async (t) => {
+    const { pick, answer, back, ctx, ui, event, delivery, toasts } = await connected(t);
+    await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
+    pick('qwen3.5:9b');
+    assert.equal(delivery.enqueue('main', 'For main', ['art-1', 'art-2']), true);
+    assert.equal(delivery.enqueue('chat-1', 'For the other', ['art-3']), true);
+    ui.route = 'feed';
+    await answer('read_model', REFUSED);
+    assert.deepEqual(back, [['main', 'For main', ['art-1', 'art-2']], ['chat-1', 'For the other', ['art-3']]]);
+    const told = 'Your message wasn’t sent. It’s in its message box, with why.';
+    assert.equal(toasts.filter(([words]) => words === told).length, 1, 'the other chat\'s box says so itself');
+    assert.match(whySentBack(ctx), /change of model/u);
+    // Read by the chat in view: each says its own, once.
+    assert.match(whySentBack({ delivery, ui: { chatId: 'chat-1', draft: 'For the other', attachmentNames: [] } }), /change of model/u);
+    assert.equal(whySentBack({ delivery, ui: { chatId: 'chat-2', draft: 'Another', attachmentNames: [] } }), null);
+    pick('qwen3.5:9b');
+    assert.equal(ui.draft, 'For main');
+    assert.equal(whySentBack(ctx), null);
+    await answer('read_model', REFUSED);
+    assert.equal(whySentBack(ctx), null, 'nothing was sent for that one');
+    // Only one chat's message comes back: the other's box says nothing.
+    pick('qwen3.5:9b');
+    assert.equal(delivery.enqueue('chat-1', 'Once more', []), true);
+    await answer('read_model', REFUSED);
+    assert.equal(whySentBack(ctx), null);
+    assert.match(whySentBack({ delivery, ui: { chatId: 'chat-1', draft: 'Once more', attachmentNames: [] } }), /change of model/u);
+});
+const MOVED = 'Your message is back here, unsent: a new conversation was asked for before it went.';
+test('a message that waits as a new conversation is asked for is back in its box, and doesn\'t go into it', async (t) => {
+    const { pick, send, sent, answer, back, ctx, ui, adapter, delivery, toasts, event, started, accept } = await connected(t);
+    await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
+    const stops = [];
+    ctx.tray = { moved: chatId => { stops.push(chatId); } };
+    pick('qwen3.5:9b');
+    await send('For the old one');
+    assert.equal(delivery.enqueue('chat-1', 'Elsewhere', []), true);
+    void conversationsFor(ctx, adapter.conversations).start('main');
+    assert.deepEqual([stops, back, ui.draft, whySentBack(ctx)], [['main'], [['main', 'For the old one', []]], 'For the old one', MOVED]);
+    await settle();
+    assert.deepEqual(sent(), ['read_model', 'new_conversation'], 'with nothing asked for before it, it goes at once');
+    assert.equal(toasts.length, 0);
+    await started();
+    // Sent again, it's written in the new one, and goes once the choice is taken.
+    await send(ui.draft);
+    await answer('read_model', model());
+    await answer('new_conversation', { result: 'conversation_started', chat_id: 'local' });
+    await answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+    assert.deepEqual(sent().toSorted(), ['Elsewhere', 'For the old one']);
+    assert.equal(back.length, 1);
+    await accept();
+});
+test('nor when it\'s started from somewhere else; without a connection nothing starts, and it stays', async (t) => {
+    const one = await connected(t);
+    one.pick('qwen3.5:9b');
+    await one.send('For the old one');
+    await one.started();
+    await one.send('For the new one');
+    await one.answer('read_model', model());
+    await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+    assert.deepEqual([one.sent(), one.back, whySentBack(one.ctx)], [['For the new one'], [['main', 'For the old one', []]], MOVED]);
+    // Not sent, and tried again in the conversation there is now: it's for that one.
+    await one.answer('send_message', REFUSED);
+    await one.started();
+    one.pick('qwen3.5:9b');
+    one.delivery.retry(one.delivery.entries('main').find(item => item.phase === 'failed').id);
+    await one.answer('read_model', model());
+    await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+    assert.deepEqual([one.sent(), one.back.length], [['For the new one'], 1]);
+    await one.accept();
+    await one.drop();
+    assert.equal(one.delivery.enqueue('main', 'Meanwhile', []), true);
+    void conversationsFor(one.ctx, one.adapter.conversations).start('main');
+    await settle();
+    assert.deepEqual([one.back.length, one.delivery.count('main')], [1, 1]);
 });

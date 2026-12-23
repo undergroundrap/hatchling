@@ -68,12 +68,15 @@ test('what waits for a choice of a model is answered when the connection is lost
         const settle = client.hold();
         const end = { action: 'end_call', call_id: 'c' };
         void client.request(`end-${isTaken}`, end);
+        void client.request(`first-${isTaken}`, { action: 'new_conversation', chat_id: 'chat-7' });
         void client.request(`go-${isTaken}`, { action: 'keep_going', chat_id: 'chat-7' });
         void client.request(`sound-${isTaken}`, { action: 'call_sound', call_id: 'c', seq: 0, data: 'AQID' });
         void client.request(`later-${isTaken}`, end);
-        assert.deepEqual(said(), ['end_call']);
+        // Asked to go on in the one that ends, the agent isn't in the new one.
+        void client.request(`new-${isTaken}`, { action: 'new_conversation', chat_id: 'chat-7' });
+        assert.deepEqual(said(), ['end_call', 'new_conversation']);
         settle(isTaken);
-        assert.deepEqual(said(), [...(isTaken ? ['keep_going'] : []), 'call_sound', 'end_call']);
+        assert.deepEqual(said(), [...(isTaken ? ['keep_going'] : []), 'call_sound', 'end_call', 'new_conversation']);
     }
     const before = client.waiting(), settled = client.hold();
     const replies = [client.request('go', { action: 'keep_going', chat_id: 'chat-7' }), client.request('go', { action: 'keep_going', chat_id: 'chat-7' }), client.request('sound', { action: 'call_sound', call_id: 'c', seq: 0, data: 'AQID' })];

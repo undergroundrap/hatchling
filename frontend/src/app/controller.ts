@@ -50,9 +50,9 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DeepReadonly, DownloadPayload, Message, ProtocolAdapter } from '../protocol/models.js';
-import { h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
+import { growBefore, h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
-import { waitForModel } from '../features/chat/model-wait.js';
+import { conversationsFor, waitForModel } from '../features/chat/model-wait.js';
 import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
@@ -99,15 +99,7 @@ export class App implements AppContext {
     }
     get conversations(): ConversationPort | undefined {
         const port = this.adapter.conversations;
-        if (port === undefined)
-            return undefined;
-        return {
-            start: (chatId, idea) => {
-                // A message still waiting for its files was written in the one that ends.
-                this.tray?.moved(chatId);
-                return port.start(chatId, idea);
-            },
-        };
+        return port === undefined ? undefined : conversationsFor(this, port);
     }
     get usage(): UsagePort | undefined {
         return this.adapter.usage;
@@ -564,6 +556,10 @@ export class App implements AppContext {
         const recovered = this.drafts.recover(chatId, text, attachments);
         this.delivery.saveDraft(chatId, recovered.text, recovered.attachments);
         if (chatId === this.ui.chatId) {
+            // The caret stays by the letters it's at, though words go before them.
+            const input = document.getElementById('message-input');
+            if (input instanceof HTMLTextAreaElement)
+                growBefore(input, recovered.text);
             this.ui.draft = recovered.text;
             this.ui.attachmentNames = [...recovered.attachments];
             this.render();

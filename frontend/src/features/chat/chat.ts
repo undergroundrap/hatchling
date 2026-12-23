@@ -292,7 +292,8 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         updateComposer();
         let avatarAccent: string | undefined;
         try {
-            if (/^change (?:my|your) avatar to/i.test(text)) {
+            // The preview's alone. Live, nothing's waited for here: what a message goes with is settled as it's sent.
+            if (ctx.state.mode === 'scripted' && /^change (?:my|your) avatar to/i.test(text)) {
                 const asset = ctx.state.artifacts.find(item => attachments.includes(item.id) && item.format === 'image');
                 if (asset?.asset)
                     avatarAccent = await avatarAccentFromImage(asset.asset);

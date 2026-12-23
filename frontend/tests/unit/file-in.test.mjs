@@ -107,7 +107,7 @@ test('only a live install offers a file, and only in the main chat', () => {
 /** An app whose files go through a tray, over `inbox`: what the tray needs, as `needs` says, is changed as the test goes. */
 function trayed(inbox = stand(), needs = {}) {
     const state = { connected: true, working: false, ...needs };
-    const tray = new FileTray({ stepped() { }, caughtUp: () => state.caughtUp !== false, calling: () => state.calling === true, chats: () => ['main'], untold: () => state.untold ?? [], taken: () => 0, queued: () => state.queued === true, conversation: () => '', resume() { }, asks() { }, inbox, connected: () => state.connected, working: () => state.working, draft: () => ctx.ui.draft.trim(), deliver: (chatId, words) => { inbox.asked.push(['message', chatId, words]); return true; }, changed() { }, stopped() { } });
+    const tray = new FileTray({ stepped() { }, caughtUp: () => state.caughtUp !== false, calling: () => state.calling === true, chats: () => ['main'], untold: () => state.untold ?? [], taken: () => 0, queued: () => state.queued === true, conversation: () => '', choosing: () => false, resume() { }, asks() { }, inbox, connected: () => state.connected, working: () => state.working, draft: () => ctx.ui.draft.trim(), deliver: (chatId, words) => { inbox.asked.push(['message', chatId, words]); return true; }, changed() { }, stopped() { } });
     const ctx = context(inbox, 'live', tray);
     return { ctx, tray, inbox, state };
 }

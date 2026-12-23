@@ -63,8 +63,10 @@ export interface TrayNeeds {
     queued(chatId: string): boolean;
     /** Where the chat's open conversation starts: another answer, another conversation. */
     conversation(chatId: string): string;
-    /** Sends the message, and empties its box: whether it could. */
-    deliver(chatId: string, text: string): boolean;
+    /** Whether a choice of a model is on its way. */
+    choosing(): boolean;
+    /** Sends the message, and empties its box: whether it could. `isForChoice`, one sent for a choice of a model that's still on its way. */
+    deliver(chatId: string, text: string, isForChoice: boolean): boolean;
     /** What waits in the outbox may go on. */
     resume(): void;
     /** Something of the tray's changed. */
@@ -89,6 +91,8 @@ interface Batch {
     asked: readonly string[];
     /** The owner has it go without waiting for the agent. */
     isNow: boolean;
+    /** Sent while a choice of a model was on its way, which still is: it's meant for that model, however long it waits here. */
+    isForChoice: boolean;
 }
 /** A file that's in, with no message after it yet. */
 interface Kept {
@@ -262,7 +266,7 @@ export class FileTray {
             this.#stopped(chatId, this.#batch.stage === 'secret' ? 'asked' : 'blocked', text !== '');
             return true;
         }
-        this.#batch = { chatId, text, asker: 'message', conversation: null, ids: [], stage: 'connection', asked: [], isNow: false };
+        this.#batch = { chatId, text, asker: 'message', conversation: null, ids: [], stage: 'connection', asked: [], isNow: false, isForChoice: this.#needs.choosing() };
         this.step();
         this.#needs.changed();
         return true;
@@ -292,6 +296,18 @@ export class FileTray {
         // Something else may wait for the same word, as a call that's on does.
         this.step();
         this.#needs.changed();
+    }
+    /** The choice of a model that was on its way is settled. Not taken, a message sent for it isn't sent: it's still in its box, and its files that aren't in are beside it again. The chat it's in, then. */
+    choiceEnded(isTaken: boolean): string | null {
+        const batch = this.#batch;
+        if (batch?.isForChoice !== true)
+            return null;
+        batch.isForChoice = false;
+        // Files alone start nothing: they go on.
+        if (isTaken || batch.text === '')
+            return null;
+        this.hold();
+        return batch.chatId;
     }
     /** A new conversation was asked for in the chat: a message still in its box doesn't go into it. */
     moved(chatId: string): void {
@@ -357,7 +373,7 @@ export class FileTray {
             this.#at(batch, 'answer');
         else {
             this.#done();
-            if (!this.#needs.deliver(chatId, text))
+            if (!this.#needs.deliver(chatId, text, batch.isForChoice))
                 this.#stopped(chatId, 'blocked', true);
         }
     }
@@ -371,7 +387,7 @@ export class FileTray {
         return this.#needs.queued(chatId) || this.#needs.calling(chatId);
     }
     #question(chatId: string, asker: TrayAsker): void {
-        this.#batch = { chatId, text: '', asker, conversation: null, ids: [], stage: 'files', asked: [], isNow: false };
+        this.#batch = { chatId, text: '', asker, conversation: null, ids: [], stage: 'files', asked: [], isNow: false, isForChoice: false };
         this.#ask(this.#batch);
     }
     #stepOther(batch: Batch): void {

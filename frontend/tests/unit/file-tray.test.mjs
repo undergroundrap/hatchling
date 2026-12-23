@@ -16,6 +16,8 @@ const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
 const { trayFor, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
+const { waitForModel, whySentBack } = await import('../../dist/app/features/chat/model-wait.js');
+const { askForModel } = await import('../../dist/app/features/settings/model-asking.js');
 const flush = async () => {
     for (let turn = 0; turn < 60; turn++)
         await new Promise(resolve => setImmediate(resolve));
@@ -76,7 +78,7 @@ function app(options = {}) {
                     begin();
                 return { result: 'message_accepted', message_id: said };
             default:
-                return { result: 'refused', reason: 'unavailable' };
+                return options.other?.(action, order) ?? { result: 'refused', reason: 'unavailable' };
         }
     };
     const reply = frame => deliver({ type: 'action_result', request_id: frame.request_id, result: answer(frame.action) });
@@ -99,11 +101,11 @@ function app(options = {}) {
     };
     open(options.missed);
     const delivery = new ChatDelivery(adapter, () => { });
-    const ui = { route: 'chat', chatId: 'main', draft: '' };
+    const ui = { route: 'chat', chatId: 'main', draft: '', attachmentNames: [] };
     const drafts = new Map();
     const saved = chatId => drafts.get(chatId) ?? '';
     const context = {
-        ui, delivery, call: options.call, toast: message => toasts.push(message), endOfChat() { },
+        ui, delivery, call: options.call, model: adapter.model, recoverComposer: (chatId, text) => { ui.draft = [text, ui.draft].filter(Boolean).join('\n\n'); }, toast: message => toasts.push(message), endOfChat() { },
         get state() { return adapter.getSnapshot(); },
         completeQueuedDraft: (chatId, text) => {
             if (chatId === ui.chatId)
@@ -116,7 +118,7 @@ function app(options = {}) {
     adapter.subscribe(() => tray.step());
     delivery.subscribe(() => tray.step());
     return {
-        adapter, delivery, tray, ui, order, toasts, drafts, held, tell, files: inbox, inbox: adapter.inbox,
+        adapter, delivery, tray, ui, order, context, toasts, drafts, held, tell, files: inbox, inbox: adapter.inbox,
         /** The page opened again over the same broker: nothing's left of what the last one kept. */
         again: () => trayFor(context, adapter.inbox, saved, () => { }),
         /** Answers what was held, and holds nothing more. */
@@ -124,6 +126,13 @@ function app(options = {}) {
             options.isHeld = undefined;
             held.splice(0).forEach(reply);
         },
+        /** Answers what's held that `which` says, and holds the rest. */
+        letGo: which => held.splice(0).forEach(frame => {
+            if (which(frame.action))
+                reply(frame);
+            else
+                held.push(frame);
+        }),
         drop: () => handlers.closed('The network went away.'),
         reconnect: missed => { void adapter.chatSession.reconnect(); open(missed); },
         names: () => tray.staged('main').map(one => one.name),
@@ -1126,5 +1135,153 @@ test('why a call was held back is let go of once the question is answered or put
         isDismissed = false;
         one.tray.step();
         assert.equal(isDismissed, false);
+    }
+});
+const MODEL = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'gemma4:12b', available: ['gemma4:12b', 'qwen'], server: 'first', servers: [] };
+/** An app whose choice of a model waits for `choose`, which says whether it's taken. */
+async function choosing(options = {}) {
+    let settle = null;
+    const asked = { ...options, other: action => action.action === 'read_model' ? { result: 'model', model: MODEL } : undefined };
+    asked.isHeld = action => action.action === 'set_model' || options.holds?.(action) === true;
+    const one = app(asked);
+    await flush();
+    const stop = waitForModel(one.context, { textContent: '' }, () => { });
+    return Object.assign(one, {
+        stop, why: () => whySentBack(one.context), stage: () => one.tray.stage('main'),
+        pick: async () => { settle = askForModel(one.context, one.adapter.model, one.adapter.model.current().model, 'qwen', { button: 'pick', beside: false }); await flush(); },
+        /** The broker's answer to the choice alone: what else is held still is. */
+        choose: async (isTaken) => {
+            asked.other = () => isTaken ? { result: 'model', model: { ...MODEL, chosen: 'qwen' } } : { result: 'refused', reason: 'bad_request' };
+            one.letGo(action => action.action === 'set_model');
+            asked.other = action => action.action === 'read_model' ? { result: 'model', model: MODEL } : undefined;
+            await settle;
+            await flush();
+        },
+    });
+}
+/** What a message with files waits for once it's sent, how it's brought there, and what ends that wait. */
+const WAITS = [
+    ['files', 'a.txt', { holds: action => action.action === 'begin_file_in' }, one => one.letGo(action => action.action !== 'set_model')],
+    ['answer', 'a.txt', { isLong: true }, one => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'answer', author: 'agent', text: 'Done.' }); one.tell({ kind: 'agent_status', state: 'idle', detail: '' }); }],
+    ['secret', 'secret.txt', {}, one => one.tray.anyway()],
+];
+/** A message with a file sent while a choice is on its way, as far as `stage`. */
+async function sentFor(stage, name, options) {
+    const one = await choosing(options);
+    if (stage === 'answer') {
+        one.delivery.enqueue('main', 'Earlier', []);
+        await flush();
+    }
+    one.tray.add('main', [file(name)]);
+    await one.pick();
+    one.send('For qwen');
+    await flush();
+    assert.equal(one.stage(), stage);
+    return one;
+}
+const messages = one => one.order.filter(said => said.startsWith('message ') && said !== 'message Earlier');
+test('a message with a file is for the model chosen as Send was pressed: not taken, it isn\'t sent, whatever it still waits for', async () => {
+    for (const [stage, name, options, end] of WAITS) {
+        const one = await sentFor(stage, name, options);
+        await one.choose(false);
+        assert.deepEqual([messages(one), one.ui.draft, one.stage()], [[], 'For qwen', null], stage);
+        assert.match(one.why(), /^Your message is back here, unsent: your change of model wasn’t confirmed\. /u);
+        assert.deepEqual([one.toasts.length, one.tray.stop('main')], [1, null], 'said once');
+        // One that wasn't in is beside its message again; one that was is in.
+        assert.deepEqual([one.names(), one.files.length], stage === 'files' ? [['a.txt'], 0] : [[], 1]);
+        end(one);
+        await flush();
+        assert.deepEqual([messages(one), one.ui.draft], [[], 'For qwen'], `${stage}: nor once that's over`);
+        // Sent again, it's for the model there is.
+        if (!one.send('For qwen'))
+            one.delivery.enqueue('main', 'For qwen', []);
+        await flush();
+        end(one);
+        await flush();
+        assert.deepEqual(messages(one), ['message For qwen'], stage);
+        one.stop();
+    }
+});
+test('taken, a message with a file goes once, when what it waits for is over', async () => {
+    for (const [stage, name, options, end] of WAITS)
+        for (const isFirst of [true, false]) {
+            const one = await sentFor(stage, name, options);
+            if (isFirst)
+                await one.choose(true);
+            else {
+                end(one);
+                await flush();
+            }
+            assert.deepEqual([messages(one), one.why()], [[], null], stage);
+            if (isFirst) {
+                end(one);
+                await flush();
+            }
+            else
+                await one.choose(true);
+            assert.deepEqual([messages(one), one.ui.draft], [['message For qwen'], ''], stage);
+            one.stop();
+        }
+});
+test('a message with a file sent before the choice, or for one that was taken, isn\'t held back by another\'s end', async () => {
+    const [[, , options, end]] = WAITS;
+    for (const isTaken of [null, true]) {
+        const one = await choosing(options);
+        one.tray.add('main', [file('a.txt')]);
+        if (isTaken === true)
+            await one.pick();
+        one.send('Meant for now');
+        await flush();
+        if (isTaken === true)
+            await one.choose(true);
+        // Another choice, not taken, whether the message is still in its box or in the outbox by then.
+        await one.pick();
+        if (isTaken === true) {
+            end(one);
+            await flush();
+            assert.deepEqual([messages(one), one.ui.draft, one.delivery.count('main')], [[], '', 1], 'it waits for that one too');
+        }
+        await one.choose(false);
+        end(one);
+        await flush();
+        assert.deepEqual([messages(one), one.ui.draft, one.why()], [['message Meant for now'], '', null]);
+        one.stop();
+    }
+});
+test('files alone go on whatever becomes of the choice', async () => {
+    const [[, , options, end]] = WAITS;
+    const one = await choosing(options);
+    one.tray.add('main', [file('a.txt')]);
+    await one.pick();
+    one.send('');
+    await flush();
+    await one.choose(false);
+    assert.deepEqual([one.stage(), one.why()], ['files', null]);
+    end(one);
+    await flush();
+    assert.deepEqual([one.order, one.names()], [['begin a.txt', 'placed a.txt'], []]);
+    one.stop();
+});
+test('one in the outbox and one with a file come back together, in order, and the owner is told once wherever they are', async () => {
+    const [[, , options]] = WAITS;
+    for (const [route, told] of [['chat', 1], ['feed', 2]]) {
+        const one = await choosing(options);
+        await one.pick();
+        one.delivery.enqueue('main', 'First', []);
+        one.tray.add('main', [file('a.txt')]);
+        one.send('Second');
+        one.ui.route = route;
+        await flush();
+        await one.choose(false);
+        assert.deepEqual([one.ui.draft, one.names(), messages(one), one.delivery.count('main'), one.toasts.length], ['First\n\nSecond', ['a.txt'], [], 0, told]);
+        assert.match(one.why(), /change of model/u);
+        // With a file alone, on another page, the owner is told of it as well.
+        one.toasts.length = 0;
+        await one.pick();
+        one.send('Third');
+        await flush();
+        await one.choose(false);
+        assert.deepEqual([one.toasts.length, one.toasts.includes('Your message wasn’t sent. It’s in its message box, with why.')], [told, route !== 'chat']);
+        one.stop();
     }
 });

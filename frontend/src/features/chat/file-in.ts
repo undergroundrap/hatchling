@@ -12,7 +12,7 @@ import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { revealedText, revealedValue } from '../approvals/fields.js';
-import { NEW_CONVERSATION } from '../../session/conversations.js';
+import { conversationOf } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../session/inbox.js';
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
@@ -162,9 +162,10 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         untold: chatId => inbox.untold(chatId),
         taken: chatId => app.delivery.entries(chatId).filter(item => item.phase === 'accepted').length,
         queued: chatId => !app.delivery.restoredQueue && app.delivery.entries(chatId).some(item => item.phase === 'queued'),
-        conversation: chatId => app.state.messages.findLast(message => message.chatId === chatId && message.kind === 'notice' && message.text.startsWith(NEW_CONVERSATION))?.id ?? '',
-        deliver: (chatId, text) => {
-            if (!app.delivery.enqueue(chatId, text, []))
+        conversation: chatId => conversationOf(app.state.messages, chatId),
+        choosing: () => app.delivery.choosing(),
+        deliver: (chatId, text, isForChoice) => {
+            if (!app.delivery.enqueue(chatId, text, [], undefined, isForChoice))
                 return false;
             app.completeQueuedDraft(chatId, text, []);
             if (app.ui.chatId === chatId)
@@ -190,6 +191,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         },
     });
     app.delivery.waits = chatId => tray.waits(chatId) !== null;
+    app.delivery.boxEnded = isTaken => tray.choiceEnded(isTaken);
     inbox.guard((chatId, isSound) => {
         const why = tray.stops(chatId, isSound);
         return why === null ? '' : HELD[why];

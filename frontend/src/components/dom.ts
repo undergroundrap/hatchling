@@ -124,6 +124,13 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
         }
     }
 }
+/** Puts `text` in `input`, which may have more before what's there: the caret, or what's selected, stays by the letters it's at. */
+export function growBefore(input: HTMLTextAreaElement, text: string): void {
+    const added = text.endsWith(input.value) ? text.length - input.value.length : text.length;
+    const { selectionStart, selectionEnd, selectionDirection } = input;
+    input.value = text;
+    input.setSelectionRange(selectionStart + added, selectionEnd + added, selectionDirection);
+}
 export function valueOf(form: HTMLFormElement, name: string): string {
     const value = new FormData(form).get(name);
     return typeof value === 'string' ? value : '';
