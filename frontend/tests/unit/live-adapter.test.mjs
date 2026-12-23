@@ -1055,6 +1055,35 @@ test('a chat is empty only once what was kept has come, and stays read when the 
     transport.drop();
     assert.equal(read(), true, 'what came is here still');
 });
+test('Hatchling’s clock is known by what comes as it happens, and not by what was kept, nor once the device slept', async (t) => {
+    const { pass, device } = clocks(t);
+    const transport = new FakeTransport(), client = new LiveClient(transport, 'raw', () => undefined);
+    void client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    const second = time => time === null ? null : (time - Date.parse(sampleTime(0))) / 1000;
+    // This device's clock is a minute ahead of it, all along.
+    device(60);
+    transport.deliver(said(1, -30));
+    assert.deepEqual([second(client.time()), second(client.clock())], [null, -30], 'it may be old');
+    pass(2000);
+    transport.quiet();
+    assert.equal(client.time(), null);
+    transport.deliver(said(2, 2));
+    assert.equal(second(client.time()), 2);
+    pass(3000);
+    assert.equal(second(client.time()), 5);
+    // Gone and back without a word of it, the count goes on.
+    transport.drop();
+    assert.equal(second(client.time()), 5);
+    // Its clock goes on in its sleep, and the page's count may not: neither says how long that was. A little is no sleep.
+    device(65 + 10);
+    assert.equal(second(client.time()), 5);
+    device(65 + 11);
+    assert.equal(client.time(), null);
+    device(65 - 11);
+    assert.equal(client.time(), null);
+});
 test('what waits is all known once nothing more has come for a moment, whatever the clocks say', async (t) => {
     const { pass, device } = clocks(t);
     const { transport, adapter } = connected();

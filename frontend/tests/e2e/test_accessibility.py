@@ -1023,6 +1023,34 @@ class AccessibilityTests(unittest.TestCase):
         # Left among its words, that's where it stays.
         self.assertEqual(self.page.evaluate(redrawn, ['ready', 30])[3], 30)
 
+    def test_what_is_opened_at_a_cards_end_stays_where_it_was_pressed(self):
+        """The card gets longer under it, and isn't taken on to its new end (#1424)."""
+        for by in ('mouse', 'Enter', 'Space'):
+            with self.subTest(by=by):
+                self.open(844, 390)
+                self.page.evaluate(ASKED)
+                self.page.evaluate("() => window.__ask({ id: 'first', times: 12, detail: 'Once, or for a day. '.repeat(30) })")
+                self.settle()
+                line = self.page.locator('#approval-scope-first')
+                read = """() => { const dock = document.querySelector('.task-approval-dock'), line = document.querySelector('#approval-scope-first'), { top, bottom } = line.getBoundingClientRect(), box = dock.getBoundingClientRect();
+                    return { isOpen: line.parentElement.open, top: Math.round(top), inSight: top >= box.top && bottom <= box.bottom, left: dock.scrollHeight - dock.scrollTop - dock.clientHeight, at: dock.scrollTop }; }"""
+                self.page.evaluate("() => { document.querySelector('.task-approval-dock').scrollTop = 9999; }")
+                if by != 'mouse':
+                    self.page.evaluate("() => document.querySelector('#approval-scope-first').focus({ preventScroll: true })")
+                self.settle()
+                was = self.page.evaluate(read)
+                self.assertEqual([was['isOpen'], was['inSight'], was['left'] <= 4, was['at'] > 20], [False, True, True, True], was)
+                if by == 'mouse':
+                    line.click()
+                else:
+                    self.page.keyboard.press(by)
+                self.page.wait_for_function("() => document.querySelector('#approval-details-first').open")
+                self.settle()
+                now = self.page.evaluate(read)
+                self.assertGreater(now['left'], 20, now)
+                self.assertEqual([now['top'], now['inSight']], [was['top'], True], now)
+                self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'approval-scope-first')
+
     def test_the_answers_stand_at_one_place_whether_the_card_fits_or_not(self):
         """However wide the letters are: it grows a little at a time until there's more of it than room for, and past that, and goes back."""
         for width, height in ((390, 844), (390, 664), (1280, 720)):

@@ -19,6 +19,11 @@ class FakeClient {
     subscribe(listener) { this.listeners.push(listener); return () => { }; }
     connection() { return this.state; }
     grants() { return this.held; }
+    /** Hatchling's clock, where that's known, and what it's surely not before. */
+    known = null;
+    heard = Number.NEGATIVE_INFINITY;
+    time() { return this.known; }
+    clock() { return this.known ?? this.heard; }
     open() {
         this.state = { kind: 'ready', detail: '' };
         for (const listener of this.listeners)
@@ -546,14 +551,40 @@ test('the time a schedule was planned for before its next is said for the form�
 });
 test('when a schedule runs next is said while the list is read, never for one that’s held or isn’t planned', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1789999000000 });
+    t.mock.method(performance, 'now', () => 5000);
+    const clocks = { now: 1789999000000, readAt: 1789999000000, heardAt: Number.NEGATIVE_INFINITY };
     const minutes = { every: 'cron', expr: '*/5 * * * *', tz: ZONE };
     const { client, schedules } = surface([listed([summary('on', { when: minutes }), summary('once', { when: { every: 'once', at: '2026-09-21T09:46', tz: ZONE } }), summary('held', { held: { due: 1, started: true } }), summary('never', { next_due: 0 })]), kept([]), heldHooks(), { kind: 'unknown', detail: 'No answer.' }]);
     assert.equal(schedules.nextRun('on'), undefined, 'not read yet');
     await schedules.refresh();
-    assert.deepEqual(['on', 'once', 'held', 'never', 'none'].map(id => schedules.nextRun(id)), [{ at: 1790000000000, before: 1789999700000, readAt: 1789999000000, once: false }, { at: 1790000000000, before: null, readAt: 1789999000000, once: true }, undefined, undefined, undefined]);
+    assert.deepEqual(['on', 'once', 'held', 'never', 'none'].map(id => schedules.nextRun(id)), [{ at: 1790000000000, before: 1789999700000, ...clocks, once: false }, { at: 1790000000000, before: null, ...clocks, once: true }, undefined, undefined, undefined]);
     await schedules.refresh();
     assert.equal(client.sent.length, 4);
     assert.equal(schedules.nextRun('on'), undefined, 'it couldn’t be read again');
+});
+test('what time it is for a schedule is Hatchling’s where that’s known, and never before what its events say', async (t) => {
+    const at = 1789999000000, minute = 60000;
+    let page = 5000;
+    t.mock.timers.enable({ apis: ['Date'], now: at });
+    t.mock.method(performance, 'now', () => page);
+    const { client, schedules } = surface([listed([summary('on')]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    const clocks = () => { const { now, readAt, heardAt } = schedules.nextRun('on'); return [now, readAt, heardAt].map(time => (time - at) / minute); };
+    // Three minutes on by both of this device's counts.
+    page += 3 * minute;
+    t.mock.timers.setTime(at + 3 * minute);
+    assert.deepEqual(clocks(), [3, 0, Number.NEGATIVE_INFINITY]);
+    // Its clock is five minutes ahead, or five behind: the list was asked for by Hatchling's clock too.
+    client.known = at - 2 * minute;
+    assert.deepEqual(clocks(), [-2, -5, -5]);
+    client.known = at + 8 * minute;
+    assert.deepEqual(clocks(), [8, 5, 5]);
+    // An old event says little. One that's later than this device's clock says that's behind.
+    client.known = null;
+    client.heard = at - 60 * minute;
+    assert.deepEqual(clocks(), [3, 0, -63]);
+    client.heard = at + 8 * minute;
+    assert.deepEqual(clocks(), [8, 5, 5]);
 });
 test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
     const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([]), heldHooks()]);

@@ -109,7 +109,9 @@ const ROOM = 80, MORE = 32;
  * that pressing it on to there never ends on an answer.
  *
  * Read to its end, where its answers are, it stays there as the chat's room
- * changes, as when the agent starts to work or stops (#1424).
+ * changes, as when the agent starts to work or stops (#1424). A card that gets
+ * longer in the same room was opened by the owner's own hand: what they pressed
+ * stays where it is, and that's no longer the end.
  */
 function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElement): void {
     // The answers, and the arrows to the other requests under them.
@@ -134,14 +136,16 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         foot.classList.toggle(name, wasLaid && Boolean(before?.querySelector(`.${name}`)));
     dock.classList.toggle('is-tight', wasLaid && Boolean(before?.classList.contains('is-tight')));
     foot.prepend(more);
-    /** Whether the owner left it at its end: not known until it's first looked at. */
-    let ended: boolean | null = null;
+    /** Whether the owner left it at its end, and how much of it was in sight then: neither is known until it's first looked at. */
+    let ended = false, room: number | null = null;
     const toEnd = (): void => {
-        if (ended === true && !isAtEnd(dock))
+        if (ended && !isAtEnd(dock))
             dock.scrollTop = dock.scrollHeight;
     };
     const look = (): void => {
-        ended ??= isAtEnd(dock);
+        if (room === null || room === dock.clientHeight)
+            ended = isAtEnd(dock);
+        room = dock.clientHeight;
         toEnd();
         const isMore = dock.scrollHeight - dock.scrollTop - dock.clientHeight > 4;
         if (!isMore && document.activeElement === more)

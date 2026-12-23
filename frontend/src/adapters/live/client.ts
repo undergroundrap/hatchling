@@ -69,6 +69,8 @@ export const GREETING_MS = 15000;
  * doesn't say it: this device's clock may be behind Hatchling's.
  */
 export const QUIET_MS = 1500;
+/** How far apart this page's count of time and this device's clock may go before neither says how long ago an event came: the device slept, or its clock was set. */
+const DRIFT_MS = 10000;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
@@ -132,6 +134,8 @@ export class LiveClient {
     #calls: (frame: CallFrame) => void = () => undefined;
     /** How far the newest event's time was ahead of this page's own count of time as it came, in milliseconds. */
     #ahead = Number.NEGATIVE_INFINITY;
+    /** How far it was ahead of this device's clock, for one that came as it happened: one that was kept may be old. */
+    #skew: number | null = null;
     /** Whether what the broker kept is all in, on this connection. */
     #isCaughtUp = false;
     /** When this connection last said something that may be kept, by the page's count. */
@@ -240,6 +244,15 @@ export class LiveClient {
     clock(): number {
         return performance.now() + this.#ahead;
     }
+    /**
+     * What time it is by Hatchling's clock, in milliseconds: none where that isn't
+     * known, as until something happens there while the app is connected. `clock()`
+     * is never later than that, but may be long before it.
+     */
+    time(): number | null {
+        const at = this.clock();
+        return this.#skew !== null && Math.abs(Date.now() + this.#skew - at) <= DRIFT_MS ? at : null;
+    }
     /** Runs `run` after `ms`, unless what's returned is called first. */
     wait(run: () => void, ms: number): () => void {
         return this.#transport.wait(run, ms);
@@ -327,8 +340,10 @@ export class LiveClient {
                     return;
                 }
                 const at = Date.parse(response.ts);
-                if (!Number.isNaN(at))
+                if (!Number.isNaN(at)) {
                     this.#ahead = at - performance.now();
+                    this.#skew = this.#isCaughtUp ? at - Date.now() : null;
+                }
                 const broken = this.#sink(response);
                 if (broken !== undefined) {
                     this.#fail(broken);

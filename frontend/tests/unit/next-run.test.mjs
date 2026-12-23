@@ -34,7 +34,9 @@ function app(parts = {}) {
         next: { at: NOON + 28 * MINUTE, before: NOON - 32 * MINUTE, readAt: NOON },
         state: { mode: 'live' }, render() { ctx.drawn++; },
         delivery: { get connection() { return { kind: ctx.kind, detail: '' }; } },
-        attention: { nextRun: id => id === 'a' ? ctx.next : undefined, keepsRunning: () => ctx.keeps, opened: () => { ctx.asked++; } },
+        // Hatchling's clock is `skew` ahead of this device's.
+        skew: 0,
+        attention: { nextRun: id => id === 'a' ? { now: Date.now() + ctx.skew, heardAt: ctx.next.readAt, ...ctx.next } : undefined, keepsRunning: () => ctx.keeps, opened: () => { ctx.asked++; } },
         setup: { current: () => ({ kind: ctx.setupKind, setup: { paused: ctx.paused } }) },
         ...parts,
     };
@@ -57,20 +59,25 @@ function shown(t, parts) {
     return said(note);
 }
 test('how long it is until a run is said in a few words, and one that didn’t come is overdue only once Hatchling still says so', () => {
-    const at = NOON;
+    const at = NOON, due = (now, readAt, more = {}) => dueWords({ at, now, readAt, heardAt: readAt, once: false, ...more });
     for (const [before, words] of [
         [28 * MINUTE, 'in 28 minutes'], [27 * MINUTE + 1000, 'in 28 minutes'], [2 * MINUTE, 'in 2 minutes'], [MINUTE + 1, 'in 2 minutes'], [MINUTE, 'in less than a minute'], [1, 'in less than a minute'],
         [59 * MINUTE, 'in 59 minutes'], [HOUR, 'in about an hour'], [89 * MINUTE, 'in about an hour'], [90 * MINUTE, 'in about 2 hours'], [23 * HOUR, 'in about 23 hours'],
         [24 * HOUR, 'in about a day'], [35 * HOUR, 'in about a day'], [36 * HOUR, 'in about 2 days'], [7 * 24 * HOUR, 'in about 7 days'],
     ])
-        assert.equal(dueWords({ at, readAt: 0 }, at - before), words);
+        assert.equal(due(at - before, 0), words);
     // Asked before then, Hatchling may have started it since.
     for (const readAt of [at - HOUR, at, at + MINUTE])
-        assert.equal(dueWords({ at, readAt }, at + 5 * MINUTE), 'due now');
-    assert.equal(dueWords({ at, readAt: at + MINUTE + 1 }, at + 5 * MINUTE), 'Overdue: it was due 5 minutes ago.');
-    assert.equal(dueWords({ at, readAt: at + 3 * HOUR }, at + 3 * HOUR), 'Overdue: it was due about 3 hours ago.');
+        assert.equal(due(at + 5 * MINUTE, readAt), 'due now');
+    // No more minutes have gone by than are over.
+    for (const [after, ago] of [[MINUTE + 1, '1 minute'], [5 * MINUTE, '5 minutes'], [5 * MINUTE + 1000, '5 minutes'], [6 * MINUTE - 1, '5 minutes'], [HOUR - 1, '59 minutes'], [HOUR, 'about an hour'], [3 * HOUR, 'about 3 hours']])
+        assert.equal(due(at + after, at + MINUTE + 1), `Overdue: it was due ${ago} ago.`);
+    // By this device's clock alone it's not said, whichever kind it is: that may be ahead of Hatchling's.
+    for (const heardAt of [Number.NEGATIVE_INFINITY, at - 3 * MINUTE, at + MINUTE])
+        for (const once of [true, false])
+            assert.equal(due(at + 5 * MINUTE, at + 5 * MINUTE, { heardAt, once }), 'By this device’s clock, its time has passed.');
     // Hatchling gives the same time for one that runs once while it runs.
-    assert.equal(dueWords({ at, readAt: at + MINUTE + 1, once: true }, at + 5 * MINUTE), 'It was due 5 minutes ago, and may be running now.');
+    assert.equal(due(at + 5 * MINUTE, at + MINUTE + 1, { once: true }), 'It was due 5 minutes ago, and may be running now.');
 });
 test('a run is said to be on its way only while that’s known: not without a connection, a list, or whether Hatchling is paused', t => {
     assert.deepEqual(shown(t), ['in 28 minutes', '0.533 1']);
@@ -84,6 +91,13 @@ test('a run is said to be on its way only while that’s known: not without a co
         assert.deepEqual(shown(t, { next: { at: NOON + 28 * MINUTE, before, readAt: NOON } }), ['in 28 minutes', null]);
     // Not yet at the time before: it hasn't begun to fill.
     assert.deepEqual(shown(t, { next: { at: NOON + 48 * HOUR, before: NOON + 24 * HOUR, readAt: NOON } }), ['in about 2 days', '0.000 1']);
+});
+test('it’s counted from the clock Hatchling’s is known to be, and not from this device’s', t => {
+    // Due in two minutes there, with this device's clock five minutes ahead, and five behind.
+    for (const skew of [-5 * MINUTE, 5 * MINUTE]) {
+        const now = NOON + skew;
+        assert.deepEqual(shown(t, { skew, next: { at: now + 2 * MINUTE, before: now - 2 * MINUTE, readAt: now } }), ['in 2 minutes', '0.500 1']);
+    }
 });
 test('paused, a schedule isn’t said to run at its time, but for one that keeps running while the owner is away', t => {
     const waits = ['It won’t run while Hatchling is paused.', null];
@@ -138,6 +152,14 @@ test('one whose time went by is asked after once, a minute on, and says what it�
     pass(t, 3 * MINUTE);
     assert.equal(ctx.asked, 1, 'and no more once it’s known');
     assert.equal(said(note)[0], 'Overdue: it was due 5 minutes ago.');
+    // The minutes that went by turn as they're over, by that clock.
+    ctx.skew = 20000;
+    pass(t, MINUTE);
+    assert.equal(said(note)[0], 'Overdue: it was due 6 minutes ago.');
+    pass(t, 39000);
+    assert.equal(said(note)[0], 'Overdue: it was due 6 minutes ago.');
+    pass(t, 1000);
+    assert.equal(said(note)[0], 'Overdue: it was due 7 minutes ago.');
     // Planned for another time now, this one's beside a time that isn't it any more.
     ctx.next = { at: at + HOUR, before: null, readAt: Date.now() };
     pass(t, MINUTE);

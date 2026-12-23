@@ -303,8 +303,8 @@ export class LiveSchedules implements AttentionPort {
     /** The lists of what waits that couldn't be read, as last asked. */
     #missing: readonly string[] = [];
     #named: ScheduleNames = 'unread';
-    /** When the list of them that's here was asked for. */
-    #readAt = 0;
+    /** When the list of them that's here was asked for, by this device's clock and by the page's count of time. */
+    #asked = { device: 0, page: 0 };
     readonly #reading = new Reading();
     /** Reads begun: the last one says what's so, and one it overtook nothing. */
     #reads = 0;
@@ -345,7 +345,7 @@ export class LiveSchedules implements AttentionPort {
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;
-        const askedAt = Date.now();
+        const asked = { device: Date.now(), page: performance.now() };
         let summaries: ScheduleSummary[] = [];
         const cannot = { schedules: false, hooks: false };
         let after: string | null = null;
@@ -427,7 +427,7 @@ export class LiveSchedules implements AttentionPort {
         if (read !== this.#reads)
             return;
         this.#summaries = summaries;
-        this.#readAt = askedAt;
+        this.#asked = asked;
         this.#jobs = summaries.map(jobOf);
         this.#parked = parked;
         this.#hooks = hooks;
@@ -534,7 +534,17 @@ export class LiveSchedules implements AttentionPort {
         if (summary === undefined || summary.held || !isPlanned(summary.next_due))
             return undefined;
         const at = summary.next_due * 1000;
-        return { at, before: plannedBefore(summary.when, at, this.#zone()), readAt: this.#readAt, once: summary.when.every === 'once' };
+        const known = this.#client.time(), heard = this.#client.clock();
+        const heardAt = heard - (performance.now() - this.#asked.page);
+        return {
+            at,
+            before: plannedBefore(summary.when, at, this.#zone()),
+            // What Hatchling's events say is never too late: a device's clock that's before it is behind.
+            now: known ?? Math.max(Date.now(), heard),
+            readAt: known === null ? Math.max(this.#asked.device, heardAt) : heardAt,
+            heardAt,
+            once: summary.when.every === 'once',
+        };
     }
     /** Whether the schedule `id` keeps running while the owner is away: none when it isn't listed, or its task isn't the owner's, so it can't be marked. */
     keepsRunning(id: string): boolean | undefined {

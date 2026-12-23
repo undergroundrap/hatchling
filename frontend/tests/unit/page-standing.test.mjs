@@ -459,7 +459,8 @@ test('an approval read to its end stays there as its room changes, and one left 
         // With the answers under the words it's longer, and it goes no further than its end, as in a browser.
         let top = 0;
         const reach = to => Math.max(0, Math.min(to, root.scrollHeight - root.clientHeight));
-        Object.defineProperties(root, { scrollHeight: { get: () => root.names.has('is-tight') ? 515 : 466 }, scrollTop: { get: () => top = reach(top), set: to => { top = reach(to); } } });
+        root.opened = 0;
+        Object.defineProperties(root, { scrollHeight: { get: () => (root.names.has('is-tight') ? 515 : 466) + root.opened }, scrollTop: { get: () => top = reach(top), set: to => { top = reach(to); } } });
         root.clientHeight = 300;
         root.scrollTop = at;
         return { root, foot };
@@ -493,6 +494,28 @@ test('an approval read to its end stays there as its room changes, and one left 
     whole.clientHeight = 300;
     look();
     assert.equal(whole.scrollTop, 0);
+    // Opened at its end, by whatever hand or key, it's longer in the same room: it stays where it was pressed, and so from then on.
+    const opened = drawn(999).root;
+    look();
+    opened.opened = 60;
+    look();
+    assert.equal(opened.scrollTop, 166);
+    opened.clientHeight = 120;
+    look();
+    assert.equal(opened.scrollTop, 166);
+    // Read on to its end, it's kept there again.
+    opened.scrollTop = 999;
+    opened.listeners.get('scroll')();
+    opened.clientHeight = 300;
+    look();
+    assert.equal(opened.scrollTop, 226);
+    // Opened in the room there is by now, whatever there was at first.
+    opened.clientHeight = 120;
+    look();
+    assert.equal(opened.scrollTop, 455);
+    opened.opened = 120;
+    look();
+    assert.equal(opened.scrollTop, 455);
     for (const name of ['ResizeObserver', 'MutationObserver', 'window'])
         delete globalThis[name];
 });
