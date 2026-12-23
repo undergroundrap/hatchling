@@ -2,10 +2,11 @@ import { skeletonContent } from '../../components/skeleton.js';
 import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import type { ConnectionKind, ReliabilityScenario } from '../../session/chat-session.js';
-import type { OutboxItem } from './delivery.js';
+import type { MessagesStanding, OutboxItem } from './delivery.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button } from '../../components/ui.js';
+import { withCommands } from '../../components/commands.js';
 import { chatWords } from './code-block.js';
 const connectionLabels: Record<ConnectionKind, string> = { ready: 'Connected', offline: 'Not connected', reconnecting: 'Reconnecting', restarting: 'Workspace is restarting', unavailable: 'Service is unavailable', 'sign-in-required': 'Your session needs attention', locked: 'Hatchling is locked' };
 /** That the connection isn't there, in its own words, with a way back. On a page other than the chat it has an id of its own, and may say `more`. */
@@ -21,7 +22,7 @@ export function connectionBanner(ctx: AppContext, page: {
     const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', id: page?.id ?? 'reconnect-chat' }) : null;
     // It goes once connected. Not on to the message box: the same key once more would send what's in it.
     action?.setAttribute('data-focus-next', 'main');
-    return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, connection.detail || 'Your draft and visible messages stay here.'), page?.more ? h('p', {}, page.more) : null), action);
+    return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, ...withCommands(connection.detail || 'Your draft and visible messages stay here.')), page?.more ? h('p', {}, page.more) : null), action);
 }
 export function historyNotice(ctx: AppContext): HTMLElement | null {
     const history = ctx.delivery.history(ctx.ui.chatId);
@@ -30,14 +31,24 @@ export function historyNotice(ctx: AppContext): HTMLElement | null {
     const loading = history.phase === 'loading';
     return h('section', { class: 'history-inline', role: 'status' }, h('span', { class: loading ? 'status-glyph is-spinning' : 'status-glyph' }, icon(loading ? 'refresh' : 'warning', 17)), h('div', {}, h('strong', {}, loading ? 'Updating the conversation' : 'Couldn’t load the latest messages'), h('p', {}, loading ? 'Your last loaded messages stay visible.' : 'You’re viewing the last loaded chat. New messages may be missing.')), button(loading ? 'Retrying…' : 'Retry', () => { void ctx.delivery.retryHistory(ctx.ui.chatId); }, { variant: 'ghost', disabled: loading || ctx.delivery.connection.kind !== 'ready', id: 'retry-chat-history' }));
 }
+/** What a chat with no message on the page says, by where its messages stand: that there are none, only once they were read. */
+const PLACEHOLDERS: Readonly<Record<MessagesStanding, readonly [
+    title: string,
+    said: string
+]>> = {
+    read: ['A little space for a new thought', 'Ask a question, or hand over a job. Send a message to get started.'],
+    loading: ['Loading your conversation', 'Getting your messages. You can start writing below.'],
+    away: ['Your messages aren’t here yet', 'They show here once Hatchling’s connected. You can start writing below.'],
+    failed: ['This conversation couldn’t load', 'We couldn’t retrieve the messages. Try again; your draft will stay right here.'],
+};
 export function historyPlaceholder(ctx: AppContext): HTMLElement {
-    const history = ctx.delivery.history(ctx.ui.chatId);
-    const loading = history.phase === 'loading';
-    const empty = history.phase === 'ready';
-    const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(empty ? 'chat' : loading ? 'chat' : 'warning', 25)), h('h2', {}, empty ? 'A little space for a new thought' : loading ? 'Loading your conversation' : 'This conversation couldn’t load'), h('p', {}, empty ? 'Ask a question, or hand over a job. Send a message to get started.' : loading ? 'Getting your messages. You can start writing below.' : 'We couldn’t retrieve the messages. Try again; your draft will stay right here.'));
+    const standing = ctx.delivery.standing(ctx.ui.chatId);
+    const loading = standing === 'loading';
+    const [title, said] = PLACEHOLDERS[standing];
+    const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(standing === 'failed' ? 'warning' : 'chat', 25)), h('h2', {}, title), h('p', {}, said));
     if (loading)
         body.prepend(h('div', { class: 'history-skeleton', 'aria-busy': true, 'aria-hidden': true }, skeletonContent('chat')));
-    if (!loading && !empty)
+    if (standing === 'failed')
         body.append(h('div', { class: 'history-state-actions' }, button('Retry loading chat', () => { void ctx.delivery.retryHistory(ctx.ui.chatId); }, { icon: 'refresh', variant: 'primary', disabled: ctx.delivery.connection.kind !== 'ready', id: 'retry-chat-history' }), button('Open another chat', () => { ctx.ui.navOpen = true; ctx.render(); document.getElementById('chat-search')?.focus(); }, { variant: 'ghost', id: 'open-another-chat' })));
     return body;
 }

@@ -12,6 +12,7 @@ import { loadingRegion } from '../../components/skeleton.js';
 import { button } from '../../components/ui.js';
 import type { ModelMessage, ModelTurn, RunsPort } from '../../session/runs.js';
 import { revealedValue } from '../approvals/fields.js';
+import { withCommands } from '../../components/commands.js';
 const INTRO = 'Each call Hatchling made to the model for this run: what it sent that was new, what the model thought, and what it answered or asked to run. Read from the sealed trace Hatchling keeps, which only you can open.';
 const NOT_KEPT = 'This call is noted without what it sent or answered: it was past the trace’s bounds.';
 const EMPTY = 'The trace holds no calls to the model.';
@@ -80,7 +81,7 @@ function shown(runs: RunsPort, threadId: string): HTMLElement[] {
         case 'none':
             return [h('p', { class: 'muted text-small' }, trace.detail)];
         case 'failed':
-            return [h('p', { class: 'model-saw-failed' }, trace.detail), load('Try again')];
+            return [h('p', { class: 'model-saw-failed' }, ...withCommands(trace.detail)), load('Try again')];
         case 'read':
             return trace.turns.length
                 ? [h('ol', { class: 'model-saw-turns' }, ...trace.turns.map(turn)), load('Read it again')]

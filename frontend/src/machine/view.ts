@@ -16,12 +16,12 @@ export function statusLine(machine: Machine): string {
             return `Disconnected. ${machine.detail}`;
     }
 }
-/** A section with its heading, its count, and a table or an empty state. */
+/** A section with its heading, its count, and a table or an empty state. The heading takes the keyboard from a table that empties. */
 function section(id: string, title: string, count: number, empty: string, head: string[], rows: HTMLElement[][]): HTMLElement {
     const body = rows.length === 0
         ? h('p', { className: 'machine-empty' }, empty)
-        : h('div', { id: `${id}-table`, className: 'machine-table-wrap', role: 'region', tabindex: 0, 'aria-labelledby': `${id}-title`, 'data-scroll': id }, h('table', { className: 'machine-table', 'aria-labelledby': `${id}-title` }, h('thead', {}, h('tr', {}, ...head.map(label => h('th', { scope: 'col' }, label)))), h('tbody', {}, ...rows.map(cells => h('tr', {}, ...cells)))));
-    return h('section', { className: 'machine-section', 'aria-labelledby': `${id}-title` }, h('h2', { id: `${id}-title` }, title, ' ', h('span', { className: 'machine-count' }, String(count))), body);
+        : h('div', { id: `${id}-table`, className: 'machine-table-wrap', role: 'region', tabindex: 0, 'aria-labelledby': `${id}-title`, 'data-scroll': id, 'data-focus-next': `${id}-title` }, h('table', { className: 'machine-table', 'aria-labelledby': `${id}-title` }, h('thead', {}, h('tr', {}, ...head.map(label => h('th', { scope: 'col' }, label)))), h('tbody', {}, ...rows.map(cells => h('tr', {}, ...cells)))));
+    return h('section', { className: 'machine-section', 'aria-labelledby': `${id}-title` }, h('h2', { id: `${id}-title`, tabindex: -1 }, title, ' ', h('span', { className: 'machine-count' }, String(count))), body);
 }
 const cell = (text: string, className?: string): HTMLElement => h('td', className === undefined ? {} : { className }, text);
 /** The view of `machine`. */

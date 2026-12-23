@@ -1,0 +1,1 @@
+- **The Machine view keeps the keyboard's place when a table empties** ([#612](https://github.com/undergroundrap/hatchling/issues/612)). Before, when the last cell or connection in the table you were on ended, the next Tab started again at the top of the page. Now you go on from that table's heading.

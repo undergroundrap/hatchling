@@ -4,6 +4,7 @@ import { h } from './dom.js';
 import { icon } from './icons.js';
 import { button } from './ui.js';
 import { loadingRegion, type SkeletonKind } from './skeleton.js';
+import { withCommands } from './commands.js';
 const names: Record<ContentResource, string> = { ideas: 'ideas', feed: 'feed', library: 'artifacts' };
 /** How long a list may take before the page says it's slow, as the demo's do. */
 const SLOW_MS = 10000;
@@ -85,7 +86,7 @@ export function tryAgain(id: string, again: Again): {
 /** A page's list that couldn't be read: that it couldn't, why, and a way to ask again. Never said as an empty list. */
 export function listFailed(name: string, detail: string, again: Again, id = `retry-${name}`, title = `Your ${name} couldn’t load`): HTMLElement {
     const retry = tryAgain(id, again);
-    return h('section', { class: 'content-state list-failed', 'data-motion': `failed-${name}` }, h('div', { class: 'content-state-copy' }, icon('warning', 17), h('div', {}, h('div', { role: 'status' }, h('strong', {}, title), h('p', {}, detail)), retry.said)), retry.button);
+    return h('section', { class: 'content-state list-failed', 'data-motion': `failed-${name}` }, h('div', { class: 'content-state-copy' }, icon('warning', 17), h('div', {}, h('div', { role: 'status' }, h('strong', {}, title), h('p', {}, ...withCommands(detail))), retry.said)), retry.button);
 }
 /** Returns true only when the not-yet-loaded content must be withheld. Cached rows remain readable. */
 export function appendContentState(ctx: AppContext, host: HTMLElement, resource: ContentResource): boolean {
