@@ -36,6 +36,14 @@ test('a search finds every match, for the list to choose from', () => {
     const memory = Array.from({ length: 70 }, (_, at) => ({ id: `m${at}`, kind: 'memory', title: 'Tea', body: 'Tea' }));
     assert.equal(searchWorkspace({ chats: [], messages: [], artifacts: [], goals: [], memory }, 'tea', []).length, 70);
 });
+test('a chat is named and previewed by what was said in it, not by what a tool did', () => {
+    const message = (id, kind, words) => ({ id, chatId: 'main', kind, text: words, time: '' });
+    const state = { chats: [{ id: 'main', title: 'Main', archived: false }], messages: [message('1', 'text', 'Order the **peas**'), message('2', 'activity', 'Used: Read a web page')], artifacts: [], goals: [], memory: [] };
+    const [recent] = searchWorkspace(state, '', ['main']);
+    assert.deepEqual([recent.title, recent.preview], ['Main chat', 'Order the peas']);
+    assert.equal(searchWorkspace(state, 'main chat', [])[0].title, 'Main chat');
+    assert.equal(searchWorkspace({ ...state, messages: state.messages.slice(1) }, '', ['main'])[0].preview, 'Used: Read a web page');
+});
 test('what wasn’t looked through is said, and a list read in part is never said to be read whole', () => {
     const list = (name, read, here = false) => ({ name, read, some: here });
     const said = (lists, found = true, more = false) => searchedWords(lists, { found, more });

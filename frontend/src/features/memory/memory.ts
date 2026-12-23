@@ -21,7 +21,7 @@ export function renderMemory(ctx: AppContext): HTMLElement {
     if (!entries.length)
         page.append(emptyState('memory', 'No entries in this view.'));
     for (const entry of entries) {
-        page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('h2', {}, entry.title), h('time', { class: 'tiny muted' }, entry.date)), entry.kind === 'logs' ? h('span', { class: 'pill' }, 'Append-only') : menu(`Manage ${entry.title}`, [{ label: 'Edit entry', icon: 'edit', action: () => editMemory(ctx, entry.id) }, { label: 'Delete entry', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Delete this memory entry?', 'This removes the compact note from this workspace. It does not rewrite append-only source logs.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Delete entry', danger: true }) }])), markdown(entry.body, true, { links: ctx.state.mode === 'scripted' })));
+        page.append(h('article', { class: 'memory-entry', 'data-motion': `memory-${entry.id}` }, h('header', {}, h('div', {}, h('h2', {}, entry.title), h('time', { class: 'tiny muted' }, entry.date)), entry.kind === 'logs' ? h('span', { class: 'pill' }, 'Append-only') : menu(`Manage ${entry.title}`, [{ label: 'Edit entry', icon: 'edit', action: () => editMemory(ctx, entry.id) }, { label: 'Delete entry', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Delete this memory entry?', 'This removes the compact note from this workspace. It does not rewrite append-only source logs.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Delete entry', danger: true }) }])), markdown(entry.body, true, { links: ctx.state.mode === 'scripted' })));
     }
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers do not belong in memory. Keep only the existence and protected location of a secret.'));
     return page;
@@ -86,15 +86,16 @@ function liveMemory(ctx: AppContext): HTMLElement {
     appendMap(ctx, page);
     appendReview(ctx, page);
     const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
+    const withRetry = (state: HTMLElement): HTMLElement => { state.append(retry()); return state; };
     const kept = ctx.state.memory.length > 0;
     if (listed === 'off')
         page.append(emptyState('memory', 'Hatchling keeps no memory on this install.', 'Its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).'));
     else if (listed === 'failed' && kept)
         page.append(h('p', { class: 'notice' }, 'Hatchling couldn’t read your memory just now. This is what it last read. ', retry()));
     else if (listed === 'failed')
-        page.append(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.'), retry());
+        page.append(withRetry(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.')));
     else if (listed === 'unread' && !kept)
-        page.append(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.'), retry());
+        page.append(withRetry(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.')));
     else if (!kept)
         page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
     const filter = ctx.ui.keptFilter;
@@ -108,7 +109,7 @@ function liveMemory(ctx: AppContext): HTMLElement {
             ? emptyState('memory', 'Nothing kept automatically.', 'What the agent kept at once, from what you said, is listed here.')
             : emptyState('memory', 'Nothing of this kind.', 'All lists everything that’s kept.'));
     for (const [at, entry] of shown.entries())
-        page.append(h('article', { class: 'memory-entry', id: entryId(entry.id), tabindex: -1 }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), h('div', { class: 'memory-entry-actions' }, port ? editButton(ctx, port, entry) : null, forgetButton(ctx, entry, shown[at + 1] ?? shown[at - 1]))), ...memoryDetails(ctx, entry.id)));
+        page.append(h('article', { class: 'memory-entry', id: entryId(entry.id), 'data-motion': `memory-${entry.id}`, tabindex: -1 }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), h('div', { class: 'memory-entry-actions' }, port ? editButton(ctx, port, entry) : null, forgetButton(ctx, entry, shown[at + 1] ?? shown[at - 1]))), ...memoryDetails(ctx, entry.id)));
     appendForgotten(ctx, page);
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));
     return page;
@@ -150,7 +151,7 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
     if (!forgotten.entries.length)
         return;
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
-    page.append(h('h2', { class: 'idea-section-title', id: FORGOTTEN_ID, tabindex: -1 }, 'Forgotten by the agent'), h('p', { class: 'muted' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
+    page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-forgotten', id: FORGOTTEN_ID, tabindex: -1 }, 'Forgotten by the agent'), h('p', { class: 'muted', 'data-motion': 'head-forgotten-about' }, 'What the agent forgot in the last 30 days, at your word or once you approved it. Restore one to keep it again as it was.'));
     for (const entry of forgotten.entries) {
         const restore = (): void => {
             if (restoring.has(entry.id))
@@ -159,7 +160,7 @@ function appendForgotten(ctx: AppContext, page: HTMLElement): void {
             ctx.render();
             void port.restore(entry.id).then(said).finally(() => { restoring.delete(entry.id); ctx.render(); });
         };
-        page.append(h('article', { class: 'memory-entry memory-forgotten' }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', restore, { variant: 'ghost', disabled: restoring.has(entry.id) }))));
+        page.append(h('article', { class: 'memory-entry memory-forgotten', 'data-motion': `forgotten-${entry.id}` }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Restore', restore, { variant: 'ghost', disabled: restoring.has(entry.id) }))));
     }
 }
 /** The heading of what the agent forgot, for Settings to lead to. */
@@ -238,17 +239,17 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
     const waiting = waitingIn(list);
     const decided = list.entries.filter((entry) => entry.state !== 'waiting');
     if (waiting.length)
-        page.append(h('h2', { class: 'idea-section-title' }, 'Waiting for you'), h('p', { class: 'muted' }, 'Hatchling may not apply these on its own. Nothing changes until you approve one.'));
+        page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-waiting' }, 'Waiting for you'), h('p', { class: 'muted', 'data-motion': 'head-waiting-about' }, 'Hatchling may not apply these on its own. Nothing changes until you approve one.'));
     for (const entry of waiting.filter(entry => entry.candidates.length > 0))
         page.append(tidyEntry(ctx, port, entry, said));
     for (const entry of waiting.filter(entry => entry.candidates.length === 0))
         page.append(reviewEntry(entry, h('div', { class: 'action-row' }, button('Approve', () => ctx.dialogs.confirm(entry.atOnce ? 'Remember this?' : 'Approve this change?', entry.atOnce ? 'It’s kept at once, and the agent is given it from your next message on.' : 'Hatchling applies it the next time that work runs, once it has checked that nothing it would change has changed since.', () => { void port.decide(entry.id, true).then(said); }, { label: 'Approve' }), { variant: 'primary' }), button('Reject', () => { void port.decide(entry.id, false).then(said); }, { variant: 'ghost' }))));
     if (decided.length)
-        page.append(h('h2', { class: 'idea-section-title' }, 'Decided'));
+        page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-decided' }, 'Decided'));
     for (const entry of decided)
         page.append(reviewEntry(entry, entry.candidates.length ? h('ul', { class: 'memory-tidy' }, ...entry.candidates.map(candidate => h('li', {}, h('p', {}, revealedValue(candidate.words)), h('p', { class: 'tiny muted' }, candidate.outcome)))) : h('p', { class: 'outcome-copy' }, entry.outcome)));
     if (list.entries.length)
-        page.append(h('h2', { class: 'idea-section-title' }, 'Kept'));
+        page.append(h('h2', { class: 'idea-section-title', 'data-motion': 'head-kept' }, 'Kept'));
 }
 /** The places on each waiting tidy the owner ticked to forget, kept across redraws. */
 const ticked = new Map<string, Set<number>>();
@@ -296,7 +297,7 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
 /** The id of the proposal `id` on the page, for a page that leads to it. */
 export const reviewId = (id: string): string => `review-${id}`;
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
-    return h('article', { class: 'memory-entry', id: reviewId(entry.id), tabindex: -1, 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
+    return h('article', { class: 'memory-entry', id: reviewId(entry.id), tabindex: -1, 'data-review-state': entry.state, 'data-motion': `review-${entry.id}` }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
 }
 /**
  * What the page says of a kept memory beyond its words: its kind, whether

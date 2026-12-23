@@ -129,9 +129,13 @@ export class LiveInbox implements InboxPort {
         readonly step: number;
         readonly end: number;
     };
+    readonly limit = FILE_IN_BYTES;
     #sends: Held[] = [];
     #serial = 0;
-    #busy = false;
+    /** The send under way, begun or about to be. */
+    #current: string | null = null;
+    /** The message that says each file was put, by its send. */
+    readonly #placed = new Map<string, string>();
     readonly #given = new Map<string, Kept>();
     #state: InboxState = { kind: 'unread' };
     #ready = false;
@@ -152,7 +156,7 @@ export class LiveInbox implements InboxPort {
     takes(chatId: string): boolean {
         return chatId === MAIN_CHAT;
     }
-    give(chatId: string, file: File): void {
+    give(chatId: string, file: File): string {
         const base = { id: `file-send-${++this.#serial}`, chatId, name: file.name, bytes: file.size, file };
         if (!this.takes(chatId))
             this.#sends.push({ ...base, state: 'refused', detail: REFUSED.bad_request[0], retry: false });
@@ -162,6 +166,18 @@ export class LiveInbox implements InboxPort {
             this.#sends.push({ ...base, state: 'waiting' });
         this.#changed();
         this.#pump();
+        return base.id;
+    }
+    takeBack(id: string): File | undefined {
+        const held = this.#sends.find(send => send.id === id && send.state === 'waiting' && id !== this.#current);
+        if (held === undefined)
+            return undefined;
+        this.#sends = this.#sends.filter(send => send !== held);
+        this.#changed();
+        return held.file;
+    }
+    placed(id: string): string | undefined {
+        return this.#placed.get(id);
     }
     sends(chatId: string): readonly FileSend[] {
         return this.#sends.filter(send => send.chatId === chatId).map(({ file: _file, uploadId: _uploadId, ...send }) => send);
@@ -203,6 +219,9 @@ export class LiveInbox implements InboxPort {
      */
     observe(event: FileIn): void {
         this.#keep(event.message_id, { name: event.name, placedAs: event.placed_as, bytes: event.bytes, holdsSecret: event.holds_secret, removed: false });
+        for (const send of this.#sends)
+            if (send.uploadId === event.message_id)
+                this.#placed.set(send.id, event.message_id);
         this.#sends = this.#sends.filter(send => send.uploadId !== event.message_id);
         void this.refresh();
     }
@@ -267,19 +286,19 @@ export class LiveInbox implements InboxPort {
     }
     /** Sends the next file waiting, when none is being sent. A send that throws ends as not put, and the next goes on. */
     #pump(): void {
-        if (this.#busy)
+        if (this.#current !== null)
             return;
         const next = this.#sends.find(send => send.state === 'waiting');
         if (next === undefined)
             return;
-        this.#busy = true;
+        this.#current = next.id;
         void this.#send(next).catch((): Held => ({ id: next.id, chatId: next.chatId, name: next.name, bytes: next.bytes, file: next.file, state: 'refused', detail: `${UNEXPECTED} ${NOTHING_PUT}`, retry: true })).then(ended => {
             // A file put is let go here: the chat shows it.
             if (ended === null)
                 this.#sends = this.#sends.filter(held => held.id !== next.id);
             else
                 this.#replace(ended);
-            this.#busy = false;
+            this.#current = null;
             this.#changed();
             this.#pump();
         });
@@ -333,6 +352,7 @@ export class LiveInbox implements InboxPort {
         if (result.result === 'file_in_placed' && result.upload_id === uploadId) {
             const file = result.file;
             this.#keep(file.message_id, { name: file.name, placedAs: file.placed_as, bytes: file.bytes, holdsSecret: file.holds_secret, removed: false });
+            this.#placed.set(send.id, file.message_id);
             void this.refresh();
             return null;
         }

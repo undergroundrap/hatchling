@@ -1,4 +1,4 @@
-import { appendContentState } from '../../components/content-state.js';
+import { appendContentState, listFailed, listUnread } from '../../components/content-state.js';
 import { loadingImage } from '../../components/loading-image.js';
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, FeedPost } from '../../protocol/models.js';
@@ -32,7 +32,7 @@ export function renderFeed(ctx: AppContext): HTMLElement {
     let previousDate = '';
     for (const post of ctx.state.posts) {
         if (post.date !== previousDate) {
-            stream.append(h('h2', { class: 'feed-date' }, post.date));
+            stream.append(h('h2', { class: 'feed-date', 'data-motion': `day-${post.date}` }, post.date));
             previousDate = post.date;
         }
         stream.append(postRow(ctx, post));
@@ -55,11 +55,11 @@ function renderLiveFeed(ctx: AppContext, port: FeedPort): HTMLElement {
     const stream = h('div', { class: 'feed-stream' });
     page.append(stream);
     if (state.kind === 'unread') {
-        stream.append(h('p', { class: 'muted' }, 'Reading your feed…'));
+        stream.append(listUnread('your feed', 'feed'));
         return page;
     }
     if (state.kind === 'failed') {
-        stream.append(h('p', { class: 'notice' }, state.detail));
+        stream.append(listFailed('feed', state.detail, () => { void port.refresh(); }));
         return page;
     }
     if (!setup)
@@ -71,7 +71,7 @@ function renderLiveFeed(ctx: AppContext, port: FeedPort): HTMLElement {
     let previousDate = '';
     for (const post of ctx.state.posts) {
         if (post.date !== previousDate) {
-            stream.append(h('h2', { class: 'feed-date' }, post.date));
+            stream.append(h('h2', { class: 'feed-date', 'data-motion': `day-${post.date}` }, post.date));
             previousDate = post.date;
         }
         stream.append(postRow(ctx, post));
@@ -162,7 +162,7 @@ function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
     }, { icon: 'chat', variant: 'ghost', id: `discuss-${post.id}` });
     discuss.setAttribute('aria-label', `Discuss ${revealedText(post.title)}`);
     content.append(h('div', { class: 'post-actions' }, live ? null : reacted, discuss));
-    return h('article', { class: 'feed-post', id: postId(post.id), tabindex: -1, 'data-post': post.id }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
+    return h('article', { class: 'feed-post', id: postId(post.id), tabindex: -1, 'data-post': post.id, 'data-motion': `post-${post.id}` }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
 }
 function sharePost(ctx: AppContext, post: DeepReadonly<FeedPost>): void {
     const text = `${post.title}\n\n${post.body}${post.reference ? '\n\nSynthetic editorial example, not news.' : ''}`;

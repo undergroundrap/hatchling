@@ -6,7 +6,7 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort, AttentionView } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, ScheduleListView } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
@@ -239,7 +239,8 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         event: '',
         goalId: null,
         health: summary.held ? 'errored' : 'ok',
-        lastRun: summary.held ? heldBriefly(summary.held) : '—',
+        // The broker doesn't say when one last ran: nothing is shown for it.
+        lastRun: summary.held ? heldBriefly(summary.held) : '',
         nextRun: summary.held ? 'Held' : localTime(summary.next_due),
     };
 }
@@ -268,6 +269,7 @@ export class LiveSchedules implements AttentionPort {
     #hooks: readonly HeldHook[] = [];
     /** Whether the broker said it can't read its schedules, and what starts on an event. */
     #unread = { schedules: false, hooks: false };
+    #listed: ScheduleListView = 'unread';
     #view: AttentionView = 'unread';
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
@@ -281,6 +283,9 @@ export class LiveSchedules implements AttentionPort {
     /** The schedules this connection may see, in the broker's order. */
     jobs(): readonly ScheduledJob[] {
         return this.#jobs;
+    }
+    listed(): ScheduleListView {
+        return this.#listed;
     }
     /** The same, as the broker listed them. */
     summaries(): readonly ScheduleSummary[] {
@@ -300,9 +305,13 @@ export class LiveSchedules implements AttentionPort {
                 break;
             }
             if (outcome?.result !== 'listed') {
-                // With no scheduler there is nothing of it to wait. Without an answer, what was shown stays.
-                this.#view = outcome?.result === 'denied' ? 'read' : 'failed';
-                this.#changed();
+                // What was shown stays. With no scheduler there is nothing of it to wait, but its list wasn't read.
+                const view = outcome?.result === 'denied' ? 'read' : 'failed';
+                if (this.#listed !== 'failed' || this.#view !== view) {
+                    this.#listed = 'failed';
+                    this.#view = view;
+                    this.#changed();
+                }
                 return;
             }
             summaries.push(...outcome.schedules);
@@ -352,6 +361,7 @@ export class LiveSchedules implements AttentionPort {
         this.#parked = parked;
         this.#hooks = hooks;
         this.#unread = cannot;
+        this.#listed = 'read';
         this.#view = isWhole ? 'read' : 'failed';
         this.#changed();
     }

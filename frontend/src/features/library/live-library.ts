@@ -12,6 +12,7 @@ import type { AgentFile, AgentFilesPort, AgentFilesStanding, AgentFolder, AgentU
 import type { Look } from '../../session/file-look.js';
 import type { SearchResult } from '../search/search-model.js';
 import { h } from '../../components/dom.js';
+import { listFailed, listUnread } from '../../components/content-state.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState } from '../../components/ui.js';
 import { caution, isGivenName, itemId, itemName, leftOutWords, libraryGroups, runs } from '../../session/agent-files.js';
@@ -34,6 +35,10 @@ export function standingWords(standing: AgentFilesStanding): string {
     const given = `The agent has given ${standing.given} of the ${standing.givenLimit} files or folders it can in this conversation.`;
     return full ? `${held} The Library is full: remove something before the agent can give more. ${given}` : `${held} ${given}`;
 }
+/** Whether the agent can't give more until the owner does something. */
+function givingStopped(standing: AgentFilesStanding): boolean {
+    return standing.off || standing.given >= standing.givenLimit || standing.read >= standing.readLimit || standing.files >= standing.fileLimit || standing.bytes >= standing.byteLimit || standing.filesInAll >= standing.filesInAllLimit;
+}
 /** The Library in a few words, for Settings, Data controls: what it holds of its bounds, or why it can't say. */
 export function librarySummary(port: AgentFilesPort): string {
     const state = port.current();
@@ -52,6 +57,19 @@ function shownItems(port: AgentFilesPort): LibraryItem[] {
     return libraryGroups(state.files.filter(file => isGivenName(file.name)), state.folders, state.standing.conversation)
         .flatMap(group => group.replies.flatMap(reply => reply.items));
 }
+/** What the page's search is for, as names are matched. */
+function sought(ctx: AppContext): string { return ctx.ui.navSearch.trim().toLowerCase(); }
+/** Those of `items` the page's search finds, by name: all of them when nothing's searched for. */
+function found(ctx: AppContext, items: readonly LibraryItem[]): LibraryItem[] {
+    return items.filter(item => itemName(item).toLowerCase().includes(sought(ctx)));
+}
+/** The Library's views of one kind of file. A name says only what a file calls itself, so each still says "Named". */
+const KINDS = {
+    images: /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|heic)$/iu,
+    documents: /\.(?:pdf|md|txt|docx?|odt|rtf|csv|xlsx?|ods|pptx?|odp|html?)$/iu,
+} as const;
+/** Whether a file's name is a picture's. */
+function namedImage(name: string): boolean { return KINDS.images.test(name); }
 /** Whether the page has files the agent gave to show. */
 export function hasGivenItems(port: AgentFilesPort): boolean {
     return shownItems(port).length > 0;
@@ -223,12 +241,12 @@ function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTM
     ];
     const name = item.kind === 'file' ? item.file.name : item.folder.name;
     const busy = port.downloading(id) && port.downloadProgress() === null ? [h('span', { class: 'muted text-small', role: 'status' }, 'Downloading…')] : [];
-    const common = { selecting, selected, onOpen, actions, className: 'given', openId: `given-open-${id}`, previewId: `given-preview-${id}`, attributes: { 'data-given': id }, openLabel: selecting ? `Choose ${name}` : `Open ${name}`, menuLabel: `Actions for ${name}` };
+    const common = { selecting, selected, onOpen, actions, className: 'given', openId: `given-open-${id}`, previewId: `given-preview-${id}`, attributes: { 'data-given': id, 'data-motion': `given-${id}` }, openLabel: selecting ? `Choose ${name}` : `Open ${name}`, menuLabel: `Actions for ${name}` };
     if (item.kind === 'file') {
         const file: AgentFile = item.file;
         const badge = extensionLabel(file.name) ?? 'FILE';
         const word = runsWord(file.name);
-        return libraryCard({ ...common, title: file.name, sub: `${namedWords(file.name)} · ${sizeWords(file.bytes)} · kept ${file.keptAt.slice(0, 10)}`, preview: [h('div', { class: 'audio-thumb given-thumb' }, icon('file', 48), h('span', {}, badge))], previewClass: 'preview-given', typeIcon: 'file', typeClass: 'given', notes: [...(word === null ? [] : [h('span', { class: 'given-runs text-small' }, icon('warning', 13), word)]), ...busy] });
+        return libraryCard({ ...common, title: file.name, sub: `${namedWords(file.name)} · ${sizeWords(file.bytes)} · kept ${file.keptAt.slice(0, 10)}`, preview: [h('div', { class: 'audio-thumb given-thumb' }, icon(namedImage(file.name) ? 'image' : 'file', 48), h('span', {}, badge))], previewClass: 'preview-given', typeIcon: namedImage(file.name) ? 'image' : 'file', typeClass: 'given', notes: [...(word === null ? [] : [h('span', { class: 'given-runs text-small' }, icon('warning', 13), word)]), ...busy] });
     }
     const folder: AgentFolder = item.folder;
     const files = folder.files === 1 ? '1 file' : `${folder.files} files`;
@@ -247,7 +265,7 @@ function conversationBlock(ctx: AppContext, port: AgentFilesPort, group: Convers
     const layout = ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list';
     for (const reply of group.replies) {
         if (reply.reply === null)
-            blocks.push(h('p', { class: 'muted text-small given-files-reply' }, 'Earlier, from before items were kept by reply'));
+            blocks.push(h('p', { class: 'muted text-small given-files-reply' }, 'Given earlier'));
         else {
             const ids = reply.items.map(itemId);
             const name = `hatchling-${reply.reply}.zip`;
@@ -278,7 +296,8 @@ function progressLine(port: AgentFilesPort): HTMLElement {
 }
 /** While choosing: how many are chosen, and what can be done with them. */
 function selectionBar(ctx: AppContext, port: AgentFilesPort): HTMLElement {
-    const shown = shownItems(port).map(itemId);
+    // Only what's on the page can be downloaded or removed here, never a chosen one the search has hidden.
+    const shown = found(ctx, shownItems(port)).map(itemId);
     const chosen = port.chosen();
     const picked = shown.filter(id => chosen.has(id));
     const done = button('Done', () => {
@@ -296,7 +315,7 @@ function selectionBar(ctx: AppContext, port: AgentFilesPort): HTMLElement {
 }
 /** The actions in the page's header for the agent's files: Select, and Download all; none while a .zip is made. */
 export function liveLibraryActions(ctx: AppContext, port: AgentFilesPort): HTMLElement[] {
-    const shown = shownItems(port);
+    const shown = found(ctx, shownItems(port));
     if (shown.length === 0 || port.downloadProgress() !== null || ctx.ui.selectionMode)
         return [];
     const select = button('Select', () => {
@@ -304,7 +323,7 @@ export function liveLibraryActions(ctx: AppContext, port: AgentFilesPort): HTMLE
         ctx.render();
         document.getElementById('given-select-done')?.focus({ preventScroll: true });
     }, { variant: 'ghost', id: 'given-select' });
-    const all = shown.length > 1 ? button('Download all as one .zip', () => { void port.downloadAll().then(result => ctx.toast(result.message, !result.ok)); }, { icon: 'download', id: 'given-download-all' }) : null;
+    const all = shown.length > 1 && sought(ctx) === '' ? button('Download all as one .zip', () => { void port.downloadAll().then(result => ctx.toast(result.message, !result.ok)); }, { icon: 'download', id: 'given-download-all' }) : null;
     return [select, ...(all === null ? [] : [all])];
 }
 /**
@@ -327,28 +346,46 @@ export function liveLibrary(ctx: AppContext, port: AgentFilesPort): HTMLElement[
     if (state.kind !== 'read' || !hasGivenItems(port))
         endChoosing(ctx, port);
     if (state.kind === 'unread')
-        return [h('p', { class: 'data-description', role: 'status' }, 'Reading Hatchling’s Library…')];
+        return [listUnread('Hatchling’s Library', 'library', ctx.ui.libraryLayout)];
     if (state.kind === 'failed')
-        return [h('p', { class: 'data-description given-failed' }, state.detail, ' ', button('Try again', () => { void port.refresh(); }, { variant: 'link', id: 'given-retry' }))];
-    const groups = libraryGroups(state.files.filter(file => isGivenName(file.name)), state.folders, state.standing.conversation);
+        return [listFailed('Library', state.detail, () => { void port.refresh(); }, 'given-retry')];
+    const groups = libraryGroups(state.files.filter(file => isGivenName(file.name)), state.folders, state.standing.conversation)
+        .map(group => ({ ...group, replies: group.replies.map(reply => ({ ...reply, items: found(ctx, reply.items) })).filter(reply => reply.items.length > 0) }))
+        .filter(group => group.replies.length > 0);
     const reread = button('Refresh', () => { void port.refresh(); }, { variant: 'link', id: 'given-refresh' });
-    const blocks: HTMLElement[] = [
-        h('p', { class: 'muted text-small given-standing' }, standingWords(state.standing), ' ', reread),
+    // How full it is comes first only when it keeps the agent from giving more: else the files do.
+    const standing = h('p', { class: 'muted text-small given-standing' }, standingWords(state.standing), ' ', reread);
+    const stopped = givingStopped(state.standing);
+    const blocks: HTMLElement[] = stopped ? [standing] : [];
+    const foot: HTMLElement[] = [
+        ...(stopped ? [] : [standing]),
         h('p', { class: 'muted text-small given-provenance' }, 'These are the copies Hatchling made from the agent’s computer and checked for the secrets it keeps. A download is always this copy, each file checked against its SHA-256 and saved, never opened; many at once are one .zip, a folder’s files under its name.'),
     ];
     if (port.downloadProgress() !== null)
         blocks.push(progressLine(port));
     else if (ctx.ui.selectionMode)
         blocks.push(selectionBar(ctx, port));
+    if (groups.length === 0 && sought(ctx) !== '') {
+        blocks.push(emptyState('search', 'No file here matches your search.'), ...foot);
+        return blocks;
+    }
     if (groups.length === 0 && state.unnamed.length === 0) {
         const empty = emptyState('library', 'Nothing yet.', 'Files and folders the agent gives you in the chat show here.');
         empty.append(button('Go to the chat', () => ctx.navigate('chat'), { variant: 'ghost' }));
-        blocks.push(empty);
+        blocks.push(empty, ...(stopped ? [] : [standing]));
         return blocks;
     }
     for (const group of groups)
         blocks.push(...conversationBlock(ctx, port, group));
-    if (state.unnamed.length > 0)
+    // One it can't name isn't what a search by name is for.
+    if (state.unnamed.length > 0 && sought(ctx) === '')
         blocks.push(h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...state.unnamed.map(item => unnamedCard(ctx, port, item))));
-    return blocks;
+    return [...blocks, ...foot];
+}
+/** The files the agent gave that are named as the page's `kind`, newest first, for its Documents and Images: none when there are none, and the Library's own words while it isn't read. */
+export function liveLibraryOf(ctx: AppContext, port: AgentFilesPort, kind: keyof typeof KINDS): HTMLElement[] {
+    if (port.current().kind !== 'read')
+        return liveLibrary(ctx, port);
+    const items = found(ctx, shownItems(port)).filter(item => item.kind === 'file' && KINDS[kind].test(item.file.name));
+    return items.length === 0 ? [] : [h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...items.map(item => itemCard(ctx, port, item)))];
 }

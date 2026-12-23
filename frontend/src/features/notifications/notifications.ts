@@ -49,7 +49,7 @@ function line(at: {
     const words = (text: string): HTMLElement => h('bdi', { dir: 'auto' }, revealedRun(text));
     const row = h('button', { type: 'button', class: 'notification-line', id: at.id, 'data-focus-next': at.next }, h('span', { class: 'row-icon' }, icon(at.picture, 20)), h('span', { class: 'notification-words' }, h('strong', {}, words(at.title)), h('span', { class: 'notification-detail' }, words(at.detail)), at.when === '' ? null : h('span', { class: 'notification-when' }, at.when)), at.isNew ? pill('New', 'attention') : null, icon('chevron', 14));
     row.addEventListener('click', open);
-    return h('li', {}, row);
+    return h('li', { 'data-motion': at.id }, row);
 }
 const lines = (...items: HTMLElement[]): HTMLElement => h('ul', { class: 'notification-list' }, ...items);
 /** Reads it all again. It goes once that's done: the keyboard goes on to `next`, its section's heading. */
@@ -59,7 +59,7 @@ function again(ctx: AppContext, id: string, next: string): HTMLElement {
     return node;
 }
 function needsSection(ctx: AppContext, needs: readonly Need[], isConnected: boolean): HTMLElement[] {
-    const heading = h('h2', { id: NEEDS_ID, tabindex: -1 }, 'Needs you', needs.length ? h('span', { class: 'notification-count' }, String(needs.length)) : null);
+    const heading = h('h2', { id: NEEDS_ID, 'data-motion': NEEDS_ID, tabindex: -1 }, 'Needs you', needs.length ? h('span', { class: 'notification-count' }, String(needs.length)) : null);
     const { coming, missing } = needsNotRead(ctx);
     const said: HTMLElement[] = [];
     if (needs.length)
@@ -79,7 +79,7 @@ function whenever(ctx: AppContext): HTMLElement[] {
         ideas === 0 ? null : line({ id: 'notifications-ideas', picture: 'idea', title: ideas === 1 ? '1 idea for you' : `${ideas} ideas for you`, detail: 'Nothing starts until you start it.', when: '', isNew: false, next: 'main' }, () => { ctx.ui.ideaFilter = 'suggested'; lead(ctx, 'ideas'); }),
         first === undefined ? null : line({ id: 'notifications-due', picture: 'memory', title: due.length === 1 ? '1 memory to check' : `${due.length} memories to check`, detail: 'It may not be so any more. Say whether it still is.', when: '', isNew: false, next: 'main' }, () => { ctx.ui.keptFilter = 'all'; lead(ctx, 'memory', entryId(first.id)); }),
     ].filter(item => item !== null);
-    return items.length ? [h('h2', {}, 'When you have time'), lines(...items)] : [];
+    return items.length ? [h('h2', { 'data-motion': 'notifications-whenever' }, 'When you have time'), lines(...items)] : [];
 }
 /** Takes the owner to where `item` is dealt with, or can be seen. */
 function openPlace(ctx: AppContext, { opens }: Happening): void {
@@ -116,7 +116,7 @@ function happenedSection(ctx: AppContext, isConnected: boolean): HTMLElement[] {
         return [];
     const [items, missing, now] = [port.items(), port.missing(), new Date()];
     const recent = items.filter(item => port.isNew(item)).length;
-    const page: HTMLElement[] = [h('h2', { id: HAPPENED_ID, tabindex: -1 }, 'What happened')];
+    const page: HTMLElement[] = [h('h2', { id: HAPPENED_ID, 'data-motion': HAPPENED_ID, tabindex: -1 }, 'What happened')];
     if (recent)
         page.push(h('p', { class: 'muted' }, `${recent} new since you last looked here, in this browser.`));
     if (missing.length)
@@ -132,7 +132,7 @@ function happenedSection(ctx: AppContext, isConnected: boolean): HTMLElement[] {
         if (on !== day) {
             day = on;
             list = lines();
-            page.push(h('h3', {}, on), list);
+            page.push(h('h3', { 'data-motion': `day-${on}` }, on), list);
         }
         list.append(line({ id: row(item), picture: PICTURES[item.kind], title: item.title, detail: item.detail, when: clock(at), isNew: port.isNew(item), next: 'main' }, () => openPlace(ctx, item)));
     }

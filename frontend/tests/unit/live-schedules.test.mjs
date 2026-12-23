@@ -90,7 +90,7 @@ test('a listed schedule is read back in words, its own text only when the owner 
     assert.equal(grantsInWords([MODEL, LOCAL, memory('write'), memory('recall'), memory('remove'), goals('goal-create'), goals('goal-update'), goals('query-goals')]), 'May reach localhost:11434, post in this chat, remember, recall and forget things about you, keep your goals and their tracking');
     assert.equal(grantsInWords([goals('query-goals'), goals('tracking-append'), { grant: 'memory', scope: 'session', action: 'context-append' }, { grant: 'memory', scope: 'session', action: 'context-read' }, { grant: 'memory', scope: 'project', action: 'new-kind' }]), 'May keep your goals and their tracking, note and read notes of session memory, new-kind project memory');
     const owners = jobOf(summary('sch-1', { task: 'Stretch for five minutes' }));
-    assert.deepEqual({ ...owners, nextRun: typeof owners.nextRun }, { id: 'sch-1', title: 'Stretch for five minutes', kind: 'time', schedule: `Weekdays at 08:00 (${ZONE})`, recurring: true, limit: 'May post in this chat', source: '', event: '', goalId: null, health: 'ok', lastRun: '—', nextRun: 'string' });
+    assert.deepEqual({ ...owners, nextRun: typeof owners.nextRun }, { id: 'sch-1', title: 'Stretch for five minutes', kind: 'time', schedule: `Weekdays at 08:00 (${ZONE})`, recurring: true, limit: 'May post in this chat', source: '', event: '', goalId: null, health: 'ok', lastRun: '', nextRun: 'string' });
     assert.notEqual(owners.nextRun, 'Not scheduled');
     assert.match(jobOf(summary('sch-2')).title, /isn’t shown/, 'an agent\'s schedule: its text is not shown as yours');
     assert.match(jobOf(summary('sch-2', { task: null })).title, /isn’t shown/);
@@ -123,7 +123,18 @@ test('the list loads when the connection opens, every page of it, and not again 
     const failing = surface([schedule({ result: 'denied' }), { kind: 'unsent', detail: 'offline' }]);
     failing.client.open();
     await failing.schedules.refresh();
-    assert.deepEqual(failing.schedules.jobs(), []);
+    // A list that couldn't be read is said to be so, once, never as an empty one.
+    assert.deepEqual([failing.schedules.jobs(), failing.schedules.listed(), failing.changes()], [[], 'failed', 2]);
+});
+test('whether the schedules were read is known: not before the first answer, not when it isn\'t one, and again once it is', async () => {
+    const { schedules, changes } = surface([schedule({ result: 'denied' }), listed([]), kept([]), heldHooks(), { kind: 'unsent', detail: 'offline' }]);
+    assert.equal(schedules.listed(), 'unread');
+    await schedules.refresh();
+    assert.deepEqual([schedules.listed(), changes()], ['failed', 1]);
+    await schedules.refresh();
+    assert.deepEqual([schedules.listed(), changes()], ['read', 2]);
+    await schedules.refresh();
+    assert.deepEqual([schedules.listed(), changes()], ['failed', 3]);
 });
 test('whether all that waits was read is known, so that none isn\'t taken for nothing', async () => {
     const offline = { kind: 'unsent', detail: 'offline' };

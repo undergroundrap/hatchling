@@ -10,7 +10,7 @@ import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, pill, selectField } from '../../components/ui.js';
 import { layoutButton, libraryCard, type CardParts } from './library-card.js';
 import { liveInbox } from './live-inbox.js';
-import { endChoosing, liveLibrary, liveLibraryActions } from './live-library.js';
+import { endChoosing, liveLibrary, liveLibraryActions, liveLibraryOf } from './live-library.js';
 /** What only the demo's Library holds. */
 const DEMO_ONLY: ReadonlySet<LibraryFilter> = new Set(['web', 'videos', 'audio', 'system', 'trash']);
 /** Whether the Library offers `filter`: a real install offers only what it can hold (#611). */
@@ -81,13 +81,22 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
         endChoosing(ctx, ctx.agentFiles);
     const given = port === undefined ? [] : liveLibraryActions(ctx, port);
     const title = port === undefined ? libraryNames[filter] : 'Library';
-    const page = h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, title), h('div', { class: 'page-actions' }, sort, ...given, ctx.state.mode === 'live' ? null : button(ctx.ui.selectionMode ? 'Done' : 'Select', () => { ctx.ui.selectionMode = !ctx.ui.selectionMode; ctx.ui.selectedArtifacts.clear(); ctx.render(); }), layoutButton(ctx), ctx.state.mode === 'live' ? null : button('Create an artifact', () => ctx.createArtifact(), { icon: 'plus', variant: 'primary' }))));
+    const page = h('div', { class: 'page wide-page library-page' }, h('header', { class: 'page-header' }, h('h1', {}, title), h('div', { class: 'page-actions' }, ctx.state.mode === 'live' && items.length < 2 ? null : sort, ...given, ctx.state.mode === 'live' ? null : button(ctx.ui.selectionMode ? 'Done' : 'Select', () => { ctx.ui.selectionMode = !ctx.ui.selectionMode; ctx.ui.selectedArtifacts.clear(); ctx.render(); }), layoutButton(ctx), ctx.state.mode === 'live' ? null : button('Create an artifact', () => ctx.createArtifact(), { icon: 'plus', variant: 'primary' }))));
     if (appendContentState(ctx, page, 'library'))
         return page;
     if (port !== undefined) {
         page.append(h('section', { class: 'given-library', 'aria-label': 'Files and folders the agent gave you' }, ...liveLibrary(ctx, port)));
         // What the build store keeps follows, only when it keeps something.
         if (items.length === 0)
+            return page;
+    }
+    // Documents and Images are first those the agent gave, by the names they carry.
+    const kind = ctx.state.mode === 'live' && (filter === 'documents' || filter === 'images') ? filter : undefined;
+    if (kind !== undefined && ctx.agentFiles !== undefined) {
+        const named = liveLibraryOf(ctx, ctx.agentFiles, kind);
+        if (named.length > 0)
+            page.append(h('section', { class: 'given-library', 'aria-label': `${libraryNames[kind]} the agent gave you` }, ...named));
+        if (named.length > 0 && !items.length)
             return page;
     }
     if (ctx.ui.selectionMode && ctx.state.mode !== 'live')
@@ -102,10 +111,12 @@ export function renderLibrary(ctx: AppContext): HTMLElement {
                 })();
             }, { label: filter === 'trash' ? 'Restore' : 'Move to Trash', danger: filter !== 'trash' });
         }, { variant: filter === 'trash' ? 'primary' : 'danger', disabled: ctx.ui.selectedArtifacts.size === 0 })));
-    page.append(h('div', { class: 'section-heading library-section-label' }, h('h2', {}, filter === 'trash' ? 'Recoverable for 30 days' : libraryNames[filter]), h('span', { class: 'muted tiny' }, `${items.length} ${items.length === 1 ? 'item' : 'items'}${ctx.state.mode === 'live' ? '' : ' · sample workspace'}`)));
+    if (items.length > 0 || ctx.state.mode !== 'live')
+        page.append(h('div', { class: 'section-heading library-section-label' }, h('h2', {}, filter === 'trash' ? 'Recoverable for 30 days' : libraryNames[filter]), h('span', { class: 'muted tiny' }, `${items.length} ${items.length === 1 ? 'item' : 'items'}${ctx.state.mode === 'live' ? '' : ' · sample workspace'}`)));
     if (!items.length && ctx.state.mode === 'live') {
         // Builds don't reach the app yet (#1383): what the agent gave is on the page's "All", whatever its kind.
-        const empty = emptyState('library', 'Nothing here.', 'Files and folders the agent gives you in the chat show in All artifacts.');
+        const searching = ctx.ui.navSearch.trim() !== '';
+        const empty = emptyState(searching ? 'search' : 'library', searching ? 'No file here matches your search.' : kind === 'images' ? 'No pictures here.' : 'No documents here.', `${kind === 'images' ? 'Pictures' : 'Documents'} the agent gives you in the chat show here. Everything it gave you is in All artifacts.`);
         const all = button('Go to All artifacts', () => ctx.navigate('library', 'all'), { variant: 'ghost' });
         all.setAttribute('data-focus-next', 'main');
         empty.append(all);
@@ -158,7 +169,7 @@ function artifactCard(ctx: AppContext, item: DeepReadonly<Artifact>): HTMLElemen
             } },
         ...(ctx.state.mode === 'live' ? [] : [{ label: 'Move to Trash', icon: 'trash' as const, danger: true, action: () => ctx.dialogs.confirm('Move to Trash?', 'You can restore this artifact for 30 days. Published snapshots stay unchanged.', () => { void ctx.run({ type: 'artifact.trash', id: item.id }); }, { label: 'Move to Trash', danger: true }) }]),
     ];
-    return libraryCard({ title: item.title, sub, preview, previewClass: `preview-${item.format}`, typeIcon: artifactIcon(item.format), typeClass: item.format, openLabel: `Open ${item.title}`, menuLabel: `Actions for ${item.title}`, actions, selecting, selected: selecting && ctx.ui.selectedArtifacts.has(item.id), onOpen: open, attributes: { 'data-artifact': item.id } });
+    return libraryCard({ title: item.title, sub, preview, previewClass: `preview-${item.format}`, typeIcon: artifactIcon(item.format), typeClass: item.format, openLabel: `Open ${item.title}`, menuLabel: `Actions for ${item.title}`, actions, selecting, selected: selecting && ctx.ui.selectedArtifacts.has(item.id), onOpen: open, attributes: { 'data-artifact': item.id, 'data-motion': `artifact-${item.id}` } });
 }
 export function openShare(ctx: AppContext, id: string): void {
     const item = ctx.state.artifacts.find((entry) => entry.id === id);

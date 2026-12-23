@@ -24,9 +24,15 @@ export interface AttentionItem {
     /** None for what can't be read: it isn't put right here. */
     readonly actions: readonly AttentionAction[];
 }
+/** Whether the list of schedules was read: not yet, read, or couldn't be. One that couldn't be leaves those last read. */
+export type ScheduleListView = 'unread' | 'read' | 'failed';
 /** Whether that's all there is: not asked yet, all of it read, or some of it not read. */
 export type AttentionView = 'unread' | 'read' | 'failed';
 export interface AttentionPort {
+    /** Whether the schedules were read, as last asked. */
+    listed?(): ScheduleListView;
+    /** Read them again. */
+    refresh?(): Promise<void>;
     /** What needs the owner, oldest first. */
     items(): readonly AttentionItem[];
     /** How that list was last read, so that none in it isn't taken for nothing waiting. */

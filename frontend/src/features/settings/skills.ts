@@ -1,7 +1,7 @@
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button } from '../../components/ui.js';
+import { button, emptyState } from '../../components/ui.js';
 import type { SkillState } from '../../protocol/models.js';
 import type { SettingsNavigation } from './settings-navigation.js';
 // The signer's words are shown with any hidden character revealed, as an approval's are.
@@ -72,7 +72,7 @@ export function skillsTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement
         row.addEventListener('click', () => nav.open('skill', skill.name));
         group.append(row);
     }
-    const empty = h('p', { class: 'settings-note' }, 'No skills yet. A skill is a signed folder the operator puts in Hatchling’s skills directory; it shows here for you to read and enable.');
+    const empty = emptyState('spark', 'No skills yet.', 'A skill teaches the agent one kind of job. Whoever looks after this install adds one, as a signed folder in Hatchling’s skills directory. It then shows here, for you to read and turn on.');
     return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, 'Your skills'), ctx.state.skills.length ? group : empty), h('p', { class: 'settings-note' }, 'A skill runs only after you enable it, and only as you saw it here: if it changes, it stops until you enable it again.'));
 }
 function detail(ctx: AppContext, nav: SettingsNavigation): HTMLElement {

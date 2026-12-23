@@ -210,6 +210,7 @@ button[data-tooltip] { position: relative; }
 .schedule-badge { position: absolute; right: 0; bottom: 0; background: #efb900; color: #745807; border-radius: 50%; width: 16px; height: 16px; display: grid; place-items: center; }
 .schedule-badge svg > path:first-child { stroke: none; }
 .context-manage-link { margin-top: 26px; font-size: calc(12px * var(--ui-scale, 1)); color: var(--context-muted); opacity: 0; }
+.context-schedules > p { margin-bottom: 14px; }
 .context-schedules:hover .context-manage-link, .context-manage-link:focus-visible { opacity: 1; }
 .schedule-detail-dates { display: grid; grid-template-columns: 85px 1fr; gap: 12px; font-size: calc(14px * var(--ui-scale, 1)); margin: 0; }
 .schedule-detail-dates dt { color: var(--muted); }

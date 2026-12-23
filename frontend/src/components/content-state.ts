@@ -3,8 +3,19 @@ import type { ContentResource } from '../app/content-loading.js';
 import { h } from './dom.js';
 import { icon } from './icons.js';
 import { button } from './ui.js';
-import { loadingRegion } from './skeleton.js';
+import { loadingRegion, type SkeletonKind } from './skeleton.js';
 const names: Record<ContentResource, string> = { ideas: 'ideas', feed: 'feed', library: 'artifacts' };
+/** Connected to Hatchling, a page's list before it's first read: said once, over placeholder rows. */
+export function listUnread(name: string, kind: SkeletonKind, layout: 'grid' | 'list' = 'grid'): HTMLElement {
+    return loadingRegion(`Loading ${name}`, kind, layout);
+}
+/** A page's list that couldn't be read: that it couldn't, why, and a way to ask again. Never said as an empty list. */
+export function listFailed(name: string, detail: string, again: () => void, id = `retry-${name}`): HTMLElement {
+    const retry = button('Try again', again, { icon: 'refresh', id });
+    // Read, the button goes away: the keyboard goes on from the page.
+    retry.setAttribute('data-focus-next', 'main');
+    return h('section', { class: 'content-state list-failed' }, h('div', { class: 'content-state-copy', role: 'status' }, icon('warning', 17), h('div', {}, h('strong', {}, `Your ${name} couldn’t load`), h('p', {}, detail))), retry);
+}
 /** Returns true only when the not-yet-loaded content must be withheld. Cached rows remain readable. */
 export function appendContentState(ctx: AppContext, host: HTMLElement, resource: ContentResource): boolean {
     const state = ctx.contentLoading.read(resource);

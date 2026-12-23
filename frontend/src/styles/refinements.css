@@ -428,6 +428,15 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     min-width: 0;
 }
 
+/* Its two answers stay together at its end, also where they go under its words. */
+.connector-conversation-banner.setup-notice > .button {
+    margin-left: 0;
+}
+
+.connector-conversation-banner.setup-notice > .setup-notice-copy + .button {
+    margin-left: auto;
+}
+
 .setup-intro {
     display: flex;
     flex-direction: column;

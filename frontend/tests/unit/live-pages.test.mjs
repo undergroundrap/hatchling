@@ -33,6 +33,8 @@ class FakeElement extends FakeNode {
     hidden = false;
     value = '';
     constructor(tag) { super(); this.tagName = tag; }
+    get id() { return this.getAttribute('id') ?? ''; }
+    set id(value) { this.setAttribute('id', value); }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     hasAttribute(name) { return this.attributes.has(name); }
@@ -242,6 +244,7 @@ const { openSearch, searchRow } = await load('features/search/search');
 const { ContentLoading } = await load('app/content-loading');
 const { openSettings } = await load('features/settings/settings');
 const { searchWorkspace } = await load('features/search/search-model');
+const { FileTray } = await load('features/chat/file-tray');
 const { openGoal } = await load('features/goals/goals');
 /** The page's context over the live `adapter`: what it opens is kept in `opened`, by its title. */
 function contextOf(adapter) {
@@ -348,6 +351,44 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     // The words are there to be drawn: a page that shows none would prove nothing.
     for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'notifications', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
+});
+test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    // The agent is at work, so Stop is there till the owner has something to send.
+    Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), turn: 'working' }) });
+    const sent = [];
+    ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
+    ctx.tray = new FileTray({ inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
+    const composer = () => {
+        const form = PAGES.chat(ctx).querySelector('#composer');
+        const part = name => elements(form).find(element => element.getAttribute('aria-label') === name);
+        return { form, input: form.querySelector('textarea'), send: part('Send message'), give: part('Give Hatchling files'), stop: part('Stop'), hint: form.parentElement.querySelector('#file-tray-wordless') };
+    };
+    assert.deepEqual([composer().send.hidden, composer().hint], [true, null]);
+    ctx.tray.add('main', [new File(['x'], 'a.txt')]);
+    const before = composer();
+    assert.deepEqual([before.send.hidden, before.send.disabled, before.stop.hidden, before.hint.hidden, before.input.getAttribute('aria-describedby')], [false, false, true, false, 'file-tray-wordless'], 'files go without words, and the page says what that means');
+    ctx.ui.draft = 'Read it';
+    assert.equal(composer().hint.hidden, true);
+    for (const run of composer().form.listeners.get('submit'))
+        run({ preventDefault() { } });
+    await settle();
+    const after = composer();
+    assert.deepEqual([sent, ctx.tray.stage('main'), after.input.readOnly, after.give.disabled, after.send.disabled, after.stop.hidden], [[], 'connection', true, true, true, false], 'the message didn’t go before its file');
+    assert.equal(after.input.getAttribute('aria-describedby'), 'file-tray-note');
+    ctx.tray.hold();
+    assert.deepEqual([composer().input.readOnly, composer().give.disabled === true, ctx.ui.draft], [false, false, 'Read it']);
+    ctx.tray.remove(ctx.tray.staged('main')[0].id);
+    for (const run of composer().form.listeners.get('submit'))
+        run({ preventDefault() { } });
+    await settle();
+    assert.deepEqual(sent.map(([chatId, text]) => [chatId, text]), [['main', 'Read it']], 'with no file it goes as it did');
+    // A file given is on the owner's side of the chat, not the agent's.
+    const given = ctx.state.messages.find(message => message.kind === 'notice' && adapter.inbox.given(message.id) !== undefined);
+    const row = elements(PAGES.chat(ctx)).find(element => element.getAttribute('data-message-id') === given.id);
+    assert.match(row.getAttribute('class'), /^message-row user /u);
+    assert.ok(row.querySelector('.given-in'));
 });
 test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
     const { adapter, event } = await live();

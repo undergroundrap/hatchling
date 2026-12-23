@@ -1,5 +1,6 @@
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, Goal, GoalCategory, IconName } from '../../protocol/models.js';
+import { listFailed, listUnread } from '../../components/content-state.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, menu, pill, textareaField } from '../../components/ui.js';
@@ -20,6 +21,7 @@ export function renderGoals(ctx: AppContext): HTMLElement {
     // Connected to Hatchling, the goals are the broker's: set and changed
     // here, and read by the agent; no sample goals.
     const live = ctx.state.mode === 'live';
+    const listed = live ? ctx.goals?.listed() ?? 'read' : 'read';
     const options = menu('Goal options', live ? [
         { label: 'New goal', icon: 'plus', action: () => createGoal(ctx) },
         { label: ctx.ui.goalFilter === 'active' ? 'Closed goals' : 'Active goals', icon: 'check', action: () => { ctx.ui.goalFilter = ctx.ui.goalFilter === 'active' ? 'closed' : 'active'; ctx.render(); } },
@@ -29,22 +31,32 @@ export function renderGoals(ctx: AppContext): HTMLElement {
         { label: ctx.ui.goalExamples ? 'Hide demonstration goals' : 'Show demonstration goals', icon: 'play', action: () => { ctx.ui.goalExamples = !ctx.ui.goalExamples; ctx.render(); } },
         { label: 'About this workspace', icon: 'help', action: () => { ctx.dialogs.open('Sample workspace', h('p', {}, 'The initial tracking rows are synthetic examples, not your current tasks or project results. New goals and lifecycle changes are local to the scripted adapter.')); } },
     ]);
-    const page = h('div', { class: 'page goals-page', 'data-scroll': 'goals' }, h('header', { class: 'page-header' }, h('h1', {}, ctx.ui.goalFilter === 'closed' ? 'Closed goals' : 'Goals'), options));
+    const page = h('div', { class: 'page goals-page', 'data-scroll': 'goals' }, h('header', { class: 'page-header' }, h('h1', {}, ctx.ui.goalFilter === 'closed' ? 'Closed goals' : 'Goals'), listed === 'off' ? null : options));
     const goals = ctx.state.goals.filter((goal) => (!goal.sampleOnly || ctx.ui.goalExamples) && (goal.status === 'closed') === (ctx.ui.goalFilter === 'closed'));
     for (const kind of ['user', 'tracking'] as const) {
         const matches = goals.filter((goal) => goal.kind === kind);
         if (!matches.length)
             continue;
-        const group = h('section', { class: 'goal-group', 'aria-label': kind === 'tracking' ? 'Tracking' : 'Your goals' }, h('h2', { class: 'tracking-heading' }, h('span', { class: 'tracking-status', 'aria-hidden': 'true' }), kind === 'tracking' ? 'Tracking' : 'Your goals'));
+        const group = h('section', { class: 'goal-group', 'aria-label': kind === 'tracking' ? 'Tracking' : 'Your goals' }, h('h2', { class: 'tracking-heading', 'data-motion': `goals-${kind}` }, h('span', { class: 'tracking-status', 'aria-hidden': 'true' }), kind === 'tracking' ? 'Tracking' : 'Your goals'));
         group.append(...matches.map((goal) => goalRow(ctx, goal)));
         page.append(group);
     }
-    if (!goals.length && ctx.ui.goalFilter === 'closed')
+    // A list that wasn't read is said to be, never "no goals": those last read stay.
+    if (listed === 'failed')
+        page.append(listFailed('goals', ctx.state.goals.length ? 'These are the goals it last read.' : 'What you’ve set isn’t shown until it can be read.', () => { void ctx.goals?.opened(); }));
+    else if (listed === 'unread' && !ctx.state.goals.length)
+        page.append(listUnread('your goals', 'ideas'));
+    if (listed === 'off') {
+        page.append(emptyState('goal', 'Hatchling keeps no goals on this install.'));
+        return page;
+    }
+    const known = listed === 'read';
+    if (known && !goals.length && ctx.ui.goalFilter === 'closed')
         page.append(emptyState('goal', 'No closed goals yet.'));
-    if (live && ctx.ui.goalFilter === 'active' && !goals.length) {
+    if (live && known && ctx.ui.goalFilter === 'active' && !goals.length) {
         // Not "yet" when some are closed: they're kept, in Closed goals.
         const closed = ctx.state.goals.some((goal) => goal.status === 'closed');
-        page.append(emptyState('goal', closed ? 'No open goals.' : 'No goals yet.', closed ? 'The ones you closed are in Closed goals, from the menu. Set a new one below.' : 'Set one below: what you’re working toward, in a line. Your digests can include it.'));
+        page.append(emptyState('goal', closed ? 'No open goals.' : 'No goals yet.', closed ? 'The ones you closed are in Closed goals, from the menu. Set a new one below.' : 'Set one below: what you’re working toward, in a line. Your feed and your ideas draw on your goals.'));
     }
     if (ctx.ui.goalFilter === 'active') {
         const row = (label: string, symbol: IconName, action: () => void): HTMLElement => {
@@ -52,7 +64,7 @@ export function renderGoals(ctx: AppContext): HTMLElement {
             node.append(icon('chevron', 16));
             return node;
         };
-        page.append(h('section', { class: 'goal-categories', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'plus', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
+        page.append(h('section', { class: 'goal-categories', 'data-motion': 'goals-new', 'aria-label': 'Create a goal' }, h('h2', {}, 'Create a goal'), ...(live ? [row('New goal', 'plus', () => createGoal(ctx))] : categories.map((category) => row(category.label, category.icon, () => createGoal(ctx, category.name))))));
     }
     return page;
 }
@@ -67,7 +79,7 @@ function goalRow(ctx: AppContext, goal: DeepReadonly<Goal>): HTMLElement {
     });
     const main = button(goal.title, () => openGoal(ctx, goal.id), { variant: 'ghost', className: 'row-title-button' });
     const pulse = h('p', { class: 'goal-pulse', 'data-pulse-kind': goal.pulseKind }, goal.pulse);
-    return h('article', { class: 'goal-row', 'data-goal': goal.id }, checkbox, h('div', { class: 'row-copy' }, main, pulse), goal.attention ? h('span', { class: 'goal-attention', role: 'img', title: 'Needs your attention', 'aria-label': 'Needs your attention' }, icon('warning', 16)) : null);
+    return h('article', { class: 'goal-row', 'data-goal': goal.id, 'data-motion': `goal-${goal.id}` }, checkbox, h('div', { class: 'row-copy' }, main, pulse), goal.attention ? h('span', { class: 'goal-attention', role: 'img', title: 'Needs your attention', 'aria-label': 'Needs your attention' }, icon('warning', 16)) : null);
 }
 function lifecycle(ctx: AppContext, goal: DeepReadonly<Goal>): void {
     const port = ctx.goals;
@@ -94,7 +106,7 @@ export function openGoal(ctx: AppContext, id: string): void {
     const goal = ctx.state.goals.find((item) => item.id === id);
     if (!goal)
         return;
-    const body = h('div', { class: 'goal-detail stack' }, pill(goal.kind === 'user' ? 'Your goal' : 'Assistant tracking'), h('p', {}, goal.description), h('div', { class: 'notice' }, icon(goal.attention ? 'warning' : 'check', 20), goal.pulse));
+    const body = h('div', { class: 'goal-detail stack' }, pill(goal.kind === 'user' ? 'Your goal' : 'Assistant tracking'), h('p', {}, goal.description), goal.pulse === goal.description ? null : h('div', { class: 'notice' }, icon(goal.attention ? 'warning' : 'check', 20), goal.pulse));
     const ref = ctx.dialogs.open(goal.title, body);
     body.append(h('h3', {}, 'Activity timeline'), h('ol', { class: 'timeline' }, ...goal.timeline.map((entry) => h('li', {}, h('time', {}, entry.date), h('p', {}, entry.text)))));
     const jobs = ctx.state.jobs.filter((job) => job.goalId === id);
