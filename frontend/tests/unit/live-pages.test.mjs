@@ -392,7 +392,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
 });
 test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
     const { adapter, event } = await live();
-    event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits' });
+    event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits', expires_at: '2026-12-20T10:00:00Z' });
     const ctx = contextOf(adapter);
     const having = (root, name, wanted) => elements(root).filter(element => wanted === undefined ? element.hasAttribute(name) : element.getAttribute(name) === wanted).length;
     const places = {

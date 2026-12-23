@@ -12,10 +12,13 @@
 .notification-line > svg { flex: none; align-self: center; color: var(--muted); }
 .notification-line > .pill { flex: none; margin-top: 2px; }
 .notification-words { display: grid; flex: 1; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: var(--text-sm); line-height: 1.45; }
-.notification-words > strong { font-weight: 500; }
+.notification-words > strong { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 500; }
 .notification-detail, .notification-when { color: var(--muted); }
 /* The whole of it is where it's dealt with. */
 .notification-detail { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
 .notification-when { font-size: var(--text-xs); }
 .notification-note { margin-top: var(--space-6); }
+/* Not everything that may need the owner could be read. */
+.rail-unsure { position: absolute; right: 1px; bottom: 1px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--bg); color: var(--attention); }
+.icon-rail .rail-unsure > svg { width: 14px; height: 14px; stroke-width: 2; }
 .rail-count { position: absolute; top: 1px; right: 0; min-width: 18px; padding: 0 4px; border-radius: var(--radius-pill); background: var(--primary); color: var(--primary-text); font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; }

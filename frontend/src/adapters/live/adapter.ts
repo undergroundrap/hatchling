@@ -185,7 +185,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
         this.agentFiles = this.#agentFiles;
-        this.#happenings = new LiveHappenings({ files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries() });
+        this.#happenings = new LiveHappenings({ files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries(), named: () => this.#schedules.named(), fresh: () => ({ files: this.#agentFiles.fresh(), feed: this.#feed.fresh() }) });
         this.happenings = this.#happenings;
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
         this.#snapshot = this.#build();
@@ -448,10 +448,11 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#happenings.chat(body, event.ts);
                 // Hatchling's own word follows what it did for the owner, a
                 // schedule they approved among it: read the list again.
-                // So may a memory that now waits on the Memory page (#776).
+                // So may a memory that now waits on the Memory page (#776). A
+                // read under way may have begun before it.
                 if (body.author === 'system') {
                     void this.#schedules.refresh();
-                    this.#review.opened();
+                    void this.#review.refresh();
                 }
                 return undefined;
             case 'attachment':
@@ -465,7 +466,7 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#memory.observe(event);
                 return undefined;
             case 'schedule':
-                this.#happenings.scheduled(body, event.ts);
+                this.#happenings.scheduled(body, event.ts, event.seq);
                 // A run ended: the lists and the Feed page may have changed.
                 if (body.outcome !== 'fired')
                     void this.#schedules.refresh().then(() => {

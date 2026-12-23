@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 let stored = new Map();
 globalThis.window = { localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } } };
-const { LiveHappenings, MAX_KEPT } = await import('../../dist/app/adapters/live/happenings.js');
+const { FILES_A_DAY, LiveHappenings, MAX_KEPT } = await import('../../dist/app/adapters/live/happenings.js');
 const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const KEY = 'hatchling-notifications-shown';
@@ -16,39 +16,57 @@ const FOLDER = { id: 'd1', name: 'site', files: 3, bytes: 4096, keptAt: at(8) };
 const summary = (id, channel = 'local', task = `Do ${id}`) => ({ id, kind: 'task', when: { every: 'cron', expr: '0 8 * * *', tz: 'UTC' }, channel, grants: [], next_due: 1790000000, task });
 /** Its sources, each empty but as `given`, with what this browser keeps. */
 function stand(given = {}) {
-    const from = { files: { kind: 'read', files: [], folders: [] }, feed: { kind: 'read' }, posts: [], summaries: [], ...given };
-    return { from, live: new LiveHappenings({ files: () => from.files, feed: () => from.feed, posts: () => from.posts, summaries: () => from.summaries }) };
+    const from = { files: { kind: 'read', files: [], folders: [] }, feed: { kind: 'read' }, posts: [], summaries: [], named: 'read', fresh: undefined, ...given };
+    const live = new LiveHappenings({ files: () => from.files, feed: () => from.feed, posts: () => from.posts, summaries: () => from.summaries, named: () => from.named, fresh: () => from.fresh ?? { files: from.files.kind === 'read', feed: from.feed.kind === 'read' } });
+    let seq = 0;
+    return { from, live, ran: (outcome, schedule_id, when) => { live.scheduled({ outcome, schedule_id, detail: '' }, when, ++seq); } };
 }
 const act = (event, more = {}) => ({ event, event_id: `${event}-1`, run_id: 'run-1', ts: at(12), ...more });
 const summed = more => act('run_summary', { chat: false, model_calls_refused: 1, ...more });
 test.beforeEach(() => { stored = new Map(); });
 test('scheduled runs: by the schedule’s name, where its result went, and none that only started', () => {
-    const { from, live } = stand({ summaries: [summary('a'), summary('b', 'ideas'), summary('c', 'signal'), summary('feed', 'feed'), summary('hidden', 'local', null)] });
+    const { from, live, ran } = stand({ summaries: [summary('a'), summary('b', 'ideas'), summary('c', 'signal'), summary('feed', 'feed'), summary('hidden', 'local', null)] });
     for (const [hour, id] of ['a', 'b', 'c', 'hidden', 'gone', 'feed'].entries())
-        live.scheduled({ outcome: 'completed', schedule_id: id }, at(hour));
-    live.scheduled({ outcome: 'fired', schedule_id: 'a' }, at(20));
-    live.scheduled({ outcome: 'cancelled', schedule_id: 'a' }, at(21));
+        ran('completed', id, at(hour));
+    ran('fired', 'a', at(20));
+    ran('cancelled', 'a', at(21));
     // One that runs once is gone from the list as it ends: its name was known.
     from.summaries = [];
     assert.deepEqual(live.items().map(({ title, detail, kind, opens }) => [title, detail, kind, opens]), [
-        ['Scheduled work ran', 'It isn’t in your list any more, so its name isn’t known.', 'ran', { page: 'chat', item: '' }],
+        ['Scheduled work ran', 'It isn’t in your list any more, so its name isn’t known.', 'ran', { page: 'schedule', item: '' }],
         ['Scheduled work ran', 'Scheduled work (its task isn’t shown: you didn’t write it here)', 'ran', { page: 'chat', item: '' }],
         ['Scheduled work ran', 'Do c', 'ran', { page: 'schedule', item: '' }],
         ['Scheduled work ran', 'Do b', 'ran', { page: 'ideas', item: '' }],
         ['Scheduled work ran', 'Do a', 'ran', { page: 'chat', item: '' }],
     ], 'the post a feed run wrote is its own line');
     // One that failed left something with the schedules, the feed’s own too.
-    live.scheduled({ outcome: 'failed', schedule_id: 'feed', detail: 'x' }, at(22));
+    ran('failed', 'feed', at(22));
     const [failed] = live.items();
     assert.deepEqual([failed.title, failed.detail, failed.kind, failed.at, failed.opens], ['Scheduled work didn’t finish', 'Do feed', 'unfinished', at(22), { page: 'schedule', item: '' }]);
 });
+test('a run whose schedule isn’t known says why, and never leads to the chat, as it may be the Feed’s', () => {
+    const { from, live, ran } = stand();
+    ran('completed', 'gone', at(1));
+    for (const [named, says] of [['unread', 'Hatchling hasn’t read its name yet.'], ['failed', 'Hatchling couldn’t read its name.'], ['off', 'Scheduled work is off, so its name isn’t known.'], ['read', 'It isn’t in your list any more, so its name isn’t known.']]) {
+        from.named = named;
+        const [line] = live.items();
+        assert.deepEqual([line.detail, line.opens], [says, { page: 'schedule', item: '' }], named);
+    }
+    // Listed as it starts, it's known once it ends.
+    from.summaries = [summary('once', 'feed')];
+    ran('fired', 'once', at(2));
+    from.summaries = [];
+    ran('completed', 'once', at(3));
+    assert.equal(live.items().length, 1, 'the post it wrote is its own line');
+});
 test('work that runs again and again in a day is one line, with how often and the last time', () => {
-    const { live } = stand({ summaries: [summary('a')] });
-    for (const hour of [1, 2, 3])
-        live.scheduled({ outcome: 'completed', schedule_id: 'a' }, at(hour));
-    live.scheduled({ outcome: 'completed', schedule_id: 'a' }, at(2));
-    live.scheduled({ outcome: 'failed', schedule_id: 'a', detail: '' }, at(4));
-    live.scheduled({ outcome: 'completed', schedule_id: 'a' }, at(1, 11));
+    const { live, ran } = stand({ summaries: [summary('a')] });
+    for (const hour of [1, 3, 3])
+        ran('completed', 'a', at(hour));
+    // The same event again is the same run, however late it says it was.
+    live.scheduled({ outcome: 'completed', schedule_id: 'a' }, at(9), 3);
+    ran('failed', 'a', at(4));
+    ran('completed', 'a', at(1, 11));
     assert.deepEqual(live.items().map(({ title, at: when }) => [title, when]), [['Scheduled work ran', at(1, 11)], ['Scheduled work didn’t finish', at(4)], ['Scheduled work ran, 3 times', at(3)]]);
     assert.equal(new Set(live.items().map(({ id }) => id)).size, 3);
 });
@@ -66,6 +84,12 @@ test('the activity log: an answer cut short, files that didn’t come, and backg
         ['A file didn’t reach you', 'Hatchling couldn’t check it for secrets, so it wasn’t given to you.', 'run-1:given'],
         ['A file didn’t reach you', 'It held a secret Hatchling keeps, so it wasn’t given to you.', 'run-1:given'],
     ]);
+    // Told apart by their own ids: after a restart the log comes again, with new numbers and the same times.
+    live.activity(act('file_out', { event_id: 'refused', ended: 'refused', bytes: 1, ts: at(2) }));
+    assert.equal(live.items()[1].title, 'A file didn’t reach you');
+    live.activity(act('file_out', { event_id: 'refused-0', run_id: 'run-0', ended: 'refused', bytes: 1, ts: at(1) }));
+    const [, both] = live.items();
+    assert.deepEqual([both.title, both.detail, both.at, both.opens.item], ['2 files didn’t reach you', 'Hatchling didn’t give them, and told the agent why.', at(2), 'run-1:given'], 'the last is the one it leads to');
     live.activity(summed({ event_id: 'held-1', ts: at(13) }));
     assert.equal(live.items()[0].detail, 'Hatchling held back calls to the model: a limit was reached, or couldn’t be read.');
     live.activity(summed({ event_id: 'held-2', ts: at(14) }));
@@ -95,6 +119,35 @@ test('files, folders and posts come from their lists, the newest first, and one 
     assert.equal(live.read(), false);
     [from.files, from.feed] = [{ kind: 'failed', detail: 'x' }, { kind: 'failed', detail: 'x' }];
     assert.deepEqual([live.missing(), live.read()], [['the files the agent gave you', 'your feed'], true]);
+    from.named = 'failed';
+    assert.deepEqual([live.missing().at(-1), live.read()], ['your schedules', true]);
+    from.named = 'unread';
+    assert.equal(live.read(), false);
+});
+test('after a reconnect no list is read until it’s read again; one that can’t be still says what it said', () => {
+    const { from, live } = stand({ files: { kind: 'read', files: [FILE], folders: [] } });
+    for (const fresh of [{ files: false, feed: true }, { files: true, feed: false }]) {
+        from.fresh = fresh;
+        assert.equal(live.read(), false, JSON.stringify(fresh));
+    }
+    assert.equal(live.items().length, 1);
+    from.fresh = { files: false, feed: true };
+    from.files = { kind: 'failed', detail: 'x' };
+    assert.deepEqual([live.read(), live.missing(), live.items().map(({ id }) => id)], [true, ['the files the agent gave you'], ['given:f1']]);
+});
+test('a day with many files is one line, so the agent can’t push an answer cut short out of sight', () => {
+    const files = Array.from({ length: 60 }, (_, one) => ({ id: `f${one}`, name: `file-${one}.txt`, bytes: 1, keptAt: new Date(Date.parse(at(9)) + one * 1000).toISOString() }));
+    const { from, live } = stand({ files: { kind: 'read', files, folders: [] } });
+    live.activity(act('run_interrupted', { event_id: 'cut', ts: at(8) }));
+    for (let one = 0; one < MAX_KEPT + 50; one++)
+        live.activity(act('file_out', { event_id: `lost-${one}`, ended: 'refused', bytes: 1, ts: at(10) }));
+    assert.deepEqual(live.items().map(({ id, title }) => [id.split(':')[0], title]), [['not-given', '250 files didn’t reach you'], ['given', 'The agent gave you 60 files'], ['cut', 'An answer was cut short']]);
+    const [, given] = live.items();
+    assert.deepEqual([given.detail, given.at, given.opens], ['file-59.txt, file-58.txt, file-57.txt and 57 more', files[59].keptAt, { page: 'library', item: '' }]);
+    from.files = { kind: 'read', files: files.slice(0, FILES_A_DAY), folders: [{ ...FOLDER, keptAt: at(1, 11) }] };
+    assert.equal(live.items().filter(({ kind }) => kind === 'file').length, FILES_A_DAY + 1, 'a few are a line each');
+    from.files = { kind: 'read', files: files.slice(0, FILES_A_DAY), folders: [FOLDER] };
+    assert.equal(live.items().find(({ kind }) => kind === 'file').title, 'The agent gave you 4 files and folders');
 });
 test('no more is kept than there is room for: the oldest go first', () => {
     const { live } = stand();
@@ -102,6 +155,10 @@ test('no more is kept than there is room for: the oldest go first', () => {
         live.activity(act('run_interrupted', { event_id: `e${one}`, ts: new Date(Date.parse(at(1)) + one * 1000).toISOString() }));
     const ids = live.items().map(({ id }) => id);
     assert.deepEqual([ids.length, ids[0], ids.at(-1)], [MAX_KEPT, `e${MAX_KEPT}`, 'e1']);
+    // One that comes again is the last to go, not the first.
+    live.activity(act('run_interrupted', { event_id: 'e1', ts: at(9) }));
+    live.activity(act('run_interrupted', { event_id: 'last', ts: at(10) }));
+    assert.deepEqual([live.items()[1].id, live.items().at(-1).id], ['e1', 'e3']);
 });
 test('new is what came after what this browser last showed, told as the page is opened', () => {
     const { from, live } = stand({ files: { kind: 'unread' } });
@@ -131,6 +188,54 @@ test('new is what came after what this browser last showed, told as the page is 
     // Another load of the page goes by what the browser kept.
     again.live.activity(act('run_interrupted', { event_id: 'third', ts: at(3) }));
     assert.equal(again.live.waiting(), true);
+});
+test('while a list is missing, the time the owner was last shown stays', () => {
+    const { from, live } = stand({ feed: { kind: 'failed', detail: 'x' } });
+    live.activity(act('run_interrupted'));
+    live.shown();
+    assert.equal(stored.has(KEY), false, 'what comes with the feed may be older, and wasn’t shown');
+    from.feed = { kind: 'read' };
+    live.shown();
+    assert.equal(stored.get(KEY), String(Date.parse(at(12))));
+});
+test('two tabs: the later time stands, whichever wrote last, and each hears of the other’s', () => {
+    stored.set(KEY, String(Date.parse(at(1))));
+    const { live } = stand();
+    live.activity(act('run_interrupted', { event_id: 'second', ts: at(2) }));
+    assert.equal(live.waiting(), true);
+    assert.equal(live.shownElsewhere(), false, 'nothing newer was kept');
+    // The other tab showed something newer than this one has.
+    stored.set(KEY, String(Date.parse(at(5))));
+    live.shown();
+    assert.equal(stored.get(KEY), String(Date.parse(at(5))), 'it isn’t taken back');
+    live.activity(act('run_interrupted', { event_id: 'sixth', ts: at(6) }));
+    assert.equal(live.waiting(), true);
+    stored.set(KEY, String(Date.parse(at(6))));
+    assert.deepEqual([live.shownElsewhere(), live.waiting(), live.shownElsewhere()], [true, false, false]);
+    // Opened here, what another tab showed isn't new.
+    stored.set(KEY, String(Date.parse(at(8))));
+    live.activity(act('run_interrupted', { event_id: 'seventh', ts: at(7) }));
+    live.opened();
+    assert.equal(live.items().some(item => live.isNew(item)), false);
+    stored.delete(KEY);
+    assert.equal(live.shownElsewhere(), false);
+});
+test('whether something came is told from each kind’s newest, and not from a Feed run that has no line', () => {
+    const { from, live, ran } = stand({ summaries: [summary('feed', 'feed'), summary('a')] });
+    live.shown();
+    ran('completed', 'feed', at(1));
+    assert.equal(live.waiting(), false, 'its post is its line');
+    for (const [hour, comes] of [
+        () => ran('completed', 'a', at(2)), () => ran('failed', 'feed', at(3)),
+        () => live.activity(act('file_out', { event_id: 'x', ended: 'refused', bytes: 1, ts: at(4) })), () => live.activity(summed({ event_id: 'y', ts: at(5) })), () => live.activity(act('run_interrupted', { ts: at(6) })),
+        () => { from.files = { kind: 'read', files: [{ ...FILE, keptAt: at(7) }, { ...FILE, id: 'f2', keptAt: 'soon' }], folders: [] }; }, () => { from.files = { ...from.files, folders: [{ ...FOLDER, keptAt: at(8) }] }; },
+        () => { from.posts = [{ post_id: 'p1', text: 'A title', written_at: at(9) }]; },
+    ].entries()) {
+        comes();
+        assert.equal(live.waiting(), true, `the one of ${hour + 2}:00`);
+        live.shown();
+        assert.deepEqual([live.waiting(), stored.get(KEY)], [false, String(Date.parse(at(hour + 2)))]);
+    }
 });
 test('shown with nothing on it, the first thing after is new', () => {
     const { live } = stand();

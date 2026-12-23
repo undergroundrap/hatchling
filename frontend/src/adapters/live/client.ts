@@ -120,6 +120,8 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
+    /** How far the broker's clock is known to be ahead of this page's own count of time, in milliseconds: at least this far, as an event comes after its time. */
+    #ahead = Number.NEGATIVE_INFINITY;
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
     /**
@@ -198,7 +200,22 @@ export class LiveClient {
     /** Ask again for every event after the last one applied. Never resends an action. */
     resync(): void {
         if (this.#phase === 'open')
-            this.#transport.send(encodeRequest({ type: 'subscribe', after_seq: this.#ledger.afterSeq() }));
+            this.#follow(this.#ledger.afterSeq());
+    }
+    #follow(after: number | null): void {
+        this.#transport.send(encodeRequest({ type: 'subscribe', after_seq: after }));
+    }
+    /** Whether the broker still waits for a decision on a confirmation, as far as it has said. */
+    waits(confirmationId: string): boolean {
+        return this.#ledger.waits(confirmationId);
+    }
+    /** The time by the broker's clock, in milliseconds: it's that late at least, from its events and the time since they came. It goes on while the connection is lost. */
+    clock(): number {
+        return performance.now() + this.#ahead;
+    }
+    /** Runs `run` after `ms`, unless what's returned is called first. */
+    wait(run: () => void, ms: number): () => void {
+        return this.#transport.wait(run, ms);
     }
     /** The decision the broker recorded for a confirmation, if it has. */
     decision(confirmationId: string): Decision | undefined {
@@ -249,11 +266,13 @@ export class LiveClient {
             this.#phase = 'open';
             this.#grants = handshake.grants;
             this.#update(READY);
-            this.resync();
+            this.#follow(this.#ledger.reconnected());
             return;
         }
         switch (response.type) {
             case 'event': {
+                this.#ahead = Math.max(this.#ahead, (Date.parse(response.ts) || 0) - performance.now());
+                this.#ledger.heard(response.seq);
                 const mark = this.#ledger.afterSeq();
                 if (mark !== null && response.seq <= mark)
                     return;

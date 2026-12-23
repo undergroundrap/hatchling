@@ -90,6 +90,10 @@ export class LiveFeed implements FeedPort {
     #kept: readonly KeptPost[] = [];
     #failed: string | null = null;
     #read = false;
+    #fresh = false;
+    #reading: Promise<void> | null = null;
+    /** Reads begun: the last one says what's so, and one it overtook nothing. */
+    #reads = 0;
     #ready = false;
     /** `zone` and `now` are the browser's, unless a test says. */
     constructor(client: LiveClient, schedules: FeedSchedules, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone, now: () => Date = () => new Date()) {
@@ -122,8 +126,23 @@ export class LiveFeed implements FeedPort {
             writing: summaries.some(summary => summary.channel === FEED_PAGE && summary.when.every === 'once'),
         };
     }
-    async refresh(): Promise<void> {
+    /** Whether the posts were read since the app connected. */
+    fresh(): boolean {
+        return this.#fresh;
+    }
+    refresh(): Promise<void> {
+        const reading = this.#readAll().finally(() => {
+            if (this.#reading === reading)
+                this.#reading = null;
+        });
+        this.#reading = reading;
+        return reading;
+    }
+    async #readAll(): Promise<void> {
+        const read = ++this.#reads;
         const reply = await this.#client.request(this.#nextId(), { action: 'read_feed' });
+        if (read !== this.#reads)
+            return;
         if (reply.kind !== 'answered')
             this.#failed = reply.detail;
         else if (reply.result.result === 'feed') {
@@ -131,14 +150,15 @@ export class LiveFeed implements FeedPort {
             this.#posts = this.#kept.map(postOf);
             this.#failed = null;
             this.#read = true;
+            this.#fresh = true;
         }
         else
             this.#failed = reply.result.result === 'refused' ? REFUSED : UNEXPECTED;
         this.#changed();
     }
-    /** The owner opened a page that shows it: read it again when there is a connection to read it over. */
+    /** The owner opened a page that shows it: read it again when there is a connection to read it over, unless it's being read. */
     opened(): void {
-        if (this.#ready)
+        if (this.#ready && this.#reading === null)
             void this.refresh();
     }
     /** A run ended: the page may have a new post. */
@@ -186,8 +206,13 @@ export class LiveFeed implements FeedPort {
     /** Read it each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // That it couldn't be read over an earlier connection says nothing of this one.
+            this.#failed = null;
             void this.refresh();
+        }
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
 }

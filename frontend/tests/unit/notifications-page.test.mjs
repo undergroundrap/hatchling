@@ -51,9 +51,9 @@ Object.assign(globalThis, {
 globalThis.window = globalThis;
 const load = path => import(`../../dist/app/${path}.js`);
 const { renderNotifications } = await load('features/schedule/schedule');
-const { MANY, askedOn, openedNotifications } = await load('features/notifications/notifications');
+const { MANY, askedOn, leftNotifications, openedNotifications } = await load('features/notifications/notifications');
 const { needsYou } = await load('features/notifications/needs');
-const { renderTaskApprovalQueue, reviewInChat, waits } = await load('features/approvals/surfaces');
+const { renderTaskApprovalQueue, reviewInChat, taskApprovalRecord, waits } = await load('features/approvals/surfaces');
 const { dayOf } = await load('presentation/format');
 const { renderRail } = await load('app/navigation');
 const never = name => () => { throw new Error(`${name} was asked for from the page`); };
@@ -71,7 +71,7 @@ function context(more = {}) {
         ui: { route: 'notifications', chatId: 'main', navSearch: 'plan', ideaFilter: 'dismissed', keptFilter: 'work' },
         delivery: { connection: { kind: given.connection, detail: 'It went away.' }, port: {}, reconnect: () => { did.push('reconnect'); return Promise.resolve(); } }, dock: { keepsRail: false },
         approvals: { pending: chat => given.approvals.filter(one => chat === undefined || one.chatId === chat), notices: () => [], state: () => undefined, requests: given.approvals, respond: never('respond') },
-        attention: { items: () => given.attention, view: () => given.view, opened: () => did.push('attention'), act: never('act') },
+        attention: { items: () => given.attention, view: () => given.view, ...(given.unread === undefined ? {} : { missing: () => given.unread }), opened: () => did.push('attention'), act: never('act') },
         review: { current: () => given.review, opened: () => did.push('review'), decide: never('decide'), tidy: never('tidy') },
         ideas: { opened: () => did.push('ideas') }, feed: { opened: () => did.push('feed') },
         agentFiles: { refresh: () => { did.push('files'); return Promise.resolve(); } },
@@ -150,11 +150,12 @@ test('that nothing needs the owner is said only when every list was read, connec
     const none = 'Nothing needs you.';
     const unsaid = 'Hatchling hasn’t said yet whether anything needs you.';
     assert.ok(paragraphs(draw().page).includes(none));
-    for (const more of [{ view: 'unread' }, { review: { kind: 'unread' } }, { connection: 'reconnecting' }]) {
+    for (const more of [{ view: 'unread' }, { review: { kind: 'unread', entries: [] } }, { connection: 'reconnecting' }]) {
         const said = paragraphs(draw(more).page);
         assert.deepEqual([said.includes(none), said.includes(unsaid)], [false, true], JSON.stringify(more));
     }
-    for (const [more, what] of [[{ view: 'failed' }, 'your scheduled work'], [{ review: { kind: 'failed', detail: 'x' } }, 'what waits on your Memory page'], [{ view: 'failed', review: { kind: 'failed', detail: 'x' } }, 'your scheduled work or what waits on your Memory page']]) {
+    for (const [more, what] of [[{ view: 'failed' }, 'your scheduled work'], [{ review: { kind: 'failed', detail: 'x', entries: [] } }, 'what waits on your Memory page'], [{ view: 'failed', review: { kind: 'failed', detail: 'x', entries: [] } }, 'your scheduled work or what waits on your Memory page'],
+        [{ view: 'failed', unread: ['the results kept for you', 'what starts on an event'] }, 'the results kept for you or what starts on an event']]) {
         const { ctx, page } = draw({ ...more, approvals: [approval('a1')] });
         const said = paragraphs(page);
         assert.ok(said.includes(`Hatchling couldn’t read ${what}, so something there may need you too. Try again`), said.join('\n'));
@@ -171,6 +172,13 @@ test('that nothing needs the owner is said only when every list was read, connec
     assert.deepEqual(away.ctx.did, ['reconnect'], 'the way back is on the page');
     assert.ok(paragraphs(draw({ connection: 'offline' }).page).every(words => !/Nothing/u.test(words)));
 });
+test('what was last said still counts while it can’t be read again, or isn’t yet', () => {
+    for (const kind of ['unread', 'failed']) {
+        const { ctx, page } = draw({ view: kind, attention: [held('held:s1')], review: { kind, detail: 'x', entries: [entry('r1'), entry('r2', 'approved')] } });
+        assert.deepEqual([lines(page).length, needsYou(ctx).length], [2, 2], kind);
+        assert.equal(paragraphs(page).includes('Nothing needs you.'), false);
+    }
+});
 test('what happened is told by day, says what wasn’t read, and is never said to be nothing before it’s known', () => {
     const now = new Date();
     const hour = (days, at) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - days, at).toISOString();
@@ -181,7 +189,7 @@ test('what happened is told by day, says what wasn’t read, and is never said t
     const said = paragraphs(page);
     assert.ok(said.includes('1 new since you last looked here, in this browser.'));
     assert.ok(said.includes('Hatchling couldn’t read your feed, so some of it may be missing here. Try again'));
-    assert.ok(said.some(words => /forgets which scheduled work ran when it restarts/u.test(words)));
+    assert.ok(said.some(words => /^When Hatchling restarts, it forgets which scheduled work ran and which answers stopped at a limit\. After many newer events it forgets older ones too/u.test(words)));
     const nothing = 'Nothing has happened yet.';
     assert.ok(paragraphs(draw().page).includes(nothing));
     for (const more of [{ read: false }, { connection: 'offline' }, { missing: ['your feed'] }])
@@ -206,10 +214,68 @@ test('a long list comes in parts, and the keyboard goes on to the first of the n
     openedNotifications(ctx);
     assert.equal(lines(renderNotifications(ctx)).length, MANY, 'opened again, it starts at the newest');
 });
+test('back from where a line here led, the page is as it was left, at that line', async () => {
+    const ctx = context({ happened: Array.from({ length: MANY * 2 + 5 }, (_, at) => happened(String(at), new Date(Date.UTC(2026, 10, 10, 12) - at * 60000).toISOString())), attention: [held('held:s1')] });
+    const go = ctx.navigate;
+    ctx.navigate = (route, detail) => {
+        ctx.ui.route = route;
+        if (route !== 'notifications')
+            leftNotifications();
+        go(route, detail);
+    };
+    /** The page opened again, and where the keyboard is after it's drawn. */
+    const back = async () => {
+        ctx.ui.route = 'notifications';
+        ctx.did.length = 0;
+        focused = [];
+        openedNotifications(ctx);
+        const page = renderNotifications(ctx);
+        await Promise.resolve();
+        return { page, isNew: ctx.did.includes('happenings'), focused };
+    };
+    let { page } = await back();
+    put('main', 'happened-41', 'notifications-happened', 'notifications-needs');
+    press(page, 'notifications-older');
+    press(renderNotifications(ctx), 'happened-41');
+    assert.equal(ctx.ui.route, 'schedule');
+    const returned = await back();
+    assert.deepEqual([lines(returned.page).length, returned.isNew, returned.focused], [MANY * 2 + 1, false, ['scrolled to happened-41', 'happened-41']]);
+    assert.ok(ctx.did.includes('attention'), 'it’s read again all the same');
+    // Another page opened from there: it's not a way back.
+    press(returned.page, 'happened-41');
+    ctx.navigate('feed');
+    const later = await back();
+    assert.deepEqual([lines(later.page).length, later.isNew, later.focused], [MANY + 1, true, []]);
+    // A line that's gone since leaves the keyboard on its section.
+    there.delete('happened-41');
+    for (const [id, heading] of [['happened-3', 'notifications-happened'], ['need-held:s1', 'notifications-needs']]) {
+        press(later.page, id);
+        assert.deepEqual((await back()).focused, [heading]);
+    }
+    // One that opens over this page doesn't leave it.
+    const over = context({ happened: [happened('h1', '2026-11-10T12:00:00Z', { opens: { page: 'activity', item: 't1' } })] });
+    press(renderNotifications(over), 'happened-h1');
+    openedNotifications(over);
+    assert.ok(over.did.includes('happenings'));
+});
+test('the list of requests has a button that goes to the one in its chat', () => {
+    const ctx = context({ approvals: [approval('a1'), approval('a2', { chatId: 'side' })] });
+    document.getElementById('approval-scope-a2');
+    put('approval-scope-a2');
+    const record = taskApprovalRecord(ctx, approval('a2', { chatId: 'side' }));
+    assert.equal(byId(record, 'review-approval-a2').textContent, 'Review in chat');
+    assert.deepEqual(press(record, 'review-approval-a2'), ['approval-scope-a2']);
+    assert.deepEqual(ctx.did, [['go', 'chat', 'side']]);
+    assert.equal(byId(taskApprovalRecord(ctx, approval('a3', { status: 'expired' })), 'review-approval-a3'), undefined, 'one that waits no more has none');
+});
 test('opened, it asks again for what the app isn’t told of; behind another window, nothing counts as shown', () => {
     const ctx = context();
     openedNotifications(ctx);
     assert.deepEqual(ctx.did, ['happenings', 'attention', 'review', 'ideas', 'feed', 'files', 'memory']);
+    // A list still on its way isn't asked for twice.
+    ctx.did.length = 0;
+    openedNotifications(ctx);
+    assert.deepEqual(ctx.did, ['happenings', 'attention', 'review', 'ideas', 'feed']);
     const offline = context({ connection: 'offline' });
     openedNotifications(offline);
     assert.deepEqual(offline.did, ['happenings', 'attention', 'review', 'ideas', 'feed'], 'a list isn’t called unreadable for want of a connection');
@@ -254,6 +320,14 @@ test('the way there: a number, else a dot when something new happened, and the d
     assert.equal(dots(bell({ waiting: true, route: 'notifications' })), 0, 'they’re looking at it');
     const both = bell({ waiting: true, attention: [held('1')] });
     assert.deepEqual([both.textContent, both.getAttribute('aria-description'), dots(both)], ['1', '1 thing needs you. Something new happened.', 0]);
+    // What couldn't be read has a mark of its own, beside the number or alone.
+    const marks = node => all(node, one => one.attributes.get('class') === 'rail-unsure').length;
+    const unsure = 'Hatchling couldn’t read everything that may need you.';
+    const failed = bell({ view: 'failed', attention: [held('1')], waiting: true });
+    assert.deepEqual([failed.textContent, failed.getAttribute('aria-description'), marks(failed)], ['1', `1 thing needs you. ${unsure} Something new happened.`, 1]);
+    const alone = bell({ review: { kind: 'failed', detail: 'x', entries: [] } });
+    assert.deepEqual([alone.textContent, alone.getAttribute('aria-description'), marks(alone)], ['', unsure, 1]);
+    assert.deepEqual([marks(quiet), marks(both), marks(bell({ view: 'unread' }))], [0, 0, 0]);
     assert.equal(bell({ attention: Array.from({ length: 100 }, (_, at) => held(String(at))) }).textContent, '99+');
     const demo = context();
     demo.state.mode = 'scripted';

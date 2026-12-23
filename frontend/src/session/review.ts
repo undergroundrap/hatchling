@@ -34,19 +34,22 @@ export interface TidyEntry {
     /** What became of it, once decided, in the page's words: empty until then. */
     readonly outcome: string;
 }
-/** The list as last read: not yet, couldn't be, or what the broker keeps, the newest first. */
+/**
+ * The list, and how it was last read: not yet since the app connected,
+ * couldn't be, or read. Its entries are what the broker last gave, the newest
+ * first: one that couldn't be read again still says what it said before.
+ */
 export type ReviewList = {
-    readonly kind: 'unread';
+    readonly kind: 'unread' | 'read';
+    readonly entries: readonly ReviewEntry[];
 } | {
     readonly kind: 'failed';
     readonly detail: string;
-} | {
-    readonly kind: 'read';
     readonly entries: readonly ReviewEntry[];
 };
 /** The proposals in `list` that wait for the owner: what the Memory page shows as waiting is what's counted. */
 export function waitingIn(list: ReviewList | undefined): readonly ReviewEntry[] {
-    return list?.kind === 'read' ? list.entries.filter(entry => entry.state === 'waiting') : [];
+    return list?.entries.filter(entry => entry.state === 'waiting') ?? [];
 }
 export interface ReviewPort {
     current(): ReviewList;

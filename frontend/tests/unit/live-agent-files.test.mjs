@@ -229,6 +229,16 @@ test('the Library is as this connection has it only once it’s read on it', asy
     assert.deepEqual([files.current().kind, files.fresh()], ['read', false], 'not before it answers');
     await settle();
     assert.equal(files.fresh(), true);
+    const answers = transport.respond;
+    transport.respond = () => ({ result: 'refused', reason: 'unavailable' });
+    await files.refresh();
+    assert.equal(files.current().kind, 'failed');
+    transport.respond = answers;
+    transport.drop();
+    client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual([files.current().kind, files.fresh()], ['read', false], 'that it failed was of the connection before');
 });
 test('a file is removed by its id, and a message that showed it says so', async () => {
     const bytes = bytesOf(3);

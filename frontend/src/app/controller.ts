@@ -3,7 +3,7 @@ import { callForm, callNote, reachWords } from '../features/chat/call.js';
 import { endRing } from '../features/chat/call-ring.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
-import { whenBackInView } from './back-in-view.js';
+import { keepRead, readOnOpen } from './keep-read.js';
 import { openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
 import { leave, PageMotion } from './page-motion.js';
@@ -25,8 +25,6 @@ import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
 import type { RunsPort } from '../session/runs.js';
 import type { HappeningsPort } from '../session/happenings.js';
-import { openedNotifications } from '../features/notifications/notifications.js';
-import { readNeeds } from '../features/notifications/needs.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
@@ -210,15 +208,7 @@ export class App implements AppContext {
         this.colorScheme.addEventListener('change', this.render);
         document.addEventListener('visibilitychange', this.acknowledgeVisible);
         window.addEventListener('focus', this.acknowledgeVisible);
-        // The inbox may have changed, or be readable again, without the app being told (#526).
-        // So may what waits for the owner: the number on the way to Notifications is read again.
-        this.stopSeeing = whenBackInView(() => {
-            void this.adapter.inbox?.opened();
-            if (this.ui.route === 'notifications')
-                readNeeds(this);
-            else
-                this.review?.opened();
-        });
+        this.stopReading = keepRead(this);
         this.readLocation();
         this.placed = true;
         this.startFocus();
@@ -226,7 +216,7 @@ export class App implements AppContext {
             this.networkChanged();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
-    private readonly stopSeeing: () => void;
+    private readonly stopReading: () => void;
     private pressTimer = 0;
     /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
     private readonly pressed = (): void => {
@@ -424,7 +414,7 @@ export class App implements AppContext {
         }
         if (route === 'published')
             this.ui.publicationId = detail ?? '';
-        this.readOnOpen(route);
+        readOnOpen(this, route);
         if (window.innerWidth <= 800)
             this.ui.navOpen = false;
         else if (route === 'library' || route === 'chat')
@@ -571,22 +561,6 @@ export class App implements AppContext {
         this.ui.attachmentNames = [...saved.attachments];
     }
     createArtifact = (format?: ArtifactFormat): void => { createArtifactDialog(this, format); };
-    /**
-     * Pages Hatchling changes without the app being told, read as the owner
-     * opens one, however they got there: a click, a link, back or forward, or
-     * a reload. The Ideas page; and the Memory page's waiting changes, its
-     * mode and what the memory loop did (WO-058).
-     */
-    private readOnOpen(route: Route): void {
-        if (route === 'notifications')
-            openedNotifications(this);
-        if (route === 'ideas')
-            this.ideas?.opened();
-        if (route === 'memory') {
-            this.review?.opened();
-            void this.memoryDetails?.opened();
-        }
-    }
     /** Whether the page the app opened on is drawn: only a move from it takes the keyboard along. */
     private placed = false;
     private readLocation = (): void => {
@@ -623,7 +597,7 @@ export class App implements AppContext {
             if (segment === 'published')
                 this.ui.publicationId = detail;
             if (segment !== previousRoute)
-                this.readOnOpen(segment);
+                readOnOpen(this, segment);
         }
         this.render();
         if (this.placed && this.ui.route === 'chat' && previousChat !== this.ui.chatId)
@@ -810,7 +784,7 @@ export class App implements AppContext {
         this.colorScheme.removeEventListener('change', this.render);
         document.removeEventListener('visibilitychange', this.acknowledgeVisible);
         window.removeEventListener('focus', this.acknowledgeVisible);
-        this.stopSeeing();
+        this.stopReading();
         this.unsubscribe();
         this.adapter.dispose();
         window.removeEventListener('hashchange', this.readLocation);

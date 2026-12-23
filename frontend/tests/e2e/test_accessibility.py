@@ -93,7 +93,7 @@ KEEPS = CONNECTED + """
 WAITS = CONNECTED + """
     const at = hours => new Date(Date.now() - hours * 3600000).toISOString();
     app.adapter.attention = { items: () => [{ id: 'held:s1', title: 'Send the weekly summary', detail: 'It was due while Hatchling was off.', when: 'Mon 08:00', result: null, actions: ['retry', 'resolve'] }], view: () => 'read', opened() {}, act: async () => ({ ok: true, message: '' }) };
-    app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, waiting: () => true, isNew: item => item.id === 'h1',
+    app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, shownElsewhere: () => false, waiting: () => true, isNew: item => item.id === 'h1',
         items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
 """
 # A long import, seen before it's added: many memories, one of many paragraphs, one kept already.
@@ -211,7 +211,10 @@ STATES = {
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
     'connected, notifications, with things that wait': WAITS + "app.navigate('notifications');",
+    'connected, notifications, with a title that goes on and on': WAITS + "const [held] = app.adapter.attention.items(); app.adapter.attention.items = () => [{ ...held, title: 'Look at the plan and say what is next. '.repeat(100) }, { ...held, id: 'held:s2' }]; app.navigate('notifications');",
     'connected, a number in the rail': WAITS + "app.navigate('goals');",
+    'connected, a number in the rail that may be too low': WAITS + "app.adapter.attention.view = () => 'failed'; app.navigate('goals');",
+    'connected, a number in the rail beside the chat': WAITS + "app.navigate('chat', 'main');",
     'connected, data controls': KEEPS + "app.openSettings('data');",
     'connected, data controls, the end': KEEPS + "app.openSettings('data'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
     'connected, your privacy': KEEPS + "app.openSettings('data'); document.querySelector('.privacy-card .button').click();",
@@ -230,6 +233,18 @@ STATES = {
     'a message waiting': "app.adapter.chatSession.preview('offline', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send later', []); app.render();",
 }
 # The answer to a card is held, as a broker's is on its way, until the test gives it.
+# The rail's buttons that share a part of the page with another, and those not whole in sight and to be pressed once they're gone to.
+# The rail scrolls for that, not what it's in: a mouse or a finger can't move the page behind it.
+RAIL = """() => {
+    const buttons = [...document.querySelectorAll('.icon-rail > button, .rail-primary > button, .rail-bottom > button, .rail-bottom > .rail-more > summary')];
+    const place = node => node.getBoundingClientRect();
+    const name = node => node.ariaLabel ?? node.id;
+    const over = buttons.flatMap((one, at) => buttons.slice(at + 1).filter(other => { const [a, b] = [place(one), place(other)]; return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom; }).map(other => `${name(one)} and ${name(other)}`));
+    const away = buttons.filter(node => { node.focus(); const { left, top, right, bottom } = place(node); return document.activeElement !== node || top < 0 || bottom > innerHeight || !node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)); }).map(name);
+    return { buttons: buttons.length, stays: place(document.querySelector('.icon-rail')).top === 0, bell: buttons.some(node => node.id === 'rail-notifications'), over, away };
+}"""
+# How many lines high each title on the Notifications page is.
+TITLES = """() => [...document.querySelectorAll('.notification-words > strong')].map(node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)))"""
 HELD = """() => {
     const port = window.__app.approvals.port, respond = port.respond.bind(port);
     port.respond = attempt => new Promise(done => { window.__answer = () => done(respond(attempt)); });
@@ -514,6 +529,22 @@ class AccessibilityTests(unittest.TestCase):
             if went:
                 lost[state] = went
         self.assertEqual(lost, {}, json.dumps(lost, indent=1))
+
+    def test_no_two_buttons_of_the_rail_overlap_and_each_can_be_gone_to(self):
+        self.open()
+        for width, height in ((1366, 650), (1366, 625), (1366, 560), (1000, 500), (640, 400), (844, 390)):
+            self.page.set_viewport_size({'width': width, 'height': height})
+            for state, buttons in (('connected, a number in the rail', 10), ('connected, a number in the rail beside the chat', 9)):
+                with self.subTest(state=state, width=width, height=height):
+                    self.reach(state, width > 800)
+                    self.assertEqual(self.page.evaluate(RAIL), {'buttons': buttons, 'stays': True, 'bell': True, 'over': [], 'away': []})
+
+    def test_a_title_that_goes_on_and_on_leaves_the_next_in_sight(self):
+        for width, height in ((1280, 844), (390, 844)):
+            with self.subTest(width=width):
+                self.open(width, height)
+                self.reach('connected, notifications, with a title that goes on and on', width > 800)
+                self.assertEqual(self.page.evaluate(TITLES)[:2], [2, 1])
 
     def test_a_control_that_is_gone_gives_the_keyboard_to_no_other_like_it(self):
         self.open()

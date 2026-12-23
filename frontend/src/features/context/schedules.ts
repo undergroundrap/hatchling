@@ -52,11 +52,19 @@ export function attentionSection(ctx: AppContext): HTMLElement | null {
     }
     return section;
 }
+/** Which lists of what may need the owner couldn't be read; the schedules' own is said where they're listed. */
+export function attentionUnread(ctx: AppContext): HTMLElement | null {
+    const missing = ctx.attention?.listed?.() === 'failed' ? [] : ctx.attention?.missing?.() ?? [];
+    return missing.length ? h('p', { class: 'muted' }, `Hatchling couldn’t read ${missing.join(' or ')} just now, so something there may need you too.`) : null;
+}
 export function renderContextSchedules(ctx: AppContext): HTMLElement {
     const root = h('div', { class: 'context-schedules' });
     const attention = attentionSection(ctx);
     if (attention)
         root.append(attention);
+    const unread = attentionUnread(ctx);
+    if (unread)
+        root.append(unread);
     let first = true;
     for (const group of ['Reminders', 'Daily', 'Weekly', 'Events']) {
         const jobs = ctx.state.jobs.filter((job) => job.goalId === null && scheduleGroup(job) === group);

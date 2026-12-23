@@ -42,6 +42,15 @@ test('a card on hold says when it was due, unless it starts on an event', () => 
     assert.match(unread, /About unread:hooks/u);
     assert.doesNotMatch(unread, /Due|Run again|Mark resolved|Dismiss/u);
 });
+test('a list that couldn’t be read is named, on the Schedule page and beside the chat; the schedules’ own is said once', () => {
+    const live = more => ({ attention: { items: () => [], missing: () => ['the results kept for you'], ...more }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
+    const says = /Hatchling couldn’t read the results kept for you just now, so something there may need you too\./u;
+    for (const render of [renderContextSchedules, renderSchedule]) {
+        assert.match(text(render(live({ listed: () => 'read' }))), says);
+        assert.doesNotMatch(text(render(live({ listed: () => 'failed' }))), /something there may need you/u);
+        assert.doesNotMatch(text(render(live({ missing: () => [] }))), /something there may need you/u);
+    }
+});
 test('that there is no scheduled work is said only when nothing needs the owner', () => {
     const live = items => ({ attention: { items: () => items }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
     for (const [render, none] of [[renderContextSchedules, /No scheduled work yet/u], [renderSchedule, /Nothing’s scheduled yet/u]]) {

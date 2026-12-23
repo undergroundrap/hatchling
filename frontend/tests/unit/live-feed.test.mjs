@@ -195,6 +195,39 @@ test('a page that shows the posts has them read again, over a connection alone, 
     await flush();
     assert.deepEqual([live.kept(), live.posts().map(post => post.title)], [posts, ['One']]);
 });
+test('the posts are fresh once read over this connection, and a read under way is joined', async () => {
+    const { client, live } = surface([feed([]), { kind: 'unknown', detail: 'No answer came.' }, feed([]), { kind: 'unknown', detail: 'No answer came.' }, feed([])]);
+    assert.equal(live.fresh(), false);
+    client.set('ready');
+    live.opened();
+    await flush();
+    assert.deepEqual([client.sent.length, live.fresh()], [1, true]);
+    client.set('offline');
+    assert.equal(live.fresh(), false);
+    client.set('ready');
+    assert.deepEqual([live.current().kind, live.fresh()], ['read', false], 'what it last said is shown, and isn’t called read');
+    await flush();
+    assert.deepEqual([live.current().kind, live.fresh()], ['failed', false]);
+    live.opened();
+    await flush();
+    assert.deepEqual([live.current().kind, live.fresh()], ['read', true]);
+    await live.refresh();
+    client.set('offline');
+    assert.equal(live.current().kind, 'failed');
+    client.set('ready');
+    assert.deepEqual([live.current().kind, live.fresh()], ['read', false], 'that it failed was of the connection before');
+});
+test('a read overtaken by a later one says nothing', async () => {
+    const { client, live } = surface();
+    const settle = [];
+    client.request = () => new Promise(resolve => { settle.push(resolve); });
+    const [first, second] = [live.refresh(), live.refresh()];
+    settle[1](feed([]));
+    await second;
+    settle[0]({ kind: 'unknown', detail: 'No answer came.' });
+    await first;
+    assert.equal(live.current().kind, 'read');
+});
 test('the browser\'s own zone and clock, unless a test says', async () => {
     const client = new FakeClient();
     const schedules = new FakeSchedules();

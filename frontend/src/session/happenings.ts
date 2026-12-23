@@ -36,8 +36,10 @@ export interface HappeningsPort {
     opened(): void;
     /** Whether `item` came after what the owner was last shown. Not said of anything until this browser has a last time to go by. */
     isNew(item: Happening): boolean;
-    /** What's listed now was shown to the owner: this browser remembers it, if it remembers anything. */
+    /** What's listed now was shown to the owner: this browser remembers it, if it remembers anything. Nothing is while a list is missing. */
     shown(): void;
+    /** What this browser keeps was changed, maybe by another tab that showed the owner this: whether anything here changes by it. */
+    shownElsewhere(): boolean;
     /** Whether something came since the owner was last shown this. */
     waiting(): boolean;
 }

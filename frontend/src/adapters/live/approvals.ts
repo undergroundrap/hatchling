@@ -15,6 +15,8 @@
 // A request the broker closes without a decision (it lapsed, or the session
 // that asked ended) is closed here when the broker says so, on the stream: its
 // card stops offering answers, and a replay never shows it as waiting again.
+// So is one whose time has passed by the broker's clock, or that a broker which
+// started again doesn't hold any more, though nothing says so on the stream.
 //
 // The decisions the owner made before this connection, which the broker
 // keeps, are read when it opens: the history shows them as they were decided,
@@ -61,6 +63,8 @@ export const expiryWords = (expiresAt: string, offeredAt: string): string => {
     const day = new Date(Date.parse(expiresAt));
     return `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')} at ${time}`;
 };
+/** When `request` stops waiting, by the broker's clock: never, for one with no time. */
+const lapsesAt = (request: ConfirmationRequest): number => typeof request.expires_at === 'string' ? Date.parse(request.expires_at) || Number.POSITIVE_INFINITY : Number.POSITIVE_INFINITY;
 const REFUSALS: Readonly<Record<Refusal, string>> = {
     not_connected: 'Hatchling is not connected to its broker, so nothing was decided.',
     bad_request: 'Hatchling could not read the decision, so nothing was decided.',
@@ -94,6 +98,11 @@ export class LiveApprovals implements TaskApprovalPort {
     readonly #sending = new Set<string>();
     readonly #nextId: () => string;
     readonly #listeners = new Set<() => void>();
+    /** When the first of those that wait lapses, by the broker's clock, and what ends the wait for it. */
+    #lapse: {
+        readonly at: number;
+        readonly stop: () => void;
+    } | null = null;
     /** The decisions the broker kept, the newest first. */
     #history: readonly DecisionRecord[] = [];
     #ready = false;
@@ -108,14 +117,33 @@ export class LiveApprovals implements TaskApprovalPort {
         if (ready && !this.#ready)
             void this.#remember();
         this.#ready = ready;
+        this.#awaitLapse();
+    }
+    /** Has the cards drawn again as the next of them lapses: with the connection lost, the broker can't say so. */
+    #awaitLapse(): void {
+        const next = [...this.#seen.values()].filter(({ request }) => this.#client.waits(request.confirmation_id)).map(({ request }) => lapsesAt(request)).filter(at => at > this.#client.clock());
+        const at = Math.min(...next);
+        if (at === (this.#lapse?.at ?? Number.POSITIVE_INFINITY))
+            return;
+        this.#lapse?.stop();
+        this.#lapse = next.length === 0 ? null : {
+            at, stop: this.#client.wait(() => {
+                this.#lapse = null;
+                this.#tell();
+                this.#awaitLapse();
+            }, Math.min(at - this.#client.clock(), DAY_MS)),
+        };
+    }
+    #tell(): void {
+        for (const listener of [...this.#listeners])
+            listener();
     }
     async #remember(): Promise<void> {
         const reply: Reply = await this.#client.request(this.#nextId(), { action: 'list_decisions' });
         if (reply.kind !== 'answered' || reply.result.result !== 'decisions')
             return;
         this.#history = reply.result.decisions;
-        for (const listener of [...this.#listeners])
-            listener();
+        this.#tell();
     }
     /** Record a confirmation event, which the client has already applied once. */
     observe(event: UiEvent): void {
@@ -166,7 +194,7 @@ export class LiveApprovals implements TaskApprovalPort {
     }
     #card(request: ConfirmationRequest, at: string, kept?: Decision): TaskApproval {
         const decision = kept ?? this.#client.decision(request.confirmation_id);
-        const status: ApprovalStatus = decision === 'approve' ? 'allowed-once' : decision === 'approve_session' ? 'allowed-task' : decision === 'approve_day' ? 'allowed-day' : decision === 'approve_always' ? 'allowed-always' : decision === 'deny' ? 'denied' : this.#ended.get(request.confirmation_id) ?? this.#closed.get(request.confirmation_id) ?? 'pending';
+        const status: ApprovalStatus = decision === 'approve' ? 'allowed-once' : decision === 'approve_session' ? 'allowed-task' : decision === 'approve_day' ? 'allowed-day' : decision === 'approve_always' ? 'allowed-always' : decision === 'deny' ? 'denied' : this.#ended.get(request.confirmation_id) ?? this.#closed.get(request.confirmation_id) ?? (lapsesAt(request) <= this.#client.clock() ? 'expired' : this.#client.waits(request.confirmation_id) ? 'pending' : 'cancelled');
         const offers = (scope: GrantScope): boolean => request.scopes.includes(scope);
         const key = typeof request.grant_key === 'string' && request.grant_key !== '' ? request.grant_key : undefined;
         // The broker's own words for approving, when it has them: Remember it.

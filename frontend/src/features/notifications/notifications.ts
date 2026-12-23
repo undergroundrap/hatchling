@@ -21,6 +21,9 @@ const NEEDS_ID = 'notifications-needs';
 const HAPPENED_ID = 'notifications-happened';
 const PICTURES: Readonly<Record<Happening['kind'], IconName>> = { ran: 'clock', unfinished: 'warning', file: 'file', post: 'feed', stopped: 'stop' };
 let many = MANY;
+/** The line that took the owner to another page, until they open one more from there. */
+let left: string | null = null;
+const FORGETS = 'When Hatchling restarts, it forgets which scheduled work ran and which answers stopped at a limit. After many newer events it forgets older ones too: all but the files and posts it keeps.';
 const listed = (items: readonly string[]): string => items.join(' or ');
 /** When something was asked, in words: empty when its time isn't one. */
 export function askedOn(asked: string, now: Date): string {
@@ -30,14 +33,34 @@ export function askedOn(asked: string, now: Date): string {
     const day = dayWords(at, now);
     return `Asked ${day === dayOf(at, now) ? 'on ' : ''}${day} at ${clock(at)}`;
 }
-/** The owner opened the page: what's new is told from now, and what the app isn't told of is read again. */
+/**
+ * The owner opened the page: what's new is told from now, and what the app
+ * isn't told of is read again. Back from where a line here took them, the page
+ * is as they left it, at that line, if it's still there.
+ */
 export function openedNotifications(ctx: AppContext): void {
-    many = MANY;
-    ctx.happenings?.opened();
+    const from = left;
+    left = null;
+    if (from === null) {
+        many = MANY;
+        ctx.happenings?.opened();
+    }
+    else {
+        // Once it's drawn.
+        queueMicrotask(() => {
+            const row = document.getElementById(from);
+            row?.scrollIntoView({ block: 'center', behavior: 'instant' });
+            (row ?? document.getElementById(from.startsWith('happened-') ? HAPPENED_ID : NEEDS_ID))?.focus({ preventScroll: true });
+        });
+    }
     readNeeds(ctx);
 }
-/** A line that opens the place of what it says. Its words may be the agent's: text alone, in its own direction, nothing in it hidden. */
-function line(at: {
+/** The owner opened another page: what they come back from is that one, not a line here. */
+export function leftNotifications(): void {
+    left = null;
+}
+/** A line that opens the place of what it says, and is come back to from there. Its words may be the agent's: text alone, in its own direction, nothing in it hidden. */
+function line(ctx: AppContext, at: {
     readonly id: string;
     readonly picture: IconName;
     readonly title: string;
@@ -48,7 +71,11 @@ function line(at: {
 }, open: () => void): HTMLElement {
     const words = (text: string): HTMLElement => h('bdi', { dir: 'auto' }, revealedRun(text));
     const row = h('button', { type: 'button', class: 'notification-line', id: at.id, 'data-focus-next': at.next }, h('span', { class: 'row-icon' }, icon(at.picture, 20)), h('span', { class: 'notification-words' }, h('strong', {}, words(at.title)), h('span', { class: 'notification-detail' }, words(at.detail)), at.when === '' ? null : h('span', { class: 'notification-when' }, at.when)), at.isNew ? pill('New', 'attention') : null, icon('chevron', 14));
-    row.addEventListener('click', open);
+    row.addEventListener('click', () => {
+        open();
+        if (ctx.ui.route !== 'notifications')
+            left = at.id;
+    });
     return h('li', { 'data-motion': at.id }, row);
 }
 const lines = (...items: HTMLElement[]): HTMLElement => h('ul', { class: 'notification-list' }, ...items);
@@ -63,7 +90,7 @@ function needsSection(ctx: AppContext, needs: readonly Need[], isConnected: bool
     const { coming, missing } = needsNotRead(ctx);
     const said: HTMLElement[] = [];
     if (needs.length)
-        said.push(lines(...needs.map((need, at) => line({ id: need.id, picture: need.icon, title: need.title, detail: need.detail, when: need.asked === '' ? need.when : askedOn(need.asked, new Date()), isNew: false, next: [...needs.slice(at + 1), ...needs.slice(0, at).reverse()].slice(0, 3).map(({ id }) => id).concat(NEEDS_ID).join(' ') }, need.open))));
+        said.push(lines(...needs.map((need, at) => line(ctx, { id: need.id, picture: need.icon, title: need.title, detail: need.detail, when: need.asked === '' ? need.when : askedOn(need.asked, new Date()), isNew: false, next: [...needs.slice(at + 1), ...needs.slice(0, at).reverse()].slice(0, 3).map(({ id }) => id).concat(NEEDS_ID).join(' ') }, need.open))));
     if (missing.length)
         said.push(h('p', { class: 'notice' }, `Hatchling couldn’t read ${listed(missing)}, so something there may need you too. `, again(ctx, 'notifications-retry', NEEDS_ID)));
     else if (!needs.length)
@@ -76,8 +103,8 @@ function whenever(ctx: AppContext): HTMLElement[] {
     const due = ctx.state.memory.filter(entry => ctx.memoryDetails?.of(entry.id)?.due);
     const [first] = due;
     const items = [
-        ideas === 0 ? null : line({ id: 'notifications-ideas', picture: 'idea', title: ideas === 1 ? '1 idea for you' : `${ideas} ideas for you`, detail: 'Nothing starts until you start it.', when: '', isNew: false, next: 'main' }, () => { ctx.ui.ideaFilter = 'suggested'; lead(ctx, 'ideas'); }),
-        first === undefined ? null : line({ id: 'notifications-due', picture: 'memory', title: due.length === 1 ? '1 memory to check' : `${due.length} memories to check`, detail: 'It may not be so any more. Say whether it still is.', when: '', isNew: false, next: 'main' }, () => { ctx.ui.keptFilter = 'all'; lead(ctx, 'memory', entryId(first.id)); }),
+        ideas === 0 ? null : line(ctx, { id: 'notifications-ideas', picture: 'idea', title: ideas === 1 ? '1 idea for you' : `${ideas} ideas for you`, detail: 'Nothing starts until you start it.', when: '', isNew: false, next: 'main' }, () => { ctx.ui.ideaFilter = 'suggested'; lead(ctx, 'ideas'); }),
+        first === undefined ? null : line(ctx, { id: 'notifications-due', picture: 'memory', title: due.length === 1 ? '1 memory to check' : `${due.length} memories to check`, detail: 'It may not be so any more. Say whether it still is.', when: '', isNew: false, next: 'main' }, () => { ctx.ui.keptFilter = 'all'; lead(ctx, 'memory', entryId(first.id)); }),
     ].filter(item => item !== null);
     return items.length ? [h('h2', { 'data-motion': 'notifications-whenever' }, 'When you have time'), lines(...items)] : [];
 }
@@ -134,7 +161,7 @@ function happenedSection(ctx: AppContext, isConnected: boolean): HTMLElement[] {
             list = lines();
             page.push(h('h3', { 'data-motion': `day-${on}` }, on), list);
         }
-        list.append(line({ id: row(item), picture: PICTURES[item.kind], title: item.title, detail: item.detail, when: clock(at), isNew: port.isNew(item), next: 'main' }, () => openPlace(ctx, item)));
+        list.append(line(ctx, { id: row(item), picture: PICTURES[item.kind], title: item.title, detail: item.detail, when: clock(at), isNew: port.isNew(item), next: 'main' }, () => openPlace(ctx, item)));
     }
     const next = items[many];
     if (next !== undefined)
@@ -144,7 +171,7 @@ function happenedSection(ctx: AppContext, isConnected: boolean): HTMLElement[] {
             document.getElementById(row(next))?.focus();
         }, { id: 'notifications-older', variant: 'ghost' }));
     if (items.length)
-        page.push(h('p', { class: 'muted text-small notification-note' }, 'Hatchling forgets which scheduled work ran when it restarts. Activity still has what each run did.'));
+        page.push(h('p', { class: 'muted text-small notification-note' }, FORGETS));
     return page;
 }
 export function liveNotifications(ctx: AppContext): HTMLElement {

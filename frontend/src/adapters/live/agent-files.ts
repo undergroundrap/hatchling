@@ -812,8 +812,11 @@ export class LiveAgentFiles implements AgentFilesPort {
     /** Read the Library each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // That it couldn't be read over an earlier connection says nothing of this one.
+            this.#state = this.#list ?? { kind: 'unread' };
             void this.refresh();
+        }
         if (!ready)
             this.#fresh = false;
         this.#ready = ready;

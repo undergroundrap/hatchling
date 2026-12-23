@@ -229,12 +229,11 @@ function appendMap(ctx: AppContext, page: HTMLElement): void {
 function appendReview(ctx: AppContext, page: HTMLElement): void {
     const port = ctx.review;
     const list = port?.current();
-    if (!port || !list || list.kind === 'unread')
+    if (!port || !list)
         return;
-    if (list.kind === 'failed') {
+    // What it last said still waits, though it couldn't be read again.
+    if (list.kind === 'failed')
         page.append(h('p', { class: 'notice' }, list.detail));
-        return;
-    }
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
     const waiting = waitingIn(list);
     const decided = list.entries.filter((entry) => entry.state !== 'waiting');

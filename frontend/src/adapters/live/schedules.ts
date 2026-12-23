@@ -258,6 +258,10 @@ function parkedDetail(parked: ParkedSummary): {
     // Anything else was kept with what the run answered: it's the owner's to read.
     return { detail: `Kept: ${parked.reason}.`, result: parked.text };
 }
+/** The lists of what waits for the owner, as the page names one that couldn't be read. */
+const LISTS = { all: 'your scheduled work', kept: 'the results kept for you', hooks: 'what starts on an event' };
+/** Whether the schedules' names can be told: not read yet since the app connected, all read, some not, or there's no scheduler. */
+export type ScheduleNames = ScheduleListView | 'off';
 export class LiveSchedules implements AttentionPort {
     readonly #client: LiveClient;
     readonly #changed: () => void;
@@ -271,6 +275,12 @@ export class LiveSchedules implements AttentionPort {
     #unread = { schedules: false, hooks: false };
     #listed: ScheduleListView = 'unread';
     #view: AttentionView = 'unread';
+    /** The lists of what waits that couldn't be read, as last asked. */
+    #missing: readonly string[] = [];
+    #named: ScheduleNames = 'unread';
+    #reading: Promise<void> | null = null;
+    /** Reads begun: the last one says what's so, and one it overtook nothing. */
+    #reads = 0;
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -287,12 +297,25 @@ export class LiveSchedules implements AttentionPort {
     listed(): ScheduleListView {
         return this.#listed;
     }
+    /** Whether the schedules were read since the app connected, every one of them: one that isn't among them is gone. */
+    named(): ScheduleNames {
+        return this.#named;
+    }
     /** The same, as the broker listed them. */
     summaries(): readonly ScheduleSummary[] {
         return this.#summaries;
     }
-    /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. One it can't read hides neither of the others. */
-    async refresh(): Promise<void> {
+    /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. One it can't read hides neither of the others, nor what it said of it before. */
+    refresh(): Promise<void> {
+        const reading = this.#read().finally(() => {
+            if (this.#reading === reading)
+                this.#reading = null;
+        });
+        this.#reading = reading;
+        return reading;
+    }
+    async #read(): Promise<void> {
+        const read = ++this.#reads;
         let summaries: ScheduleSummary[] = [];
         const cannot = { schedules: false, hooks: false };
         let after: string | null = null;
@@ -305,13 +328,22 @@ export class LiveSchedules implements AttentionPort {
                 break;
             }
             if (outcome?.result !== 'listed') {
+                if (read !== this.#reads)
+                    return;
                 // What was shown stays. With no scheduler there is nothing of it to wait, but its list wasn't read.
-                const view = outcome?.result === 'denied' ? 'read' : 'failed';
-                if (this.#listed !== 'failed' || this.#view !== view) {
-                    this.#listed = 'failed';
-                    this.#view = view;
-                    this.#changed();
+                const isOff = outcome?.result === 'denied';
+                const view = isOff ? 'read' : 'failed';
+                const isNews = this.#listed !== 'failed' || this.#view !== view;
+                if (isOff) {
+                    this.#summaries = this.#summaries.map(summary => ({ ...summary, held: null }));
+                    [this.#parked, this.#hooks, this.#unread] = [[], [], { schedules: false, hooks: false }];
                 }
+                this.#listed = 'failed';
+                this.#named = isOff ? 'off' : 'failed';
+                this.#missing = isOff ? [] : [LISTS.all];
+                this.#view = view;
+                if (isNews)
+                    this.#changed();
                 return;
             }
             summaries.push(...outcome.schedules);
@@ -319,15 +351,16 @@ export class LiveSchedules implements AttentionPort {
                 break;
             after = outcome.next;
         }
-        const parked: ParkedSummary[] = [];
-        let isWhole = true;
+        let parked: ParkedSummary[] = [];
+        const missing: string[] = [];
         after = null;
         for (;;) {
             const outcome = await this.#ask(after === null ? { op: 'list-parked' } : { op: 'list-parked', after });
             // A connection that may list schedules but not what was kept
-            // still shows its schedules.
+            // still shows its schedules, and what it kept as last read.
             if (outcome?.result !== 'parked') {
-                isWhole = false;
+                missing.push(LISTS.kept);
+                parked = [...parked, ...this.#parked.filter(kept => !parked.some(({ id }) => id === kept.id))];
                 break;
             }
             parked.push(...outcome.parked);
@@ -342,13 +375,17 @@ export class LiveSchedules implements AttentionPort {
             if (typeof outcome === 'string') {
                 // A connection that may not list them isn't told of them. No
                 // answer says nothing of them: what was shown stays.
-                if (outcome !== NOT_GRANTED)
-                    [hooks, cannot.hooks, isWhole] = [[...this.#hooks], this.#unread.hooks, false];
+                if (outcome !== NOT_GRANTED) {
+                    missing.push(LISTS.hooks);
+                    [hooks, cannot.hooks] = [[...this.#hooks], this.#unread.hooks];
+                }
                 break;
             }
             // The last page of some that can be read may end this way too.
             if (outcome.result !== 'held-hooks') {
                 cannot.hooks = outcome.result === 'schedule-error';
+                if (cannot.hooks && !hooks.length)
+                    hooks = [...this.#hooks];
                 break;
             }
             hooks.push(...outcome.hooks);
@@ -356,20 +393,28 @@ export class LiveSchedules implements AttentionPort {
                 break;
             after = outcome.next;
         }
+        if (read !== this.#reads)
+            return;
         this.#summaries = summaries;
         this.#jobs = summaries.map(jobOf);
         this.#parked = parked;
         this.#hooks = hooks;
         this.#unread = cannot;
         this.#listed = 'read';
-        this.#view = isWhole ? 'read' : 'failed';
+        this.#named = cannot.schedules ? 'failed' : 'read';
+        this.#missing = missing;
+        this.#view = missing.length ? 'failed' : 'read';
         this.#changed();
     }
     view(): AttentionView {
         return this.#view;
     }
+    missing(): readonly string[] {
+        return this.#missing;
+    }
+    /** Read it again, unless it's being read. */
     opened(): void {
-        if (this.#ready)
+        if (this.#ready && this.#reading === null)
             void this.refresh();
     }
     /** Whether `hook` starts after a schedule that isn't listed: removed, or one this connection isn't shown. Not said while the schedules can't be read. */
@@ -406,10 +451,18 @@ export class LiveSchedules implements AttentionPort {
         const done: Partial<Record<ScheduleResult['result'], string>> = { retried: this.#unread.schedules ? 'It runs again once Hatchling can read all its schedules.' : 'Running it again now.', resolved: `Marked resolved. ${goesOn}`, dismissed: 'Dismissed.' };
         const message = done[outcome.result];
         if (message !== undefined || outcome.result === 'not-found') {
+            this.#dealtWith(kind, target);
             await this.refresh();
             return message === undefined ? { ok: false, message: 'It was already dealt with.' } : { ok: true, message };
         }
         return { ok: false, message: this.#refusal(outcome) };
+    }
+    /** What was dealt with doesn't wait any more, even if the lists can't be read again. */
+    #dealtWith(kind: string, target: string): void {
+        if (kind === 'held')
+            this.#summaries = this.#summaries.map(summary => summary.id === target ? { ...summary, held: null } : summary);
+        this.#hooks = this.#hooks.filter(hook => kind !== 'hook' || hook.id !== target);
+        this.#parked = this.#parked.filter(parked => kind !== 'parked' || parked.id !== target);
     }
     /** Schedule `task` at the form's `when`, with this connection's grants, delivered to this chat. */
     async create(task: string, when: string): Promise<CommandResult> {
@@ -479,11 +532,13 @@ export class LiveSchedules implements AttentionPort {
             default: return UNCONFIRMED;
         }
     }
-    /** Load the list each time the connection opens. */
+    /** Load the list each time the connection opens: what was read over an earlier one is what it last said, no more. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            [this.#view, this.#named, this.#missing] = ['unread', 'unread', []];
             void this.refresh();
+        }
         this.#ready = ready;
     }
     /** The broker's answer to `op`, or a sentence when there was none. */

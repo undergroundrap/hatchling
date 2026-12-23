@@ -31,6 +31,10 @@ export function lead(ctx: AppContext, page: 'schedule' | 'memory' | 'library' | 
 export function needsYou(ctx: AppContext): readonly Need[] {
     return [
         ...ctx.approvals.pending().map((request): Need => ({ id: `need-${request.id}`, icon: 'shield', title: request.description, detail: waits(request), asked: request.askedAt ?? '', when: '', open: () => reviewInChat(ctx, request) })),
+        // A message with files that waits for the owner's word (its "Send
+        // anyway", one of its files holding a secret) goes here: a Need for
+        // each, which leads to its chat. The tray doesn't say yet which chats
+        // have one.
         ...domainPending(ctx).map((item): Need => ({ id: `need-${item.id}`, icon: 'shield', title: item.title, detail: item.detail, asked: '', when: '', open: () => ctx.navigate('chat', item.chatId) })),
         ...ctx.state.browserTasks.flatMap((task): Need[] => task.codeRequest === undefined ? [] : [{ id: `need-${task.codeRequest.id}`, icon: 'key', title: 'A site asks for a one-time code', detail: task.codeRequest.origin, asked: '', when: '', open: () => ctx.openBrowser(task.id) }]),
         ...(ctx.attention?.items() ?? []).map((item): Need => ({ id: `need-${item.id}`, icon: 'clock', title: item.title, detail: item.detail, asked: '', when: item.when === '' ? '' : `Due ${item.when}`, open: () => lead(ctx, 'schedule', attentionId(item.id)) })),
@@ -42,17 +46,36 @@ export function needsNotRead(ctx: AppContext): {
     readonly coming: boolean;
     readonly missing: readonly string[];
 } {
-    const views = [{ view: ctx.attention?.view() ?? 'read', name: 'your scheduled work' }, { view: ctx.review?.current().kind ?? 'read', name: 'what waits on your Memory page' }];
-    return { coming: views.some(({ view }) => view === 'unread'), missing: views.filter(({ view }) => view === 'failed').map(({ name }) => name) };
+    const { attention, review } = ctx;
+    const [scheduled, proposed] = [attention?.view() ?? 'read', review?.current().kind ?? 'read'];
+    return {
+        coming: scheduled === 'unread' || proposed === 'unread',
+        missing: [
+            ...(scheduled === 'failed' ? attention?.missing?.() ?? ['your scheduled work'] : []),
+            ...(proposed === 'failed' ? ['what waits on your Memory page'] : []),
+        ],
+    };
+}
+/** Reads again what waits for the owner, for the number on the way to the page. */
+export function readWaiting(ctx: Pick<AppContext, 'attention' | 'review'>): void {
+    ctx.attention?.opened();
+    ctx.review?.opened();
+}
+/** The lists being read again from here: one still on its way isn't asked for twice. */
+const reading = new Set<object>();
+function once(list: object | undefined, read: () => Promise<void> | undefined): void {
+    if (list === undefined || reading.has(list))
+        return;
+    reading.add(list);
+    void read()?.finally(() => { reading.delete(list); });
 }
 /** Reads again what the broker changes without the app being told, for the page and the number. */
 export function readNeeds(ctx: Pick<AppContext, 'attention' | 'review' | 'ideas' | 'feed' | 'agentFiles' | 'memoryDetails' | 'delivery'>): void {
-    ctx.attention?.opened();
-    ctx.review?.opened();
+    readWaiting(ctx);
     ctx.ideas?.opened();
     ctx.feed?.opened();
     if (ctx.delivery.connection.kind !== 'ready')
         return;
-    void ctx.agentFiles?.refresh();
-    void ctx.memoryDetails?.retry();
+    once(ctx.agentFiles, () => ctx.agentFiles?.refresh());
+    once(ctx.memoryDetails, () => ctx.memoryDetails?.retry());
 }
