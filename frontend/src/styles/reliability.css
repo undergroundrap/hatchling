@@ -151,6 +151,15 @@ body.has-browser-session .has-chat-notice .chat-scroll { padding-top: 20px; }
   .kept-store > .setting-row-copy { flex-basis: calc(100% - 40px); }
   .kept-store > .button { margin: 0 0 0 30px; }
 }
+/* A quote in the owner's own message (#612): the page's muted text can't be read on their bubble. */
+.user-bubble .markdown blockquote { color: inherit; border-color: currentColor; }
+/* A memory the owner writes (#612): what stopped it, beside its words. */
+.memory-entry-actions { display: flex; flex: none; }
+.memory-note-said { margin: 0; color: var(--danger); font-size: calc(13px * var(--ui-scale, 1)); line-height: 1.6; }
+.memory-note-said:empty { display: none; }
+.memory-note-kept { margin: 0; }
+.memory-note textarea[readonly] { color: var(--muted); }
+.memory-note-said > .button, .memory-note-kept > .button { margin-left: 6px; }
 .import-review { max-height: 50dvh; margin-top: var(--space-3); padding: 0 var(--space-3) var(--space-3); overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
 .import-review h3 { margin: var(--space-3) 0 var(--space-2); font: inherit; font-weight: 600; }
 .import-review ul { margin: 0; padding-left: 20px; }

@@ -204,6 +204,7 @@ function originOf(kept: Kept): string {
 /** What the Memory page says of a kept memory beyond its words. */
 export function detailOf(kept: Kept): MemoryDetail {
     return {
+        recorded: kept.from?.from !== 'not_recorded',
         kind: MEMORY_KINDS.find(each => each.id === kept.kind)?.label ?? null,
         why: kept.why ?? null,
         howToApply: kept.how_to_apply ?? null,
@@ -401,7 +402,7 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'not_saved':
                 return { kind: 'not_saved', bullet: outcome.bullet, reason: outcome.reason };
             default:
-                return { kind: 'failed', message: this.#says(outcome) };
+                return { kind: 'failed', message: this.#says(outcome), answered: true };
         }
     }
     /** The memory loop's report, in the page's words. */
