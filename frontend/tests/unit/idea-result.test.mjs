@@ -63,6 +63,7 @@ function app(answer, records = []) {
         showMessage: id => { did.push(['show', id]); return rows.find(row => row.id === id) ?? null; },
         openThread: id => did.push(['thread', id]),
         toast: (...said) => did.push(['toast', ...said]),
+        delivery: { connection: { kind: 'ready' } },
         render() { },
         run: () => Promise.resolve({ ok: true, message: '' }),
     };

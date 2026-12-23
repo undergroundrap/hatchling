@@ -8,13 +8,35 @@ import { bindIconMotion } from '../components/motion.js';
 import { icon } from '../components/icons.js';
 import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
+import { needsNotRead, needsYou } from '../features/notifications/needs.js';
 export const primaryAreas: readonly {
     route: Route;
     name: string;
     icon: IconName;
 }[] = [{ route: 'chat', name: 'Chat', icon: 'chat' }, { route: 'search', name: 'Search', icon: 'search' }, { route: 'feed', name: 'Feed', icon: 'feed' }, { route: 'ideas', name: 'Ideas', icon: 'idea' }, { route: 'goals', name: 'Goals', icon: 'goal' }, { route: 'memory', name: 'Memory', icon: 'memory' }, { route: 'library', name: 'Library', icon: 'library' }];
+/** The way to Notifications, connected to Hatchling: with how many things need the owner, as the page lists them, or a dot when only something new happened, and a mark of its own when there may be more than Hatchling could read. */
+function notificationsButton(ctx: AppContext): HTMLElement {
+    const isHere = ctx.ui.route === 'notifications';
+    const node = iconButton('bell', 'Notifications', () => ctx.navigate('notifications'), isHere ? 'active' : '');
+    node.id = 'rail-notifications';
+    if (isHere)
+        node.setAttribute('aria-current', 'page');
+    const waiting = needsYou(ctx).length;
+    const isNew = !isHere && ctx.happenings?.waiting() === true;
+    if (waiting)
+        node.append(h('span', { class: 'rail-count', 'aria-hidden': true }, waiting > 99 ? '99+' : String(waiting)));
+    else if (isNew)
+        node.append(h('span', { class: 'rail-unread', 'aria-hidden': true }));
+    const isUnsure = needsNotRead(ctx).missing.length > 0;
+    if (isUnsure)
+        node.append(h('span', { class: 'rail-unsure', 'aria-hidden': true }, icon('warning', 14)));
+    const said = [waiting === 0 ? null : waiting === 1 ? '1 thing needs you.' : `${waiting} things need you.`, isUnsure ? 'Hatchling couldn’t read everything that may need you.' : null, isNew ? 'Something new happened.' : null].filter(words => words !== null);
+    if (said.length)
+        node.setAttribute('aria-description', said.join(' '));
+    return node;
+}
 export function renderRail(ctx: AppContext): HTMLElement {
-    const nav = h('nav', { class: 'icon-rail', 'aria-label': 'Product areas' }, h('div', { class: 'rail-primary' }, ...primaryAreas.map((area) => {
+    const nav = h('nav', { class: 'icon-rail', 'aria-label': 'Product areas' }, h('div', { class: 'rail-primary', 'data-scroll': 'rail' }, ...primaryAreas.map((area) => {
         const node = iconButton(area.icon, area.name, () => area.route === 'search' ? ctx.openSearch() : ctx.navigate(area.route, area.route === 'chat' ? ctx.ui.chatId : undefined), ctx.ui.route === area.route ? 'active' : '');
         node.id = `rail-${area.route}`;
         if (area.route === 'chat')
@@ -54,7 +76,7 @@ export function renderRail(ctx: AppContext): HTMLElement {
     actions[3]?.append(h('kbd', {}, 'Ctrl+,'));
     actions[3]?.setAttribute('aria-label', 'Settings');
     actions[3]?.setAttribute('aria-keyshortcuts', 'Control+,');
-    nav.append(h('div', { class: 'rail-bottom' }, ctx.state.mode === 'live' ? null : iconButton('download', 'Downloads', () => ctx.navigate('library', 'documents')), more));
+    nav.append(h('div', { class: 'rail-bottom' }, ctx.state.mode === 'live' ? notificationsButton(ctx) : iconButton('download', 'Downloads', () => ctx.navigate('library', 'documents')), more));
     ctx.ui.lastMotionRoute = ctx.ui.route;
     return nav;
 }

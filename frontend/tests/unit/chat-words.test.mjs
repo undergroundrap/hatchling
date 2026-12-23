@@ -37,11 +37,15 @@ class Stream {
     #top = 0;
     clientHeight = 200;
     clientWidth = 40;
+    /** The ways to messages that aren't drawn, which it has. */
+    more = [];
     /** Where it is in the window. */
     y = TOP;
     constructor(...rows) { this.rows = rows; }
     querySelector(selector) {
         void this.scrollHeight;
+        if (selector === '#chat-earlier' || selector === '#chat-later')
+            return this.more.includes(selector) ? {} : null;
         return selector === '.chat-column' && this.rows ? { children: this.rows } : null;
     }
     get scrollHeight() {
@@ -105,6 +109,111 @@ function drawn({ places, stream }, clientWidth = stream.clientWidth, rows = stre
     places.draw('one', chatBox(next), said);
     return { places, stream: next };
 }
+/** The same chat with other rows drawn, and the ways to more it has then. */
+function partOf({ places, stream }, rows, more) {
+    const next = Object.assign(new Stream(...rows), { more });
+    return { places, stream: next, near: places.draw('one', chatBox(next), 'said') };
+}
+test('at the very top of what is drawn, earlier messages come above the words in sight; at the chat\'s own top it stays there', () => {
+    const rows = chat(), before = [new Row('b1', words(90)), new Row('b2', words(35))];
+    const places = new ChatPlaces(), stream = Object.assign(new Stream(...rows), { more: ['#chat-earlier'] });
+    places.draw('one', chatBox(stream), 'said');
+    stream.scrollTop = 0;
+    places.look('one', chatBox(stream));
+    const after = partOf({ places, stream }, [...before, ...rows], []);
+    assert.deepEqual(after.stream.atTop, { id: 'm1', part: 0, from: 0, above: 0 });
+    after.stream.scrollTop = 0;
+    places.look('one', chatBox(after.stream));
+    assert.equal(partOf(after, [new Row('c1', words(50)), ...after.stream.rows], []).stream.scrollTop, 0);
+});
+test('the end of what is drawn isn\'t the chat\'s: later messages come below, and what is in sight stays', () => {
+    const rows = chat(), more = ['#chat-later'];
+    const places = new ChatPlaces();
+    assert.equal(places.sight('one').isAtEnd, true, 'one nobody saw yet opens at its end');
+    const stream = Object.assign(new Stream(...rows), { more });
+    places.draw('one', chatBox(stream), 'said');
+    for (const up of [0, 30]) {
+        stream.scrollTop = stream.scrollHeight;
+        stream.scrollTop -= up;
+        assert.equal(places.look('one', chatBox(stream)), false, 'there\'s more to go to');
+        assert.equal(places.sight('one').isAtEnd, false);
+        const was = stream.atTop;
+        // The last part, with which the chat is drawn to its end.
+        for (const left of [more, []]) {
+            const after = partOf({ places, stream }, [...rows, new Row('n1', words(80)), new Row('n2', words(200))], left);
+            assert.deepEqual([after.stream.atTop, after.near], [was, false]);
+            places.look('one', chatBox(stream));
+        }
+    }
+    // Near its end, and then taken to an old message: what's said meanwhile doesn't pull it down either.
+    const close = left(9999);
+    close.stream.scrollTop -= 30;
+    assert.equal(close.places.look('one', chatBox(close.stream)), true);
+    const old = partOf(close, rows, more), was = old.stream.atTop;
+    const said = Object.assign(new Stream(...rows, new Row('n1', words(80))), { more });
+    assert.equal(old.places.draw('one', chatBox(said), 'said more'), false);
+    assert.deepEqual(said.atTop, was);
+    const whole = partOf({ places, stream }, rows, []);
+    whole.stream.scrollTop = whole.stream.scrollHeight;
+    assert.deepEqual([places.look('one', chatBox(whole.stream)), places.sight('one').isAtEnd], [true, true]);
+});
+test('taken to an old message, it holds what is in sight there, whatever is added above', () => {
+    const { places, stream } = left(100);
+    const other = [new Row('o1', words(300)), new Row('o2', words(300)), new Row('o3', words(300))];
+    const old = partOf({ places, stream }, other, ['#chat-earlier', '#chat-later']);
+    const was = old.stream.atTop;
+    assert.equal(places.sight('one').top, was.id);
+    // Added to the box that's there, as while the owner scrolls: the same words are at the top.
+    old.stream.rows = [new Row('o0', words(500)), ...other];
+    places.look('one', chatBox(old.stream));
+    assert.deepEqual(old.stream.atTop, was);
+});
+test('with the words at the top gone from the chat, it holds on to what is in sight then', () => {
+    const at = left(100);
+    const gone = at.places.sight('one').top;
+    const next = partOf(at, at.stream.rows.filter(row => row.id !== gone), []);
+    const now = next.places.sight('one').top;
+    assert.ok(now !== null && now !== gone);
+    const was = [next.stream.scrollTop, next.stream.scrollHeight];
+    next.stream.rows = [new Row('b1', words(400)), ...next.stream.rows];
+    next.places.look('one', chatBox(next.stream));
+    assert.equal(next.stream.scrollTop - was[0], next.stream.scrollHeight - was[1]);
+});
+test('its first message asked for from its end, it\'s drawn at its very top and stays there', () => {
+    const { places } = left(9999);
+    assert.equal(places.sight('one').isAtEnd, true);
+    places.start('one');
+    assert.deepEqual(places.sight('one'), { isAtEnd: false, top: null });
+    const first = Object.assign(new Stream(new Row('a1', words(700)), new Row('a2', words(300))), { more: ['#chat-later'] });
+    assert.equal(places.draw('one', chatBox(first), 'said'), false);
+    assert.equal(first.scrollTop, 0);
+    // What's said at its end meanwhile doesn't move it.
+    assert.equal(places.draw('one', chatBox(first), 'said more'), false);
+    assert.equal(first.scrollTop, 0);
+    assert.deepEqual(new ChatPlaces().sight('one'), { isAtEnd: true, top: null });
+    // Asked for from further up, the words there are let go of, though they're drawn at the top too.
+    const up = left(100);
+    assert.notEqual(up.places.sight('one').top, null);
+    up.places.start('one');
+    assert.equal(up.places.sight('one').top, null);
+    up.stream.scrollTop = 0;
+    up.places.draw('one', chatBox(up.stream), 'said');
+    assert.equal(up.stream.scrollTop, 0);
+});
+test('left at its very top and drawn from further down, it holds on to what is in sight', () => {
+    const at = left(0);
+    assert.deepEqual(at.places.sight('one'), { isAtEnd: false, top: null });
+    // Drawn as it was, it's at its top still.
+    assert.equal(at.places.draw('one', chatBox(at.stream), 'said'), false);
+    assert.equal(at.places.sight('one').top, null);
+    const part = Object.assign(new Stream(new Row('b1', words(700)), new Row('b2', words(300))), { more: ['#chat-earlier'] });
+    at.places.draw('one', chatBox(part), 'said');
+    assert.equal(at.places.sight('one').top, 'b1');
+    part.rows = [new Row('a9', words(400)), ...part.rows];
+    const was = part.scrollTop;
+    at.places.look('one', chatBox(part));
+    assert.ok(part.scrollTop > was, 'what is added above it moved it');
+});
 test('the words at the top are in the line at the top at every width, and exactly where they were at the first', () => {
     for (let top = 0; top < 1200; top += 7) {
         const at = left(top);

@@ -1,9 +1,10 @@
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
-import { button } from '../../components/ui.js';
+import { button, emptyState } from '../../components/ui.js';
 import type { SkillState } from '../../protocol/models.js';
 import type { SettingsNavigation } from './settings-navigation.js';
+import { connectionNote, listStanding } from '../connection/standing.js';
 // The signer's words are shown with any hidden character revealed, as an approval's are.
 import { revealedText, revealedValue } from '../approvals/fields.js';
 /** Where a skill stands, in the owner's words. */
@@ -72,8 +73,14 @@ export function skillsTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement
         row.addEventListener('click', () => nav.open('skill', skill.name));
         group.append(row);
     }
-    const empty = h('p', { class: 'settings-note' }, 'No skills yet. A skill is a signed folder the operator puts in Hatchling’s skills directory; it shows here for you to read and enable.');
-    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, 'Your skills'), ctx.state.skills.length ? group : empty), h('p', { class: 'settings-note' }, 'A skill runs only after you enable it, and only as you saw it here: if it changes, it stops until you enable it again.'));
+    const port = ctx.keptLists;
+    const listed = port?.listed('skills') ?? 'read';
+    const isRead = ctx.state.skills.length > 0 || listed === 'read' || listed === 'off';
+    const standing = port === undefined ? null : connectionNote(ctx, isRead, 'reconnect-settings') ?? listStanding(ctx, { name: 'skills', listed, shown: ctx.state.skills.length > 0, kind: 'ideas', again: () => port.retry('skills'), detail: ctx.state.skills.length ? 'These are the ones it last read.' : 'Hatchling didn’t give its list of skills just now, so what it has isn’t known.' });
+    if (listed === 'off')
+        return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, 'Your skills'), standing, emptyState('spark', 'Skills are switched off on this install.', 'Whoever looks after it can switch them on, by giving Hatchling a folder for them (HATCHLING_SKILLS_DIR).')));
+    const empty = emptyState('spark', 'No skills yet.', 'A skill teaches the agent one kind of job. Whoever looks after this install adds one, as a signed folder in Hatchling’s skills directory. It then shows here, for you to read and turn on.');
+    return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, 'Your skills'), standing, ctx.state.skills.length ? group : listed === 'read' ? empty : null), h('p', { class: 'settings-note' }, 'A skill runs only after you enable it, and only as you saw it here: if it changes, it stops until you enable it again.'));
 }
 function detail(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     const skill = ctx.state.skills.find(entry => entry.name === nav.id);

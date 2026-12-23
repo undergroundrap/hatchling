@@ -73,6 +73,8 @@ def main():
             1, timeout=TURN_TIMEOUT_MS)
         screenshot(page, "chat-build-1-asked.png")
         request = card.get_attribute("data-task-approval")
+        # An answer counts once it has stood where it is for half a second.
+        page.wait_for_timeout(600)
         page.locator(f"#approval-once-{request}").click()
         expect(page.locator(".task-approval-card")).to_have_count(0, timeout=STEP_TIMEOUT_MS)
         # The broker tried it, and says what became of it: Hatchling's

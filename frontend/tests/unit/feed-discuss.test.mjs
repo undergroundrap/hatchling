@@ -94,7 +94,7 @@ const findAll = (node, wanted) => node.childNodes.flatMap(child => child instanc
 test('each live post’s Discuss is named for its post, and quotes it', () => {
     const { ctx, did } = app();
     const post = { id: 'p1', title: 'A quiet\u202e week', body: 'One goal open.', date: 'Today', kicker: '', category: '', icon: 'calendar', reason: '', reacted: false };
-    Object.assign(ctx, { state: { mode: 'live', posts: [post] }, feed: { current: () => ({ kind: 'read', setup: null, writing: false }) } });
+    Object.assign(ctx, { delivery: { connection: { kind: 'ready', detail: '' } }, state: { mode: 'live', posts: [post] }, feed: { current: () => ({ kind: 'read', schedules: 'read', setup: null, writing: false }) } });
     const [discuss] = findAll(renderFeed(ctx), element => element.getAttribute('id') === 'discuss-p1');
     assert.equal(discuss.getAttribute('aria-label'), 'Discuss A quiet⟨U+202E⟩ week');
     discuss.fire('click');
