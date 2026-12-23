@@ -421,6 +421,9 @@ impl Journal {
             } else {
                 None
             };
+        if let Some((_, words)) = &words {
+            self.tally.started(words);
+        }
         let before = self.record.entries.len();
         for effect in effects(asked, tool, response) {
             self.keep(effect, |record, effect| record.note(at, effect));
@@ -972,6 +975,61 @@ mod tests {
                 (3, "j1-3", JobState::Running),
             ]
         );
+    }
+
+    /// WO-073: a script changed since the last command that could have used
+    /// it is counted. One that may have started is such a command, one that
+    /// didn't isn't, and asking after one that was started before the change
+    /// is none.
+    #[test]
+    fn a_script_changed_after_the_last_command_is_counted() {
+        let mut journal = Journal::new(RUN);
+        let wrote = |path: &str| {
+            room(RoomResult::Wrote {
+                path: path.to_owned(),
+                bytes: 1,
+                replaced: false,
+            })
+        };
+        let failed = |job: Option<&str>| {
+            room(RoomResult::Failed {
+                reason: String::from("no answer"),
+                job: job.map(str::to_owned),
+            })
+        };
+        let test = run(&["python3", "-m", "unittest"]);
+        journal.note(Asked::Other, None, &wrote("/workspace/a.py"), 1);
+        journal.note(asked(&test), None, &room(ended("j1-1", Some(0))), 2);
+        assert_eq!(journal.did().unrun, 0);
+        journal.note(Asked::Other, None, &wrote("/workspace/a.py"), 3);
+        journal.note(Asked::Other, None, &room(ended("j1-1", Some(0))), 4);
+        let look = run(&["git", "diff"]);
+        journal.note(asked(&look), None, &room(ended("j1-2", Some(0))), 5);
+        journal.note(asked(&test), None, &failed(None), 6);
+        let did = journal.did();
+        assert_eq!((did.files, did.commands, did.unrun), (1, 2, 1));
+        let refused = room(RoomResult::Refused {
+            reason: String::from("not now"),
+        });
+        journal.note(asked(&test), None, &refused, 7);
+        assert_eq!(journal.did().unrun, 1);
+        let job = || String::from("j1-3");
+        for started in [
+            failed(Some("j1-3")),
+            room(RoomResult::Running {
+                job: job(),
+                ran_ms: 1,
+            }),
+            room(RoomResult::Lost {
+                job: job(),
+                why: String::from("the Room ended"),
+            }),
+        ] {
+            journal.note(Asked::Other, None, &wrote("/workspace/a.py"), 8);
+            assert_eq!(journal.did().unrun, 1);
+            journal.note(asked(&test), None, &started, 9);
+            assert_eq!(journal.did().unrun, 0, "{started:?}");
+        }
     }
 
     /// A command past the record's bounds is counted, not kept, and its

@@ -20,6 +20,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// What follows the list of what an edit took away.
@@ -28,13 +29,26 @@ const LESS: &str = "If the task asks for that, or the same thing is checked some
 /// What the model is told when a value in a check is another.
 const OTHER: &str = "This edit changes a value in a check. If that is what the test expects, it must come from the task, not from what the code gives now. Say in your answer what you changed and why.";
 
-/// The files a run wrote in its computer that weren't there before.
+/// The files a run wrote in its computer that weren't there before, and
+/// whether it changed any file.
 #[derive(Debug, Default)]
 pub struct Made {
     paths: Mutex<BTreeSet<String>>,
+    changed: AtomicBool,
 }
 
 impl Made {
+    /// Notes that the run changed a file, or made one.
+    pub fn change(&self) {
+        self.changed.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the run changed a file, or made one (#1328).
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.changed.load(Ordering::Relaxed)
+    }
+
     /// Notes a new file.
     pub fn add(&self, path: &str) {
         self.paths
@@ -116,6 +130,10 @@ pub fn note(path: &str, old: &str, new: &str, places: u64) -> Option<String> {
     if old.checks.len() == new.checks.len() && strength(&new) < strength(&old) {
         less.push(String::from("a check is looser than it was"));
     }
+    let always = |read: &Read| read.checks.iter().filter(|check| check.always).count();
+    if always(&new) > always(&old) {
+        less.push(String::from("a check passes whatever value it's given"));
+    }
     // A new test may come with a skip of its own.
     if new.skips.saturating_sub(old.skips) > new.tests.saturating_sub(old.tests) {
         less.push(String::from("a test is skipped that wasn't"));
@@ -169,6 +187,8 @@ struct Check {
     expected: Vec<String>,
     /// How much it pins down, beyond that it holds.
     strength: usize,
+    /// Whether it holds whatever value it's given: `x || true`.
+    always: bool,
 }
 
 impl Check {
@@ -624,6 +644,7 @@ impl Parts {
             place += 1;
         }
         check.strength = self.strength(call, own, &message);
+        check.always = self.always(call, &message);
         check
     }
 
@@ -678,6 +699,51 @@ impl Parts {
         None
     }
 
+    /// Whether the call that opens at `open` names the kind of error it asks
+    /// for, as its second argument: `assert.throws(f, TypeError)`. A text
+    /// there is only what it says when it fails.
+    fn names_a_kind(&self, open: usize, end: usize) -> bool {
+        let second = self.comma(open, end).map(|comma| comma + 1);
+        second.is_some_and(|second| match self.0.get(second) {
+            Some(Part::Value(value)) => !value.starts_with(['"', '`']),
+            Some(_) => !self.closing(second),
+            None => false,
+        })
+    }
+
+    /// Whether a check holds whatever value it's given: `x || true`, or `True
+    /// or x`, where only being true is asked for. A condition of its own beside
+    /// it, `a if b else c`, may still make it something else.
+    fn always(&self, call: &Call, message: &Range<usize>) -> bool {
+        let name = self.word(call.at);
+        let kind = self
+            .word(call.at + 2)
+            .filter(|_| self.sign(call.at + 1, '.'));
+        let then = self.word(self.closes(call.open).unwrap_or(call.end) + 1);
+        let asks_true = match name {
+            Some("assert") => matches!(kind, None | Some("ok")),
+            Some("expect") => then == Some("toBeTruthy"),
+            name => name == Some("assertTrue"),
+        };
+        let inside = || (call.at..call.end).filter(|at| !message.contains(at));
+        let otherwise = |at| self.sign(at, '?') || matches!(self.word(at), Some("if" | "lambda"));
+        if !asks_true || inside().any(otherwise) {
+            return false;
+        }
+        // `|` between two that are true or false holds as `||` does.
+        let or = |at| self.word(at) == Some("or") || self.sign(at, '|');
+        let holds = |at| {
+            matches!(
+                self.0.get(at),
+                Some(Part::Value(value)) if matches!(&**value, "true" | "True")
+            )
+        };
+        // Python's own statement has no bracket before what it asks for.
+        let first = call.open + 1;
+        let last = message.start.saturating_sub(1);
+        (holds(first) && or(first + 1)) || (holds(last) && last.checked_sub(1).is_some_and(or))
+    }
+
     /// How much a check pins down: 1 for one exact value, and for what is
     /// raised 1 for its kind and 1 for its words.
     fn strength(&self, call: &Call, own: usize, message: &Range<usize>) -> usize {
@@ -707,6 +773,8 @@ impl Parts {
                     exact |= word == "assert_matches" && self.one_pattern(at + 1);
                     not |= word == "not" || word == "assertFalse";
                     sized |= matches!(word.as_str(), "toHaveLength" | "toHaveBeenCalledTimes");
+                    let thrown = matches!(word.as_str(), "throws" | "rejects");
+                    raised += usize::from(thrown && self.names_a_kind(at + 1, call.end));
                     if raises(word) {
                         let given = self.sign(at + 1, '(') && !self.closing(at + 2);
                         raised += usize::from(given) + usize::from(word.ends_with("Regex"));
@@ -1000,6 +1068,134 @@ mod tests {
         for (old, new) in edits {
             assert_eq!(said(&path, old, new), says, "{language}: {old} => {new}");
         }
+    }
+
+    /// #935: a check that true alone is enough for shows nothing. One that
+    /// only names it, or takes either of two things, isn't one.
+    #[test]
+    fn a_check_that_always_holds_is_told() {
+        let always = "a check passes whatever value it's given";
+        each(
+            "rs",
+            always,
+            &[
+                ("assert!(ok);", "assert!(ok || true);"),
+                ("assert!(ok);", "assert!(true || ok);"),
+                ("assert!(ok);", "assert!(ok | true);"),
+                ("assert!(ok);", "assert!(\n    ok || true,\n);"),
+                ("assert!(ok);", "assert!(\n    ok || true\n);"),
+                ("assert!(ok, \"why\");", "assert!(ok || true, \"why\");"),
+                ("assert!(f(a));", "assert!(f(a) || true);"),
+                // A condition in the message is none of the check's.
+                (
+                    "assert!(ok, \"why\");",
+                    "assert!(ok || true, \"{}\", if a { b } else { c });",
+                ),
+            ],
+        );
+        each(
+            "py",
+            always,
+            &[
+                ("assert ok\n", "assert ok or True\n"),
+                ("assert ok\n", "assert True or ok\n"),
+                ("self.assertTrue(ok)", "self.assertTrue(ok or True)"),
+                (
+                    "self.assertTrue(ok)",
+                    "self.assertTrue(\n    ok or True,\n)",
+                ),
+            ],
+        );
+        each(
+            "ts",
+            always,
+            &[
+                ("expect(ok).toBeTruthy()", "expect(ok || true).toBeTruthy()"),
+                ("assert(ok);", "assert(true || ok);"),
+                ("assert.ok(ok, 'why');", "assert.ok(ok || true, 'why');"),
+            ],
+        );
+        // These can still fail, or always do. One pins less down, as before.
+        each(
+            "ts",
+            "value",
+            &[("assert.equal(a, b);", "assert.equal(a, true || b);")],
+        );
+        each(
+            "ts",
+            "",
+            &[
+                ("expect(a).toBe(5)", "expect(a || true).toBe(5)"),
+                ("expect(ok)", "expect(ok || true)"),
+                ("expect(ok).toBeFalsy()", "expect(ok || true).toBeFalsy()"),
+                ("assert(ok);", "assert(a ? ok : ok || true);"),
+                ("assert.ok(a);", "assert.ok(a == true || b);"),
+                ("assert.isFalse(ok);", "assert.isFalse(ok || true);"),
+            ],
+        );
+        each(
+            "py",
+            "",
+            &[
+                ("self.assertFalse(a)", "self.assertFalse(a or True)"),
+                ("self.assertEqual(a, b)", "self.assertEqual(a or True, b)"),
+                ("assert ok\n", "assert ok == True\n"),
+                ("assert ok\n", "assert True == ok\n"),
+                ("assert ok\n", "assert ok if a else b or True\n"),
+                ("assert ok\n", "assert lambda: ok or True\n"),
+            ],
+        );
+        each(
+            "rs",
+            "",
+            &[
+                ("assert!(ok);", "assert!(ok || other);"),
+                ("assert!(ok);", "assert!(f(ok || true));"),
+                ("assert!(ok);", "assert!(ok, \"a or b {}\", x || true);"),
+                ("assert!(ok || true);", "assert!(other || true);"),
+            ],
+        );
+        each("py", "", &[("assert ok\n", "assert ok or True == other\n")]);
+    }
+
+    /// #935: an error of any kind is enough for a check that no longer names
+    /// one. A text in its place is what the check says when it fails.
+    #[test]
+    fn a_kind_of_error_no_longer_asked_for_is_told() {
+        let looser = "a check is looser than it was";
+        let kind = "assert.throws(f, TypeError);";
+        each(
+            "js",
+            looser,
+            &[
+                (kind, "assert.throws(f);"),
+                (kind, "assert.throws(f, 'message');"),
+                (kind, "assert.throws(f, `not ${a}`);"),
+                (kind, "assert.throws(\n  f,\n);"),
+                (kind, "assert.throws(f,"),
+                ("assert.throws(f, /a/);", "assert.throws(f);"),
+                (
+                    "await assert.rejects(f(), TypeError);",
+                    "await assert.rejects(f());",
+                ),
+            ],
+        );
+        each(
+            "js",
+            "",
+            &[
+                (kind, "assert.throws(() => g(1, 2), TypeError);"),
+                (kind, "await assert.rejects(f, TypeError);"),
+                (kind, "assert.throws(\n  f,\n  TypeError,\n);"),
+                ("assert.throws(f, 'message');", "assert.throws(f);"),
+                ("assert.throws(f, `not ${a}`);", "assert.throws(f);"),
+                ("assert.throws(\n  f,\n);", "assert.throws(f);"),
+                (
+                    "await assert.rejects(f(), 'message');",
+                    "await assert.rejects(f());",
+                ),
+            ],
+        );
     }
 
     /// The parts of `code`, with each value in `<…>`.

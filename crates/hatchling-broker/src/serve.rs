@@ -5672,7 +5672,8 @@ mod run_record_tests {
 
     /// A run's summary counts what its record holds, its subagents' part
     /// with it, and nothing the agent says: one that claims 30 files and
-    /// wrote 29 did 29 (WO-053). A subagent's own summary says nothing of
+    /// wrote 29 did 29 (WO-053), and one of them is a script that nothing
+    /// was started after (WO-073). A subagent's own summary says nothing of
     /// it, so it's counted once.
     #[test]
     fn a_runs_summary_counts_what_it_did_not_what_it_says() {
@@ -5706,9 +5707,10 @@ mod run_record_tests {
                 let _ = ask(agent, send("I wrote all 30 files."));
             }
             for n in 0..29 {
+                let ending = if n == 0 { "py" } else { "md" };
                 served(
                     hatchling_core::RoomResult::Wrote {
-                        path: format!("notes/{n}.md"),
+                        path: format!("notes/{n}.{ending}"),
                         bytes: 1,
                         replaced: false,
                     },
@@ -5744,6 +5746,7 @@ mod run_record_tests {
         let counted = hatchling_core::run_record::Did {
             files: 29,
             handed_over: 1,
+            unrun: 1,
             ..none
         };
         assert_eq!(said, [(helper.to_owned(), none), (run.to_owned(), counted)]);
