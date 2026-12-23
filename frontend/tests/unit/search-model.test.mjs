@@ -32,6 +32,13 @@ test('the one chosen stays listed while it’s found, in the place of the last o
         assert.deepEqual(listedResults(found, chosen), listedResults(found));
     assert.notEqual(resultKey(pushed), resultKey({ ...pushed, kind: 'goal' }), 'an id is one of its kind alone');
 });
+test('a chat found by its words says which message has them, the newest', () => {
+    const say = (id, text) => ({ id, chatId: 'main', kind: 'text', role: 'user', text, time: '' });
+    const found = query => searchWorkspace({ chats: [{ id: 'main', title: 'Main', archived: false }], messages: [say('m1', 'Green tea'), say('m2', 'Black tea'), say('m3', 'Coffee')], artifacts: [], goals: [], memory: [] }, query, ['main']);
+    assert.deepEqual([found('tea')[0].message, found('green')[0].message], ['m2', 'm1']);
+    // Found by its name, or not searched for at all, it opens where it was left.
+    assert.deepEqual([...found('main'), ...found('')].map(item => 'message' in item), [false, false]);
+});
 test('a search finds every match, for the list to choose from', () => {
     const memory = Array.from({ length: 70 }, (_, at) => ({ id: `m${at}`, kind: 'memory', title: 'Tea', body: 'Tea' }));
     assert.equal(searchWorkspace({ chats: [], messages: [], artifacts: [], goals: [], memory }, 'tea', []).length, 70);

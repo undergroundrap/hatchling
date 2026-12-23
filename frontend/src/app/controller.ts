@@ -32,7 +32,6 @@ import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
 import { ChatParts } from './chat-part.js';
 import { ChatPlaces } from './chat-place.js';
-import type { ChatBox } from './chat-place.js';
 import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
@@ -55,7 +54,7 @@ import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
-import { fitComposer, renderChat, writeOn } from '../features/chat/chat.js';
+import { fitComposer, growChat, renderChat, writeOn } from '../features/chat/chat.js';
 import { openActivity } from '../features/activity/activity.js';
 import { renderContextPanel } from '../features/context/panel.js';
 import { renderLibrary, createArtifactDialog } from '../features/library/library.js';
@@ -137,7 +136,10 @@ export class App implements AppContext {
     private dockNavigation: boolean | null = null;
     private readonly unsubscribe: () => void;
     private readonly chatPlaces = new ChatPlaces();
-    readonly chatParts = new ChatParts(chatId => this.chatPlaces.isAtEnd(`chat-${chatId}`));
+    /** The chat in sight is about to go to an end of it that isn't drawn: where it is now isn't looked at. */
+    private isLeaving = false;
+    private quietTimer = 0;
+    readonly chatParts = new ChatParts(chatId => this.chatPlaces.sight(`chat-${chatId}`));
     /** Tells when the chat in sight is given another size: a document beside it, a notice, another window. */
     private readonly chatSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.lookAtChat(); }) : null;
     private readonly drafts = new ComposerDrafts();
@@ -247,6 +249,8 @@ export class App implements AppContext {
         this.frame.cancel();
         this.saveComposer();
         this.delivery.sync();
+        // Which messages are drawn depends on where the owner is.
+        this.placeChat();
         if (this.ui.route === 'chat' && !this.state.chats.some(chat => chat.id === this.ui.chatId)) {
             const available = resolveChatId(this.state.chats, this.ui.chatId);
             if (available) {
@@ -346,8 +350,9 @@ export class App implements AppContext {
             backdrop.addEventListener('click', () => { this.ui.pageNavOpen = false; setChatNavigationOpen(this, false, true); });
             shell.append(backdrop);
         }
-        // Moved by the owner since it was last looked at, perhaps.
-        this.lookAtChat();
+        // Moved by the owner since it was last looked at, perhaps. This one is about to go: it needs no more messages.
+        this.placeChat();
+        const wasInChat = active instanceof HTMLElement && active.closest('.chat-scroll') !== null;
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
@@ -390,15 +395,16 @@ export class App implements AppContext {
             fitComposer(this.root);
             const box = chatBox(stream);
             this.showChatPlace(this.chatPlaces.draw(streamKey, box, this.said()));
-            this.drawMore(streamKey, box);
+            this.fillChat(stream, streamKey);
+            // What had the keyboard is far from what's read, and isn't drawn any more: it goes on from there.
+            if (wasInChat && document.activeElement === document.body)
+                this.focusRow(this.chatPlaces.sight(streamKey).top ?? this.messagesInSight().at(-1)?.id);
             stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
             this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => {
                 // The chat's end isn't drawn: there's no way to scroll there from here.
-                if (chatBox(stream).hasLater) {
-                    this.endOfChat();
-                    this.render();
-                }
+                if (chatBox(stream).hasLater)
+                    this.showEnd('later');
                 else
                     this.chatPlaces.go(streamKey);
             }, { capture: true });
@@ -672,29 +678,89 @@ export class App implements AppContext {
         this.chatParts.latest(this.ui.chatId);
     };
     showMessage = (id: string): HTMLElement | null => {
-        const row = (): HTMLElement | undefined => [...this.root.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.dataset['messageId'] === id);
         this.ui.shownMessage = id;
         this.chatParts.reach(this.ui.chatId, this.messagesInSight(), id);
         this.render();
-        return row() ?? null;
+        return this.messageRow(id) ?? null;
     };
     showMore = (way: 'earlier' | 'later'): void => {
-        this.chatParts[way](this.ui.chatId, this.messagesInSight());
-        this.frame.soon();
+        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const key = stream?.dataset['scroll'];
+        if (!stream || !key)
+            return;
+        this.placeChat();
+        const [first] = this.growChat(stream, key, way);
+        this.focusRow(first?.dataset['messageId'])?.scrollIntoView({ block: 'start', behavior: 'instant' });
     };
+    showEnd = (way: 'earlier' | 'later'): void => {
+        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const wasInChat = stream?.contains(document.activeElement) === true;
+        const all = this.messagesInSight();
+        const [end, key] = [way === 'earlier' ? all[0] : all.at(-1), stream?.dataset['scroll']];
+        if (!end || !key)
+            return;
+        if (way === 'later')
+            this.endOfChat();
+        else {
+            this.placeChat();
+            this.chatParts.reach(this.ui.chatId, all, end.id);
+            this.chatPlaces.start(key);
+        }
+        // Drawn with what the render below looks at: where the chat is now is no place to keep.
+        this.isLeaving = true;
+        this.render();
+        this.isLeaving = false;
+        if (wasInChat)
+            this.focusRow(end.id);
+    };
+    private messageRow(id: string | undefined): HTMLElement | undefined {
+        return [...this.root.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.dataset['messageId'] === id);
+    }
+    /** Takes the keyboard to the message `id`, where a page drawn anew leaves it, and moves nothing. */
+    private focusRow(id: string | undefined): HTMLElement | undefined {
+        const row = this.messageRow(id);
+        if (row && id !== undefined) {
+            this.ui.shownMessage = id;
+            row.tabIndex = -1;
+            row.focus({ preventScroll: true });
+        }
+        return row;
+    }
     private messagesInSight(): DeepReadonly<Message>[] {
         return this.state.messages.filter(message => message.chatId === this.ui.chatId);
     }
-    /** Near either end of what's drawn, or with less of it than fills the window twice, more messages are drawn before the owner is there. */
-    private drawMore(key: string, box: ChatBox): void {
+    /**
+     * Near either end of what's drawn, or with less of it than fills the window twice, more messages are drawn before
+     * the owner is there. Not past a button that has the keyboard: it would go out of sight.
+     */
+    private fillChat(stream: HTMLElement, key: string): void {
+        const box = chatBox(stream);
         const view = box.clientHeight;
         if (view === 0)
             return;
-        const isAtEnd = this.chatPlaces.isAtEnd(key) && !box.hasLater;
-        if (box.hasEarlier && (isAtEnd ? box.scrollHeight < 2 * view && this.chatParts.canFill(this.ui.chatId, this.messagesInSight()) : box.scrollTop <= view))
-            this.showMore('earlier');
-        else if (box.hasLater && box.scrollHeight - box.scrollTop - view <= view)
-            this.showMore('later');
+        const isFree = (way: 'earlier' | 'later'): boolean => document.activeElement?.id !== `chat-${way}`;
+        const next = (): 'earlier' | 'later' | null => {
+            if (box.hasEarlier && isFree('earlier') && (this.chatPlaces.sight(key).isAtEnd ? box.scrollHeight < 2 * view : box.scrollTop <= view))
+                return 'earlier';
+            return box.hasLater && isFree('later') && box.scrollHeight - box.scrollTop - view <= view ? 'later' : null;
+        };
+        // Each time there's less left to draw, so it ends.
+        let way = next();
+        while (way !== null && this.growChat(stream, key, way).length > 0)
+            way = next();
+    }
+    /** Adds messages to the chat that's there: what the owner sees, selects or has the keyboard on stays as it is. */
+    private growChat(stream: HTMLElement, key: string, way: 'earlier' | 'later'): HTMLElement[] {
+        const column = stream.querySelector<HTMLElement>('.chat-column');
+        if (!column)
+            return [];
+        // They aren't news, so a screen reader doesn't read them out.
+        stream.setAttribute('aria-live', 'off');
+        window.clearTimeout(this.quietTimer);
+        this.quietTimer = window.setTimeout(() => stream.setAttribute('aria-live', 'polite'), 1000);
+        const rows = growChat(this, column, way);
+        this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
+        return rows;
     }
     /** Lays a call that's on out for the width its page has, unless it's over what covers that. */
     private layCall(): void {
@@ -709,14 +775,19 @@ export class App implements AppContext {
     }
     /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
     private readonly lookAtChat = (): void => {
+        const stream = this.placeChat();
+        const key = stream?.dataset['scroll'];
+        if (stream && key)
+            this.fillChat(stream, key);
+    };
+    /** Keeps where the owner is in the chat in sight. */
+    private placeChat(): HTMLElement | null {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
         const key = stream?.dataset['scroll'];
-        if (stream && key) {
-            const box = chatBox(stream);
-            this.showChatPlace(this.chatPlaces.look(key, box));
-            this.drawMore(key, box);
-        }
-    };
+        if (stream && key && !this.isLeaving)
+            this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
+        return stream;
+    }
     /** Tells the words of the chat in sight from any it had before. */
     private said(): string {
         const all = this.messagesInSight();
@@ -834,6 +905,7 @@ export class App implements AppContext {
         this.delivery.dispose();
         this.approvals.dispose();
         this.frame.cancel();
+        window.clearTimeout(this.quietTimer);
         window.clearTimeout(this.pressTimer);
         window.removeEventListener('focus', this.onFocus);
         window.removeEventListener('pointerdown', this.pressed, true);

@@ -20,6 +20,7 @@ import { takeDrops } from './file-drop.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
 import { messageWords } from './code-block.js';
 import type { AppContext } from '../../app/context.js';
+import type { Part } from '../../app/chat-part.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
 import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
@@ -33,16 +34,20 @@ export function renderChat(ctx: AppContext): HTMLElement {
     if (!chat)
         return h('section', { class: 'chat-view' }, renderChatHeader(ctx, undefined), emptyState('chat', 'This conversation is not available.', 'Open Chats to choose an available conversation.'));
     const history = ctx.delivery.history(chat.id);
-    const messages = history.hasCache || history.phase === 'ready' ? ctx.state.messages.filter(message => message.chatId === chat.id) : [];
-    const pending = ctx.delivery.visibleEntries(chat.id);
-    const { earlier, drawn, later } = ctx.chatParts.of(chat.id, messages);
-    // What this conversation gave in replies it doesn't show, kept apart under none: at the chat's own top.
-    const elsewhere = chat.id === 'main' && messages.length > 0 && earlier === 0 ? givenElsewhere(ctx) : null;
-    const lastAnswer = messages.findLastIndex(message => message.role === 'agent');
-    const rows = drawn.map((message, at) => renderMessage(ctx, message, { next: messages[earlier + at + 1], isAnswered: lastAnswer > earlier + at }));
-    const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), earlier > 0 ? moreMessages(ctx, 'earlier') : null, elsewhere, ...rows, ...(later > 0 ? [moreMessages(ctx, 'later')] : pending.map(item => outboxRow(ctx, item))));
+    const messages = messagesOf(ctx, chat.id);
+    const part = ctx.chatParts.of(chat.id, messages);
+    const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), ...above(ctx, chat.id, part), ...messageRows(ctx, messages, part), ...below(ctx, chat.id, part));
     const stream = h('div', { class: `chat-scroll${messages.length === 0 ? ' has-history-state' : ''}`, 'data-scroll': `chat-${ctx.ui.chatId}`, role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite', 'aria-busy': history.phase === 'loading' }, column);
     scrolledByKeyboard(stream);
+    // The browser knows only the ends of what's drawn. A key for something else than the chat is left alone.
+    stream.addEventListener('keydown', event => {
+        const way = event.key === 'Home' ? 'earlier' : event.key === 'End' ? 'later' : null;
+        const isTyped = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]') !== null;
+        if (way === null || isTyped || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !column.querySelector(`:scope > .chat-more > #chat-${way}`))
+            return;
+        event.preventDefault();
+        ctx.showEnd(way);
+    });
     const connection = connectionBanner(ctx);
     const stale = historyNotice(ctx);
     const channel = chat.channelId ? connectorBanner(ctx, chat) : null;
@@ -67,11 +72,52 @@ export function renderChat(ctx: AppContext): HTMLElement {
     view.querySelector('.composer-area')?.append(jump);
     return view;
 }
+/** The chat's messages, all of them: none while its history isn't known. */
+function messagesOf(ctx: AppContext, chatId: string): readonly DeepReadonly<Message>[] {
+    const history = ctx.delivery.history(chatId);
+    return history.hasCache || history.phase === 'ready' ? ctx.state.messages.filter(message => message.chatId === chatId) : [];
+}
+type Drawn = Part<DeepReadonly<Message>>;
+/** The rows of a part of `messages`, which are all the chat's. */
+function messageRows(ctx: AppContext, messages: readonly DeepReadonly<Message>[], { earlier, drawn }: Drawn): HTMLElement[] {
+    const lastAnswer = messages.findLastIndex(message => message.role === 'agent');
+    return drawn.map((message, at) => renderMessage(ctx, message, { next: messages[earlier + at + 1], isAnswered: lastAnswer > earlier + at }));
+}
+/** What's above a part's rows: the way to earlier messages, or, at the chat's own top, what it gave in replies it doesn't show, kept apart under none. */
+function above(ctx: AppContext, chatId: string, { earlier, drawn }: Drawn): HTMLElement[] {
+    if (earlier > 0)
+        return [moreMessages(ctx, 'earlier')];
+    const elsewhere = chatId === 'main' && drawn.length > 0 ? givenElsewhere(ctx) : null;
+    return elsewhere ? [elsewhere] : [];
+}
+/** What's below a part's rows: the way to later messages, or, at the chat's own end, what waits to be sent. */
+function below(ctx: AppContext, chatId: string, { later }: Drawn): HTMLElement[] {
+    return later > 0 ? [moreMessages(ctx, 'later')] : ctx.delivery.visibleEntries(chatId).map(item => outboxRow(ctx, item));
+}
+/** Adds the next messages to the chat drawn in `column`, and touches nothing that's there. Returns their rows. */
+export function growChat(ctx: AppContext, column: HTMLElement, way: 'earlier' | 'later'): HTMLElement[] {
+    const { chatId } = ctx.ui;
+    const more = column.querySelector(`:scope > .chat-more > #chat-${way}`)?.parentElement;
+    const messages = messagesOf(ctx, chatId);
+    const part = more ? ctx.chatParts.more(chatId, messages, way) : null;
+    if (!more || !part)
+        return [];
+    const rows = messageRows(ctx, messages, part);
+    if (way === 'earlier') {
+        more.after(...rows);
+        if (part.earlier === 0)
+            more.replaceWith(...above(ctx, chatId, part));
+    }
+    else {
+        more.before(...rows);
+        if (part.later === 0)
+            more.replaceWith(...below(ctx, chatId, part));
+    }
+    return rows;
+}
 /** The way to messages further up or down for who doesn't scroll: they're drawn as the owner nears them. */
 function moreMessages(ctx: AppContext, way: 'earlier' | 'later'): HTMLElement {
-    const more = button(`Show ${way} messages`, () => ctx.showMore(way), { id: `chat-${way}`, variant: 'ghost' });
-    more.dataset['focusNext'] = 'main';
-    return h('div', { class: 'chat-more' }, more);
+    return h('div', { class: 'chat-more' }, button(`Show ${way} messages`, () => ctx.showMore(way), { id: `chat-${way}`, variant: 'ghost' }));
 }
 /** What a message's row says of what came after it: the next message, and whether the agent has said anything since. */
 interface After {

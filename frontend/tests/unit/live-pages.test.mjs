@@ -43,7 +43,13 @@ class FakeElement extends FakeNode {
     addEventListener(name, run) { this.listeners.set(name, [...this.listeners.get(name) ?? [], run]); }
     removeEventListener() { }
     replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
-    replaceWith() { }
+    replaceWith(...nodes) {
+        const around = this.parentElement;
+        if (!around)
+            return;
+        this.before(...nodes);
+        around.childNodes.splice(around.childNodes.indexOf(this), 1);
+    }
     insertBefore(node, before) {
         this.append(node);
         if (before !== null)
@@ -57,7 +63,12 @@ class FakeElement extends FakeNode {
         around.append(...nodes);
         around.childNodes.push(...after);
     }
-    after() { }
+    after(...nodes) {
+        const around = this.parentElement;
+        const rest = around.childNodes.splice(around.childNodes.indexOf(this) + 1);
+        around.append(...nodes);
+        around.childNodes.push(...rest);
+    }
     remove() { }
     select() { }
     setSelectionRange() { }
@@ -73,7 +84,8 @@ class FakeElement extends FakeNode {
     get firstElementChild() { return this.children[0] ?? null; }
     get lastElementChild() { return this.children.at(-1) ?? null; }
     querySelectorAll(selector) {
-        const wanted = selector.split(',').map(one => /^([a-z0-9]*)(?:#([\w-]+))?((?:\.[\w-]+)*)$/u.exec(one.trim()));
+        // A column's own children, by the last thing asked of them: nothing deeper looks like one.
+        const wanted = selector.replace(/^:scope > (?:\.[\w-]+ > )?/u, '').split(',').map(one => /^([a-z0-9]*)(?:#([\w-]+))?((?:\.[\w-]+)*)$/u.exec(one.trim()));
         return elements(this).filter(element => element !== this && wanted.some(one => one && (!one[1] || element.tagName === one[1]) && (!one[2] || element.getAttribute('id') === one[2])
             && one[3].split('.').filter(Boolean).every(name => ` ${element.getAttribute('class') ?? ''} `.includes(` ${name} `))));
     }
@@ -115,6 +127,7 @@ const { LiveAdapter } = await load('adapters/live/adapter');
 const { SAMPLE_WELCOME } = await load('adapters/live/fixtures');
 const { ChatParts } = await import('../../dist/app/app/chat-part.js');
 const { ChatDelivery } = await load('features/chat/delivery');
+const { growChat } = await load('features/chat/chat');
 const { ApprovalReview } = await load('features/approvals/review');
 /** The words with a link in every form one is written, known by their number. */
 let serial = 0;
@@ -271,9 +284,9 @@ function contextOf(adapter) {
     };
     for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention', 'happenings'])
         ctx[port] = adapter[port];
-    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'showMore', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
+    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'showMore', 'showEnd', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
         ctx[nothing] = () => { };
-    ctx.chatParts = new ChatParts(() => true);
+    ctx.chatParts = new ChatParts(() => ({ isAtEnd: true, top: null }));
     ctx.showMessage = () => null;
     ctx.delivery = new ChatDelivery(adapter, () => { }, undefined, () => { });
     ctx.approvals = new ApprovalReview(adapter.taskApprovals, () => { }, undefined, () => { });
@@ -375,7 +388,7 @@ test('a long chat has its latest part drawn, and the rows of a redraw don\'t gro
     assert.deepEqual([short.rows.length, short.more], [39, false]);
     // The last one is the owner's, and nothing was said since.
     assert.deepEqual(short.sent, ['own-38']);
-    ctx.chatParts = new ChatParts(() => true);
+    ctx.chatParts = new ChatParts(() => ({ isAtEnd: true, top: null }));
     const long = chat(1500);
     assert.deepEqual([long.rows.length, long.more, long.made <= 40, long.rows.at(-1).getAttribute('data-message-id')], [40, true, true, 'said-1499']);
     assert.deepEqual(long.sent, []);
@@ -418,6 +431,47 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     const row = elements(PAGES.chat(ctx)).find(element => element.getAttribute('data-message-id') === given.id);
     assert.match(row.getAttribute('class'), /^message-row user /u);
     assert.ok(row.querySelector('.given-in'));
+});
+test('more of a long chat is added to what is there, and nothing that is there is touched', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const [one] = ctx.state.messages.filter(message => message.kind === 'text');
+    const messages = Array.from({ length: 100 }, (_, at) => ({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}` }));
+    Object.defineProperty(ctx, 'state', { value: { ...ctx.state, messages } });
+    let [waiting, asked] = [[], []];
+    ctx.delivery.visibleEntries = () => waiting;
+    ctx.showMore = way => asked.push(way);
+    ctx.showEnd = way => asked.push(`end ${way}`);
+    ctx.chatParts.reach('main', messages, 'long-50');
+    const page = PAGES.chat(ctx);
+    const column = page.querySelector('.chat-column'), stream = page.querySelector('.chat-scroll');
+    const ids = () => column.children.map(row => row.getAttribute('data-message-id') ?? row.querySelector('button')?.id ?? row.getAttribute('data-outbox-id') ?? row.getAttribute('data-chat-part'));
+    const named = (from, to) => messages.slice(from, to).map(message => message.id);
+    assert.deepEqual(ids(), ['chat-earlier', ...named(30, 70), 'chat-later']);
+    for (const way of ['earlier', 'later'])
+        await press(page.querySelector(`#chat-${way}`));
+    const key = (name, more = {}) => {
+        let isTaken = false;
+        for (const run of stream.listeners.get('keydown'))
+            run({ key: name, target: stream, defaultPrevented: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() { isTaken = true; }, ...more });
+        return isTaken;
+    };
+    assert.deepEqual([key('Home'), key('End'), key('PageUp'), key('Home', { ctrlKey: true }), key('End', { shiftKey: true }), key('End', { defaultPrevented: true })], [true, true, false, false, false, false]);
+    assert.deepEqual(asked, ['earlier', 'later', 'end earlier', 'end later']);
+    const there = [...column.children];
+    assert.deepEqual(growChat(ctx, column, 'earlier').map(row => row.getAttribute('data-message-id')), named(0, 30));
+    assert.deepEqual(ids().filter(id => id.startsWith('long-')), named(0, 70), 'no way further up is left');
+    assert.ok(!ids().includes('chat-earlier') && !key('Home'), 'the browser knows the chat\'s own top');
+    waiting = [{ id: 'unsent-1', batchId: 'unsent-1', command: { type: 'chat.send', chatId: 'main', text: 'Not sent yet' }, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0 }];
+    assert.deepEqual(growChat(ctx, column, 'later').map(row => row.getAttribute('data-message-id')), named(70, 100));
+    assert.deepEqual([ids().filter(id => id.startsWith('long-')), ids().includes('chat-later'), ids().at(-1)], [named(0, 100), false, waiting[0].id], 'what waits to be sent comes after the last');
+    assert.ok(there.slice(1, -1).every(row => column.childNodes.includes(row)), 'the rows are the same ones');
+    assert.deepEqual([growChat(ctx, column, 'later'), growChat(ctx, column, 'earlier')], [[], []]);
+    // What a row says of what came after it is of the chat, not of the part.
+    const receipts = new Set(['long-98', 'long-38']);
+    ctx.delivery.receipt = id => receipts.has(id);
+    ctx.chatParts.reach('main', messages, 'long-20');
+    assert.equal(elements(PAGES.chat(ctx)).filter(element => element.getAttribute('aria-label') === 'Message sent').length, 0, 'the last answer is further down');
 });
 test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
     const { adapter, event } = await live();

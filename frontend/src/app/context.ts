@@ -127,8 +127,10 @@ export interface AppContext {
     readonly chatParts: ChatParts;
     /** The row of the message `id` in the chat in sight, which can take the keyboard: drawn if it wasn't, none when the chat doesn't have it. */
     showMessage(id: string): HTMLElement | null;
-    /** Draws more of the chat in sight, further up or down. */
+    /** Draws more of the chat in sight, further up or down, and takes the keyboard to the first of it. */
     showMore(way: 'earlier' | 'later'): void;
+    /** Goes to the first message of the chat in sight, or to its latest, neither of which is drawn. */
+    showEnd(way: 'earlier' | 'later'): void;
     openSettings(tab?: string): void;
     openArtifact(id: string): void;
     openMemoryDocument(id: string): void;

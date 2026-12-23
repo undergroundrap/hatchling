@@ -1,3 +1,4 @@
+import type { Sight } from './chat-part.js';
 /** A character of a chat, which the chat drawn anew has too: the message it's in, and how many come before it there. */
 export interface Words {
     readonly message: string;
@@ -122,8 +123,10 @@ export class ChatPlaces {
             Object.assign(place, { atEnd: left(box) < 2, near: left(box) < NEAR, looking: undefined });
         else if (place.looking)
             place.looking = { ...place.looking, ids: open, shown: place.looking.shown || open.some(id => box.look(id) === 'shown') };
-        // Drawn only as far as an old message, it isn't at its end any more, nor taken along by new words.
-        if (box.hasLater && (place.atEnd || place.near))
+        // Drawn only as far as an old message, it isn't at its end any more, nor taken along by new words. With another part
+        // of it drawn than the one with those words, what's in sight now is what stays, whatever is added above it.
+        const isElsewhere = (box.hasEarlier || box.hasLater) && !place.atEnd && place.held !== null && box.find(place.held) === null;
+        if (isElsewhere || (box.hasLater && (place.atEnd || place.near)))
             return this.leave(key, box, place.looking);
         place.seen = measured(box);
         return this.isNear(place, box);
@@ -145,10 +148,16 @@ export class ChatPlaces {
         if (place)
             Object.assign(place, { atEnd: true, near: true, going: true, looking: undefined });
     }
-    /** Whether the chat `key` was left at its end, as one nobody has seen yet is. */
-    isAtEnd(key: string): boolean {
+    /** The owner asked for the first message of `key`, which isn't drawn yet: what's drawn next is another part, and its top is the chat's. */
+    start(key: string): void {
         const place = this.places.get(key);
-        return place === undefined || (place.atEnd && !place.looking);
+        if (place)
+            Object.assign(place, { top: 0, held: null, atEnd: false, near: false, going: false, looking: undefined, seen: { ...place.seen, hasLater: true } });
+    }
+    /** Where the owner is in the chat `key`: at its end, as in one nobody has seen yet, or at the message at the top of what they see. */
+    sight(key: string): Sight {
+        const place = this.places.get(key);
+        return { isAtEnd: place === undefined || (place.atEnd && !place.looking), top: place?.held?.message ?? null };
     }
     private isNear(place: Place, box: ChatBox): boolean {
         return !box.hasLater && (place.near || left(box) < NEAR);

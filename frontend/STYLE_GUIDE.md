@@ -168,7 +168,9 @@ Fast operations are never forced to wait for a skeleton. Non-demo content-operat
 
 ### A long chat
 
-Only a part of a chat is drawn (#1407): its last 40 messages as it opens, 40 more as the owner nears either end of what's drawn, and never over 160. `src/app/chat-part.ts` owns which, `src/app/chat-place.ts` what stays in sight. So nothing may look a message up in the page alone: `ctx.showMessage(id)` draws the part it's in and returns its row, and the chat's messages are in `ctx.state`, all of them. "Show earlier messages" and "Show later messages" are for the keyboard and a screen reader; scrolling does the same without a press. The end of what's drawn isn't the chat's end while later messages are left out: the way to the latest stays, and new words don't pull the owner down.
+Only a part of a chat is drawn (#1407): its last 40 messages as it opens, and 40 more each time the owner nears either end of what's drawn. Those are added to the chat that's there (`growChat`), so what's being read, selected, dragged or has the keyboard stays the same element; never draw the page anew because the owner scrolled. What's far away goes the next time the page is drawn anew for another reason: then at most 160 messages stay, or as many as a very tall window needs. `src/app/chat-part.ts` owns which, `src/app/chat-place.ts` what stays in sight.
+
+So nothing may look a message up in the page alone: `ctx.showMessage(id)` draws the part it's in and returns its row, and the chat's messages are in `ctx.state`, all of them. "Show earlier messages" and "Show later messages" are for the keyboard and a screen reader, and take the keyboard to the first message they add; scrolling does the same without a press. Messages added this way aren't news: the log is quiet while they come. The end of what's drawn isn't the chat's end while later messages are left out: the way to the latest stays, and new words don't pull the owner down.
 
 ### The chat's working line
 

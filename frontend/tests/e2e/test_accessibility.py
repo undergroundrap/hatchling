@@ -388,18 +388,21 @@ class AccessibilityTests(unittest.TestCase):
     def ask(self, scenario, chat='reference'):
         self.page.evaluate('([scenario, chat]) => { window.__app.approvals.port.preview(scenario, chat); window.__app.render(); }', [scenario, chat])
 
-    def test_183_a_long_chat_draws_only_what_is_near_and_holds_its_place(self):
-        # A redraw made every message anew: 3.3 seconds for 1,500 of them (#1407).
+    def long_chat(self, repeat='8 + at % 40'):
         self.open()
-        self.page.evaluate("""() => {
+        self.page.evaluate("""repeat => {
             const app = window.__app, all = app.adapter.state.messages, one = all.find(message => message.kind === 'text');
+            const times = Function('at', `return ${repeat}`);
             app.navigate('chat', 'main');
             for (let at = 0; at < 600; at += 1)
-                all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(8 + at % 40) });
+                all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(times(at)) });
             app.render();
-        }""")
-        rows = self.page.locator('[data-message-id]')
-        stream = self.page.locator('.chat-scroll')
+        }""", repeat)
+        return self.page.locator('[data-message-id]'), self.page.locator('.chat-scroll')
+
+    def test_183_a_long_chat_draws_only_what_is_near_and_holds_its_place(self):
+        # A redraw made every message anew: 3.3 seconds for 1,500 of them (#1407).
+        rows, stream = self.long_chat()
         expect(rows).to_have_count(40)
         self.assertLess(stream.evaluate('box => box.scrollHeight - box.scrollTop - box.clientHeight'), 2)
         # An old one, reached: up from there and down to the end, what's in sight moves by what was scrolled and by nothing else.
@@ -408,7 +411,8 @@ class AccessibilityTests(unittest.TestCase):
         walked = self.page.evaluate("""async () => {
             const box = () => document.querySelector('.chat-scroll'), all = () => [...document.querySelectorAll('[data-message-id]')];
             const drawn = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
-            let most = 0, worst = 0;
+            let worst = 0;
+            const same = box();
             const walk = async (way, until) => {
                 for (let step = 0; step < 400 && document.querySelector(until); step += 1) {
                     const before = box().scrollTop, top = box().getBoundingClientRect().top, row = all().find(item => item.getBoundingClientRect().bottom > top + 200), was = row.getBoundingClientRect().top;
@@ -417,29 +421,98 @@ class AccessibilityTests(unittest.TestCase):
                     await drawn();
                     const now = all().find(item => item.dataset.messageId === row.dataset.messageId);
                     worst = Math.max(worst, now ? Math.abs(now.getBoundingClientRect().top - was + went) : Infinity);
-                    most = Math.max(most, all().length);
                 }
             };
             await drawn();
             await walk(-1, '#chat-earlier');
             const first = all()[0].dataset.messageId;
             await walk(1, '#chat-later');
-            return { most, worst, first, isFirst: first === window.__app.state.messages.find(message => message.chatId === 'main').id, last: all().at(-1).dataset.messageId };
+            // Drawn anew, what's far from here goes, and what's here stays.
+            const isSame = same === box(), was = all().at(-1).getBoundingClientRect().top;
+            window.__app.render();
+            return { isSame, most: all().length, moved: Math.abs(all().at(-1).getBoundingClientRect().top - was), worst, first, isFirst: first === window.__app.state.messages.find(message => message.chatId === 'main').id, last: all().at(-1).dataset.messageId };
         }""")
         self.assertLessEqual(walked['most'], 160)
         self.assertLess(walked['worst'], 2)
+        self.assertLess(walked['moved'], 2)
+        self.assertTrue(walked['isSame'], 'more is added to the chat that is there')
         self.assertEqual((walked['isFirst'], walked['last']), (True, 'long-599'))
         # From far up, the way to the latest draws them.
         self.page.evaluate("() => window.__app.showMessage('long-10').scrollIntoView({ block: 'center', behavior: 'instant' })")
         self.page.locator('.jump-to-latest').click()
         self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.scrollHeight - box.scrollTop - box.clientHeight < 2 && !document.querySelector('#chat-later'); }")
         expect(rows).to_have_count(40)
-        # Without scrolling: a button, that keeps the keyboard.
+        # Without scrolling: a button, which stays in sight while it has the keyboard, and takes it to the first of what comes.
         more = self.page.locator('#chat-earlier')
         more.focus()
+        self.page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        expect(rows).to_have_count(40)
+        expect(more).to_be_in_viewport()
         self.page.keyboard.press('Enter')
-        expect(rows).to_have_count(80)
-        expect(more).to_be_focused()
+        first = self.page.locator('[data-message-id="long-520"]')
+        expect(first).to_be_focused()
+        expect(first).to_be_in_viewport()
+        # And the keys for either end of the chat, not of what's drawn of it.
+        self.page.keyboard.press('Home')
+        self.assertEqual(stream.evaluate('box => box.scrollTop'), 0)
+        expect(rows.first).to_be_focused()
+        expect(self.page.locator('#chat-earlier')).to_have_count(0)
+        self.page.keyboard.press('End')
+        expect(self.page.locator('[data-message-id="long-599"]')).to_be_focused()
+        expect(self.page.locator('.jump-to-latest')).to_be_hidden()
+
+    def test_184_what_the_owner_does_in_a_long_chat_outlasts_more_of_it(self):
+        rows, stream = self.long_chat()
+        # Words selected stay selected as more is added above them.
+        self.page.evaluate("() => getSelection().selectAllChildren([...document.querySelectorAll('.bubble')].at(-2))")
+        said = self.page.evaluate('() => getSelection().toString()')
+        self.assertTrue(said.startswith('Message 59'))
+        stream.hover()
+        while rows.count() < 120:
+            self.page.mouse.wheel(0, -900)
+            self.page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        self.assertEqual(self.page.evaluate('() => getSelection().toString()'), said)
+        # Left a little above its end, it doesn't grow with all that's said, nor is anything moved.
+        self.page.locator('.jump-to-latest').click()
+        self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.scrollHeight - box.scrollTop - box.clientHeight < 2; }")
+        kept = self.page.evaluate("""() => {
+            const app = window.__app, all = app.adapter.state.messages, box = () => document.querySelector('.chat-scroll');
+            box().scrollTop -= 300;
+            app.render();
+            const seen = [...document.querySelectorAll('[data-message-id]')].find(row => row.getBoundingClientRect().bottom > box().getBoundingClientRect().top + 100), was = seen.getBoundingClientRect().top;
+            for (let at = 600; at < 1200; at += 1)
+                all.push({ ...all.at(-1), id: `long-${at}` });
+            app.render();
+            app.render();
+            const now = document.querySelector(`[data-message-id="${seen.dataset.messageId}"]`);
+            return [document.querySelectorAll('[data-message-id]').length, Math.abs(now.getBoundingClientRect().top - was)];
+        }""")
+        self.assertLessEqual(kept[0], 160)
+        self.assertLess(kept[1], 2)
+        # What Search finds far up is shown, and has the keyboard.
+        self.page.evaluate("() => { window.__app.adapter.state.messages.find(message => message.id === 'long-77').text = 'The zanzibar one'; window.__app.openSearch(); }")
+        self.page.locator('#workspace-search').fill('zanzibar')
+        self.page.locator('.search-results [role="option"]').first.click()
+        found = self.page.locator('[data-message-id="long-77"]')
+        expect(found).to_be_focused()
+        expect(found).to_be_in_viewport()
+
+    def test_185_a_very_tall_window_is_filled_and_settles(self):
+        # Each redraw cut one end to draw the other, for ever.
+        self.page.set_viewport_size({'width': 1280, 'height': 4700})
+        rows, stream = self.long_chat('1')
+        self.assertGreaterEqual(stream.evaluate('box => box.scrollHeight / box.clientHeight'), 1.9)
+        drawn = self.page.evaluate("""async () => {
+            window.__app.showMessage('long-300').scrollIntoView({ block: 'center', behavior: 'instant' });
+            const counts = [];
+            for (let frame = 0; frame < 20; frame += 1) {
+                await new Promise(done => requestAnimationFrame(done));
+                counts.push(document.querySelectorAll('[data-message-id]').length);
+            }
+            return counts;
+        }""")
+        self.assertEqual(len(set(drawn[10:])), 1, drawn)
+        expect(self.page.locator('[data-message-id="long-300"]')).to_be_in_viewport()
 
     def test_a_chat_is_answered(self):
         self.open()
