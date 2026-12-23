@@ -250,6 +250,10 @@ STATES = {
     'connected, general, chosen and not applied': GENERAL + "app.openSettings('general'); choose('field-model', 'qwen3.5:9b'); choose('field-reasoning', 'high'); choose('field-away-after', 'never');",
     'connected, general, none of it may be read': GENERAL + "refuse('may-not'); app.openSettings('general');",
     'connected, general, no model yet': GENERAL + "general.model = { kind: 'read', model: { ...served, endpoint: null, configured: null, servers: [], available: null } }; app.openSettings('general');",
+    'connected, general, no model yet, and others set up': GENERAL + "general.model = { kind: 'read', model: { ...served, endpoint: null, configured: null, available: null, size: null, servers: [{ label: 'first', endpoint: null, name: null }, served.servers[1]] } }; app.openSettings('general');",
+    # Back to a long name with nowhere to break, one chosen from the list, and one to switch to: longer than the card is wide.
+    'connected, general, long names': GENERAL + "const long = 'hf.co/some_organisation_with_a_long_name/AnExtremelyLongModelNameWithNowhereToBreakIt_Instruct_GGUF:Q4_K_M'; general.model = { kind: 'read', model: { ...served, configured: long, chosen: long.replace('Q4', 'Q8'), available: [long, long.replace('Q4', 'Q8')], reasoningChosen: 'high', servers: [served.servers[0], { ...served.servers[1], name: long }] } }; app.openSettings('general');",
+    'connected, general, security keys, not read': GENERAL + "refuse('could-not'); app.openSettings('general'); document.querySelector('#open-vault-keys').click();",
     'connected, general, not connected any more': GENERAL + LOST + "app.openSettings('general');",
     'connected, general, never read and not connected': GENERAL + LOST + "refuse(undefined); app.openSettings('general');",
     **{f'connected, general, {name}': GENERAL + f"app.openSettings('general'); document.querySelector('#{row}').click();" for name, row in (('adding a model', 'open-add-model'), ('security keys', 'open-vault-keys'), ('usage and limits', 'open-usage'))},
@@ -1428,14 +1432,109 @@ class AccessibilityTests(unittest.TestCase):
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('#retry-general-0') === null && document.querySelector('.settings-pane').textContent.includes('Reading your model')")
         self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'settings-pane')
-        # What the owner is writing isn't drawn over, and the change shows once they're done.
+        # What the owner is writing stays, with the keyboard where it was in it, as the page shows what changed around it.
         self.reach('connected, general, usage and limits')
         self.page.locator('#field-daily').fill('750K')
-        self.page.evaluate("() => { window.__general.model = { kind: 'unread' }; void window.__app.run({ type: 'settings.telemetry', value: false }, true); }")
-        self.page.wait_for_timeout(100)
-        self.assertEqual(self.page.locator('#field-daily').input_value(), '750K')
+        self.page.evaluate("""() => {
+            const { usage } = window.__general.usage;
+            document.querySelector('#field-daily').setSelectionRange(1, 2);
+            window.__general.usage = { kind: 'read', usage: { ...usage, limits: { ...usage.limits, daily: 3000, monthly: 9000000 } } };
+            window.__general.model = { kind: 'unread' };
+            void window.__app.run({ type: 'settings.telemetry', value: false }, true);
+        }""")
+        self.page.wait_for_function("() => document.querySelector('#field-monthly').value === '9M'")
+        self.assertEqual(self.page.evaluate("() => { const field = document.activeElement; return [field.id, field.value, field.selectionStart, field.selectionEnd]; }"), ['field-daily', '750K', 1, 2])
         self.page.locator('.settings-back').click()
         self.page.wait_for_function("() => document.querySelector('.settings-pane').textContent.includes('Reading your model')")
+
+    def test_general_shows_what_is_changed_elsewhere(self):
+        """Another window or a terminal changes the model's server, the pause and the vault: each is shown as it's read, and a choice made for the old server isn't kept for the new one."""
+        changed = """() => {
+            const general = window.__general, { model } = general.model, { setup } = general.setup;
+            general.model = { kind: 'read', model: { ...model, endpoint: 'https://openrouter.ai/api/v1', server: 'other', configured: 'z-ai/glm-5.4', available: null, size: null } };
+            general.setup = { kind: 'read', setup: { ...setup, away: 'never', tier: 'hardware_key', keys: 2, codes: 0 } };
+            void window.__app.run({ type: 'settings.telemetry', value: false }, true);
+        }"""
+        said = "() => document.querySelector('.settings-pane').textContent"
+        self.open(1280, 900)
+        self.reach('connected, general, chosen and not applied')
+        self.assertIn('your words stay here', self.page.evaluate(said))
+        self.page.locator('#field-model').focus()
+        self.page.evaluate(changed)
+        self.page.wait_for_function("() => document.querySelector('#model-address > summary').textContent.startsWith('OpenRouter')")
+        self.assertNotIn('your words stay here', self.page.evaluate(said))
+        self.assertIn('2 security keys open your vault, and no backup codes are left.', self.page.evaluate(said))
+        self.assertEqual(self.page.evaluate("() => ['field-model', 'field-reasoning', 'field-away-after'].map(id => document.getElementById(id).value)"), ['z-ai/glm-5.4', 'provider-default', 'never'])
+        self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'field-model')
+        # A change comes in under a button held down: the press still does what it said.
+        self.reach('connected, general, all of it read')
+        self.page.locator('#open-usage').scroll_into_view_if_needed()
+        box = self.page.locator('#open-usage').bounding_box()
+        self.page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        self.page.mouse.down()
+        self.page.evaluate("() => { window.__was = document.querySelector('.settings-pane'); }")
+        self.page.evaluate(changed)
+        self.page.wait_for_timeout(100)
+        self.assertTrue(self.page.evaluate("() => document.querySelector('.settings-pane') === window.__was"))
+        self.page.mouse.up()
+        self.page.wait_for_function("() => document.querySelector('.settings-pane').dataset.detail === 'usage'")
+        # And under a list that's open: it isn't shut in the owner's hands, and what changed is shown after.
+        self.reach('connected, general, all of it read')
+        self.page.locator('#field-model').click()
+        self.page.wait_for_function("() => document.querySelector('#field-model').matches(':open')")
+        self.page.evaluate("() => { window.__was = document.querySelector('.settings-pane'); }")
+        self.page.evaluate(changed)
+        self.page.wait_for_timeout(1200)
+        self.assertTrue(self.page.evaluate("() => document.querySelector('.settings-pane') === window.__was"))
+        # It shuts at a press elsewhere.
+        heading = self.page.locator('#general-model').bounding_box()
+        self.page.mouse.click(heading['x'] + 10, heading['y'] + heading['height'] / 2)
+        self.page.wait_for_function("() => document.querySelector('#model-address > summary').textContent.startsWith('OpenRouter')")
+
+    def test_a_choice_for_a_server_that_changed_is_not_sent(self):
+        self.open(1280, 900)
+        self.reach('connected, general, chosen and not applied')
+        # The page hasn't been told: only the reading before it's sent says so.
+        self.page.evaluate("""() => {
+            const general = window.__general;
+            window.__app.adapter.model.refresh = async () => { general.model = { kind: 'read', model: { ...general.model.model, endpoint: 'https://openrouter.ai/api/v1', server: 'other' } }; };
+            document.querySelector('#use-this-model').focus();
+        }""")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#model-address > summary').textContent.startsWith('OpenRouter')")
+        self.assertIn('Nothing was sent: the model or its server was changed somewhere else.', self.page.locator('.toast').last.text_content())
+        self.assertEqual(self.page.evaluate("() => window.__asked.filter(each => each === 'qwen3.5:9b')"), [])
+        self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'use-this-model')
+
+    def test_the_keyboard_stays_near_a_field_that_goes(self):
+        self.open(1280, 900)
+        for field, near in (('field-model', 'general-model'), ('field-away-after', 'general-pause'), ('open-vault-keys', 'open-vault-keys')):
+            self.reach('connected, general, all of it read')
+            self.page.locator(f'#{field}').focus()
+            self.page.evaluate("() => { const failed = { kind: 'failed', detail: 'No.', refused: 'could-not' }; Object.assign(window.__general, { model: failed, setup: failed }); void window.__app.run({ type: 'settings.telemetry', value: false }, true); }")
+            self.page.wait_for_function("() => document.querySelector('#field-model') === null")
+            self.assertEqual(self.page.evaluate('() => document.activeElement.id'), near)
+        # In a place of General's, which has no sections, it's the page.
+        self.reach('connected, general, usage and limits')
+        self.page.locator('#field-daily').focus()
+        self.page.evaluate("() => { window.__general.usage = { kind: 'failed', detail: 'No.', refused: 'could-not' }; void window.__app.run({ type: 'settings.telemetry', value: false }, true); }")
+        self.page.wait_for_function("() => document.querySelector('#field-daily') === null")
+        self.assertEqual(self.page.evaluate('() => document.activeElement.id'), 'settings-pane')
+
+    def test_long_model_names_fit_in_general(self):
+        for width, height in ((1280, 900), (820, 900), (390, 812)):
+            self.open(width, height)
+            self.reach('connected, general, long names', width > 800)
+            # Nothing runs off the card, and the note beside the buttons keeps a width to be read at.
+            self.assertEqual(self.page.evaluate("""() => {
+                const pane = document.querySelector('.settings-pane'), card = document.querySelector('.model-group').getBoundingClientRect();
+                return [pane.scrollWidth - pane.clientWidth, [...document.querySelectorAll('.model-group *')].filter(node => node.checkVisibility() && node.getBoundingClientRect().right > card.right).map(node => node.textContent),
+                    [...document.querySelectorAll('.model-hint')].filter(node => node.getBoundingClientRect().width < 200).map(node => node.textContent)];
+            }"""), [0, [], []], width)
+            # Names can differ only at their end: the open list shows them whole.
+            self.page.locator('#field-model').click()
+            self.page.wait_for_function("() => document.querySelector('#field-model').matches(':open')")
+            self.assertEqual(self.page.evaluate("() => [...document.querySelectorAll('#field-model option')].filter(node => { const box = node.getBoundingClientRect(); return box.width === 0 || box.left < 0 || box.right > innerWidth || node.scrollWidth > node.clientWidth; }).length"), 0, width)
 
     def test_a_choice_in_general_waits_for_its_button(self):
         about = """id => { const button = document.getElementById(id), box = button.getBoundingClientRect(), look = getComputedStyle(button); return { quiet: button.ariaDisabled === 'true', said: button.ariaDescription, box: [box.width, box.height], filled: look.backgroundColor }; }"""
@@ -1496,7 +1595,7 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_general_on_a_phone_is_for_fingers(self):
         self.open(390, 812)
-        for state in ('all of it read', 'what a level and being away mean', 'chosen and not applied', 'none of it may be read', 'no model yet', 'not connected any more', 'adding a model', 'security keys', 'usage and limits'):
+        for state in ('all of it read', 'what a level and being away mean', 'chosen and not applied', 'none of it may be read', 'no model yet', 'no model yet, and others set up', 'long names', 'not connected any more', 'adding a model', 'security keys', 'security keys, not read', 'usage and limits'):
             self.reach(f'connected, general, {state}', False)
             self.assertEqual(self.page.evaluate(SMALL), [], state)
             self.assertEqual(self.page.evaluate("() => { const pane = document.querySelector('.settings-pane'); return [pane.scrollWidth - pane.clientWidth, document.documentElement.scrollWidth - innerWidth]; }"), [0, 0], state)

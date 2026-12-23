@@ -85,6 +85,8 @@ test('a listed schedule is read back in words, its own text only when the owner 
     assert.equal(grantsInWords([]), 'May do nothing beyond answering');
     assert.equal(grantsInWords([{ grant: 'channel-send', channel: 'feed' }]), 'May post on your Feed page');
     assert.equal(grantsInWords([LOCAL, MODEL, { grant: 'channel-send', channel: 'signal' }, { grant: 'vault', action: 'fetch', name: 'api-key' }, { grant: 'memory', scope: 'user', action: 'recall' }, { grant: 'goals', action: 'query-goals' }]), 'May post in this chat, reach localhost:11434, post on signal, fetch the secret api-key, recall things about you, read your goals');
+    const site = destination => grantsInWords([{ grant: 'egress', destination }]);
+    assert.deepEqual([site('shop.example:443'), site('shop.example:8443')], ['May reach shop.example', 'May reach shop.example:8443'], 'https\'s own port goes without saying');
     // A store's grants read as one phrase: the install's own, in full.
     const memory = action => ({ grant: 'memory', scope: 'user', action });
     const goals = action => ({ grant: 'goals', action });

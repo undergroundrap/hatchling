@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LiveSetup, roomDiskOf, setupOf } from '../../dist/app/adapters/live/setup.js';
-import { ago, AWAY_CHOICES, awaySaid, missedNote, MISSED_COUNTED, pausedNote, setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, STOP_SAID_FOR, stoppedNote } from '../../dist/app/session/setup.js';
+import { ago, AWAY_CHOICES, awaySaid, missedNote, MISSED_COUNTED, pausedNote, setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, STOP_SAID_FOR, stoppedNote, vaultOpens } from '../../dist/app/session/setup.js';
 const NOW = 2000000000;
 const DAY = 86400;
 const model = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'qwen3.5:9b', chosen: null, available: null, window: null, size: null, onCpu: null, other: null, switched: false };
@@ -64,6 +64,23 @@ test('the vault\'s keys and codes are said as they stand', () => {
     assert.equal(spent.status, 'next');
     assert.match(spent.said, /1 security key opens your vault.*no backup codes/u);
     assert.equal(step('vault', { ...keyed, keys: 1 }, true).status, 'done', 'a key beats having said there is none');
+});
+test('what opens the vault is said alike everywhere: the keys, and only backup codes that are there', () => {
+    const cases = [
+        [keyed, '2 security keys open your vault, with 10 backup codes to fall back on.'],
+        [{ ...keyed, keys: 1, codes: 1 }, '1 security key opens your vault, with 1 backup code to fall back on.'],
+        [{ ...keyed, codes: 0 }, '2 security keys open your vault, and no backup codes are left.'],
+        [{ ...keyed, codesUnconfirmed: true }, '2 security keys open your vault, but your backup codes were never confirmed saved.'],
+    ];
+    for (const [setup, said] of cases) {
+        assert.equal(vaultOpens(setup), said);
+        if (step('vault', setup).status === 'next')
+            assert.equal(step('vault', setup).said, `${said} Run setup again for a fresh set.`, 'as the checklist does');
+    }
+    // With an app's codes, why a stolen disk still opens it is what makes them, and backup codes are said when there are any.
+    assert.equal(vaultOpens({ ...bare, tier: 'totp' }), 'A code from your authenticator app opens your vault. What makes those codes is on the same disk, so a stolen disk still opens it.');
+    assert.match(vaultOpens({ ...bare, tier: 'totp', codes: 3 }), /opens your vault, with 3 backup codes to fall back on\. What makes/u);
+    assert.match(vaultOpens(bare), /^None protects your vault.*a stolen disk opens it\.$/u);
 });
 test('a backup is done once there is one, and says when', () => {
     assert.equal(step('backup').status, 'next');

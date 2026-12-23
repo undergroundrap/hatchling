@@ -151,5 +151,5 @@ export function pauseSwitch(ctx: AppContext, refresh: () => void, quiet: string 
     else
         control = h('p', {}, 'Reading whether Hatchling is paused…');
     const away = setup?.kind === 'read' && setup.setup.away !== null ? awayChoice(ctx, setup.setup.away, refresh, unapplied) : null;
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Pause'), h('div', { class: 'settings-group' }, control, away));
+    return h('section', { class: 'general-section' }, h('h3', { id: 'general-pause', tabindex: -1 }, 'Pause'), h('div', { class: 'settings-group' }, control, away));
 }

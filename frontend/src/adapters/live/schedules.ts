@@ -9,6 +9,7 @@ import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
 import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, ScheduleListView } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK, SCHEDULES_LIST, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
+import { siteShown } from '../../session/site.js';
 import type { LiveClient } from './client.js';
 import { Reading } from './reading.js';
 import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
@@ -173,7 +174,7 @@ export function grantsInWords(grants: readonly ScheduleGrant[]): string {
                 phrases.push(grant.channel === 'local' ? 'post in this chat' : grant.channel === 'feed' ? 'post on your Feed page' : `post on ${grant.channel}`);
                 break;
             case 'egress':
-                phrases.push(`reach ${grant.destination}`);
+                phrases.push(`reach ${siteShown(grant.destination)}`);
                 break;
             case 'vault':
                 phrases.push(`${grant.action} the secret ${grant.name}`);

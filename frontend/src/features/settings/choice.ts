@@ -18,7 +18,7 @@ export function chosenIn(choice: Choice, offered: readonly string[] | null): str
 }
 /** Forgets `value` of `choice`, now it's set, unless something else was chosen meanwhile. */
 export function applied(choice: Choice, value: string): void {
-    if (choice.unapplied.get(choice.key) === value)
+    if (choice.unapplied.get(choice.key)?.trim() === value.trim())
         choice.unapplied.delete(choice.key);
 }
 /**
@@ -41,7 +41,7 @@ export function choiceForm(choice: Choice, parts: {
     const button = h('button', { class: 'button primary', type: 'submit', id: parts.id }, parts.button);
     const form = h('form', { class: parts.className, 'aria-label': parts.label }, parts.field, button, ...more);
     const show = (value: string): void => {
-        if (value === choice.current) {
+        if (value.trim() === choice.current) {
             choice.unapplied.delete(choice.key);
             button.setAttribute('aria-disabled', 'true');
             button.setAttribute('aria-description', parts.isSet);
@@ -50,16 +50,15 @@ export function choiceForm(choice: Choice, parts: {
         else
             ['aria-disabled', 'aria-description', 'data-tooltip'].forEach(name => { button.removeAttribute(name); });
     };
-    const chosen = (): string => valueOf(form, parts.name).trim();
     form.addEventListener('input', () => {
-        const value = chosen();
+        const value = valueOf(form, parts.name);
         choice.unapplied.set(choice.key, value);
         show(value);
     });
     show(parts.value);
     form.addEventListener('submit', (event) => {
         event.preventDefault();
-        const value = chosen();
+        const value = valueOf(form, parts.name).trim();
         if (value !== choice.current)
             parts.apply(value);
     });

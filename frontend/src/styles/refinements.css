@@ -285,6 +285,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     }
 
     .settings-group :is(.model-choice, .away-choice) select::picker(select) {
+        max-width: calc(100vw - 32px);
         margin-top: 6px;
         padding: 4px;
         border: 1px solid var(--border-strong);
@@ -295,6 +296,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     :is(.model-choice, .away-choice) option {
         padding: 8px 10px;
         border-radius: 8px;
+        white-space: normal;
     }
 
     :is(.model-choice, .away-choice) option::checkmark {
@@ -327,6 +329,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 
 .model-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
@@ -334,7 +337,9 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 }
 
 .model-hint {
+    flex: 1 1 200px;
     min-width: 0;
+    overflow-wrap: anywhere;
     font-size: calc(12px * var(--ui-scale, 1));
     line-height: calc(17px * var(--ui-scale, 1));
     color: var(--muted-on-card);
@@ -380,19 +385,17 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     margin: 4px 0 0;
 }
 
+/* A model's name can be longer than the card: what holds it goes under what's beside it, and breaks. */
 .model-foot .feed-prompt-actions {
-    flex: none;
-    margin: 0;
-}
-
-/* The thinking note is long: it keeps a readable width, and its way back
-   goes under it when the two don't fit side by side (WO-063). */
-.model-thinking .model-foot {
+    flex: 0 1 auto;
     flex-wrap: wrap;
+    min-width: 0;
+    margin: 0 0 0 auto;
 }
 
-.model-thinking .model-hint {
-    flex: 1 1 240px;
+.model-group :is(.row-title, .model-facts, .button, select, option) {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 @media (max-width: 520px) {

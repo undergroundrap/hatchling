@@ -15,6 +15,7 @@ import { permissionsTab } from './permissions.js';
 import { skillsTab, watchSkills } from './skills.js';
 import type { SettingsNavigation } from './settings-navigation.js';
 import type { Unapplied } from './choice.js';
+import { FrameDraw } from '../../app/frame-draw.js';
 import { iconButton } from '../../components/ui.js';
 import { openShortcuts, openDownloads, openIssueReport } from '../../app/support.js';
 const allSections = [{ id: 'general', title: 'General' }, { id: 'security', title: 'Your security' }, { id: 'connectors', title: 'Connectors' }, { id: 'wallet', title: 'Wallet' }, { id: 'secure', title: 'Secure store' }, { id: 'permissions', title: 'Permissions' }, { id: 'skills', title: 'Skills' }, { id: 'channels', title: 'Messaging channels' }, { id: 'devices', title: 'Devices' }, { id: 'data', title: 'Data controls' }, { id: 'help', title: 'Help & support' }, { id: 'legal', title: 'Legal info' }];
@@ -58,22 +59,45 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
             refresh();
     });
     ref.element.addEventListener('close', stopWatching);
-    // What General and Your security say was read, or couldn't be, changes with
-    // the connection too. Nothing is drawn again under what's being written.
-    let isWriting = false;
-    // A choice from a list is kept by itself.
-    layout.addEventListener('input', event => { isWriting ||= !(event.target instanceof HTMLSelectElement); });
+    // What General and Your security show is drawn again as it changes, so that
+    // neither goes on saying what's no longer so. What the owner chose or is
+    // writing there is kept in `unapplied`. It waits for the end of a press,
+    // and for an open list to close.
     const unapplied: Unapplied = new Map();
+    const isListOpen = (): boolean => CSS.supports('selector(:open)') && layout.querySelector('.settings-pane select:open') !== null;
+    const drawing = new FrameDraw(() => {
+        if (!ref.element.isConnected || (active !== 'general' && active !== 'security'))
+            return;
+        if (isListOpen())
+            drawing.soon();
+        else
+            refresh();
+    }, window);
+    // For a second at most: a browser's own list can take the release.
+    let pressTimer = 0;
+    layout.addEventListener('pointerdown', () => {
+        drawing.hold();
+        window.clearTimeout(pressTimer);
+        pressTimer = window.setTimeout(drawing.release, 1000);
+    });
+    window.addEventListener('pointerup', drawing.release);
+    window.addEventListener('pointercancel', drawing.release);
     const stopReads = watchSkills(ctx.adapter, () => generalReads(ctx), () => {
         if (!ref.element.isConnected)
             stopReads();
-        else if ((active === 'general' || active === 'security') && ctx.state.mode === 'live' && !isWriting)
-            refresh();
+        else if (ctx.state.mode === 'live')
+            drawing.soon();
     });
-    ref.element.addEventListener('close', stopReads);
+    ref.element.addEventListener('close', () => {
+        stopReads();
+        window.clearTimeout(pressTimer);
+        drawing.cancel();
+        window.removeEventListener('pointerup', drawing.release);
+        window.removeEventListener('pointercancel', drawing.release);
+    });
     const refresh = (top?: number): void => {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
-        isWriting = false;
+        drawing.cancel();
         // Where Settings is now, for what comes back after it has moved on.
         const nested: SettingsNavigation = {
             get detail() { return detail; },
@@ -177,16 +201,18 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         // What was opened to read stays open.
         const opened = [...layout.querySelectorAll('.settings-pane details[id][open]')].map(more => more.id);
         pane.querySelectorAll('details').forEach(more => { more.open ||= opened.includes(more.id); });
+        // So does one that's no longer there as its own place is drawn again: to its section's heading, else to this page.
+        const held = document.activeElement;
+        const before = layout.querySelector<HTMLElement>('.settings-pane');
+        if (held instanceof HTMLElement && before?.contains(held) && before.dataset['section'] === active && before.dataset['detail'] === detail)
+            held.dataset['focusNext'] ??= `${held.closest('.general-section')?.querySelector('h3[id]')?.id ?? ''} settings-pane`.trim();
         replacePreservingFocus(layout, nav, pane);
         pane.scrollTop = scroll;
     };
     refresh();
     // Whether memory is automatic is read as Settings opens (WO-057), and
     // General drawn again once it's said.
-    void ctx.memoryDetails?.opened().then(() => {
-        if (ref.element.isConnected && active === 'general' && !detail && !isWriting)
-            refresh();
-    });
+    void ctx.memoryDetails?.opened().then(drawing.soon);
     ref.element.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && !detail) {
             event.preventDefault();

@@ -22,7 +22,7 @@ import { memoryModeToggle } from '../memory/memory.js';
 export function liveMemoryMode(ctx: AppContext, refresh: () => void, quiet = false): HTMLElement {
     const mode = ctx.memoryDetails?.mode();
     const choice = memoryModeToggle(ctx, refresh);
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Memory'), choice ?? h('div', { class: 'settings-group' }, h('p', { class: quiet ? 'muted' : undefined }, mode === 'off' ? 'Hatchling keeps no memory on this install.' : quiet ? NOT_READ : ctx.memoryDetails?.listed() === 'failed' ? 'Hatchling couldn’t read your memory setting just now.' : 'Reading your memory setting…')));
+    return h('section', { class: 'general-section' }, h('h3', { id: 'general-memory', tabindex: -1 }, 'Memory'), choice ?? h('div', { class: 'settings-group' }, h('p', { class: quiet ? 'muted' : undefined }, mode === 'off' ? 'Hatchling keeps no memory on this install.' : quiet ? NOT_READ : ctx.memoryDetails?.listed() === 'failed' ? 'Hatchling couldn’t read your memory setting just now.' : 'Reading your memory setting…')));
 }
 function usage(label: string, used: number, note: string, suffix = ''): HTMLElement {
     return h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, `${used}% used${suffix}`)), h('p', {}, note), h('meter', { min: 0, max: 100, value: used, 'aria-label': label, title: 'Synthetic sample quota. Not an actual account balance.' }));
@@ -47,7 +47,7 @@ export function generalTab(ctx: AppContext, nav: SettingsNavigation): HTMLElemen
     if (nav.detail === VAULT_PLACE)
         return vaultPlace(ctx);
     if (nav.detail === 'usage')
-        return h('div', { class: 'settings-stack general-stack' }, liveUsage(ctx, refresh));
+        return h('div', { class: 'settings-stack general-stack' }, liveUsage(ctx, refresh, nav.unapplied));
     const root = h('div', { class: 'settings-stack general-stack' });
     const account = h('button', { class: 'settings-group account-card', type: 'button' }, icon('people', 22), h('span', { class: 'row-copy' }, h('span', {}, 'Hatchling account'), h('span', { class: 'text-small muted-on-card' }, 'Local profile and personal details')), icon('arrow', 15));
     account.addEventListener('click', () => editIdentity(ctx));

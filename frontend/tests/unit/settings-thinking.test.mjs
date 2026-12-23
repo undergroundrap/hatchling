@@ -86,17 +86,20 @@ test('the control offers every setting, the one in use chosen, and each choice s
     assert.deepEqual(options.map(option => option.getAttribute('value')), ['provider-default', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
     assert.deepEqual(options.filter(option => option.getAttribute('selected') !== null).map(option => option.getAttribute('value')), ['high']);
     picked = 'max';
+    const settle = () => new Promise(resolve => setImmediate(resolve));
     form.fire('submit');
+    await settle();
     // Choosing the setting Hatchling has is going back to it.
     picked = 'disabled';
     form.fire('submit');
+    await settle();
     picked = 'nonsense';
     form.fire('submit');
     // The setting in use already: nothing is sent.
     picked = 'high';
     form.fire('submit');
     backButton(root)[0].fire('click');
-    await new Promise(resolve => setImmediate(resolve));
+    await settle();
     assert.deepEqual(sent, ['max', null, null]);
     assert.ok(toasts.some(([message, failed]) => message === 'Choose how hard the model thinks.' && failed));
     assert.ok(toasts.some(([message, failed]) => message === 'Done.' && !failed));

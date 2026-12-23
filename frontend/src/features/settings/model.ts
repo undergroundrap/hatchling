@@ -12,6 +12,7 @@ import { applied, chosenIn, choiceForm } from './choice.js';
 import type { Choice, Unapplied } from './choice.js';
 import { NOT_READ } from './general-standing.js';
 import { addressLine } from './live-data.js';
+import type { CommandResult } from '../../protocol/models.js';
 import type { ModelPort, ModelServerView, ModelView, Reasoning } from '../../session/model.js';
 /** The model runs call: the owner's choice, else the installed one. */
 export function inUse(model: ModelView): string | null {
@@ -64,16 +65,42 @@ export function thinkingLabel(reasoning: Reasoning): string {
 export function reasoningOf(value: string): Reasoning | null {
     return REASONING.find(reasoning => reasoning === value) ?? null;
 }
+/** Ports with a choice on its way: a second press sends nothing. */
+const asking = new WeakSet<ModelPort>();
+/**
+ * Sends a choice with `send` if Hatchling still has what `about` picks of the
+ * model as it was `shown`: a choice names no server, so it's read again first,
+ * and when it was changed somewhere else nothing is sent. Whether it was taken.
+ */
+async function sendChoice(ctx: AppContext, port: ModelPort, shown: ModelView, about: (model: ModelView) => readonly (string | null)[], send: (now: ModelView) => Promise<CommandResult>): Promise<boolean> {
+    if (asking.has(port))
+        return false;
+    asking.add(port);
+    try {
+        await port.refresh();
+        const state = port.current();
+        const said = (model: ModelView): string => JSON.stringify([model.server, model.endpoint, ...about(model)]);
+        const result = state.kind !== 'read'
+            ? { ok: false, message: `Nothing was sent: Hatchling couldn’t say which model it uses now.${state.kind === 'failed' ? ` ${state.detail}` : ''}` }
+            : said(state.model) === said(shown)
+                ? await send(state.model)
+                : { ok: false, message: 'Nothing was sent: the model or its server was changed somewhere else. Settings shows how it is now.' };
+        ctx.toast(result.message, !result.ok);
+        return result.ok;
+    }
+    finally {
+        asking.delete(port);
+    }
+}
 /** How hard the model in use thinks, and the owner's choice of it, for this model alone. */
 function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: () => void, unapplied: Unapplied): HTMLElement {
     const current = model.reasoningChosen ?? model.reasoningConfigured;
-    const choice: Choice = { key: `thinking ${model.endpoint ?? ''} ${inUse(model) ?? ''}`, current, unapplied };
+    const choice: Choice = { key: `thinking ${model.server ?? ''} ${model.endpoint ?? ''} ${inUse(model) ?? ''}`, current, unapplied };
     const value = chosenIn(choice, REASONING);
     const choose = (reasoning: Reasoning | null, chosen = unapplied.get(choice.key) ?? ''): void => {
-        void port.chooseReasoning(reasoning).then((result) => {
-            if (result.ok)
+        void sendChoice(ctx, port, model, now => [inUse(now), now.reasoningConfigured], () => port.chooseReasoning(reasoning)).then((isTaken) => {
+            if (isTaken)
                 applied(choice, chosen);
-            ctx.toast(result.message, !result.ok);
             refresh();
         });
     };
@@ -149,10 +176,9 @@ function chooser(ctx: AppContext, port: ModelPort, model: ModelView, refresh: ()
                 ctx.toast('Choose a model, or type its id on the server.', true);
                 return;
             }
-            void port.choose(name === model.configured ? null : name).then((result) => {
-                if (result.ok)
+            void sendChoice(ctx, port, model, () => [], now => port.choose(name === now.configured ? null : name)).then((isTaken) => {
+                if (isTaken)
                     applied(choice, name);
-                ctx.toast(result.message, !result.ok);
                 refresh();
             });
         },
@@ -169,12 +195,14 @@ export function liveModel(ctx: AppContext, refresh: () => void, quiet = false, u
         group.append(h('p', {}, 'Reading your model…'));
     else if (state.kind === 'failed')
         group.append(h('p', {}, `Hatchling couldn’t read the model: ${state.detail}`));
-    else if (state.model.endpoint === null)
-        // No server to ask, so nothing to choose from: only the commands over this section help.
-        group.append(h('span', { class: 'row-title' }, 'No model is set'), h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, 'Set one up with a command above, then refresh.'), h('div', { class: 'feed-prompt-actions' }, button('Refresh', () => { void port.refresh().then(refresh); }))));
+    else if (state.model.endpoint === null) {
+        // No server to ask, so nothing to choose from: the commands over this section help, and any other server that's set up.
+        const isAlone = otherServersOf(state.model).length === 0;
+        group.append(h('span', { class: 'row-title' }, 'No model is set'), h('div', { class: 'model-foot' }, h('p', { class: 'model-hint' }, isAlone ? 'Set one up with a command above, then refresh.' : 'Switch to one below, or set one up with a command above, then refresh.'), h('div', { class: 'feed-prompt-actions' }, button('Refresh', () => { void port.refresh().then(refresh); }))), ...(isAlone ? [] : [otherServers(ctx, port, state.model, refresh)]));
+    }
     else {
         const model = state.model;
-        const choice: Choice = { key: `model ${state.model.endpoint}`, current: inUse(model), unapplied };
+        const choice: Choice = { key: `model ${model.server ?? ''} ${state.model.endpoint}`, current: inUse(model), unapplied };
         const who = h('details', { class: 'more-said', id: 'model-address' }, h('summary', { 'data-tooltip': 'Its full address' }, whoAnswers(model), h('span', { class: 'sr-only' }, ', its full address')), addressLine(ctx, state.model.endpoint));
         group.append(h('span', { class: 'row-title' }, inUse(model) ?? 'No model is set'), who, h('p', { class: 'model-facts' }, inUse(model) === null ? whereLine(model) : `${sourceLine(model)} ${whereLine(model)} ${fitLine(model)}`), chooser(ctx, port, model, refresh, choice));
         const hint = h('p', { class: 'model-hint' }, model.available === null
@@ -184,10 +212,9 @@ export function liveModel(ctx: AppContext, refresh: () => void, quiet = false, u
         if (model.chosen !== null && model.configured !== null)
             actions.append(button(`Back to ${model.configured}`, () => {
                 const chosen = unapplied.get(choice.key) ?? '';
-                void port.choose(null).then((result) => {
-                    if (result.ok)
+                void sendChoice(ctx, port, model, now => [now.configured], () => port.choose(null)).then((isTaken) => {
+                    if (isTaken)
                         applied(choice, chosen);
-                    ctx.toast(result.message, !result.ok);
                     refresh();
                 });
             }, { variant: 'link' }));
@@ -197,8 +224,8 @@ export function liveModel(ctx: AppContext, refresh: () => void, quiet = false, u
         if (inUse(model) !== null)
             group.append(thinking(ctx, port, model, refresh, unapplied));
         // Every server, when there's more than one to switch between.
-        if (model.servers.length > 0)
+        if (otherServersOf(model).length > 0)
             group.append(otherServers(ctx, port, model, refresh));
     }
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Model'), group);
+    return h('section', { class: 'general-section' }, h('h3', { id: 'general-model', tabindex: -1 }, 'Model'), group);
 }

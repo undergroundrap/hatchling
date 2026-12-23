@@ -224,7 +224,9 @@ test('who answers is said in few words, and only when it\'s certain', () => {
     assert.equal(who('https://eu.api.openai.com/v1'), 'OpenAI');
     assert.equal(who('https://api.anthropic.com/v1'), 'Anthropic');
     // Named like one, on another port, or without HTTPS, it isn't known to be.
-    for (const [endpoint, host] of [['https://openrouter.ai.example.com/v1', 'openrouter.ai.example.com'], ['https://notapi.openai.com/v1', 'notapi.openai.com'], ['https://openrouter.ai:8443/v1', 'openrouter.ai:8443'], ['http://openrouter.ai/v1', 'openrouter.ai'], ['https://models.example:8443/v1', 'models.example:8443'], ['http://192.168.1.5:11434/v1', '192.168.1.5:11434']])
+    for (const [endpoint, host] of [['https://openrouter.ai.example.com/v1', 'openrouter.ai.example.com'], ['https://notapi.openai.com/v1', 'notapi.openai.com'], ['https://openrouter.ai:8443/v1', 'openrouter.ai:8443'], ['http://openrouter.ai/v1', 'openrouter.ai'], ['https://models.example:8443/v1', 'models.example:8443'], ['http://192.168.1.5:11434/v1', '192.168.1.5:11434'],
+        // Nor is one that only looks like this machine said to be it.
+        ['http://[::1]:11434/v1', '[::1]:11434'], ['http://127.0.0.2:11434/v1', '127.0.0.2:11434'], ['http://localhost.evil.example:11434/v1', 'localhost.evil.example:11434'], ['http://localhost:11434@evil.example/v1', 'evil.example'], ['https://openrouter.ai@evil.example/v1', 'evil.example']])
         assert.equal(who(endpoint, 8e9), host);
     assert.equal(who('odd'), 'odd');
     assert.equal(who(null), 'No server');
@@ -297,8 +299,17 @@ test('the vault\'s keys are reached from Your security too, and say how the vaul
     assert.deepEqual(commands(securityTab(context(), navigation('vault-keys'))), KEY_COMMANDS.map(item => item.command));
     const row = tier => text(general({ setup: tier === null ? { kind: 'unread' } : { kind: 'read', setup: { ...SETUP, tier } } })).split('Security keys')[1].split('Open')[0];
     assert.match(row('file'), /a stolen disk opens it/u);
-    assert.match(row('totp'), /a stolen disk still opens it/u);
-    assert.match(row('hardware_key'), /security key or a backup code/u);
+    assert.match(row('totp'), /What makes those codes is on the same disk, so a stolen disk still opens it/u);
+    // The place, its row and Your security say the same of the keys, and never a backup code that isn't there.
+    for (const [more, said] of [[{ codes: 8 }, /2 security keys open your vault, with 8 backup codes to fall back on\./u], [{ codes: 0 }, /2 security keys open your vault, and no backup codes are left\./u], [{ codes: 8, codesUnconfirmed: true }, /2 security keys open your vault, but your backup codes were never confirmed saved\./u]]) {
+        const setup = { kind: 'read', setup: { ...SETUP, tier: 'hardware_key', keys: 2, ...more } };
+        for (const shown of [general({ setup }), general({ setup }, undefined, 'vault-keys'), securityTab(context({ setup }), navigation())])
+            assert.match(text(shown), said);
+    }
+    // One that couldn't be read is said to be, in the place as in Your security.
+    const unread = { setup: failed('No.', 'could-not') };
+    for (const shown of [general(unread, undefined, 'vault-keys'), securityTab(context(unread), navigation('vault-keys')), securityTab(context(unread), navigation())])
+        assert.match(text(shown), /couldn't read how this install is protected/u);
     assert.doesNotMatch(row(null), /opens? it|None|codes/u);
     const demo = context();
     demo.state.mode = 'scripted';
@@ -362,17 +373,116 @@ test('not connected, that\'s said once in the app\'s own words, and what was rea
     assert.equal(times(words, 'It shows here once it’s read.'), 4);
     assert.ok(!buttons(never).includes('Pause'), 'nothing to press that can\'t be done');
 });
-test('the page is drawn again when the connection or how something was read changes, and not for what was read', () => {
+test('the page is drawn again when what it shows changes: the connection, how each was read, and what was read', () => {
     const ctx = context();
     const now = () => JSON.stringify(generalReads(ctx));
+    const model = more => { ctx.state_.model = { kind: 'read', model: { ...MODEL, ...more } }; };
+    const setup = more => { ctx.state_.setup = { kind: 'read', setup: { ...SETUP, ...more } }; };
     const was = now();
-    ctx.state_.usage = { kind: 'read', usage: { ...USAGE, days: [] } };
-    assert.equal(now(), was);
-    for (const change of [() => { ctx.state_.usage = { kind: 'unread' }; }, () => { ctx.state_.model = failed('No.'); }, () => { ctx.state_.model = failed('No.', 'may-not'); }, () => { ctx.state_.listed = 'failed'; }, () => { ctx.state_.setup = { kind: 'unread' }; }, () => { ctx.delivery.connection = { kind: 'unavailable', detail: 'Gone.' }; }]) {
+    setup({ roomDisk: { state: 'open', used: 5 }, lastBackup: 9 });
+    assert.equal(now(), was, 'what isn\'t shown here draws nothing');
+    for (const change of [() => model({ endpoint: 'https://openrouter.ai/api/v1' }), () => model({ chosen: 'other' }), () => model({ reasoningChosen: 'high' }), () => model({ size: 5 }), () => model({ available: ['a', 'b'] }), () => model({ servers: [{ label: 'first', endpoint: null, name: null }] }),
+        () => setup({ away: 'never' }), () => setup({ paused: { since: 60, by: 'owner' } }), () => setup({ tier: 'hardware_key', keys: 2 }), () => setup({ tier: 'hardware_key', keys: 2, codes: 8 }), () => setup({ processLimitsOnly: true }),
+        () => { ctx.state_.usage = { kind: 'read', usage: { ...USAGE, days: [] } }; }, () => { ctx.state_.mode = 'automatic'; },
+        () => { ctx.state_.usage = { kind: 'unread' }; }, () => { ctx.state_.model = failed('No.'); }, () => { ctx.state_.model = failed('No.', 'may-not'); }, () => { ctx.state_.listed = 'failed'; }, () => { ctx.state_.setup = { kind: 'unread' }; }, () => { ctx.delivery.connection = { kind: 'unavailable', detail: 'Gone.' }; }]) {
         const before = now();
         change();
         assert.notEqual(now(), before, String(change));
     }
+});
+test('a choice goes only to the server and model the page shows: changed somewhere else, nothing is sent, and that\'s said', async () => {
+    const elsewhere = { endpoint: 'https://openrouter.ai/api/v1', server: 'openrouter' };
+    for (const [field, value, changed, sends] of [
+        ['field-model', 'qwen3.5:9b', elsewhere, false], ['field-model', 'qwen3.5:9b', { server: 'other' }, false], ['field-model', 'qwen3.5:9b', { endpoint: elsewhere.endpoint }, false], ['field-reasoning', 'high', elsewhere, false], ['field-reasoning', 'high', { chosen: 'qwen3.5:9b' }, false], ['field-reasoning', 'high', { reasoningConfigured: 'low' }, false],
+        // Its server is the same, so a model chosen for it still goes there.
+        ['field-model', 'qwen3.5:9b', { chosen: 'third' }, true],
+    ]) {
+        const { ctx, sent, said, draw } = choosing(), page = draw();
+        choose(page, field, value);
+        // Only a fresh reading tells: the page was drawn before it.
+        ctx.model.refresh = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(); };
+        press(page, field);
+        await settle();
+        assert.equal(sent.length, sends ? 1 : 0, JSON.stringify(changed));
+        assert.match(said[0], sends ? /^Done\.$/u : /^Nothing was sent: the model or its server was changed somewhere else/u);
+    }
+    for (const [back, shown, changed] of [['Back to gemma4:12b', { chosen: 'qwen3.5:9b' }, { configured: 'third' }], ['Back to Hatchling’s setting', { reasoningChosen: 'high' }, elsewhere]]) {
+        const { ctx, sent, said, draw } = choosing(shown), page = draw();
+        ctx.model.refresh = () => { ctx.state_.model = { kind: 'read', model: { ...ctx.state_.model.model, ...changed } }; return Promise.resolve(); };
+        findAll(page, element => element.tagName === 'button' && text(element) === back)[0].listeners.get('click')();
+        await settle();
+        assert.deepEqual([sent, said.length], [[], 1], back);
+    }
+});
+test('a choice isn\'t sent when the model can\'t be read again, nor twice while one is on its way, and is kept', async () => {
+    const { ctx, sent, said, draw, unapplied } = choosing(), page = draw(), was = ctx.state_.model;
+    choose(page, 'field-model', 'qwen3.5:9b');
+    ctx.model.refresh = () => { ctx.state_.model = failed('Not connected.'); return Promise.resolve(); };
+    press(page, 'field-model');
+    await settle();
+    assert.deepEqual([sent, said], [[], ['Nothing was sent: Hatchling couldn’t say which model it uses now. Not connected.']]);
+    assert.equal([...unapplied.values()].join(), 'qwen3.5:9b');
+    ctx.model.refresh = () => { ctx.state_.model = was; return Promise.resolve(); };
+    press(page, 'field-model');
+    press(page, 'field-model');
+    await settle();
+    assert.deepEqual(sent, [['model', 'qwen3.5:9b']]);
+});
+test('a choice waits for the server and model it was made for, by the server\'s name too', () => {
+    const { ctx, draw } = choosing({ server: 'first' }), page = draw(), was = ctx.state_.model.model;
+    choose(page, 'field-model', 'qwen3.5:9b');
+    choose(page, 'field-reasoning', 'high');
+    const shown = more => { ctx.state_.model = { kind: 'read', model: { ...was, ...more } }; const drawn = draw(); return ['field-model', 'field-reasoning'].map(id => held(byId(drawn, id))); };
+    assert.deepEqual(shown({ server: 'second' }), ['gemma4:12b', 'provider-default'], 'another server at the same address');
+    assert.deepEqual(shown({ endpoint: 'https://openrouter.ai/api/v1' }), ['gemma4:12b', 'provider-default'], 'or the same one moved to another');
+    assert.deepEqual(shown({ configured: 'third' }), ['qwen3.5:9b', 'provider-default'], 'another model on the same server');
+    assert.deepEqual(shown({}), ['qwen3.5:9b', 'high'], 'and is there for its own');
+});
+test('with no first server but others set up, each can be switched to', async () => {
+    const servers = [{ label: 'first', endpoint: null, name: null }, { label: 'openrouter', endpoint: 'https://openrouter.ai/api/v1', name: 'glm' }];
+    const none = { ...MODEL, endpoint: null, configured: null, server: 'first' };
+    const switched = [], ctx = { ...context({ model: { kind: 'read', model: { ...none, servers } } }) };
+    ctx.model.switchServer = (...to) => { switched.push(to); return Promise.resolve({ ok: true, message: 'Switched.' }); };
+    ctx.dialogs.confirm = (title, description, confirmed) => { confirmed(); };
+    const page = generalTab(ctx, navigation());
+    assert.match(text(page), /No model is setSwitch to one below, or set one up with a command above, then refresh\..*Also set up\./u);
+    findAll(page, element => element.tagName === 'button' && text(element) === 'Switch to glm')[0].listeners.get('click')();
+    await settle();
+    assert.deepEqual(switched, [['openrouter', 'https://openrouter.ai/api/v1']]);
+    // With none but the first, there's nothing to switch to, and nothing says there is.
+    for (const alone of [[], servers.slice(0, 1)])
+        assert.match(text(general({ model: { kind: 'read', model: { ...none, servers: alone } } })), /No model is setSet one up with a command above, then refresh\.(?!.*Also set up)/u);
+    assert.doesNotMatch(text(general({ model: { kind: 'read', model: { ...MODEL, server: 'first', servers: servers.slice(0, 1) } } })), /Also set up/u);
+});
+test('limits being written are there when the page is drawn again, beside what was read since, until they\'re saved or left', async () => {
+    const ctx = context(), unapplied = new Map(), nav = navigation('usage', unapplied), sent = [], answer = { ok: false, message: 'No.' };
+    ctx.usage.setLimits = limits => { sent.push(limits); return Promise.resolve({ ...answer }); };
+    const draw = () => generalTab(ctx, nav), values = page => ['field-daily', 'field-monthly'].map(id => held(byId(page, id)));
+    let page = draw();
+    choose(page, 'field-daily', '750K');
+    ctx.state_.usage = { kind: 'read', usage: { ...USAGE, limits: { ...USAGE.limits, daily: 3000, monthly: 9000000 } } };
+    page = draw();
+    assert.deepEqual(values(page), ['750K', '9M']);
+    press(page, 'field-daily');
+    await settle();
+    assert.deepEqual(values(draw()), ['750K', '9M'], 'one that wasn\'t taken can be tried again');
+    answer.ok = true;
+    press(page, 'field-daily');
+    await settle();
+    assert.equal(sent.length, 2);
+    assert.equal(unapplied.size, 0);
+    // What's written while a save is on its way wasn't in it.
+    choose(page, 'field-daily', '1');
+    press(page, 'field-daily');
+    choose(page, 'field-daily', '12');
+    await settle();
+    assert.deepEqual([...unapplied.values()], ['12']);
+    // Written back to what's set, nothing waits.
+    choose(page, 'field-daily', held(byId(draw(), 'field-monthly')) === '9M' ? '3K' : '');
+    assert.equal(unapplied.size, 0);
+    choose(page, 'field-daily', '1');
+    byId(generalTab(ctx, navigation('', unapplied)), 'open-usage').listeners.get('click')();
+    assert.equal(unapplied.size, 0, 'left and come back to, they\'re the ones that are set');
 });
 test('General\'s usage is where today and the month stand; the days and the limits are a place away', () => {
     const card = findAll(general(), element => /usage-card/u.test(element.getAttribute('class') ?? ''))[0];
@@ -382,6 +492,9 @@ test('General\'s usage is where today and the month stand; the days and the limi
     assert.ok(buttons(place).includes('Save limits'));
     const reached = text(general({ usage: { kind: 'read', usage: { ...USAGE, spent: { ...USAGE.spent, today: 2000 } } } }));
     assert.match(reached, /Limit reached\. Hatchling won’t call the model until midnight/u);
+    // Limits, or a count, that couldn't be read are said on the page itself: calls are held back for them.
+    for (const [more, said] of [[{ limitsUnread: true }, /Your limits couldn’t be read, so Hatchling makes no model call until they can/u], [{ spentUnread: true }, /What’s been counted this month couldn’t all be read/u]])
+        assert.match(text(findAll(general({ usage: { kind: 'read', usage: { ...USAGE, ...more } } }), element => /usage-card/u.test(element.getAttribute('class') ?? ''))[0]), said);
     assert.equal(byId(general({ usage: { kind: 'read', usage: { ...USAGE, counted: false } } }), 'open-usage'), undefined, 'no way to limits this install can\'t keep');
 });
 test('a site is shown without the port its scheme has anyway, and with any other', () => {

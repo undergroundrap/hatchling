@@ -10,6 +10,7 @@ import { h, valueOf } from '../../components/dom.js';
 import { button, field } from '../../components/ui.js';
 import type { ContextUse, Usage, UsageDay, UsageLimits, UsageModel, UsagePort, UsageState } from '../../session/usage.js';
 import { NOT_READ } from './general-standing.js';
+import type { Unapplied } from './choice.js';
 import type { SettingsNavigation } from './settings-navigation.js';
 const COMPACT = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 /** `n` tokens or calls, short: 48.2K, 1.3M. */
@@ -202,11 +203,31 @@ export function unreadNote(usage: Usage): string | null {
         notes.push('What’s been counted this month couldn’t all be read, so what’s used toward your limits isn’t shown, and the last days may be short. Hatchling holds back the model calls a limit needs it for: its log says why.');
     return notes.length > 0 ? notes.join(' ') : null;
 }
+const LIMIT_NAMES = ['daily', 'monthly', 'dailySpend', 'monthlySpend'] as const;
+type LimitName = typeof LIMIT_NAMES[number];
+/** What a limit that's written and not saved is kept by. */
+const limitKey = (name: LimitName): string => `limit ${name}`;
+/** Lets go of limits that were written and not saved. */
+function forgetLimits(unapplied: Unapplied): void {
+    LIMIT_NAMES.forEach(name => { unapplied.delete(limitKey(name)); });
+}
 /** The limits form: all four at once, each empty for none. Limits that couldn't be read start empty, and say so. */
-function limitsForm(ctx: AppContext, port: UsagePort, read: UsageLimits, unread: boolean, refresh: () => void): HTMLElement {
+function limitsForm(ctx: AppContext, port: UsagePort, read: UsageLimits, unread: boolean, refresh: () => void, unapplied: Unapplied): HTMLElement {
     // Never what the broker said it couldn't read, whatever it sent.
     const limits = unread ? NO_LIMITS : read;
-    const form = h('form', { class: 'stack usage-limits', 'aria-label': 'Usage limits' }, ...(unread ? [h('p', { class: 'usage-note', role: 'status' }, 'Your limits couldn’t be read, so none is filled in here. Saving sets all four as you write them.')] : []), h('p', {}, 'Set the most tokens Hatchling may use, and the most its paid model calls may cost: OpenAI’s, Anthropic’s and OpenRouter’s. Past a token limit it refuses every model call, for chats and scheduled work alike, until the limit turns; past a spend limit, every paid one. A call already under way finishes. Write 500K or 2M tokens, and dollars like 100 or 12.50; a spend limit of 0 allows no paid call. Leave one empty for no limit.'), field('Most tokens a day', 'daily', tokensText(limits.daily), { placeholder: 'No limit' }), field('Most tokens a month', 'monthly', tokensText(limits.monthly), { placeholder: 'No limit' }), field('Most spent a day, in dollars', 'dailySpend', dollarsText(limits.dailySpend), { placeholder: 'No limit' }), field('Most spent a month, in dollars', 'monthlySpend', dollarsText(limits.monthlySpend), { placeholder: 'No limit' }), h('div', { class: 'feed-prompt-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Save limits')));
+    const said: Readonly<Record<LimitName, string>> = { daily: tokensText(limits.daily), monthly: tokensText(limits.monthly), dailySpend: dollarsText(limits.dailySpend), monthlySpend: dollarsText(limits.monthlySpend) };
+    const limitField = (label: string, name: LimitName): HTMLElement => field(label, name, unapplied.get(limitKey(name)) ?? said[name], { placeholder: 'No limit' });
+    const form = h('form', { class: 'stack usage-limits', 'aria-label': 'Usage limits' }, ...(unread ? [h('p', { class: 'usage-note', role: 'status' }, 'Your limits couldn’t be read, so none is filled in here. Saving sets all four as you write them.')] : []), h('p', {}, 'Set the most tokens Hatchling may use, and the most its paid model calls may cost: OpenAI’s, Anthropic’s and OpenRouter’s. Past a token limit it refuses every model call, for chats and scheduled work alike, until the limit turns; past a spend limit, every paid one. A call already under way finishes. Write 500K or 2M tokens, and dollars like 100 or 12.50; a spend limit of 0 allows no paid call. Leave one empty for no limit.'), limitField('Most tokens a day', 'daily'), limitField('Most tokens a month', 'monthly'), limitField('Most spent a day, in dollars', 'dailySpend'), limitField('Most spent a month, in dollars', 'monthlySpend'), h('div', { class: 'feed-prompt-actions' }, h('button', { class: 'button primary', type: 'submit' }, 'Save limits')));
+    // What the owner wrote is there when the page is drawn again; the rest is as it was last read.
+    form.addEventListener('input', () => {
+        for (const name of LIMIT_NAMES) {
+            const value = valueOf(form, name);
+            if (value === said[name])
+                unapplied.delete(limitKey(name));
+            else
+                unapplied.set(limitKey(name), value);
+        }
+    });
     form.addEventListener('submit', (event) => {
         event.preventDefault();
         const daily = parseTokens(valueOf(form, 'daily'));
@@ -221,7 +242,11 @@ function limitsForm(ctx: AppContext, port: UsagePort, read: UsageLimits, unread:
             ctx.toast('Write a spend limit in dollars, like 100 or 12.50, or leave it empty for no limit.', true);
             return;
         }
+        const sent = LIMIT_NAMES.map(name => ({ key: limitKey(name), value: unapplied.get(limitKey(name)) }));
         void port.setLimits({ daily, monthly, dailySpend, monthlySpend }).then((result) => {
+            // What's written while it was on its way isn't saved, so it stays.
+            if (result.ok)
+                sent.filter(each => unapplied.get(each.key) === each.value).forEach(each => { unapplied.delete(each.key); });
             ctx.toast(result.message, !result.ok);
             refresh();
         });
@@ -308,11 +333,16 @@ function unreadSaid(usage: Usage): HTMLElement[] {
 export function usageCard(ctx: AppContext, nav: SettingsNavigation, quiet = false): HTMLElement {
     const state = ctx.usage?.current();
     const nothing = quiet ? NOT_READ : uncounted(state);
-    const shown = nothing !== null || state?.kind !== 'read' ? [h('p', { class: quiet ? 'muted' : undefined }, nothing)] : [...unreadSaid(state.usage), ...meters(state.usage, true), button('Last 7 days, models and limits', () => nav.open('usage'), { variant: 'link', className: 'upgrade-link', id: 'open-usage' })];
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Usage'), h('div', { class: 'settings-group usage-group usage-card' }, ...shown));
+    // Limits written there before and never saved would look like the ones that are set.
+    const open = (): void => {
+        forgetLimits(nav.unapplied);
+        nav.open('usage');
+    };
+    const shown = nothing !== null || state?.kind !== 'read' ? [h('p', { class: quiet ? 'muted' : undefined }, nothing)] : [...unreadSaid(state.usage), ...meters(state.usage, true), button('Last 7 days, models and limits', open, { variant: 'link', className: 'upgrade-link', id: 'open-usage' })];
+    return h('section', { class: 'general-section' }, h('h3', { id: 'general-usage', tabindex: -1 }, 'Usage'), h('div', { class: 'settings-group usage-group usage-card' }, ...shown));
 }
 /** The Usage section whole, from what `ctx`'s usage port last read; `refresh` draws Settings again. */
-export function liveUsage(ctx: AppContext, refresh: () => void): HTMLElement {
+export function liveUsage(ctx: AppContext, refresh: () => void, unapplied: Unapplied = new Map()): HTMLElement {
     const port = ctx.usage;
     const state = port?.current();
     const group = h('div', { class: 'settings-group usage-group' });
@@ -324,6 +354,6 @@ export function liveUsage(ctx: AppContext, refresh: () => void): HTMLElement {
     }
     const section = h('section', { class: 'general-section' }, h('h3', {}, 'Usage'), group);
     if (port && state?.kind === 'read' && state.usage.counted)
-        section.append(h('h3', {}, 'Limits'), h('div', { class: 'settings-group usage-group' }, limitsForm(ctx, port, state.usage.limits, state.usage.limitsUnread, refresh)));
+        section.append(h('h3', {}, 'Limits'), h('div', { class: 'settings-group usage-group' }, limitsForm(ctx, port, state.usage.limits, state.usage.limitsUnread, refresh, unapplied)));
     return section;
 }

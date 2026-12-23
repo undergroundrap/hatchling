@@ -64,7 +64,10 @@ export function generalStanding(ctx: AppContext): {
     }
     return { notes, quiet };
 }
-/** What General says of how its parts were read, as it stands now: it's drawn again when this changes. */
+/** Everything General, its places and Your security show of this install, and how it was read, as it stands now: they're drawn again when this changes. */
 export function generalReads(ctx: AppContext): readonly unknown[] {
-    return [ctx.delivery.connection, ...PARTS.map(part => [isRead(ctx, part), reason(ctx, part)]), ctx.memoryDetails?.mode(), ctx.memoryDetails?.listed()];
+    const setup = ctx.setup?.current();
+    // How full the agent's computer is changes by the minute, and isn't shown here.
+    const shown = setup?.kind === 'read' ? { ...setup.setup, roomDisk: null, stopped: null, lastBackup: null } : setup;
+    return [ctx.delivery.connection, ctx.model?.current(), shown, ctx.usage?.current(), ctx.memoryDetails?.mode(), ctx.memoryDetails?.listed(), ctx.memoryDetails?.refused?.()];
 }
