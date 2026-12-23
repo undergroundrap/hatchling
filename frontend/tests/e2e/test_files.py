@@ -128,6 +128,13 @@ class FileTests(unittest.TestCase):
     def order(self):
         return self.page.evaluate('() => window.__broker.order')
 
+    def test_without_internet_the_app_still_talks_to_this_computer(self):
+        self.context.set_offline(True)
+        self.assertFalse(self.page.evaluate('() => navigator.onLine'))
+        self.send('No internet here')
+        expect(self.page.locator('.message-row.user').last).to_contain_text('No internet here')
+        self.assertEqual(self.order(), ['message No internet here'])
+
     def test_a_file_never_read_locks_nobody_out(self):
         self.give('stuck.txt')
         self.send('Read it')
