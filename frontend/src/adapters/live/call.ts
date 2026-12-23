@@ -91,6 +91,14 @@ export class LiveCall implements CallPort {
     current(): CallView {
         return this.#view;
     }
+    level(): number {
+        const [view, sound] = [this.#view, this.#sound];
+        if (view.kind !== 'on' || sound === undefined)
+            return 0;
+        if (view.phase === 'speaking')
+            return sound.level('played');
+        return view.phase === 'listening' && !view.muted ? sound.level('heard') : 0;
+    }
     start(): void {
         if (this.#sound === undefined || this.#calling !== undefined)
             return;

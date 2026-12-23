@@ -348,3 +348,20 @@ test('the adapter never labels a recovery snapshot saved if its own reader canno
     assert.equal(session.loadRecovery(), null);
     assert.equal(session.saveRecovery({ version: 1, drafts: Array.from({ length: 201 }, (_, i) => ({ ...draft, chatId: `chat-${i}` })), outbox: [] }), false);
 });
+test('whoever listens is told of the connection, the browser’s own included, until they stop', async (t) => {
+    const h = cleanup(t, harness());
+    const seen = [];
+    const stop = h.delivery.subscribe(() => seen.push(h.delivery.connection.kind));
+    h.delivery.setBrowserOffline(true);
+    h.delivery.setBrowserOffline(false);
+    h.emit('offline');
+    assert.deepEqual(seen, ['offline', 'ready', 'offline']);
+    const back = h.delivery.reconnect();
+    assert.equal(seen.at(-1), 'reconnecting');
+    await back;
+    assert.equal(seen.at(-1), 'ready');
+    stop();
+    const told = seen.length;
+    h.emit('offline');
+    assert.equal(seen.length, told);
+});

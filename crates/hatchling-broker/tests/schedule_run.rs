@@ -169,6 +169,7 @@ fn every_minute(
         | ScheduleResult::Resolved
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
+        | ScheduleResult::HeldHooks { .. }
         | ScheduleResult::Dismissed
         | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }
@@ -939,6 +940,42 @@ fn memory_seat(name: &str, owner: &str, stop: bool, runs: usize) -> (Vec<SeatRun
     (ended, told)
 }
 
+/// Puts `due` memories of the owner's in the store, each past its check
+/// day, as an approved one is kept. Written straight to the store: keeping
+/// one as the broker does reads every one before it, a minute for hundreds.
+fn keep_due(config: &Config, due: usize) {
+    let store = hatchling_broker::memory_sealed::open_published(&config.memory.root).unwrap();
+    let principal = hatchling_memory::MemoryPrincipal {
+        peer_uid: config.agent_uid.as_u32(),
+        session_id: hatchling_memory::SessionId::generate().unwrap(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for at in 0..due {
+        let record = hatchling_memory::KeptRecord {
+            kind: Some(hatchling_memory::MemoryKind::Owner),
+            check_by: Some(String::from("2000-01-01")),
+            ..hatchling_memory::KeptRecord::agent_words(None, None, None, now)
+        };
+        store
+            .keep(
+                &principal,
+                &hatchling_memory::MemoryScope::User,
+                &format!("kept-{at:032x}").parse().unwrap(),
+                // Long enough that few fit whole: the memory outgrows what a run is given.
+                &format!(
+                    "Their locker at the gym is number {at}. {}",
+                    "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
+                ),
+                &[hatchling_broker::memory_keep::RECALL_TAG.parse().unwrap()],
+                record,
+            )
+            .unwrap();
+    }
+}
+
 /// [`memory_seat`], the memory first holding `due` memories of the owner's,
 /// each past its check day: also what then waits for the owner's review.
 fn memory_seat_with(
@@ -973,36 +1010,8 @@ fn memory_seat_with(
         }],
     };
     assert!(store.keep_if(|| true, &said, None, None, None).unwrap());
-    let now = i64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap();
-    for at in 0..due {
-        let proposal = hatchling_broker::memory_proposal::Checked {
-            // Long enough that few fit whole: the memory outgrows what a run is given.
-            content: format!(
-                "Their locker at the gym is number {at}. {}",
-                "They keep a spare towel, a padlock and running shoes in it. ".repeat(4)
-            ),
-            kind: hatchling_memory::MemoryKind::Owner,
-            why: None,
-            how_to_apply: None,
-            description: None,
-            check_by: Some(String::from("2000-01-01")),
-            absence: false,
-            supersedes: None,
-        };
-        hatchling_broker::memory_keep::keep(
-            &config,
-            &proposal,
-            None,
-            &hatchling_broker::memory_keep::ProposedIn::default(),
-            now,
-        )
-        .unwrap();
+    if due > 0 {
+        keep_due(&config, due);
     }
     let seats = std::thread::scope(|scope| {
         let launcher = MemoryLauncher::new(

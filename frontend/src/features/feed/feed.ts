@@ -7,6 +7,8 @@ import { icon } from '../../components/icons.js';
 import { pictogram } from '../../components/pictograms.js';
 import { button, emptyState, field, iconButton, inlineText, markdown, menu, textareaField } from '../../components/ui.js';
 import type { FeedPort, FeedSetup } from '../../session/feed.js';
+import { discussPost } from './discuss.js';
+import { revealedText } from '../approvals/fields.js';
 /** What the feed is, connected to Hatchling: said plainly, since nothing in it is a sample. */
 const LIVE_ABOUT = 'Your feed is a digest Hatchling writes from your own goals, tracking and memory, on a schedule you choose. Nothing in it comes from outside your install.';
 /** What a new feed prompt could say, shown until the owner writes theirs. */
@@ -143,9 +145,9 @@ function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
         picture.addEventListener('click', () => ctx.dialogs.open('Sample illustration', h('div', { class: 'stack feed-lightbox' }, loadingImage({ src: media.src, alt: media.alt, width: media.width, height: media.height, retry: true }), h('p', { class: 'muted text-small' }, 'Original local illustration made for this synthetic feed. It does not depict an actual product or news event.'))));
         content.append(picture);
     }
-    content.append(h('div', { class: 'post-actions' }, live ? null : reacted, button('Discuss', () => {
+    const discuss = button('Discuss', () => {
         if (live) {
-            ctx.prefillComposer(`About my feed post “${post.title}”: `);
+            discussPost(ctx, post);
             return;
         }
         void ctx.run({ type: 'chat.create', title: post.title }, true).then((result) => {
@@ -155,7 +157,9 @@ function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
                 ctx.render();
             }
         });
-    }, { icon: 'chat', variant: 'ghost' })));
+    }, { icon: 'chat', variant: 'ghost', id: `discuss-${post.id}` });
+    discuss.setAttribute('aria-label', `Discuss ${revealedText(post.title)}`);
+    content.append(h('div', { class: 'post-actions' }, live ? null : reacted, discuss));
     return h('article', { class: 'feed-post', 'data-post': post.id }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
 }
 function sharePost(ctx: AppContext, post: DeepReadonly<FeedPost>): void {

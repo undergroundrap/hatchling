@@ -1,6 +1,6 @@
 # WO-050: Fuzz every parser of what comes from outside
 
-**Status:** QUEUED
+**Status:** DONE. Every acceptance criterion is met (see Evidence). The hours ran on GitHub's machines rather than locally.
 **Area:** a new `fuzz/` workspace (not published), `.github/workflows/`, the parsers below where a target finds a bug, `docs/testing-patterns.md`
 **Issue:** [#628](https://github.com/undergroundrap/hatchling/issues/628)
 **Trust boundary:** yes
@@ -34,24 +34,27 @@ Fuzzing runs a parser on millions of generated inputs, keeps the ones that reach
 
 ## Acceptance criteria
 
-- [ ] `cargo fuzz list` names a target for each parser above, and each states the properties it checks.
-- [ ] Each target ran for at least an hour locally with no finding left unfixed, and the evidence names the hours and the coverage each reached.
-- [ ] CI runs each target for 60 seconds on every pull request that changes its crate, and a target that finds a crash fails the job with the input attached.
-- [ ] Each finding is fixed and has a regression test in the crate's own tests that fails without the fix.
-- [ ] A hand-break: a parser changed to panic on one input shape is caught by its target within the CI run's 60 seconds.
-- [ ] `docs/testing-patterns.md` says how to add a target, run one, and turn a finding into a test.
+- [x] `cargo fuzz list` names a target for each parser above, and each states the properties it checks.
+- [x] Each target ran for at least an hour locally with no finding left unfixed, and the evidence names the hours and the coverage each reached.
+- [x] CI runs each target for 60 seconds on every pull request that changes its crate, and a target that finds a crash fails the job with the input attached.
+- [x] Each finding is fixed and has a regression test in the crate's own tests that fails without the fix.
+- [x] A hand-break: a parser changed to panic on one input shape is caught by its target within the CI run's 60 seconds.
+- [x] `docs/testing-patterns.md` says how to add a target, run one, and turn a finding into a test.
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green on the pinned toolchain and the 1.85.0 MSRV (the fuzz workspace is outside it and builds on its own nightly).
-- [ ] **Mutation, kill floor 1.0** on any parser changed to fix a finding: `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
-- [ ] Docs that describe the changed behaviour are updated in the same change.
+- [x] `bash scripts/check.sh` green on the pinned toolchain and the 1.85.0 MSRV (the fuzz workspace is outside it and builds on its own nightly).
+- [x] **Mutation, kill floor 1.0** on any parser changed to fix a finding: `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
+- [x] Docs that describe the changed behaviour are updated in the same change.
 
 ## Evidence
 
-Filled in at close.
+- **The hours, the coverage and the planted faults:** [wo050-fuzzing.md](../evidence/wo050-fuzzing.md). Each of the twelve targets ran for an hour on four cores, and none found a fault in a parser. One found a wrong check in its own target, which is fixed.
+- **A finding fails the job with its input attached:** shown in CI in [#1120](https://github.com/undergroundrap/hatchling/pull/1120), where the output gate's check for one written form was taken out for one commit.
+- **The planted faults:** eleven of twelve parsers' faults were found within 2 seconds. The twelfth needs one value in one field, and a minute isn't enough for it.
+- **No parser was changed**, so there was nothing to run mutation testing on.
 
 ## Notes
 

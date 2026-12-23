@@ -183,6 +183,7 @@ fn why_not(created: &ScheduleResult, when: &ScheduleSpec) -> String {
         | ScheduleResult::Resolved
         | ScheduleResult::Retried
         | ScheduleResult::Parked { .. }
+        | ScheduleResult::HeldHooks { .. }
         | ScheduleResult::Dismissed
         | ScheduleResult::KeepsRunning { .. }
         | ScheduleResult::Proposed { .. }

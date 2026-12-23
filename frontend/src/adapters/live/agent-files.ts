@@ -261,6 +261,7 @@ export class LiveAgentFiles implements AgentFilesPort {
     /** The look being read now. */
     #looking: OpenLook | null = null;
     #ready = false;
+    #fresh = false;
     /** Reads begun, the last whose answer was taken, and the last whose list was. */
     #reads = 0;
     #taken = 0;
@@ -282,6 +283,9 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     current(): AgentFilesState {
         return this.#state;
+    }
+    fresh(): boolean {
+        return this.#fresh;
     }
     /**
      * The stream's word that the agent gave a file: kept by its message, and
@@ -430,6 +434,7 @@ export class LiveAgentFiles implements AgentFilesPort {
             };
             this.#state = this.#list;
             this.#listed = read;
+            this.#fresh = true;
             // What the Library no longer keeps isn't kept here either.
             for (const { id } of [...this.#looks.values()])
                 if (this.#file(id) === undefined)
@@ -809,6 +814,8 @@ export class LiveAgentFiles implements AgentFilesPort {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
             void this.refresh();
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
 }

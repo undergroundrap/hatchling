@@ -31,12 +31,16 @@ export class DialogManager {
         dialog.append(header, body);
         this.root.append(dialog);
         dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
+        const isOutside = (event: MouseEvent): boolean => {
+            const bounds = dialog.getBoundingClientRect();
+            return event.target === dialog && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom);
+        };
+        // A drag that began inside, to select words, ends in a click on the dialog too.
+        let pressedOutside = false;
+        dialog.addEventListener('pointerdown', (event) => { pressedOutside = isOutside(event); });
         dialog.addEventListener('click', (event) => {
-            if (event.target === dialog) {
-                const bounds = dialog.getBoundingClientRect();
-                if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)
-                    close();
-            }
+            if (pressedOutside && isOutside(event))
+                close();
         });
         dialog.addEventListener('keydown', (event) => {
             if (event.key !== 'Tab')

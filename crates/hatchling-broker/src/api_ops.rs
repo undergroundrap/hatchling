@@ -31,7 +31,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hatchling_channel::{ChannelId, LocalHub, MAX_INGRESS_TEXT_BYTES, Message, SenderId};
 use hatchling_channel::{IngressEvent, SinkId};
@@ -57,7 +57,7 @@ use crate::call_line::Came;
 use crate::call_ops::{Calling, Calls, Chat};
 use crate::conversation_store::ConversationStore;
 use crate::file_in::{Ready, Sending};
-use crate::schedule_ops::{held_grants, list_schedules};
+use crate::schedule_ops::{held_grants, list_for_the_owner, list_schedules};
 use crate::skills::Skills;
 use crate::{Config, Error, handle_schedule_op, handle_skill_op};
 
@@ -221,6 +221,8 @@ pub struct Ops<'a> {
     /// Where a call's cells come from: the broker's own, unless a test gives
     /// them.
     calls: Option<&'static Calls>,
+    /// How long a connection with a call on may send nothing.
+    call_silent: Duration,
 }
 
 impl std::fmt::Debug for Ops<'_> {
@@ -248,6 +250,7 @@ impl<'a> Ops<'a> {
             hub,
             bus,
             calls: None,
+            call_silent: crate::api::CALL_SILENT,
         }
     }
 
@@ -256,6 +259,18 @@ impl<'a> Ops<'a> {
     pub(crate) const fn calling_on(mut self, calls: &'static Calls) -> Self {
         self.calls = Some(calls);
         self
+    }
+
+    /// These, a call over once nothing comes from it for `silent`.
+    #[cfg(test)]
+    pub(crate) const fn calls_silent_for(mut self, silent: Duration) -> Self {
+        self.call_silent = silent;
+        self
+    }
+
+    /// How long a connection with a call on may send nothing.
+    pub(crate) const fn call_silent(&self) -> Duration {
+        self.call_silent
     }
 
     /// The stream replies and sent messages are pushed to.
@@ -283,8 +298,8 @@ impl<'a> Ops<'a> {
     }
 
     /// A schedule op from `caller`: a list shows what their own grants
-    /// cover (the owner's pages' too, for the owner); any other op needs the
-    /// grants it would use.
+    /// cover (the owner's pages' too, for the owner, and what's on hold);
+    /// any other op needs the grants it would use.
     fn schedule(
         &self,
         caller: &Caller,
@@ -294,13 +309,12 @@ impl<'a> Ops<'a> {
     ) -> (UiActionResult, ApiOutcome) {
         let held = with_feed_page(caller.grants(), owns);
         let outcome = if let ScheduleOp::List { after } = op {
-            list_schedules(
-                self.config,
-                self.key,
-                &held,
-                after.as_deref(),
-                Creator::Owner,
-            )
+            let after = after.as_deref();
+            if owns {
+                list_for_the_owner(self.config, self.key, &held, after)
+            } else {
+                list_schedules(self.config, self.key, &held, after, Creator::Owner)
+            }
         } else if held.is_superset(&schedule_needs(op, owner)) {
             handle_schedule_op(self.config, self.key, op, Timestamp::now(), Creator::Owner)
         } else {
@@ -1294,6 +1308,7 @@ fn schedule_needs(op: &ScheduleOp, owner: &BTreeSet<ScheduleGrant>) -> BTreeSet<
         | ScheduleOp::Resolve { .. }
         | ScheduleOp::Retry { .. }
         | ScheduleOp::ListParked { .. }
+        | ScheduleOp::ListHeldHooks { .. }
         | ScheduleOp::Dismiss { .. }
         | ScheduleOp::KeepRunning { .. }
         | ScheduleOp::Propose { .. } => owner.clone(),
@@ -2622,6 +2637,138 @@ mod tests {
         };
         assert_eq!(shown(&used), [used.to_vec()]);
         assert_eq!(shown(&[local_send()]), Vec::<Vec<ScheduleGrant>>::new());
+    }
+
+    /// A schedule with a grant the owner's app lacks, as one the operator
+    /// took back, is listed while it's on hold, without that grant and
+    /// saying how many are left out: the owner was told it waits, and has to
+    /// find it. One that isn't on hold stays off the list, as do both for a
+    /// caller with less than the owner, and for a cell (#1293).
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one store, and what each caller is told of it"
+    )]
+    fn a_schedule_on_hold_is_listed_without_the_grants_the_app_lacks() {
+        let dir = scratch("list-held");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = vec![GoalsAction::QueryGoals];
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+        let vault = ScheduleGrant::Vault {
+            action: String::from("store"),
+            name: String::from("x"),
+        };
+        let short = vec![
+            goals("query-goals"),
+            goals("goal-create"),
+            vault,
+            ScheduleGrant::Egress {
+                destination: String::from("a.example:443"),
+            },
+            local_send(),
+        ];
+        for (id, grants, held) in [
+            ("sch-free", short.clone(), false),
+            ("sch-held", short, true),
+            ("sch-whole", vec![local_send()], true),
+        ] {
+            let ledger = hatchling_scheduler::Ledger {
+                occurrence: held.then_some(hatchling_scheduler::Occurrence {
+                    due: 7,
+                    missed: false,
+                    state: hatchling_scheduler::OccurrenceState::Unknown { started: true },
+                }),
+                ..hatchling_scheduler::Ledger::default()
+            };
+            let made = hatchling_scheduler::Schedule {
+                id: String::from(id),
+                when: ScheduleSpec::Cron {
+                    expr: String::from("0 8 * * *"),
+                    tz: String::from("UTC"),
+                },
+                task: String::from("t"),
+                grants,
+                channel: String::from("local"),
+                next_due: 42,
+                depth: 0,
+                space: None,
+                feed: None,
+                creator: Creator::Agent,
+                task_shown: false,
+                keeps_running: false,
+                asked_by: None,
+                ledger,
+            };
+            assert!(store.insert(&made).unwrap());
+        }
+        let op = ScheduleOp::List { after: None };
+        let list = UiAction::ManageSchedule { op: op.clone() };
+        let shown = |grants: &[ScheduleGrant]| {
+            let listed = ops
+                .handle(&caller(grants), &list, &mut Replies::default())
+                .0;
+            let UiActionResult::Schedule {
+                outcome: ScheduleResult::Listed { schedules, .. },
+            } = listed
+            else {
+                unreachable!("not listed");
+            };
+            schedules
+        };
+        let owner = [goals("query-goals"), local_send()];
+        let given = shown(&owner);
+        let said: Vec<_> = given
+            .iter()
+            .map(|one| (one.id.as_str(), one.grants_not_shown, one.held.is_some()))
+            .collect();
+        assert_eq!(said, [("sch-held", 2, true), ("sch-whole", 0, true)]);
+        assert_eq!(given.first().unwrap().grants, owner);
+        let wire = serde_json::to_string(&given).unwrap();
+        assert!(!wire.contains("a.example") && !wire.contains("goal-create"));
+
+        let narrow: Vec<_> = shown(&[local_send()])
+            .into_iter()
+            .map(|one| (one.id, one.grants_not_shown))
+            .collect();
+        assert_eq!(narrow, [(String::from("sch-whole"), 0)]);
+        assert_eq!(
+            listed(&handle_schedule_op(
+                &config,
+                &key,
+                &op,
+                Timestamp::now(),
+                Creator::Agent
+            )),
+            ["sch-whole"]
+        );
+
+        // The hooks on hold are the owner's to list, and no narrower
+        // caller's.
+        let hooks = UiAction::ManageSchedule {
+            op: ScheduleOp::ListHeldHooks { after: None },
+        };
+        let ask = |grants: &[ScheduleGrant]| {
+            ops.handle(&caller(grants), &hooks, &mut Replies::default())
+                .0
+        };
+        assert_eq!(
+            ask(&owner),
+            UiActionResult::Schedule {
+                outcome: ScheduleResult::HeldHooks {
+                    hooks: Vec::new(),
+                    next: None,
+                },
+            }
+        );
+        assert_eq!(
+            ask(&[local_send()]),
+            UiActionResult::Refused {
+                reason: ActionRefusal::NotGranted,
+            }
+        );
     }
 
     #[test]

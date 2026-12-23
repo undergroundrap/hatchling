@@ -17,7 +17,8 @@ This checks what only GitHub knows, read-only:
 
 Run from the repository's root, with `gh` signed in (CI's own token is
 enough). Exit status: 0 when nothing is wrong, 1 when something is, with
-each finding on its own line.
+each finding on its own line, 2 when GitHub gave no answer, which says
+nothing of an issue.
 """
 
 import json
@@ -25,10 +26,14 @@ import pathlib
 import re
 import subprocess
 import sys
+import time
 
 WORKORDERS = pathlib.Path("docs/workorders")
 ISSUE = re.compile(r"^\*\*Issue:\*\*.*?\(https://github\.com/[^/]+/[^/]+/issues/(\d+)\)", re.M)
 STATUS = re.compile(r"^\*\*Status:\*\*\s*([A-Z-]+)", re.M)
+GONE = re.compile(r"\(HTTP 4(?:04|10)\)")
+# How long to wait before each new try, in seconds.
+PAUSES = (2, 8, 20)
 REFERENCE = re.compile(r"\b(?:closes|fixes|resolves|part of)\s+#\d+", re.I)
 CLOSED = {"CLOSED", "DONE", "DROPPED"}
 CLOSING = re.compile(r"\b(?:closes|fixes|resolves)\s+#(\d+)", re.I)
@@ -89,19 +94,48 @@ def pr_findings(body, labels, files):
     ]
 
 
+class NoAnswer(Exception):
+    """GitHub didn't say, however often it was asked."""
+
+
+def asked(*args):
+    """What `gh api` prints; None when GitHub says there's no such thing.
+    Any other failure is asked again, and is no answer in the end: five
+    issues were said not to be there while GitHub was having trouble."""
+    for pause in (*PAUSES, None):
+        ran = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+        if ran.returncode == 0:
+            return ran.stdout
+        if GONE.search(ran.stderr):
+            return None
+        if pause is None:
+            raise NoAnswer(f"GitHub gave no answer about {args[-1]}: {ran.stderr.strip()}")
+        time.sleep(pause)
+
+
 def gh(*args):
-    """`gh api` on the repository's own path, as JSON."""
-    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
-    return json.loads(out)
+    """`gh api` on the repository's own path, as JSON; None when it isn't there."""
+    out = asked(*args)
+    return None if out is None else json.loads(out)
 
 
 def gh_lines(*args):
     """`gh api` on the repository's own path, one line of `--jq` output each."""
-    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+    out = asked(*args)
+    if out is None:
+        raise NoAnswer(f"GitHub says there's no {args[-1]}")
     return [line for line in out.splitlines() if line]
 
 
 def main(argv):
+    try:
+        return checked(argv)
+    except NoAnswer as none:
+        print(none)
+        return 2
+
+
+def checked(argv):
     root = pathlib.Path(".")
     if argv[1:2] == ["issues"] and len(argv) in (2, 3):
         closes = set()
@@ -111,9 +145,8 @@ def main(argv):
         orders = work_orders(root)
         issues = {}
         for number in sorted({o["issue"] for o in orders if o["issue"] is not None}):
-            try:
-                issue = gh(f"repos/{{owner}}/{{repo}}/issues/{number}")
-            except subprocess.CalledProcessError:
+            issue = gh(f"repos/{{owner}}/{{repo}}/issues/{number}")
+            if issue is None:
                 continue
             milestone = issue.get("milestone") or {}
             state = "closed" if number in closes else issue["state"]

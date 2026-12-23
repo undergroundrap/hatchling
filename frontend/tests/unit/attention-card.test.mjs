@@ -1,0 +1,50 @@
+// What's on hold, under Needs you on the Schedule tab: a schedule's card says
+// when it was due, and one for work that starts on an event says no time, as
+// it's never due (#1293). Over a minimal DOM.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+class FakeNode {
+    childNodes = [];
+    append(...nodes) { this.childNodes.push(...nodes); }
+}
+class FakeText extends FakeNode {
+    constructor(data) { super(); this.data = data; }
+}
+class FakeElement extends FakeNode {
+    dataset = {};
+    constructor(tag) { super(); this.tagName = tag; }
+    setAttribute() { }
+    addEventListener() { }
+    set textContent(value) { this.childNodes = [new FakeText(value)]; }
+}
+globalThis.Node = FakeNode;
+globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data) };
+const { attentionSection, renderContextSchedules } = await import('../../dist/app/features/context/schedules.js');
+const { renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
+const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join(' ');
+const item = (id, when, actions) => ({ id, title: `About ${id}`, detail: 'Why it waits.', when, result: null, actions });
+const section = items => attentionSection({ attention: { items: () => items } });
+test('a card on hold says when it was due, unless it starts on an event', () => {
+    const due = text(section([item('held:sch-1', 'Mon 08:00', ['retry', 'resolve'])]));
+    assert.match(due, /About held:sch-1/u);
+    assert.match(due, /Due Mon 08:00/u);
+    assert.match(due, /Run again/u);
+    const event = text(section([item('hook:hk-1', '', ['resolve'])]));
+    assert.match(event, /About hook:hk-1/u);
+    assert.match(event, /Mark resolved/u);
+    assert.doesNotMatch(event, /Due|Run again/u);
+    assert.equal(section([]), null);
+    // What can't be read is said, with nothing to press.
+    const unread = text(section([item('unread:hooks', '', [])]));
+    assert.match(unread, /About unread:hooks/u);
+    assert.doesNotMatch(unread, /Due|Run again|Mark resolved|Dismiss/u);
+});
+test('that there is no scheduled work is said only when nothing needs the owner', () => {
+    const live = items => ({ attention: { items: () => items }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
+    for (const [render, none] of [[renderContextSchedules, /No scheduled work yet/u], [renderSchedule, /No scheduled work in this view/u]]) {
+        assert.match(text(render(live([]))), none);
+        const held = text(render(live([item('hook:hk-1', '', ['resolve'])])));
+        assert.match(held, /About hook:hk-1/u);
+        assert.doesNotMatch(held, none);
+    }
+});

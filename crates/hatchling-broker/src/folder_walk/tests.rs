@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use hatchling_core::room::{End, Entry, Found, JobId, Page, Stream};
@@ -96,7 +97,7 @@ impl Tree {
 }
 
 impl Rooms for Tree {
-    fn run(&self, _: &RoomRun) -> Result<RoomJobAnswer, String> {
+    fn run(&self, _: &RoomRun, _: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
         unreachable!("a folder out runs nothing")
     }
     fn job(&self, _: &JobId, _: u32) -> Result<RoomJobAnswer, String> {

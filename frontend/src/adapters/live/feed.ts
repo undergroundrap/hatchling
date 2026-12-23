@@ -6,7 +6,7 @@
 // broker's record of what those runs wrote, read when the connection opens and
 // whenever a run ends.
 import type { CommandResult, FeedPost } from '../../protocol/models.js';
-import type { FeedPort, FeedSetup, FeedState } from '../../session/feed.js';
+import type { FeedPort, FeedSetup, FeedState, UntitledPost } from '../../session/feed.js';
 import type { LiveClient } from './client.js';
 import type { FeedPost as KeptPost, ScheduleGrant, ScheduleNotice, ScheduleOp, ScheduleSummary } from './protocol/generated.js';
 import { browserTimeZone, describeWhen } from './schedules.js';
@@ -30,7 +30,7 @@ export interface FeedSchedules {
     cancel(id: string): Promise<CommandResult>;
 }
 /** A kept post as the page shows it: its first line the title, the rest the post. */
-export function postOf(post: KeptPost): FeedPost {
+export function postOf(post: KeptPost): FeedPost | UntitledPost {
     const text = post.text.trim();
     const newline = text.indexOf('\n');
     const first = (newline < 0 ? text : text.slice(0, newline)).replace(/^#+\s*/, '').replace(/^\*\*(.+)\*\*$/, '$1').replace(/^title:\s*/i, '').trim();
@@ -39,6 +39,7 @@ export function postOf(post: KeptPost): FeedPost {
     return {
         id: post.post_id,
         title: rest ? first : 'Your post',
+        ...(rest ? {} : { untitled: true }),
         body: rest || first,
         kicker: 'Your feed',
         category: 'Written for you',

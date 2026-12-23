@@ -1,10 +1,14 @@
 """Tests for scripts/tracking.py: the work orders and pull requests held
 to their issues (WO-042). No network: the GitHub side is given as data."""
 
+import contextlib
+import io
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import tracking  # noqa: E402
@@ -106,6 +110,52 @@ class Closing(unittest.TestCase):
         self.assertEqual(tracking.closing("Closes #487. Part of #394. fixes #12, Resolves #3"), {487, 12, 3})
         self.assertEqual(tracking.closing(None), set())
         self.assertEqual(tracking.closing("Part of #394"), set())
+
+
+class Asking(unittest.TestCase):
+    """`gh` answers with these in turn: its exit code, what it prints and what it says went wrong."""
+
+    def asking(self, *answers):
+        answers = iter(answers)
+        run = lambda command, **_: subprocess.CompletedProcess(command, *next(answers))  # noqa: E731
+        self.waited = []
+        self.enterContext(mock.patch.object(tracking.subprocess, "run", run))
+        self.enterContext(mock.patch.object(tracking.time, "sleep", self.waited.append))
+
+    def test_only_what_github_says_isnt_there_isnt_there(self):
+        for code in (404, 410):
+            self.asking((1, "{}", f"gh: Not Found (HTTP {code})"))
+            self.assertIsNone(tracking.gh("issues/1"))
+            self.assertEqual(self.waited, [])
+
+    def test_a_failure_is_asked_again(self):
+        self.asking((1, "", "gh: Bad Gateway (HTTP 502)"), (1, "", "dial tcp: i/o timeout"), (0, '{"state": "open"}', ""))
+        self.assertEqual(tracking.gh("issues/1"), {"state": "open"})
+        self.assertEqual(self.waited, [2, 8])
+
+    def test_no_answer_is_said_to_be_none(self):
+        busy = (1, "", "gh: API rate limit exceeded (HTTP 403)")
+        for ask in (tracking.gh, tracking.gh_lines):
+            self.asking(*[busy] * 4)
+            with self.assertRaisesRegex(tracking.NoAnswer, "no answer about issues/1: gh: API rate limit"):
+                ask("issues/1")
+            self.assertEqual(self.waited, [2, 8, 20])
+        self.asking((1, "", "gh: Not Found (HTTP 404)"))
+        with self.assertRaises(tracking.NoAnswer):
+            tracking.gh_lines("pulls/1/files")
+
+    def test_the_check_then_says_nothing_of_the_issue(self):
+        self.asking(*[(1, "", "gh: Bad Gateway (HTTP 502)")] * 4)
+        order = {"number": "1", "status": "DONE", "issue": 7}
+        said = io.StringIO()
+        with mock.patch.object(tracking, "work_orders", lambda _: [order]), contextlib.redirect_stdout(said):
+            self.assertEqual(tracking.main(["tracking.py", "issues"]), 2)
+        self.assertIn("gave no answer about repos/{owner}/{repo}/issues/7", said.getvalue())
+        self.asking((1, "", "gh: Not Found (HTTP 404)"))
+        said = io.StringIO()
+        with mock.patch.object(tracking, "work_orders", lambda _: [order]), contextlib.redirect_stdout(said):
+            self.assertEqual(tracking.main(["tracking.py", "issues"]), 1)
+        self.assertEqual(said.getvalue(), "WO-1's issue #7 isn't there\n")
 
 
 class Usage(unittest.TestCase):

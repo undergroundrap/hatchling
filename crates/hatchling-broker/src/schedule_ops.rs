@@ -46,7 +46,7 @@ use std::sync::{Mutex, PoisonError};
 use hatchling_channel::{ChannelId, LocalHub, Message, SenderId};
 use hatchling_core::ui::{MAX_MISSED_COUNTED, MissedFire};
 use hatchling_core::{
-    FeedSpec, HeldFire, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
+    FeedSpec, HeldFire, HeldHook, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
     ScheduleSummary, SecretName,
 };
@@ -203,6 +203,17 @@ fn creatable(config: &Config, creator: Creator) -> BTreeSet<ScheduleGrant> {
     }
 }
 
+/// What a cancel came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cancel {
+    /// It's gone.
+    Done,
+    /// There's none that the caller reaches.
+    NotFound,
+    /// It's on hold, and the caller isn't the owner: it's left as it is.
+    OnHold,
+}
+
 /// The sealed schedule store at `root`.
 #[derive(Debug)]
 pub struct SealedScheduleStore<'k> {
@@ -270,21 +281,28 @@ impl<'k> SealedScheduleStore<'k> {
     ///
     /// The owner's also removes one whose record is missing or damaged: one
     /// such keeps every schedule from firing ([`missing`]), and nothing
-    /// else but a backup would end that (#1293).
+    /// else but a backup would end that (#1293). One on hold only the owner
+    /// removes.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure.
     pub fn cancel(&self, id: &str, by: Creator) -> Result<bool, Error> {
+        Ok(self.cancel_as(id, by)? == Cancel::Done)
+    }
+
+    /// As [`Self::cancel`], and says when it's on hold.
+    fn cancel_as(&self, id: &str, by: Creator) -> Result<Cancel, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let mut index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
         let Some(position) = index.iter().position(|stored| stored == id) else {
-            return Ok(false);
+            return Ok(Cancel::NotFound);
         };
         let (parked, unread) = match record(&vault, id) {
-            Ok(stored) if by.reaches(stored.creator) => (undelivered_answer(stored), None),
-            Ok(_) => return Ok(false),
+            Ok(stored) if !by.reaches(stored.creator) => return Ok(Cancel::NotFound),
+            Ok(stored) if by != Creator::Owner && on_hold(&stored) => return Ok(Cancel::OnHold),
+            Ok(stored) => (undelivered_answer(stored), None),
             Err(error) if by == Creator::Owner && damaged(&error) => (None, Some(error)),
             Err(error) => return Err(error),
         };
@@ -299,7 +317,7 @@ impl<'k> SealedScheduleStore<'k> {
             tracing::warn!(schedule = %id, %error, "the owner removed a schedule whose record can't be read");
         }
         let _ = vault.remove(&secret_name(&entry_name(id))?);
-        Ok(true)
+        Ok(Cancel::Done)
     }
 
     /// Marks `id`, a schedule the owner wrote, to keep running while
@@ -336,7 +354,9 @@ impl<'k> SealedScheduleStore<'k> {
     /// unknown outcome (WO-025), or one held because a run was stopped for
     /// a secret. The schedule resumes its cadence, and a one-shot is done.
     /// A hook held for a stopped run fires on its events again. Returns
-    /// whether `id` held such a fire, or was such a hook.
+    /// whether `id` held such a fire, or was such a hook. Which of the two
+    /// `id` is, its first letters say: hooks that can't be read keep no
+    /// schedule on hold, nor the other way round (#1293).
     ///
     /// # Errors
     ///
@@ -344,8 +364,8 @@ impl<'k> SealedScheduleStore<'k> {
     pub fn mark_resolved(&self, id: &str) -> Result<bool, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        if Self::release_hook(&vault, id)? {
-            return Ok(true);
+        if id.starts_with(HOOK_ID_PREFIX) {
+            return Self::release_hook(&vault, id);
         }
         let Some(due) = Self::held_fire(&vault, id)? else {
             return Ok(false);
@@ -418,9 +438,11 @@ impl<'k> SealedScheduleStore<'k> {
             .collect()
     }
 
-    /// What waits for the owner: the schedules held, and how many records
-    /// can't be read. One damaged record stops every schedule, as the store
-    /// doesn't load with it ([`missing`]), but not this.
+    /// What waits for the owner: the schedules and the hooks held, and how
+    /// many schedules' records can't be read. One damaged record stops every
+    /// schedule, as the store doesn't load with it ([`missing`]), but not
+    /// this. A hook's damaged record stops every hook the same way and no
+    /// schedule, so it's said apart.
     ///
     /// # Errors
     ///
@@ -434,9 +456,12 @@ impl<'k> SealedScheduleStore<'k> {
             match record(&vault, &id) {
                 Ok(stored) => {
                     let state = stored.ledger.occurrence.map(|fire| fire.state);
-                    if state.as_ref().is_some_and(held_state) {
-                        let said =
-                            matches!(state, Some(OccurrenceState::Stopped { started: true }));
+                    if let Some(state) = state.filter(OccurrenceState::is_held) {
+                        let said = matches!(
+                            state,
+                            OccurrenceState::Stopped { started: true }
+                                | OccurrenceState::Finished { .. }
+                        );
                         waiting.held.push((id, said));
                     }
                 }
@@ -446,7 +471,52 @@ impl<'k> SealedScheduleStore<'k> {
                 Err(error) => return Err(error),
             }
         }
+        let (hooks, unread) = Self::hooks_held(&vault);
+        waiting.hooks = hooks.len();
+        waiting.hooks_unread = unread;
+        // The owner was told as the run that held it was stopped.
+        waiting
+            .held
+            .extend(hooks.into_iter().map(|hook| (hook.id, true)));
         Ok(waiting)
+    }
+
+    /// The hooks held for the owner, in id order: each starts nothing until
+    /// they resolve it. And whether there are any that can't be read, a
+    /// record of one or their list, whatever the reason: no hook starts until
+    /// all can be ([`Store::hooks`]), and every schedule still fires.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error`] on a backend failure.
+    pub(crate) fn held_hooks(&self) -> Result<(Vec<Hook>, bool), Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Self::hooks_held(&self.vault()?))
+    }
+
+    /// As [`Self::held_hooks`].
+    fn hooks_held(vault: &SealedVault<'_>) -> (Vec<Hook>, bool) {
+        let index: Vec<String> = match read_json(vault, HOOK_INDEX) {
+            Ok(index) => index.unwrap_or_default(),
+            Err(error) => {
+                tracing::error!(%error, "the list of hooks can't be read, so none starts");
+                return (Vec::new(), true);
+            }
+        };
+        let mut held = Vec::new();
+        let mut unread = false;
+        for id in index {
+            match read_json::<Hook>(vault, &hook_entry_name(&id)) {
+                Ok(Some(hook)) if hook.held => held.push(hook),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(%error, hook = %id, "a hook's record can't be read, so none starts: `hatchling-broker schedule remove` with its id removes it");
+                    unread = true;
+                }
+            }
+        }
+        held.sort_by(|a, b| a.id.cmp(&b.id));
+        (held, unread)
     }
 
     /// The due time of the fire held for the owner on `id`, if it has one:
@@ -454,12 +524,8 @@ impl<'k> SealedScheduleStore<'k> {
     fn held_fire(vault: &SealedVault<'_>, id: &str) -> Result<Option<i64>, Error> {
         Ok(Self::latest(vault, id)?
             .and_then(|stored| stored.ledger.occurrence)
-            .and_then(|fire| match fire.state {
-                OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. } => Some(fire.due),
-                OccurrenceState::Claimed
-                | OccurrenceState::Running
-                | OccurrenceState::Finished { .. } => None,
-            }))
+            .filter(|fire| fire.state.is_held())
+            .map(|fire| fire.due))
     }
 
     /// Releases the hook `id` held for a stopped run. Returns whether it
@@ -527,16 +593,29 @@ impl<'k> SealedScheduleStore<'k> {
     ///
     /// Returns [`Error`] on a backend failure.
     pub fn remove_hook(&self, id: &str) -> Result<bool, Error> {
+        Ok(self.remove_hook_as(id, Creator::Owner)? == Cancel::Done)
+    }
+
+    /// As [`Self::remove_hook`], for `by`: one on hold only the owner
+    /// removes, nor does anyone else remove one that can't be read, as it
+    /// may be on hold.
+    fn remove_hook_as(&self, id: &str, by: Creator) -> Result<Cancel, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let mut index: Vec<String> = read_json(&vault, HOOK_INDEX)?.unwrap_or_default();
         let Some(position) = index.iter().position(|stored| stored == id) else {
-            return Ok(false);
+            return Ok(Cancel::NotFound);
         };
+        if by != Creator::Owner {
+            let hook: Option<Hook> = read_json(&vault, &hook_entry_name(id))?;
+            if hook.is_none_or(|hook| hook.held) {
+                return Ok(Cancel::OnHold);
+            }
+        }
         index.remove(position);
         write_json(&vault, HOOK_INDEX, &index)?;
         let _ = vault.remove(&secret_name(&hook_entry_name(id))?);
-        Ok(true)
+        Ok(Cancel::Done)
     }
 
     /// The parked results, oldest first.
@@ -765,10 +844,14 @@ fn record(vault: &SealedVault<'_>, id: &str) -> Result<Schedule, Error> {
 /// What waits for the owner in the schedule store.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Waiting {
-    /// Each schedule held, by its id, and whether the owner was told as it
-    /// happened: its own run stopped for a secret is.
+    /// Each schedule and each hook held, by its id, and whether the owner
+    /// was told as it happened: its own run stopped for a secret is.
     pub(crate) held: Vec<(String, bool)>,
-    /// How many records can't be read.
+    /// How many of those are hooks.
+    pub(crate) hooks: usize,
+    /// Whether some hooks can't be read: then none starts.
+    pub(crate) hooks_unread: bool,
+    /// How many schedules' records can't be read.
     pub(crate) damaged: usize,
 }
 
@@ -903,9 +986,10 @@ impl Store for SealedScheduleStore<'_> {
         let vault = self.vault()?;
         // A held fire stays held: only the owner's resolve or retry frees it.
         // A claim settled late, say, would otherwise run what a hit held.
+        // The same end told again isn't another: its write may have failed.
         let held = Self::latest(&vault, id)?
             .and_then(|stored| stored.ledger.occurrence)
-            .is_some_and(|fire| fire.due == due && held_state(&fire.state));
+            .is_some_and(|fire| fire.due == due && fire.state.is_held() && fire.state != state);
         if held && !matches!(state, OccurrenceState::Stopped { .. }) {
             return Ok(false);
         }
@@ -1107,7 +1191,8 @@ fn encoded<T: serde::Serialize>(name: &str, value: &T) -> Result<Secret, Error> 
 /// A create records `caller` as the creator; a list shows, and a cancel
 /// reaches, only what `caller` reaches ([`Creator::reaches`]).
 /// `Create` and `Cancel` are the authorized peer's: `Denied` when
-/// scheduling is off, which it always is in a run's own session.
+/// scheduling is off, which it always is in a run's own session, and to an
+/// agent for what's on hold, which is the owner's to let go.
 /// `Followup` is a run's own session's, and `Denied` in any other. A
 /// typed `Refused` names a fault in the request; `ScheduleError`,
 /// opaquely, a backend failure. The session survives all of them.
@@ -1140,6 +1225,7 @@ pub fn handle_schedule_op(
         ScheduleOp::Resolve { .. }
         | ScheduleOp::Retry { .. }
         | ScheduleOp::ListParked { .. }
+        | ScheduleOp::ListHeldHooks { .. }
         | ScheduleOp::Dismiss { .. }
         | ScheduleOp::KeepRunning { .. }
             if caller != Creator::Owner || !config.scheduler.enabled() =>
@@ -1167,6 +1253,7 @@ pub fn handle_schedule_op(
             "dismiss",
         ),
         ScheduleOp::ListParked { after } => list_parked(config, key, after.as_deref()),
+        ScheduleOp::ListHeldHooks { after } => list_held_hooks(config, key, after.as_deref()),
         // A proposal is put to the owner, which takes the session's task:
         // the session itself does that ([`crate::schedule_proposals`]).
         ScheduleOp::Propose { .. } => ScheduleResult::Denied,
@@ -1186,10 +1273,20 @@ pub fn handle_schedule_op(
             grants,
             channel,
         } => create_schedule(config, key, when, task, grants, channel, now, caller),
+        // What starts on an event is the owner's to remove as a schedule is,
+        // also one whose record can't be read.
+        ScheduleOp::Cancel { id } if caller == Creator::Owner && id.starts_with(HOOK_ID_PREFIX) => {
+            owned(
+                SealedScheduleStore::new(&config.scheduler.root, key).remove_hook(id),
+                ScheduleResult::Cancelled,
+                "cancel",
+            )
+        }
         ScheduleOp::Cancel { id } => {
-            match SealedScheduleStore::new(&config.scheduler.root, key).cancel(id, caller) {
-                Ok(true) => ScheduleResult::Cancelled,
-                Ok(false) => ScheduleResult::NotFound,
+            match SealedScheduleStore::new(&config.scheduler.root, key).cancel_as(id, caller) {
+                Ok(Cancel::Done) => ScheduleResult::Cancelled,
+                Ok(Cancel::NotFound) => ScheduleResult::NotFound,
+                Ok(Cancel::OnHold) => ScheduleResult::Denied,
                 Err(error) => {
                     tracing::error!(%error, "schedule store failed on cancel");
                     ScheduleResult::ScheduleError
@@ -1255,6 +1352,64 @@ fn list_parked(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> S
     }
 }
 
+/// One page of the hooks held for the owner, in id order, after `after`,
+/// bounded as every multi-item reply is ([`hatchling_memory::paging`]).
+///
+/// When there are some it can't read, those it can are listed, their last
+/// page says there's more, and asking for that is a [`ScheduleError`]: so
+/// what's listed is never taken for all.
+///
+/// [`ScheduleError`]: ScheduleResult::ScheduleError
+fn list_held_hooks(config: &Config, key: &dyn OpensStores, after: Option<&str>) -> ScheduleResult {
+    let (held, unread) = match SealedScheduleStore::new(&config.scheduler.root, key).held_hooks() {
+        Ok(held) => held,
+        Err(error) => {
+            tracing::error!(%error, "schedule store failed on the held hooks");
+            return ScheduleResult::ScheduleError;
+        }
+    };
+    let shown: Vec<HeldHook> = held
+        .into_iter()
+        .filter(|hook| after.is_none_or(|after| hook.id.as_str() > after))
+        .map(|hook| HeldHook {
+            id: hook.id,
+            source: hook.source,
+        })
+        .collect();
+    let mut page = hooks_page_of(shown, hatchling_memory::paging::PAGE_BUDGET_BYTES);
+    if let ScheduleResult::HeldHooks { hooks, next } = &mut page {
+        if unread && next.is_none() {
+            *next = hooks.last().map(|last| last.id.clone());
+            if next.is_none() {
+                return ScheduleResult::ScheduleError;
+            }
+        }
+    }
+    page
+}
+
+/// The first page of `hooks` within `budget_bytes`, as [`page_of`].
+fn hooks_page_of(mut hooks: Vec<HeldHook>, budget_bytes: usize) -> ScheduleResult {
+    let records = hooks.iter().map(|shown| {
+        serde_json::to_string(shown)
+            .map(|json| (json, shown.id.clone()))
+            .map_err(|_| hatchling_memory::Error::Corrupt)
+    });
+    match hatchling_memory::paging::page(records, budget_bytes) {
+        Ok(page) => {
+            hooks.truncate(page.items_json.len());
+            ScheduleResult::HeldHooks {
+                hooks,
+                next: page.next,
+            }
+        }
+        Err(error) => {
+            tracing::error!(%error, "the held hooks could not be paged");
+            ScheduleResult::ScheduleError
+        }
+    }
+}
+
 /// One page of the schedules `caller`, holding `grants`, may see.
 ///
 /// Those are the ones it reaches ([`Creator::reaches`]) whose every
@@ -1271,6 +1426,37 @@ pub fn list_schedules(
     after: Option<&str>,
     caller: Creator,
 ) -> ScheduleResult {
+    schedules_page(config, key, grants, after, caller, |shown| {
+        shown.grants_not_shown == 0
+    })
+}
+
+/// As [`list_schedules`] for the owner's own app, holding `grants`: one on
+/// hold is listed too when it has a grant the app lacks, without that grant
+/// and saying how many aren't shown (#1293). The owner is told in their chat
+/// how many are on hold, so each has to be found. No other caller is told
+/// of one it couldn't see.
+pub(crate) fn list_for_the_owner(
+    config: &Config,
+    key: &dyn OpensStores,
+    grants: &BTreeSet<ScheduleGrant>,
+    after: Option<&str>,
+) -> ScheduleResult {
+    schedules_page(config, key, grants, after, Creator::Owner, |shown| {
+        shown.grants_not_shown == 0 || shown.held.is_some()
+    })
+}
+
+/// One page, after `after`, of the schedules `caller` reaches that `lists`
+/// wants, each with those of its grants that are in `grants`.
+fn schedules_page(
+    config: &Config,
+    key: &dyn OpensStores,
+    grants: &BTreeSet<ScheduleGrant>,
+    after: Option<&str>,
+    caller: Creator,
+    lists: impl Fn(&ScheduleSummary) -> bool,
+) -> ScheduleResult {
     if !config.scheduler.enabled() {
         return ScheduleResult::Denied;
     }
@@ -1284,12 +1470,16 @@ pub fn list_schedules(
     let mut visible: Vec<ScheduleSummary> = schedules
         .iter()
         .filter(|schedule| caller.reaches(schedule.creator))
-        .filter(|schedule| {
-            let mut asked = schedule.grants.iter().filter(|grant| !retired(grant));
-            asked.all(|grant| grants.contains(grant))
-        })
         .filter(|schedule| after.is_none_or(|after| schedule.id.as_str() > after))
-        .map(summary)
+        .map(|schedule| {
+            let mut shown = summary(schedule);
+            let all = shown.grants.len();
+            shown.grants.retain(|grant| grants.contains(grant));
+            let left_out = all.saturating_sub(shown.grants.len());
+            shown.grants_not_shown = u32::try_from(left_out).unwrap_or(u32::MAX);
+            shown
+        })
+        .filter(lists)
         .collect();
     visible.sort_by(|a, b| a.id.cmp(&b.id));
     page_of(visible, hatchling_memory::paging::PAGE_BUDGET_BYTES)
@@ -1343,6 +1533,7 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
             .filter(|grant| !retired(grant))
             .cloned()
             .collect(),
+        grants_not_shown: 0,
         next_due: schedule.next_due,
         task: schedule.task_shown.then(|| schedule.task.clone()),
         keeps_running: schedule.keeps_running,
@@ -1350,6 +1541,7 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
             .ledger
             .occurrence
             .as_ref()
+            .filter(|fire| fire.state.is_held())
             .and_then(|fire| match fire.state {
                 OccurrenceState::Unknown { started } => Some(HeldFire {
                     due: fire.due,
@@ -1361,9 +1553,13 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
                     started,
                     stopped: true,
                 }),
-                OccurrenceState::Claimed
-                | OccurrenceState::Running
-                | OccurrenceState::Finished { .. } => None,
+                // Stopped, and its result not kept yet.
+                OccurrenceState::Finished { .. } => Some(HeldFire {
+                    due: fire.due,
+                    started: true,
+                    stopped: true,
+                }),
+                OccurrenceState::Claimed | OccurrenceState::Running => None,
             }),
     }
 }
@@ -1529,7 +1725,8 @@ fn request_followup(
 /// Handles one [`HookOp`] from the authorized peer.
 ///
 /// `Denied` when scheduling is off, which it always is in a run's own
-/// session: a run can neither register nor cancel a hook. A typed
+/// session: a run can neither register nor cancel a hook. `Denied`, too,
+/// for one on hold, which is the owner's to let go. A typed
 /// `Refused` names a fault in the request, including a source the broker
 /// cannot authenticate; `HookError`, opaquely, a backend failure.
 pub fn handle_hook_op(config: &Config, key: &dyn OpensStores, op: &HookOp) -> HookResult {
@@ -1582,9 +1779,10 @@ pub fn handle_hook_op(config: &Config, key: &dyn OpensStores, op: &HookOp) -> Ho
                 }
             }
         }
-        HookOp::Cancel { id } => match store.remove_hook(id) {
-            Ok(true) => HookResult::Cancelled,
-            Ok(false) => HookResult::NotFound,
+        HookOp::Cancel { id } => match store.remove_hook_as(id, Creator::Agent) {
+            Ok(Cancel::Done) => HookResult::Cancelled,
+            Ok(Cancel::NotFound) => HookResult::NotFound,
+            Ok(Cancel::OnHold) => HookResult::Denied,
             Err(error) => {
                 tracing::error!(%error, "schedule store failed on a hook cancel");
                 HookResult::HookError
@@ -2084,13 +2282,10 @@ fn with_services<L: Launcher, T>(
     })
 }
 
-/// Whether a fire in `state` is held for the owner: of unknown outcome, or
-/// its run stopped for a secret.
-const fn held_state(state: &OccurrenceState) -> bool {
-    matches!(
-        state,
-        OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. }
-    )
+/// Whether `schedule` is on hold for the owner.
+fn on_hold(schedule: &Schedule) -> bool {
+    let fire = schedule.ledger.occurrence.as_ref();
+    fire.is_some_and(|fire| fire.state.is_held())
 }
 
 /// A record as it was before [`spoil_record`].
@@ -2125,6 +2320,7 @@ pub(crate) fn spoil_record(root: &Path, id: &str) -> Spoiled {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hatchling_scheduler::SentTo;
     use hatchling_vault::MasterKey;
     use std::path::PathBuf;
 
@@ -2504,7 +2700,6 @@ mod tests {
     /// from, and not on a page the owner may not be reading.
     #[test]
     fn a_stopped_run_is_told_in_the_chat_without_its_task() {
-        use hatchling_scheduler::SentTo;
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
         let sink_seen = std::sync::Arc::clone(&seen);
@@ -2638,6 +2833,7 @@ mod tests {
                 when: schedule.when.clone(),
                 channel: String::from("local"),
                 grants: schedule.grants.clone(),
+                grants_not_shown: 0,
                 next_due: 42,
                 held: None,
                 task: None,
@@ -2699,6 +2895,7 @@ mod tests {
             },
             channel: String::from("local"),
             grants: Vec::new(),
+            grants_not_shown: 0,
             next_due: 0,
             held: None,
             task: None,
@@ -3358,6 +3555,150 @@ mod tests {
         assert!(missing("sch-x").to_string().contains("record is missing"));
     }
 
+    /// The hooks on hold are listed for the owner alone, each by its id and
+    /// its event, never its task; one that isn't on hold isn't. A page says
+    /// where the next begins (#1293).
+    #[test]
+    fn the_owner_lists_the_hooks_on_hold() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("owner-hooks");
+        config.scheduler.root = dir.0.join("schedules");
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let list = |after: Option<&str>, caller: Creator| {
+            let after = after.map(str::to_owned);
+            let op = ScheduleOp::ListHeldHooks { after };
+            handle_schedule_op(&config, &master, &op, now, caller)
+        };
+        let local = HookSource::ChannelMessage {
+            channel: String::from("local"),
+        };
+        for id in ["hk-c", "hk-a", "hk-b"] {
+            let hook = Hook {
+                id: id.to_owned(),
+                source: local.clone(),
+                task: String::from("the task text"),
+                grants: Vec::new(),
+                channel: String::from("local"),
+                held: false,
+            };
+            assert!(store.insert_hook(&hook).unwrap());
+        }
+        let page = |ids: &[&str], next: Option<&str>| ScheduleResult::HeldHooks {
+            hooks: ids
+                .iter()
+                .map(|id| HeldHook {
+                    id: (*id).to_owned(),
+                    source: local.clone(),
+                })
+                .collect(),
+            next: next.map(str::to_owned),
+        };
+        assert_eq!(list(None, Creator::Owner), page(&[], None));
+        assert!(store.hold_hook("hk-c").unwrap());
+        assert!(store.hold_hook("hk-a").unwrap());
+        assert_eq!(list(None, Creator::Owner), page(&["hk-a", "hk-c"], None));
+        assert_eq!(list(Some("hk-a"), Creator::Owner), page(&["hk-c"], None));
+        assert_eq!(list(None, Creator::Agent), ScheduleResult::Denied);
+        let other = MasterKey::generate().unwrap();
+        let op = ScheduleOp::ListHeldHooks { after: None };
+        assert_eq!(
+            handle_schedule_op(&config, &other, &op, now, Creator::Owner),
+            ScheduleResult::ScheduleError,
+            "a store that doesn't open"
+        );
+
+        let ScheduleResult::HeldHooks { hooks, .. } = list(None, Creator::Owner) else {
+            unreachable!("listed above");
+        };
+        let one = serde_json::to_string(hooks.first().unwrap()).unwrap();
+        let cost = hatchling_memory::reply_encoded_len(one.as_bytes()).unwrap() + 1;
+        assert_eq!(
+            hooks_page_of(hooks.clone(), 2 * cost),
+            page(&["hk-a", "hk-c"], None)
+        );
+        assert_eq!(
+            hooks_page_of(hooks, 2 * cost - 1),
+            page(&["hk-a"], Some("hk-a"))
+        );
+        // One that can't be read hides none that can, and isn't left unsaid:
+        // the last page says there's more, and that can't be read.
+        std::fs::write(
+            config.scheduler.root.join(hook_entry_name("hk-b")),
+            "never sealed",
+        )
+        .unwrap();
+        assert_eq!(
+            list(None, Creator::Owner),
+            page(&["hk-a", "hk-c"], Some("hk-c"))
+        );
+        assert_eq!(
+            list(Some("hk-c"), Creator::Owner),
+            ScheduleResult::ScheduleError
+        );
+        std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
+        assert_eq!(list(None, Creator::Owner), ScheduleResult::ScheduleError);
+    }
+
+    /// Hooks that can't be read keep the owner from letting go of no
+    /// schedule on hold: its id says which it is (#1293).
+    #[test]
+    fn a_damaged_list_of_hooks_keeps_no_schedule_on_hold() {
+        let (config, _dir, master) = claimed_then_died("hooks-spoiled");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let _ = store.hold_in_flight(None).unwrap();
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let resolve = |id: &str| {
+            let op = ScheduleOp::Resolve { id: id.to_owned() };
+            handle_schedule_op(&config, &master, &op, now, Creator::Owner)
+        };
+        std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
+        assert_eq!(resolve("sch-a"), ScheduleResult::Resolved);
+        assert_eq!(resolve("sch-a"), ScheduleResult::NotFound, "let go");
+        assert_eq!(resolve("hk-a"), ScheduleResult::ScheduleError);
+    }
+
+    /// A schedule's damaged record keeps the schedules from being listed, and
+    /// no hook on hold from being listed or let go (#1293).
+    #[test]
+    fn a_damaged_schedule_hides_no_hook_on_hold() {
+        let (config, _dir, master) = claimed_then_died("hook-beside");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let hook = Hook {
+            id: String::from("hk-a"),
+            source: HookSource::ChannelMessage {
+                channel: String::from("local"),
+            },
+            task: String::from("the task text"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            held: true,
+        };
+        assert!(store.insert_hook(&hook).unwrap());
+        let _whole = spoil_record(&config.scheduler.root, "sch-a");
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let ask = |op: &ScheduleOp| handle_schedule_op(&config, &master, op, now, Creator::Owner);
+        assert_eq!(
+            ask(&ScheduleOp::List { after: None }),
+            ScheduleResult::ScheduleError
+        );
+        let hooks = ScheduleOp::ListHeldHooks { after: None };
+        let ScheduleResult::HeldHooks { hooks: listed, .. } = ask(&hooks) else {
+            unreachable!("they read");
+        };
+        assert_eq!(listed.len(), 1);
+        let id = String::from("hk-a");
+        assert_eq!(ask(&ScheduleOp::Resolve { id }), ScheduleResult::Resolved);
+        assert_eq!(
+            ask(&hooks),
+            ScheduleResult::HeldHooks {
+                hooks: Vec::new(),
+                next: None
+            }
+        );
+    }
+
     /// A scheduler config in a scratch directory with two hourly schedules,
     /// `sch-a` and `sch-b`, whose fires were claimed by a broker that then
     /// died: the config, its key, and the directory to keep alive.
@@ -3804,6 +4145,214 @@ mod tests {
         ] {
             assert_eq!(op(refused, Creator::Agent), ScheduleResult::Denied);
         }
+    }
+
+    /// The schedule `id`, an agent's, whose last fire is in `state`.
+    fn an_agents(store: &SealedScheduleStore<'_>, id: &str, state: OccurrenceState) {
+        let mut schedule = store.load().unwrap().into_iter().next().unwrap();
+        schedule.id = id.to_owned();
+        schedule.creator = Creator::Agent;
+        schedule.ledger.occurrence = Some(Occurrence {
+            due: 1_790_002_800,
+            missed: false,
+            state,
+        });
+        assert!(store.insert(&schedule).unwrap());
+    }
+
+    /// A fire whose run failed, ended as `ending` says, its result not kept
+    /// yet.
+    fn failed_as(ending: Option<Ending>) -> OccurrenceState {
+        OccurrenceState::Finished {
+            outcome: hatchling_scheduler::Outcome::Failed {
+                reason: String::from("the run was stopped"),
+                ending,
+            },
+        }
+    }
+
+    /// The hook `id`, on hold.
+    fn hook_on_hold(id: &str) -> Hook {
+        Hook {
+            id: id.to_owned(),
+            source: HookSource::ScheduleRunFinished {
+                schedule_id: String::from("sch-b"),
+            },
+            task: String::from("tell me"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            held: true,
+        }
+    }
+
+    /// A run stopped for a secret holds its schedule from its end on, while
+    /// its result can't be kept yet too: it's counted and listed, the owner
+    /// lets it go, and nothing else writes over it. One that only failed
+    /// holds nothing.
+    #[test]
+    fn a_run_stopped_for_a_secret_is_on_hold_before_its_result_is_kept() {
+        let (config, _dir, master) = claimed_then_died("held-early");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let due = 1_790_002_800;
+        let stopped = || failed_as(Some(Ending::Stopped(SentTo::Website)));
+        an_agents(&store, "sch-stopped", stopped());
+        an_agents(&store, "sch-failed", failed_as(Some(Ending::TimedOut)));
+        let held = vec![(String::from("sch-stopped"), true)];
+        assert_eq!(store.waiting().unwrap().held, held);
+        let shown = |id: &str| {
+            let vault = store.vault().unwrap();
+            summary(&SealedScheduleStore::latest(&vault, id).unwrap().unwrap()).held
+        };
+        let as_held = HeldFire {
+            due,
+            started: true,
+            stopped: true,
+        };
+        assert_eq!(shown("sch-stopped"), Some(as_held));
+        assert_eq!(shown("sch-failed"), None);
+        // The same end is written again when its write wasn't sure.
+        assert!(store.record("sch-stopped", due, stopped()).unwrap());
+        let claimed = OccurrenceState::Claimed;
+        assert!(!store.record("sch-stopped", due, claimed).unwrap());
+        let ask = |op: &ScheduleOp| handle_schedule_op(&config, &master, op, now, Creator::Owner);
+        let retry = |id: &str| ScheduleOp::Retry { id: id.to_owned() };
+        assert_eq!(ask(&retry("sch-failed")), ScheduleResult::NotFound);
+        assert_eq!(ask(&retry("sch-stopped")), ScheduleResult::Retried);
+        assert!(store.waiting().unwrap().held.is_empty());
+        an_agents(&store, "sch-again", stopped());
+        let id = String::from("sch-again");
+        assert_eq!(ask(&ScheduleOp::Resolve { id }), ScheduleResult::Resolved);
+        assert_eq!(shown("sch-again"), None);
+    }
+
+    /// A page goes on after the schedule the last one ended with.
+    #[test]
+    fn a_page_of_schedules_starts_after_the_one_named() {
+        let (config, _dir, master) = claimed_then_died("page-after");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        for id in ["sch-x", "sch-y", "sch-z"] {
+            an_agents(
+                &store,
+                id,
+                failed_as(Some(Ending::Stopped(SentTo::Website))),
+            );
+        }
+        let after = |id: &str| {
+            let all = BTreeSet::new();
+            let ScheduleResult::Listed { schedules, .. } =
+                list_for_the_owner(&config, &master, &all, Some(id))
+            else {
+                return Vec::new();
+            };
+            schedules.into_iter().map(|shown| shown.id).collect()
+        };
+        assert_eq!(after("sch-x"), ["sch-y", "sch-z"]);
+        assert_eq!(after("sch-y"), ["sch-z"]);
+        assert_eq!(after("sch-z"), Vec::<String>::new());
+    }
+
+    /// The owner removes what starts on an event as they remove a schedule,
+    /// on hold or not, and also when its record is damaged or gone. A cell's
+    /// cancel of a schedule reaches none.
+    #[test]
+    fn the_owner_removes_what_starts_on_an_event() {
+        let (config, _dir, master) = claimed_then_died("remove-hook");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let cancel = |id: &str, by| {
+            let op = ScheduleOp::Cancel { id: id.to_owned() };
+            handle_schedule_op(&config, &master, &op, now, by)
+        };
+        for (id, held, record) in [
+            ("hk-held", true, None),
+            ("hk-free", false, None),
+            ("hk-damaged", true, Some(true)),
+            ("hk-gone", true, Some(false)),
+        ] {
+            let hook = Hook {
+                held,
+                ..hook_on_hold(id)
+            };
+            assert!(store.insert_hook(&hook).unwrap());
+            let path = config.scheduler.root.join(hook_entry_name(id));
+            match record {
+                Some(true) => std::fs::write(&path, "never sealed").unwrap(),
+                Some(false) => std::fs::remove_file(&path).unwrap(),
+                None => {}
+            }
+            let agents = cancel(id, Creator::Agent);
+            assert_eq!(agents, ScheduleResult::NotFound, "{id}");
+            let owners = cancel(id, Creator::Owner);
+            assert_eq!(owners, ScheduleResult::Cancelled, "{id}");
+            let again = cancel(id, Creator::Owner);
+            assert_eq!(again, ScheduleResult::NotFound, "{id}");
+            assert!(store.hooks().unwrap().is_empty(), "{id}");
+        }
+        assert_eq!(store.load().unwrap().len(), 2, "the schedules stay");
+        std::fs::write(config.scheduler.root.join(HOOK_INDEX), "never sealed").unwrap();
+        let unread = cancel("hk-any", Creator::Owner);
+        assert_eq!(unread, ScheduleResult::ScheduleError);
+    }
+
+    /// An agent cancels no schedule and no hook of its own while it's on
+    /// hold, and the owner does.
+    #[test]
+    fn what_is_on_hold_is_not_an_agents_to_cancel() {
+        let (config, _dir, master) = claimed_then_died("cancel-held");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        let ask = |op: &ScheduleOp, by| handle_schedule_op(&config, &master, op, now, by);
+        let ending = Some(Ending::Stopped(SentTo::Website));
+        for (id, state) in [
+            ("sch-lost", OccurrenceState::Unknown { started: true }),
+            ("sch-stopped", OccurrenceState::Stopped { started: true }),
+            ("sch-ended", failed_as(ending)),
+        ] {
+            an_agents(&store, id, state);
+            let cancel = ScheduleOp::Cancel { id: id.to_owned() };
+            assert_eq!(ask(&cancel, Creator::Agent), ScheduleResult::Denied, "{id}");
+            assert!(!store.cancel(id, Creator::Agent).unwrap(), "{id}");
+            assert!(
+                store.load().unwrap().iter().any(|kept| kept.id == id),
+                "{id} went"
+            );
+            assert_eq!(
+                ask(&cancel, Creator::Owner),
+                ScheduleResult::Cancelled,
+                "{id}"
+            );
+        }
+        // Let go by the owner, it's the agent's again.
+        let stopped = OccurrenceState::Stopped { started: true };
+        an_agents(&store, "sch-again", stopped);
+        let id = String::from("sch-again");
+        assert_eq!(
+            ask(&ScheduleOp::Resolve { id: id.clone() }, Creator::Owner),
+            ScheduleResult::Resolved
+        );
+        assert_eq!(
+            ask(&ScheduleOp::Cancel { id }, Creator::Agent),
+            ScheduleResult::Cancelled
+        );
+
+        assert!(store.insert_hook(&hook_on_hold("hk-a")).unwrap());
+        let cancel = HookOp::Cancel {
+            id: String::from("hk-a"),
+        };
+        let ask_hook = || handle_hook_op(&config, &master, &cancel);
+        assert_eq!(ask_hook(), HookResult::Denied);
+        assert_eq!(store.held_hooks().unwrap().0.len(), 1, "it went");
+        // One whose record is gone or can't be read may be on hold.
+        let record = config.scheduler.root.join(hook_entry_name("hk-a"));
+        let was = std::fs::read(&record).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        assert_eq!(ask_hook(), HookResult::Denied);
+        std::fs::write(&record, "never sealed").unwrap();
+        assert_eq!(ask_hook(), HookResult::HookError);
+        std::fs::write(&record, was).unwrap();
+        assert!(store.mark_resolved("hk-a").unwrap());
+        assert_eq!(ask_hook(), HookResult::Cancelled);
     }
 
     /// The owner marks a schedule whose task they wrote to keep running

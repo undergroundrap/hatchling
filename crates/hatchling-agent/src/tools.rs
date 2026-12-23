@@ -13,12 +13,14 @@ use std::sync::Arc;
 use hatchling_core::browser::{BrowserFailure, Key, PageAction};
 use hatchling_core::{
     ApprovalRefusal, ArtifactOp, ArtifactResult, BrowserResult, BuildFailure, CapabilityName,
-    IdeaRefusal, RoomOp, RoomResult, RoomStopped, RoomText, ScheduleGrant, SubagentOp,
-    SubagentRefusal, SubagentResult, WebResult, grant_label, parse_grant_label,
+    IdeaRefusal, ROOM_WAIT_MAX_SECS, ROOM_WAIT_SECS, RoomOp, RoomResult, RoomStopped, RoomText,
+    ScheduleGrant, SubagentOp, SubagentRefusal, SubagentResult, WebResult, grant_label,
+    parse_grant_label,
 };
 use hatchling_loop::{Error as LoopError, StepLedger, Tool, ToolOutput};
 use serde_json::{Value, json};
 
+use crate::early::{LOOK_EVERY, Page};
 use crate::flaky::Command;
 use crate::no_tests;
 use crate::room::{Running, Took};
@@ -1540,7 +1542,7 @@ impl Tool for RunTool<'_> {
                 },
                 "wait_seconds": {
                     "type": "integer",
-                    "description": "How long to wait for it to end: 10 unless you say, at most 60."
+                    "description": "How long to wait for it to end, and first for a place if all are taken: 10 unless you say, at most 60."
                 },
                 "takes_seconds": {
                     "type": "integer",
@@ -1549,6 +1551,10 @@ impl Tool for RunTool<'_> {
                 "limit_seconds": {
                     "type": "integer",
                     "description": "How long it may run before it is stopped: 120 unless you say, or three times takes_seconds when that is more, at most 600."
+                },
+                "unchecked_because": {
+                    "type": "string",
+                    "description": "Only when a long program wasn't started because no run of a script you changed had ended well: why nothing short could show a mistake."
                 }
             },
             "required": ["command"],
@@ -1588,6 +1594,15 @@ impl Tool for RunTool<'_> {
             dir: optional_string(self.name(), &arguments, "dir")?,
             stdin: optional_string(self.name(), &arguments, "stdin")?,
         };
+        let why = optional_string(self.name(), &arguments, "unchecked_because")?;
+        let quick = &self.running.unrun.quick;
+        // Past what the broker allows, it's refused anyway.
+        let within = limit.is_none_or(|limit| limit <= MAX_LIMIT);
+        let dir = started.dir.as_deref();
+        let held = quick.hold(&started.argv, dir, takes, limit, why.as_deref());
+        if let Some(held) = held.filter(|_| within) {
+            return Ok(ToolOutput::Err(held));
+        }
         let op = RoomOp::Run {
             argv,
             dir: started.dir.clone(),
@@ -1597,13 +1612,21 @@ impl Tool for RunTool<'_> {
         };
         let result = crate::room::ask(self.stream, op);
         self.running.started(&started.argv, &result);
-        if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
-            self.running.unrun.flaky.started(job, started);
+        if let Ok(RoomResult::Failed { job: Some(job), .. }) = &result {
+            quick.started(job, &started.argv, started.dir.as_deref());
         }
-        Ok(with_quoted_note(
-            job_answer(self.running, takes, result),
-            quoted,
-        ))
+        if let Ok(RoomResult::Running { job, .. } | RoomResult::Ended { job, .. }) = &result {
+            quick.started(job, &started.argv, started.dir.as_deref());
+            self.running.unrun.flaky.started(job, started.clone());
+        }
+        if let Ok(RoomResult::Running { job, .. } | RoomResult::Failed { job: Some(job), .. }) =
+            &result
+        {
+            self.running.early.started(job, &started.argv);
+        }
+        let failed = failed_already(self.stream, self.running, &result);
+        let answer = with_quoted_note(job_answer(self.running, takes, result), quoted);
+        Ok(with_failed(answer, failed))
     }
 }
 
@@ -1668,6 +1691,45 @@ fn with_quoted_note(answer: ToolOutput, quoted: Option<usize>) -> ToolOutput {
     }
 }
 
+/// What the model is told of a program that still runs, as `result` says, and
+/// has printed since the last look that something failed (#1396).
+fn failed_already(
+    stream: &UnixStream,
+    running: &Running,
+    result: &Result<RoomResult, crate::Error>,
+) -> Option<String> {
+    let Ok(RoomResult::Running { job, .. }) = result else {
+        return None;
+    };
+    running.early.look(job, |path, from| {
+        let op = RoomOp::Read {
+            path: path.to_owned(),
+            from: Some(from),
+            lines: Some(hatchling_core::room::PAGE_LINES),
+        };
+        let Ok(RoomResult::Page {
+            text, more, cut, ..
+        }) = crate::room::ask(stream, op)
+        else {
+            return None;
+        };
+        Some(Page { text, more, cut })
+    })
+}
+
+/// `answer`, with what [`failed_already`] says after its note.
+fn with_failed(answer: ToolOutput, failed: Option<String>) -> ToolOutput {
+    match (failed, answer) {
+        (Some(failed), ToolOutput::Ok(Value::Object(mut told))) => {
+            let note = told.get("note").and_then(Value::as_str);
+            let note = note.map_or_else(|| failed.clone(), |note| format!("{note}. {failed}"));
+            told.insert(String::from("note"), json!(note));
+            ToolOutput::Ok(Value::Object(told))
+        }
+        (_, answer) => answer,
+    }
+}
+
 /// Asks after a command the agent ran in its computer.
 pub struct RunCheckTool<'s> {
     stream: &'s UnixStream,
@@ -1680,6 +1742,44 @@ impl<'s> RunCheckTool<'s> {
     pub const fn new(stream: &'s UnixStream, running: &'s Running) -> Self {
         Self { stream, running }
     }
+
+    /// Waits for `job` to end, for as long as the broker would for `wait`,
+    /// and looks now and then at what it printed. Gives back how it is, and
+    /// what the model is told when it has failed already. `gone` says how many
+    /// seconds this has taken.
+    fn waited(
+        &self,
+        job: &str,
+        wait: Option<u32>,
+        mut gone: impl FnMut() -> u32,
+    ) -> (Result<RoomResult, crate::Error>, Option<String>) {
+        let most = wait.unwrap_or(ROOM_WAIT_SECS).min(ROOM_WAIT_MAX_SECS);
+        let mut asked = 0;
+        loop {
+            let (step, last) = next_wait(most, asked, gone(), self.running.early.watches(job));
+            let op = RoomOp::Job {
+                job: job.to_owned(),
+                wait_secs: Some(step),
+            };
+            let result = crate::room::ask(self.stream, op);
+            asked += step;
+            let failed = failed_already(self.stream, self.running, &result);
+            let going = matches!(result, Ok(RoomResult::Running { .. }));
+            if failed.is_some() || !going || last {
+                return (result, failed);
+            }
+        }
+    }
+}
+
+/// How long `run_check` asks the broker to wait next, of `most` seconds in
+/// all, and whether that is the last time. It asked for `asked` so far, and
+/// `gone` have gone by, as a look takes time too. The wait for a program that
+/// isn't `watched` is one.
+fn next_wait(most: u32, asked: u32, gone: u32, watched: bool) -> (u32, bool) {
+    let left = most.saturating_sub(asked.max(gone));
+    let step = if watched { left.min(LOOK_EVERY) } else { left };
+    (step, step == left)
 }
 
 impl Tool for RunCheckTool<'_> {
@@ -1710,15 +1810,12 @@ impl Tool for RunCheckTool<'_> {
     }
 
     fn execute(&self, arguments: Value) -> Result<ToolOutput, LoopError> {
-        let op = RoomOp::Job {
-            job: string_argument(self.name(), &arguments, "job")?.to_owned(),
-            wait_secs: optional_seconds(self.name(), &arguments, "wait_seconds")?,
-        };
-        Ok(job_answer(
-            self.running,
-            None,
-            crate::room::ask(self.stream, op),
-        ))
+        let job = string_argument(self.name(), &arguments, "job")?;
+        let wait = optional_seconds(self.name(), &arguments, "wait_seconds")?;
+        let began = std::time::Instant::now();
+        let gone = || u32::try_from(began.elapsed().as_secs()).unwrap_or(u32::MAX);
+        let (result, failed) = self.waited(job, wait, gone);
+        Ok(with_failed(job_answer(self.running, None, result), failed))
     }
 }
 
@@ -1774,13 +1871,14 @@ impl Tool for RunStopTool<'_> {
 /// Reads a file in the agent's own computer, a page at a time.
 pub struct ReadTool<'s> {
     stream: &'s UnixStream,
+    made: Arc<Made>,
 }
 
 impl<'s> ReadTool<'s> {
-    /// Build over the broker session.
+    /// Build over the broker session, noting in `made` each file it finds.
     #[must_use]
-    pub const fn new(stream: &'s UnixStream) -> Self {
-        Self { stream }
+    pub const fn new(stream: &'s UnixStream, made: Arc<Made>) -> Self {
+        Self { stream, made }
     }
 }
 
@@ -1824,7 +1922,11 @@ impl Tool for ReadTool<'_> {
             // broker says so.
             lines: lines.map(|lines| u32::try_from(lines).unwrap_or(u32::MAX)),
         };
-        Ok(room_answer(crate::room::ask(self.stream, op)))
+        let read = crate::room::ask(self.stream, op);
+        if let Ok(RoomResult::Page { path, .. }) = &read {
+            self.made.see(path);
+        }
+        Ok(room_answer(read))
     }
 }
 
@@ -1913,12 +2015,15 @@ pub(crate) fn optional_seconds(
     }
 }
 
+/// The longest the broker lets a program run, in seconds.
+const MAX_LIMIT: u32 = 600;
+
 /// How long a program may run that the agent said `takes` so many seconds:
 /// three times that, which leaves room for a poor guess and ends one that is
 /// stuck. Never under what a program gets when nothing is said, so that a short
 /// guess loses no work, nor over the longest the broker allows.
 fn limit_for(takes: u32) -> u32 {
-    takes.saturating_mul(3).clamp(120, 600)
+    takes.saturating_mul(3).clamp(120, MAX_LIMIT)
 }
 
 /// What the model is told of an op on a program, with what the reply
@@ -1931,6 +2036,10 @@ pub(crate) fn job_answer(
 ) -> ToolOutput {
     let seen = result.as_ref().ok();
     let late = seen.and_then(|result| time_note(result, running.saw(result, takes)));
+    if let Some(result) = seen {
+        running.early.saw(result);
+        running.unrun.quick.saw(result);
+    }
     let other_way = seen.and_then(|result| running.unrun.flaky.saw(result));
     let mut told = match room_answer(result) {
         ToolOutput::Ok(Value::Object(told)) => told,
@@ -2090,10 +2199,48 @@ fn change_asked(stream: &UnixStream, tool: &str, op: RoomOp) -> Result<ToolOutpu
     Ok(room_answer(crate::room::ask(stream, op)))
 }
 
-/// Registers the tools that change a file, which share what the run wrote.
+/// The most of a file that's read before another is put in its place.
+const WAS_BYTES: u64 = 65_536;
+
+/// How many pages of it are asked for at most.
+const WAS_PAGES: usize = 16;
+
+/// The text of the file at `path`, to be told what one in its place no longer
+/// checks (#935): none for one that's too long, or can't be read whole.
+/// Only asked for a file the run found there before: the owner's record of the
+/// run counts a read of one that isn't there as a tool that failed.
+fn text_there(stream: &UnixStream, path: &str) -> Option<String> {
+    let mut text = String::new();
+    for _ in 0..WAS_PAGES {
+        let before = text.matches('\n').count();
+        let op = RoomOp::Read {
+            path: path.to_owned(),
+            from: Some(u64::try_from(before).ok()? + 1),
+            lines: Some(hatchling_core::room::PAGE_LINES),
+        };
+        let Ok(RoomResult::Page {
+            text: page,
+            more,
+            cut: false,
+            size: ..=WAS_BYTES,
+            ..
+        }) = crate::room::ask(stream, op)
+        else {
+            return None;
+        };
+        text.push_str(&page);
+        if !more {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// Registers the tools that read and change a file, which share what the run
+/// wrote and what it found there.
 ///
-/// An edit that checks less than before is told only of a file that was
-/// there already (#935). What they changed is noted in `made`, and in
+/// A change that checks less than before is told only of a file that was
+/// there already (#935). What was changed is noted in `made`, and in
 /// `running` as not run yet. With them goes the tool that shows whether the
 /// tests notice a break (#922).
 pub fn register_changes<'s>(
@@ -2102,6 +2249,7 @@ pub fn register_changes<'s>(
     running: &'s Running,
     made: Arc<Made>,
 ) {
+    registry.register(Box::new(ReadTool::new(stream, Arc::clone(&made))));
     registry.register(Box::new(WriteTool::new(stream, running, Arc::clone(&made))));
     registry.register(Box::new(EditTool::new(stream, running, made)));
     registry.register(Box::new(crate::try_breaks::TryBreaksTool::new(
@@ -2187,21 +2335,36 @@ impl Tool for WriteTool<'_> {
                 hatchling_core::room::WRITE_BYTES,
             ));
         }
+        let path = string_argument(self.name(), &arguments, "path")?;
+        let replace = optional_flag(self.name(), &arguments, "replace")?;
+        let read =
+            replace && weaker_tests::reads(path) && self.made.saw(path) && !self.made.has(path);
+        let old = read.then(|| text_there(self.stream, path)).flatten();
         let op = RoomOp::Write {
-            path: string_argument(self.name(), &arguments, "path")?.to_owned(),
+            path: path.to_owned(),
             text: text.to_owned(),
-            replace: optional_flag(self.name(), &arguments, "replace")?,
+            replace,
         };
-        let result = change_asked(self.stream, self.name(), op)?;
+        let mut result = change_asked(self.stream, self.name(), op)?;
         // Without an answer, the file may have been changed all the same.
         self.running.unrun.flaky.changed();
-        if let ToolOutput::Ok(told) = &result {
+        if let ToolOutput::Ok(Value::Object(told)) = &mut result {
             self.made.change();
             let new = told.get("replaced") == Some(&Value::Bool(false));
             let wrote = told.get("wrote").and_then(Value::as_str);
             self.running.unrun.changed(wrote.unwrap_or_default());
-            if let Some(path) = wrote.filter(|_| new) {
-                self.made.add(path);
+            if let Some(path) = wrote {
+                if new {
+                    self.made.add(path);
+                } else {
+                    self.made.see(path);
+                }
+            }
+            let note = wrote
+                .zip(old.as_deref())
+                .and_then(|(path, old)| weaker_tests::note(path, old, text, 1));
+            if let Some(note) = note {
+                told.insert(String::from("note"), json!(note));
             }
         }
         Ok(result)
@@ -2385,6 +2548,7 @@ impl Tool for EditTool<'_> {
             let places = told.get("places").and_then(Value::as_u64).unwrap_or(1);
             let edited = told.get("edited").and_then(Value::as_str);
             self.running.unrun.changed(edited.unwrap_or_default());
+            self.made.see(edited.unwrap_or_default());
             let note = edited
                 .filter(|path| !self.made.has(path))
                 .and_then(|path| weaker_tests::note(path, old, new, places));
@@ -2721,6 +2885,9 @@ const fn browser_failure_text(failure: BrowserFailure) -> &'static str {
         BrowserFailure::BadCommand => "the browser didn't understand that",
         BrowserFailure::OtherOrigin => {
             "the page isn't on the site its sign-in is for: nothing was filled"
+        }
+        BrowserFailure::OutOfMemory => {
+            "the page may have been lost: the computer most likely ran out of memory for the browser and stopped it, or the page in it. If you had just clicked, typed or sent something, it may have gone through: read the page again, and check before doing it again. If the page is gone, opening it again will probably end the same way. Try web_fetch, or a page with less on it, or say there wasn't enough memory"
         }
     }
 }
@@ -4740,6 +4907,7 @@ pub(crate) mod tests {
             (BrowserFailure::BrowserGone, "start it again"),
             (BrowserFailure::BadCommand, "didn't understand"),
             (BrowserFailure::OtherOrigin, "nothing was filled"),
+            (BrowserFailure::OutOfMemory, "ran out of memory"),
         ] {
             assert_eq!(
                 browser_output(BrowserResult::Failed { failure }),
@@ -4747,6 +4915,21 @@ pub(crate) mod tests {
             );
             assert!(browser_failure_text(failure).contains(says), "{failure:?}");
         }
+        // One that ran out of memory isn't to be tried again as it was, and
+        // one that ended any other way is, and says nothing of memory. What
+        // it was told to do may have been done as its page was lost, such as
+        // an order placed, so it's never told that it wasn't.
+        let memory = browser_failure_text(BrowserFailure::OutOfMemory);
+        for says in [
+            "will probably end the same way",
+            "the page may have been lost",
+            "it may have gone through: read the page again, and check before doing it again",
+        ] {
+            assert!(memory.contains(says), "{memory}");
+        }
+        assert!(!memory.contains("wasn't reached"), "{memory}");
+        let gone = browser_failure_text(BrowserFailure::BrowserGone);
+        assert!(!gone.contains("memory"), "{gone}");
         // A session that's gone is told as it is.
         let (agent, theirs) = socket_pair();
         drop(theirs);
@@ -5896,13 +6079,266 @@ pub(crate) mod tests {
         let serve = std::thread::spawn(move || {
             let mut asked = Vec::new();
             for reply in replies {
-                asked.push(serde_json::from_slice(&read_frame(&broker).unwrap()).unwrap());
+                let mut request = serde_json::from_slice(&read_frame(&broker).unwrap()).unwrap();
+                while is_look(&request) {
+                    let none = hatchling_core::SessionResponse::Room(printed("", false, false));
+                    write_frame(&broker, &serde_json::to_vec(&none).unwrap()).unwrap();
+                    request = serde_json::from_slice(&read_frame(&broker).unwrap()).unwrap();
+                }
+                asked.push(request);
                 let reply = hatchling_core::SessionResponse::Room(reply);
                 write_frame(&broker, &serde_json::to_vec(&reply).unwrap()).unwrap();
             }
             asked
         });
         (agent, serve)
+    }
+
+    /// Whether `request` is a look at what a running program printed (#1396),
+    /// which [`room_broker`] answers with nothing and leaves out.
+    fn is_look(request: &SessionRequest) -> bool {
+        matches!(request, SessionRequest::Room(RoomOp::Read { path, lines, .. })
+            if path.starts_with("/session/jobs/")
+                && *lines == Some(hatchling_core::room::PAGE_LINES))
+    }
+
+    fn printed(text: &str, more: bool, cut: bool) -> RoomResult {
+        RoomResult::Page {
+            path: String::new(),
+            from: 1,
+            text: text.to_owned(),
+            more,
+            cut,
+            size: 0,
+        }
+    }
+
+    /// The waits a broker was asked for, and how often it was looked at.
+    type Served = std::thread::JoinHandle<(Vec<Option<u32>>, usize)>;
+
+    /// A broker whose program `j-1` has each of `states` in turn, one for each
+    /// ask after it: how it is, and all it has printed by then, in pages of 2
+    /// lines and 40 bytes. Gives back the waits it was asked for, and how often
+    /// it was looked at.
+    fn program_broker(states: Vec<(RoomResult, &'static str)>) -> (UnixStream, Served) {
+        use hatchling_core::framing::{read_frame, write_frame};
+        let (agent, broker) = socket_pair();
+        bounded(&agent);
+        bounded(&broker);
+        let serve = std::thread::spawn(move || {
+            let (mut waits, mut looks) = (Vec::new(), 0);
+            let mut states = states.into_iter();
+            let mut shown = "";
+            while let Ok(frame) = read_frame(&broker) {
+                let request: SessionRequest = serde_json::from_slice(&frame).unwrap();
+                let reply = if let SessionRequest::Room(RoomOp::Read { path, from, .. }) = &request
+                {
+                    looks += 1;
+                    let out = path == "/session/jobs/j-1.stdout";
+                    let from = usize::try_from(from.unwrap()).unwrap() - 1;
+                    let mut lines = shown.split_inclusive('\n').filter(|_| out).skip(from);
+                    let first = lines.next().unwrap_or_default();
+                    if first.len() > 40 {
+                        printed(first.get(..40).unwrap(), true, true)
+                    } else {
+                        let text = format!("{first}{}", lines.next().unwrap_or_default());
+                        printed(&text, lines.next().is_some(), false)
+                    }
+                } else {
+                    let SessionRequest::Room(
+                        RoomOp::Run { wait_secs, .. } | RoomOp::Job { wait_secs, .. },
+                    ) = request
+                    else {
+                        unreachable!("{request:?}")
+                    };
+                    waits.push(wait_secs);
+                    let (state, text) = states.next().unwrap();
+                    shown = text;
+                    state
+                };
+                let reply = hatchling_core::SessionResponse::Room(reply);
+                write_frame(&broker, &serde_json::to_vec(&reply).unwrap()).unwrap();
+            }
+            (waits, looks)
+        });
+        (agent, serve)
+    }
+
+    fn going_for(seconds: u64) -> RoomResult {
+        RoomResult::Running {
+            job: String::from("j-1"),
+            ran_ms: seconds * 1_000,
+        }
+    }
+
+    const FINE: &str = "test a ... ok\n";
+    const FAILS: &str = "test a ... ok\ntest b ... FAILED\n";
+
+    /// #1396: a long program that has failed is told of at once, with what it
+    /// printed, and once: after that `run_check` waits in one, as ever.
+    #[test]
+    fn a_program_that_has_failed_already_is_told_of_once() {
+        let (agent, serve) = program_broker(vec![
+            (going_for(10), ""),
+            (going_for(20), FINE),
+            (going_for(30), FAILS),
+            (going_for(90), FAILS),
+            (room_ended(1, FAILS, ""), FAILS),
+        ]);
+        let running = Running::new();
+        let run = RunTool::new(&agent, &running);
+        let started = run.execute(json!({ "command": ["make", "test"] }));
+        assert_eq!(noted(started), STILL_RUNNING);
+        let check = RunCheckTool::new(&agent, &running);
+        let ask = || check.execute(json!({ "job": "j-1", "wait_seconds": 60 }));
+        let told = ask().unwrap();
+        let ToolOutput::Ok(said) = &told else {
+            unreachable!("{told:?}")
+        };
+        assert_eq!(said.get("running"), Some(&json!(true)));
+        assert_eq!(said.get("ran_ms"), Some(&json!(30_000)));
+        let note = noted(Ok(told));
+        let start = format!(
+            "{STILL_RUNNING}. What it has printed so far says that something failed: `test b ... FAILED`. Those"
+        );
+        assert!(note.starts_with(&start), "{note}");
+        assert!(running.unfinished().is_some(), "it still runs");
+        assert_eq!(noted(ask()), STILL_RUNNING, "it was told");
+        let ToolOutput::Ok(ended) = ask().unwrap() else {
+            unreachable!("it ended")
+        };
+        assert_eq!(ended.get("exit_code"), Some(&json!(1)));
+        assert_eq!(ended.get("note"), None);
+        drop(agent);
+        let (waits, looks) = serve.join().unwrap();
+        assert_eq!(waits, [None, Some(10), Some(10), Some(60), Some(60)]);
+        // The last look found it in the first stream.
+        assert_eq!(looks, 5);
+    }
+
+    /// #1396: the waits come to what was asked for and never more, whatever
+    /// the program does, and to what the broker allows.
+    #[test]
+    fn looking_at_a_program_makes_no_wait_longer() {
+        for (asked, waits) in [
+            (json!({}), vec![10]),
+            (json!({ "wait_seconds": 0 }), vec![0]),
+            (json!({ "wait_seconds": 7 }), vec![7]),
+            (json!({ "wait_seconds": 25 }), vec![10, 10, 5]),
+            (json!({ "wait_seconds": 60 }), vec![10; 6]),
+            (json!({ "wait_seconds": 900 }), vec![10; 6]),
+        ] {
+            let states = (0..=waits.len()).map(|_| (going_for(1), FINE));
+            let (agent, serve) = program_broker(states.collect());
+            let running = Running::new();
+            let run = RunTool::new(&agent, &running);
+            let started = run.execute(json!({ "command": ["make"], "wait_seconds": 45 }));
+            assert_eq!(noted(started), STILL_RUNNING);
+            let mut ask = asked.clone();
+            let said = ask.as_object_mut().unwrap();
+            said.insert(String::from("job"), json!("j-1"));
+            let check = RunCheckTool::new(&agent, &running);
+            assert_eq!(noted(check.execute(ask)), STILL_RUNNING);
+            drop(agent);
+            let (all, _) = serve.join().unwrap();
+            let (first, rest) = all.split_first().unwrap();
+            assert_eq!(*first, Some(45), "the wait of run is one");
+            let waits: Vec<Option<u32>> = waits.into_iter().map(Some).collect();
+            assert_eq!(rest, waits, "{asked}");
+        }
+    }
+
+    /// #1396: a look takes time as well, and what it takes is waited less.
+    #[test]
+    fn what_a_look_takes_comes_off_the_wait() {
+        for (most, asked, gone, watched, next) in [
+            (60, 0, 0, true, (10, false)),
+            (60, 10, 10, true, (10, false)),
+            (60, 50, 50, true, (10, true)),
+            (60, 10, 57, true, (3, true)),
+            (60, 20, 61, true, (0, true)),
+            // One that answers at once is still asked no more than so often.
+            (60, 55, 2, true, (5, true)),
+            (60, 20, 31, false, (29, true)),
+            (60, 0, 0, false, (60, true)),
+            (7, 0, 0, true, (7, true)),
+            (0, 0, 0, true, (0, true)),
+        ] {
+            assert_eq!(
+                next_wait(most, asked, gone, watched),
+                next,
+                "{most} {asked} {gone} {watched}"
+            );
+        }
+        let states = (0..4).map(|_| (going_for(1), FINE));
+        let (agent, serve) = program_broker(states.collect());
+        let running = Running::new();
+        let run = RunTool::new(&agent, &running);
+        let started = run.execute(json!({ "command": ["make"] }));
+        assert_eq!(noted(started), STILL_RUNNING);
+        let mut gone = [0, 25, 52].into_iter();
+        let check = RunCheckTool::new(&agent, &running);
+        let (_, failed) = check.waited("j-1", Some(60), || gone.next().unwrap());
+        assert_eq!(failed, None);
+        drop(agent);
+        let (waits, _) = serve.join().unwrap();
+        assert_eq!(waits, [None, Some(10), Some(10), Some(8)]);
+    }
+
+    /// #1396: one look reads on past a page that is full, and past a line that
+    /// is too long for one.
+    #[test]
+    fn a_look_reads_past_a_page() {
+        const LONG: &str = "............................................\ntest b ... FAILED\n";
+        const MANY: &str = "a\nb\nc\nd\ntest b ... FAILED\n";
+        for (shown, asks) in [(MANY, 4), (LONG, 3)] {
+            let (agent, serve) = program_broker(vec![(going_for(10), shown)]);
+            let running = Running::new();
+            let run = RunTool::new(&agent, &running);
+            let note = noted(run.execute(json!({ "command": ["make"] })));
+            assert!(note.contains("failed: `test b ... FAILED`."), "{note}");
+            drop(agent);
+            assert_eq!(serve.join().unwrap(), (vec![None], asks), "{shown}");
+        }
+    }
+
+    /// #1396: `run` says it too, once. A program that ends in a short wait is
+    /// answered at once with all it came to. Of one that nobody saw start, or
+    /// that shows how tests fail on broken code, nothing is read.
+    #[test]
+    fn what_is_looked_at_and_when() {
+        let (agent, serve) = program_broker(vec![
+            (going_for(10), FAILS),
+            (going_for(20), FAILS),
+            (going_for(10), FINE),
+            (room_ended(0, FAILS, ""), FAILS),
+            (going_for(10), FAILS),
+            (going_for(70), FAILS),
+        ]);
+        let running = Running::new();
+        let run = RunTool::new(&agent, &running);
+        let check = RunCheckTool::new(&agent, &running);
+        let ask = || check.execute(json!({ "job": "j-1", "wait_seconds": 60 }));
+        let make = || run.execute(json!({ "command": ["make"] }));
+        let note = noted(make());
+        assert!(note.contains("failed: `test b ... FAILED`."), "{note}");
+        assert_eq!(noted(ask()), STILL_RUNNING);
+        assert_eq!(noted(make()), STILL_RUNNING);
+        assert_eq!(ask().unwrap(), room_output(room_ended(0, FAILS, "")));
+        assert!(!running.early.watches("j-1"));
+        let breaks = crate::try_breaks::TryBreaksTool::new(&agent, &running);
+        let tried = breaks.execute(json!({
+            "folder": ".",
+            "command": ["python3", "-m", "unittest"],
+            "breaks": [{ "path": "sim.py", "old": "a", "new": "b" }],
+        }));
+        assert_eq!(noted(tried), STILL_RUNNING);
+        assert_eq!(noted(ask()), STILL_RUNNING);
+        drop(agent);
+        let (waits, looks) = serve.join().unwrap();
+        assert_eq!(waits.get(1..4), Some(&[Some(60), None, Some(10)][..]));
+        assert_eq!(waits.last(), Some(&Some(60)));
+        assert_eq!(looks, 3);
     }
 
     #[allow(
@@ -5981,7 +6417,7 @@ pub(crate) mod tests {
     #[test]
     fn the_read_tools_metadata_is_stable() {
         let (a, _b) = socket_pair();
-        let read = ReadTool::new(&a);
+        let read = ReadTool::new(&a, Arc::default());
         assert_eq!(read.name(), "read");
         assert!(
             read.description()
@@ -6048,7 +6484,7 @@ pub(crate) mod tests {
             },
             page(1, "", false),
         ]);
-        let read = ReadTool::new(&agent);
+        let read = ReadTool::new(&agent, Arc::default());
         assert_eq!(
             read.execute(json!({ "path": "notes.txt" })).unwrap(),
             ToolOutput::Ok(json!({
@@ -6098,7 +6534,7 @@ pub(crate) mod tests {
         // What isn't a path or a whole number is the model's error, and
         // nothing is asked.
         let (unasked, _broker) = socket_pair();
-        let read = ReadTool::new(&unasked);
+        let read = ReadTool::new(&unasked, Arc::default());
         for (arguments, why) in [
             (json!({}), "'path'"),
             (json!({ "path": 7 }), "'path'"),
@@ -6223,6 +6659,7 @@ pub(crate) mod tests {
             ("wait_seconds", "integer"),
             ("takes_seconds", "integer"),
             ("limit_seconds", "integer"),
+            ("unchecked_because", "string"),
         ] {
             assert_eq!(
                 schema
@@ -6555,6 +6992,115 @@ pub(crate) mod tests {
         assert_eq!(serve.join().unwrap(), asked);
     }
 
+    /// #1391: a short run that comes back as running, or with no answer, has
+    /// tried the script once `run_check` shows that it ended well. So does
+    /// `try_breaks`. A limit past the longest is left to the broker.
+    #[test]
+    fn a_short_run_counts_once_it_is_seen_to_end() {
+        let job = || String::from("j-1");
+        let going = RoomResult::Running {
+            job: job(),
+            ran_ms: 10_000,
+        };
+        let failed = |job| RoomResult::Failed {
+            reason: String::from("no answer"),
+            job,
+        };
+        let program = json!({ "command": ["python3", "sim.py", "--n", "5"] });
+        let breaks = json!({
+            "folder": ".",
+            "command": ["python3", "-m", "unittest"],
+            "breaks": [{ "path": "sim.py", "old": "a", "new": "b" }],
+        });
+        for (first, tries, given) in [
+            (going.clone(), false, program.clone()),
+            (failed(Some(job())), false, program),
+            (going, true, breaks),
+        ] {
+            let replies = vec![first, room_ended(0, "", ""), room_ended(0, "", "")];
+            let (agent, serve) = room_broker(replies);
+            let running = Running::new();
+            running.unrun.changed("sim.py");
+            let run = RunTool::new(&agent, &running);
+            let long = json!({ "command": ["python3", "sim.py"], "takes_seconds": 300 });
+            let held = || match run.execute(long.clone()).unwrap() {
+                ToolOutput::Err(said) => said,
+                ToolOutput::Ok(_) => String::new(),
+            };
+            let breaks = crate::try_breaks::TryBreaksTool::new(&agent, &running);
+            let tool: &dyn Tool = if tries { &breaks } else { &run };
+            tool.execute(given).unwrap();
+            assert!(held().contains(", j-1, may have tried it"));
+            let check = RunCheckTool::new(&agent, &running);
+            check.execute(json!({ "job": "j-1" })).unwrap();
+            assert_eq!(held(), "");
+            assert_eq!(serve.join().unwrap().len(), 3);
+        }
+        let (agent, serve) = room_broker(vec![failed(None)]);
+        let running = Running::new();
+        running.unrun.changed("sim.py");
+        let run = RunTool::new(&agent, &running);
+        let long = json!({ "command": ["python3", "sim.py"], "limit_seconds": 601 });
+        let said = run.execute(long).unwrap();
+        assert!(matches!(said, ToolOutput::Err(said) if said.starts_with("nothing was run")));
+        serve.join().unwrap();
+    }
+
+    /// #1391: a long program on a script that nothing short has tried isn't
+    /// asked for, and is once a short one ended well, or a reason is given.
+    #[test]
+    fn a_long_program_is_asked_for_once_a_short_one_ended_well() {
+        let running = Running::new();
+        let (agent, serve) = room_broker((0..4).map(|_| room_ended(0, "", "")).collect());
+        let mut started = Vec::new();
+        let mut run = |given: Value| {
+            let mut call = given;
+            let said = call.as_object_mut().unwrap();
+            said.insert(String::from("command"), json!(["python3", "sim.py"]));
+            let told = RunTool::new(&agent, &running).execute(call.clone());
+            match told.unwrap() {
+                ToolOutput::Err(held) => {
+                    assert!(held.starts_with("Not started."), "{held}");
+                    false
+                }
+                ToolOutput::Ok(_) => {
+                    let seconds = |key| {
+                        let given = call.get(key).and_then(Value::as_u64);
+                        given.and_then(|given| u32::try_from(given).ok())
+                    };
+                    let limit = seconds("limit_seconds");
+                    started.push(limit.or_else(|| seconds("takes_seconds").map(limit_for)));
+                    true
+                }
+            }
+        };
+        running.unrun.changed("sim.py");
+        assert!(!run(json!({ "takes_seconds": 300 })));
+        assert!(!run(json!({ "limit_seconds": 121 })));
+        assert!(run(json!({ "limit_seconds": 120 })));
+        assert!(run(json!({ "takes_seconds": 300 })));
+        running.unrun.changed("sim.py");
+        assert!(!run(json!({ "takes_seconds": 300 })));
+        assert!(run(
+            json!({ "takes_seconds": 300, "unchecked_because": "it has one step" })
+        ));
+        running.unrun.changed("sim.py");
+        assert!(run(json!({ "takes_seconds": 119, "limit_seconds": 600 })));
+        let asked: Vec<Option<u32>> = serve
+            .join()
+            .unwrap()
+            .iter()
+            .map(|asked| {
+                if let SessionRequest::Room(RoomOp::Run { limit_secs, .. }) = asked {
+                    *limit_secs
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(asked, started);
+    }
+
     /// #1380: a program that goes on for longer than was said is told as
     /// overdue, with both times and what to do before it answers.
     #[test]
@@ -6585,7 +7131,7 @@ pub(crate) mod tests {
         let started = json!({ "command": ["make"], "takes_seconds": 60 });
         assert_eq!(note(run.execute(started)), STILL_RUNNING);
         let check = || {
-            RunCheckTool::new(&agent, &running).execute(json!({ "job": "j-1", "wait_seconds": 60 }))
+            RunCheckTool::new(&agent, &running).execute(json!({ "job": "j-1", "wait_seconds": 10 }))
         };
         assert_eq!(note(check()), STILL_RUNNING);
         let overdue = note(check());
@@ -6603,7 +7149,7 @@ pub(crate) mod tests {
         );
         assert!(stopped.contains("limit_seconds"), "{stopped}");
         let asked = serve.join().unwrap();
-        let checks = [60, 60, 60].map(|wait| {
+        let checks = [10, 10, 10].map(|wait| {
             SessionRequest::Room(RoomOp::Job {
                 job: String::from("j-1"),
                 wait_secs: Some(wait),
@@ -7670,6 +8216,9 @@ pub(crate) mod tests {
             edited("/workspace/test_a.py", 1),
             edited("/workspace/test_a.py", 2),
             edited("/workspace/test_a.py", 1),
+            RoomResult::NoPage {
+                reason: String::from("the Room didn't answer"),
+            },
             made("/workspace/test_a.py", true),
             edited("/workspace/test_a.py", 1),
             made("/workspace/./test_b.py", false),
@@ -7699,7 +8248,167 @@ pub(crate) mod tests {
         assert_eq!(note("edit", weaker("test_a.py")).as_deref(), Some(less));
         assert_eq!(note("write", whole("./test_b.py")), None);
         assert_eq!(note("edit", weaker("test_b.py")), None);
-        assert_eq!(serve.join().unwrap().len(), 7);
+        assert_eq!(serve.join().unwrap().len(), 8);
+    }
+
+    /// The Room's answer to a write.
+    fn stored(path: &str, replaced: bool) -> RoomResult {
+        RoomResult::Wrote {
+            path: format!("/workspace/{path}"),
+            bytes: 9,
+            replaced,
+        }
+    }
+
+    /// What the write tool says of `path` written over with one check, up to
+    /// what to do about it.
+    fn written(
+        tools: &hatchling_loop::ToolRegistry<'_>,
+        path: &str,
+        replace: bool,
+    ) -> Option<String> {
+        let arguments = json!({ "path": path, "text": "assert a == 1\n", "replace": replace });
+        match tools.get("write").unwrap().execute(arguments).unwrap() {
+            ToolOutput::Ok(told) => {
+                let note = told.get("note").and_then(Value::as_str)?;
+                note.split(". If").next().map(str::to_owned)
+            }
+            ToolOutput::Err(told) => Some(told),
+        }
+    }
+
+    /// Whether the read tool found the file at `path`.
+    fn found(tools: &hatchling_loop::ToolRegistry<'_>, path: &str) -> bool {
+        let read = tools.get("read").unwrap().execute(json!({ "path": path }));
+        matches!(read.unwrap(), ToolOutput::Ok(_))
+    }
+
+    /// #935: a test file written over whole is compared with what was there,
+    /// which is read first, page by page.
+    #[test]
+    fn a_test_written_over_that_checks_less_says_so() {
+        let page = |text: &str, more: bool| RoomResult::Page {
+            path: String::from("/workspace/test_a.py"),
+            from: 1,
+            text: String::from(text),
+            more,
+            cut: false,
+            size: 65_536,
+        };
+        let edge = |cut: bool, size: u64| RoomResult::Page {
+            path: String::from("/workspace/test_a.py"),
+            from: 1,
+            text: String::from("assert a == 1\nassert b\n"),
+            more: false,
+            cut,
+            size,
+        };
+        let done = || stored("test_a.py", true);
+        let refused = RoomResult::NoChange {
+            reason: String::from("the Room didn't answer"),
+        };
+        let mut replies = vec![
+            page("assert a == 1\n", true),
+            page("assert a == 1\nassert b\n", true),
+            page("assert c\n", false),
+            done(),
+            edge(false, 65_536),
+            done(),
+            edge(true, 9),
+            done(),
+            edge(false, 65_537),
+            done(),
+            done(),
+            page("assert a\nassert b\n", false),
+            refused,
+        ];
+        // One that never ends is given up.
+        replies.extend((0..16).map(|_| page("assert b\n", true)));
+        replies.push(done());
+        let (agent, serve) = room_broker(replies);
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        register_changes(&mut tools, &agent, &UNTRACKED, Arc::default());
+        let write = |path: &str, replace: bool| written(&tools, path, replace);
+        let less = |gone| Some(format!("This edit checks less than before: {gone} fewer"));
+        assert!(found(&tools, "test_a.py"));
+        assert_eq!(write("test_a.py", true), less("2 checks"));
+        assert_eq!(write("test_a.py", true), less("1 check"), "the longest");
+        assert_eq!(write("test_a.py", true), None, "a line that's cut");
+        assert_eq!(write("test_a.py", true), None, "one too long");
+        assert_eq!(write("test_a.py", false), None, "no replace");
+        let refused = write("test_a.py", true).unwrap();
+        assert!(refused.contains("the Room didn't answer"), "{refused}");
+        assert_eq!(write("test_a.py", true), None, "too many pages");
+        let asked = serve.join().unwrap();
+        let read = |from| {
+            SessionRequest::Room(RoomOp::Read {
+                path: String::from("test_a.py"),
+                from: Some(from),
+                lines: Some(2000),
+            })
+        };
+        assert_eq!(asked.get(1), Some(&read(1)));
+        assert_eq!(asked.get(2), Some(&read(3)), "past the lines it has");
+    }
+
+    /// #935: only a file the run found there is read before it's written over,
+    /// and none of its own. A read of one that isn't there would be a tool that
+    /// failed, in the owner's record of the run.
+    #[test]
+    fn a_file_never_seen_is_written_over_without_a_look() {
+        let page = |path: &str| RoomResult::Page {
+            path: format!("/workspace/{path}"),
+            from: 1,
+            text: String::from("assert a == 1\nassert b\n"),
+            more: false,
+            cut: false,
+            size: 9,
+        };
+        let (agent, serve) = room_broker(vec![
+            RoomResult::NoPage {
+                reason: String::from("there is no such file"),
+            },
+            stored("test_a.py", false),
+            stored("test_a.py", true),
+            stored("test_a.py", true),
+            page("a.md"),
+            stored("a.md", true),
+            stored("test_b.py", true),
+            page("test_b.py"),
+            stored("test_b.py", true),
+            page("test_c.py"),
+            page("test_c.py"),
+            stored("test_c.py", true),
+        ]);
+        let mut tools = hatchling_loop::ToolRegistry::new();
+        register_changes(&mut tools, &agent, &UNTRACKED, Arc::default());
+        let less = || {
+            Some(String::from(
+                "This edit checks less than before: 1 check fewer",
+            ))
+        };
+        // One it looked for and didn't find, which is then its own.
+        assert!(!found(&tools, "test_a.py"));
+        for path in ["test_a.py", "./test_a.py", "test_a.py"] {
+            assert_eq!(written(&tools, path, true), None);
+        }
+        // What isn't read for checks.
+        assert!(found(&tools, "a.md"));
+        assert_eq!(written(&tools, "a.md", true), None);
+        // One written over unseen is known from then on.
+        assert_eq!(written(&tools, "test_b.py", true), None);
+        assert_eq!(written(&tools, "test_b.py", true), less());
+        // A read of it is enough.
+        assert!(found(&tools, "test_c.py"));
+        assert_eq!(written(&tools, "test_c.py", true), less());
+        let asked = serve.join().unwrap();
+        let reads = asked
+            .iter()
+            .map(|asked| u8::from(matches!(asked, SessionRequest::Room(RoomOp::Read { .. }))));
+        assert_eq!(
+            reads.collect::<Vec<_>>(),
+            [1, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0]
+        );
     }
 
     /// What isn't a path, a text or a switch is the model's error, and so

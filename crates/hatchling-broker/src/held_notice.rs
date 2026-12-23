@@ -9,6 +9,11 @@
 //! stopped for a secret is told of as it happens, so that hold waits for
 //! the week.
 //!
+//! A hook whose run was stopped for a secret is on hold the same way, and is
+//! counted and told of with them (#1293). When a hook's record can't be read,
+//! no hook starts, but the schedules go on. So that's told of in its own
+//! words, beside whatever is wrong with the schedules.
+//!
 //! When the schedules can't be read or written, as on a full disk or with
 //! one damaged record, none fires. A few looks in a row find that before
 //! it's told of, as one may be a passing error, and it's told of at most
@@ -53,7 +58,10 @@ const STUCK_LOOKS: u8 = 3;
 const STUCK_AGAIN_SECS: i64 = 24 * 60 * 60;
 
 /// What they're told then.
-const STUCK: &str = "Nothing you scheduled is running: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
+const STUCK: &str = "Nothing you scheduled is running, and what starts on an event may not be either: Hatchling can't read its schedules, or can't save to them. A full disk is the usual reason. `hatchling-broker doctor`, run as root, says what to do.";
+
+/// What they're told when the hooks can't be read.
+const HOOKS_UNREAD: &str = "Nothing that starts on an event is running: Hatchling can't read what's set to. `hatchling-broker doctor`, run as root, says what to do.";
 
 /// What they're told once nothing keeps every schedule from firing.
 const RUNS_AGAIN: &str = "What you scheduled can run again.";
@@ -62,7 +70,7 @@ const RUNS_AGAIN: &str = "What you scheduled can run again.";
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Count {
-    /// The schedules held.
+    /// The schedules and the hooks held.
     pub(crate) held: usize,
     /// Whether the schedules can't be read or written: then none fires.
     pub(crate) stuck: bool,
@@ -70,6 +78,9 @@ pub(crate) struct Count {
     /// restart, can't be saved as held.
     #[serde(default)]
     pub(crate) left: usize,
+    /// Whether some hooks can't be read: then none starts.
+    #[serde(default)]
+    pub(crate) hooks_unread: bool,
 }
 
 /// Something wrong that may pass by itself: told of once a few looks in a
@@ -102,7 +113,7 @@ impl Trouble {
 pub(crate) struct HeldNotice {
     /// When they were last told, or nothing last waited, in Unix seconds.
     last: Option<i64>,
-    /// The schedules held when they were last told, and since.
+    /// What was held when they were last told, and since.
     seen: BTreeSet<String>,
     /// That none can fire.
     stuck: Trouble,
@@ -110,6 +121,8 @@ pub(crate) struct HeldNotice {
     alarmed: bool,
     /// That some can't, as they couldn't be held.
     left: Trouble,
+    /// That no hook starts, as they can't be read.
+    hooks: Trouble,
     /// The count last kept.
     kept: Option<Count>,
 }
@@ -135,16 +148,30 @@ impl HeldNotice {
             Ok(waiting) => (waiting, true),
             Err(error) => {
                 tracing::error!(%error, "held schedules couldn't be looked at");
-                (Waiting::default(), false)
+                // The hooks are kept apart, so they may read all the same.
+                let unread = store.held_hooks().map_or(true, |(_, unread)| unread);
+                let waiting = Waiting {
+                    hooks_unread: unread,
+                    ..Waiting::default()
+                };
+                (waiting, false)
             }
         };
         let count = Count {
             held: waiting.held.len(),
             stuck: left.is_none() || !read || waiting.damaged > 0,
             left: left.map_or(0, <[String]>::len),
+            hooks_unread: waiting.hooks_unread,
         };
         self.keep(&config.scheduler.owner_dir(), count);
         let now = now.as_second();
+        // Said whatever is wrong with the schedules. Its end needs no word: a
+        // damaged record doesn't mend itself, so whoever put it right knows.
+        if count.hooks_unread {
+            let _ = self.hooks.found(config, HOOKS_UNREAD, now);
+        } else {
+            self.hooks.looks = 0;
+        }
         if count.stuck {
             self.alarmed |= self.stuck.found(config, STUCK, now);
             return;
@@ -165,7 +192,7 @@ impl HeldNotice {
     /// Tells the owner of what's held in `waiting`, when it's time to.
     fn tell_held(&mut self, config: &Config, waiting: Waiting, now: i64) {
         let more = self.unseen(&waiting);
-        let told = words(waiting.held.len()).is_none_or(|text| {
+        let told = words(waiting.held.len(), waiting.hooks).is_none_or(|text| {
             let time = more || is_time(self.last, now, AGAIN_SECS);
             time && tell(config, &text)
         });
@@ -193,7 +220,7 @@ impl HeldNotice {
         };
     }
 
-    /// Whether a schedule is held that the owner doesn't know of.
+    /// Whether one is held that the owner doesn't know of.
     fn unseen(&self, waiting: &Waiting) -> bool {
         waiting
             .held
@@ -208,8 +235,23 @@ fn is_time(last: Option<i64>, now: i64, again: i64) -> bool {
     last.is_none_or(|last| now < last || now.saturating_sub(last) >= again)
 }
 
-/// What the owner is told of `held` schedules; nothing of none.
-fn words(held: usize) -> Option<String> {
+/// What the owner is told of `held` things on hold, `hooks` of them hooks,
+/// which can't be run again; nothing of none.
+fn words(held: usize, hooks: usize) -> Option<String> {
+    if hooks > 0 {
+        let which = if held == 1 {
+            String::from(
+                "One thing that starts on an event is on hold: it won't start until you look.",
+            )
+        } else {
+            format!(
+                "{held} things that run on their own are on hold: they won't run until you look."
+            )
+        };
+        return Some(format!(
+            "{which} Open the Schedule tab: Needs you says why, and what you can do."
+        ));
+    }
     let which = match held {
         0 => return None,
         1 => String::from("One thing you scheduled is on hold: it won't run until you look."),

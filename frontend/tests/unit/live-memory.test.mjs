@@ -116,6 +116,21 @@ test('what is kept is listed once each time the connection opens, and is empty u
     assert.equal(live.listed(), 'off');
     assert.equal(changes(), 5);
 });
+test('what is kept is as this connection has it only once it’s read on it', async () => {
+    const { client, live, changes } = surface([listed(kept('user/a', 'A')), moded('ask'), looped(), listed(kept('user/a', 'A')), moded('ask'), looped()]);
+    assert.equal(live.fresh(), false);
+    client.set('ready');
+    await flush();
+    assert.equal(live.fresh(), true);
+    client.set('reconnecting');
+    assert.deepEqual([live.listed(), live.fresh()], ['read', false]);
+    const before = changes();
+    client.set('ready');
+    assert.equal(live.fresh(), false);
+    await flush();
+    assert.equal(live.fresh(), true);
+    assert.ok(changes() > before, 'the pages are told, though nothing else is new');
+});
 test('trying again reads what is kept, then the mode and the memory loop, and says what was read', async () => {
     const { client, live } = surface([memory({ result: 'failed' }), moded('ask'), memory({ result: 'failed' }), listed(kept('user/b', 'B')), moded('ask'), looped()]);
     await live.retry();
@@ -267,12 +282,13 @@ test('a kept memory\'s details read in the page\'s words', () => {
         description: 'Units for measurements',
         confirmed_at: AT + 86400, check_by: '2000-01-01', due: true, replaces: 'They use miles.',
     })), {
-        kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', description: 'Units for measurements', absence: false,
+        recorded: true, kind: 'How you want it to work', why: 'They live in Europe.', howToApply: 'Any measurement.', description: 'Units for measurements', absence: false,
         origin: 'Asked to remember in your chat', confirmed: 'Last confirmed Nov 4, 2026', due: true, replaces: 'They use miles.', automatic: false,
         byLoop: false, merged: [], earlier: [], loopAsked: null,
     });
+    assert.deepEqual([{ from: 'not_recorded' }, { from: 'edit' }].map(from => detailOf(kept('user/b', 'x', true, { from })).recorded), [false, true]);
     const plain = detailOf(kept('user/b', 'x'));
-    assert.deepEqual(plain, { kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], earlier: [], loopAsked: null });
+    assert.deepEqual(plain, { recorded: false, kind: null, why: null, howToApply: null, description: null, absence: false, origin: 'Where it came from isn’t recorded', confirmed: null, due: false, replaces: null, automatic: false, byLoop: false, merged: [], earlier: [], loopAsked: null });
     // #1153: what a chain of corrections retired before, the nearest first.
     const chained = detailOf(kept('user/d', 'Their cat is Tofu.', false, { replaces: 'Their cat is Miso.', earlier: ['Their cat is Biscuit.', 'They have a cat.'] }));
     assert.deepEqual([chained.replaces, chained.earlier], ['Their cat is Miso.', ['Their cat is Biscuit.', 'They have a cat.']]);
@@ -308,6 +324,7 @@ test('a kept memory\'s details read in the page\'s words', () => {
     // From an older broker, saying nothing of where it came from.
     const { from: _unsaid, ...older } = kept('user/h', 'x');
     assert.equal(detailOf(older).origin, 'Where it came from isn’t recorded');
+    assert.equal(detailOf({ ...older, from: undefined }).recorded, true, 'a broker that doesn’t say isn’t taken to have said no');
 });
 test('a listed memory\'s details are kept beside it, and confirming reads the list again', async () => {
     const { client, live } = surface([listed(kept('user/a', 'A', true, { due: true, kind: 'owner' })), moded('automatic'), looped()]);
@@ -562,7 +579,7 @@ test('the MEMORY file is saved or previewed by the broker, and each answer is sa
     assert.deepEqual(await live.saveDocument('t', 'v2', true), { kind: 'changed_since', text: after, version: 'v3' });
     assert.deepEqual(live.memoryDocument(), { kind: 'read', text: after, version: 'v3' });
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'not_saved', bullet: 2, reason: 'why' });
-    assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Hatchling couldn’t change your memory. Its log says why.' });
+    assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Hatchling couldn’t change your memory. Its log says why.', answered: true });
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Not connected.' });
     assert.match((await live.saveDocument('t', 'v3', false)).message, /answered with something else/);
 });
