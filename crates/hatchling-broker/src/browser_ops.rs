@@ -541,9 +541,10 @@ impl BrowserSession {
     /// Keeps the running browser's session as its profile's, if it runs
     /// one (WO-030): its cookies read out, and sealed, only its sites',
     /// unless the owner signed the profile out since the browser took it, and
-    /// none of a site they blocked ([`sparing_blocked`]). Kept or not, every cookie value read is hidden from the agent.
-    /// Whether what's hidden is whole: `false` when a browser's cookies
-    /// couldn't be read, so what it shows may hold one.
+    /// none of a site they blocked ([`sparing_blocked`]). Kept or not, every
+    /// cookie value read is hidden from the agent. Whether what's hidden is
+    /// whole: `false` when a browser's cookies couldn't be read, so what it
+    /// shows may hold one.
     fn keep_jar(&mut self, config: &Config, keys: &dyn OpensStores) -> bool {
         let (Some(profile), Some(driven)) = (self.profile.clone(), self.browser.clone()) else {
             return true;

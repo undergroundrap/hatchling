@@ -2221,6 +2221,8 @@ export type GrantResult = {
     readonly result: 'blocks_full';
 } | {
     readonly result: 'not_a_site';
+} | {
+    readonly result: 'store_shut';
 };
 /**
  * How long a yes lasts (WO-036). A request offers only the scopes its

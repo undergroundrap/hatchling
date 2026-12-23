@@ -3046,6 +3046,18 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "store_shut",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
             }
         ]
     },

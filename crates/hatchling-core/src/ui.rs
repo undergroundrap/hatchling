@@ -206,7 +206,8 @@ pub use surfaces::{
 /// stream keeps for a connection, the welcome's `kept_to`. The action
 /// `change_schedule`, answered `schedule_change` (WO-076). `manage_grants`'s
 /// `block`, `unblock` and `list_blocked`, answered `blocked`, `unblocked`,
-/// `blocked_sites`, `blocks_full` and `not_a_site` (WO-077).
+/// `blocked_sites`, `blocks_full`, `not_a_site` and `store_shut`, and the
+/// refusal of the owner's input to a browser, `site_blocked` (WO-077).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -1394,6 +1395,9 @@ pub enum GrantResult {
     BlocksFull,
     /// What was to be blocked isn't a site's `https` address.
     NotASite,
+    /// It wasn't blocked: the store for blocked sites can't be opened. It
+    /// keeps no list, so nothing is blocked.
+    StoreShut,
 }
 
 /// The model usage the broker counted, as the model server reported it
@@ -6195,6 +6199,7 @@ mod tests {
             ),
             (GrantResult::BlocksFull, json!({"result": "blocks_full"})),
             (GrantResult::NotASite, json!({"result": "not_a_site"})),
+            (GrantResult::StoreShut, json!({"result": "store_shut"})),
         ] {
             pinned(
                 &UiActionResult::Grants { outcome },

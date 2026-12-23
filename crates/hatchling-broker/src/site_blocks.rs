@@ -18,9 +18,11 @@
 //! - **A list that can't be read refuses every site.** Read as empty, or put
 //!   to the owner as a question, it would undo their no without a word. The
 //!   broker's log says why, the app's list fails, and a note is kept for
-//!   `hatchling-broker doctor` ([`unread_in`]). A store no key here opens,
-//!   with no list in it, has no block to lose: it refuses nothing, and the
-//!   owner is asked, as for its grants.
+//!   `hatchling-broker doctor` ([`last_read_in`]).
+//! - **A store that can't be opened and keeps no list** has no block to lose:
+//!   it refuses nothing, and the owner is asked, as for its grants. Nothing
+//!   can be blocked there, which a block and doctor say. It's looked at again
+//!   each time, so a list that comes back holds from the next look.
 //! - **Only the owner blocks, lifts or lists.** No session op reaches this,
 //!   and what the agent is told names no other site, no date and no way to
 //!   lift one.
@@ -50,6 +52,10 @@ const ENTRY: &str = "blocked";
 /// The file in the owner's directory that says the list couldn't be read,
 /// for `doctor`, which holds no key.
 const UNREAD_FILE: &str = "blocked-sites-unread";
+
+/// What [`UNREAD_FILE`] holds when there's no list and the store can't be
+/// opened. Anything else there is a list that can't be read.
+const NEVER_KEPT: &[u8] = b"no site is blocked, and the store can't be opened\n";
 
 /// What the agent is told of a site the owner blocked, at every way in.
 pub(crate) const OWNER_BLOCKED: &str = "the owner blocked this site, so it can't be opened and they won't be asked. Don't try it again, here or by another address: carry on without it, and say it's blocked";
@@ -118,6 +124,9 @@ enum Known {
     Unread,
     /// It couldn't be read.
     Damaged,
+    /// The store can't be opened, and keeps no list. Looked at again each
+    /// time: a store that's put back may hold one.
+    NeverKept,
     /// What it says.
     Read(Listed),
 }
@@ -128,6 +137,7 @@ impl Known {
     fn refuses(&self, host: &str) -> Option<&'static str> {
         match self {
             Self::Unread | Self::Damaged => Some(UNREADABLE),
+            Self::NeverKept => None,
             Self::Read(blocked) => blocked
                 .keys()
                 .any(|name| is_or_under(host, name))
@@ -163,8 +173,14 @@ impl Blocks {
     fn listed(&self) -> Option<Listed> {
         match &*self.known() {
             Known::Read(listed) => Some(listed.clone()),
-            Known::Unread | Known::Damaged => None,
+            Known::Unread | Known::Damaged | Known::NeverKept => None,
         }
+    }
+
+    /// Whether nothing is blocked because the store, which can't be opened,
+    /// keeps no list. As it was last looked at ([`Self::opened`]).
+    fn never_kept(&self) -> bool {
+        matches!(*self.known(), Known::NeverKept)
     }
 
     /// The list, from `vault` if it hasn't been read. Called with the
@@ -199,22 +215,25 @@ impl Blocks {
                 }
                 *known = Known::Read(listed.clone());
                 drop(known);
-                note(config, false);
+                note(config, LastRead::Fine);
             }
             // The copy stands, whatever became of the store since.
             Err(_) if matches!(*known, Known::Read(_)) => {}
-            Err(error) if never_kept(&config.web.grants) => {
-                *known = Known::Read(Listed::new());
+            Err(error) if keeps_none(&config.web.grants) => {
+                if matches!(*known, Known::NeverKept) {
+                    return opened;
+                }
+                *known = Known::NeverKept;
                 drop(known);
-                tracing::warn!(%error, "the store of the sites the owner blocked can't be opened; it keeps no list, so none is blocked");
-                note(config, false);
+                tracing::error!(%error, "the store of the sites the owner blocked can't be opened; it keeps no list, so none is blocked and none can be: hatchling-broker doctor says how to mend it");
+                note(config, LastRead::NeverKept);
             }
             Err(_) if matches!(*known, Known::Damaged) => {}
             Err(error) => {
                 *known = Known::Damaged;
                 drop(known);
                 tracing::error!(%error, "the sites the owner blocked can't be read, so every site is refused: hatchling-broker doctor says how to mend it");
-                note(config, true);
+                note(config, LastRead::Damaged);
             }
         }
         opened
@@ -262,7 +281,7 @@ pub fn of(config: &Config) -> Arc<Blocks> {
 
 /// Whether the store at `root` keeps no list, as it does until the owner's
 /// first block: there for certain, and its entry for certain not.
-fn never_kept(root: &Path) -> bool {
+fn keeps_none(root: &Path) -> bool {
     Vault::open(root).is_ok()
         && std::fs::symlink_metadata(root.join(ENTRY))
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -401,7 +420,14 @@ pub(crate) fn block(
         return Ok(GrantResult::NotASite);
     };
     let serial = crate::site_grants::serial();
-    let (vault, mut listed) = blocks.opened(config, &grants)?;
+    let (vault, mut listed) = match blocks.opened(config, &grants) {
+        Ok(opened) => opened,
+        Err(error) if blocks.never_kept() => {
+            tracing::error!(%error, %host, "a site couldn't be blocked: the store can't be opened");
+            return Ok(GrantResult::StoreShut);
+        }
+        Err(error) => return Err(error),
+    };
     if !listed.contains_key(&host) {
         if listed.len() >= MAX_BLOCKED {
             return Ok(GrantResult::BlocksFull);
@@ -451,7 +477,8 @@ pub(crate) fn unblock(
     Ok(GrantResult::Unblocked)
 }
 
-/// The sites blocked, by host, each with when.
+/// The sites blocked, by host, each with when: none while the store can't be
+/// opened and keeps no list.
 ///
 /// # Errors
 ///
@@ -462,7 +489,11 @@ pub(crate) fn list(config: &Config, keys: &dyn OpensStores) -> Result<GrantResul
     };
     let blocks = of(config);
     let serial = crate::site_grants::serial();
-    let (_, listed) = blocks.opened(config, &grants)?;
+    let listed = match blocks.opened(config, &grants) {
+        Ok((_, listed)) => listed,
+        Err(_) if blocks.never_kept() => Listed::new(),
+        Err(error) => return Err(error),
+    };
     drop(serial);
     Ok(GrantResult::BlockedSites {
         sites: listed
@@ -475,25 +506,41 @@ pub(crate) fn list(config: &Config, keys: &dyn OpensStores) -> Result<GrantResul
     })
 }
 
-/// Keeps for `doctor` whether the list couldn't be read (`unread`), in the
-/// owner's directory. Without one, or when that fails, the log alone says.
-fn note(config: &Config, unread: bool) {
+/// How the list was last read, as the broker keeps it for `doctor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastRead {
+    /// It reads, or the broker never tried.
+    Fine,
+    /// It couldn't be read: every site is refused.
+    Damaged,
+    /// There's none, and the store can't be opened: nothing is blocked, and
+    /// nothing can be.
+    NeverKept,
+}
+
+/// Keeps for `doctor` how the list was `read`, in the owner's directory.
+/// Without one, or when that fails, the log alone says.
+fn note(config: &Config, read: LastRead) {
     if config.scheduler.root.as_os_str().is_empty() {
         return;
     }
-    if let Err(error) = noted(&config.scheduler.owner_dir(), unread) {
+    if let Err(error) = noted(&config.scheduler.owner_dir(), read) {
         tracing::warn!(%error, "whether the blocked sites can be read wasn't kept for doctor");
     }
 }
 
-fn noted(dir: &Path, unread: bool) -> std::io::Result<()> {
+fn noted(dir: &Path, read: LastRead) -> std::io::Result<()> {
     let file = dir.join(UNREAD_FILE);
-    if !unread {
-        return match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            Ok(()) | Err(_) => Ok(()),
-        };
-    }
+    let says: &[u8] = match read {
+        LastRead::Fine => {
+            return match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                Ok(()) | Err(_) => Ok(()),
+            };
+        }
+        LastRead::Damaged => b"the blocked sites can't be read\n",
+        LastRead::NeverKept => NEVER_KEPT,
+    };
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -504,17 +551,22 @@ fn noted(dir: &Path, unread: bool) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&file)?
-        .write_all(b"the blocked sites can't be read\n")
+        .write_all(says)
 }
 
-/// Whether the broker kept in `dir`, the owner's directory, that the list
-/// couldn't be read.
+/// How the broker last read the list, as it kept it in `dir`, the owner's
+/// directory.
 ///
 /// # Errors
 ///
 /// Why that isn't known.
-pub(crate) fn unread_in(dir: &Path) -> std::io::Result<bool> {
-    dir.join(UNREAD_FILE).try_exists()
+pub(crate) fn last_read_in(dir: &Path) -> std::io::Result<LastRead> {
+    match std::fs::read(dir.join(UNREAD_FILE)) {
+        Ok(says) if says == NEVER_KEPT => Ok(LastRead::NeverKept),
+        Ok(_) => Ok(LastRead::Damaged),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(LastRead::Fine),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]

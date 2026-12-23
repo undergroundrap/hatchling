@@ -14,6 +14,7 @@ const REVOKED = 'Revoked. The agent asks again the next time it wants a page on 
 const GONE = 'This site was no longer allowed.';
 const OFF = 'Hatchling keeps no standing grants: the operator has not given it a place to.';
 const FAILED = "Hatchling couldn't change its standing grants, so nothing was revoked. Its log says why.";
+const STORE_SHUT = "Hatchling couldn't block this site: it can't open the store it keeps blocked sites in. Run hatchling-broker doctor in your own terminal: it says how to mend it.";
 const BLOCK_FAILED = "Hatchling couldn't block this site. Its log says why.";
 const LIFT_FAILED = "Hatchling couldn't unblock this site, or couldn't be sure of it. Check the list in Permissions, under Websites. Its log says why.";
 const BLOCKS_FULL = 'Hatchling keeps 100 blocked sites, and all are in use, so this one was not blocked. Unblock one first, in Permissions, under Websites.';
@@ -85,6 +86,8 @@ export class LiveSites {
                 return { ok: false, message: BLOCKS_FULL };
             case 'not_a_site':
                 return { ok: false, message: NOT_A_SITE };
+            case 'store_shut':
+                return { ok: false, message: STORE_SHUT };
             case 'off':
                 return { ok: false, message: OFF };
             case 'failed':
@@ -118,6 +121,7 @@ export class LiveSites {
             case 'blocked_sites':
             case 'blocks_full':
             case 'not_a_site':
+            case 'store_shut':
                 return { ok: false, message: UNCONFIRMED_BLOCK };
         }
     }
@@ -159,6 +163,7 @@ export class LiveSites {
             case 'blocked_sites':
             case 'blocks_full':
             case 'not_a_site':
+            case 'store_shut':
                 return { ok: false, message: UNCONFIRMED };
         }
     }

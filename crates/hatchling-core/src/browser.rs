@@ -576,9 +576,10 @@ impl PageSnapshot {
     }
 
     /// This snapshot [`bounded`](Self::bounded), then cut further until
-    /// its reply fits one frame, with the longest site: the text halved, and once it's empty the
-    /// elements. A page of four-byte characters, or of characters JSON
-    /// escapes, can be within the character bounds and past the frame.
+    /// its reply fits one frame, with the longest site: the text halved, and
+    /// once it's empty the elements. A page of four-byte characters, or of
+    /// characters JSON escapes, can be within the character bounds and past
+    /// the frame.
     #[must_use]
     pub fn fitted(self) -> Self {
         self.fitted_in(|snapshot| {

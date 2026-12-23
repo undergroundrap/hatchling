@@ -97,16 +97,17 @@ test('every other answer is told as what it is, and none as done', async () => {
                 [{ result: 'blocks_full' }, /100 blocked sites.*was not blocked\. Unblock one first/],
                 [{ result: 'not_a_site' }, /isn't a website's address, so nothing was blocked/],
                 [{ result: 'off' }, /has not given it a place to/],
-                [{ result: 'failed' }, /couldn't block this site/],
+                [{ result: 'failed' }, /couldn't block this site\. Its log/],
+                [{ result: 'store_shut' }, /couldn't block this site: it can't open the store.*hatchling-broker doctor/],
                 ...[{ result: 'listed', grants: [] }, { result: 'revoked' }, { result: 'not_found' }, { result: 'unblocked' }, { result: 'blocked_sites', sites: [] }].map(outcome => [outcome, unsure]),
             ]],
         ['unblock', 'shop.example', [
                 [{ result: 'not_found' }, /no longer blocked/],
                 [{ result: 'off' }, /has not given it a place to/],
                 [{ result: 'failed' }, /couldn't unblock this site, or couldn't be sure of it\. Check the list/],
-                ...[{ result: 'listed', grants: [] }, { result: 'revoked' }, { result: 'blocked', host: 'shop.example' }, { result: 'blocked_sites', sites: [] }, { result: 'blocks_full' }, { result: 'not_a_site' }].map(outcome => [outcome, unsure]),
+                ...[{ result: 'listed', grants: [] }, { result: 'revoked' }, { result: 'blocked', host: 'shop.example' }, { result: 'blocked_sites', sites: [] }, { result: 'blocks_full' }, { result: 'not_a_site' }, { result: 'store_shut' }].map(outcome => [outcome, unsure]),
             ]],
-        ['revoke', 'https://shop.example', [{ result: 'blocked', host: 'shop.example' }, { result: 'unblocked' }, { result: 'blocked_sites', sites: [] }, { result: 'blocks_full' }, { result: 'not_a_site' }].map(outcome => [outcome, /revoke is not confirmed/])],
+        ['revoke', 'https://shop.example', [{ result: 'blocked', host: 'shop.example' }, { result: 'unblocked' }, { result: 'blocked_sites', sites: [] }, { result: 'blocks_full' }, { result: 'not_a_site' }, { result: 'store_shut' }].map(outcome => [outcome, /revoke is not confirmed/])],
     ];
     for (const [op, host, answers] of cases)
         for (const [outcome, words] of answers) {

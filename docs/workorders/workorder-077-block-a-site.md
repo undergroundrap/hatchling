@@ -20,7 +20,7 @@ The owner can say yes to a site for a day or for always. They can say no only to
 - **What a browser kept of it goes too.** An open page, a cached one and a site's service worker need no proxy to answer. A browser that was ever allowed the site is closed, and what it kept is deleted with it. A page is looked at by its own site before the agent gets it. While the owner drives, the browser is closed at their next input.
 - **Lifting gives nothing back:** the next visit asks. For that, the no's that the block itself recorded are forgotten. A no the owner gave on a card stays as it does today.
 - **The app:** "Block for good" on a site's card, under its scope, and on the rows of the sites the owner allowed or signed in to. A dialog says what it covers, and that the `www.` is left off when it is. A list with "Unblock" is where the permissions are.
-- **A damaged list** refuses every visit, and says so in the log, in the app's list and in `hatchling-broker doctor`.
+- **A damaged list** refuses every visit, and says so in the log, in the app's list and in `hatchling-broker doctor`. A store that can't be opened and keeps no list refuses nothing: the list is empty, and a block and doctor say that nothing can be blocked until it opens.
 
 **Not in scope:**
 - **Destinations the operator allows for egress** (`HATCHLING_EGRESS_*`: the model, a harness's vendor, research sources). They're the operator's list, which the owner's app doesn't rule. The app says that a block holds for web pages and the browser.

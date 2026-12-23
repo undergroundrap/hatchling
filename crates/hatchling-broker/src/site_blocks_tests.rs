@@ -298,7 +298,7 @@ fn a_damaged_list_refuses_every_site_until_its_mended() {
     config.scheduler.root = scratch.0.join("schedules");
     let owner = config.scheduler.owner_dir();
     blocks(&config, &keys, "https://shop.example");
-    assert!(!unread_in(&owner).unwrap());
+    assert_eq!(last_read_in(&owner).unwrap(), LastRead::Fine);
     let file = config.web.grants.join(ENTRY);
     let whole = std::fs::read(&file).unwrap();
     let vault = SealedVault::open_in(&config.web.grants, &keys, Store::SITES).unwrap();
@@ -325,11 +325,19 @@ fn a_damaged_list_refuses_every_site_until_its_mended() {
         std::fs::write(&file, &bytes).unwrap();
         restarted(&config);
         read_at_start(&config, &keys);
-        assert!(!unread_in(&owner).unwrap(), "the web is off: not read");
+        assert_eq!(
+            last_read_in(&owner).unwrap(),
+            LastRead::Fine,
+            "the web is off: not read"
+        );
         config.web.enabled = true;
         read_at_start(&config, &keys);
         config.web.enabled = false;
-        assert!(unread_in(&owner).unwrap(), "doctor can say so");
+        assert_eq!(
+            last_read_in(&owner).unwrap(),
+            LastRead::Damaged,
+            "doctor can say so"
+        );
         for host in ["shop.example", "other.example"] {
             assert_eq!(look(&config, &keys, host), Some(UNREADABLE));
         }
@@ -351,15 +359,18 @@ fn a_damaged_list_refuses_every_site_until_its_mended() {
         std::fs::write(&file, &whole).unwrap();
         assert_eq!(look(&config, &keys, "shop.example"), Some(OWNER_BLOCKED));
         assert_eq!(look(&config, &keys, "other.example"), None);
-        assert!(!unread_in(&owner).unwrap(), "mended");
+        assert_eq!(last_read_in(&owner).unwrap(), LastRead::Fine, "mended");
     }
 }
 
 /// A key that can't open the store closes the web only when a list is there:
-/// an owner who never blocked a site is asked for each, as before.
+/// an owner who never blocked a site is asked for each, as before. Nothing is
+/// listed, a block says that the store can't be opened, and doctor does too.
 #[test]
 fn a_store_that_cant_be_opened_refuses_every_site_only_if_it_keeps_a_list() {
-    let (config, _scratch, keys) = kept("stranger");
+    let (mut config, scratch, keys) = kept("stranger");
+    config.scheduler.root = scratch.0.join("schedules");
+    let owner = config.scheduler.owner_dir();
     let stranger = MasterKey::generate().unwrap();
     SiteGrants::of(&config, &keys)
         .unwrap()
@@ -368,17 +379,81 @@ fn a_store_that_cant_be_opened_refuses_every_site_only_if_it_keeps_a_list() {
     restarted(&config);
     assert_eq!(look(&config, &stranger, "shop.example"), None);
     assert!(!of(&config).refuses("shop.example:443"));
-    let block = GrantOp::Block {
-        site: String::from("https://shop.example"),
-    };
-    assert_eq!(as_owner(&config, &stranger, &block), GrantResult::Failed);
+    assert_eq!(asking(&config, "shop.example", || 1), Ok(1));
+    assert_eq!(listed(&config, &stranger), []);
+    assert_eq!(last_read_in(&owner).unwrap(), LastRead::NeverKept);
+    assert_eq!(
+        blocks(&config, &stranger, "https://shop.example"),
+        GrantResult::StoreShut
+    );
+    assert!(!config.web.grants.join(ENTRY).exists());
+    assert_eq!(look(&config, &stranger, "shop.example"), None);
 
+    // The key that opens it again: what's asked for next sees it.
+    assert_eq!(look(&config, &keys, "shop.example"), None);
+    assert_eq!(last_read_in(&owner).unwrap(), LastRead::Fine);
     blocks(&config, &keys, "https://shop.example");
     restarted(&config);
     for host in ["shop.example", "other.example"] {
         assert_eq!(look(&config, &stranger, host), Some(UNREADABLE), "{host}");
     }
     assert!(of(&config).refuses("other.example:443"));
+    assert_eq!(last_read_in(&owner).unwrap(), LastRead::Damaged);
+    let list = as_owner(&config, &stranger, &GrantOp::ListBlocked);
+    assert_eq!(list, GrantResult::Failed);
+    let block = blocks(&config, &stranger, "https://news.example");
+    assert_eq!(block, GrantResult::Failed);
+}
+
+/// A store that couldn't be opened and kept no list is looked at again each
+/// time. Put back with a list in it while the broker runs, the list holds
+/// from the next look, whichever that is, and a block adds to it.
+#[test]
+fn a_list_that_comes_back_as_the_broker_runs_holds() {
+    let list = GrantOp::ListBlocked;
+    let block = GrantOp::Block {
+        site: String::from("https://news.example"),
+    };
+    for (name, first) in [
+        ("look", None),
+        ("list", Some(&list)),
+        ("block", Some(&block)),
+    ] {
+        let (mut config, scratch, keys) = kept(&format!("back-{name}"));
+        config.scheduler.root = scratch.0.join("schedules");
+        let owner = config.scheduler.owner_dir();
+        let stranger = MasterKey::generate().unwrap();
+        blocks(&config, &keys, "https://shop.example");
+        let file = config.web.grants.join(ENTRY);
+        let kept_before = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        restarted(&config);
+        assert_eq!(look(&config, &stranger, "shop.example"), None, "{name}");
+        // As a browser's proxy that runs has it.
+        let proxy = of(&config);
+        std::fs::write(&file, &kept_before).unwrap();
+        if let Some(op) = first {
+            let _ = as_owner(&config, &keys, op);
+        } else {
+            // There, and still not opened: no longer nothing.
+            assert_eq!(look(&config, &stranger, "other.example"), Some(UNREADABLE));
+            assert_eq!(last_read_in(&owner).unwrap(), LastRead::Damaged);
+            assert_eq!(look(&config, &keys, "other.example"), None);
+        }
+        assert!(proxy.refuses("shop.example:443"), "{name}");
+        assert_eq!(last_read_in(&owner).unwrap(), LastRead::Fine, "{name}");
+        restarted(&config);
+        let hosts: Vec<String> = listed(&config, &keys)
+            .into_iter()
+            .map(|(host, _)| host)
+            .collect();
+        let blocked: &[&str] = if name == "block" {
+            &["news.example", "shop.example"]
+        } else {
+            &["shop.example"]
+        };
+        assert_eq!(hosts, blocked, "{name}");
+    }
 }
 
 /// A write that failed leaves the list to be read again: what's kept is

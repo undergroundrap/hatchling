@@ -35,6 +35,7 @@ use hatchling_isolation::{CellIdentity, Mapping};
 use crate::Config;
 use crate::environment as env;
 use crate::room_launch::RoomMissing;
+use crate::site_blocks::LastRead;
 
 mod stores;
 #[allow(
@@ -1043,9 +1044,17 @@ fn check_blocked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
         ));
     };
     let dir = crate::config::owner_dir_of(Path::new(&root));
-    match crate::site_blocks::unread_in(&dir) {
-        Ok(false) => Finding::Fine(String::from("the list reads")),
-        Ok(true) => Finding::Waits {
+    match crate::site_blocks::last_read_in(&dir) {
+        Ok(LastRead::Fine) => Finding::Fine(String::from("the list reads")),
+        Ok(LastRead::NeverKept) => Finding::Waits {
+            what: String::from(
+                "no site is blocked, but the store for them can't be opened, so none can be",
+            ),
+            fix: format!(
+                "What you allowed for 24 hours or always is kept there too, so Hatchling asks for each site. The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. Without one, move all that's in {store} elsewhere, its hidden files too, and run `sudo systemctl restart hatchling`: it starts with an empty one. It's tried again at the next visit, or when you open the app"
+            ),
+        },
+        Ok(LastRead::Damaged) => Finding::Waits {
             what: String::from(
                 "the agent can't open any site: Hatchling can't read which ones you blocked",
             ),
@@ -2975,13 +2984,32 @@ mod tests {
         );
         let owner = scheduler.owner_dir();
         std::fs::create_dir_all(&owner).unwrap();
-        std::fs::write(owner.join("blocked-sites-unread"), b"").unwrap();
-        let Finding::Waits { what, fix } = check_blocked(&settings(true)) else {
-            unreachable!("not said");
-        };
-        assert!(what.contains("can't open any site"), "{what}");
-        for part in ["journalctl", "restore <backup>", "/srv/sites/blocked"] {
-            assert!(fix.contains(part), "{fix}");
+        let file = owner.join("blocked-sites-unread");
+        let never = b"no site is blocked, and the store can't be opened\n";
+        for (kept, says, mends) in [
+            (
+                &b""[..],
+                "can't open any site",
+                ["restore <backup>", "delete the file /srv/sites/blocked"],
+            ),
+            (
+                &never[..],
+                "no site is blocked, but the store for them can't be opened",
+                [
+                    "restore <backup>",
+                    "move all that's in /srv/sites elsewhere",
+                ],
+            ),
+        ] {
+            std::fs::write(&file, kept).unwrap();
+            let Finding::Waits { what, fix } = check_blocked(&settings(true)) else {
+                unreachable!("not said");
+            };
+            assert!(what.contains(says), "{what}");
+            assert!(fix.contains("journalctl"), "{fix}");
+            for part in mends {
+                assert!(fix.contains(part), "{fix}");
+            }
         }
     }
 

@@ -5570,6 +5570,19 @@
             "result"
           ],
           "type": "object"
+        },
+        {
+          "description": "It wasn't blocked: the store for blocked sites can't be opened. It\nkeeps no list, so nothing is blocked.",
+          "properties": {
+            "result": {
+              "const": "store_shut",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
         }
       ]
     },
