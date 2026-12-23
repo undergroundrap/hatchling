@@ -23,6 +23,9 @@ import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
 import type { RunsPort } from '../session/runs.js';
+import type { HappeningsPort } from '../session/happenings.js';
+import { openedNotifications } from '../features/notifications/notifications.js';
+import { readNeeds } from '../features/notifications/needs.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
@@ -117,6 +120,9 @@ export class App implements AppContext {
     get attention(): AttentionPort | undefined {
         return this.adapter.attention;
     }
+    get happenings(): HappeningsPort | undefined {
+        return this.adapter.happenings;
+    }
     readonly dock: ArtifactDock;
     private readonly disposeTooltips: () => void;
     private readonly disposeMenus: () => void;
@@ -156,6 +162,7 @@ export class App implements AppContext {
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
+        readonly happenings?: HappeningsPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
@@ -190,7 +197,14 @@ export class App implements AppContext {
         document.addEventListener('visibilitychange', this.acknowledgeVisible);
         window.addEventListener('focus', this.acknowledgeVisible);
         // The inbox may have changed, or be readable again, without the app being told (#526).
-        this.stopSeeing = whenBackInView(() => { void this.adapter.inbox?.opened(); });
+        // So may what waits for the owner: the number on the way to Notifications is read again.
+        this.stopSeeing = whenBackInView(() => {
+            void this.adapter.inbox?.opened();
+            if (this.ui.route === 'notifications')
+                readNeeds(this);
+            else
+                this.review?.opened();
+        });
         this.readLocation();
         this.startFocus();
         if (!navigator.onLine)
@@ -545,6 +559,8 @@ export class App implements AppContext {
      * mode and what the memory loop did (WO-058).
      */
     private readOnOpen(route: Route): void {
+        if (route === 'notifications')
+            openedNotifications(this);
         if (route === 'ideas')
             this.ideas?.opened();
         if (route === 'memory') {

@@ -123,7 +123,37 @@ test('the list loads when the connection opens, every page of it, and not again 
     const failing = surface([schedule({ result: 'denied' }), { kind: 'unsent', detail: 'offline' }]);
     failing.client.open();
     await failing.schedules.refresh();
-    assert.deepEqual([failing.schedules.jobs(), failing.changes()], [[], 0]);
+    assert.deepEqual(failing.schedules.jobs(), []);
+});
+test('whether all that waits was read is known, so that none isn\'t taken for nothing', async () => {
+    const offline = { kind: 'unsent', detail: 'offline' };
+    const refused = reason => ({ kind: 'answered', result: { result: 'refused', reason } });
+    for (const [answers, view] of [
+        [[listed([]), kept([]), heldHooks()], 'read'],
+        [[offline], 'failed'],
+        [[refused('unavailable')], 'failed'],
+        [[schedule({ result: 'denied' })], 'read'],
+        [[listed([]), offline, heldHooks()], 'failed'],
+        [[listed([]), kept([]), offline], 'failed'],
+        [[listed([]), kept([]), refused('not_granted')], 'read'],
+        // What can't be read is among the items: it's said there.
+        [[schedule({ result: 'schedule-error' }), kept([]), heldHooks()], 'read'],
+    ]) {
+        const { schedules, changes } = surface(answers);
+        assert.equal(schedules.view(), 'unread');
+        await schedules.refresh();
+        assert.deepEqual([schedules.view(), changes()], [view, 1], JSON.stringify(answers));
+    }
+});
+test('a page that shows what waits has it read again, over a connection alone', async () => {
+    const { client, schedules } = surface([listed([]), kept([]), heldHooks(), listed([summary('sch-1')]), kept([]), heldHooks()]);
+    schedules.opened();
+    assert.equal(client.sent.length, 0);
+    client.open();
+    await flush();
+    schedules.opened();
+    await flush();
+    assert.deepEqual(schedules.jobs().map(job => job.id), ['sch-1']);
 });
 test('schedules that can\'t be read are said, stay as they were shown, and hide nothing on hold (#1293)', async () => {
     const error = () => schedule({ result: 'schedule-error' });

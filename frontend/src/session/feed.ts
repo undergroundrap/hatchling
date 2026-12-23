@@ -28,6 +28,8 @@ export type FeedState = {
 };
 export interface FeedPort {
     current(): FeedState;
+    /** The owner opened a page that shows what was written: read it again. */
+    opened(): void;
     /** Write a post from `prompt` every day at `time` (`HH:MM`), in place of any earlier. */
     save(prompt: string, time: string): Promise<CommandResult>;
     /** Write one post now, from the saved prompt. */

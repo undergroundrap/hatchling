@@ -224,7 +224,7 @@ async function live() {
             event(body);
         }
     await settle();
-    return { adapter, refused };
+    return { adapter, refused, event };
 }
 const PAGES = {
     chat: ['features/chat/chat', 'renderChat'], library: ['features/library/library', 'renderLibrary'], goals: ['features/goals/goals', 'renderGoals'], ideas: ['features/ideas/ideas', 'renderIdeas'],
@@ -265,7 +265,7 @@ function contextOf(adapter) {
         toast: (message) => ctx.toasts.push(message),
         openArtifact: (id) => openViewer(ctx, id), openThread: (id) => openActivity(ctx, id), openBrowser: (id) => openBrowserSession(ctx, id), openSettings: (tab) => openSettings(ctx, tab), openMemoryDocument: (id) => openMemoryViewer(ctx, id), openSearch: () => openSearch(ctx),
     };
-    for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention'])
+    for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention', 'happenings'])
         ctx[port] = adapter[port];
     for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
         ctx[nothing] = () => { };
@@ -346,8 +346,30 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     for (const [name, root] of roots)
         assert.equal(pressable(root), 0, `${name}, once its controls were used: ${root.textContent.slice(0, 200)}`);
     // The words are there to be drawn: a page that shows none would prove nothing.
-    for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
+    for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'notifications', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
+});
+test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
+    const { adapter, event } = await live();
+    event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits' });
+    const ctx = contextOf(adapter);
+    const having = (root, name, wanted) => elements(root).filter(element => wanted === undefined ? element.hasAttribute(name) : element.getAttribute(name) === wanted).length;
+    const places = {
+        approvals: ctx.approvals.pending().length,
+        codes: ctx.state.browserTasks.filter(task => task.codeRequest !== undefined).length,
+        schedule: having(PAGES.schedule(ctx), 'data-attention'),
+        memory: having(PAGES.memory(ctx), 'data-review-state', 'waiting'),
+    };
+    for (const place of ['approvals', 'schedule', 'memory'])
+        assert.ok(places[place] > 0, `something waits in ${place}: ${JSON.stringify(places)}`);
+    const wanted = Object.values(places).reduce((sum, count) => sum + count, 0);
+    const page = PAGES.notifications(ctx);
+    assert.equal(elements(page).filter(element => element.getAttribute('id')?.startsWith('need-')).length, wanted);
+    assert.equal(elements(page).find(element => element.getAttribute('class') === 'notification-count').textContent, String(wanted));
+    assert.equal(elements(PAGES.rail(ctx)).find(element => element.getAttribute('class') === 'rail-count').textContent, String(wanted));
+    // Each has an id of its own, for the keyboard to find it again.
+    const ids = elements(page).map(element => element.getAttribute('id')).filter(id => id !== null);
+    assert.equal(new Set(ids).size, ids.length, ids.join(' '));
 });
 test('only the demo and Hatchling’s own fixed texts ask for links', () => {
     // Another caller that asks has to be looked at, and added here and to the list in the threat note.

@@ -5,6 +5,7 @@ import type { ApprovalDecision, ApprovalStatus, TaskApproval } from '../../sessi
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
+import { clock, dayWords } from '../../presentation/format.js';
 import { avatarSource } from '../context/presence.js';
 import { reviewFields, reviewItems } from './fields.js';
 const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled' };
@@ -118,7 +119,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
             },
         }));
     }
-    const details = h('details', { class: 'task-approval-details', id: `approval-details-${request.id}` }, h('summary', { id: `approval-scope-${request.id}` }, 'Review scope', icon('chevron', 12)), h('p', { class: 'task-approval-resource' }, request.resource), h('p', {}, request.detail));
+    const details = h('details', { class: 'task-approval-details', id: `approval-details-${request.id}` }, h('summary', { id: `approval-scope-${request.id}` }, 'Review scope', icon('chevron', 12)), h('p', { class: 'task-approval-resource' }, waits(request)), h('p', {}, request.detail));
     const previousDetails = document.getElementById(details.id);
     details.open = previousDetails instanceof HTMLDetailsElement && previousDetails.open;
     card.append(details);
@@ -145,21 +146,30 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     }
     return h('div', { class: 'task-approval-dock' }, ...notices, card);
 }
+/** How long `request` waits, in the words of the day `now`: one asked yesterday isn't still said to wait until tomorrow. */
+export function waits(request: TaskApproval, now = new Date()): string {
+    const until = new Date(request.waitsUntil ?? '');
+    return Number.isNaN(until.getTime()) ? request.resource : `This request waits for your answer until ${dayWords(until, now)} at ${clock(until)}.`;
+}
+/** Takes the owner to the card of `request` in its chat, which is where it's answered: that one, whichever of several was up. */
+export function reviewInChat(ctx: AppContext, request: TaskApproval): void {
+    const selection = selected.get(ctx) ?? new Map<string, string>();
+    selected.set(ctx, selection.set(request.chatId, request.id));
+    ctx.navigate('chat', request.chatId);
+    if (innerWidth <= 1100) {
+        ctx.ui.contextOpen = false;
+        ctx.render();
+    }
+    document.getElementById(`approval-scope-${request.id}`)?.focus({ preventScroll: true });
+}
 export function taskApprovalRecord(ctx: AppContext, request: TaskApproval): HTMLElement {
     const feedback = ctx.approvals.state(request.id);
     const meta = request.status === 'pending' && feedback ? feedback.phase === 'submitting' ? 'Saving decision…' : feedback.phase === 'checking' ? 'Checking status…' : feedback.phase === 'unknown' ? 'Decision not confirmed' : 'Decision not saved' : labels[request.status];
     const details = h('details', { class: 'approval-record task-approval-record', 'data-approval': request.id, 'data-outcome': request.status, id: `approval-record-${request.id}` });
     details.append(h('summary', {}, h('span', { class: 'approval-icon' }, icon(glyph(request), 17)), h('span', { class: 'approval-copy' }, h('strong', {}, request.title), h('span', { class: 'approval-description' }, request.description), h('span', { class: 'approval-meta' }, `${meta} · ${request.time}`)), icon('chevron', 12)));
-    const report = h('div', { class: 'approval-report' }, request.fields?.length ? reviewFields(request.fields) : null, request.items?.length ? reviewItems(request.items) : null, h('p', { class: 'task-approval-resource' }, request.resource), h('p', {}, request.detail), h('p', {}, request.report));
+    const report = h('div', { class: 'approval-report' }, request.fields?.length ? reviewFields(request.fields) : null, request.items?.length ? reviewItems(request.items) : null, h('p', { class: 'task-approval-resource' }, waits(request)), h('p', {}, request.detail), h('p', {}, request.report));
     if (request.status === 'pending')
-        report.append(button('Review in chat', () => {
-            ctx.navigate('chat', request.chatId);
-            if (innerWidth <= 1100) {
-                ctx.ui.contextOpen = false;
-                ctx.render();
-            }
-            document.getElementById(`approval-scope-${request.id}`)?.focus({ preventScroll: true });
-        }, { icon: 'chat', id: `review-approval-${request.id}` }));
+        report.append(button('Review in chat', () => reviewInChat(ctx, request), { icon: 'chat', id: `review-approval-${request.id}` }));
     if (ctx.state.threads.some(thread => thread.id === request.threadId))
         report.append(button('View task activity', () => ctx.openThread(request.threadId), { variant: 'link', icon: 'list' }));
     if (ctx.state.mode === 'scripted')

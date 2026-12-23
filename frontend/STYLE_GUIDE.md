@@ -35,6 +35,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Shared loading / media states | `src/styles/loading.css` |
 | Files the agent gave, the look inside one, blocks of code in a live answer | `src/styles/file-cards.css` |
 | A call that's on: its card, the phone's picture, the ring and the round buttons | `src/styles/call.css` |
+| Notifications of a live install: its lines and pills, and the count in the rail | `src/styles/notifications.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
 | Native buttons, menus, dialogs, SVGs | `src/components/ui.ts`, `dialog.ts`, `floating.ts`, `icons.ts` |

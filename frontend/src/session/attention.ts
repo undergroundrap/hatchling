@@ -24,9 +24,15 @@ export interface AttentionItem {
     /** None for what can't be read: it isn't put right here. */
     readonly actions: readonly AttentionAction[];
 }
+/** Whether that's all there is: not asked yet, all of it read, or some of it not read. */
+export type AttentionView = 'unread' | 'read' | 'failed';
 export interface AttentionPort {
     /** What needs the owner, oldest first. */
     items(): readonly AttentionItem[];
+    /** How that list was last read, so that none in it isn't taken for nothing waiting. */
+    view(): AttentionView;
+    /** The owner opened a page that shows it: read it again. */
+    opened(): void;
     /** Do `action` about the item `id`. */
     act(id: string, action: AttentionAction): Promise<CommandResult>;
     /** Whether the schedule `id` keeps running while Hatchling is paused for the owner's being away (WO-070): none when it can't be marked, as its task isn't the owner's. */

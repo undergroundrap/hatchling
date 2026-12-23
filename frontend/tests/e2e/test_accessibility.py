@@ -52,6 +52,8 @@ CLEAR = """([wide]) => {
     app.adapter.memoryDetails = undefined;
     app.adapter.inbox = undefined;
     app.adapter.agentFiles = undefined;
+    app.adapter.attention = undefined;
+    app.adapter.happenings = undefined;
     app.adapter.state.messages = app.adapter.state.messages.filter(message => message.id !== 'gave');
     app.ui.navSearch = '';
     app.adapter.state.mode = 'scripted';
@@ -86,6 +88,13 @@ KEEPS = CONNECTED + """
         usage: () => ({ kind: 'read', items: keeps.items, size: '3.4 KB', sources: [], scopes: [], health: 'The agent can be shown all of it at once.', file: 'The MEMORY file is within its limits.' }),
         forgotten: () => ({ kind: 'read', entries: Array.from({ length: keeps.forgotten }, (_, place) => ({ id: `user/f${place}`, body: 'Their cat is Biscuit.', date: 'Forgotten Dec 20, 2026.' })) }),
         readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n' }), saveDocument: async (text, version, confirm) => { keeps.asked.push([text, confirm]); const counts = { kept: text.split('\\n').filter(line => line.startsWith('- ')).length - 1, changed: 0, forgotten: 0 }; return confirm ? { kind: 'saved', ...counts, text, version: 'v2' } : { kind: 'would', ...counts }; } };
+"""
+# What waits for the owner, and what happened: a stand-in's, by the names the app gives them.
+WAITS = CONNECTED + """
+    const at = hours => new Date(Date.now() - hours * 3600000).toISOString();
+    app.adapter.attention = { items: () => [{ id: 'held:s1', title: 'Send the weekly summary', detail: 'It was due while Hatchling was off.', when: 'Mon 08:00', result: null, actions: ['retry', 'resolve'] }], view: () => 'read', opened() {}, act: async () => ({ ok: true, message: '' }) };
+    app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, waiting: () => true, isNew: item => item.id === 'h1',
+        items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
 """
 # A long import, seen before it's added: many memories, one of many paragraphs, one kept already.
 LONG_IMPORT = """
@@ -201,6 +210,8 @@ STATES = {
         ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    'connected, notifications, with things that wait': WAITS + "app.navigate('notifications');",
+    'connected, a number in the rail': WAITS + "app.navigate('goals');",
     'connected, data controls': KEEPS + "app.openSettings('data');",
     'connected, data controls, the end': KEEPS + "app.openSettings('data'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
     'connected, your privacy': KEEPS + "app.openSettings('data'); document.querySelector('.privacy-card .button').click();",

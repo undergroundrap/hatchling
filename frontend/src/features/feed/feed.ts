@@ -129,6 +129,8 @@ function referenceBody(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLEleme
     body.append(paragraph);
     return body;
 }
+/** The id of the post `id` on the page, for a page that leads to it. */
+export const postId = (id: string): string => `feed-post-${id}`;
 function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
     const live = ctx.state.mode === 'live';
     const reacted = iconButton('heart', post.reacted ? 'Remove reaction' : 'React to post', () => { void ctx.run({ type: 'feed.react', id: post.id }, true); }, post.reacted ? 'reacted' : '');
@@ -160,7 +162,7 @@ function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
     }, { icon: 'chat', variant: 'ghost', id: `discuss-${post.id}` });
     discuss.setAttribute('aria-label', `Discuss ${revealedText(post.title)}`);
     content.append(h('div', { class: 'post-actions' }, live ? null : reacted, discuss));
-    return h('article', { class: 'feed-post', 'data-post': post.id }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
+    return h('article', { class: 'feed-post', id: postId(post.id), tabindex: -1, 'data-post': post.id }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
 }
 function sharePost(ctx: AppContext, post: DeepReadonly<FeedPost>): void {
     const text = `${post.title}\n\n${post.body}${post.reference ? '\n\nSynthetic editorial example, not news.' : ''}`;

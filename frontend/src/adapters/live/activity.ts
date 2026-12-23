@@ -649,10 +649,18 @@ function givenRow(laneId: string, given: Given): ActivityRow {
     const named = given.name === null || !isLibraryName(given.name) ? `${files === null ? 'A file' : 'A folder'} of ${held}` : `${given.name}, ${held}`;
     return { id: given.id, workId: given.id, laneId, title: end.title, subtitle: named, icon: end.icon, report: `${named}. ${end.said}`, startedAt: given.at, endedAt: given.at, durationMs: null, outputFailed: end.status === 'failed', status: end.status, phase: 'action' };
 }
+/** The thread of what the run `runId` gave the owner, or couldn't. */
+export function givenThread(runId: string): string {
+    return `${runId}:given`;
+}
+/** The thread of the answer that the event `eventId` says was cut short. */
+export function stoppedThread(eventId: string): string {
+    return `${eventId}:stopped`;
+}
 function projectHanded(handed: Handed): ActivityThread {
     const all = handed.given;
     const offered = all.filter(given => given.ended === 'offered').length;
-    const laneId = `${handed.id}:given`;
+    const laneId = givenThread(handed.id);
     const summary = `${count(all.length, 'file', 'files')} from the agent: ${offered} given to you, ${all.length - offered} not.`;
     return {
         id: laneId,
@@ -672,7 +680,7 @@ function projectHanded(handed: Handed): ActivityThread {
     };
 }
 function projectStopped(stopped: Stopped): ActivityThread {
-    const laneId = `${stopped.id}:stopped`;
+    const laneId = stoppedThread(stopped.id);
     const lost = stopped.lost === 0 ? 'No command was running in its computer.' : `It lost ${count(stopped.lost, 'command', 'commands')} in its computer.`;
     const summary = `Hatchling stopped before it answered you. ${lost} Nothing was run again.`;
     const subtitle = stopped.lost === 0 ? 'No command was running then' : `${count(stopped.lost, 'command', 'commands')} lost when it stopped`;

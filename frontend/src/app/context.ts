@@ -12,6 +12,7 @@ import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
 import type { RunsPort } from '../session/runs.js';
+import type { HappeningsPort } from '../session/happenings.js';
 import type { MemoryDetailsPort, MemoryKind } from '../session/memory.js';
 import type { GoalsPort } from '../session/goals.js';
 import type { ApprovalReview } from '../features/approvals/review.js';
@@ -99,6 +100,8 @@ export interface AppContext {
     readonly memoryDetails: MemoryDetailsPort | undefined;
     /** Scheduled work that needs the owner, when the app is connected to Hatchling. */
     readonly attention: AttentionPort | undefined;
+    /** What happened while the owner was away, when the app is connected to Hatchling. */
+    readonly happenings: HappeningsPort | undefined;
     readonly delivery: ChatDelivery;
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;

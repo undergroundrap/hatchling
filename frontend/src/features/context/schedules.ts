@@ -33,6 +33,8 @@ function scheduleIcon(job: DeepReadonly<ScheduledJob>): HTMLElement {
     return h('span', { class: `schedule-symbol ${calendar ? 'calendar' : 'clock-face'}` }, icon(calendar ? 'calendar' : 'clock', 32), calendar ? h('span', { class: 'schedule-badge' }, icon('clock', 12)) : null);
 }
 const ACTION_LABELS = { retry: 'Run again', resolve: 'Mark resolved', dismiss: 'Dismiss' } as const;
+/** The id of the item `id` on the page, for a page that leads to it. */
+export const attentionId = (id: string): string => `attention-${id}`;
 /** Scheduled work that needs the owner, when there is any: nothing ends silently. */
 export function attentionSection(ctx: AppContext): HTMLElement | null {
     const port = ctx.attention;
@@ -42,7 +44,7 @@ export function attentionSection(ctx: AppContext): HTMLElement | null {
     const section = h('section', { class: 'schedule-section attention-section', 'aria-label': 'Scheduled work that needs you' }, h('div', { class: 'context-section-heading' }, h('h3', {}, 'Needs you')));
     for (const item of items) {
         const actions = h('div', { class: 'action-row' }, ...item.actions.map(action => button(ACTION_LABELS[action], () => { void port.act(item.id, action).then(result => { ctx.toast(result.message); }); }, { variant: action === 'dismiss' ? 'ghost' : 'primary' })));
-        section.append(h('article', { class: 'context-job errored attention-item', 'data-attention': item.id }, h('span', { class: 'schedule-symbol event' }, icon('warning', 20)), h('span', { class: 'context-job-copy' }, h('strong', {}, item.title), h('span', {}, item.detail), item.when === '' ? null : h('span', { class: 'muted text-small' }, `Due ${item.when}`), item.result === null ? null : h('details', {}, h('summary', {}, 'The result'), h('p', { class: 'text-small' }, item.result)), actions)));
+        section.append(h('article', { class: 'context-job errored attention-item', id: attentionId(item.id), tabindex: -1, 'data-attention': item.id }, h('span', { class: 'schedule-symbol event' }, icon('warning', 20)), h('span', { class: 'context-job-copy' }, h('strong', {}, item.title), h('span', {}, item.detail), item.when === '' ? null : h('span', { class: 'muted text-small' }, `Due ${item.when}`), item.result === null ? null : h('details', {}, h('summary', {}, 'The result'), h('p', { class: 'text-small' }, item.result)), actions)));
     }
     return section;
 }

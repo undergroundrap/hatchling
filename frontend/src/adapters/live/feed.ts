@@ -87,6 +87,7 @@ export class LiveFeed implements FeedPort {
     readonly #zone: () => string;
     readonly #now: () => Date;
     #posts: readonly FeedPost[] = [];
+    #kept: readonly KeptPost[] = [];
     #failed: string | null = null;
     #read = false;
     #ready = false;
@@ -103,6 +104,10 @@ export class LiveFeed implements FeedPort {
     /** The posts, the newest first. */
     posts(): readonly FeedPost[] {
         return this.#posts;
+    }
+    /** The same, as the broker keeps them. */
+    kept(): readonly KeptPost[] {
+        return this.#kept;
     }
     current(): FeedState {
         if (this.#failed !== null)
@@ -122,13 +127,19 @@ export class LiveFeed implements FeedPort {
         if (reply.kind !== 'answered')
             this.#failed = reply.detail;
         else if (reply.result.result === 'feed') {
-            this.#posts = reply.result.posts.map(postOf);
+            this.#kept = reply.result.posts;
+            this.#posts = this.#kept.map(postOf);
             this.#failed = null;
             this.#read = true;
         }
         else
             this.#failed = reply.result.result === 'refused' ? REFUSED : UNEXPECTED;
         this.#changed();
+    }
+    /** The owner opened a page that shows it: read it again when there is a connection to read it over. */
+    opened(): void {
+        if (this.#ready)
+            void this.refresh();
     }
     /** A run ended: the page may have a new post. */
     observe(notice: ScheduleNotice): void {

@@ -171,7 +171,7 @@ export class LiveApprovals implements TaskApprovalPort {
         const key = typeof request.grant_key === 'string' && request.grant_key !== '' ? request.grant_key : undefined;
         // The broker's own words for approving, when it has them: Remember it.
         const approve = typeof request.approve === 'string' ? request.approve : 'Allow once';
-        const expires = typeof request.expires_at === 'string' && clockTime(request.expires_at) !== '' ? expiryWords(request.expires_at, at) : '';
+        const until = typeof request.expires_at === 'string' && clockTime(request.expires_at) !== '' ? request.expires_at : undefined;
         return {
             id: request.confirmation_id,
             revision: request.revision,
@@ -180,7 +180,7 @@ export class LiveApprovals implements TaskApprovalPort {
             kind: 'tool',
             title: 'Hatchling asks before it continues',
             description: request.summary,
-            resource: expires === '' ? 'This request does not expire.' : `This request waits for your answer until ${expires}.`,
+            resource: until === undefined ? 'This request does not expire.' : `This request waits for your answer until ${expiryWords(until, at)}.`,
             detail: [
                 `${approve} answers this request as described, and only this version of it.`,
                 offers('task') ? "Allow for task also answers every request like it until the agent's session ends; in a chat, that's this answer." : '',
@@ -194,6 +194,8 @@ export class LiveApprovals implements TaskApprovalPort {
             ...(approve === 'Allow once' ? {} : { approveLabel: approve }),
             status,
             time: clockTime(at),
+            askedAt: at,
+            ...(until === undefined ? {} : { waitsUntil: until }),
             report: reviewText(request),
             fields: request.fields,
             ...(request.items?.length ? { items: request.items.map(item => item.fields) } : {}),

@@ -183,6 +183,18 @@ test('stopping removes the daily post; the posts stay, and a failed removal says
     assert.deepEqual(await live.stop(), { ok: false, message: 'This schedule was already gone.' });
     assert.deepEqual(schedules.cancelled, ['sch-1', 'sch-3', 'sch-1'], 'it stops at the first that fails');
 });
+test('a page that shows the posts has them read again, over a connection alone, as the broker keeps them too', async () => {
+    const posts = [kept('post-1', 'One\n\nMore.')];
+    const { client, live } = surface([feed([]), feed(posts)]);
+    live.opened();
+    assert.equal(client.sent.length, 0);
+    client.set('ready');
+    await flush();
+    assert.deepEqual(live.kept(), []);
+    live.opened();
+    await flush();
+    assert.deepEqual([live.kept(), live.posts().map(post => post.title)], [posts, ['One']]);
+});
 test('the browser\'s own zone and clock, unless a test says', async () => {
     const client = new FakeClient();
     const schedules = new FakeSchedules();

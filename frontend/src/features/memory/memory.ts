@@ -6,6 +6,7 @@ import type { CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/mo
 import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
+import { waitingIn } from '../../session/review.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 const filters: readonly {
@@ -234,7 +235,7 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
         return;
     }
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
-    const waiting = list.entries.filter((entry) => entry.state === 'waiting');
+    const waiting = waitingIn(list);
     const decided = list.entries.filter((entry) => entry.state !== 'waiting');
     if (waiting.length)
         page.append(h('h2', { class: 'idea-section-title' }, 'Waiting for you'), h('p', { class: 'muted' }, 'Hatchling may not apply these on its own. Nothing changes until you approve one.'));
@@ -292,8 +293,10 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
     const keepAll = (): void => { send([]); };
     return reviewEntry(entry, h('div', {}, h('ul', { class: 'memory-tidy' }, ...rows), h('div', { class: 'action-row' }, button('Forget the ticked ones', forget, { variant: 'primary', disabled: busy }), button('Keep them all', keepAll, { variant: 'ghost', disabled: busy }))));
 }
+/** The id of the proposal `id` on the page, for a page that leads to it. */
+export const reviewId = (id: string): string => `review-${id}`;
 function reviewEntry(entry: ReviewEntry, footer: HTMLElement): HTMLElement {
-    return h('article', { class: 'memory-entry', 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
+    return h('article', { class: 'memory-entry', id: reviewId(entry.id), tabindex: -1, 'data-review-state': entry.state }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.change)), h('time', { class: 'tiny muted' }, entry.date)), pill(entry.kind)), entry.why ? h('p', { class: 'muted' }, revealedValue(entry.why)) : null, entry.fields.length ? reviewFields(entry.fields) : null, footer);
 }
 /**
  * What the page says of a kept memory beyond its words: its kind, whether

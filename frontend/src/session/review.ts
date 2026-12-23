@@ -44,6 +44,10 @@ export type ReviewList = {
     readonly kind: 'read';
     readonly entries: readonly ReviewEntry[];
 };
+/** The proposals in `list` that wait for the owner: what the Memory page shows as waiting is what's counted. */
+export function waitingIn(list: ReviewList | undefined): readonly ReviewEntry[] {
+    return list?.kind === 'read' ? list.entries.filter(entry => entry.state === 'waiting') : [];
+}
 export interface ReviewPort {
     current(): ReviewList;
     /** Approve the waiting proposal `id`, or reject it. */

@@ -3,6 +3,7 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, toggle } from '../../components/ui.js';
 import { attentionSection } from '../context/schedules.js';
+import { liveNotifications } from '../notifications/notifications.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
 const KEEPS_RUNNING_SAID = 'Keeps running while Hatchling is paused for your being away.';
 /** The card menu's item to mark a schedule to keep running while the owner is away, or unmark it: none for one that can't be marked. */
@@ -160,7 +161,7 @@ export function createJob(ctx: AppContext, id?: string): void {
 }
 export function renderNotifications(ctx: AppContext): HTMLElement {
     if (ctx.state.mode === 'live')
-        return h('div', { class: 'page notifications-page reading-wide', 'data-scroll': 'notifications' }, h('header', { class: 'page-header' }, h('h1', {}, 'Notifications')), emptyState('bell', 'Nothing here yet.', 'Hatchling tells you things in your chat and your feed.'));
+        return liveNotifications(ctx);
     const page = h('div', { class: 'page notifications-page reading-wide', 'data-scroll': 'notifications' }, h('header', { class: 'page-header' }, h('h1', {}, 'Your daily digest'), button('Preferences', () => notificationPreferences(ctx), { icon: 'settings' })), h('p', { class: 'page-intro muted' }, `One edition around ${ctx.state.settings.digestTime}. Urgent items arrive on their own.`));
     const delivered = ctx.state.notifications.filter((item) => item.stage === 'delivered');
     page.append(h('h2', { class: 'feed-date' }, 'Wednesday, September 23'));

@@ -27,6 +27,10 @@ export interface TaskApproval {
     readonly approveLabel?: string;
     readonly status: ApprovalStatus;
     readonly time: string;
+    /** When it was asked, as RFC 3339, when its source says: `time` has no day. */
+    readonly askedAt?: string;
+    /** Until when it waits for an answer, as RFC 3339, when it says: `resource` words it as on the day it was asked. */
+    readonly waitsUntil?: string;
     readonly report: string;
     /** The request's fields, when its source states them: shown whole, in review order. */
     readonly fields?: readonly ReviewField[];

@@ -6,7 +6,7 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, AttentionView } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
@@ -268,6 +268,7 @@ export class LiveSchedules implements AttentionPort {
     #hooks: readonly HeldHook[] = [];
     /** Whether the broker said it can't read its schedules, and what starts on an event. */
     #unread = { schedules: false, hooks: false };
+    #view: AttentionView = 'unread';
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -298,21 +299,28 @@ export class LiveSchedules implements AttentionPort {
                 cannot.schedules = true;
                 break;
             }
-            if (outcome?.result !== 'listed')
+            if (outcome?.result !== 'listed') {
+                // With no scheduler there is nothing of it to wait. Without an answer, what was shown stays.
+                this.#view = outcome?.result === 'denied' ? 'read' : 'failed';
+                this.#changed();
                 return;
+            }
             summaries.push(...outcome.schedules);
             if (typeof outcome.next !== 'string')
                 break;
             after = outcome.next;
         }
         const parked: ParkedSummary[] = [];
+        let isWhole = true;
         after = null;
         for (;;) {
             const outcome = await this.#ask(after === null ? { op: 'list-parked' } : { op: 'list-parked', after });
             // A connection that may list schedules but not what was kept
             // still shows its schedules.
-            if (outcome?.result !== 'parked')
+            if (outcome?.result !== 'parked') {
+                isWhole = false;
                 break;
+            }
             parked.push(...outcome.parked);
             if (typeof outcome.next !== 'string')
                 break;
@@ -326,7 +334,7 @@ export class LiveSchedules implements AttentionPort {
                 // A connection that may not list them isn't told of them. No
                 // answer says nothing of them: what was shown stays.
                 if (outcome !== NOT_GRANTED)
-                    [hooks, cannot.hooks] = [[...this.#hooks], this.#unread.hooks];
+                    [hooks, cannot.hooks, isWhole] = [[...this.#hooks], this.#unread.hooks, false];
                 break;
             }
             // The last page of some that can be read may end this way too.
@@ -344,7 +352,15 @@ export class LiveSchedules implements AttentionPort {
         this.#parked = parked;
         this.#hooks = hooks;
         this.#unread = cannot;
+        this.#view = isWhole ? 'read' : 'failed';
         this.#changed();
+    }
+    view(): AttentionView {
+        return this.#view;
+    }
+    opened(): void {
+        if (this.#ready)
+            void this.refresh();
     }
     /** Whether `hook` starts after a schedule that isn't listed: removed, or one this connection isn't shown. Not said while the schedules can't be read. */
     #unlisted(hook: HeldHook | undefined): boolean {
