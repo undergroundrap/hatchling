@@ -1,9 +1,10 @@
 // A press on an answer counts only when the answer stood there for the half
 // second before: whatever moved it, a draw, a resize, a scroll, or a glide to
-// its new place. Over boxes, frames and a clock of the test's own.
+// its new place, and whatever lay over it. Over boxes, frames and a clock of
+// the test's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-let now = 1000, frames = [], heard = [], box = { left: 0, top: 100 }, page = [];
+let now = 1000, frames = [], heard = [], box = { left: 0, top: 100 }, page = [], over = [], dialogs = [];
 class FakeNode {
 }
 class FakeElement extends FakeNode {
@@ -17,13 +18,33 @@ class FakeElement extends FakeNode {
     contains(node) { return node === this || this.children.includes(node); }
     getBoundingClientRect() { return { ...box, right: box.left + 80, bottom: box.top + 40 }; }
 }
-const scrolled = [];
 const observers = new Set();
+/** What's listened for, and by whom, until it's let go of. */
+const ears = new Set();
+const heardBy = where => ({ addEventListener: (name, handler, { signal, capture }) => {
+        assert.equal(capture, true);
+        const ear = { what: `${where} ${name}`, handler };
+        ears.add(ear);
+        signal.addEventListener('abort', () => { ears.delete(ear); });
+    } });
+const tell = what => {
+    for (const ear of [...ears])
+        if (ear.what === what)
+            ear.handler();
+};
+const inside = ({ left, top, right, bottom }, x, y) => x >= left && x < right && y >= top && y < bottom;
 globalThis.Node = FakeNode;
-globalThis.document = { querySelectorAll: () => page, addEventListener: (name, handler) => {
-        if (name === 'scroll')
-            scrolled.push(handler);
-    } };
+globalThis.document = { documentElement: 'all of it', querySelectorAll: sought => sought === 'dialog:modal' ? dialogs : page, ...heardBy('document'),
+    // What's over it comes first; then the answer that's there, and what's around it.
+    elementFromPoint: (x, y) => over.find(each => inside(each, x, y)) ?? page.flatMap(row => row.children).find(answer => inside(answer.getBoundingClientRect(), x, y)) ?? null };
+globalThis.window = heardBy('window');
+/** The page isn't zoomed in on until a test does. */
+globalThis.visualViewport = { offsetLeft: 0, offsetTop: 0, scale: 1, ...heardBy('view') };
+globalThis.MutationObserver = class {
+    constructor(look) { this.ear = { what: 'drawn', handler: look }; }
+    observe(node, what) { assert.deepEqual([node, what], ['all of it', { subtree: true, childList: true, attributes: true }]); ears.add(this.ear); }
+    disconnect() { ears.delete(this.ear); }
+};
 globalThis.requestAnimationFrame = look => { frames.push(look); };
 globalThis.ResizeObserver = class {
     constructor(look) { this.look = look; this.nodes = []; observers.add(this); }
@@ -51,7 +72,7 @@ function draw(what, id = 'yes') {
     page = [row];
     return row;
 }
-/** Whether a press in the middle of the answer's place now, or at \`y\`, counts. */
+/** Whether a press in the middle of the answer's place now, or at `y`, counts. */
 function counts(row, y = box.top + 20, event = {}) {
     heard = [];
     row.listeners.get('click')({ target: row.children[0], detail: 1, clientX: box.left + 40, clientY: y, timeStamp: now, preventDefault: () => heard.push('prevented'), stopPropagation: () => heard.push('stopped'), ...event });
@@ -62,8 +83,9 @@ const start = t => {
     box = { left: 0, top: 100 };
     for (const old of page)
         old.isConnected = false;
-    page = [];
-    scrolled[0]?.();
+    page = over = dialogs = [];
+    Object.assign(visualViewport, { offsetLeft: 0, offsetTop: 0, scale: 1 });
+    tell('document scroll');
     pass(2000);
 };
 test('an answer counts once it has stood there for half a second, and from then on', t => {
@@ -109,7 +131,7 @@ test('whatever moves an answer, a press counts only where it stood all the while
     assert.deepEqual(frames, [], 'nothing is looked at while nothing happens');
     const [sizes] = observers;
     assert.deepEqual(sizes.nodes, [row, around]);
-    for (const moved of [() => sizes.look(), () => scrolled[0](), () => { }]) {
+    for (const moved of [() => sizes.look(), () => tell('document scroll'), () => tell('drawn'), () => tell('view scroll'), () => { }]) {
         box = { left: 0, top: box.top + 10 };
         moved();
         pass(100);
@@ -147,17 +169,100 @@ test('whatever moves an answer, a press counts only where it stood all the while
         assert.equal(counts(row, box.top + 38), true, how);
     }
 });
-test('what left the page is let go of', t => {
+test('a press never goes through what lay over an answer a moment ago', t => {
+    const all = { left: -900, top: -900, right: 900, bottom: 900 }, item = { left: 26, top: 106, right: 54, bottom: 134 };
+    // By a press or a key, it's looked at before that's heard of by what it closes; and what goes by itself was seen as it came, and as it went.
+    const ways = {
+        'closed by the press before': cover => { over = [cover]; tell('window pointerdown'); over = []; },
+        'closed by Escape': cover => { over = [cover]; tell('window keydown'); over = []; },
+        'gone by itself': cover => { over = [cover]; tell('drawn'); pass(3000); over = []; tell('drawn'); },
+    };
+    for (const [how, goes] of Object.entries(ways)) {
+        for (const cover of [all, item]) {
+            start(t);
+            const row = draw('a');
+            pass(1200);
+            goes(cover);
+            pass(120);
+            assert.equal(counts(row), false, how);
+            assert.equal(counts(row, 120, { detail: 0 }), true, 'a menu keeps no key from it');
+            pass(500);
+            assert.equal(counts(row), true, how);
+        }
+    }
+    // It held nothing meant for the rest of the answer, and what lies over a part of it to stay holds nothing beside it.
+    start(t);
+    const row = draw('a');
+    pass(1200);
+    over = [{ ...item, right: 34 }];
+    tell('window pointerdown');
+    over = [];
+    pass(100);
+    assert.deepEqual([counts(row), counts(row, 120, { clientX: 72 })], [false, true]);
+    pass(700);
+    over = [{ ...all, left: 45 }];
+    tell('drawn');
+    pass(100);
+    assert.equal(counts(row, 120, { clientX: 42 }), true);
+});
+test('an answer behind a dialog takes no press or key meant for that', t => {
+    start(t);
+    const row = draw('a');
+    pass(1200);
+    dialogs = [{ contains: () => false }];
+    tell('drawn');
+    pass(1200);
+    dialogs = [];
+    tell('drawn');
+    pass(100);
+    assert.deepEqual([counts(row), counts(row, 120, { detail: 0 })], [false, false]);
+    pass(500);
+    assert.deepEqual([counts(row), counts(row, 120, { detail: 0 })], [true, true]);
+    // Its own dialog keeps nothing from it.
+    dialogs = [{ contains: node => node === row }];
+    tell('drawn');
+    pass(100);
+    assert.equal(counts(row), true);
+});
+test('zoomed in on, an answer stands where it is on the screen', t => {
+    start(t);
+    const row = draw('a');
+    pass(1200);
+    Object.assign(visualViewport, { offsetLeft: 10, offsetTop: 90, scale: 2 });
+    tell('view resize');
+    pass(700);
+    assert.equal(counts(row), true);
+    // Panned: nothing on the page moved, and another place of it is under the finger.
+    visualViewport.offsetTop = 110;
+    assert.equal(counts(row, 115), false);
+    tell('view scroll');
+    pass(600);
+    assert.equal(counts(row, 115), true);
+    // What's over it is looked for where that is on the page.
+    over = [{ left: 0, top: 130, right: 80, bottom: 140 }];
+    tell('window pointerdown');
+    over = [];
+    pass(100);
+    assert.equal(counts(row, 135), false);
+});
+test('what left the page is let go of, and nothing is listened for once all has', t => {
     start(t);
     const row = draw('a');
     pass(100);
     assert.equal(observers.size, 1);
-    row.isConnected = false;
+    const all = ['document scroll', 'drawn', 'view resize', 'view scroll', 'window keydown', 'window pointerdown'], listened = () => [...ears].map(ear => ear.what).sort();
+    assert.deepEqual(listened(), all);
+    const next = draw('b');
+    pass(100);
+    assert.deepEqual([observers.size, listened()], [1, all], 'one ear for all of them');
+    next.isConnected = false;
     page = [];
-    scrolled[0]();
+    tell('drawn');
     pass(40);
-    assert.equal(observers.size, 0);
-    assert.equal(scrolled.length, 1, 'one ear for all of them');
+    assert.deepEqual([observers.size, listened(), frames], [0, [], []]);
+    // Another is listened for again.
+    draw('c');
+    assert.deepEqual(listened(), all);
 });
 test('a key that\'s held down since before gives no answer', t => {
     start(t);

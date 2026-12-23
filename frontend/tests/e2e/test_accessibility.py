@@ -810,6 +810,44 @@ class AccessibilityTests(unittest.TestCase):
             self.page.wait_for_timeout(60)
             self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
 
+    def test_a_press_on_what_lies_over_an_answer_never_goes_on_to_the_answer(self):
+        place = "sought => { const box = document.querySelector(sought).getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; }"
+        closed = "() => document.querySelector('dialog[open], .menu-popover:popover-open') === null"
+        for over in ('a menu', 'a dialog', 'a dialog, by Escape'):
+            with self.subTest(over=over):
+                self.open(1280, 800)
+                self.page.evaluate(ASKED)
+                self.page.evaluate("() => window.__ask({ id: 'first' })")
+                self.settle()
+                if over == 'a menu':
+                    # A menu of the chat's, its first item right over the answer.
+                    self.page.evaluate("""() => [...document.querySelectorAll('summary[aria-label^="React to message"]')].at(-1).click()""")
+                    self.page.wait_for_function(f'() => !({closed})()')
+                    x, y = self.page.evaluate(place, '#approval-once-first')
+                    self.page.evaluate("""([x, y]) => {
+                        const menu = document.querySelector('.menu-popover:popover-open'), item = menu.querySelector('button'), box = item.getBoundingClientRect();
+                        menu.style.translate = `${x - box.left - box.width / 2}px ${y - box.top - box.height / 2}px`;
+                    }""", [x, y])
+                else:
+                    self.page.evaluate("() => window.__app.dialogs.confirm('Go on?', 'A question.', () => {})")
+                    x, y = self.page.evaluate(place, '#approval-once-first')
+                self.assertFalse(self.page.evaluate("([x, y]) => document.querySelector('#approval-once-first').contains(document.elementFromPoint(x, y))", [x, y]))
+                self.settle()
+                if over == 'a dialog, by Escape':
+                    self.page.keyboard.press('Escape')
+                else:
+                    self.page.mouse.click(x, y)
+                self.page.wait_for_function(closed)
+                # The other half of a double click: the answer is what's under it now.
+                self.assertTrue(self.page.evaluate("([x, y]) => document.querySelector('#approval-once-first').contains(document.elementFromPoint(x, y))", [x, y]))
+                self.page.mouse.click(x, y)
+                self.page.wait_for_timeout(60)
+                self.assertEqual(self.page.evaluate('() => window.__answers'), [])
+                self.settle()
+                self.page.mouse.click(x, y)
+                self.page.wait_for_timeout(60)
+                self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
+
     def test_every_word_of_a_card_can_be_read_in_a_short_window(self):
         for width, height in ((640, 360), (320, 256), (667, 331), (844, 390), (320, 568), (390, 420), (427, 240), (360, 640), (390, 664), (375, 553)):
             for lost in (False, True):
