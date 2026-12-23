@@ -71,6 +71,10 @@ export class Surfaces {
     readonly #changed: () => void;
     readonly #nextId: () => string;
     #agent: AgentState = 'idle';
+    /** The connection was opened again since the agent was last said to be doing anything. */
+    #isUnsure = false;
+    /** It may have been working before that, and may be still. One that was idle is, till a status says otherwise: none is missed. */
+    #mightWork = false;
     /** `changed` publishes a new snapshot; `nextId` names each request sent. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -82,6 +86,13 @@ export class Surfaces {
         switch (body.kind) {
             case 'agent_status':
                 this.#agent = body.state;
+                this.#isUnsure = false;
+                return undefined;
+            case 'agent_step':
+                // It's at work still: a step is only ever one of a run that is.
+                if (this.#isUnsure)
+                    this.#agent = 'working';
+                this.#isUnsure = false;
                 return undefined;
             case 'artifact_listed':
                 this.shelf.list(body);
@@ -101,7 +112,6 @@ export class Surfaces {
                 this.desk.code(body.session_id, body.request_id, body.origin, body.state);
                 return undefined;
             case 'activity':
-            case 'agent_step':
             case 'messages_joined':
             case 'chat_message':
             case 'artifact':
@@ -117,6 +127,16 @@ export class Surfaces {
             case 'library_changed':
                 return undefined;
         }
+    }
+    /** The connection is open again: what the agent was doing is taken from what's heard from now on, as a broker that started again since says nothing of a run it stopped. */
+    reopened(): void {
+        this.#mightWork = this.mayWork();
+        this.#agent = 'idle';
+        this.#isUnsure = true;
+    }
+    /** Whether a run may be on: one is, or was when the connection was lost, and nothing is heard of it since. */
+    mayWork(): boolean {
+        return this.turn() !== 'idle' || (this.#isUnsure && this.#mightWork);
     }
     turn(): TurnState {
         return TURNS[this.#agent];
