@@ -81,7 +81,7 @@ function app(options = {}) {
     };
     const reply = frame => deliver({ type: 'action_result', request_id: frame.request_id, result: answer(frame.action) });
     const adapter = new LiveAdapter({
-        connect: given => { handlers = given; }, close() { }, wait: () => () => undefined,
+        connect: given => { handlers = given; }, close() { }, wait: options.wait ?? (() => () => undefined),
         send: text => {
             const frame = JSON.parse(text);
             if (frame.type !== 'action')
@@ -323,7 +323,7 @@ test('a message changed while its files go isn’t sent, and one from a chat tha
     await flush();
     one.go();
     await flush();
-    assert.deepEqual([one.tray.stop('main'), one.ui.draft, one.order.at(-1)], ['changed', 'First words\nAbout this post', 'placed a.txt']);
+    assert.deepEqual([one.tray.stop('main'), one.ui.draft, one.names(), one.order], ['changed', 'First words\nAbout this post', ['a.txt'], ['begin a.txt']], 'its file, not in yet, is beside it again');
     const two = app({ isHeld: action => action.action === 'end_file_in' });
     two.tray.add('main', [file('a.txt')]);
     two.send('From main');
@@ -500,7 +500,7 @@ test('a message in the outbox waits for the owner’s word too, and goes on by i
         assert.equal(one.send('Third'), false, 'it goes after the one that waits');
         assert.equal(one.tray.add('main', [file('b.txt')]), true);
         assert.deepEqual([one.send('With a file'), one.tray.stop('main')], [true, 'asked']);
-        assert.match(one.toasts.at(-1), /the question is above the message box/u);
+        assert.match(one.toasts.at(-1), /Answer the question above the message box first/u);
         if (end === 'anyway')
             one.tray.anyway();
         else if (end === 'removed')
@@ -670,7 +670,7 @@ test('Keep going, a call, and a message sent any other way are held back like a 
         const before = one.order.length;
         const refused = await press(one);
         assert.equal(refused.ok, false);
-        assert.match(refused.message, /^Not yet: a file you gave Hatchling holds a secret.*above the message box\.$/u);
+        assert.match(refused.message, /^Not yet: a file that may hold a secret waits for your word.*above the message box\.$/u);
         assert.deepEqual([one.order.length, one.tray.stage('main'), one.tray.asker('main'), one.tray.holdsBox('main')], [before, 'secret', 'press', false]);
         one.tray.hold();
         assert.equal(one.tray.stage('main'), null, 'not now');
@@ -962,4 +962,103 @@ test('a call that’s on is asked about, while it’s on', async () => {
     view = { kind: 'none' };
     one.tray.step();
     assert.deepEqual([one.tray.stage('main'), one.tray.stops('main', true)], [null, 'secret']);
+});
+/** A file whose reading never comes to anything. */
+const stuck = () => Object.assign(file('stuck.txt'), { slice: () => ({ arrayBuffer: () => new Promise(() => { }) }) });
+test('a file that’s never read locks nobody out: its message is held back, or its card taken away, and another goes', async () => {
+    const one = app();
+    await flush();
+    one.ui.draft = 'Read it';
+    one.tray.add('main', [stuck()]);
+    one.send('Read it');
+    await flush();
+    assert.equal(one.tray.stage('main'), 'files');
+    one.tray.hold();
+    assert.deepEqual([one.tray.stage('main'), one.names(), one.tray.waits('main')], [null, ['stuck.txt'], null]);
+    one.send('Read it');
+    await flush();
+    one.tray.remove(one.tray.sends('main')[0].id);
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.tray.stop('main'), one.ui.draft, one.order.includes('message Read it')], [null, 'dismissed', 'Read it', false], 'its message was about it');
+    assert.equal(one.send('Read it'), false, 'nothing is waited for');
+    // Sent with no words, the rest goes on.
+    one.tray.add('main', [stuck(), file('a.txt')]);
+    one.send('');
+    await flush();
+    one.tray.remove(one.tray.sends('main')[0].id);
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main'), one.tray.sends('main')], ['placed a.txt', null, []]);
+    // One whose end was asked for is on its way still, whoever asks.
+    const two = app({ isHeld: action => action.action === 'end_file_in' });
+    await flush();
+    two.tray.add('main', [file('a.txt')]);
+    two.send('Go');
+    await flush();
+    two.tray.remove(two.tray.sends('main')[0].id);
+    assert.deepEqual([two.tray.stage('main'), two.tray.sends('main').length], ['files', 1]);
+});
+test('a message held back during a call leaves the call’s question at once', async () => {
+    const one = app({ call: { takes: chatId => chatId === 'main', current: () => ({ kind: 'on', phase: 'listening', muted: false, unsent: null }) } });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('Read');
+    await flush();
+    assert.equal(one.tray.asker('main'), 'message');
+    one.tray.hold();
+    assert.deepEqual([one.tray.asker('main'), one.tray.holdsBox('main')], ['call', false]);
+    // Its message ended another way: the same.
+    one.tray.anyway();
+    one.tray.add('main', [file('secret2.txt')]);
+    one.send('Read');
+    await flush();
+    one.ui.draft = 'Read this';
+    one.tray.step();
+    assert.deepEqual([one.tray.stop('main'), one.tray.asker('main')], ['changed', 'call']);
+});
+test('the list never answered, a message waits ten seconds, and then for the owner’s word: it never goes by itself', async () => {
+    const clock = [];
+    const one = app({ isHeld: action => action.action === 'list_inbox', wait: (run, ms) => { clock.push({ run, ms }); return () => undefined; } });
+    one.delivery.enqueue('main', 'Early', []);
+    await flush();
+    assert.deepEqual([one.order, one.tray.waits('main')], [[], 'history']);
+    clock.find(({ ms }) => ms === 10000).run();
+    await flush();
+    assert.deepEqual([one.order, one.tray.asker('main'), one.tray.mayMiss('main'), one.tray.secrets('main'), one.tray.unsure('main')], [[], 'outbox', true, [], []]);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order, one.tray.mayMiss('main')], [['message Early'], false]);
+    one.delivery.enqueue('main', 'Next', []);
+    await flush();
+    assert.equal(one.order.at(-1), 'message Next', 'said once');
+    // Heard after all, with nothing in it to ask about: it goes.
+    clock.length = 0;
+    const two = app({ isHeld: action => action.action === 'list_inbox', wait: (run, ms) => { clock.push({ run, ms }); return () => undefined; } });
+    clock.find(({ ms }) => ms === 10000).run();
+    assert.equal(two.send('Typed'), true);
+    await flush();
+    assert.deepEqual([two.order, two.tray.asker('main')], [[], 'message']);
+    two.go();
+    await flush();
+    assert.deepEqual([two.order, two.tray.stop('main')], [['message Typed'], null]);
+});
+test('why a call was held back is let go of once the question is answered or put off, and not before', async () => {
+    let view = { kind: 'none' }, isDismissed = false;
+    const call = { takes: chatId => chatId === 'main', current: () => view, dismiss: () => { isDismissed = true; view = { kind: 'none' }; } };
+    const over = { kind: 'over', detail: 'Not yet.', asked: false, held: true };
+    for (const answer of ['hold', 'anyway']) {
+        view = { kind: 'none' };
+        const one = await held({ call });
+        assert.equal(one.tray.stops('main', false), 'secret');
+        view = over;
+        isDismissed = false;
+        one.tray.step();
+        assert.equal(isDismissed, false, 'the question is there');
+        one.tray[answer]();
+        assert.equal(isDismissed, true, answer);
+        // Why another call ended stays till the owner lets go of it.
+        view = { kind: 'over', detail: 'The call ended.', asked: false };
+        isDismissed = false;
+        one.tray.step();
+        assert.equal(isDismissed, false);
+    }
 });

@@ -470,13 +470,13 @@ test('a call isn’t made while the app holds the agent back, and the microphone
     });
     call.start();
     await settle();
-    assert.deepEqual([call.current(), mic.log, transport.actions()], [{ kind: 'over', detail: 'Not yet: say first.', asked: false }, [], []]);
+    assert.deepEqual([call.current(), mic.log, transport.actions()], [{ kind: 'over', detail: 'Not yet: say first.', asked: false, held: true }, [], []]);
     // Held back only once the microphone was given.
     why = '';
     mic.answer = Promise.resolve().then(() => { why = 'Not yet: say first.'; return 'open'; });
     call.start();
     await settle();
-    assert.deepEqual([call.current(), mic.log, transport.actions()], [{ kind: 'over', detail: 'Not yet: say first.', asked: false }, ['open', 'close'], []]);
+    assert.deepEqual([call.current(), mic.log, transport.actions()], [{ kind: 'over', detail: 'Not yet: say first.', asked: false, held: true }, ['open', 'close'], []]);
     why = '';
     mic.answer = Promise.resolve('open');
     call.start();

@@ -242,6 +242,10 @@ export class LiveClient {
         this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action: asked }));
         return reply;
     }
+    /** Calls `run` after `ms`, by the clock the app's waits on Hatchling are timed by, unless the returned cancel comes first. */
+    after(run: () => void, ms: number): () => void {
+        return this.#transport.wait(run, ms);
+    }
     /** How many actions aren't answered yet. The broker takes them in order. */
     waiting(): number {
         return this.#settlers.size;

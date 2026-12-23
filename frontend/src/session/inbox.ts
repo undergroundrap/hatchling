@@ -32,6 +32,10 @@ export type FileSend = {
     readonly state: 'unknown';
     readonly detail: string;
 });
+/** Whether `send` is on its way and can still be let go of: its last part isn't in. */
+export function isStoppable(send: FileSend): boolean {
+    return send.state === 'waiting' || (send.state === 'sending' && send.sent < send.parts);
+}
 /** A file the chat showed as put, by the message that showed it. */
 export interface GivenFile {
     /** The owner's name for it: untrusted text, shown inert. */
@@ -66,7 +70,7 @@ export interface InboxPort {
     readonly limit: number;
     /** Sends `file` in `chatId`, after any other the app is sending: the send's id. */
     give(chatId: string, file: File): string;
-    /** Takes back the file of a send that hasn't begun, which is then no send: none once it has. */
+    /** Takes back the file of a send, which is then no send: none once its end was asked for, as it may be put since. */
     takeBack(id: string): File | undefined;
     /** The chat's message that says the file of the send `id` was put, once it was. */
     placed(id: string): string | undefined;
@@ -74,14 +78,16 @@ export interface InboxPort {
     sends(chatId: string): readonly FileSend[];
     /** Sends a file that wasn't put again, from its start. */
     retry(id: string): void;
-    /** Lets go of a send that ended: it is no longer shown. */
+    /** Lets go of a send that ended, or whose end isn't asked for yet: it is no longer shown, nor sent. */
     dismiss(id: string): void;
     /** The file the chat's message `messageId` showed as put. */
     given(messageId: string): GivenFile | undefined;
     /** The files put in `chatId` that no run is told of yet, by the message that says each was. */
     untold(chatId: string): readonly string[];
-    /** Whether the app has heard what was said while it wasn't connected. */
+    /** Whether the app has heard what was said while it wasn't connected, or has waited long enough for that. */
     caughtUp(): boolean;
+    /** Where it waited long enough and hasn't heard: a file may have been put that it doesn't know of. A name for that, another each time it's connected. */
+    missed(): string | null;
     /** Has `ask` say why nothing may start the agent in a chat now, or give it what's said in a call (`isSound`): asked by whatever would, wherever it was pressed. Empty when it may. */
     guard(ask: (chatId: string, isSound: boolean) => string): void;
     current(): InboxState;

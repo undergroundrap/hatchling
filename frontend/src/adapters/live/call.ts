@@ -106,7 +106,7 @@ export class LiveCall implements CallPort {
         // Before the owner is asked for the microphone.
         const why = this.#client.held(START);
         if (why !== '') {
-            this.#show({ kind: 'over', detail: why, asked: false });
+            this.#show({ kind: 'over', detail: why, asked: false, held: true });
             return;
         }
         const calling: Calling = { id: undefined, seq: 0, waiting: 0, behind: false, hushing: 0, unmuting: false };
@@ -141,7 +141,7 @@ export class LiveCall implements CallPort {
             return;
         }
         if (started === undefined) {
-            this.#over(calling, this.#why(reply));
+            this.#over(calling, this.#why(reply), reply.kind === 'unsent' && reply.held === true);
             return;
         }
         calling.id = started;
@@ -243,11 +243,11 @@ export class LiveCall implements CallPort {
             this.#show(NONE);
     }
     /** `calling` ended here, and not by the owner. The broker is told: it would keep the call on, and refuse the next. */
-    #over(calling: Calling, detail: string): void {
+    #over(calling: Calling, detail: string, isHeld = false): void {
         if (calling !== this.#calling)
             return;
         this.#hangUp(calling);
-        this.#letGo({ kind: 'over', detail, asked: false });
+        this.#letGo({ kind: 'over', detail, asked: false, ...(isHeld ? { held: true } : {}) });
     }
     #hangUp(calling: Calling): void {
         if (calling.id !== undefined)

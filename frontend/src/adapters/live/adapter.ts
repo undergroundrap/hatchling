@@ -442,7 +442,7 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'chat_message':
                 this.#chats.apply(body, event.ts);
                 if (body.author === 'user')
-                    this.#inbox.told(body.chat_id, this.#surfaces.turn() !== 'idle');
+                    this.#inbox.told(body.chat_id, this.#surfaces.mayWork());
                 this.#activity.chat(body, event.ts);
                 this.#memory.observe(event);
                 this.#usage.observe(body);

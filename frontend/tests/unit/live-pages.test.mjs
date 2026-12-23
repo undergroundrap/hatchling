@@ -361,7 +361,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), turn: 'working' }) });
     const sent = [];
     ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
-    ctx.tray = new FileTray({ caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
+    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
     const composer = () => {
         const form = PAGES.chat(ctx).querySelector('#composer');
         const part = name => elements(form).find(element => element.getAttribute('aria-label') === name);
@@ -396,8 +396,8 @@ test('a message in the outbox says it waits for the owner’s word on a file, an
     const { adapter } = await live();
     const ctx = contextOf(adapter);
     const item = { id: 'one', command: { type: 'chat.send', chatId: 'main', text: 'Read it' }, phase: 'queued', detail: '', messageId: null };
-    for (const [stage, title] of [['secret', 'waiting for your word on a file'], ['files', 'waiting for a file to go in'], [null, 'waiting its turn']]) {
-        ctx.tray = { stage: chatId => chatId === 'main' ? stage : null, waits: () => stage, asker: () => 'outbox', unsure: () => [], holdsBox: () => false, hasFiles: () => false, withWords: () => false, count: () => 1, staged: () => [], sends: () => [], secrets: () => [], stop: () => null };
+    for (const [stage, title] of [['secret', 'waiting for your word on a file'], ['files', 'waiting for a file to go in'], ['history', 'catching up with Hatchling'], [null, 'waiting its turn']]) {
+        ctx.tray = { stage: chatId => chatId === 'main' ? stage : null, waits: () => stage, asker: () => 'outbox', unsure: () => [], mayMiss: () => false, holdsBox: () => false, hasFiles: () => false, withWords: () => false, count: () => 1, staged: () => [], sends: () => [], secrets: () => [], stop: () => null };
         assert.equal(outboxRow(ctx, item).getAttribute('aria-label'), `Message: Queued · ${title}`);
         assert.equal(PAGES.chat(ctx).querySelector('#composer').querySelector('textarea').readOnly, false);
     }
