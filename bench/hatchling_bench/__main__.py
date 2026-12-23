@@ -65,21 +65,26 @@ from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
 
 
-def harness_commit():
+def clone_commit():
+    """The commit this harness is a git clone at, or None: a copy that git
+    doesn't hold is none, also inside another clone."""
     here = os.path.dirname(os.path.abspath(__file__))
     try:
-        done = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        held, done = (subprocess.run(["git", "-C", here, *asked], capture_output=True, text=True, check=False)
+                      for asked in (["ls-files", "--error-unmatch", os.path.basename(__file__)], ["rev-parse", "HEAD"]))
     except OSError:
-        done = None
-    commit = (done.stdout.strip() if done and done.returncode == 0 else None) or os.environ.get("GITHUB_SHA")
-    if commit and done and done.returncode == 0:
-        # A harness with changes not committed isn't the commit's: say so,
-        # so its results aren't taken for that commit's jobs.
-        changed = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
-                                 capture_output=True, text=True, check=False)
-        if changed.returncode != 0 or changed.stdout.strip():
-            commit += "+changes"
-    return commit
+        return None
+    if held.returncode != 0 or done.returncode != 0:
+        return None
+    # A harness with changes not committed isn't the commit's: say so, so its
+    # results aren't taken for that commit's jobs.
+    changed = subprocess.run(["git", "-C", here, "status", "--porcelain", "--", "."],
+                             capture_output=True, text=True, check=False)
+    return done.stdout.strip() + ("+changes" if changed.returncode != 0 or changed.stdout.strip() else "")
+
+
+def harness_commit():
+    return clone_commit() or os.environ.get("GITHUB_SHA")
 
 
 def prepare(api, fixture):
@@ -579,7 +584,7 @@ def cmd_weeks_declare(args):
                          "via": args.hosted or args.endpoint, **install}
     if len(arms) != (2 if args.two else 1):
         raise SystemExit("the two arms need two names")
-    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, harness_commit(), args.wait, args.standin)
+    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, clone_commit(), args.wait, args.standin)
     say(f"declared: {args.round}, {args.lives} lives of {' and '.join(arms)}")
     say(f"its hash, to post before the first life: {hash_}")
     return 0
@@ -590,7 +595,7 @@ def weeks_begin(args, is_):
     its arm was declared as; `is_` is what's said of that arm now."""
     round_ = weeks_round.Round(args.file)
     declared = round_.declared["arms"].get(args.arm, {})
-    round_.may_begin(args.arm, args.life, {**declared, **is_}, harness_commit(), args.again)
+    round_.may_begin(args.arm, args.life, {**declared, **is_}, clone_commit(), args.again)
     for asked in (signal.SIGTERM, signal.SIGINT):
         signal.signal(asked, end_the_life)
     args.wait, args.model = round_.declared["wait"], declared["model"]
@@ -603,8 +608,14 @@ def end_the_life(signum, frame):
     end_the_soak(signum, frame)
 
 
-def weeks_over(record, secret):
+def weeks_posted(path):
+    """The file's end as it is now, to be posted."""
+    say("the file's {} lines, the last one's hash: {}".format(*weeks_round.Round(path).last))
+
+
+def weeks_over(args, record, secret):
     """How a life ended, and nothing of what it knew."""
+    weeks_posted(args.file)
     say(rival.scrubbed(f"lost, to be lived again: {record['lost']}" if "lost" in record else f"life {record['life']} of {record['arm']} is lived",
                        secret))
     return 1 if "lost" in record else 0
@@ -642,8 +653,9 @@ def cmd_weeks(args):
         same = sum(answer["answer"].strip() == words for answer, words in zip(record["answers"], wanted))
         say(f"the {plays} stand-in: {same} of its {len(wanted)} answers came through as it gave them")
         if same != len(wanted):
+            weeks_posted(args.file)
             return 1
-    return weeks_over(record, None)
+    return weeks_over(args, record, None)
 
 
 def cmd_weeks_rival(args):
@@ -660,7 +672,7 @@ def cmd_weeks_rival(args):
     secret = None if user else os.environ.get(rival.KEY)
     with weeks_round.living(args.file, args.arm, args.life, secret) as record:
         weeks_run.play(weeks_run.ClaudeCode(cc), life, record, None, say)
-    return weeks_over(record, secret)
+    return weeks_over(args, record, secret)
 
 
 def cmd_weeks_show(args):
@@ -696,7 +708,8 @@ def cmd_weeks_sheet(args):
 def cmd_weeks_read(args):
     with open(args.reading, encoding="utf-8") as file:
         text = file.read()
-    say(weeks_round.give(weeks_round.Round(args.file), weeks_part(args), text))
+    say(weeks_round.give(weeks_round.Round(args.file), weeks_part(args), text, args.reader))
+    weeks_posted(args.file)
     return 0
 
 
@@ -704,6 +717,7 @@ def cmd_weeks_half(args):
     said = weeks_round.halfway(weeks_round.Round(args.file))
     weeks_round.add(args.file, {"line": "half", "said": said})
     say(said)
+    weeks_posted(args.file)
     return 0
 
 
@@ -900,6 +914,7 @@ def main(argv=None):
     read = sub.add_parser("weeks-read", help="put a reader's reading into the round's file, whether it counts or not")
     read.add_argument("file", help="the round's file")
     read.add_argument("reading", metavar="READING")
+    read.add_argument("--reader", required=True, help="who read it, by a name nobody else in the round has: it's in the report")
     a_part(read)
     read.set_defaults(func=weeks_checked(cmd_weeks_read))
 

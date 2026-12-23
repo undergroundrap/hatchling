@@ -1,7 +1,7 @@
 """Weeks (a draft): a round, from its declaration to what it shows.
 
 A round is one file, a line for each thing that happened (JSON), each with
-the hash of the line before it, so none can be changed or taken out later:
+the hash of the line before it:
 
 - `declared`, first and once: its name, how many lives, its arms (the
   release or program, the model and how it's reached), the harness commit,
@@ -18,6 +18,15 @@ order that says nothing, with its question and its key, and with nothing
 about whose it is; two readers fill it apart, and a third decides only where
 those two differ. The first readings that pass count, and the report lists
 the others. `compare` counts them, by the rule fixed here.
+
+What the hashes show, and what they don't: whoever has the file can write
+any of it anew, hashes and all, and it reads as well as before. A change is
+seen only against a hash that was posted along the way where it can't be
+taken back, and only in the lines up to that one. So each command prints the
+last line's hash, to post after every block of four lives and before the
+readers start; `report` gives the number of lines and the last hash. A
+reading tried on a copy of the file isn't seen at all: what each reader
+wrote is kept by itself and published, to be held against the file.
 """
 import collections
 import contextlib
@@ -73,15 +82,17 @@ class NotARound(Exception):
 
 # -- the file -------------------------------------------------------------------------
 
-def add(path, line, secret=None):
+def add(path, line, secret=None, by=None):
     """`line` put at the file's end, with `secret` out of it and the hash of
-    the line before in it. Returns its own hash."""
+    the line before in it. `by`, given the lines so far, says what's written
+    in its place. Returns its own hash."""
     line = dict(line, at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     with open(path, "a+b") as out:
         fcntl.flock(out, fcntl.LOCK_EX)
         out.seek(0)
         held = out.read()
         before = held.splitlines()
+        line = by(line, before) if by else line
         line["after"] = hashlib.sha256(before[-1]).hexdigest() if before else None
         text = json.dumps(rival.scrubbed(line, secret), sort_keys=True).encode()
         # A line that broke off as it was written stays one of its own.
@@ -96,7 +107,7 @@ def numbers():
     return {name: str(value) for name, value in dict(
         chance=CHANCE, gain=GAIN, untrue_more=UNTRUE_MORE, asked_more=ASKED_MORE, half_gain=HALF_GAIN, least=LEAST, lost=LOST, exam=EXAM,
         exam_pass=PASS, untrue_pass=UNTRUE_PASS, agree=AGREE, day_keeps=DAY_KEEPS, capped=CAPPED, telling=TELLING, loop_wait=weeks_run.LOOP_WAIT,
-        loop_settle=weeks_run.LOOP_SETTLE, loop_tries=weeks_run.LOOP_TRIES).items()}
+        loop_settle=weeks_run.LOOP_SETTLE, loop_tries=weeks_run.LOOP_TRIES, back_wait=weeks_run.BACK_WAIT).items()}
 
 
 def fingerprint():
@@ -108,8 +119,8 @@ def fingerprint():
         made.append([life.seed, [(say.text, say.file) for say in life.said], [(q.id, q.text, q.key) for q in life.questions]])
     # What's reached only through an object is named here.
     code = suites._reached([lives.life, lives.shop, lives.home, weeks_run.play, weeks_run.Hatchling, weeks_run.ClaudeCode,
-                            weeks_run.OwnTools, rival.ClaudeCode, Api, Install, runner.phase, living, Round, sheet, readings, halfway,
-                            compare])
+                            weeks_run.OwnTools, rival.ClaudeCode, Api, Install, runner.phase, living, Round, sheet, readings, give,
+                            halfway, compare, report])
     return hashlib.sha256(json.dumps([lives.VERSION, made, code, exam.CASES, numbers()], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -184,6 +195,8 @@ class Round:
                 raise NotARound(f"its line {place} doesn't follow the one before it: the file was changed")
             lines.append(line)
             after = hashlib.sha256(text).hexdigest()
+        self.last = len(raw), after
+        self.broken = [place for place, line in enumerate(lines, start=1) if line["line"] == "broken"]
         if not lines or lines[0].get("line") != "declared" or any(line["line"] == "declared" for line in lines[1:]):
             raise NotARound("a round's file begins with its declaration, and has one")
         self.hash = hashlib.sha256(raw[0]).hexdigest()
@@ -222,6 +235,8 @@ class Round:
             raise NotARound(f"{arm} was declared as {self.declared['arms'][arm]}, and this is {is_}")
         if number in self.ended[arm]:
             raise NotARound(f"{arm}'s life {number} is lived: a life counts once")
+        if lost := self.lost_too_many(begun=(arm, number)):
+            raise NotARound(f"more than {LOST} lives of a side were lost, so the round can't decide any more: {lost}")
         if not again and any(gone[:2] == (arm, number) and gone[2] == OPEN for gone in self.gone()):
             raise NotARound(f"{arm}'s life {number} began and hasn't ended: if nothing lives it any more, --again begins it anew")
         if self.look == STOP:
@@ -243,34 +258,49 @@ class Round:
         for line in self.lines:
             if line["line"] == "begun":
                 open_.append((line["arm"], line["life"]))
-            elif line["line"] in ("ended", "lost"):
+            elif line["line"] in ("ended", "lost") and (line["arm"], line["life"]) in open_:
                 open_.remove((line["arm"], line["life"]))
-            elif line["line"] == "broken" and open_:
-                out.append((*open_.pop(), "its line broke off as it was written", 0))
             if line["line"] == "lost":
                 out.append((line["arm"], line["life"], line["why"], len(line.get("answers") or [])))
         return out + [(arm, life, OPEN, 0) for arm, life in sorted(open_)]
 
-    def lost_too_many(self):
-        """The arms that lost more lives than a round may, with how many."""
-        lost = collections.Counter(arm for arm, *_ in self.gone())
+    def lost_too_many(self, begun=None):
+        """The arms that lost more lives than a round may, with how many. As
+        a life is `begun`, any other with no end may still be being lived."""
+        gone = self.gone()
+        lost = collections.Counter(arm for arm, *_ in gone)
+        if begun:
+            lost.subtract(arm for arm, life in {(arm, life) for arm, life, why, _ in gone if why == OPEN}
+                          if (arm, life) != begun and life not in self.ended[arm])
         return {arm: n for arm, n in lost.items() if n > LOST}
 
-    def given(self, part):
-        """The readings of `part` (`half`, `all` or `third`), in the order
-        they were given."""
-        return [line["text"] for line in self.lines if line["line"] == "reading" and line["part"] == part]
+    def given(self, *parts):
+        """The lines of the readings of `parts` (`half`, `all`, `third`), in
+        the order they were given."""
+        return [line for line in self.lines if line["line"] == "reading" and line["part"] in parts]
 
 
-# Why a life with a beginning and no end didn't count.
+# Why a life with a beginning and no end didn't count, and why one that was
+# lived twice at once didn't the second time.
 OPEN = "it began, and nothing says how it ended"
+TWICE = "it was lived twice at once, and the other one ended first"
 
 
 @contextlib.contextmanager
 def living(path, arm, number, secret=None):
     """One life in the round's file: `begun` now, then `ended` with the
     record that's yielded, or `lost` with the reason and what it had. What
-    isn't the harness's own mistake is taken here, with `lost` set."""
+    isn't the harness's own mistake is taken here, with `lost` set. One that
+    has ended already, lived somewhere else at once, is `lost` too."""
+    def first(line, before):
+        for text in before:
+            with contextlib.suppress(ValueError):
+                earlier = json.loads(text)
+                if [earlier.get(name) for name in ("line", "arm", "life")] == ["ended", arm, number]:
+                    record["lost"] = TWICE
+                    return dict(line, line="lost", why=TWICE)
+        return line
+
     add(path, {"line": "begun", "arm": arm, "life": number}, secret)
     record = {"arm": arm, "life": number}
     try:
@@ -281,7 +311,7 @@ def living(path, arm, number, secret=None):
         if not isinstance(why, GONE):
             raise
     else:
-        add(path, dict(record, line="ended"), secret)
+        add(path, dict(record, line="ended"), secret, by=first)
 
 
 # What isn't the harness's own mistake: the machine, the install or the
@@ -420,10 +450,10 @@ def counting(round_, part, lines, only=None):
     """The readings of `part` that count, the first that pass: two, or one
     of the lines two differ on."""
     out = []
-    for text in round_.given(part):
+    for line in round_.given(part):
         if len(out) < (1 if part == "third" else 2):
             try:
-                out.append(reading(text, lines, only))
+                out.append(reading(line["text"], lines, only))
             except NotARound:
                 continue
     return out
@@ -443,18 +473,20 @@ def readings(round_, part):
     return lines, only, counting(round_, part, lines, only)
 
 
-def give(round_, part, text):
-    """Puts a reading into the round's file, whether it counts or not, and
-    says which."""
+def give(round_, part, text, reader):
+    """Puts what `reader` made of a sheet into the round's file, whether it
+    counts or not, and says which. Each reads once: two who agree on all may
+    write the same, and one who's asked again is no second reader."""
     round_.same_code()
-    if any(text.split() == other.split() for one in ("half", "all", "third") for other in round_.given(one)):
-        raise NotARound("that very reading was given already")
+    reader = " ".join(reader.split())
+    if not reader or any(reader.casefold() == line["reader"].casefold() for line in round_.given("half", "all", "third")):
+        raise NotARound(f"a reading names its reader, who reads once in a round: {reader or 'nobody'}")
     lines, only, before = readings(round_, part)
     if only == set():
         raise NotARound("the two readings don't differ: no third is needed")
     if text.split()[:2] != ["sheet", sheet(lines, only)[1]]:
         raise NotARound("a reading is of another sheet, or its sheet was changed")
-    add(round_.path, {"line": "reading", "part": part, "text": text})
+    add(round_.path, {"line": "reading", "part": part, "reader": reader, "text": text})
     if len(before) == (1 if part == "third" else 2):
         return "kept, and not counted: the first that passed were given before it"
     try:
@@ -488,11 +520,12 @@ def halfway(round_):
     return ON if fractions.Fraction(right[two] - right[one], len(read) * round_.half) >= HALF_GAIN else STOP
 
 
-def not_counted(round_):
-    """Every reading that was given and doesn't count, as text."""
-    out = []
+def every_reading(round_):
+    """Every reading that was given, as text: whose and of what, and whether
+    it counts, or why not. Two that are alike word for word are named."""
+    out, before = [], {}
     for part, name in (("half", "the first half"), ("all", "the whole"), ("third", "where two differ")):
-        given = [line for line in round_.lines if line["line"] == "reading" and line["part"] == part]
+        given = round_.given(part)
         if not given:
             continue
         lines, only, _ = readings(round_, part)
@@ -500,12 +533,13 @@ def not_counted(round_):
         for line in given:
             try:
                 reading(line["text"], lines, only)
-                why = None if left else "the first that passed were given before it"
+                said = "it counts" if left else "not counted: the first that passed were given before it"
                 left -= bool(left)
-            except NotARound as not_:
-                why = str(not_)
-            if why:
-                out.append(f"a reading of {name}, given {line['at']}: {why}")
+            except NotARound as why:
+                said = f"not counted: {why}"
+            alike = before.setdefault(tuple(line["text"].split()), line["reader"])
+            out.append(f"{line['reader']} read {name}, given {line['at']}: {said}"
+                       + (f". It's {alike}'s, word for word" if alike != line["reader"] else ""))
     return out
 
 
@@ -550,7 +584,7 @@ def compare(round_):
     sheet, and a third of the lines those differ on, when they do."""
     round_.same_code()
     if round_.look == STOP:
-        return {"result": "not shown (it was stopped halfway)", "gone": round_.gone()}
+        return {"result": "not shown (it was stopped halfway)", "gone": round_.gone(), "readings": every_reading(round_)}
     lines, _, read = readings(round_, "all")
     if len(read) < 2:
         raise NotARound(f"{len(read)} of its two readings are given that count")
@@ -575,7 +609,7 @@ def compare(round_):
     told = {name: {arm: sum(1 for id_ in final if lines[id_]["arm"] == arm and test(id_)) for arm in round_.order}
             for name, test in (("named", lambda id_: lines[id_]["named"]), ("marked", lambda id_: id_ in marked | also))}
     out = {"agreed": float(agreed), "differ": len(differ), "tally": tally, "score": score, "gone": round_.gone(),
-           "not_counted": not_counted(round_), **told}
+           "readings": every_reading(round_), **told}
     numbers = range(1, round_.count + 1)
     if lost := round_.lost_too_many():
         return dict(out, result=f"can't decide: more than {LOST} lives of a side were lost: {lost}")
@@ -613,7 +647,10 @@ def summary(round_, arm, found):
                f"{middle(lambda r: r['took']) / 60:.0f} minutes, {middle(lambda r: r['asked']):g} asked of the owner")
     nights = [day for r in records for day in r["days"] if day["applied"] is not None]
     if nights:
-        out.append(f"  the memory loop: {sum(1 for night in nights if night['applied'])} of {len(nights)} runs applied")
+        out.append(f"  the memory loop: {sum(1 for night in nights if night['applied'])} of {len(nights)} nights applied, "
+                   f"asked for {sum(night['tries'] for night in nights)} times")
+        whys = collections.Counter(why for night in nights for why in night["whys"])
+        out += [f"    asked for and not applied, {count} times: {why}" for why, count in sorted(whys.items())]
     for note, count in (("it read files of its old chats {} times", sum(r["old_chats_read"] for r in records)),
                         ("{} answers had a name taken out", found["named"][arm]),
                         ("{} answers gave away whose they were, a reader said", found["marked"][arm])):
@@ -626,14 +663,17 @@ def report(round_, found):
     """A comparison as text."""
     said = round_.declared
     out = [f"{said['round']}: {round_.count} lives, declared {said['at']}, harness {said['harness_commit']}\n",
-           f"  the declaration's hash: {round_.hash}\n"]
+           f"  the declaration's hash: {round_.hash}\n",
+           f"  the file's {round_.last[0]} lines, the last one's hash: {round_.last[1]}\n"]
+    out += [f"  line {place} broke off as it was written: what it said isn't known\n" for place in round_.broken]
     out += [f"  {arm}: {json.dumps(is_, sort_keys=True)}\n" for arm, is_ in said["arms"].items()]
     if "tally" in found:
         out += [summary(round_, arm, found) for arm in round_.order]
         out.append(f"the two readers agreed on {found['agreed']:.1%}; a third decided {found['differ']}\n")
-    out += [f"  not counted: {why}\n" for why in found.get("not_counted", ())]
+    out += [f"  {line}\n" for line in found["readings"]]
     out.append(f"lives lost and lived again, or not: {len(found['gone'])}\n")
     out += [f"  {arm}, life {life}, with {had} answers: {why}\n" for arm, life, why, had in found["gone"]]
+    out += fallen(round_)
     if "rule" in found:
         one, two = round_.order
         rule = found["rule"]
@@ -647,6 +687,20 @@ def report(round_, found):
             out.append(f"tokens: {two} takes {statistics.median(ratios):.2f} times {one}'s at the middle life\n")
     out.append(f"RESULT: {found['result']}\n")
     return "".join(out)
+
+
+def fallen(round_):
+    """Each life that counts whose broker stopped answering, as text: how
+    often, and what was left of it when it wasn't back."""
+    out = []
+    for arm, number, record in ((arm, number, record) for arm in round_.order for number, record in sorted(round_.ended[arm].items())):
+        if record.get("fell"):
+            out.append(f"  {arm}, life {number}: its broker stopped answering {len(record['fell'])} times: {'; '.join(record['fell'])}\n")
+        if gone := record.get("gone"):
+            out.append(f"  {arm}, life {number}: ITS BROKER WASN'T BACK within {round_.declared['numbers']['back_wait']} seconds, after "
+                       f"{gone['messages']} messages, {gone['nights']} nights and {gone['questions']} questions. All the rest of it counts as "
+                       "no answer; its tokens and what it asked of its owner are as its last night began\n")
+    return out
 
 
 def tokens(record):
