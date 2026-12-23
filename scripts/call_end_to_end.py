@@ -153,6 +153,11 @@ class Call:
     def doing(self, text, timeout=STEP_TIMEOUT_MS):
         self.expect(self.status).to_contain_text(text, timeout=timeout)
 
+    def is_quiet(self):
+        """The answer is over, and the owner muted: the whole note, since what
+        it says while it speaks or works ends in the same words."""
+        self.expect(self.status).to_have_text("You’re muted.", timeout=TURN_TIMEOUT_MS)
+
     def turn(self, text, count):
         """The owner says `text`, message `count` of the chat, and has it
         answered, with a quarter of a second of sound played at least. What's
@@ -247,7 +252,7 @@ def talk(call, page, expect):
     expect(card).to_have_count(1)
     request = card.get_attribute("data-task-approval")
     screenshot(page, "call-1-asked.png")
-    call.doing("You’re muted", timeout=TURN_TIMEOUT_MS)
+    call.is_quiet()
 
     # A yes that's said is a message like any other: the approval waits.
     call.turn(YES, 2)
