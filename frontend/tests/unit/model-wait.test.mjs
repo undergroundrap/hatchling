@@ -248,12 +248,16 @@ test('what comes back is each chat\'s own, words, files and why', async (t) => {
     assert.equal(whySentBack(ctx), null);
     assert.match(whySentBack({ delivery, ui: { chatId: 'chat-1', draft: 'Once more', attachmentNames: [] } }), /change of model/u);
 });
+const ELSEWHERE = 'Your message is back here, unsent: the chat may be in another conversation now than when you sent it.';
 const MOVED = 'Your message is back here, unsent: a new conversation was asked for before it went.';
 test('a message that waits as a new conversation is asked for is back in its box, and doesn\'t go into it', async (t) => {
     const { pick, send, sent, answer, back, ctx, ui, adapter, delivery, toasts, event, started, accept } = await connected(t);
     await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
     const stops = [];
-    ctx.tray = { moved: chatId => { stops.push(chatId); }, holdsBox: () => false };
+    ctx.tray = { newAsked: (chatId) => {
+            stops.push(chatId);
+            return null;
+        }, holdsBox: () => false };
     pick('qwen3.5:9b');
     await send('For the old one');
     assert.equal(delivery.enqueue('chat-1', 'Elsewhere', []), true);
@@ -280,7 +284,7 @@ test('nor when it\'s started from somewhere else; without a connection nothing s
     await one.send('For the new one');
     await one.answer('read_model', model());
     await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
-    assert.deepEqual([one.sent(), one.back, whySentBack(one.ctx)], [['For the new one'], [['main', 'For the old one', []]], MOVED]);
+    assert.deepEqual([one.sent(), one.back, whySentBack(one.ctx)], [['For the new one'], [['main', 'For the old one', []]], ELSEWHERE]);
     // Not sent, and tried again in the conversation there is now: it's for that one.
     await one.answer('send_message', REFUSED);
     await one.started();
@@ -339,6 +343,109 @@ test('a message sent after a new conversation is asked for is for that one, thou
     await one.started();
     await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
     assert.deepEqual([one.sent(), one.back.length], [[], 1]);
+});
+const STARTED = { result: 'conversation_started', chat_id: 'local' }, NOT_STARTED = { result: 'refused', reason: 'unavailable' };
+const TAKEN = model({ chosen: 'qwen3.5:9b' });
+const pressNew = one => conversationsFor(one.ctx, one.adapter.conversations).start('main');
+test('refused a new conversation, what was sent for it is back in its box, and doesn\'t go into the old one', async (t) => {
+    const one = await connected(t);
+    one.pick('qwen3.5:9b');
+    void pressNew(one);
+    await one.send('For the new one');
+    await one.answer('read_model', model());
+    await one.answer('new_conversation', NOT_STARTED);
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.sent(), one.back], [[], [['main', 'For the new one', []]]]);
+    assert.equal(whySentBack(one.ctx), 'Your message is back here, unsent: the new conversation it was for isn’t confirmed. Hatchling cannot start a new conversation right now, so the agent still has the last one.');
+});
+test('once another device starts one after yours, what was sent for yours is back in its box, and doesn\'t go into theirs', async (t) => {
+    const one = await connected(t);
+    one.pick('qwen3.5:9b');
+    void pressNew(one);
+    await one.send('For mine');
+    await one.answer('read_model', model());
+    await one.started();
+    await one.answer('new_conversation', STARTED);
+    await one.started();
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.sent(), one.back], [[], [['main', 'For mine', []]]]);
+    assert.match(whySentBack(one.ctx), /more than one new conversation has started since/u);
+});
+test('with New pressed twice, a message sent after both is for the second, and says why where it isn\'t clear which that is', async (t) => {
+    for (const [first, isSent, why] of [[STARTED, false, /more than one new conversation has started since/u], [NOT_STARTED, true, null]]) {
+        const one = await connected(t);
+        one.pick('qwen3.5:9b');
+        void pressNew(one);
+        void pressNew(one);
+        await settle();
+        await one.answer('read_model', model());
+        if (first === STARTED)
+            await one.started();
+        await one.answer('new_conversation', first);
+        await one.send('For the second');
+        await one.started();
+        await one.answer('new_conversation', STARTED);
+        await one.answer('set_model', TAKEN);
+        assert.deepEqual([one.sent(), one.back], isSent ? [['For the second'], []] : [[], [['main', 'For the second', []]]]);
+        if (why === null)
+            assert.equal(whySentBack(one.ctx), null);
+        else
+            assert.match(whySentBack(one.ctx), why);
+    }
+});
+test('one that waited for a choice that was taken isn\'t held back by the next one, which isn\'t', async (t) => {
+    const { pick, send, sent, answer, back, accept } = await connected(t);
+    pick('qwen3.5:9b');
+    await send('First');
+    await send('Second');
+    await answer('read_model', model());
+    await answer('set_model', TAKEN);
+    pick('High');
+    assert.deepEqual(sent(), ['First', 'read_model']);
+    await accept();
+    await answer('read_model', REFUSED);
+    assert.deepEqual([sent(), back], [['Second'], []]);
+});
+test('what the agent or the owner writes is no start of a conversation', async (t) => {
+    const one = await connected(t);
+    one.pick('qwen3.5:9b');
+    await one.send('Hello');
+    for (const author of ['agent', 'user'])
+        await one.event({ kind: 'chat_message', chat_id: 'local', message_id: author, author, text: 'New conversation. That\'s what I\'d like.' });
+    await one.answer('read_model', model());
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.sent(), one.back], [['Hello'], []]);
+});
+test('messages back together say each reason once, and one behind another that goes is looked at as it\'s up', async (t) => {
+    const one = await connected(t);
+    one.pick('qwen3.5:9b');
+    await one.send('For the first');
+    await one.send('And this');
+    await one.started();
+    await one.send('For the second');
+    await one.send('For the second too');
+    await one.answer('read_model', model());
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.sent(), one.back.map(([, text]) => text)], [['For the second'], ['For the first\n\nAnd this']]);
+    assert.equal(whySentBack(one.ctx), ELSEWHERE, 'once for both');
+    await one.started();
+    await one.accept();
+    assert.deepEqual([one.sent(), one.back.map(([, text]) => text)], [[], ['For the first\n\nAnd this', 'For the second too']]);
+    // One for the open one that's over, and one for a new one that isn't confirmed.
+    one.back.length = 0;
+    one.pick('qwen3.5:9b');
+    void pressNew(one);
+    await settle();
+    await one.answer('read_model', model());
+    await one.answer('new_conversation', STARTED);
+    await one.send('For one that hasn\'t shown');
+    await one.started();
+    await one.send('For the one in view');
+    await one.started();
+    await one.answer('set_model', TAKEN);
+    assert.deepEqual([one.sent(), one.back.length], [[], 1]);
+    assert.equal(one.back[0][1], 'For one that hasn\'t shown\n\nFor the one in view');
+    assert.match(whySentBack(one.ctx), /more than one new conversation has started since.* Also: the chat may be in another conversation/u);
 });
 test('why a message is back stays until its words are changed or sent, whatever becomes of the choice', async (t) => {
     const { pick, send, answer, ctx, ui, adapter, toasts } = await connected(t);

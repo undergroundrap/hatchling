@@ -3,8 +3,9 @@
 // the outbox, where they can still be changed, and whatever else would start
 // the agent at the client (`LiveClient.hold`). Once the choice is taken they go
 // by themselves, in order; when it isn't, their words are back in the message
-// box with why, and nothing is sent to a model the owner didn't mean. Nor into
-// a conversation it wasn't written in: a new one gives them back too.
+// box with why, and nothing is sent to a model the owner didn't mean. So they
+// are when the conversation they were written for may not be the open one, as
+// far as the app can tell (`fitOf` in `conversations.ts`).
 import type { AppContext } from '../../app/context.js';
 import { modelAsked, watchAsked } from '../settings/model-asking.js';
 import type { ModelAsked, ModelEnded } from '../settings/model-asking.js';
@@ -47,25 +48,35 @@ function sayBack({ delivery, toast }: Pick<Box, 'delivery' | 'toast'>, { chatId,
     if (!isTold)
         toast('Your message wasn’t sent. It’s in its message box, with why.', true);
 }
-/** Puts what was taken out of the outbox in the chats' boxes, each with `why`. */
-function giveBack(app: Box, back: readonly SentBack[], why: (one: SentBack) => string): void {
+/** Whether the owner sees the chat's box, which says so itself. */
+const sees = ({ ui }: Pick<Box, 'ui'>, chatId: string): boolean => ui.route === 'chat' && ui.chatId === chatId;
+/** Puts what was taken out of the outbox in the chats' boxes, each with why. */
+function giveBack(app: Box, back: readonly SentBack[]): void {
     for (const one of back) {
         // Of another chat than the one that's open, the box says so itself.
-        sayBack(app, one, why(one), app.ui.route === 'chat' || app.ui.chatId !== one.chatId);
+        sayBack(app, one, one.why, app.ui.route === 'chat' || app.ui.chatId !== one.chatId);
         app.recoverComposer(one.chatId, one.text, one.files);
     }
 }
+/** Says why one that never left its box isn't sent, unless what's put there with it (`back`) says so. */
+function sayBoxed(app: Box, boxed: Pick<SentBack, 'chatId' | 'text'> | null, back: readonly SentBack[], why: string): void {
+    if (boxed !== null)
+        sayBack(app, boxed, why, back.some(one => one.chatId === boxed.chatId) || sees(app, boxed.chatId));
+}
 const MOVED = 'a new conversation was asked for before it went.';
-/** `port`, for the owner's own press: a message still waiting was written in the conversation that ends, and doesn't go into the new one. What's sent after it is for the new one. */
+/** `port`, for the owner's own press: a message still waiting was written before it, and is back in its box. What's sent after it is for the one it makes. */
 export function conversationsFor(app: Box & Pick<AppContext, 'tray'>, port: ConversationPort): ConversationPort {
     return {
         start: async (chatId, idea) => {
-            app.tray?.moved(chatId);
-            giveBack(app, app.delivery.moved(chatId), () => MOVED);
-            const started = await port.start(chatId, idea);
-            if (!started.ok)
-                app.delivery.stayed(chatId);
-            return started;
+            // Nothing is asked for without a connection: the open one goes on.
+            if (app.delivery.connection.kind !== 'ready')
+                return await port.start(chatId, idea);
+            const boxed = app.tray?.newAsked(chatId) ?? null;
+            const { asked, back } = app.delivery.newAsked(chatId, MOVED);
+            sayBoxed(app, boxed, back, MOVED);
+            giveBack(app, back);
+            asked.answer = await port.start(chatId, idea);
+            return asked.answer;
         },
     };
 }
@@ -75,6 +86,7 @@ export function waitForModel(app: Box & Pick<AppContext, 'model'>, said: {
 }, draw: () => void): () => void {
     const { delivery } = app;
     delivery.choosing = () => modelAsked(app.model) !== null;
+    delivery.returned = back => { giveBack(app, back); };
     return watchAsked((ended: ModelEnded | null) => {
         const asked = modelAsked(app.model);
         const words = asked === null ? '' : `${changingTo(asked)} What you send meanwhile waits for it.`;
@@ -85,10 +97,9 @@ export function waitForModel(app: Box & Pick<AppContext, 'model'>, said: {
             const why = `your change of model wasn’t confirmed. ${ended.said}`;
             // First: words put above one that holds its box would change it.
             const boxed = delivery.boxEnded(ended.isTaken);
-            const back = delivery.choiceEnded(ended.isTaken);
-            if (boxed !== null)
-                sayBack(app, boxed, why, back.some(one => one.chatId === boxed.chatId) || (app.ui.route === 'chat' && app.ui.chatId === boxed.chatId));
-            giveBack(app, back, one => one.why === 'choice' ? why : MOVED);
+            const back = delivery.choiceEnded(ended.isTaken ? null : why);
+            sayBoxed(app, boxed, back, why);
+            giveBack(app, back);
         }
         draw();
     });

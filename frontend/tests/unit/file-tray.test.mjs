@@ -105,7 +105,11 @@ function app(options = {}) {
     const drafts = new Map();
     const saved = chatId => drafts.get(chatId) ?? '';
     const context = {
-        ui, delivery, call: options.call, model: adapter.model, recoverComposer: (chatId, text) => { ui.draft = [text, ui.draft].filter(Boolean).join('\n\n'); }, toast: message => toasts.push(message), endOfChat() { },
+        ui, delivery, call: options.call, model: adapter.model, recoverComposer: (chatId, text) => {
+            ui.draft = [text, ui.draft].filter(Boolean).join('\n\n');
+            // As the app does, which draws what's in the box.
+            tray.step();
+        }, toast: message => toasts.push(message), endOfChat() { },
         get state() { return adapter.getSnapshot(); },
         completeQueuedDraft: (chatId, text) => {
             if (chatId === ui.chatId)
@@ -115,6 +119,7 @@ function app(options = {}) {
         },
     };
     const tray = trayFor(context, adapter.inbox, saved, () => { });
+    waitForModel(context, { textContent: '' }, () => { });
     adapter.subscribe(() => tray.step());
     delivery.subscribe(() => tray.step());
     return {
@@ -392,7 +397,7 @@ test('a message that didn’t go is told of only when that wasn’t the owner’
     wordless.ui.draft = 'What I write now';
     assert.deepEqual(unsent(wordless), [], 'what’s in the box was never sent');
     const other = await refused('Read it');
-    for (const [stop, count] of [['failed', 1], ['lost', 1], ['removed', 0], ['conversation', 0], ['changed', 0], ['dismissed', 0], ['asked', 0], ['blocked', 0]]) {
+    for (const [stop, count] of [['failed', 1], ['lost', 1], ['removed', 0], ['changed', 0], ['dismissed', 0], ['asked', 0], ['blocked', 0]]) {
         other.tray.stop = () => stop;
         assert.equal(unsent(other).length, count, stop);
     }
@@ -643,15 +648,17 @@ test('a message waiting for its files doesn’t go into a new conversation, whoe
         one.send('Read it');
         await flush();
         if (isHere) {
-            one.tray.moved('other');
+            assert.equal(one.tray.newAsked('other'), null);
             assert.equal(one.tray.stage('main'), 'answer', 'another chat’s is no matter');
-            one.tray.moved('main');
+            one.context.tray = one.tray;
+            void conversationsFor(one.context, one.adapter.conversations).start('main');
         }
         else
             one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'new-1', author: 'system', text: 'New conversation. The agent is given nothing said before this.' });
         one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
         await flush();
-        assert.deepEqual([one.tray.stop('main'), one.ui.draft, one.order.at(-1), one.toasts], ['conversation', 'Read it', 'placed a.txt', ['A new conversation was started, so your message hasn’t been sent. It’s still here.']]);
+        assert.deepEqual([one.tray.stage('main'), one.ui.draft, one.order.at(-1), one.toasts], [null, 'Read it', 'placed a.txt', []]);
+        assert.equal(whySentBack(one.context), `Your message is back here, unsent: ${isHere ? 'a new conversation was asked for before it went.' : 'the chat may be in another conversation now than when you sent it.'}`);
     }
 });
 test('leaving the page is warned of while a file would be lost with it', async () => {
@@ -945,7 +952,16 @@ test('a message taken whose word never came is waited for a moment, not for good
         Date.now = now;
     }
 });
-test('an old conversation’s start, told again with the history, stops no message', async () => {
+test('files alone go on though a new conversation is asked for: they start nothing', async () => {
+    const one = app({ isHeld: action => action.action === 'begin_file_in' });
+    one.tray.add('main', [file('a.txt')]);
+    one.send('');
+    assert.deepEqual([one.tray.newAsked('main'), one.tray.stage('main')], [null, 'files']);
+    one.go();
+    await flush();
+    assert.deepEqual(one.order, ['begin a.txt', 'placed a.txt']);
+});
+test('a message with a file isn’t sent when the chat may be in another conversation after the connection was lost', async () => {
     const one = app();
     const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');
     start('n1');
@@ -957,7 +973,14 @@ test('an old conversation’s start, told again with the history, stops no messa
     one.reconnect(1);
     start('n1-again');
     await flush();
-    assert.deepEqual([one.order, one.toasts], [['begin a.txt', 'placed a.txt', 'message Look'], []]);
+    // An old one told again, or a new one: nothing says which.
+    assert.deepEqual([one.order, one.toasts, one.ui.draft], [['begin a.txt', 'placed a.txt'], [], 'Look']);
+    assert.match(whySentBack(one.context), /may be in another conversation now/u);
+    // Sent again, it's for the one in view.
+    if (!one.send('Look'))
+        one.delivery.enqueue('main', 'Look', []);
+    await flush();
+    assert.equal(one.order.at(-1), 'message Look');
 });
 test('what the agent was doing before the connection was lost isn’t waited for once a broker that started again says it’s idle', async () => {
     const one = app({ isLong: true });
@@ -1305,7 +1328,8 @@ test('a message with a file sent after a new conversation is asked for goes into
             await notice(one, 'new-2');
         one.letGo(action => action.action !== 'set_model');
         await one.choose(true);
-        assert.deepEqual([messages(one), one.ui.draft, one.tray.stop('main')], isElsewhere ? [[], 'Look at it', 'conversation'] : [['message Look at it'], '', null]);
+        assert.deepEqual([messages(one), one.ui.draft, one.tray.stop('main')], isElsewhere ? [[], 'Look at it', null] : [['message Look at it'], '', null]);
+        assert.match(one.why() ?? '', isElsewhere ? /more than one new conversation/u : /^$/u);
         one.stop();
     }
 });

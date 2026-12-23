@@ -12,7 +12,6 @@ import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { revealedText, revealedValue } from '../approvals/fields.js';
-import { conversationOf } from '../../session/conversations.js';
 import { SECRET_SUFFIX, isInboxName, isStoppable, sizeWords } from '../../session/inbox.js';
 import { glyph } from './file-out.js';
 import { FileTray } from './file-tray.js';
@@ -112,7 +111,6 @@ const STOPPED: Readonly<Record<TrayStop, string>> = {
     changed: 'Your message changed while its files were going, so it hasn’t been sent.',
     removed: 'The file is out of the agent’s inbox. Your message hasn’t been sent.',
     dismissed: 'You took the file away, so your message hasn’t been sent. It’s still here.',
-    conversation: 'A new conversation was started, so your message hasn’t been sent. It’s still here.',
     asked: 'Your message hasn’t been sent, and is still here. Answer the question above the message box first.',
     blocked: 'Your message can’t be sent right now. It’s still here.',
 };
@@ -162,11 +160,10 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         untold: chatId => inbox.untold(chatId),
         taken: chatId => app.delivery.entries(chatId).filter(item => item.phase === 'accepted').length,
         queued: chatId => !app.delivery.restoredQueue && app.delivery.entries(chatId).some(item => item.phase === 'queued'),
-        conversation: chatId => conversationOf(app.state.messages, chatId),
-        left: chatId => app.delivery.left(chatId),
+        writtenFor: chatId => app.delivery.writtenFor(chatId),
         choosing: () => app.delivery.choosing(),
-        deliver: (chatId, text, isForChoice) => {
-            if (!app.delivery.enqueue(chatId, text, [], undefined, isForChoice))
+        deliver: ({ chatId, text, written, isForChoice }) => {
+            if (!app.delivery.enqueue(chatId, text, [], undefined, { written, isForChoice }))
                 return false;
             app.completeQueuedDraft(chatId, text, []);
             if (app.ui.chatId === chatId)

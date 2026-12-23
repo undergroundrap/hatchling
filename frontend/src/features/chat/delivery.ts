@@ -1,4 +1,5 @@
-import { conversationOf } from '../../session/conversations.js';
+import { Conversations } from '../../session/conversations.js';
+import type { NewAsked, WrittenFor } from '../../session/conversations.js';
 import type { ProtocolAdapter } from '../../protocol/models.js';
 import type { ChatSendCommand, ChatSessionPort, ConnectionState, DeliveryOutcome, HistoryState, PendingPhase, ReliabilityScenario, SavedDraft, SavedSend } from '../../session/chat-session.js';
 export interface OutboxItem {
@@ -14,15 +15,17 @@ export interface OutboxItem {
     generation: number;
     /** Sent while a choice of a model was on its way: it's meant for that model. */
     isForChoice?: boolean;
-    /** Where the conversation it was written in starts, where that's known. */
-    conversation?: string | null;
+    /** The conversation it's for: said of all but what's from before a reload, until the owner has that go. */
+    written?: WrittenFor;
+    /** It waited for a choice of a model, or for its files: another conversation may be open by now. */
+    hasWaited?: boolean;
 }
-/** What's taken out of a chat's outbox for its message box, and why: its choice of a model wasn't taken, or another conversation was started. */
+/** What's taken out of a chat's outbox for its message box, and why. */
 export interface SentBack {
     readonly chatId: string;
     readonly text: string;
     readonly files: readonly string[];
-    readonly why: 'choice' | 'conversation';
+    readonly why: string;
 }
 /** What's in `items`, for the message box: their words, and the files with them. */
 export function boxed(items: readonly Readonly<OutboxItem>[]): {
@@ -45,8 +48,9 @@ export class ChatDelivery {
     choosing: () => boolean = () => false;
     /** Settles a message sent for a choice of a model that's still in its box, waiting for its files: the one that isn't sent now. */
     boxEnded: (isTaken: boolean) => Pick<SentBack, 'chatId' | 'text'> | null = () => null;
-    /** The conversations the owner has asked to leave: what's sent since isn't for them, though Hatchling's word of the next one isn't here yet. */
-    private readonly leaving = new Map<string, string | null>();
+    /** Puts what waited and isn't sent after all back in its box. */
+    returned: (back: readonly SentBack[]) => void = () => undefined;
+    private readonly conversations: Conversations;
     private readonly items: OutboxItem[] = [];
     private readonly drafts = new Map<string, SavedDraft>();
     private readonly active = new Set<string>();
@@ -67,6 +71,7 @@ export class ChatDelivery {
         readonly chatSession?: ChatSessionPort;
     }, private readonly changed: () => void, private readonly timeoutMs = 12000, private readonly streamed: () => void = changed) {
         this.port = adapter.chatSession;
+        this.conversations = new Conversations(() => adapter.getSnapshot().messages, () => this.port?.isAllIn === undefined || this.port.isAllIn());
         let recovery;
         try {
             recovery = this.port?.loadRecovery?.();
@@ -158,8 +163,8 @@ export class ChatDelivery {
             return 'Your outbox is full. Resolve or remove an unsent message first.';
         return '';
     }
-    /** `isForChoice`: whether it was sent while a choice of a model was on its way that still is. One that waited elsewhere since says so itself. */
-    enqueue(chatId: string, text: string, attachments: readonly string[], avatarAccent?: string, isForChoice = this.choosing()): boolean {
+    /** `waited`: said of one that waited for its files: the conversation it's for, and whether it was sent while a choice of a model was on its way that still is. */
+    enqueue(chatId: string, text: string, attachments: readonly string[], avatarAccent?: string, waited?: Required<Pick<OutboxItem, 'written' | 'isForChoice'>>): boolean {
         const clean = text.trim();
         if ((!clean && attachments.length === 0) || this.blockedReason(chatId))
             return false;
@@ -171,66 +176,59 @@ export class ChatDelivery {
         if (this.items.filter(item => item.phase !== 'accepted').length + commands.length > 30)
             return false;
         const batchId = `${this.prefix}-${++this.serial}`;
-        const conversation = this.sentIn(chatId);
+        const { written, isForChoice } = waited ?? { written: this.writtenFor(chatId), isForChoice: this.choosing() };
         for (const [index, command] of commands.entries())
-            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, conversation });
+            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, hasWaited: waited !== undefined });
         this.publish();
         queueMicrotask(() => this.pump());
         return true;
     }
     resumeRecovered(): void {
         this.pausedAfterRestore = false;
-        if (this.choosing())
-            for (const item of this.items) {
-                item.isForChoice = true;
-                item.conversation = this.sentIn(item.command.chatId);
-            }
+        for (const item of this.items)
+            this.sendNow(item);
         this.publish();
         this.pump();
     }
-    /**
-     * A choice of a model is settled: what waited for it goes. What was sent
-     * for it is taken out of the outbox and returned, by chat, if it wasn't
-     * taken, or another conversation was started since, from anywhere.
-     */
-    choiceEnded(isTaken: boolean): SentBack[] {
-        const back = this.items.filter(item => item.isForChoice === true && item.phase === 'queued' && (!isTaken || this.isElsewhere(item)));
-        for (const item of this.items)
+    /** The conversation a message sent in the chat now is for. */
+    writtenFor(chatId: string): WrittenFor { return this.conversations.writtenFor(chatId); }
+    /** The owner sends `item` anew: it's for what's chosen, and open, now. */
+    private sendNow(item: OutboxItem): void {
+        item.isForChoice = this.choosing();
+        item.written = this.writtenFor(item.command.chatId);
+        item.hasWaited = false;
+    }
+    /** A choice of a model is settled: what waited for it goes on, where it still fits. Not taken (`why`), what was sent for it is taken out, and returned. */
+    choiceEnded(why: string | null): SentBack[] {
+        const refused = new Map<OutboxItem, string>();
+        for (const item of this.items) {
+            if (item.phase === 'queued' && item.isForChoice === true && why !== null)
+                refused.set(item, why);
             item.isForChoice = false;
+            item.hasWaited = true;
+        }
         this.sync();
-        return this.takeOut(back, isTaken ? 'conversation' : 'choice');
+        return this.takeOut(refused);
     }
-    /** A new conversation is asked for in the chat, and goes at once: what still waits here was written in the one that ends, and is taken out for its box. What's from before a reload waits for the owner anyway. */
-    moved(chatId: string): SentBack[] {
-        if (this.connection.kind !== 'ready')
-            return [];
-        this.leaving.set(chatId, this.conversation(chatId));
-        if (this.pausedAfterRestore)
-            return [];
-        return this.takeOut(this.items.filter(item => item.command.chatId === chatId && item.phase === 'queued'), 'conversation');
+    /** New is pressed in the chat, and Hatchling is asked at once: what still waits here was written before it, and is taken out for its box, with `why`. What's from before a reload waits for the owner anyway. The answer is put in `asked`. */
+    newAsked(chatId: string, why: string): {
+        readonly asked: NewAsked;
+        readonly back: SentBack[];
+    } {
+        const asked = this.conversations.ask(chatId);
+        const waiting = this.pausedAfterRestore ? [] : this.items.filter(item => item.command.chatId === chatId && item.phase === 'queued');
+        return { asked, back: this.takeOut(new Map(waiting.map(item => [item, why]))) };
     }
-    /** The new conversation asked for wasn't started: the chat's open one goes on. */
-    stayed(chatId: string): void { this.leaving.delete(chatId); }
-    /** Where the conversation the owner has asked to leave starts: null when there's none. */
-    left(chatId: string): string | null { return this.leaving.get(chatId) ?? null; }
-    /** The conversation a message sent now is for: null while that's not known, as when a new one is on its way. */
-    private sentIn(chatId: string): string | null {
-        const now = this.conversation(chatId);
-        return now === this.left(chatId) ? null : now;
-    }
-    /** Where the chat's open conversation starts: null while what was missed isn't in yet. */
-    private conversation(chatId: string): string | null { return this.port?.caughtUp?.() === false ? null : conversationOf(this.adapter.getSnapshot().messages, chatId); }
-    /** Whether `item` was written in another conversation than the open one, as far as that's known. */
-    private isElsewhere(item: OutboxItem): boolean {
-        const now = this.conversation(item.command.chatId);
-        return typeof item.conversation === 'string' && now !== null && item.conversation !== now;
-    }
-    private takeOut(back: readonly OutboxItem[], why: SentBack['why']): SentBack[] {
-        for (const item of back)
+    /** Takes `back` out of the outbox, each for its reason: by chat, in order. */
+    private takeOut(back: ReadonlyMap<OutboxItem, string>): SentBack[] {
+        for (const item of back.keys())
             this.items.splice(this.items.indexOf(item), 1);
-        if (back.length > 0)
+        if (back.size > 0)
             this.publish();
-        return [...new Set(back.map(item => item.command.chatId))].map(chatId => ({ chatId, why, ...boxed(back.filter(item => item.command.chatId === chatId)) }));
+        return [...new Set([...back.keys()].map(item => item.command.chatId))].map(chatId => {
+            const own = [...back].filter(([item]) => item.command.chatId === chatId);
+            return { chatId, why: [...new Set(own.map(([, why]) => why))].join(' Also: '), ...boxed(own.map(([item]) => item)) };
+        });
     }
     sync(): void { queueMicrotask(() => this.pump()); }
     retry(id: string): void {
@@ -238,8 +236,7 @@ export class ChatDelivery {
         if (!item || item.phase !== 'failed')
             return;
         item.phase = 'queued';
-        item.isForChoice = this.choosing();
-        item.conversation = this.sentIn(item.command.chatId);
+        this.sendNow(item);
         item.detail = '';
         item.generation++;
         this.publish();
@@ -375,9 +372,28 @@ export class ChatDelivery {
             if (this.active.has(chatId) || this.blockedReasonForDispatch(chatId))
                 continue;
             const next = this.items.find(item => item.command.chatId === chatId && item.phase !== 'accepted');
-            if (next?.phase === 'queued' && !this.waits(chatId))
+            if (next?.phase === 'queued' && !this.waits(chatId) && this.fits(next))
                 void this.dispatch(next);
         }
+    }
+    /** Whether `next`, up to be sent, still may be. One that waited and mayn't is back in its box, and so is what's behind it that mayn't either. */
+    private fits(next: OutboxItem): boolean {
+        const { chatId } = next.command;
+        const back = new Map<OutboxItem, string>();
+        for (const item of this.items) {
+            if (item.command.chatId !== chatId || item.phase !== 'queued' || item.hasWaited !== true || item.written === undefined)
+                continue;
+            const fit = this.conversations.fit(chatId, item.written);
+            if (fit === 'waits')
+                return false;
+            if (fit !== 'goes')
+                back.set(item, fit.why);
+        }
+        if (back.size === 0)
+            return true;
+        this.returned(this.takeOut(back));
+        this.sync();
+        return false;
     }
     private blockedReasonForDispatch(chatId: string): boolean {
         const chat = this.adapter.getSnapshot().chats.find(item => item.id === chatId);

@@ -375,36 +375,45 @@ test('whoever listens is told of the connection until they stop', async (t) => {
 });
 test('messages from before a reload, taken up while the model is being changed, are for that model too', async (t) => {
     const command = { type: 'chat.send', chatId: 'main', text: 'kept' };
-    const h = cleanup(t, harness({ recovery: { version: 1, drafts: [], outbox: [{ id: 'old', batchId: 'old', command, phase: 'queued', detail: '' }] } }));
+    const h = cleanup(t, harness({ recovery: { version: 1, drafts: [], outbox: [{ id: 'sent', batchId: 'sent', command, phase: 'sending', detail: '' }, { id: 'old', batchId: 'old', command, phase: 'queued', detail: '' }] } }));
     h.delivery.choosing = () => true;
     h.delivery.resumeRecovered();
     await tick();
     assert.deepEqual(h.calls, []);
     h.delivery.choosing = () => false;
-    assert.deepEqual(h.delivery.choiceEnded(false), [{ chatId: 'main', why: 'choice', text: 'kept', files: [] }]);
+    assert.deepEqual(h.delivery.choiceEnded('not taken'), [{ chatId: 'main', why: 'not taken', text: 'kept', files: [] }]);
     await tick();
-    assert.deepEqual([h.calls, h.delivery.count('main')], [[], 0]);
+    assert.deepEqual([h.calls, h.delivery.entries('main').map(item => item.id)], [[], ['sent']], 'one that may have arrived isn\'t put back');
 });
-test('a message that waits for a model is for the conversation it was sent in, as far as that is known', async (t) => {
+test('a message that waited goes only where the open conversation is known, and is the one it was sent in', async (t) => {
     const command = { type: 'chat.send', chatId: 'main', text: 'kept' };
-    for (const [isRestored, isKnown, isBack] of [[true, true, true], [false, true, true], [false, false, false]]) {
+    for (const [isRestored, isStarted, isAllIn, why] of [[true, true, true, /may be in another/u], [false, true, true, /may be in another/u], [true, false, true, null], [false, false, true, null], [false, false, false, /isn’t known which/u]]) {
         const h = cleanup(t, harness({ recovery: isRestored ? { version: 1, drafts: [], outbox: [{ id: 'old', batchId: 'old', command, phase: 'queued', detail: '' }] } : null }));
-        h.port.caughtUp = () => isKnown;
+        let isKnown = null;
+        h.port.isAllIn = () => isKnown;
+        const back = [];
+        h.delivery.returned = given => { back.push(...given); };
         h.delivery.choosing = () => true;
         if (isRestored) {
             // Kept from before a reload, it waits for the owner: a new conversation takes nothing out.
-            assert.deepEqual(h.delivery.moved('main'), []);
-            h.delivery.stayed('main');
+            const { asked, back: taken } = h.delivery.newAsked('main', 'moved');
+            assert.deepEqual(taken, []);
+            asked.answer = { ok: false, message: '' };
             h.delivery.resumeRecovered();
         }
         else
             h.delivery.enqueue('main', 'kept', []);
         await tick();
-        h.state.messages.push({ id: 'new-1', chatId: 'main', time: '', source: null, reaction: null, role: 'agent', kind: 'notice', text: 'New conversation. The agent is given nothing said before this.' });
-        h.port.caughtUp = () => true;
+        if (isStarted)
+            h.state.messages.push({ id: 'new-1', chatId: 'main', time: '', source: null, reaction: null, role: 'agent', kind: 'notice', text: 'New conversation. The agent is given nothing said before this.' });
         h.delivery.choosing = () => false;
-        assert.deepEqual(h.delivery.choiceEnded(true), isBack ? [{ chatId: 'main', why: 'conversation', text: 'kept', files: [] }] : []);
+        assert.deepEqual(h.delivery.choiceEnded(null), []);
         await tick();
-        assert.equal(h.calls.length, isBack ? 0 : 1);
+        assert.deepEqual([h.calls.length, back, h.delivery.count('main')], [0, [], 1], 'it waits until what was missed is in');
+        isKnown = isAllIn;
+        h.emit('ready');
+        await tick();
+        assert.deepEqual([h.calls.length, back.map(({ chatId, text }) => [chatId, text]), h.delivery.count('main')], why === null ? [1, [], 0] : [0, [['main', 'kept']], 0]);
+        assert.match(back[0]?.why ?? '', why ?? /^$/u);
     }
 });
