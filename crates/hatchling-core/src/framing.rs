@@ -18,7 +18,12 @@ use crate::Error;
 /// v46 retires the vault session (#1282): a cell asks for nothing in the
 /// vault, so `SessionRequest::Vault`, `SessionResponse::Vault`, `VaultOp`,
 /// `VaultResult` and `VaultAction` are gone, and a `vault` frame is an
-/// unknown kind that ends the session.
+/// unknown kind that ends the session. A browser stopped for want of memory
+/// is told as that (`BrowserFailure::OutOfMemory`, #1352). And the owner's
+/// app lists the hooks on hold (`ScheduleOp::ListHeldHooks`, answered
+/// `ScheduleResult::HeldHooks`), refused to a cell's session, and a schedule
+/// on hold with grants it lacks (`ScheduleSummary`'s `grants_not_shown`,
+/// #1293).
 /// v45 lets the owner mark a schedule they created to keep running while
 /// Hatchling is paused for their being away (`ScheduleOp::KeepRunning`,
 /// answered `ScheduleResult::KeepsRunning`, WO-070), and a listing says

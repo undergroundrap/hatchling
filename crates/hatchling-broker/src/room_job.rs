@@ -40,10 +40,13 @@ pub struct RoomRun {
     pub stdin: Vec<u8>,
     /// How long it may run, in seconds: [`JOB_DEFAULT_SECS`] when no
     /// limit is named, and never more than [`JOB_CEILING_SECS`]. A job
-    /// still running then is stopped.
+    /// still running then is stopped. Time spent waiting for a place in
+    /// the Room isn't counted.
     pub limit_secs: Option<u32>,
-    /// How long the caller waits for it to end, in seconds. A job still
-    /// running then is answered as running, and runs on to its limit.
+    /// How long the caller waits for it to have a place in the Room and
+    /// then to end, in seconds: never more than [`JOB_CEILING_SECS`]. A job
+    /// still running then is answered as running, and runs on to its
+    /// limit. One still without a place then is refused, and never starts.
     pub wait_secs: u32,
 }
 
@@ -71,7 +74,9 @@ pub(crate) struct Checked {
     pub(crate) dir: String,
     /// How long it may run.
     pub(crate) limit: Duration,
-    /// How long its caller waits: never longer than it may run.
+    /// How long its caller waits, for a place and then for its end. It may
+    /// be longer than the job may run, so a short job can wait its turn: at
+    /// its limit a job is stopped, and its caller hears then.
     pub(crate) wait: Duration,
 }
 
@@ -111,8 +116,18 @@ pub(crate) fn check(run: &RoomRun) -> Result<Checked, String> {
     Ok(Checked {
         dir,
         limit: Duration::from_secs(u64::from(limit)),
-        wait: Duration::from_secs(u64::from(run.wait_secs.min(limit))),
+        wait: Duration::from_secs(u64::from(run.wait_secs.min(JOB_CEILING_SECS))),
     })
+}
+
+/// The run that `job` is of: jobs of the same one share it.
+///
+/// The broker names each command itself, `<run>-<count>`, with a `<run>`
+/// of its own making for each session (`room_ops`). Nothing an agent says
+/// is in it, so no run can pass a job off as another's.
+pub(crate) fn of_run(job: &JobId) -> &str {
+    let name = job.as_str();
+    name.rsplit_once('-').map_or(name, |(run, _)| run)
 }
 
 /// Why the supervisor didn't start a job, in words for whoever asked.
@@ -144,7 +159,8 @@ pub enum RoomJobStopped {
 pub enum RoomJobState {
     /// It is running, and has been for this long.
     Running {
-        /// Milliseconds since it was asked for.
+        /// Milliseconds since it was asked for or, if it waited for a
+        /// place in the Room, since it had one.
         ran_ms: u64,
     },
     /// It ended.
@@ -153,8 +169,8 @@ pub enum RoomJobState {
         how: Ended,
         /// Why the spawner stopped it, if it did.
         stopped: Option<RoomJobStopped>,
-        /// Milliseconds from when it was asked for to when its end was
-        /// said, by the spawner's clock.
+        /// Milliseconds from when it was asked for, or had the place it
+        /// waited for, to when its end was said, by the spawner's clock.
         ran_ms: u64,
         /// What was kept of its standard output, as the supervisor says.
         stdout: Captured,
@@ -213,7 +229,7 @@ pub(crate) mod tests {
             Ok(Checked {
                 dir: String::from("/workspace"),
                 limit: Duration::from_secs(120),
-                wait: Duration::from_secs(120),
+                wait: Duration::from_secs(600),
             })
         );
         let own = RoomRun {
@@ -230,18 +246,38 @@ pub(crate) mod tests {
                 wait: Duration::from_secs(5),
             })
         );
-        // A caller never waits longer than the job may run.
+        // A caller may wait longer than the job may run, for a place first:
+        // not longer than the longest job.
         let short = RoomRun {
             limit_secs: Some(1),
             wait_secs: 30,
             ..plain.clone()
         };
-        assert_eq!(check(&short).unwrap().wait, Duration::from_secs(1));
+        assert_eq!(check(&short).unwrap().wait, Duration::from_secs(30));
+        let endless = RoomRun {
+            wait_secs: u32::MAX,
+            ..plain.clone()
+        };
+        assert_eq!(check(&endless).unwrap().wait, Duration::from_secs(600));
         let no_wait = RoomRun {
             wait_secs: 0,
             ..plain
         };
         assert_eq!(check(&no_wait).unwrap().wait, Duration::ZERO);
+    }
+
+    /// Jobs are of the same run when all before their count is the same.
+    #[test]
+    fn a_jobs_name_says_which_run_it_is_of() {
+        for (name, run) in [
+            ("j12ab34cd-1", "j12ab34cd"),
+            ("j12ab34cd-10", "j12ab34cd"),
+            ("j12ab34ce-1", "j12ab34ce"),
+            ("a-b-3", "a-b"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(of_run(&job(name)), run);
+        }
     }
 
     #[test]

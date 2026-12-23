@@ -176,6 +176,7 @@ impl BrowserLauncher {
         let (channel, theirs) = UnixStream::pair()
             .map_err(|error| format!("cannot make the handoff channel: {error}"))?;
         let helper = Helper::start(&self.spawner, &spec, run_dir.path(), theirs)?;
+        let kills = kills.of_cell(helper.group(group.as_ref()));
         let deadline = Instant::now() + HANDOFF_TIMEOUT;
         let connection = match receive_connection(&channel) {
             Ok(connection) => connection,
@@ -240,9 +241,13 @@ impl BrowserCell {
             .map_err(|reason| self.helper.ended_saying(&reason))
     }
 
-    /// Whether the kernel has stopped a cell's program for want of memory
-    /// since the browser last showed its page (#1352). Never of one past its
-    /// lifetime: that's why it answers no more.
+    /// Whether the kernel has stopped a program of the cell's for want of
+    /// memory since the browser last showed its page (#1352), or, while the
+    /// browser goes on, since it was last told to open one: that page
+    /// doesn't suffer from what became of the one before. For a browser
+    /// that's gone whole, with its group, it's whether a program of any cell
+    /// was ([`MemoryKills`]). Never of one past its lifetime: that's why it
+    /// answers no more.
     #[must_use]
     pub fn ran_out_of_memory(&self) -> bool {
         self.commands.ran_out_of_memory()
@@ -273,17 +278,23 @@ struct Commands {
     connection: UnixStream,
     deadline: Instant,
     broken: bool,
-    /// The cells' programs stopped for want of memory, since it last showed
+    /// Whether the browser is gone: `broken`, or its controller said so.
+    ended: bool,
+    /// The cell's programs stopped for want of memory, since it last showed
     /// its page.
     kills: MemoryKills,
+    /// The same, since it was last told to open a page if that's later.
+    page_kills: MemoryKills,
 }
 
 impl Commands {
-    const fn new(connection: UnixStream, deadline: Instant, kills: MemoryKills) -> Self {
+    fn new(connection: UnixStream, deadline: Instant, kills: MemoryKills) -> Self {
         Self {
             connection,
             deadline,
             broken: false,
+            ended: false,
+            page_kills: kills.clone(),
             kills,
         }
     }
@@ -296,7 +307,13 @@ impl Commands {
 
     /// As [`BrowserCell::ran_out_of_memory`].
     fn ran_out_of_memory(&self) -> bool {
-        !self.past_lifetime() && self.kills.more()
+        if self.past_lifetime() {
+            false
+        } else if self.ended {
+            self.kills.more_of_its_own(self.broken)
+        } else {
+            self.page_kills.more_of_its_own(false)
+        }
     }
 
     /// As [`BrowserCell::command`].
@@ -304,12 +321,20 @@ impl Commands {
         if self.broken {
             return Err(String::from("the browser cell takes no more commands"));
         }
+        if matches!(command, BrowserCommand::Open { .. }) {
+            self.page_kills.again();
+        }
         let exchanged = if self.past_lifetime() {
             Err(String::from("the browser cell is past its lifetime"))
         } else {
             exchange(&self.connection, command)
         };
         self.broken = exchanged.is_err();
+        self.ended = match &exchanged {
+            Ok(BrowserReply::Failed { failure }) => crate::browser_ops::ends(*failure),
+            Ok(_) => false,
+            Err(_) => true,
+        };
         // Only the page itself says that it's still there: cookies are read
         // without it.
         if matches!(
@@ -317,6 +342,7 @@ impl Commands {
             Ok(BrowserReply::Page { .. } | BrowserReply::Frame { .. })
         ) {
             self.kills.again();
+            self.page_kills = self.kills.clone();
         }
         exchanged
     }
@@ -441,6 +467,17 @@ impl Helper {
             kept
         }));
         Self { process, errors }
+    }
+
+    /// The cgroup of its cell's own: `held`, if the broker made it, or the
+    /// one the spawner did.
+    pub(crate) fn group(
+        &self,
+        held: Option<&hatchling_sys::cgroup::CellCgroup>,
+    ) -> Option<PathBuf> {
+        held.map(hatchling_sys::cgroup::CellCgroup::path)
+            .or_else(|| self.process.group())
+            .map(Path::to_path_buf)
     }
 
     /// `reason`, with what the helper said, once it's killed and reaped.
@@ -585,6 +622,7 @@ fn hand_over(channel: &UnixStream, end: Option<UnixStream>, what: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hatchling_core::browser::BrowserFailure;
 
     /// What the helper refuses, before it takes anything or spawns.
     fn refusal(spec: Option<&str>) -> String {
@@ -897,25 +935,30 @@ mod tests {
         );
     }
 
-    /// What a browser is taken to have run out of memory by: a cell's
-    /// program stopped for that since its page was last seen, whatever else
-    /// it answered (#1352).
+    /// What a browser is taken to have run out of memory by: a program of its
+    /// own cell stopped for that since its page was last seen, whatever else
+    /// it answered (#1352). Another cell's says nothing of it.
     #[test]
     fn a_program_stopped_for_memory_since_the_page_was_seen_is_why_it_failed() {
         let run_dir = RunDir::create().unwrap();
         let parent = run_dir.path().to_path_buf();
         let cells = hatchling_sys::cgroup::together(&parent);
-        std::fs::create_dir(&cells).unwrap();
-        let count = |kills: u32| {
+        let own = cells.join("cell-1");
+        std::fs::create_dir_all(&own).unwrap();
+        let count_in = |group: &Path, kills: u32| {
             let events = format!("oom_kill {kills}\n");
-            std::fs::write(cells.join("memory.events"), events).unwrap();
+            std::fs::write(group.join("memory.events"), events).unwrap();
         };
+        let count = |kills: u32| count_in(&own, kills);
         let jar = serde_json::to_vec(&BrowserReply::CookiesSet).unwrap();
         let (ours, theirs) = UnixStream::pair().unwrap();
         let peer = controller(theirs, vec![snapshot_reply(), jar, snapshot_reply()]);
         let wait = Instant::now() + Duration::from_secs(60);
-        let mut commands = Commands::new(ours, wait, MemoryKills::now(Some(parent)));
+        let kills = MemoryKills::now(Some(parent)).of_cell(Some(own.clone()));
+        let mut commands = Commands::new(ours, wait, kills);
         assert!(!commands.ran_out_of_memory());
+        count_in(&cells, 7);
+        assert!(!commands.ran_out_of_memory(), "another cell's");
         count(1);
         assert!(commands.ran_out_of_memory(), "stopped, and not seen since");
         commands.send(&BrowserCommand::Snapshot).unwrap();
@@ -931,8 +974,58 @@ mod tests {
         count(3);
         assert!(commands.send(&BrowserCommand::Snapshot).is_err());
         assert!(commands.ran_out_of_memory(), "it failed, and that's why");
+        // Gone whole, with its group, it's told by the count for them all.
+        std::fs::remove_dir_all(&own).unwrap();
+        assert!(!commands.ran_out_of_memory(), "none since its page");
+        count_in(&cells, 8);
+        assert!(commands.ran_out_of_memory(), "one was, somewhere");
+        commands.broken = false;
+        assert!(!commands.ran_out_of_memory(), "its controller lives on");
+        commands.broken = true;
         commands.deadline = Instant::now();
         assert!(!commands.ran_out_of_memory(), "its time was up");
+        drop(commands);
+        peer.join().unwrap();
+    }
+
+    /// A page being opened doesn't suffer from what became of the one before
+    /// it, so a program stopped before that isn't why it failed. One stopped
+    /// meanwhile is, and so is either if the browser itself is gone (#1352).
+    #[test]
+    fn a_program_stopped_before_a_page_was_opened_is_not_why_that_failed() {
+        let run_dir = RunDir::create().unwrap();
+        let parent = run_dir.path().to_path_buf();
+        let own = hatchling_sys::cgroup::together(&parent).join("cell-1");
+        std::fs::create_dir_all(&own).unwrap();
+        let count = {
+            let own = own.clone();
+            move |kills: u32| {
+                std::fs::write(own.join("memory.events"), format!("oom_kill {kills}\n")).unwrap();
+            }
+        };
+        count(0);
+        let failed = |failure| serde_json::to_vec(&BrowserReply::Failed { failure }).unwrap();
+        let slow = failed(BrowserFailure::Timeout);
+        let gone = failed(BrowserFailure::BrowserGone);
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let peer = controller(theirs, vec![slow.clone(), slow, gone]);
+        let wait = Instant::now() + Duration::from_secs(60);
+        let kills = MemoryKills::now(Some(parent)).of_cell(Some(own));
+        let mut commands = Commands::new(ours, wait, kills);
+        let open = BrowserCommand::Open {
+            url: String::from("https://slow.example/"),
+        };
+        count(1);
+        assert!(commands.ran_out_of_memory(), "the page there was");
+        commands.send(&open).unwrap();
+        assert!(!commands.ran_out_of_memory(), "the site was slow");
+        count(2);
+        assert!(commands.ran_out_of_memory(), "stopped as it opened");
+        commands.send(&open).unwrap();
+        assert!(!commands.ran_out_of_memory());
+        // No page was shown since: the browser's own end is put down to it.
+        commands.send(&open).unwrap();
+        assert!(commands.ran_out_of_memory(), "the browser is gone");
         drop(commands);
         peer.join().unwrap();
     }
@@ -942,16 +1035,17 @@ mod tests {
     fn a_browser_cell_says_whether_memory_ran_out() {
         let run_dir = RunDir::create().unwrap();
         let parent = run_dir.path().to_path_buf();
-        let cells = hatchling_sys::cgroup::together(&parent);
-        std::fs::create_dir(&cells).unwrap();
+        let own = hatchling_sys::cgroup::together(&parent).join("cell-1");
+        std::fs::create_dir_all(&own).unwrap();
         let (launcher, dir) = launcher("memory", None, "/nonexistent-group");
         let (ours, _theirs) = UnixStream::pair().unwrap();
         let (_channel, handed) = UnixStream::pair().unwrap();
         // Any program stands for the helper: nothing is asked of it.
         let helper = Helper::start(Path::new("/bin/true"), "{}", run_dir.path(), handed).unwrap();
         let wait = Instant::now() + Duration::from_secs(60);
+        let kills = MemoryKills::now(Some(parent)).of_cell(Some(own.clone()));
         let cell = BrowserCell {
-            commands: Commands::new(ours, wait, MemoryKills::now(Some(parent))),
+            commands: Commands::new(ours, wait, kills),
             proxy: None,
             helper,
             _group: None,
@@ -965,7 +1059,7 @@ mod tests {
         };
         let asked: &dyn crate::browser_ops::Browser = &cell;
         assert!(!cell.ran_out_of_memory() && !asked.ran_out_of_memory());
-        std::fs::write(cells.join("memory.events"), "oom_kill 1\n").unwrap();
+        std::fs::write(own.join("memory.events"), "oom_kill 1\n").unwrap();
         assert!(cell.ran_out_of_memory() && asked.ran_out_of_memory());
         std::fs::remove_dir_all(dir).unwrap();
     }

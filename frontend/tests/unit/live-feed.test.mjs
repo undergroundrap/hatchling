@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FEED_PAGE, LiveFeed, feedGrants, localDateTime, postOf, setupOf } from '../../dist/app/adapters/live/feed.js';
+import { isUntitled } from '../../dist/app/session/feed.js';
 const ZONE = 'America/New_York';
 const MODEL = { grant: 'egress', destination: 'localhost:11434' };
 const LOCAL = { grant: 'channel-send', channel: 'local' };
@@ -76,6 +77,7 @@ test('a kept post reads as a title and a post, the first line the title', () => 
     assert.equal(postOf(kept('p', '## title:  Morning Note\nBody')).title, 'Morning Note');
     // One line is the post, under a plain title.
     assert.deepEqual([postOf(kept('p', '  Just this.  ')).title, postOf(kept('p', 'Just this.')).body], ['Your post', 'Just this.']);
+    assert.deepEqual(['Just this.', 'Your post\n\nMore.'].map(text => isUntitled(postOf(kept('p', text)))), [true, false], 'the app’s name for it isn’t its title');
     assert.equal(postOf(kept('p', 'x', 'not a time')).date, 'Undated');
     assert.notEqual(postOf(kept('p', 'x')).date, 'Undated');
 });

@@ -1025,7 +1025,7 @@ impl<R: Run> Dispatcher<R> {
             let unfinished = active
                 .ended
                 .as_ref()
-                .is_some_and(|outcome| stopped(outcome) || paused(outcome));
+                .is_some_and(|outcome| outcome.stopped_for_a_secret() || paused(outcome));
             if active.kind == Kind::Schedule && !unfinished {
                 events.push(HookSource::ScheduleRunFinished {
                     schedule_id: id.clone(),
@@ -1061,7 +1061,7 @@ impl<R: Run> Dispatcher<R> {
             if active.kind == Kind::Hook {
                 // Held before it's told, and kept in memory until it is: a
                 // hook not held yet would fire on its next event.
-                if stopped(&outcome) {
+                if outcome.stopped_for_a_secret() {
                     if let Err(error) = services.store.hold_hook(&id) {
                         tracing::error!(hook = %id, %error, "a stopped run's hook not held yet: kept, and tried again");
                         continue;
@@ -1156,7 +1156,7 @@ impl<R: Run> Dispatcher<R> {
                 told.insert(id.clone(), *due);
             }
             let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
-            if stopped(outcome) {
+            if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
                     Ok(true) => {
                         tracing::warn!(schedule = %id, "its run was stopped for a secret: kept, and held until the owner resolves or retries it");
@@ -1249,14 +1249,8 @@ impl<R: Run> Dispatcher<R> {
         // A one-shot has no fire after its own, and is exhausted.
         let next = timing.next_after(now).map(Timestamp::as_second);
         let revision = schedule.ledger.revision;
-        let held = matches!(
-            schedule.ledger.occurrence,
-            Some(Occurrence {
-                state: OccurrenceState::Unknown { .. } | OccurrenceState::Stopped { .. },
-                ..
-            })
-        );
-        if held {
+        let last = schedule.ledger.occurrence.as_ref();
+        if last.is_some_and(|fire| fire.state.is_held()) {
             tracing::warn!(schedule = %id, "its last fire's outcome is unknown, or its run was stopped for a secret: this fire is held until the owner resolves or retries it");
             if let Err(error) = services
                 .store
@@ -1571,17 +1565,6 @@ const fn paused(outcome: &Outcome) -> bool {
     )
 }
 
-/// Whether `outcome` is a run stopped for trying to send a secret.
-const fn stopped(outcome: &Outcome) -> bool {
-    matches!(
-        outcome,
-        Outcome::Failed {
-            ending: Some(Ending::Stopped(_)),
-            ..
-        }
-    )
-}
-
 /// Keeps a stopped run's result, `parked`, for the owner, then holds its
 /// fire of `id` due at `due` ([`OccurrenceState::Stopped`]): only the owner
 /// resolves it, so its schedule doesn't fire again, and a one-shot stays
@@ -1621,7 +1604,7 @@ fn tell_failed<S, L, D: Delivery>(
     };
     // A run stopped for a secret is told of whatever it could post: it
     // isn't the run's words, and the owner has to hear of it.
-    if !services.held.contains(&send) && !stopped(outcome) {
+    if !services.held.contains(&send) && !outcome.stopped_for_a_secret() {
         return false;
     }
     let notice = FailureNotice {

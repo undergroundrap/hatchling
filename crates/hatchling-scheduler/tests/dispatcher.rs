@@ -2134,6 +2134,39 @@ fn a_stopped_run_holds_its_schedule_until_the_owner_resolves_it() {
     );
 }
 
+/// While a stopped run's result can't be kept, as the place for them is
+/// full, its schedule is held all the same: the hours go by, and it isn't
+/// said to be refused. Once there's room it's kept, and still held.
+#[test]
+fn a_stopped_run_holds_its_schedule_while_its_result_waits_to_be_kept() {
+    let mut world = World::new();
+    schedule(
+        &world.store,
+        "stopped",
+        cron("0 * * * *", "UTC"),
+        "2026-09-21T12:00:00Z",
+    );
+    assert_eq!(world.tick("2026-09-21T13:00:00Z").launched.len(), 1);
+    *world.store.full.borrow_mut() = true;
+    world.launcher.run(0).stop();
+    let report = world.tick("2026-09-21T13:01:00Z");
+    assert!(report.parked.is_empty(), "there was no room");
+    let state = |world: &World| fire_of(world, "stopped").map(|fire| fire.state);
+    let ended = state(&world).unwrap();
+    assert!(matches!(ended, OccurrenceState::Finished { .. }));
+    assert!(ended.is_held());
+    for hour in ["14", "15"] {
+        let report = world.tick(&format!("2026-09-21T{hour}:00:00Z"));
+        assert_eq!(report.held, ["stopped"], "at {hour}:00");
+        assert!(report.refused.is_empty() && report.launched.is_empty());
+    }
+    *world.store.full.borrow_mut() = false;
+    let report = world.tick("2026-09-21T15:01:00Z");
+    assert_eq!(report.parked, ["stopped"]);
+    let stopped = OccurrenceState::Stopped { started: true };
+    assert_eq!(state(&world), Some(stopped));
+}
+
 /// A one-shot, a follow-up among them, whose run was stopped isn't removed
 /// with its fire: it stays, held, for the owner to see, run again or
 /// resolve. Another one-shot's failure is resolved and removed.

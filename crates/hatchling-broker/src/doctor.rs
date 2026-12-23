@@ -1019,7 +1019,7 @@ fn held_there(
     if read_only(&dir) {
         return Finding::Waits {
             what: String::from(
-                "none of your schedules runs: the disk Hatchling saves to is read-only",
+                "none of your schedules runs, and what starts on an event may not either: the disk Hatchling saves to is read-only",
             ),
             fix: String::from(
                 "Mount it to write again. One that turned read-only by itself may be failing: the system's log says why (journalctl -k)",
@@ -1032,12 +1032,29 @@ fn held_there(
 /// What doctor says of `waiting`, how much does, or why that isn't known.
 fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
     match waiting {
+        Ok(count) if count.stuck && count.hooks_unread => Finding::Waits {
+            what: String::from(
+                "none of your schedules runs, and nothing that starts on an event does: Hatchling can't read them, or can't save to them",
+            ),
+            fix: String::from(
+                "The service's log says why, for each (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which, and `hatchling-broker schedule remove <id>`, run as yourself, removes it alone. If the log names none, and you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. If Hatchling doesn't start, the log says what to do first",
+            ),
+        },
         Ok(count) if count.stuck => Finding::Waits {
             what: String::from(
-                "none of your schedules runs: Hatchling can't read them, or can't save to them",
+                "none of your schedules runs, and what starts on an event may not either: Hatchling can't read them, or can't save to them",
             ),
             fix: String::from(
                 "The service's log says why (journalctl -u hatchling). A full or read-only disk: make room, or mount it to write. A damaged record: the log says which schedule and the command that removes it alone, for you to run as yourself. If Hatchling doesn't start, the log says what to do first",
+            ),
+        },
+        Ok(count) if count.hooks_unread => Finding::Waits {
+            what: format!(
+                "nothing that starts on an event runs: Hatchling can't read what's set to. Besides that, {} on hold, and {} can't run yet",
+                count.held, count.left
+            ),
+            fix: String::from(
+                "The service's log says which and why (journalctl -u hatchling). A damaged record doesn't mend itself: `hatchling-broker schedule remove <id>`, run as yourself, removes it alone. If the log names none, and you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. What's on hold is on the Schedule tab in the app, and in `hatchling-broker schedule list`, run as yourself",
             ),
         },
         Ok(count) if count.left > 0 => Finding::Waits {
@@ -1060,7 +1077,7 @@ fn held_said(waiting: std::io::Result<crate::held_notice::Count>) -> Finding {
         Ok(count) => Finding::Waits {
             what: format!("{} on hold: not running until you look", count.held),
             fix: String::from(
-                "Open the Schedule tab in the app: Needs you says why, and you can run each again or mark it resolved. Without the app, `hatchling-broker schedule list`, run as yourself, names them and says how",
+                "Open the Schedule tab in the app: Needs you says why, and what you can do about each. Without the app, `hatchling-broker schedule list`, run as yourself, names them and says how",
             ),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -2865,6 +2882,34 @@ mod tests {
             held,
             stuck,
             left: 0,
+            hooks_unread: false,
+        }
+    }
+
+    /// Hooks that can't be read are said, whatever else waits: none starts,
+    /// and nothing else would say so (#1293).
+    #[test]
+    fn held_hooks_that_cannot_be_read_are_said() {
+        for (held, left) in [(0, 0), (2, 0), (2, 1)] {
+            let mut waiting = count(held, false);
+            waiting.left = left;
+            waiting.hooks_unread = true;
+            let Finding::Waits { what, fix } = held_said(Ok(waiting)) else {
+                unreachable!("none starts");
+            };
+            assert!(
+                what.starts_with("nothing that starts on an event runs: "),
+                "{what}"
+            );
+            let rest = format!(" {held} on hold, and {left} can't run yet");
+            assert!(what.ends_with(&rest), "{what}");
+            assert!(fix.contains("journalctl -u hatchling"), "{fix}");
+            waiting.stuck = true;
+            let Finding::Waits { what, .. } = held_said(Ok(waiting)) else {
+                unreachable!("none runs");
+            };
+            let both = "none of your schedules runs, and nothing that starts on an event does: ";
+            assert!(what.starts_with(both), "{what}");
         }
     }
 
@@ -2894,7 +2939,7 @@ mod tests {
         };
         assert_eq!(
             what,
-            "none of your schedules runs: Hatchling can't read them, or can't save to them"
+            "none of your schedules runs, and what starts on an event may not either: Hatchling can't read them, or can't save to them"
         );
         for (kind, said) in [
             (std::io::ErrorKind::NotFound, "a minute after it starts"),
@@ -2928,6 +2973,8 @@ mod tests {
             unreachable!("none runs");
         };
         assert!(what.contains("read-only"), "{what}");
+        let events = "and what starts on an event may not either";
+        assert!(what.contains(events), "{what}");
         let unseen = |_: &Path| hatchling_sys::is_read_only(&dir.join("none"));
         assert_eq!(
             held_there(&|_| Some(root.clone()), &unseen),

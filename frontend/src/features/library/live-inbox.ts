@@ -7,6 +7,7 @@ import type { InboxEntry, InboxPort, InboxState } from '../../session/inbox.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState } from '../../components/ui.js';
+import type { SearchResult } from '../search/search-model.js';
 import { isInboxName, sizeWords } from '../../session/inbox.js';
 import { removeFile } from '../chat/file-in.js';
 import { extensionLabel } from '../chat/message-actions.js';
@@ -28,6 +29,25 @@ export function inboxSummary(port: InboxPort): string {
     if (files.length === 0)
         return 'No files.';
     return `${files.length === 1 ? '1 file' : `${files.length} files`}, ${sizeWords(files.reduce((all, file) => all + file.bytes, 0))}.`;
+}
+/** What the search looks through of the files the owner gave the agent: none until they're listed. */
+export function inboxResults(port: InboxPort | undefined): SearchResult[] {
+    const state = port?.current();
+    return state?.kind !== 'read' ? [] : inboxFiles(state).map(file => ({
+        id: file.name, kind: 'inbox', title: file.name, time: 'Library',
+        preview: `You gave the agent this file, ${sizeWords(file.bytes)}`, icon: 'file',
+    }));
+}
+/** Takes the owner to the file `name` on the Library page of what they gave the agent: nothing opens one, so the keyboard goes to its card's menu. */
+export function showInboxFile(ctx: AppContext, name: string): void {
+    ctx.navigate('library', 'inbox');
+    const card = [...document.querySelectorAll<HTMLElement>('[data-inbox]')].find(each => each.dataset['inbox'] === name);
+    if (card === undefined) {
+        ctx.toast('It isn’t in the agent’s inbox any more.', true);
+        return;
+    }
+    card.scrollIntoView({ block: 'center' });
+    card.querySelector('summary')?.focus({ preventScroll: true });
 }
 function fileCard(ctx: AppContext, port: InboxPort, file: InboxEntry): HTMLElement {
     const badge = extensionLabel(file.name) ?? 'FILE';

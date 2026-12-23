@@ -360,9 +360,10 @@ pub enum OccurrenceState {
         /// Whether its run had been started.
         started: bool,
     },
-    /// Held because a run was stopped for trying to send a secret Hatchling
-    /// keeps: this fire's own run, its result kept for the owner, or, for a
-    /// follow-up not yet run, the run that asked for it. A schedule fires
+    /// Held because a run was stopped: this fire's own, for trying to send a
+    /// secret Hatchling keeps, its result kept for the owner, or, for a
+    /// follow-up not yet run, the run that asked for it, whatever stopped it
+    /// (a secret, the owner, or their pause). A schedule fires
     /// again on its own, and each fire is another run of tries, so it's
     /// never run again on its own: as with [`Self::Unknown`], it holds its
     /// schedule until the owner marks it resolved or retries it.
@@ -371,6 +372,21 @@ pub enum OccurrenceState {
         /// a follow-up held before it ran, for the run that asked for it.
         started: bool,
     },
+}
+
+impl OccurrenceState {
+    /// Whether it holds its schedule until the owner resolves or retries it:
+    /// of unknown outcome, or stopped. One whose run was stopped for a secret
+    /// does from its end on: its result may wait a while to be kept, and
+    /// until then it's still [`Self::Finished`].
+    #[must_use]
+    pub const fn is_held(&self) -> bool {
+        match self {
+            Self::Unknown { .. } | Self::Stopped { .. } => true,
+            Self::Finished { outcome } => outcome.stopped_for_a_secret(),
+            Self::Claimed | Self::Running => false,
+        }
+    }
 }
 
 /// What a fire's run came to.
@@ -401,6 +417,20 @@ pub enum Outcome {
         /// Why.
         reason: String,
     },
+}
+
+impl Outcome {
+    /// Whether it's a run stopped for trying to send a secret.
+    #[must_use]
+    pub const fn stopped_for_a_secret(&self) -> bool {
+        matches!(
+            self,
+            Self::Failed {
+                ending: Some(crate::dispatcher::Ending::Stopped(_)),
+                ..
+            }
+        )
+    }
 }
 
 /// A create, validated against the creator's grants at `now`: the
@@ -602,6 +632,8 @@ pub fn effective_grants(
 
 #[cfg(test)]
 mod tests {
+    use crate::dispatcher::{Ending, SentTo};
+
     #[test]
     fn an_instant_is_read_on_a_zones_clock() {
         // 1_790_000_000 is 2026-09-21 14:13:20 UTC.
@@ -615,6 +647,29 @@ mod tests {
         );
         assert_eq!(local_time(1_790_000_000, "Mars/Olympus"), None);
         assert_eq!(local_time(i64::MAX, "UTC"), None);
+    }
+
+    /// What waits for the owner holds its schedule, and nothing else does:
+    /// one that's going on, or that ended on its own, well or not.
+    #[test]
+    fn only_what_waits_for_the_owner_holds_its_schedule() {
+        let ended = |ending| OccurrenceState::Finished {
+            outcome: Outcome::Failed {
+                reason: String::from("it ended"),
+                ending,
+            },
+        };
+        let sent = Ending::Stopped(SentTo::Website);
+        for (state, held) in [
+            (OccurrenceState::Claimed, false),
+            (OccurrenceState::Running, false),
+            (ended(None), false),
+            (ended(Some(Ending::TimedOut)), false),
+            (ended(Some(sent)), true),
+            (OccurrenceState::Stopped { started: false }, true),
+        ] {
+            assert_eq!(state.is_held(), held, "{state:?}");
+        }
     }
 
     /// Today and tomorrow are days on the zone's own calendar: the date
