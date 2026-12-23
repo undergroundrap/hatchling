@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use hatchling_core::unrun;
 
 use crate::flaky::Flaky;
+use crate::quick::Quick;
 use crate::try_breaks::is_test;
 
 /// How many files are named.
@@ -22,6 +23,8 @@ pub struct Unrun {
     left: Mutex<Left>,
     /// The tests that came out both ways with no change between (#1381).
     pub flaky: Flaky,
+    /// What nothing short has tried yet (#1391).
+    pub quick: Quick,
 }
 
 /// What is left to do before an answer.
@@ -32,7 +35,7 @@ struct Left {
 }
 
 /// The first of `files`, by name, and how many more there are.
-fn named(files: &[String], more: bool) -> Option<String> {
+pub(crate) fn named(files: &[String], more: bool) -> Option<String> {
     let first: Vec<&str> = files.iter().take(MOST).map(String::as_str).collect();
     let first = first.join(", ");
     match files.len().saturating_sub(MOST) {
@@ -53,6 +56,7 @@ impl Unrun {
                 untried: Vec::new(),
             }),
             flaky: Flaky::new(),
+            quick: Quick::new(),
         }
     }
 
@@ -62,6 +66,7 @@ impl Unrun {
 
     /// Notes that the file at `path` was changed.
     pub fn changed(&self, path: &str) {
+        self.quick.changed(path);
         let mut left = self.lock();
         left.unrun.changed(path);
         let tests = is_test(path);
