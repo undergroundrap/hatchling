@@ -21,8 +21,8 @@ class FakeElement extends FakeNode {
 }
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data) };
-const online = { onLine: true };
-Object.defineProperty(globalThis, 'navigator', { value: online, configurable: true });
+// No internet: Hatchling is on the same computer, so it makes no difference (#1417).
+Object.defineProperty(globalThis, 'navigator', { value: { onLine: false }, configurable: true });
 const { connectionBanner } = await import('../../dist/app/features/chat/reliability-ui.js');
 /** All the text under `node`. */
 function text(node) {
@@ -40,7 +40,6 @@ function banner(connection) {
     return { node: connectionBanner(ctx), asked };
 }
 test('while the app is still connecting, the owner can press Check connection to try again', () => {
-    online.onLine = true;
     for (const kind of ['reconnecting', 'restarting', 'offline', 'unavailable', 'locked', 'sign-in-required']) {
         const { node, asked } = banner({ kind, detail: 'Hatchling didn’t answer the app, so it’s trying again.' });
         const [button] = all(node, 'button');
@@ -51,12 +50,6 @@ test('while the app is still connecting, the owner can press Check connection to
     const { node } = banner({ kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' });
     assert.match(text(node), /Check connection/);
     assert.match(text(node), /didn’t answer the app/, 'it says what it is waiting for');
-});
-test('with the browser offline, there is nothing to try yet', () => {
-    online.onLine = false;
-    const { node } = banner({ kind: 'reconnecting', detail: 'Connecting to Hatchling…' });
-    assert.equal(all(node, 'button')[0].getAttribute('disabled'), '');
-    online.onLine = true;
 });
 test('connected: no banner', () => {
     assert.equal(banner({ kind: 'ready', detail: '' }).node, null);

@@ -15,7 +15,8 @@ import { messageActions, nativeAttachment } from './message-actions.js';
 import { floatingAgent, offersAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
 import { callButton } from './call.js';
-import { fileSendRows, giveFile, offersFiles } from './file-in.js';
+import { addFiles, fewEnough, fileTray, givenFileCard, offersFiles, pickFiles, wordlessNote } from './file-in.js';
+import { takeDrops } from './file-drop.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
 import { messageWords } from './code-block.js';
 import type { AppContext } from '../../app/context.js';
@@ -48,6 +49,10 @@ export function renderChat(ctx: AppContext): HTMLElement {
     if (call)
         header.append(call);
     const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}` }, header, h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
+    if (chat.channelId === null && offersFiles(ctx)) {
+        const isLive = ctx.state.mode === 'live';
+        takeDrops(view, isLive ? 'Drop files here to give them to Hatchling' : 'Drop files here to attach them', files => isLive ? addFiles(ctx, chat.id, files) : importFiles(ctx, chat.id, files), () => ctx.toast('A folder can’t be added. Choose the files in it, or put it in an archive first.', true));
+    }
     // On a call the picture is the call's own.
     if (offersAgent(ctx) && ctx.call?.current().kind !== 'on')
         view.append(floatingAgent(ctx));
@@ -64,7 +69,9 @@ export function answered(messages: readonly Pick<Message, 'id' | 'role'>[], id: 
     return messages.slice(messages.findIndex(item => item.id === id) + 1).some(item => item.role === 'agent');
 }
 function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement {
-    const user = message.role === 'user';
+    const given = message.kind === 'notice' ? givenFileCard(ctx, message) : null;
+    // The owner gave it: it's on their side, as a message of theirs is.
+    const user = message.role === 'user' || given !== null;
     // The one the owner was brought to keeps its mark, and the keyboard, as it's drawn again.
     const isShown = ctx.ui.shownMessage === message.id;
     const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}${isShown ? ' is-result' : ''}`, 'data-message-id': message.id, tabindex: isShown ? -1 : null });
@@ -74,7 +81,9 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
     const nextMessage = chatMessages[chatMessages.findIndex(item => item.id === message.id) + 1];
     if (user && nextMessage?.kind === 'browser')
         root.append(h('time', { class: 'browser-message-time' }, message.time));
-    if (message.kind === 'browser') {
+    if (given !== null)
+        root.append(given);
+    else if (message.kind === 'browser') {
         const task = ctx.state.browserTasks.find(item => item.id === message.taskId);
         if (task)
             root.append(browserMessageCard(ctx, task));
@@ -191,12 +200,22 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         ctx.saveComposer();
         updateComposer();
     });
+    /** Whether there are files to give with the message, and where they are once it's sent. */
+    const hasGiven = (): boolean => ctx.tray?.hasFiles(ctx.ui.chatId) === true;
+    const isGoing = ctx.tray?.holdsBox(ctx.ui.chatId) === true;
+    input.readOnly = isGoing;
     const send = async (): Promise<void> => {
         const chatId = ctx.ui.chatId;
         const text = ctx.ui.draft.trim();
         const attachments = [...ctx.ui.attachmentNames];
-        if ((!text && attachments.length === 0) || ctx.delivery.blockedReason(chatId) || ctx.ui.preparingChats.has(chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chatId && item.phase === 'reading'))
+        if ((!text && attachments.length === 0 && !hasGiven()) || ctx.delivery.blockedReason(chatId) || ctx.ui.preparingChats.has(chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chatId && item.phase === 'reading'))
             return;
+        // Files to give go first, and the message once they're in: it stays here till then.
+        if (ctx.tray?.send(chatId, text)) {
+            ctx.render();
+            document.getElementById('message-input')?.focus({ preventScroll: true });
+            return;
+        }
         ctx.ui.preparingChats.add(chatId);
         updateComposer();
         let avatarAccent: string | undefined;
@@ -238,7 +257,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         }
     });
     // Live, a file goes to the agent's own computer, in the main chat alone.
-    const attach = ctx.state.mode === 'live' ? iconButton('plus', 'Give Hatchling a file', () => giveFile(ctx), 'give-file-button') : menu('Add attachments or voice', [
+    const attach = ctx.state.mode === 'live' ? iconButton('plus', 'Give Hatchling files', () => pickFiles(ctx), 'give-file-button') : menu('Add attachments or voice', [
         { label: 'Add a photo', icon: 'image', action: () => chooseFile(ctx, true) },
         { label: 'Attach a file', icon: 'paperclip', action: () => chooseFile(ctx, false) },
         { label: 'Voice note preview', icon: 'audio', action: () => openVoice(ctx, 'note') },
@@ -255,16 +274,21 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     const working = turnAction(ctx.state.mode, ctx.state.turn) === 'stop';
     const stopButton = h('button', { class: 'stop-button glyph-only', id: 'stop-turn', 'data-focus-next': 'message-input main', type: 'button', 'aria-label': 'Stop', title: 'Stop the agent' }, stopGlyph());
     stopButton.addEventListener('click', () => { void ctx.run({ type: 'turn.interrupt' }); });
+    const wordless = h('p', { class: 'file-tray-note', id: 'file-tray-wordless' }, wordlessNote(ctx.tray?.count(ctx.ui.chatId) ?? 1));
     const updateComposer = (): void => {
-        const hasContent = input.value.trim().length > 0 || ctx.ui.attachmentNames.length > 0;
-        sendButton.hidden = !hasContent;
-        stopButton.hidden = !working || hasContent;
-        sendButton.disabled = !hasContent || !!ctx.delivery.blockedReason(ctx.ui.chatId) || ctx.ui.preparingChats.has(ctx.ui.chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === ctx.ui.chatId && item.phase === 'reading');
+        const hasContent = input.value.trim().length > 0 || ctx.ui.attachmentNames.length > 0 || hasGiven();
+        // A message waiting for the agent to finish is beside Stop, which has it go.
+        sendButton.hidden = !hasContent || (working && isGoing);
+        stopButton.hidden = !working || (hasContent && !isGoing);
+        wordless.hidden = isGoing || input.value.trim().length > 0 || (ctx.tray?.staged(ctx.ui.chatId).length ?? 0) === 0;
+        sendButton.disabled = !hasContent || isGoing || !!ctx.delivery.blockedReason(ctx.ui.chatId) || ctx.ui.preparingChats.has(ctx.ui.chatId) || [...ctx.ui.fileImports.values()].some(item => item.chatId === ctx.ui.chatId && item.phase === 'reading');
         sendButton.title = ctx.delivery.blockedReason(ctx.ui.chatId) || (ctx.delivery.connection.kind !== 'ready' ? 'Queue message until the connection returns' : 'Send message');
         microphone.hidden = false;
     };
     // A real install takes a file in the chats that take one, and a call in the main chat.
     const call = callButton(ctx, 'composer');
+    if (isGoing && attach instanceof HTMLButtonElement)
+        attach.disabled = true;
     form.append(...(offersFiles(ctx) ? [attach] : []), input, sendButton, stopButton, ...(ctx.state.mode === 'live' ? call === null ? [] : [call] : [microphone]));
     updateComposer();
     const area = h('div', { class: 'composer-area' });
@@ -283,7 +307,6 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         const failed = item.phase === 'failed';
         area.append(h('div', { class: `file-import-status ${failed ? 'failed' : ''}`, role: 'status' }, h('span', { class: failed ? 'status-glyph' : 'status-glyph is-spinning' }, icon(failed ? 'warning' : 'refresh', 14)), h('span', {}, failed ? `${item.file.name}: ${item.error}` : `Preparing ${item.file.name}…`), failed ? button('Retry file', () => { void importLocalFile(ctx, item.id); }, { variant: 'link', id: `retry-import-${item.id}` }) : null, iconButton('close', `Remove ${item.file.name}`, () => { ctx.ui.fileImports.delete(item.id); ctx.render(); })));
     }
-    area.append(...fileSendRows(ctx));
     if (ctx.state.turn !== 'idle') {
         // Live, the broker says what the run is doing: the chat says that, and how long it has been.
         const running = ctx.state.mode === 'live' && ctx.state.turn === 'working' ? ctx.state.threads.find((thread) => thread.state === 'running' && thread.chatId === ctx.ui.chatId) : undefined;
@@ -298,6 +321,18 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     const approval = renderTaskApprovalQueue(ctx) ?? domainApprovalNotice(ctx);
     if (approval)
         area.append(approval);
+    const files = fileTray(ctx);
+    if (ctx.tray !== undefined) {
+        // Somewhere for the keyboard to go on from, that no key uses.
+        form.id = 'composer';
+        form.tabIndex = -1;
+    }
+    if (files.length > 0) {
+        area.append(...files, wordless);
+        const said = files.find(part => part.id === 'file-tray-note') ?? (wordless.hidden ? undefined : wordless);
+        if (said !== undefined)
+            input.setAttribute('aria-describedby', said.id);
+    }
     area.append(form);
     // The chat in view's own last answer (WO-056), never another chat's.
     const context = ctx.usage?.context(ctx.ui.chatId) ?? null;
@@ -428,17 +463,16 @@ let importSerial = 0;
 function chooseFile(ctx: AppContext, imageOnly: boolean): void {
     const chatId = ctx.ui.chatId;
     const input = h('input', { type: 'file', accept: imageOnly ? 'image/png,image/jpeg,image/webp' : '.md,.txt,.csv,.ts,.json,.pdf,image/png,image/jpeg,image/webp', multiple: true });
-    input.addEventListener('change', () => {
-        const files = [...(input.files ?? [])];
-        if (files.length > 20)
-            ctx.toast('Choose up to 20 files at a time. The first 20 are being prepared.', true);
-        for (const file of files.slice(0, 20)) {
-            const id = `local-import-${++importSerial}`;
-            ctx.ui.fileImports.set(id, { id, chatId, file, phase: 'reading', error: '' });
-            void importLocalFile(ctx, id);
-        }
-    });
+    input.addEventListener('change', () => importFiles(ctx, chatId, [...(input.files ?? [])]));
     input.click();
+}
+/** Attaches `files` to the draft in the demo's chat `chatId`. */
+function importFiles(ctx: AppContext, chatId: string, files: readonly File[]): void {
+    for (const file of fewEnough(ctx, files)) {
+        const id = `local-import-${++importSerial}`;
+        ctx.ui.fileImports.set(id, { id, chatId, file, phase: 'reading', error: '' });
+        void importLocalFile(ctx, id);
+    }
 }
 async function importLocalFile(ctx: AppContext, id: string): Promise<void> {
     const item = ctx.ui.fileImports.get(id);

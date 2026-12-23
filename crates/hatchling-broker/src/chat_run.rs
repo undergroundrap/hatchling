@@ -458,8 +458,10 @@ pub struct Chat<R, K = ()> {
     /// Where the broker counts model usage, and keeps the owner's limits.
     usage: Option<std::path::PathBuf>,
     /// Where the owner's messages wait, when a run in flight may be given
-    /// what they send while it works ([`crate::follow_ups`]).
-    waiting: Option<LocalHub>,
+    /// what they send while it works ([`crate::follow_ups`]). For as long
+    /// as the chat lasts, what waits there has the agent working: should
+    /// its thread panic, nothing does (#1414).
+    waiting: Option<hatchling_channel::Answers>,
     /// The run started for the last message taken, if its note couldn't
     /// be kept: the message still waits, so a stop shows it (#1193).
     unnoted: Option<String>,
@@ -713,8 +715,8 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// The chat, whose run in flight is given what the owner sends while
     /// it works, from `hub`, where their messages wait.
     #[must_use]
-    pub fn with_follow_ups(mut self, hub: LocalHub) -> Self {
-        self.waiting = Some(hub);
+    pub fn with_follow_ups(mut self, hub: &LocalHub) -> Self {
+        self.waiting = Some(hub.answers());
         self
     }
 
@@ -1409,7 +1411,7 @@ pub fn chat_forever<'scope, 'env>(
                 .then(|| config.scheduler.owner_dir()),
         )
         .with_usage(config.scheduler.usage.clone())
-        .with_follow_ups(hub.clone())
+        .with_follow_ups(hub)
         .carrying(carried);
     // A run that never finished, Hatchling stopped as it answered (WO-044):
     // the next run is given what it did, as a continuation is.
@@ -1469,6 +1471,11 @@ where
         delivery,
         now,
     );
+    // No run goes on: it ended, however it did, or none was started. The
+    // app is told once it has what was said of it (#1414).
+    if !matches!(step, Step::Started | Step::Running) {
+        hub.answered();
+    }
     if let Some(answered) = chat.take_answered() {
         crate::suggestions::conversation_answered(
             config,
@@ -2313,7 +2320,7 @@ mod tests {
     }
 
     /// A run that ends at once: its outcome, and how it ended.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     struct EndedAs {
         outcome: Result<String, String>,
         ending: Option<hatchling_scheduler::Ending>,
@@ -2684,7 +2691,7 @@ mod tests {
     #[test]
     fn a_run_that_stopped_hands_its_record_to_the_next() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let given = |at: usize| {
             launches
@@ -2745,7 +2752,7 @@ mod tests {
     #[test]
     fn keep_going_gives_the_conversation_the_record_and_the_task_alone() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub);
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let first = left("run-0000000000000000000000e1", "first.md");
         let stopped = Spent {
@@ -2780,7 +2787,7 @@ mod tests {
     #[test]
     fn a_press_whose_run_never_started_may_be_made_again() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let answers = Answers::default();
         let now = Timestamp::now();
@@ -2886,7 +2893,7 @@ mod tests {
                 Conversation::default(),
                 keeps.clone(),
             )
-            .with_follow_ups(hub.clone())
+            .with_follow_ups(&hub)
         };
         let launches = SpentSeen::default();
         let given = |at: usize| launches.requests.borrow().get(at).unwrap().records.clone();
@@ -2936,7 +2943,7 @@ mod tests {
             let keeps = store.map(|store| SealedConversation::new(store, &hub));
             let kept = Conversation::default();
             Chat::<Spent, _>::resuming(vec![send_local()], hub.conversation(), kept, keeps)
-                .with_follow_ups(hub.clone())
+                .with_follow_ups(&hub)
                 .carrying(carried)
         };
         let launches = SpentSeen::default();
@@ -3062,7 +3069,7 @@ mod tests {
             }
         }
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let shown = Pressed(&hub, Answers::default(), RefCell::default());
         shown.1.replace.set(true);
@@ -3270,7 +3277,7 @@ mod tests {
     #[test]
     fn the_run_after_a_stop_is_given_what_the_stopped_run_sent() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let cell = "run-000000000000000000005053";
         let mut sent = RunRecord::new(cell);
@@ -3314,7 +3321,7 @@ mod tests {
     #[test]
     fn the_chain_is_the_last_three_and_goes_with_its_conversation() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let cells = [
             "run-0000000000000000000000d1",
@@ -3374,7 +3381,7 @@ mod tests {
     #[test]
     fn a_run_that_never_finished_is_given_to_the_next() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let lost = left("run-0000000000000000000000f1", "lost.md");
         chat.after_interrupted(&lost, true);
@@ -3387,7 +3394,7 @@ mod tests {
             .last()
             .map(|request| request.records.clone());
         assert_eq!(given, Some(vec![lost]));
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub);
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let mut held = RunRecord::new("run-0000000000000000000000f3");
         held.note(
             1,
@@ -3414,7 +3421,7 @@ mod tests {
     #[test]
     fn a_record_with_something_withheld_ends_the_chain_for_the_conversation() {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
         let last_given = || {
             launches
@@ -4185,7 +4192,7 @@ mod tests {
         let answers = Answers::default();
         let now = Timestamp::now();
         let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), Some(&seen))
-            .with_follow_ups(hub.clone());
+            .with_follow_ups(&hub);
         let launches = OneAnswersIn(RefCell::new(Some(AnswersIn("run-waits-taken"))));
         let _ = hub.inject(message("first"));
         let _ = hub.inject(message("second"));
@@ -4239,7 +4246,7 @@ mod tests {
         let answers = Answers::default();
         let now = Timestamp::now();
         let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &kept)
-            .with_follow_ups(hub.clone());
+            .with_follow_ups(&hub);
         let _ = hub.inject(message("first"));
         assert_eq!(
             chat_turn(&mut chat, &config, &hub, &launches, &answers, now),
@@ -4290,7 +4297,7 @@ mod tests {
         }));
         let now = Timestamp::now();
         let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &Unnoted)
-            .with_follow_ups(hub.clone());
+            .with_follow_ups(&hub);
         let _ = hub.inject(message("first"));
         assert_eq!(
             chat_turn(
@@ -4318,7 +4325,7 @@ mod tests {
                 .outcomes
                 .borrow_mut()
                 .push(Err(String::from("the spawner can't be reached")));
-            let mut chat = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+            let mut chat = Chat::new(vec![send_local()]).with_follow_ups(&hub);
             chat.spawner_ended = if ended { || true } else { || false };
             let _ = hub.inject(message("first"));
             assert_eq!(
@@ -4345,7 +4352,7 @@ mod tests {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let answers = Answers::default();
         let now = Timestamp::now();
-        let mut chat: Chat<AnswersIn> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<AnswersIn> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = OneAnswersIn(RefCell::new(Some(AnswersIn("run-follow-chat"))));
         chat.step(
             || Some((message("Sort my notes"), 0)),
@@ -4401,7 +4408,7 @@ mod tests {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let answers = Answers::default();
         let now = Timestamp::now();
-        let mut chat: Chat<EndedIn> = Chat::new(vec![send_local()]).with_follow_ups(hub.clone());
+        let mut chat: Chat<EndedIn> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let ending =
             hatchling_scheduler::Ending::Exited(RunFailure::ModelUnavailable.code().into());
         let launches = OneEndedIn(RefCell::new(Some(EndedIn(ending, "run-follow-failed"))));
@@ -5090,5 +5097,231 @@ mod tests {
             "{:?}",
             quiet.notices.borrow()
         );
+    }
+
+    /// A hub whose app is told what the agent does, as the API sets it up,
+    /// and the config of the chat that answers it.
+    fn told_of(
+        name: &str,
+    ) -> (
+        LocalHub,
+        std::sync::Arc<crate::api_stream::Bus>,
+        crate::Config,
+    ) {
+        let dir = crate::suggestions::tests::scratch(name);
+        let config = crate::suggestions::tests::config(&dir, None);
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::api_ops::keep_for_the_app(&hub, &bus);
+        (hub, bus, config)
+    }
+
+    /// What an app that connects now is told of the agent, oldest first:
+    /// what it works on, or that it's idle.
+    fn at_work(bus: &crate::api_stream::Bus) -> Vec<Option<String>> {
+        use hatchling_core::ui::{AgentState, UiEventBody};
+        bus.after(None)
+            .into_iter()
+            .filter_map(|event| {
+                if let UiEventBody::AgentStatus { state, detail } = event.body {
+                    Some((state == AgentState::Working).then_some(detail))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The owner sends `text`, and the app shows it.
+    fn sends(hub: &LocalHub, text: &str) {
+        assert_eq!(
+            hub.inject(message(text)),
+            hatchling_channel::IngressEvent::Queued
+        );
+        hub.tell_queued();
+    }
+
+    /// The agent works from the owner's message until the run that answers
+    /// it ends: a schedule's answer and a notice in the middle change
+    /// nothing, and an app that connects then is told it works (#1414).
+    #[test]
+    fn a_reply_that_isnt_the_runs_leaves_the_agent_working() {
+        let (hub, bus, config) = told_of("chat-works");
+        let delivery = crate::schedule_ops::HubDelivery::new(Some(&hub));
+        let launches = Launches::default();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 1,
+            outcome: Ok(String::from("Planned.")),
+        }));
+        let mut chat = Chat::new(vec![send_local()]).with_follow_ups(&hub);
+        let mut turn = || {
+            chat_turn(
+                &mut chat,
+                &config,
+                &hub,
+                &launches,
+                &delivery,
+                Timestamp::now(),
+            )
+        };
+        let plan = Some(String::from("Plan the week."));
+        assert_eq!(turn(), Step::Idle);
+        assert_eq!(at_work(&bus), [None], "told so at once");
+        sends(&hub, "Plan the week.");
+        assert_eq!(at_work(&bus), [None, plan.clone()], "at once");
+        assert_eq!(turn(), Step::Started);
+        assert_eq!(
+            delivery.deliver_answer("local", "It rained.", Some("run-9"), false),
+            Ok(true)
+        );
+        delivery.deliver_notice("local", "It failed.").unwrap();
+        assert_eq!(turn(), Step::Running);
+        assert_eq!(at_work(&bus), [None, plan.clone()], "it still does");
+        assert_eq!(turn(), Step::Answered);
+        assert_eq!(at_work(&bus), [None, plan, None]);
+        // The app has the answer before it's told the agent is idle.
+        assert!(matches!(
+            bus.after(None).last().map(|event| &event.body),
+            Some(hatchling_core::ui::UiEventBody::AgentStatus { .. })
+        ));
+        assert_eq!(turn(), Step::Idle);
+        assert_eq!(at_work(&bus).len(), 3);
+    }
+
+    /// Of two messages that wait, the second follows the first with no
+    /// word between them that the agent is idle (#1414).
+    #[test]
+    fn the_agent_works_through_every_message_that_waits() {
+        let (hub, bus, config) = told_of("chat-works-two");
+        let delivery = crate::schedule_ops::HubDelivery::new(Some(&hub));
+        let launches = Launches::default();
+        launches
+            .outcomes
+            .borrow_mut()
+            .extend([Ok(answering("a1")), Ok(answering("a2"))]);
+        let mut chat = Chat::new(vec![send_local()]).with_follow_ups(&hub);
+        sends(&hub, "one");
+        sends(&hub, "two");
+        for step in [Step::Started, Step::Answered, Step::Started, Step::Answered] {
+            assert_eq!(
+                chat_turn(
+                    &mut chat,
+                    &config,
+                    &hub,
+                    &launches,
+                    &delivery,
+                    Timestamp::now()
+                ),
+                step
+            );
+        }
+        assert_eq!(
+            at_work(&bus),
+            [
+                None,
+                Some(String::from("one")),
+                Some(String::from("two")),
+                None
+            ]
+        );
+    }
+
+    /// However a run ends, the agent no longer works, and it doesn't when
+    /// none came of a message: its launch was refused, or a limit of the
+    /// owner's holds it (#1414).
+    #[test]
+    fn the_agent_is_idle_however_its_run_ended() {
+        use hatchling_core::run_failure::ANSWERED_OUT_OF_STEPS;
+        use hatchling_core::ui::UsageLimits;
+        use hatchling_scheduler::Ending;
+        let ended = |ending| {
+            Some(EndedAs {
+                outcome: Err(String::from("it ended")),
+                ending: Some(ending),
+            })
+        };
+        let cases = [
+            ("answered", Some(answered_as(None)), false),
+            (
+                "out of steps",
+                Some(answered_as(Some(Ending::Exited(
+                    ANSWERED_OUT_OF_STEPS.into(),
+                )))),
+                false,
+            ),
+            ("failed", Some(failed_run()), false),
+            ("stopped", ended(Ending::OwnerStopped), false),
+            ("timed out", ended(Ending::TimedOut), false),
+            ("launch refused", None, false),
+            ("held by a limit", Some(answered_as(None)), true),
+        ];
+        for (name, run, held) in cases {
+            for refuse in [false, true] {
+                let (hub, bus, config) = told_of("chat-works-ends");
+                let launches = InTurn(RefCell::new(run.clone().into_iter().collect()));
+                let answers = Answers {
+                    refuse,
+                    ..Answers::default()
+                };
+                let mut chat = Chat::new(vec![send_local()]).with_follow_ups(&hub);
+                if held {
+                    let usage = crate::suggestions::tests::scratch("chat-works-usage");
+                    crate::usage::set_limits(
+                        &usage,
+                        &UsageLimits {
+                            monthly_spend_micro_usd: Some(0),
+                            ..UsageLimits::default()
+                        },
+                    )
+                    .unwrap();
+                    chat = chat
+                        .with_model(Some(String::from("m")))
+                        .with_endpoint(Some(String::from("https://api.anthropic.com/v1")))
+                        .with_usage(usage);
+                }
+                sends(&hub, "q");
+                for _ in 0..3 {
+                    chat_turn(
+                        &mut chat,
+                        &config,
+                        &hub,
+                        &launches,
+                        &answers,
+                        Timestamp::now(),
+                    );
+                }
+                assert_eq!(
+                    at_work(&bus),
+                    [None, Some(String::from("q")), None],
+                    "{name}, its answer refused: {refuse}"
+                );
+            }
+        }
+    }
+
+    /// The chat's thread panicking leaves nothing working: no run of its
+    /// goes on, and none will answer what waits (#1414).
+    #[test]
+    fn a_chat_that_is_gone_leaves_the_agent_idle() {
+        let (hub, bus, config) = told_of("chat-works-gone");
+        let launches = Launches::default();
+        launches.outcomes.borrow_mut().push(Ok(Scripted {
+            polls: 9,
+            outcome: Ok(String::new()),
+        }));
+        let answers = Answers::default();
+        let mut chat = Chat::new(vec![send_local()]).with_follow_ups(&hub);
+        sends(&hub, "one");
+        chat_turn(
+            &mut chat,
+            &config,
+            &hub,
+            &launches,
+            &answers,
+            Timestamp::now(),
+        );
+        sends(&hub, "two");
+        drop(chat);
+        assert_eq!(at_work(&bus), [None, Some(String::from("one")), None]);
     }
 }

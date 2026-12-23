@@ -10,6 +10,7 @@ import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, 
 import { EventLedger } from './protocol/reconcile.js';
 import { wholeAnswer } from './protocol/parts.js';
 import { hello, readHandshake } from './protocol/version.js';
+import { STARTS, silence } from './starts.js';
 /** What the transport reports. A connection ends with exactly one `closed`. */
 export interface TransportHandlers {
     opened(): void;
@@ -47,6 +48,8 @@ export type Reply = {
 } | {
     readonly kind: 'unsent';
     readonly detail: string;
+    /** The app held it back, for what `detail` says: the connection is there. */
+    readonly held?: true;
 } | {
     readonly kind: 'unknown';
     readonly detail: string;
@@ -123,6 +126,8 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
+    /** Why the agent may not be started now, or given what's said in a call (`isSound`): empty when it may. */
+    #guard: (chatId: string | null, isSound: boolean) => string = () => '';
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
     /** The newest event the broker's stream still kept for this app as it was last welcomed; not welcomed yet, any there may be. */
@@ -217,9 +222,19 @@ export class LiveClient {
     decide(confirmationId: string, decision: Decision, keep?: readonly number[]): UiAction | undefined {
         return this.#ledger.decide(confirmationId, decision, keep);
     }
+    /** Has `ask` say why nothing may start the agent in a chat now, or give it what's said in a call, whose chat isn't named: every action that would is asked about (`starts.ts`), and only here. */
+    guard(ask: (chatId: string | null, isSound: boolean) => string): void {
+        this.#guard = ask;
+    }
+    /** Why `action` is held back now, if it is: it would start the agent, which the app has a reason not to do yet. */
+    held(action: UiAction): string {
+        return STARTS[action.action] === 'starts' ? this.#guard('chat_id' in action ? action.chat_id ?? null : null, false) : '';
+    }
     /**
      * Send an action under the caller's request id. While one is waiting, the
-     * same id gets the same answer and nothing is sent twice.
+     * same id gets the same answer and nothing is sent twice. One that would
+     * start the agent isn't sent while the app has a reason not to, and what's
+     * said in a call is silence then: a call that's sent nothing is over.
      */
     request(requestId: string, action: UiAction): Promise<Reply> {
         const waiting = this.#replies.get(requestId);
@@ -227,10 +242,18 @@ export class LiveClient {
             return waiting;
         if (this.#phase !== 'open')
             return Promise.resolve({ kind: 'unsent', detail: NOT_CONNECTED });
+        const why = this.held(action);
+        if (why !== '')
+            return Promise.resolve({ kind: 'unsent', detail: why, held: true });
+        const asked = action.action === 'call_sound' && this.#guard(null, true) !== '' ? { ...action, data: silence(action.data) } : action;
         const reply = new Promise<Reply>(resolve => { this.#settlers.set(requestId, resolve); });
         this.#replies.set(requestId, reply);
-        this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action }));
+        this.#transport.send(encodeRequest({ type: 'action', request_id: requestId, action: asked }));
         return reply;
+    }
+    /** Calls `run` after `ms`, by the clock the app's waits on Hatchling are timed by, unless the returned cancel comes first. */
+    after(run: () => void, ms: number): () => void {
+        return this.#transport.wait(run, ms);
     }
     /** How many actions aren't answered yet. The broker takes them in order. */
     waiting(): number {
@@ -259,8 +282,9 @@ export class LiveClient {
             this.#grants = handshake.grants;
             this.#ledger.welcomed(handshake.keptTo);
             this.#keptTo = handshake.keptTo ?? 0;
-            this.#update(READY);
+            // What was missed is asked for first: who hears that it's open asks after that.
             this.resync();
+            this.#update(READY);
             return;
         }
         switch (response.type) {

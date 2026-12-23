@@ -1100,3 +1100,25 @@ rs assert_eq!(a, b.len() != 0); --> assert_eq!(a, b.len() > 0);
 = a check is looser than it was
 py a.assert_called_with(True) --> a.assert_called()
 py assert a == 3 --> assert a == 3 or b or c
+
+## Where a test starts and ends, and what it's named by.
+= opposite
+rs struct A { b: fn(u8) } fn c() { assert!(d); } --> struct A { b: fn(u16) } fn c() { assert!(!d); }
+rs trait A { type B; type C; type D; fn e(); fn f() { assert!(g); } } --> trait A { type B; type C; type D; fn h(); fn f() { assert!(!g); } }
+ts it('a', () => { expect(b).toBe(c); d(); }); --> it('a', () => { expect(b).not.toEqual(c); d(); });
+ts expect(a).toBe(b) --> expect(a).not.toEqual(b)
+= nothing
+ts describe.only.each([1])('a', () => { it('b', () => { assert(c); }); }); --> describe.only.each([1])('d', () => { it('b', () => { assert(!c); }); });
+py assert a == True --> assert b
+js assert(a === true) --> assert(b)
+py assert not a == b --> assert c
+js expect(a).toHaveLength(0) --> expect(b).toBeTruthy()
+js expect(a).toBe(true) --> expect(b).toBeTruthy()
+rs assert_eq!(true, a); --> assert!(b);
+ts it.each`a`('b', () => { assert(c); }); --> it.each`a`('d', () => { assert(!c); });
+rs fn a() { b([case(1)]); b([case(2)]); } --> fn a() { b([case(1)]); }
+= value
+py assert a(r'b') == 'c' --> assert a(r'b') == 'd'
+= a check is looser than it was
+py assert 'disk' in out¶assert b --> assert out¶assert d
+py assert a == b | c --> assert d

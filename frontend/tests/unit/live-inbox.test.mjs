@@ -2,7 +2,7 @@
 // sent in parts, in order, one file at a time, each step answered before the
 // next; how each send ends, before its end and after it; the stream's word
 // settling one not confirmed; and the inbox's list and removal.
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
 import { LiveClient } from '../../dist/app/adapters/live/client.js';
@@ -247,7 +247,7 @@ test('a connection lost before the end puts nothing; after it, the file isn\'t k
     unsent.inbox.give('main', fileOf('abc'));
     await settle();
     [send] = unsent.inbox.sends('main');
-    assert.deepEqual([send.state, send.detail, send.retry], ['refused', 'Not connected. Nothing was put.', true]);
+    assert.deepEqual([send.state, send.detail, send.retry], ['refused', 'The connection was lost. Nothing was put.', true]);
 });
 test('an end the broker says it can\'t know, or answers otherwise, is said as it is', async () => {
     const ended = async (answer) => {
@@ -463,4 +463,244 @@ test('a file\'s bytes go as base64, a piece at a time', () => {
     assert.equal(isInboxName('0001-a.txt'), true);
     assert.equal(isInboxName('0001-.a'), false);
     assert.deepEqual([sizeWords(1), sizeWords(2), sizeWords(2048), sizeWords(3 * 1048576)], ['1 byte', '2 bytes', '2 KB', '3 MB']);
+});
+test('a send says which message its file came as, and one whose end isn\'t asked for can be taken back', async () => {
+    let release;
+    const { transport, inbox } = connected((action) => {
+        if (action.action === 'end_file_in' && release === undefined) {
+            release = true;
+            return undefined;
+        }
+        return taking()(action);
+    });
+    assert.equal(inbox.limit, FILE_IN_BYTES);
+    const [one, two] = [inbox.give('main', fileOf('one', 'one.txt')), inbox.give('main', fileOf('two', 'two.txt'))];
+    await settle();
+    assert.equal(inbox.takeBack(one), undefined, 'its end was asked for: it may be put');
+    assert.equal((inbox.takeBack(two))?.name, 'two.txt');
+    inbox.dismiss(one);
+    assert.deepEqual([inbox.takeBack(two), inbox.takeBack('file-send-9')], [undefined, undefined]);
+    assert.deepEqual(inbox.sends('main').map(send => send.name), ['one.txt']);
+    assert.equal(inbox.placed(one), undefined);
+    const end = transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'end_file_in').at(-1);
+    transport.deliver({ type: 'action_result', request_id: end.request_id, result: placed('file-1') });
+    await settle();
+    assert.equal(inbox.placed(one), 'file-1');
+    assert.deepEqual(transport.actions('begin_file_in').map(sent => sent.name), ['one.txt'], 'the one taken back was sent');
+    // The stream's word alone says it too, when the answer to its end is lost.
+    const lost = connected((action) => action.action === 'end_file_in' ? { result: 'file_in_refused', reason: { refusal: 'unknown' } } : taking()(action));
+    const id = lost.inbox.give('main', fileOf('abc'));
+    await settle();
+    assert.equal(lost.inbox.placed(id), undefined);
+    lost.transport.deliver(fileIn({ message_id: 'file-1' }));
+    assert.equal(lost.inbox.placed(id), 'file-1');
+});
+test('what was missed is in once the app has all the welcome names, and not by the list alone', async () => {
+    const { transport, adapter, inbox } = connected(() => undefined);
+    const again = async (kept_to) => {
+        transport.drop();
+        assert.equal(inbox.caughtUp(), false, 'the connection is lost');
+        void adapter.chatSession.reconnect();
+        transport.open();
+        assert.equal(inbox.caughtUp(), false, 'the broker hasn’t said how far it goes');
+        transport.deliver({ ...SAMPLE_WELCOME, ...kept_to === undefined ? {} : { kept_to } });
+        const asked = transport.sent.findLast(frame => frame.type === 'action' && frame.action.action === 'list_inbox');
+        transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'inbox', files: [] } });
+        await settle();
+        return inbox.caughtUp();
+    };
+    assert.equal(inbox.caughtUp(), true, 'nothing was kept');
+    // All that was kept is one line: it's waited for, and it's enough.
+    assert.equal(await again(1), false);
+    transport.deliver(sampleEvent(1, 30, { kind: 'chat_message', chat_id: 'local', message_id: 'm1', author: 'agent', text: 'Words' }));
+    assert.equal(inbox.caughtUp(), true);
+    // Nothing came meanwhile. The mark the app has covers it.
+    assert.equal(await again(1), true);
+    assert.equal(await again(3), false);
+    transport.deliver(sampleEvent(2, 31, { kind: 'chat_message', chat_id: 'local', message_id: 'm2', author: 'agent', text: 'Words' }));
+    assert.equal(inbox.caughtUp(), false, 'one is still to come');
+    transport.deliver(sampleEvent(4, 32, { kind: 'chat_message', chat_id: 'local', message_id: 'm4', author: 'agent', text: 'Words' }));
+    assert.equal(inbox.caughtUp(), true, 'one that went since isn’t waited for');
+    // The broker keeps nothing now.
+    assert.equal(await again(), true);
+});
+test('a file is untold until a run starts with something the owner says', async () => {
+    const { transport, inbox } = connected();
+    const say = (id, author) => transport.deliver(sampleEvent(++seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: id, author, text: 'Words' }));
+    const agent = state => transport.deliver(sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' }));
+    transport.deliver(fileIn({ message_id: 'file-7' }));
+    assert.deepEqual([inbox.untold('main'), inbox.untold('other')], [['file-7'], []]);
+    say('m1', 'agent');
+    agent('working');
+    say('m2', 'user');
+    assert.deepEqual(inbox.untold('main'), ['file-7'], 'it joined a run that was told nothing of it');
+    agent('idle');
+    say('m3', 'user');
+    assert.deepEqual(inbox.untold('main'), []);
+});
+/** A file whose reading never comes to anything, as one kept on a computer that's away. */
+const stuck = (name = 'stuck.txt') => Object.assign(fileOf('abc', name), { slice: () => ({ arrayBuffer: () => new Promise((_, fail) => { reads.push(fail); }) }) });
+/** Ends the reads that would never come, or the limit on each would hold this file's run for a minute. */
+const reads = [];
+afterEach(() => reads.splice(0).forEach(fail => fail(new Error('let go of'))));
+/** An inbox over a client of its own, which waits `waits`; what its clock is asked for is kept. */
+function timed(waits, respond = taking(), kept = undefined) {
+    const transport = new FakeTransport(), clock = [];
+    transport.respond = respond;
+    transport.wait = (run, ms) => {
+        const one = { run, ms, isOff: false };
+        clock.push(one);
+        return () => { one.isOff = true; };
+    };
+    const client = new LiveClient(transport, 'test-ui', () => undefined);
+    let serial = 0, changes = 0;
+    const inbox = new LiveInbox(client, () => { changes++; }, () => `request-${++serial}`, waits);
+    const open = (kept_to) => {
+        client.connect();
+        transport.open();
+        transport.deliver({ ...SAMPLE_WELCOME, ...kept_to === undefined ? {} : { kept_to } });
+    };
+    open(kept);
+    return { transport, inbox, open, clock: () => clock.filter(one => one.ms === waits.list), changes: () => changes };
+}
+test('a file that can’t be read in time isn’t put, and what waits behind it goes', async () => {
+    const { inbox, transport } = timed({ step: 5, end: 5, list: 9 });
+    inbox.give('main', stuck());
+    inbox.give('main', fileOf('abc', 'next.txt'));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    const [send] = inbox.sends('main');
+    assert.deepEqual([send.state, send.detail, send.retry], ['refused', 'The file couldn’t be read in time. Nothing was put.', true]);
+    assert.deepEqual(transport.actions('begin_file_in').map(action => action.name), ['stuck.txt', 'next.txt']);
+    assert.equal(transport.actions('end_file_in').length, 1);
+});
+test('a part that isn’t answered in time ends its file as not put', async () => {
+    const { inbox } = timed({ step: 5, end: 5, list: 9 }, action => action.action === 'file_in_part' ? undefined : taking()(action));
+    inbox.give('main', fileOf('abc'));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.deepEqual(inbox.sends('main').map(send => [send.state, send.detail]), [['refused', 'Hatchling didn’t answer in time. Nothing was put.']]);
+});
+test('a file on its way is let go of until its end is asked for, and nothing more of it goes', async () => {
+    const { inbox, transport } = connected();
+    const id = inbox.give('main', stuck());
+    inbox.give('main', fileOf('abc', 'next.txt'));
+    await settle();
+    assert.deepEqual(inbox.sends('main').map(send => [send.name, send.state]), [['stuck.txt', 'sending'], ['next.txt', 'waiting']]);
+    assert.equal(inbox.takeBack(id).name, 'stuck.txt');
+    await settle();
+    assert.deepEqual([inbox.sends('main'), transport.actions('begin_file_in').map(action => action.name), transport.actions('file_in_part').length], [[], ['stuck.txt', 'next.txt'], 1]);
+    // At each step it waits for an answer, too: what's answered then is nothing. An empty file has no part, and its end isn't sent.
+    for (const [step, text] of [['begin_file_in', 'abc'], ['begin_file_in', ''], ['file_in_part', 'abc']]) {
+        let answer;
+        const other = connected((action, id) => {
+            if (action.action !== step || answer !== undefined)
+                return taking()(action);
+            answer = () => other.transport.deliver({ type: 'action_result', request_id: id, result: taking()(action) });
+            return undefined;
+        });
+        const one = other.inbox.give('main', fileOf(text));
+        await settle();
+        other.inbox.dismiss(one);
+        assert.deepEqual(other.inbox.sends('main'), [], step);
+        const sent = other.transport.sent.length;
+        answer();
+        await settle();
+        assert.deepEqual([other.transport.sent.length, other.inbox.sends('main')], [sent, []], step);
+    }
+    // One read once it was let go of is sent no part of.
+    let come;
+    const late = connected();
+    const one = late.inbox.give('main', Object.assign(fileOf('abc'), { slice: () => ({ arrayBuffer: () => new Promise(resolve => { come = resolve; }) }) }));
+    await settle();
+    late.inbox.dismiss(one);
+    come(new ArrayBuffer(3));
+    await settle();
+    assert.equal(late.transport.actions('file_in_part').length, 0);
+});
+test('a file being read as the connection is lost isn’t put, and can be sent again', async () => {
+    const { adapter, inbox, transport } = connected();
+    inbox.give('main', stuck());
+    await settle();
+    transport.drop();
+    const [send] = inbox.sends('main');
+    assert.deepEqual([send.state, send.detail, send.retry], ['refused', 'The connection was lost. Nothing was put.', true]);
+    void adapter.chatSession.reconnect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    inbox.dismiss(send.id);
+    inbox.give('main', fileOf('abc', 'next.txt'));
+    await settle();
+    assert.deepEqual([inbox.sends('main'), transport.actions('end_file_in').length], [[], 1]);
+});
+test('what was missed isn’t waited for for good: then something may have been, until it’s in', async () => {
+    const made = timed({ step: 5, end: 5, list: 10000 }, () => undefined, 1);
+    const { inbox, transport } = made;
+    const said = seq => transport.deliver(sampleEvent(seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: `m${seq}`, author: 'agent', text: 'Words' }));
+    assert.deepEqual([inbox.caughtUp(), inbox.missed(), made.clock().length], [false, null, 1]);
+    const before = made.changes();
+    made.clock()[0].run();
+    const first = inbox.missed();
+    assert.deepEqual([inbox.caughtUp(), typeof first, made.changes()], [true, 'string', before + 1]);
+    said(1);
+    assert.deepEqual([inbox.caughtUp(), inbox.missed(), made.clock()[0].isOff], [true, null, true]);
+    // Each connection is waited for anew, and a lost one isn't waited for.
+    transport.drop();
+    made.open(2);
+    transport.drop();
+    assert.deepEqual([inbox.caughtUp(), made.clock().map(one => one.isOff)], [false, [true, true]]);
+    made.open(2);
+    made.clock()[2].run();
+    assert.notEqual(inbox.missed(), first, 'what was said of the last isn’t said of this');
+    transport.drop();
+    assert.deepEqual([inbox.caughtUp(), inbox.missed()], [false, null]);
+    // With nothing missed, there's nothing to wait for.
+    made.open(1);
+    assert.deepEqual([inbox.caughtUp(), made.clock().at(-1).isOff], [true, true]);
+});
+test('a file told of again, as after a restart, isn’t untold again', async () => {
+    const { transport, inbox } = connected();
+    const say = () => transport.deliver(sampleEvent(++seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: 'm1', author: 'user', text: 'Words' }));
+    transport.deliver(fileIn({ message_id: 'file-8' }));
+    say();
+    transport.deliver(fileIn({ message_id: 'file-8' }));
+    assert.deepEqual(inbox.untold('main'), []);
+});
+test('after a run was cut off, what the owner says tells of no file till something is heard of it', async () => {
+    const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
+    const say = () => sampleEvent(++seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: `m-${seq}`, author: 'user', text: 'From another tab' });
+    for (const [last, isKept] of [['working', true], ['idle', false]]) {
+        const { transport, adapter, inbox } = connected();
+        transport.deliver(agent(last));
+        transport.deliver(fileIn({ message_id: 'file-7' }));
+        // Lost twice, with nothing heard between: it's no surer.
+        for (let time = 0; time < 2; time++) {
+            transport.drop();
+            void adapter.chatSession.reconnect();
+            transport.open();
+            transport.deliver(SAMPLE_WELCOME);
+        }
+        transport.deliver(say());
+        assert.deepEqual(inbox.untold('main'), isKept ? ['file-7'] : [], last);
+        transport.deliver(agent('idle'));
+        transport.deliver(say());
+        assert.deepEqual(inbox.untold('main'), []);
+    }
+});
+test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
+    const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
+    const { adapter, transport } = connected();
+    const drop = () => {
+        transport.drop();
+        void adapter.chatSession.reconnect();
+        transport.open();
+        transport.deliver(SAMPLE_WELCOME);
+    };
+    assert.equal(adapter.inbox.mayWork(), false);
+    drop();
+    assert.equal(adapter.inbox.mayWork(), false);
+    transport.deliver(agent('working'));
+    drop();
+    assert.equal(adapter.inbox.mayWork(), true);
+    transport.deliver(agent('idle'));
+    assert.equal(adapter.inbox.mayWork(), false);
+    assert.equal(new LiveInbox(new LiveClient(new FakeTransport(), 'test-ui', () => undefined), () => undefined, () => 'request-1').mayWork(), false);
 });

@@ -209,6 +209,25 @@ class ReliabilityTests(unittest.TestCase):
         self.page.get_by_role('button', name='Remove too-large.txt', exact=True).click()
         expect(self.page.locator('.file-import-status')).to_have_count(0)
 
+    def test_12b_files_are_dropped_and_pasted_and_one_dropped_elsewhere_is_not_opened(self):
+        give = """([kind, target, name]) => {
+            const transfer = new DataTransfer();
+            transfer.items.add(new File(['x'], name, { type: 'text/plain' }));
+            const init = { bubbles: true, cancelable: true };
+            const event = kind === 'paste' ? new ClipboardEvent(kind, { ...init, clipboardData: transfer }) : new DragEvent(kind, { ...init, dataTransfer: transfer });
+            document.querySelector(target).dispatchEvent(event);
+            return event.defaultPrevented;
+        }"""
+        self.page.evaluate(give, ['dragover', '.chat-scroll', 'dropped.txt'])
+        expect(self.page.locator('.chat-view.is-dropping')).to_have_count(1)
+        self.assertTrue(self.page.evaluate(give, ['drop', '.chat-scroll', 'dropped.txt']))
+        expect(self.page.locator('.chat-view.is-dropping')).to_have_count(0)
+        expect(self.page.locator('.attachment-chip')).to_contain_text(['dropped.txt'])
+        self.page.evaluate(give, ['paste', '#message-input', 'pasted.txt'])
+        expect(self.page.locator('.attachment-chip')).to_contain_text(['dropped.txt', 'pasted.txt'])
+        self.assertTrue(self.page.evaluate(give, ['drop', '.icon-rail', 'elsewhere.txt']), 'the browser would open it in the app\'s place')
+        expect(self.page.locator('.attachment-chip')).to_have_count(2)
+
     def test_13_expired_session_retains_draft_until_reconnected(self):
         self.scenario('session-expired')
         self.page.locator('#message-input').fill('A retained session draft')

@@ -107,7 +107,7 @@ test('the handshake says hello, then subscribes from the start, then the connect
     transport.open();
     assert.deepEqual(transport.last(), { type: 'hello', schema_version: UI_SCHEMA_VERSION, client: 'test-ui' });
     transport.deliver(SAMPLE_WELCOME);
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: null });
+    assert.deepEqual(transport.sent[1], { type: 'subscribe', after_seq: null }, 'before anything else is asked, whose answer then says what was missed is in');
     assert.deepEqual(adapter.chatSession.getSnapshot(), { connection: { kind: 'ready', detail: '' }, histories: {} });
     assert.equal(adapter.mode, 'live');
     assert.equal(new LiveAdapter(new FakeTransport()).getSnapshot().mode, 'live');
@@ -663,7 +663,7 @@ test('replays apply once: a duplicate changes nothing, and a reconnect resumes a
     assert.equal(transport.connects, 3, 'pressed again while it opens: tried afresh (#844)');
     transport.open();
     transport.deliver({ ...SAMPLE_WELCOME, kept_to: SAMPLE_EVENTS.length });
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: SAMPLE_EVENTS.length });
+    assert.deepEqual(transport.sent.findLast(frame => frame.type === 'subscribe'), { type: 'subscribe', after_seq: SAMPLE_EVENTS.length });
     replay(transport);
     assert.equal(adapter.getSnapshot().messages.length, before.messages.length);
 });
@@ -1823,7 +1823,7 @@ test('approvals reconcile without resending, and an older revision never replace
     // The newest leads.
     assert.deepEqual(adapter.taskApprovals.getSnapshot().map(item => [item.id, item.chatId]), [['confirm-2', 'main'], ['confirm-1', 'main']]);
     await adapter.taskApprovals.refresh('confirm-1');
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: 3 });
+    assert.deepEqual(transport.sent.findLast(frame => frame.type === 'subscribe'), { type: 'subscribe', after_seq: 3 });
     transport.drop();
     const count = transport.sent.length;
     await adapter.taskApprovals.refresh('confirm-1');
@@ -1955,7 +1955,7 @@ test('history retry asks for what came after the last event', async () => {
     const { transport, adapter } = connected();
     replay(transport, SAMPLE_EVENTS.slice(0, 3));
     await adapter.chatSession.retryHistory('main');
-    assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: 3 });
+    assert.deepEqual(transport.sent.findLast(frame => frame.type === 'subscribe'), { type: 'subscribe', after_seq: 3 });
 });
 test('the adapter: product commands go to the broker or are refused, never simulated', async () => {
     const { transport, adapter } = connected();
