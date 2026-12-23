@@ -12,7 +12,7 @@ import { renderChatHeader } from './chat-header.js';
 import { avatarAccentFromImage } from '../context/avatar-color.js';
 import { browserMessageCard } from '../browser/session.js';
 import { messageActions, nativeAttachment } from './message-actions.js';
-import { floatingAgent } from '../context/presence.js';
+import { floatingAgent, offersAgent } from '../context/presence.js';
 import { bindIconMotion } from '../../components/motion.js';
 import { callButton } from './call.js';
 import { fileSendRows, giveFile, offersFiles } from './file-in.js';
@@ -43,8 +43,13 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const stale = historyNotice(ctx);
     const channel = chat.channelId ? connectorBanner(ctx, chat) : null;
     const setup = setupNotice(ctx);
-    const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}` }, renderChatHeader(ctx, chat), h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
-    if ((!ctx.ui.contextOpen && !ctx.dock.isOpen) || document.body.classList.contains('has-browser-session'))
+    const header = renderChatHeader(ctx, chat);
+    const call = callButton(ctx, 'top');
+    if (call)
+        header.append(call);
+    const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}` }, header, h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
+    // On a call the picture is the call's own.
+    if (offersAgent(ctx) && ctx.call?.current().kind !== 'on')
         view.append(floatingAgent(ctx));
     const jump = iconButton('arrow', 'See more: jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');
     jump.replaceChildren(h('span', {}, 'See more'), icon('chevron', 13));
@@ -156,8 +161,21 @@ function fit(input: HTMLTextAreaElement): void {
 /** As high as its draft, once it's on the page and can be measured. */
 export function fitComposer(root: HTMLElement): void {
     const input = root.querySelector<HTMLTextAreaElement>('#message-input');
-    if (input?.value)
+    if (input?.value) {
         fit(input);
+        showCaret(input);
+    }
+}
+/** Scrolls the message box to its end when the caret is there: what's written next is in sight. */
+function showCaret(input: HTMLTextAreaElement): void {
+    if (document.activeElement === input && input.selectionEnd === input.value.length)
+        input.scrollTop = input.scrollHeight;
+}
+/** Puts the keyboard at the end of the message box, and the end in sight. */
+export function writeOn(input: HTMLTextAreaElement): void {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    showCaret(input);
 }
 function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     if (readOnly)
@@ -244,7 +262,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
         microphone.hidden = false;
     };
     // A real install takes a file in the chats that take one, and a call in the main chat.
-    const call = callButton(ctx);
+    const call = callButton(ctx, 'composer');
     form.append(...(offersFiles(ctx) ? [attach] : []), input, sendButton, stopButton, ...(ctx.state.mode === 'live' ? call === null ? [] : [call] : [microphone]));
     updateComposer();
     const area = h('div', { class: 'composer-area' });

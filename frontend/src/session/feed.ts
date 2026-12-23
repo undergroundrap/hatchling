@@ -3,7 +3,7 @@
 // keeps there. The prompt and time are a schedule the broker keeps; the posts
 // are the broker's record of what those runs wrote. Never a Command: the
 // prompt's Command names no time.
-import type { CommandResult } from '../protocol/models.js';
+import type { CommandResult, FeedPost } from '../protocol/models.js';
 /** The schedule that writes the posts. */
 export interface FeedSetup {
     /** What the owner asked for: the schedule's task, their words. */
@@ -34,4 +34,12 @@ export interface FeedPort {
     writeNow(): Promise<CommandResult>;
     /** Stop the daily post. The posts already written stay. */
     stop(): Promise<CommandResult>;
+}
+/** A post with no title of its own: the one it's under is the app's name for it. */
+export interface UntitledPost extends FeedPost {
+    readonly untitled: true;
+}
+/** Whether `post` has no title of its own. */
+export function isUntitled(post: object): boolean {
+    return 'untitled' in post;
 }

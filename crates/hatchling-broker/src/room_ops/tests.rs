@@ -22,6 +22,8 @@ enum Asked {
 #[derive(Default)]
 struct Fake {
     asked: RefCell<Vec<Asked>>,
+    /// The connection each run was asked on, by its descriptor.
+    callers: RefCell<Vec<Option<i32>>>,
     /// What a run is answered: a job's state, or a refusal.
     runs: RefCell<Vec<Result<RoomJobState, String>>>,
     /// How each job is when asked after, or stopped.
@@ -72,7 +74,7 @@ impl Fake {
             .borrow()
             .get(job.as_str())
             .cloned()
-            .unwrap_or_else(|| Err(String::from(crate::room_session::NO_JOB)))
+            .unwrap_or_else(|| Err(String::from(NO_JOB)))
             .map(|state| RoomJobAnswer {
                 started: false,
                 job: RoomJob {
@@ -84,7 +86,10 @@ impl Fake {
 }
 
 impl Rooms for Fake {
-    fn run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String> {
+    fn run(&self, run: &RoomRun, caller: Option<&UnixStream>) -> Result<RoomJobAnswer, String> {
+        self.callers
+            .borrow_mut()
+            .push(caller.map(std::os::fd::AsRawFd::as_raw_fd));
         self.asked.borrow_mut().push(Asked::Run(run.clone()));
         let state = self.runs.borrow_mut().remove(0)?;
         Ok(RoomJobAnswer {
@@ -215,6 +220,33 @@ const fn ended(code: u8, stdout: Captured, stderr: Captured) -> RoomJobState {
         ran_ms: 12,
         stdout,
         stderr,
+    }
+}
+
+/// A folder that isn't named from the root is the workspace's, as a file is
+/// (#1404); without one, the command starts where the Room says.
+#[test]
+fn a_command_starts_in_the_folder_the_session_means() {
+    for (named, asked) in [
+        (Some("bench"), Some("/workspace/bench")),
+        (Some("a/b"), Some("/workspace/a/b")),
+        (Some("/session"), Some("/session")),
+        (None, None),
+    ] {
+        let fake = Fake::default();
+        fake.answers_run(Ok(ended(0, kept(0, 0, 0), kept(0, 0, 0))));
+        session(&fake).handle(&RoomOp::Run {
+            argv: vec![String::from("ls")],
+            dir: named.map(str::to_owned),
+            stdin: None,
+            wait_secs: None,
+            limit_secs: None,
+        });
+        let runs = fake.asked();
+        let Some(Asked::Run(run)) = runs.first() else {
+            unreachable!("{named:?} ran nothing: {runs:?}")
+        };
+        assert_eq!(run.dir.as_deref(), asked, "{named:?}");
     }
 }
 
@@ -618,12 +650,12 @@ fn what_may_not_be_asked_is_never_asked() {
         (
             RoomOp::Run {
                 argv: vec![String::from("true")],
-                dir: Some(String::from("relative")),
+                dir: Some(String::from("a\0")),
                 stdin: None,
                 wait_secs: None,
                 limit_secs: None,
             },
-            "a relative directory",
+            "no path at all",
         ),
         (
             RoomOp::Run {
@@ -724,6 +756,61 @@ fn a_run_with_no_answer_is_asked_after_before_it_is_told() {
             .as_slice()
         )
     );
+}
+
+/// A command whose ask was let go, and that the spawner then knows nothing
+/// of, never starts: its name is forgotten, however many there are, and
+/// nothing is asked for them as their session ends.
+#[test]
+fn a_command_let_go_and_not_known_is_forgotten() {
+    let fake = Fake::default();
+    let mut room = session(&fake);
+    for _ in 0..3 {
+        let reason = String::from(crate::room_session::REQUESTER_GONE);
+        fake.answers_run(Err(reason.clone()));
+        assert_eq!(
+            room.handle(&run(&["true"])),
+            RoomResult::Failed { reason, job: None }
+        );
+    }
+    let before = fake.asked().len();
+    drop(room);
+    assert_eq!(fake.asked().get(before..), Some([].as_slice()));
+}
+
+/// A command is asked for with the connection its session is asked on, so
+/// one still waiting for a place goes when that is hung up on, and a real
+/// session always has one.
+#[test]
+fn a_command_is_asked_for_with_the_connection_its_session_is_on() {
+    use std::os::fd::AsRawFd as _;
+    let (_agent, stream) = UnixStream::pair().unwrap();
+    let fake = Fake::default();
+    let mut room = session(&fake);
+    room.caller = Some(&stream);
+    fake.answers_run(Err(String::from("the Room couldn't start that program")));
+    let _ = room.handle(&run(&["true"]));
+    assert_eq!(*fake.callers.borrow(), [Some(stream.as_raw_fd())]);
+
+    let config = crate::api_auth::tests::owner_config(None);
+    let made = RoomSession::new(&config, &stream);
+    assert_eq!(
+        made.caller.map(std::os::fd::AsRawFd::as_raw_fd),
+        Some(stream.as_raw_fd())
+    );
+}
+
+/// The names a session gives its commands say they are of one run, which
+/// is how the spawner counts its own among those running.
+#[test]
+fn a_sessions_commands_are_named_as_of_one_run() {
+    let fake = Fake::default();
+    let mut room = session(&fake);
+    let names: Vec<JobId> = (0..12).filter_map(|_| room.name()).collect();
+    assert_eq!(names.len(), 12);
+    for name in &names {
+        assert_eq!(crate::room_job::of_run(name), "jabc");
+    }
 }
 
 /// A command lost with its Room is told so, and is over.

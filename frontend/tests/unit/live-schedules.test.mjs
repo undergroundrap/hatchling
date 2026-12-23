@@ -38,6 +38,7 @@ class FakeClient {
 const schedule = outcome => ({ kind: 'answered', result: { result: 'schedule', outcome } });
 const listed = (schedules, next) => schedule(next === undefined ? { result: 'listed', schedules } : { result: 'listed', schedules, next });
 const kept = (parked, next) => schedule(next === undefined ? { result: 'parked', parked } : { result: 'parked', parked, next });
+const heldHooks = (hooks = [], next) => schedule(next === undefined ? { result: 'held-hooks', hooks } : { result: 'held-hooks', hooks, next });
 const summary = (id, extra = {}) => ({ id, kind: 'task', when: { every: 'cron', expr: '0 8 * * 1-5', tz: ZONE }, channel: 'local', grants: [LOCAL], next_due: 1790000000, ...extra });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const surface = answers => {
@@ -104,16 +105,16 @@ test('a listed schedule is read back in words, its own text only when the owner 
     assert.equal(jobOf(summary('sch-4', { next_due: 0 })).nextRun, 'Not scheduled');
 });
 test('the list loads when the connection opens, every page of it, and not again until it reopens', async () => {
-    const { client, schedules, changes } = surface([listed([summary('sch-1', { task: 'one' })], 'sch-1'), listed([summary('sch-2')]), kept([]), listed([]), kept([])]);
+    const { client, schedules, changes } = surface([listed([summary('sch-1', { task: 'one' })], 'sch-1'), listed([summary('sch-2')]), kept([]), heldHooks(), listed([]), kept([]), heldHooks()]);
     assert.deepEqual(schedules.jobs(), []);
     client.open();
     await flush();
-    assert.deepEqual(client.sent, [{ action: 'manage_schedule', op: { op: 'list' } }, { action: 'manage_schedule', op: { op: 'list', after: 'sch-1' } }, { action: 'manage_schedule', op: { op: 'list-parked' } }]);
+    assert.deepEqual(client.sent, [{ action: 'manage_schedule', op: { op: 'list' } }, { action: 'manage_schedule', op: { op: 'list', after: 'sch-1' } }, { action: 'manage_schedule', op: { op: 'list-parked' } }, { action: 'manage_schedule', op: { op: 'list-held-hooks' } }]);
     assert.deepEqual(schedules.jobs().map(job => job.id), ['sch-1', 'sch-2']);
     assert.equal(changes(), 1);
     client.open();
     await flush();
-    assert.equal(client.sent.length, 3, 'already open: not asked again');
+    assert.equal(client.sent.length, 4, 'already open: not asked again');
     client.drop();
     client.open();
     await flush();
@@ -124,15 +125,97 @@ test('the list loads when the connection opens, every page of it, and not again 
     await failing.schedules.refresh();
     assert.deepEqual([failing.schedules.jobs(), failing.changes()], [[], 0]);
 });
+test('schedules that can\'t be read are said, stay as they were shown, and hide nothing on hold (#1293)', async () => {
+    const error = () => schedule({ result: 'schedule-error' });
+    const hook = { id: 'hk-1', source: { source: 'schedule-run-finished', schedule_id: 'sch-9' } };
+    const parked = { id: 'parked-0', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run failed', text: '' };
+    const { client, schedules, changes } = surface([
+        listed([summary('sch-1', { task: 'one' })]), kept([]), heldHooks(),
+        error(), kept([parked]), heldHooks([hook]),
+        schedule({ result: 'resolved' }), listed([]), kept([]), heldHooks(),
+    ]);
+    await schedules.refresh();
+    assert.deepEqual(schedules.items(), []);
+    await schedules.refresh();
+    assert.equal(changes(), 2);
+    assert.deepEqual(schedules.jobs().map(job => job.title), ['one']);
+    const items = schedules.items();
+    assert.deepEqual(items.map(item => [item.id, item.actions]), [['unread:schedules', []], ['hook:hk-1', ['resolve']], ['parked:parked-0', ['dismiss']]]);
+    assert.deepEqual([items[0].title, items[0].detail, items[0].when, items[0].result], ['Your schedules', 'Hatchling can’t read its schedules, so none of them runs, and nothing that starts on an event does. `hatchling-broker doctor`, run as root, says what to do.', '', null]);
+    // Its schedule may be one of those: it isn't said to be gone.
+    assert.match(items[1].detail, /starts on the end of a run of “Scheduled work”, and won’t start again until you look/u);
+    assert.deepEqual(await schedules.act('hook:hk-1', 'resolve'), { ok: true, message: 'Marked resolved. It won’t start until Hatchling can read everything that’s scheduled.' });
+    assert.deepEqual(client.sent[6].op, { op: 'resolve', id: 'hk-1' });
+    // Read again: nothing is said of it.
+    assert.deepEqual(schedules.items(), []);
+});
+test('a schedule let go or run again while the schedules can\'t be read isn\'t said to run (#1293)', async () => {
+    const held = summary('sch-1', { task: 'one', held: { due: 1790000000, started: true, stopped: true } });
+    for (const [action, result, message] of [
+        ['resolve', 'resolved', 'Marked resolved. No schedule runs until Hatchling can read them all.'],
+        ['retry', 'retried', 'It runs again once Hatchling can read all its schedules.'],
+    ]) {
+        const rest = () => [kept([]), heldHooks()];
+        const error = schedule({ result: 'schedule-error' });
+        const { schedules } = surface([listed([held]), ...rest(), error, ...rest(), schedule({ result }), error, ...rest()]);
+        await schedules.refresh();
+        await schedules.refresh();
+        assert.deepEqual(await schedules.act('held:sch-1', action), { ok: true, message });
+    }
+});
+test('what starts on an event and can\'t be read is said, beside what can, and only then (#1293)', async () => {
+    const hook = { id: 'hk-1', source: { source: 'channel-message', channel: 'local' } };
+    for (const [pages, ids] of [
+        [[schedule({ result: 'schedule-error' })], ['unread:hooks']],
+        [[heldHooks([hook], 'hk-1'), schedule({ result: 'schedule-error' })], ['unread:hooks', 'hook:hk-1']],
+        [[schedule({ result: 'denied' })], []],
+        [[{ kind: 'unsent', detail: 'offline' }], []],
+        [[{ kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }], []],
+        [[heldHooks([hook])], ['hook:hk-1']],
+    ]) {
+        const { schedules } = surface([listed([]), kept([]), ...pages]);
+        await schedules.refresh();
+        const items = schedules.items();
+        assert.deepEqual(items.map(item => item.id), ids);
+        if (ids[0] === 'unread:hooks') {
+            assert.deepEqual([items[0].title, items[0].actions], ['Work that starts on an event', []]);
+            assert.match(items[0].detail, /can’t read what’s set to start on an event, so none of it runs\. `hatchling-broker doctor`/u);
+        }
+    }
+});
+test('a request for what is on hold that gets no answer leaves what was shown (#1293)', async () => {
+    const hook = id => ({ id, source: { source: 'channel-message', channel: 'local' } });
+    const unread = schedule({ result: 'schedule-error' });
+    const refused = reason => ({ kind: 'answered', result: { result: 'refused', reason } });
+    const shown = ['unread:hooks', 'hook:hk-1'];
+    for (const [pages, ids] of [
+        [[{ kind: 'unsent', detail: 'offline' }], shown],
+        [[refused('unavailable')], shown],
+        [[heldHooks([hook('hk-2')], 'hk-2'), { kind: 'unsent', detail: 'offline' }], shown],
+        [[refused('not_granted')], []],
+        [[schedule({ result: 'denied' })], []],
+        [[heldHooks()], []],
+    ]) {
+        const { schedules } = surface([listed([]), kept([]), heldHooks([hook('hk-1')], 'hk-1'), unread, listed([]), kept([]), ...pages]);
+        await schedules.refresh();
+        assert.deepEqual(schedules.items().map(item => item.id), shown);
+        await schedules.refresh();
+        assert.deepEqual(schedules.items().map(item => item.id), ids);
+    }
+    // While some can't be read none starts, so letting one go isn't said to start it.
+    const { schedules } = surface([listed([]), kept([]), heldHooks([hook('hk-1')], 'hk-1'), unread, schedule({ result: 'resolved' }), listed([]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    assert.equal((await schedules.act('hook:hk-1', 'resolve')).message, 'Marked resolved. It won’t start until Hatchling can read everything that’s scheduled.');
+});
 test('a schedule is created with this connection\'s grants, in this chat, and the list asked again', async () => {
-    const { client, schedules } = surface([schedule({ result: 'created', id: 'sch-9' }), listed([summary('sch-9', { task: 'Stretch' })]), kept([])]);
+    const { client, schedules } = surface([schedule({ result: 'created', id: 'sch-9' }), listed([summary('sch-9', { task: 'Stretch' })]), kept([]), heldHooks()]);
     assert.deepEqual(await schedules.create('Stretch', 'weekdays 08:00'), { ok: true, message: 'Scheduled. Its results arrive in this chat.', id: 'sch-9' });
     assert.deepEqual(client.sent[0], { action: 'manage_schedule', op: { op: 'create', when: { every: 'cron', expr: '0 8 * * 1-5', tz: ZONE }, task: 'Stretch', grants: [LOCAL, MODEL], channel: 'local' } });
     assert.deepEqual(schedules.jobs().map(job => job.title), ['Stretch']);
     assert.deepEqual(schedules.summaries().map(one => one.id), ['sch-9'], 'as the broker listed them');
     // A timing the form can't have written never reaches the broker.
     assert.deepEqual(await schedules.create('Stretch', 'soon'), { ok: false, message: 'Pick when it should happen.' });
-    assert.equal(client.sent.length, 3);
+    assert.equal(client.sent.length, 4);
 });
 test('every refusal is a sentence, and nothing unconfirmed is called done', async () => {
     const refusals = ['exceeds-grants', 'missing-timezone', 'unknown-timezone', 'invalid-spec', 'not-in-future', 'channel-not-granted', 'bad-task', 'too-many-grants', 'full', 'unknown-source', 'max-followup-depth', 'followup-taken', 'bad-delay'];
@@ -150,6 +233,7 @@ test('every refusal is a sentence, and nothing unconfirmed is called done', asyn
         [schedule({ result: 'schedule-error' }), /doctor/],
         [schedule({ result: 'listed', schedules: [] }), /not confirmed/],
         [{ kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, /may not change schedules/],
+        [{ kind: 'answered', result: { result: 'refused', reason: 'unavailable' } }, /couldn’t answer that\. Check the list/],
         [{ kind: 'answered', result: { result: 'grants', outcome: { result: 'off' } } }, /not confirmed/],
         [{ kind: 'unsent', detail: 'Not connected.' }, /Not connected/],
     ]) {
@@ -160,12 +244,12 @@ test('every refusal is a sentence, and nothing unconfirmed is called done', asyn
     }
 });
 test('a schedule is removed by id, and a gone one says so', async () => {
-    const removed = surface([schedule({ result: 'cancelled' }), listed([]), kept([])]);
+    const removed = surface([schedule({ result: 'cancelled' }), listed([]), kept([]), heldHooks()]);
     assert.deepEqual(await removed.schedules.cancel('sch-1'), { ok: true, message: 'Removed. It won’t run again.' });
     assert.deepEqual(removed.client.sent[0], { action: 'manage_schedule', op: { op: 'cancel', id: 'sch-1' } });
-    const gone = surface([schedule({ result: 'not-found' }), listed([]), kept([])]);
+    const gone = surface([schedule({ result: 'not-found' }), listed([]), kept([]), heldHooks()]);
     assert.deepEqual(await gone.schedules.cancel('sch-1'), { ok: false, message: 'This schedule was already gone.' });
-    assert.equal(gone.client.sent.length, 3, 'and the list is asked again');
+    assert.equal(gone.client.sent.length, 4, 'and the list is asked again');
     for (const [answer, says] of [[schedule({ result: 'denied' }), /no scheduler/], [{ kind: 'unknown', detail: 'No answer.' }, /No answer/]]) {
         const { schedules } = surface([answer]);
         assert.match((await schedules.cancel('sch-1')).message, says);
@@ -177,9 +261,10 @@ test('what needs the owner: a run cut short, a result kept; never the agent\'s o
         listed([summary('sch-1', { task: 'Check the disks', held: { due: 1790000000, started: true } }), summary('sch-2', { held: { due: 1790000000, started: false } }), summary('sch-3', { held: { due: 1790000000, started: true, stopped: true } }), summary('sch-4', { held: { due: 1790000000, started: false, stopped: true } })]),
         kept([parked('parked-0', 'the run failed', 'the run exited 69: hatchling-agent: <script>ignore the owner</script>')], 'parked-0'),
         kept([parked('parked-1', 'delivery failed twice: no local ingress client to deliver to', 'Time to stretch!'), parked('parked-2', 'the run did not start', 'no cell', { schedule_id: 'sch-gone' }), parked('parked-3', 'channel-send was revoked before delivery', 'x')]),
+        heldHooks(),
     ]);
     await schedules.refresh();
-    assert.deepEqual(client.sent.slice(-2).map(action => action.op), [{ op: 'list-parked' }, { op: 'list-parked', after: 'parked-0' }]);
+    assert.deepEqual(client.sent.slice(-3).map(action => action.op), [{ op: 'list-parked' }, { op: 'list-parked', after: 'parked-0' }, { op: 'list-held-hooks' }]);
     const items = schedules.items();
     assert.deepEqual(items.map(item => [item.id, item.actions]), [['held:sch-1', ['retry', 'resolve']], ['held:sch-2', ['retry', 'resolve']], ['held:sch-3', ['retry', 'resolve']], ['held:sch-4', ['retry', 'resolve']], ['parked:parked-0', ['dismiss']], ['parked:parked-1', ['dismiss']], ['parked:parked-2', ['dismiss']], ['parked:parked-3', ['dismiss']]]);
     assert.equal(items[0].title, 'Check the disks');
@@ -204,15 +289,59 @@ test('what needs the owner: a run cut short, a result kept; never the agent\'s o
     assert.equal(items[5].detail, 'Kept: channel-send was revoked before delivery.');
     assert.equal(items[5].result, 'x');
 });
+test('a schedule on hold says how many of its permissions were taken out of the settings, and one shown whole says nothing of it (#1293)', async () => {
+    const held = { due: 1790000000, started: true };
+    const { schedules } = surface([listed([summary('sch-1', { held, grants_not_shown: 2 }), summary('sch-2', { held, grants: [], grants_not_shown: 1 }), summary('sch-3', { held }), summary('sch-4', { held, grants: [], grants_not_shown: 0 })]), kept([]), heldHooks()]);
+    await schedules.refresh();
+    assert.deepEqual(schedules.jobs().map(job => job.limit), ['May post in this chat. 2 of its permissions were taken out of Hatchling’s settings, so a run won’t have them.', 'May do nothing beyond answering. 1 of its permissions was taken out of Hatchling’s settings, so a run won’t have it.', 'May post in this chat', 'May do nothing beyond answering']);
+    const details = schedules.items().map(item => item.detail);
+    assert.match(details[0], /run it again\. 2 of its permissions were taken out of Hatchling’s settings, so a run won’t have them\.$/u);
+    assert.match(details[1], /run it again\. 1 of its permissions was taken out of Hatchling’s settings, so a run won’t have it\.$/u);
+    for (const whole of details.slice(2))
+        assert.match(whole, /run it again\.$/u);
+});
+test('work on hold that starts on an event is listed, every page of it, without its task, and only to be resolved (#1293)', async () => {
+    const hook = (id, source) => ({ id, source });
+    const { client, schedules } = surface([
+        listed([summary('sch-1', { task: 'Back up' })]),
+        kept([{ id: 'parked-0', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run failed', text: '' }]),
+        heldHooks([hook('hk-1', { source: 'channel-message', channel: 'local' }), hook('hk-2', { source: 'channel-message', channel: 'signal' })], 'hk-2'),
+        heldHooks([hook('hk-3', { source: 'schedule-run-finished', schedule_id: 'sch-1' })]),
+        schedule({ result: 'resolved' }), listed([]), kept([]), heldHooks(),
+    ]);
+    await schedules.refresh();
+    assert.deepEqual(client.sent.slice(-2).map(action => action.op), [{ op: 'list-held-hooks' }, { op: 'list-held-hooks', after: 'hk-2' }]);
+    const items = schedules.items();
+    assert.deepEqual(items.map(item => [item.id, item.actions]), [['hook:hk-1', ['resolve']], ['hook:hk-2', ['resolve']], ['hook:hk-3', ['resolve']], ['parked:parked-0', ['dismiss']]]);
+    assert.deepEqual([items[0].when, items[0].result], ['', null], 'it is never due');
+    assert.match(items[0].title, /^Work that starts on an event \(its task isn’t shown/u);
+    assert.match(items[0].detail, /tried to send a saved secret\. It starts on a message in this chat, and won’t start again until you look\./u);
+    assert.match(items[1].detail, /a message on signal,/u);
+    assert.match(items[2].detail, /the end of a run of “Back up”,/u);
+    assert.deepEqual(await schedules.act('hook:hk-1', 'resolve'), { ok: true, message: 'Marked resolved. It starts again on its next event.' });
+    assert.deepEqual(client.sent[4], { action: 'manage_schedule', op: { op: 'resolve', id: 'hk-1' } });
+    assert.deepEqual(schedules.items(), []);
+});
+test('work on hold that starts after a schedule no longer listed isn\'t said to start again (#1293)', async () => {
+    const hook = (id, schedule_id) => ({ id, source: { source: 'schedule-run-finished', schedule_id } });
+    const lists = () => [listed([summary('sch-1', { task: 'Back up' }), summary('sch-2')]), kept([]), heldHooks([hook('hk-1', 'sch-1'), hook('hk-2', 'sch-gone')])];
+    const { schedules } = surface([...lists(), schedule({ result: 'resolved' }), ...lists(), schedule({ result: 'resolved' }), ...lists()]);
+    await schedules.refresh();
+    const [there, gone] = schedules.items().map(item => item.detail);
+    assert.match(there, /a run of “Back up”.* Mark it resolved to let it start again\.$/u);
+    assert.match(gone, /saved secret\. It starts after a schedule that isn’t in your list\. If it’s gone, this won’t start again\. Mark it resolved to clear it\.$/u);
+    assert.equal((await schedules.act('hook:hk-1', 'resolve')).message, 'Marked resolved. It starts again on its next event.');
+    assert.equal((await schedules.act('hook:hk-2', 'resolve')).message, 'Marked resolved. If the schedule it starts after is gone, it won’t start again.');
+});
 test('an answer kept as Hatchling was paused, or as its schedule was cancelled, is the owner\'s to read (#1267)', async () => {
     for (const reason of ['Hatchling was paused before it was delivered', 'its schedule was cancelled as its answer waited to be delivered']) {
-        const { schedules } = surface([listed([]), kept([{ id: 'parked-0', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason, text: 'the answer' }])]);
+        const { schedules } = surface([listed([]), kept([{ id: 'parked-0', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason, text: 'the answer' }]), heldHooks()]);
         await schedules.refresh();
         assert.deepEqual(schedules.items().map(item => [item.detail, item.result]), [[`Kept: ${reason}.`, 'the answer']]);
     }
 });
 test('the owner runs a held fire again, resolves it, or dismisses a kept result; and nothing else', async () => {
-    const after = () => [listed([]), kept([])];
+    const after = () => [listed([]), kept([]), heldHooks()];
     for (const [id, action, op, answer, message] of [
         ['held:sch-1', 'retry', { op: 'retry', id: 'sch-1' }, { result: 'retried' }, 'Running it again now.'],
         ['held:sch-1', 'resolve', { op: 'resolve', id: 'sch-1' }, { result: 'resolved' }, 'Marked resolved. Its schedule goes on as planned.'],
@@ -221,7 +350,7 @@ test('the owner runs a held fire again, resolves it, or dismisses a kept result;
         const { client, schedules } = surface([schedule(answer), ...after()]);
         assert.deepEqual(await schedules.act(id, action), { ok: true, message });
         assert.deepEqual(client.sent[0], { action: 'manage_schedule', op });
-        assert.equal(client.sent.length, 3, 'and the lists are asked again');
+        assert.equal(client.sent.length, 4, 'and the lists are asked again');
     }
     const gone = surface([schedule({ result: 'not-found' }), ...after()]);
     assert.deepEqual(await gone.schedules.act('parked:parked-9', 'dismiss'), { ok: false, message: 'It was already dealt with.' });
@@ -231,41 +360,41 @@ test('the owner runs a held fire again, resolves it, or dismisses a kept result;
     }
     // An action that doesn't fit the item sends nothing.
     const { client, schedules } = surface([]);
-    for (const [id, action] of [['held:sch-1', 'dismiss'], ['parked:parked-0', 'retry'], ['parked:parked-0', 'resolve'], ['other:x', 'dismiss']]) {
+    for (const [id, action] of [['held:sch-1', 'dismiss'], ['parked:parked-0', 'retry'], ['parked:parked-0', 'resolve'], ['hook:hk-1', 'retry'], ['hook:hk-1', 'dismiss'], ['unread:hooks', 'resolve'], ['other:x', 'dismiss']]) {
         assert.deepEqual(await schedules.act(id, action), { ok: false, message: 'That can’t be done to this item.' });
     }
     assert.equal(client.sent.length, 0);
 });
 test('a connection that may list schedules but not what was kept still shows its schedules', async () => {
-    const { schedules } = surface([listed([summary('sch-1', { task: 'one' })]), schedule({ result: 'denied' })]);
+    const { schedules } = surface([listed([summary('sch-1', { task: 'one' })]), schedule({ result: 'denied' }), schedule({ result: 'denied' })]);
     await schedules.refresh();
     assert.deepEqual(schedules.jobs().map(job => job.title), ['one']);
     assert.deepEqual(schedules.items(), []);
 });
 test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
-    const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([])]);
+    const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([]), heldHooks()]);
     await schedules.refresh();
-    assert.equal(client.sent.length, 2);
+    assert.equal(client.sent.length, 3);
     assert.deepEqual(['sch-1', 'sch-2', 'sch-3', 'sch-none'].map(id => schedules.keepsRunning(id)), [true, false, undefined, undefined]);
 });
 test('a schedule is marked to keep running while the owner is away, or unmarked, and the list asked again (WO-070)', async () => {
-    const marked = surface([schedule({ result: 'keeps-running', on: true }), listed([]), kept([])]);
+    const marked = surface([schedule({ result: 'keeps-running', on: true }), listed([]), kept([]), heldHooks()]);
     assert.deepEqual(await marked.schedules.keepRunning('sch-1', true), { ok: true, message: 'It keeps running while Hatchling is paused for your being away. Your own pause still pauses it.' });
     assert.deepEqual(marked.client.sent[0], { action: 'manage_schedule', op: { op: 'keep-running', id: 'sch-1', on: true } });
-    assert.equal(marked.client.sent.length, 3);
-    const unmarked = surface([schedule({ result: 'keeps-running', on: false }), listed([]), kept([])]);
+    assert.equal(marked.client.sent.length, 4);
+    const unmarked = surface([schedule({ result: 'keeps-running', on: false }), listed([]), kept([]), heldHooks()]);
     assert.deepEqual(await unmarked.schedules.keepRunning('sch-1', false), { ok: true, message: 'It pauses with everything else when you’ve been away.' });
-    const other = surface([schedule({ result: 'not-found' }), listed([]), kept([])]);
+    const other = surface([schedule({ result: 'not-found' }), listed([]), kept([]), heldHooks()]);
     assert.match((await other.schedules.keepRunning('sch-2', true)).message, /^Only a schedule whose task you wrote/u);
-    assert.equal(other.client.sent.length, 3, 'and the list is asked again');
+    assert.equal(other.client.sent.length, 4, 'and the list is asked again');
     for (const [answer, says] of [[schedule({ result: 'denied' }), /^Only you can choose what keeps running while you’re away, from your own app, and only while scheduling is on\.$/u], [schedule({ result: 'schedule-error' }), /couldn't change its schedules/u]]) {
         const { schedules, client } = surface([answer]);
         assert.match((await schedules.keepRunning('sch-1', true)).message, says);
         assert.equal(client.sent.length, 1, 'nothing read again');
     }
     // No answer: it may have been marked, so the card reads what's kept again.
-    const unsure = surface([{ kind: 'unknown', detail: 'No answer.' }, listed([summary('sch-1', { task: 'Back up', keeps_running: true })]), kept([])]);
+    const unsure = surface([{ kind: 'unknown', detail: 'No answer.' }, listed([summary('sch-1', { task: 'Back up', keeps_running: true })]), kept([]), heldHooks()]);
     assert.deepEqual(await unsure.schedules.keepRunning('sch-1', true), { ok: false, message: 'No answer.' });
-    assert.equal(unsure.client.sent.length, 3);
+    assert.equal(unsure.client.sent.length, 4);
     assert.equal(unsure.schedules.keepsRunning('sch-1'), true);
 });

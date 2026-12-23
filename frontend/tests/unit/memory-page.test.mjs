@@ -17,9 +17,11 @@ class FakeElement extends FakeNode {
     dataset = {};
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
+    replaceChildren() { }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
-    querySelector() { return null; }
+    querySelector(sought) { const name = /^\[name="(.*)"\]$/u.exec(sought)?.[1]; return name === undefined ? null : findAll(this, element => element.getAttribute('name') === name)[0] ?? null; }
     focus() { }
     fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
@@ -28,6 +30,7 @@ globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null, getElementById: () => null };
 const { FORGOTTEN_ID, renderMemory } = await import('../../dist/app/features/memory/memory.js');
+const { hasUnsavedNotes } = await import('../../dist/app/features/memory/note.js');
 const { searchRow } = await import('../../dist/app/features/search/search.js');
 const { searchWorkspace } = await import('../../dist/app/features/search/search-model.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -44,7 +47,7 @@ const ENTRY = { id: 'user/a', kind: 'memory', title: 'Sam is vegetarian.', body:
 const AUTOMATIC_INTRO = /kept at once, and the chat says so/;
 const ASK_INTRO = /kept only once you approve the words/;
 /** The page as live, its memory port saying `mode` and `listed`. */
-function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined } = {}) {
+function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind: 'unread' }, details = {}, usage = { kind: 'unread' }, review = undefined, forgotten = { kind: 'unread' }, restore = undefined, filter = 'all' } = {}) {
     const asked = [];
     const toasts = [];
     const port = {
@@ -65,7 +68,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
     };
     const ctx = {
         state: { mode: 'live', memory },
-        ui: { keptFilter: 'all', memoryFilter: 'memory' },
+        ui: { keptFilter: filter, memoryFilter: 'memory' },
         memoryDetails: port,
         review,
         render: () => { },
@@ -73,7 +76,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         dialogs: { confirm: (title, body, yes, options) => { asked.push(`confirm ${title} ${options?.label ?? ''}`); yes(); }, open: () => ({ close() { } }) },
         run: () => Promise.resolve({ ok: true, message: '' }),
     };
-    return { root: renderMemory(ctx), asked, toasts };
+    return { root: renderMemory(ctx), asked, toasts, ctx };
 }
 test('read and empty, it says nothing is kept, in the mode the broker said', () => {
     const automatic = text(page().root);
@@ -123,6 +126,31 @@ test('read once and not again, what was read stays, said as last read', () => {
     const fresh = page({ memory: [ENTRY] });
     assert.doesNotMatch(text(fresh.root), /couldn’t read|Nothing kept yet/);
     assert.equal(buttonNamed(fresh.root, 'Try again'), undefined);
+});
+/** The page's kinds, and which is chosen. */
+const kinds = (root) => {
+    const group = findAll(root, element => element.getAttribute('aria-label') === 'View filter')[0];
+    return findAll(group, element => element.tagName === 'button').map(element => element.getAttribute('aria-pressed') === 'true' ? `[${text(element)}]` : text(element));
+};
+test('memories are listed by the kind Hatchling recorded, and one without is under All and No kind (#612)', () => {
+    const entry = (id, body) => ({ ...ENTRY, id, body });
+    const memory = [entry('a', 'Vegetarian.'), entry('b', 'Answer in metric.'), entry('c', 'Works on trains.'), entry('d', 'Notes are in the shed.'), entry('e', 'From long ago.'), entry('f', 'Of a kind not known here.')];
+    const of = (kind, automatic = false) => ({ ...DETAIL, kind, automatic });
+    const details = { a: of('About you'), b: of('How you want it to work', true), c: of('About your work'), d: of('Where something is'), f: of(null) };
+    const listed = (filter) => memory.map(({ body }) => body).filter(body => text(page({ memory, details, filter }).root).includes(body));
+    assert.deepEqual(listed('all'), memory.map(({ body }) => body));
+    for (const [filter, bodies] of [['owner', ['Vegetarian.']], ['guidance', ['Answer in metric.']], ['work', ['Works on trains.']], ['pointer', ['Notes are in the shed.']], ['none', ['From long ago.', 'Of a kind not known here.']], ['automatic', ['Answer in metric.']]])
+        assert.deepEqual(listed(filter), bodies, filter);
+    assert.deepEqual(kinds(page({ memory, details, filter: 'work' }).root), ['All', 'About you', 'How you want it to work', '[About your work]', 'Where something is', 'No kind', 'Kept automatically']);
+    // With a kind for each, none is offered; chosen already, it stays while it's looked at.
+    const known = { memory: [memory[0]], details };
+    assert.ok(!kinds(page(known).root).includes('No kind'));
+    assert.ok(kinds(page({ ...known, filter: 'none' }).root).includes('[No kind]'));
+    assert.match(text(page({ ...known, filter: 'work' }).root), /Nothing of this kind\.All lists everything that’s kept\./u);
+    assert.match(text(page({ ...known, filter: 'automatic' }).root), /Nothing kept automatically\./u);
+    const { root, ctx } = page(known);
+    buttonNamed(root, 'Where something is').fire('click');
+    assert.equal(ctx.ui.keptFilter, 'pointer');
 });
 test('no memory on this install says so, and lists nothing', () => {
     const said = text(page({ mode: 'off', listed: 'off' }).root);
@@ -428,4 +456,88 @@ test('a memory search keeps a U+FEFF in the words it shows, for the row to revea
     const BOM = String.fromCodePoint(0xfeff);
     const found = searchWorkspace({ chats: [], messages: [], artifacts: [], goals: [], memory: [{ id: 'm', kind: 'user', title: 'Pepper', body: `cat${BOM}\n  kept` }] }, 'pepper', []);
     assert.deepEqual(found.map(item => item.preview), [`cat${BOM} kept`]);
+});
+test('a note is added from the page, unless no memory is kept here', () => {
+    for (const listed of ['read', 'failed', 'unread'])
+        assert.equal(buttonNamed(page({ listed }).root, 'Add a note').getAttribute('id'), 'memory-add', listed);
+    assert.equal(buttonNamed(page({ mode: 'off', listed: 'off' }).root, 'Add a note'), undefined);
+    const { root, ctx } = page();
+    const opened = [];
+    ctx.dialogs.open = (title) => { opened.push(title); return { close() { } }; };
+    buttonNamed(root, 'Add a note').fire('click');
+    assert.deepEqual(opened, ['Add a note']);
+});
+test('each memory has its own Edit and Forget, named for it, and Edit only when it’s in the MEMORY file', () => {
+    const { root } = page({ memory: [{ ...ENTRY, title: 'Sam\u202e is vegetarian.' }, { ...ENTRY, id: 'project/b', title: 'The report is due.' }] });
+    const named = label => findAll(root, element => element.tagName === 'button' && text(element) === label).map(element => element.getAttribute('aria-label'));
+    assert.deepEqual([named('Edit'), named('Forget')], [['Edit: Sam⟨U+202E⟩ is vegetarian.'], ['Forget: Sam⟨U+202E⟩ is vegetarian.', 'Forget: The report is due.']]);
+    const [entry] = findAll(root, element => element.tagName === 'article');
+    assert.deepEqual([entry.getAttribute('id'), entry.getAttribute('tabindex')], ['memory-entry-user/a', '-1'], 'the keyboard can be put on one just saved');
+});
+test('Edit says it’s opening while the memory is read', async () => {
+    const made = page({ memory: [ENTRY] });
+    const edit = root => findAll(root, element => element.getAttribute('id') === 'memory-edit-user/a')[0];
+    let answer;
+    Object.assign(made.ctx, { delivery: { connection: { kind: 'ready' } } });
+    made.ctx.ui.route = 'chat';
+    made.ctx.memoryDetails.readDocument = () => new Promise((resolve) => { answer = resolve; });
+    edit(made.root).fire('click');
+    const during = edit(renderMemory(made.ctx));
+    assert.deepEqual([text(during), during.getAttribute('aria-label')], ['Opening…', 'Opening: Sam is vegetarian.']);
+    answer({ kind: 'failed' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(text(edit(renderMemory(made.ctx))), 'Edit');
+});
+test('Forget asks about the memory by its first words, cut and with nothing hidden, and hands the keyboard on', async () => {
+    const long = `${'word '.repeat(20)}end`;
+    const memory = [{ ...ENTRY, id: 'user/a', body: 'Pepper\u202e is a cat.\nBlack.' }, { ...ENTRY, id: 'user/b', body: long }, { ...ENTRY, id: 'user/c', body: '<b>x</b>' }];
+    const { root, asked } = page({ memory });
+    const forgets = findAll(root, element => element.tagName === 'button' && text(element) === 'Forget');
+    for (const forget of forgets)
+        forget.fire('click');
+    assert.deepEqual(asked, ['confirm Forget “Pepper⟨U+202E⟩ is a cat.”? Forget', `confirm Forget “${long.slice(0, 60)}…”? Forget`, 'confirm Forget “<b>x</b>”? Forget']);
+    assert.deepEqual(forgets.map(forget => [forget.getAttribute('id'), forget.getAttribute('data-focus-next')]), [
+        ['memory-forget-user/a', 'memory-forget-user/b memory-title'],
+        ['memory-forget-user/b', 'memory-forget-user/c memory-title'],
+        ['memory-forget-user/c', 'memory-forget-user/b memory-title'],
+    ]);
+    const alone = page({ memory: [ENTRY] }).root;
+    assert.equal(findAll(alone, element => element.getAttribute('id') === 'memory-forget-user/a')[0].getAttribute('data-focus-next'), 'memory-title');
+    const [title] = findAll(alone, element => element.getAttribute('id') === 'memory-title');
+    assert.deepEqual([title.tagName, title.getAttribute('tabindex')], ['h1', '-1']);
+});
+/** A page whose memory `user/a` has words being written over it, its form closed. */
+async function writtenOver(more) {
+    const made = page({ memory: [ENTRY], ...more });
+    let form;
+    Object.assign(made.ctx, { delivery: { connection: { kind: 'ready' } } });
+    made.ctx.ui.route = 'memory';
+    made.ctx.dialogs.open = (title, content) => { form = content; return { close() { } }; };
+    globalThis.document.querySelector = () => null;
+    made.ctx.memoryDetails.readDocument = async () => ({ kind: 'read', version: 'v', text: `## About you\n\n- ${ENTRY.body} <!-- m:user/a -->\n` });
+    findAll(made.root, element => element.getAttribute('id') === 'memory-edit-user/a')[0].fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    const [area] = findAll(form, element => element.tagName === 'textarea');
+    area.value = 'Secret.';
+    area.fire('input');
+    form.isConnected = false;
+    assert.equal(hasUnsavedNotes(made.ctx), true);
+    return made;
+}
+test('Forget, and a tidy’s, takes what was being written of that memory with it', async () => {
+    const one = await writtenOver();
+    buttonNamed(one.root, 'Forget').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(hasUnsavedNotes(one.ctx), false);
+    const candidates = [{ words: 'Another.', why: '', outcome: '' }, { words: ENTRY.body, why: '', outcome: '' }];
+    const review = { current: () => ({ kind: 'read', entries: [{ id: 'z', kind: 'Memory', state: 'waiting', change: 'Tidy', why: '', date: '', fields: [], candidates }] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened: () => { } };
+    for (const [place, left] of [[0, true], [1, false]]) {
+        const tidy = await writtenOver({ review });
+        const box = findAll(tidy.root, element => element.tagName === 'input' && (element.getAttribute('aria-label') ?? '').startsWith('Forget:'))[place];
+        box.checked = true;
+        box.fire('change');
+        buttonNamed(tidy.root, 'Forget the ticked ones').fire('click');
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(hasUnsavedNotes(tidy.ctx), left, String(place));
+    }
 });

@@ -674,11 +674,13 @@ test('scheduled work: made with the welcome\'s grants, listed, removed, and what
     transport.open();
     transport.deliver({ ...SAMPLE_WELCOME, grants: [local] });
     const last = op => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === op).at(-1);
-    // Each refresh asks for the schedules, then for what was kept for the owner.
+    // Each refresh asks for the schedules, then for what was kept for the owner, then for the hooks on hold.
     const lists = async (schedules) => {
         answer(transport, last('list').request_id, { result: 'schedule', outcome: { result: 'listed', schedules } });
         await flush();
         answer(transport, last('list-parked').request_id, { result: 'schedule', outcome: { result: 'parked', parked: [] } });
+        await flush();
+        answer(transport, last('list-held-hooks').request_id, { result: 'schedule', outcome: { result: 'held-hooks', hooks: [] } });
         await flush();
     };
     await lists([]);
@@ -732,6 +734,8 @@ test('the Feed page: its prompt is a daily schedule that posts there, a post now
         answer(transport, last('manage_schedule', 'list').request_id, { result: 'schedule', outcome: { result: 'listed', schedules } });
         await flush();
         answer(transport, last('manage_schedule', 'list-parked').request_id, { result: 'schedule', outcome: { result: 'parked', parked: [] } });
+        await flush();
+        answer(transport, last('manage_schedule', 'list-held-hooks').request_id, { result: 'schedule', outcome: { result: 'held-hooks', hooks: [] } });
         await flush();
     };
     const made = async (id) => {
@@ -812,6 +816,8 @@ test('the Ideas page: the agent\'s suggestions, started, set aside and brought b
     answer(transport, transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === 'list').at(-1).request_id, { result: 'schedule', outcome: { result: 'listed', schedules: [] } });
     await flush();
     answer(transport, transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === 'list-parked').at(-1).request_id, { result: 'schedule', outcome: { result: 'parked', parked: [] } });
+    await flush();
+    answer(transport, transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'manage_schedule' && frame.action.op.op === 'list-held-hooks').at(-1).request_id, { result: 'schedule', outcome: { result: 'held-hooks', hooks: [] } });
     await flush();
     await page([]);
     assert.deepEqual(adapter.getSnapshot().ideas, []);

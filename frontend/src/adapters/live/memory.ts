@@ -4,6 +4,7 @@
 // Memory page. The list is the broker's, never this app's guess.
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
 import type { ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
+import { MEMORY_KINDS } from '../../session/memory.js';
 import type { LiveClient } from './client.js';
 import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
@@ -106,13 +107,6 @@ export function entryOf(kept: Kept): MemoryEntry {
         closeness: 0,
     };
 }
-/** Each kind of memory, as the page names it. */
-const KINDS: Readonly<Record<string, string>> = {
-    owner: 'About you',
-    guidance: 'How you want it to work',
-    work: 'About your work',
-    pointer: 'Where something is',
-};
 /** A day, as the page says it. */
 function dayOf(secs: number): string {
     return new Date(secs * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -210,7 +204,8 @@ function originOf(kept: Kept): string {
 /** What the Memory page says of a kept memory beyond its words. */
 export function detailOf(kept: Kept): MemoryDetail {
     return {
-        kind: kept.kind ? KINDS[kept.kind] ?? null : null,
+        recorded: kept.from?.from !== 'not_recorded',
+        kind: MEMORY_KINDS.find(each => each.id === kept.kind)?.label ?? null,
         why: kept.why ?? null,
         howToApply: kept.how_to_apply ?? null,
         description: kept.description ?? null,
@@ -256,6 +251,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #asked = 0;
     readonly #now: () => number;
     #ready = false;
+    #fresh = false;
     /** Whether a page has asked how much is kept. */
     #shown = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
@@ -285,6 +281,9 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     listed(): MemoryListView {
         return this.#listed;
+    }
+    fresh(): boolean {
+        return this.#fresh;
     }
     opened(): Promise<void> {
         // The memory map (WO-062) is read only for the page that shows it.
@@ -403,7 +402,7 @@ export class LiveMemory implements MemoryDetailsPort {
             case 'not_saved':
                 return { kind: 'not_saved', bullet: outcome.bullet, reason: outcome.reason };
             default:
-                return { kind: 'failed', message: this.#says(outcome) };
+                return { kind: 'failed', message: this.#says(outcome), answered: true };
         }
     }
     /** The memory loop's report, in the page's words. */
@@ -479,6 +478,7 @@ export class LiveMemory implements MemoryDetailsPort {
             return;
         }
         this.#listed = 'read';
+        this.#fresh = true;
         this.#entries = all.map(entryOf);
         this.#details = new Map(all.map(kept => [kept.id, detailOf(kept)]));
         this.#newest = all.length === 0 ? null : dayOf(all.reduce((newest, kept) => Math.max(newest, kept.kept_at), 0));
@@ -545,6 +545,8 @@ export class LiveMemory implements MemoryDetailsPort {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready)
             void this.retry().then(() => this.#shown ? this.measure() : undefined);
+        if (!ready)
+            this.#fresh = false;
         this.#ready = ready;
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {

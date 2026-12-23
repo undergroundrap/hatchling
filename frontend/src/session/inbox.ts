@@ -73,6 +73,8 @@ export interface InboxPort {
     /** The file the chat's message `messageId` showed as put. */
     given(messageId: string): GivenFile | undefined;
     current(): InboxState;
+    /** Whether that list was read on this connection: not since it was lost, until it's read again. */
+    fresh(): boolean;
     /** Reads the inbox's list again. */
     refresh(): Promise<void>;
     /** Reads it again for a page that shows it, as it opens or is looked at again: not before the app is connected, which reads it. */

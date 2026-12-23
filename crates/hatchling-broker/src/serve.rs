@@ -1022,7 +1022,7 @@ fn serve_session(
     let earlier = (run_cell.is_some() && crate::room_ops::attended(config))
         .then(|| crate::conversation_store::ConversationStore::of(config, key))
         .flatten();
-    let mut room = crate::room_ops::RoomSession::new(config)
+    let mut room = crate::room_ops::RoomSession::new(config, stream)
         .handing(crate::hand_over::Handing::new(
             config,
             key,
@@ -5028,6 +5028,7 @@ mod gate_scope_tests {
             (json!({"kind": "schedule", "op": "retry", "id": "sch-1"}), false),
             (json!({"kind": "schedule", "op": "keep-running", "id": "sch-1", "on": true}), false),
             (json!({"kind": "schedule", "op": "list-parked"}), false),
+            (json!({"kind": "schedule", "op": "list-held-hooks"}), false),
             (json!({"kind": "schedule", "op": "dismiss", "id": "sch-1"}), false),
             (json!({"kind": "schedule", "op": "propose", "timing": "in an hour", "value": "v", "task": "t"}), false),
             (json!({"kind": "hook", "op": "create", "source": {"source": "schedule-run-finished", "schedule_id": "(created)"}, "task": "t", "grants": local, "channel": "local"}), true),
@@ -5053,7 +5054,7 @@ mod gate_scope_tests {
             .iter()
             .filter(|(request, _)| matches!(request, SessionRequest::Schedule(_)))
             .count();
-        assert_eq!(schedule_ops, 11, "every schedule op");
+        assert_eq!(schedule_ops, 12, "every schedule op");
         requests
     }
 
@@ -5885,6 +5886,116 @@ mod run_record_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// A run that says more, or hangs up, while its command waits for a
+    /// place waits no longer. What it said is still read next. The ask is
+    /// ended before its job is asked after, so a spawner that knows no such
+    /// job never starts it, and nothing is asked as the session ends.
+    #[test]
+    fn a_run_that_says_more_while_its_command_waits_is_heard_next() {
+        use crate::spawner::tests::{asked_of_a_job, no_such_job, stand_in_here};
+        let dir = crate::api_auth::tests::scratch("early-frame");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.web.attended = true;
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: dir.0.join("schedules"),
+            run: String::from("run-more"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::default();
+        let cell_id: CellId = "run-0000000000000000000000d1".parse().unwrap();
+        let says = |agent: &UnixStream, op: hatchling_core::RoomOp| {
+            let request = SessionRequest::Room(op);
+            write_frame(agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+        };
+        for leaves in [false, true] {
+            let (agent, broker) = UnixStream::pair().unwrap();
+            agent
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let creds = peer_credentials(&broker).unwrap();
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            std::thread::scope(|scope| {
+                // Closed as this is left, however it is: the session must
+                // not wait on a test that has failed.
+                let (agent, theirs) = (agent, theirs);
+                let served = scope.spawn(|| {
+                    stand_in_here(crate::spawner::Spawner::over(ours));
+                    serve_session(
+                        &broker,
+                        &config,
+                        &key,
+                        &skills,
+                        &cell_id,
+                        false,
+                        creds,
+                        None,
+                        None,
+                        &HeldHit::default(),
+                        None,
+                        SkillReach::WithHarnesses,
+                    )
+                });
+                says(
+                    &agent,
+                    hatchling_core::RoomOp::Run {
+                        argv: vec![String::from("make")],
+                        dir: None,
+                        stdin: None,
+                        wait_secs: None,
+                        limit_secs: None,
+                    },
+                );
+                let (waiting, what, job) = asked_of_a_job(&theirs);
+                assert_eq!(what, "run");
+                if leaves {
+                    agent.shutdown(std::net::Shutdown::Both).unwrap();
+                } else {
+                    let job = String::from("early");
+                    let wait_secs = None;
+                    says(&agent, hatchling_core::RoomOp::Job { job, wait_secs });
+                }
+                let (after, what, named) = asked_of_a_job(&theirs);
+                assert_eq!((what, named.as_str()), ("job", job.as_str()));
+                // Already ended by now, with nothing to wait for.
+                waiting.set_nonblocking(true).unwrap();
+                let let_go = std::io::Read::read(&mut &waiting, &mut [0_u8; 1]);
+                assert_eq!(let_go.unwrap(), 0, "leaves: {leaves}");
+                no_such_job(&after);
+                if !leaves {
+                    let hears = || -> SessionResponse {
+                        serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
+                    };
+                    let unheard = hatchling_core::RoomResult::Failed {
+                        reason: String::from(crate::room_session::REQUESTER_GONE),
+                        job: None,
+                    };
+                    assert_eq!(hears(), SessionResponse::Room(unheard));
+                    let next = hatchling_core::RoomResult::Unknown {
+                        job: String::from("early"),
+                    };
+                    assert_eq!(hears(), SessionResponse::Room(next));
+                    agent.shutdown(std::net::Shutdown::Both).unwrap();
+                }
+                // Looked at while it ends: a stop would wait for its answer.
+                let not_asked = |wait| {
+                    let theirs = [std::os::fd::AsFd::as_fd(&theirs)];
+                    let more = hatchling_sys::wait_readable_for(&theirs, wait);
+                    assert_eq!(more.unwrap(), [false], "a stop was asked for");
+                };
+                while !served.is_finished() {
+                    not_asked(Duration::from_millis(5));
+                }
+                let ended = served.join().unwrap();
+                assert!(leaves || ended.is_ok(), "the session didn't end well");
+                not_asked(Duration::ZERO);
+            });
+        }
     }
 
     /// A chat run asking after a command an earlier reply ran is told how

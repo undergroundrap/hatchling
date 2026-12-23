@@ -10,6 +10,16 @@ const TAIL_S = 0.5;
 /** How often it's looked whether the microphone still gives sound, and how many looks in a row may find none. */
 const LOOK_MS = 1000;
 const LOOKS = 5;
+/** How many of the last samples say how loud it is now: a fiftieth of a second of the microphone's. */
+const MEASURED = 1024;
+/** What's as good as silence, and what's as loud as a voice gets, in decibels under the loudest there can be. */
+const QUIET_DB = -52;
+const LOUD_DB = -16;
+/** How loud `samples` are, from 0 to 1, as an ear would have it. */
+export function loudness(samples: Float32Array): number {
+    const power = samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length;
+    return Math.max(0, Math.min(1, (10 * Math.log10(power) - QUIET_DB) / (LOUD_DB - QUIET_DB)));
+}
 /** Asks for the microphone, with what the browser plays taken out of it. */
 async function ask(): Promise<MediaStream | Exclude<Opened, 'open'>> {
     try {
@@ -34,6 +44,10 @@ class BrowserSound implements CallSound {
     #until = 0;
     /** When the room has carried the last of that, on the microphone's clock. */
     #carries = 0;
+    /** What says how loud each is, once that's asked. */
+    #playedMeter: AnalyserNode | undefined;
+    #heardMeter: AnalyserNode | undefined;
+    readonly #measured = new Float32Array(MEASURED);
     #looking: ReturnType<typeof setInterval> | undefined;
     /** Told apart from one closed while the owner was being asked. */
     #turn = 0;
@@ -97,6 +111,8 @@ class BrowserSound implements CallSound {
         this.#stream = stream;
         this.#source = hears.createMediaStreamSource(stream);
         this.#source.connect(capture);
+        if (this.#heardMeter !== undefined)
+            this.#source.connect(this.#heardMeter);
         stream.getAudioTracks()[0]?.addEventListener('ended', () => {
             if (stream === this.#stream)
                 lost();
@@ -144,6 +160,8 @@ class BrowserSound implements CallSound {
         const source = speaks.createBufferSource();
         source.buffer = buffer;
         source.connect(speaks.destination);
+        if (this.#playedMeter !== undefined)
+            source.connect(this.#playedMeter);
         this.#playing.add(source);
         source.onended = () => { this.#playing.delete(source); };
         const from = Math.max(this.#until, speaks.currentTime + (this.#until > speaks.currentTime ? 0 : HEADROOM_S));
@@ -158,6 +176,29 @@ class BrowserSound implements CallSound {
         this.#until = Math.min(this.#until, this.#speaks?.currentTime ?? 0);
         this.#carries = 0;
     }
+    level(of: 'played' | 'heard'): number {
+        const context = of === 'played' ? this.#speaks : this.#hears;
+        // A meter keeps the last it was given, so it's asked only while there's more.
+        if (context?.state !== 'running' || (of === 'played' ? context.currentTime >= this.#until : this.#source === undefined || context.currentTime < this.#carries))
+            return 0;
+        const meter = (of === 'played' ? this.#playedMeter : this.#heardMeter) ?? this.#measure(of, context);
+        meter.getFloatTimeDomainData(this.#measured);
+        return loudness(this.#measured);
+    }
+    #measure(of: 'played' | 'heard', context: AudioContext): AnalyserNode {
+        const meter = context.createAnalyser();
+        meter.fftSize = MEASURED;
+        if (of === 'played') {
+            this.#playedMeter = meter;
+            for (const source of this.#playing)
+                source.connect(meter);
+        }
+        else {
+            this.#heardMeter = meter;
+            this.#source?.connect(meter);
+        }
+        return meter;
+    }
     close(): void {
         this.#turn++;
         clearInterval(this.#looking);
@@ -166,6 +207,8 @@ class BrowserSound implements CallSound {
         void this.#hears?.close();
         void this.#speaks?.close();
         this.#capture = undefined;
+        this.#playedMeter = undefined;
+        this.#heardMeter = undefined;
         this.#hears = undefined;
         this.#speaks = undefined;
     }
