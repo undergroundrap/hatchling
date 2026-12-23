@@ -884,9 +884,11 @@ fn a_window_with_no_place_for_what_it_gives_is_skipped_in_the_end() {
     let _ = run(vec![waits(None)]);
     assert_eq!((kept().applied.failed, kept().applied.no_place), (1, 0));
     assert_eq!((kept().read_to, kept().failing), (None, None));
+    let _ = run(vec![waits(Some(rook()))]);
+    assert_eq!(kept().failing.map(|failing| failing.runs), Some(1));
     let _ = run(vec![waits(None), waits(Some(rook()))]);
     assert_eq!((kept().applied.failed, kept().applied.no_place), (2, 1));
-    assert_eq!(kept().failing, None);
+    assert_eq!(kept().failing, None, "the count starts again");
     for runs in 1..MAX_FAILED_RUNS {
         assert!(!run(vec![waits(Some(rook()))]), "it got nowhere");
         assert_eq!((kept().applied.failed, kept().applied.no_place), (1, 1));
