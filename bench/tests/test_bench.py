@@ -1294,6 +1294,14 @@ class Installed(unittest.TestCase):
                                   side_effect=lambda u: object() if u == "hatchling-egress" else (_ for _ in ()).throw(KeyError(u))):
             self.assertEqual(install.present(), ["the user hatchling-egress"])
 
+    @unittest.skipIf(os.name != "posix", "the install module is Linux's")
+    def test_it_removes_every_user_the_release_makes(self):
+        from hatchling_bench import install
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "packaging", "sysusers.d", "hatchling.conf")
+        with open(path, encoding="utf-8") as file:
+            made = [line.split()[1] for line in file if line.startswith("u ")]
+        self.assertEqual(install.USERS, made)
+
 
 if __name__ == "__main__":
     unittest.main()

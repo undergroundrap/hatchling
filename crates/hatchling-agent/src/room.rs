@@ -13,6 +13,7 @@ use hatchling_core::{RoomOp, RoomResult, SessionRequest, SessionResponse};
 
 use crate::Error;
 use crate::early::Early;
+use crate::hidden::Hidden;
 use crate::unrun::Unrun;
 
 /// The programs a run started in its computer and hasn't seen end.
@@ -28,6 +29,8 @@ pub struct Running {
     pub unrun: Unrun,
     /// What is looked at while it runs, for a failure it shows (#1396).
     pub early: Early,
+    /// What a line's exit 0 won't show (#829).
+    pub hidden: Hidden,
 }
 
 /// How long a program was to take, and how long it has (#1380).
@@ -55,6 +58,7 @@ impl Running {
             jobs: Mutex::new(BTreeMap::new()),
             unrun: Unrun::new(),
             early: Early::new(),
+            hidden: Hidden::new(),
         }
     }
 
