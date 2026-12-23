@@ -10,7 +10,7 @@ from pathlib import Path
 import shutil
 import threading
 import unittest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 MADE = 'const disposeAgentControl'
@@ -40,9 +40,9 @@ NAMES = """() => {
     }
     return wrong;
 }"""
-# Nothing open, and the page as it is at the start.
+# Nothing open, and the page as it is at the start. The demo has a model and its usage: those come back, not nothing.
 CLEAR = """([wide]) => {
-    const app = window.__app;
+    const app = window.__app, own = window.__own ??= { model: app.adapter.model, usage: app.adapter.usage };
     app.dialogs.closeAll();
     app.dock.close();
     document.body.click();
@@ -50,8 +50,7 @@ CLEAR = """([wide]) => {
     app.adapter.call = undefined;
     app.adapter.setup = undefined;
     app.adapter.memoryDetails = undefined;
-    app.adapter.model = undefined;
-    app.adapter.usage = undefined;
+    Object.assign(app.adapter, own);
     app.adapter.inbox = undefined;
     app.adapter.agentFiles = undefined;
     app.adapter.attention = undefined;
@@ -123,8 +122,8 @@ WAITS = CONNECTED + """
     app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, shownElsewhere: () => false, waiting: () => true, isNew: item => item.id === 'h1',
         items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
 """
-# What's under 44 px high to a finger in Settings: a press 21 px over or under its middle doesn't reach it.
-SMALL = """() => [...document.querySelectorAll('.settings-dialog :is(button, select, input, summary)')].filter(node => node.checkVisibility() && node.closest('.settings-nav > button') === null).filter(node => {
+# What's under 44 px high to a finger in Settings: a press 21 px over or under its middle doesn't reach it. A closed list's line is part of the list.
+SMALL = """() => [...document.querySelectorAll('.settings-dialog :is(button, select, input, summary)')].filter(node => node.checkVisibility() && node.closest('.settings-nav > button, .chosen-line') === null).filter(node => {
     const target = node.closest('label.toggle-row') ?? node;
     target.scrollIntoView({ block: 'center' });
     const box = target.getBoundingClientRect(), x = box.left + box.width / 2, y = box.top + box.height / 2;
@@ -480,7 +479,10 @@ class AccessibilityTests(unittest.TestCase):
 
     def reach(self, state, wide=True):
         self.page.evaluate(CLEAR, [wide])
-        self.page.evaluate('() => { const app = window.__app;' + STATES[state] + '}')
+        try:
+            self.page.evaluate('() => { const app = window.__app;' + STATES[state] + '}')
+        except PlaywrightError as error:
+            raise AssertionError(f"'{state}' can't be reached: {error}") from error
         self.page.wait_for_timeout(60)
 
     # Each page, by axe-core.
@@ -490,7 +492,12 @@ class AccessibilityTests(unittest.TestCase):
         self.page.evaluate('source => { (0, eval)(source); }', self.axe)
         found = {}
         for state in STATES:
-            self.reach(state, width > 800)
+            # One that can't be reached is said with the rest, and doesn't hide those after it.
+            try:
+                self.reach(state, width > 800)
+            except AssertionError as error:
+                found[state] = [str(error)]
+                continue
             wrong = self.page.evaluate(SEVERE) + self.page.evaluate(NAMES)
             if wrong:
                 found[state] = wrong
@@ -1606,6 +1613,18 @@ class AccessibilityTests(unittest.TestCase):
             model, reasoning, away = (self.page.evaluate(look, each) for each in ('field-model', 'field-reasoning', 'field-away-after'))
             self.assertEqual(reasoning, model)
             self.assertEqual(away, model)
+            # However long what's chosen is, a closed list is that high: one line, cut before the arrow. All of it is there to be read out, and in the open list.
+            self.reach('connected, general, long names', width > 800)
+            for field in ('field-model', 'field-reasoning', 'field-away-after'):
+                closed = self.page.evaluate("""id => {
+                    const list = document.getElementById(id), line = list.querySelector('selectedcontent'), long = 'a-long-name-with-nowhere-to-break-it-'.repeat(6);
+                    list.selectedOptions[0].textContent = long;
+                    list.append(list.selectedOptions[0].cloneNode(true));
+                    list.selectedIndex = list.options.length - 1;
+                    const box = line.getBoundingClientRect(), whole = list.getBoundingClientRect(), look = getComputedStyle(line);
+                    return [getComputedStyle(list).height, line.scrollWidth > line.clientWidth, look.textOverflow, look.whiteSpace, box.right <= whole.right - 30, Math.abs(box.top + box.bottom - whole.top - whole.bottom) <= 2, line.textContent === long, list.selectedOptions[0].label === long];
+                }""", field)
+                self.assertEqual(closed, [model[4], True, 'ellipsis', 'nowrap', True, True, True, True], (field, width))
 
     def test_who_answers_is_short_with_its_address_a_step_away(self):
         self.open(1280, 900)

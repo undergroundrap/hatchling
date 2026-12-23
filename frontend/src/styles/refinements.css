@@ -280,6 +280,26 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
         appearance: base-select;
     }
 
+    /* Closed, it stays one line however long its choice: cut at the end, and whole in the open list. */
+    .chosen-line {
+        display: block;
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: start;
+    }
+
+    .chosen-line > selectedcontent {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     .settings-group :is(.model-choice, .away-choice) select::picker-icon {
         display: none;
     }

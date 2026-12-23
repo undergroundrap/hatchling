@@ -4,7 +4,7 @@
 // never guesses.
 import type { AppContext } from './context.js';
 import { h } from '../components/dom.js';
-import { button, toggle } from '../components/ui.js';
+import { button, toggle, chosenLine } from '../components/ui.js';
 import { AWAY_CHOICES, awaySaid, missedNote, pausedNote } from '../session/setup.js';
 import type { AwayAfterView, PauseOutcome, PauseView, SetupPort } from '../session/setup.js';
 import { HIDDEN_TASK } from '../session/attention.js';
@@ -105,7 +105,7 @@ function awayChoice(ctx: AppContext, after: AwayAfterView, refresh: () => void, 
     const choice: Choice = { key: 'away', current: String(after), unapplied };
     const value = chosenIn(choice, choices.map(String));
     // Picking saves nothing: a keyboard stepping through the choices would set each in turn, Never among them.
-    const select = h('select', { name: 'away-after', id: 'field-away-after', 'aria-label': label, 'aria-describedby': 'away-after-says' }, ...choices.map(each => h('option', { value: String(each), selected: String(each) === value }, awaySaid(each))));
+    const select = h('select', { name: 'away-after', id: 'field-away-after', 'aria-label': label, 'aria-describedby': 'away-after-says' }, chosenLine(), ...choices.map(each => h('option', { value: String(each), selected: String(each) === value }, awaySaid(each))));
     const save = (chosen: string): void => {
         const port = ctx.setup;
         if (port === undefined || saving.has(port))

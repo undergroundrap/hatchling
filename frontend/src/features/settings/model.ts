@@ -6,7 +6,7 @@
 // words will go.
 import type { AppContext } from '../../app/context.js';
 import { h } from '../../components/dom.js';
-import { field, selectField } from '../../components/ui.js';
+import { chosenLine, field, selectField } from '../../components/ui.js';
 import { hostOf, onThisMachine, REASONING, THINKING, whereShort, whoAnswers } from '../../session/model.js';
 import { applied, buttonWords, chosenIn, choiceForm, quieten, unsentBeside } from './choice.js';
 import type { Choice, Unapplied, Waiting } from './choice.js';
@@ -108,7 +108,7 @@ function thinking(ctx: AppContext, port: ModelPort, model: ModelView, refresh: (
     };
     const form = choiceForm(choice, {
         className: 'model-choice', label: 'Choose how hard the model thinks', button: 'Think this way', id: 'think-this-way',
-        name: 'reasoning', value, field: selectField('How hard it thinks', 'reasoning', REASONING.map(reasoning => ({ value: reasoning, label: thinkingLabel(reasoning) })), value),
+        name: 'reasoning', value, field: selectField('How hard it thinks', 'reasoning', REASONING.map(reasoning => ({ value: reasoning, label: thinkingLabel(reasoning) })), value, chosenLine()),
         isSet: 'It thinks this way already. Choose another first.', waiting: waitingOf(port, 'think-this-way'), unsent: modelUnsent(port, 'think-this-way'),
         left: { of: 'thinking ', says: was => `You’d chosen “${thinkingLabel(reasoningOf(was) ?? 'provider-default')}” for another model. It wasn’t applied.` },
         apply: (chosen) => {
@@ -171,7 +171,7 @@ function chooser(ctx: AppContext, port: ModelPort, model: ModelView, refresh: ()
     const value = chosenIn(choice, isListed ? options.map(option => option.value) : null);
     return choiceForm(choice, {
         className: 'model-choice', label: 'Choose the model', button: 'Use this model', id: 'use-this-model',
-        name: 'model', value, field: isListed ? selectField('Change the model', 'model', options, value) : field('Change the model', 'model', value, { placeholder: 'The model’s id on its server' }),
+        name: 'model', value, field: isListed ? selectField('Change the model', 'model', options, value, chosenLine()) : field('Change the model', 'model', value, { placeholder: 'The model’s id on its server' }),
         isSet: 'It uses this model already. Choose another first.', waiting: waitingOf(port, 'use-this-model'), unsent: modelUnsent(port, 'use-this-model'),
         left: { of: 'model ', says: was => `You’d chosen ${was} on another server. It wasn’t applied.` },
         apply: (name) => {

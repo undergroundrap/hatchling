@@ -146,6 +146,16 @@ test('a choice\'s button is quiet, and says so, until something else is chosen t
         assert.equal(byId(draw(), button).getAttribute('aria-disabled'), 'true', 'now it\'s set');
     }
 });
+test('each closed list has a line of its own for what\'s chosen, which can be cut, and its choices whole', () => {
+    const page = choosing().draw();
+    for (const [what, field] of CHOICES) {
+        const [line, ...options] = byId(page, field).childNodes;
+        assert.deepEqual([line.tagName, line.getAttribute('type'), line.getAttribute('class')], ['button', 'button', 'chosen-line'], what);
+        // The browser puts the choice there: nothing is said twice here.
+        assert.deepEqual([line.childNodes.map(node => node.tagName), text(line)], [['selectedcontent'], ''], what);
+        assert.equal(options.length > 1 && options.every(option => option.tagName === 'option' && text(option) !== ''), true, what);
+    }
+});
 test('what\'s chosen and not applied is there when the page is drawn again, until it\'s set', async () => {
     for (const [what, field, button, set, other] of CHOICES) {
         const { answer, unapplied, draw, said } = choosing();
