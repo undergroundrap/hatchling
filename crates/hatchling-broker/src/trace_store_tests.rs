@@ -402,7 +402,7 @@ fn a_run_stays_listed_while_its_head_does() {
     for _ in 0..2 {
         let said = traces.forget_chat_before("local", 2000).unwrap_err();
         assert!(said.contains("couldn't remove a head"), "{said}");
-        assert_eq!(names(&traces), [run.clone()]);
+        assert_eq!(names(&traces), std::slice::from_ref(&run));
         let vault = traces.vault().unwrap();
         let body = body_key(&run, 0, b"request");
         assert_eq!(sealed_blobs::read(&vault, &body).unwrap(), None);
