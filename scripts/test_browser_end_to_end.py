@@ -81,7 +81,10 @@ class MemoryModelTests(unittest.TestCase):
     def test_it_looks_for_what_the_agent_is_told(self):
         tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../crates/hatchling-agent/src/tools.rs')
         with open(tools, encoding='utf-8') as source:
-            self.assertIn(f'"{model.BROWSER_STOPPED}"', source.read())
+            told = source.read().split('const fn browser_failure_text(')[1].split('\n}\n')[0]
+        # Of this failure and no other: with another's words it would read on until the test gives up.
+        said = [arm.split('=>')[0].strip() for arm in told.split('BrowserFailure::') if model.BROWSER_STOPPED in arm]
+        self.assertEqual(said, ['OutOfMemory'])
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'the proof reads /proc')
