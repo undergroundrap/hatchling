@@ -78,6 +78,42 @@ fn a_new_value_replaces_the_old_and_leaves_none_of_its_chunks() {
     );
 }
 
+/// A removal that can't remove a chunk says so, and leaves the head that
+/// names it, so the next one finishes (#1427). A head that doesn't read is
+/// removed with every chunk of the key's.
+#[test]
+fn a_value_that_cant_all_be_removed_says_so_and_goes_the_next_time() {
+    let (_scratch, key, root) = store("whole");
+    let vault = SealedVault::open_in(&root, &key, Store::MEMORY).unwrap();
+    let k = key_of(&[b"value"]);
+    assert!(!remove_whole(&vault, &root, &k).unwrap(), "none there");
+    write(&vault, &k, &vec![1; 2 * MAX_SECRET_BYTES + 1]).unwrap();
+    let kept = || {
+        files(&root)
+            .into_iter()
+            .filter(|name| name.starts_with('d') || name.starts_with('h'))
+            .count()
+    };
+    // A chunk whose place a directory has can't be removed as a file.
+    let chunk = root.join(chunk_name(&k, 1, 1).unwrap().as_str());
+    std::fs::remove_file(&chunk).unwrap();
+    std::fs::create_dir(&chunk).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            remove_whole(&vault, &root, &k),
+            Err(Failure::Vault(_))
+        ));
+        assert_eq!(kept(), 3, "the head, that chunk and the one after it");
+    }
+    std::fs::remove_dir(&chunk).unwrap();
+    assert!(remove_whole(&vault, &root, &k).unwrap());
+    assert_eq!(kept(), 0);
+    write(&vault, &k, &vec![1; MAX_SECRET_BYTES + 1]).unwrap();
+    std::fs::write(root.join(head_name(&k).unwrap().as_str()), b"no head").unwrap();
+    assert!(remove_whole(&vault, &root, &k).unwrap());
+    assert_eq!(kept(), 0);
+}
+
 #[test]
 fn a_write_cut_short_before_its_head_leaves_the_old_value() {
     let (_scratch, key, root) = store("cut");

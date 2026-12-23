@@ -173,7 +173,7 @@ pub const fn counts(action: &UiAction) -> bool {
         // is there once words of theirs are heard, not before.
         UiAction::CallSound { .. }
         | UiAction::OpenArtifact { .. }
-        | UiAction::ListDecisions {}
+        | UiAction::ListDecisions { .. }
         | UiAction::ListCovered {}
         | UiAction::ReadUsage {}
         | UiAction::ReadModel {}

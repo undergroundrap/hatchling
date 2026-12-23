@@ -77,8 +77,8 @@ enum Owned<'a> {
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
     Memory(&'a KeptOp),
-    /// The decisions they made.
-    Decisions,
+    /// The decisions they made, in their side chats too when asked for.
+    Decisions(bool),
     /// The requests their standing grants covered.
     Covered,
     /// The posts on their Feed page.
@@ -269,6 +269,11 @@ impl<'a> Ops<'a> {
         }
         match self.sides.and_then(|sides| sides.get(chat_id)) {
             Some(side) => Ok(Some(side)),
+            // Which there are isn't known: an app told that it's gone would
+            // drop it, and what was being written in it.
+            None if side::is_id(chat_id) && self.sides.is_some_and(SideChats::is_unread) => {
+                Err(ActionRefusal::Unavailable)
+            }
             // One that was deleted, unless no chat is ever called that.
             None if side::is_id(chat_id) => Err(ActionRefusal::NoSuchChat),
             None => Err(ActionRefusal::BadRequest),
@@ -280,6 +285,25 @@ impl<'a> Ops<'a> {
     fn in_main(&self, chat_id: &str) -> Result<(), ActionRefusal> {
         self.side(chat_id)?
             .map_or(Ok(()), |_| Err(ActionRefusal::MainChatOnly))
+    }
+
+    /// The side chat that offers the owner to keep what they asked in the run
+    /// `run`, if one does (WO-078).
+    fn side_offering(&self, run: &str) -> Option<Side> {
+        let sides = self.sides?.all().into_iter();
+        let mut there = sides.filter(|side| !side.is_going());
+        there.find(|side| side.hub.offer_of(run).is_some())
+    }
+
+    /// The owner's decisions, the newest first: those made in a side chat only
+    /// for an app that knows there are any (WO-078).
+    fn decisions(&self, side_chats: bool) -> Vec<hatchling_core::ui::DecisionRecord> {
+        if !self.config.scheduler.enabled() {
+            return Vec::new();
+        }
+        let mut decided = crate::decisions::list(&self.config.scheduler.decisions_log());
+        decided.retain(|one| side_chats || one.chat_id.is_none());
+        decided
     }
 
     /// What the owner does with their side chats (WO-078).
@@ -424,7 +448,7 @@ impl<'a> Ops<'a> {
             UiAction::ManageGoals { op } => self.owned(owns, Owned::Goals(op)),
             UiAction::ManageMemory { op } => self.owned(owns, Owned::Memory(op)),
             UiAction::ManageSkills { op } => self.owned(owns, Owned::Skills(op)),
-            UiAction::ListDecisions {} => self.owned(owns, Owned::Decisions),
+            UiAction::ListDecisions { side_chats: it } => self.owned(owns, Owned::Decisions(*it)),
             UiAction::ListCovered {} => self.owned(owns, Owned::Covered),
             UiAction::ReadFeed {} => self.owned(owns, Owned::Feed),
             UiAction::ManageSuggestions { op } => self.owned(owns, Owned::Suggestions(op)),
@@ -546,18 +570,16 @@ impl<'a> Ops<'a> {
             Owned::Covered => UiActionResult::Covered {
                 covered: crate::covered::list(self.config),
             },
-            Owned::Decisions => UiActionResult::Decisions {
-                decisions: if self.config.scheduler.enabled() {
-                    crate::decisions::list(&self.config.scheduler.decisions_log())
-                } else {
-                    Vec::new()
-                },
+            Owned::Decisions(side_chats) => UiActionResult::Decisions {
+                decisions: self.decisions(side_chats),
             },
             Owned::Suggestions(op) => UiActionResult::Suggestions {
                 outcome: match op {
-                    // What is offered to keep is the chat's: the hub has it.
+                    // What is offered to keep is the chat's: its hub has it.
                     SuggestionOp::Keep { run } => {
-                        crate::suggestions::keep(self.config, self.hub, run)
+                        let side = self.side_offering(run);
+                        let hub = side.as_ref().map(|side| &side.hub).or(self.hub);
+                        crate::suggestions::keep(self.config, hub, run)
                     }
                     op @ (SuggestionOp::List
                     | SuggestionOp::Start { .. }
@@ -1309,10 +1331,14 @@ impl Ops<'_> {
         chat_id: &str,
         message_id: String,
     ) -> (UiActionResult, ApiOutcome) {
-        if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.key) {
+        // The owner is told when they didn't all go (#1427).
+        let mut text = String::from(NEW_CONVERSATION);
+        if let Some(traces) = crate::trace_store::TraceStore::kept(self.config, self.key) {
             let now = Timestamp::now().as_second();
             if let Err(error) = traces.forget_chat_before(chat_id, now) {
-                tracing::error!(%error, "the traces of the last conversation weren't forgotten");
+                tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
+                text.push(' ');
+                text.push_str(TRACES_STAYED);
             }
         }
         self.bus.push(
@@ -1325,7 +1351,7 @@ impl Ops<'_> {
                 out_of_steps: false,
                 remembered: None,
                 spoken: false,
-                text: String::from(NEW_CONVERSATION),
+                text,
             }),
         );
         (
@@ -1340,6 +1366,10 @@ impl Ops<'_> {
 /// What the app shows where a new conversation starts.
 pub const NEW_CONVERSATION: &str =
     "New conversation. The agent isn't given anything said before this.";
+
+/// What the app shows with it when what earlier runs' models were sent
+/// couldn't all be removed (#1427).
+pub const TRACES_STAYED: &str = "Some of what earlier runs' models were sent may still be on this computer. Hatchling tries again at your next new conversation, and its log says why.";
 
 /// Which of the stream's events a caller is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2759,7 +2789,7 @@ mod tests {
                 outcome: ScheduleResult::Listed { schedules, .. },
             } = listed
             else {
-                unreachable!("not listed: {listed:?}");
+                unreachable!("the schedules aren't listed");
             };
             let grants = schedules.into_iter().map(|shown| shown.grants);
             grants.collect::<Vec<_>>()
@@ -4704,7 +4734,7 @@ mod tests {
         let owner = caller(&held);
         let partial = caller(held.get(..1).unwrap_or_default());
         let mut replies = Replies::default();
-        let decisions = UiAction::ListDecisions {};
+        let decisions = UiAction::ListDecisions { side_chats: true };
         assert_eq!(
             ops.handle(&partial, &decisions, &mut replies).1,
             ApiOutcome::Refused
@@ -5502,6 +5532,44 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// A new conversation whose last one's traces couldn't all be removed
+    /// says so, and the next one, once they could, doesn't (#1427).
+    #[test]
+    fn a_new_conversation_says_when_traces_are_left() {
+        use crate::trace_store::{TraceStore, run_name, tests::Stuck};
+        let dir = scratch("api-traces-left");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = Vec::new();
+        config.scheduler.trace = dir.0.join("schedules.trace");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(&bus));
+        let traces = TraceStore::of(&config, &key).unwrap();
+        let mut recorded = crate::run_trace::Recorder::default();
+        recorded.call(b"ask", Some((200, b"said")), 1000, 1001);
+        traces
+            .keep("run-a", Some(LOCAL_CHAT), 1000, recorded, 1001)
+            .unwrap();
+        let new = || {
+            let new = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+            };
+            let done = ops.handle(&caller(&[local_send()]), &new, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+            chats(&bus).pop().map(|(_, text)| text)
+        };
+        let stuck = Stuck::request_of(&config, &run_name("run-a", 1000));
+        let left = format!("{NEW_CONVERSATION} {TRACES_STAYED}");
+        assert_eq!(new(), Some(left));
+        assert_eq!(traces.list().unwrap().len(), 1);
+        stuck.frees();
+        assert_eq!(new(), Some(String::from(NEW_CONVERSATION)));
+        assert_eq!(traces.list().unwrap(), []);
     }
 
     /// A message sent is kept sealed while it waits its turn (#1193): held

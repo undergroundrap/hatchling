@@ -55,8 +55,9 @@ pub fn validate_sealed_vault(vault_config: &VaultConfig, key: &MasterKey) -> Res
 /// The secrets always; the schedules when scheduling is on; the
 /// artifacts, the spaces, the web's stores, the conversation, the
 /// Library, the skills' enablements, memory and goals when each is on (a store
-/// that is off has no root); the raw text of redaction records when there
-/// is an output gate (`redaction`).
+/// that is off has no root); the runs' traces, and with tracing off what's
+/// left of them, as a deleted chat's go with it then too; the raw text of
+/// redaction records when there is an output gate (`redaction`).
 #[must_use]
 pub fn sealed_stores(
     config: &Config,
@@ -75,12 +76,17 @@ pub fn sealed_stores(
         (Store::CONVERSATION, &config.scheduler.conversation),
         (Store::LIBRARY, &config.scheduler.library),
         (Store::SKILLS, &config.skills.enablements),
-        (Store::TRACE, &config.scheduler.trace),
     ] {
         if !root.as_os_str().is_empty() {
             stores.push((store, root.clone()));
         }
     }
+    stores.extend(
+        config
+            .scheduler
+            .traces_kept()
+            .map(|root| (Store::TRACE, root)),
+    );
     // Memory and goals, each in the sealed directory of its root (WO-047).
     stores.extend(crate::held_keys::stores(config));
     if let Some(redaction) = redaction {
@@ -518,6 +524,10 @@ mod tests {
                 .and_then(|vault| vault.fetch(&"team-7".parse().unwrap()))
                 .is_err()
         );
+        // Runs' traces, off here, are one only where some were kept.
+        let traces = dir.0.join("schedules.trace");
+        std::fs::create_dir(&traces).unwrap();
+        assert!(sealed_stores(&config, None).contains(&(Store::TRACE, traces)));
         // Scheduling off and no output gate: those two aren't kept.
         config.scheduler = crate::SchedulerConfig::disabled();
         let labels: Vec<_> = sealed_stores(&config, None)

@@ -387,6 +387,12 @@ impl Board {
         self.chats().live.insert(id.to_owned());
     }
 
+    /// Whether the side chat `id` is there: opened, and not deleted since.
+    #[must_use]
+    pub fn has_chat(&self, id: &str) -> bool {
+        self.chats().live.contains(id)
+    }
+
     /// What the session of `task` asks is asked in the side chat `chat` until
     /// what this returns is dropped (WO-078).
     #[must_use]
@@ -1082,6 +1088,9 @@ impl Board {
                 &path,
                 &DecisionRecord {
                     confirmation_id: card.confirmation_id,
+                    chat_id: card
+                        .chat_id
+                        .filter(|chat| chat != crate::api_ops::LOCAL_CHAT),
                     summary: card.summary,
                     // A batch's items are kept in its record as fields,
                     // each named by its place (WO-055): what was decided,

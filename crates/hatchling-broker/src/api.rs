@@ -1418,7 +1418,7 @@ mod tests {
                 api.bus().push(String::from("t2"), chat("new"));
                 api.bus().push_activity(interrupted("e2"));
                 seen.extend((0..half).map(|_| next()));
-                assert_eq!(seen, sent, "{name}");
+                assert_eq!(seen, sent, "each is sent what its grants show it");
             });
         }
     }

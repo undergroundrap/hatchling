@@ -36,6 +36,7 @@ mod tests {
     fn decided(id: usize, decision: Decision) -> DecisionRecord {
         DecisionRecord {
             confirmation_id: format!("req-{id}"),
+            chat_id: None,
             summary: String::from("Remember this about you?"),
             fields: vec![ConfirmationField {
                 label: String::from("What it would remember"),

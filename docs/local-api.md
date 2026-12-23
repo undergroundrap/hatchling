@@ -101,15 +101,27 @@ Beside the main chat, `local`, the owner can keep up to 32 more, each a conversa
   - `{"op": "list"}` is `listed` with the `chats` in the order they were opened, each its `chat_id`, `title` and `opened_at`. The main chat isn't in it: it's always there;
   - `{"op": "open", "title": "Taxes"}` is `opened` with the new `chat`. A title is one line of 1 to 60 characters, and only the owner's to read: no run is given it, and it isn't on the stream;
   - `{"op": "rename", "chat_id": "chat-…", "title": "…"}` is `renamed` with the `chat`;
-  - `{"op": "delete", "chat_id": "chat-…"}` is `deleted`. Its run stops, messages waiting in it are dropped, what it asked for is withdrawn, and what was said in it is removed once its run has ended (what can't be then goes when Hatchling next starts);
+  - `{"op": "delete", "chat_id": "chat-…"}` is `deleted`. Its run stops, messages waiting in it are dropped, what it asked for and wasn't answered is withdrawn, and its conversation and its runs' [traces](model-trace.md) are removed once its run has ended. What can't be removed then is tried again each time Hatchling starts. Some things [stay](#what-stays-of-a-deleted-chat);
   - what isn't done is `refused`: a `reason` (`title`, `full`, `unknown`, `main_chat`, `unreadable`, `off` or `failed`) and `said`, the same in plain words. Then nothing changed.
-- **A message goes to the chat it names.** `send_message`, `keep_going`, `stop_run` and `new_conversation` take a side chat's `chat_id` as they take `local`. A chat that isn't there any more is `no_such_chat`, so a message meant for it never lands in another; an id no chat can have is `bad_request`.
+- **A message goes to the chat it names.** `send_message`, `keep_going`, `stop_run` and `new_conversation` take a side chat's `chat_id` as they take `local`. A chat that isn't there any more is `no_such_chat`, so a message meant for it never lands in another; an id no chat can have is `bad_request`. While the list can't be read, a side chat's id is refused `unavailable`: whether it's there isn't known, so an app keeps it, and what was being written in it.
 - **One chat run at a time, for all chats:** the oldest message first, whichever chat it's in. A side chat whose message waits is told `agent_status` `working` with `waits_for`, the chat whose run it waits for, and again without it once its own run starts. The main chat waits the same way.
 - **What is whose:** a side chat's `chat_message`, `agent_status`, `agent_step`, `messages_joined`, `confirmation` and `browser_session` carry its `chat_id`. An `agent_status`, `agent_step` or `messages_joined` without one is the main chat's. A `confirmation` of the main chat names `local`, as its messages do (before v50 it said `main`). Of each, an app that connects later is told the newest of every chat. A line that a run ended, was stopped or couldn't be shown comes in the chat it's about.
-- **Only an app that asks is told of them.** `subscribe` with `side_chats: true` is sent every chat's events, and `chats_changed` when one was opened, renamed or deleted, for it to read the list again. Without it, the stream is the main chat's alone, as before there were others: no event of a side chat, and no `waits_for`. Only the activity is every run's, whoever asks: a side chat's `run_summary` names its `chat_id` there, never its title or what was said. An approval a side chat's run asks for isn't shown there, and lapses, which is a no.
+- **Only an app that asks is told of them.** `subscribe` with `side_chats: true` is sent every chat's events, and `chats_changed` when one was opened, renamed or deleted, for it to read the list again. Without it, the stream is the main chat's alone, as before there were others: no event of a side chat, and no `waits_for`. Only the activity is every run's, whoever asks: a side chat's `run_summary` names its `chat_id` there, never its title or what was said. An approval a side chat's run asks for isn't shown there: unless the owner answers it in an app that asks, it lapses, which is a no. While that run waits for the answer, such an app shows a message sent in the main chat as `working`, and not why. The same goes for `list_decisions`: with `side_chats: true` it gives every decision, each made in a side chat with its `chat_id`; without it, the main chat's alone.
 - **The main chat keeps the rest.** Files to and from the agent and calls are in the main chat only: a side chat is refused `main_chat_only`, and its run is told so when it hands over a file. So is `new_conversation` with an `idea`. The memory loop, ideas and hooks on a message follow the main chat alone. A run in any chat can still ask to remember something.
-- **Schedules answer in the main chat,** whichever chat asked for them, and their card says so. When that chat was deleted since, the answer starts with a line: `Asked in a chat you deleted, “Taxes”.`
+- **Schedules answer in the main chat,** whichever chat asked for them, and their card says so. When that chat was deleted since, the answer starts with a line: `Asked in a chat you deleted, “Taxes”.` So does the notice that such a run failed.
 - **When the list can't be read** at a start, the main chat works, nothing is removed, and every `manage_chats` is refused `unreadable` until Hatchling is restarted. `hatchling-broker doctor` says so on its `side chats` line.
+
+### What stays of a deleted chat
+
+Deleting a chat removes its conversation, not everything that came of it. These stay, each until the owner removes it or it's the oldest where only so many are kept:
+
+- **The approvals the owner answered in it,** in the decisions file, each with the card as it was shown and its words. That file [isn't sealed](your-security.md#what-it-cant-do).
+- **What Hatchling remembered,** as memory is one for all chats, and an idea the owner kept for later from it.
+- **Schedules asked for in it,** each with its task, and with the chat's name to say above its answers.
+- **Files the agent made or changed** in its own computer.
+- **A line for each of its runs in the activity log,** with the chat's id, never its name or what was said.
+
+A backup made before still has the chat, and restoring it brings the chat back.
 
 ## Files for the agent
 

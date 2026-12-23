@@ -3543,6 +3543,13 @@
     "DecisionRecord": {
       "description": "A decision the owner made, kept: the card as they were shown it, and what\nthey decided.",
       "properties": {
+        "chat_id": {
+          "description": "The side chat it was asked in: none for the main one, as in every\nrecord from before there were others (WO-078).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "confirmation_id": {
           "description": "The confirmation.",
           "type": "string"
@@ -16927,6 +16934,10 @@
             "action": {
               "const": "list_decisions",
               "type": "string"
+            },
+            "side_chats": {
+              "description": "Whether the client knows side chats: without it, it's given those\nmade in the main chat alone (WO-078).",
+              "type": "boolean"
             }
           },
           "required": [

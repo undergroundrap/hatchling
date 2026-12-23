@@ -2117,9 +2117,11 @@ impl Delivery for HubDelivery<'_> {
         } else {
             channel
         };
+        let notice = failure_notice(failure, self.model, reached.as_ref());
+        let asked = failure.asked_in.as_ref();
         self.deliver_notice(
             channel,
-            &failure_notice(failure, self.model, reached.as_ref()),
+            &asked.map_or_else(|| notice.clone(), |asked| asked.told(&notice)),
         )
     }
 
@@ -2544,6 +2546,7 @@ mod tests {
             task: task.map(str::to_owned),
             started,
             ending,
+            asked_in: None,
         };
         let model = failure_notice(
             &failed(
@@ -2690,6 +2693,7 @@ mod tests {
             task: Some(String::from("t")),
             started: true,
             ending: Some(Ending::Exited(RunFailure::ModelUnavailable.code().into())),
+            asked_in: None,
         };
         let told = |endpoint: &str| {
             let server = crate::model_choice::Server {
@@ -2761,6 +2765,7 @@ mod tests {
                 task: Some(String::from(task)),
                 started: true,
                 ending: Some(Ending::TimedOut),
+                asked_in: None,
             };
             let posts = crate::feed_page::list(&feed).len();
             delivery.notify_failure(page, &failure).unwrap();
@@ -2797,6 +2802,7 @@ mod tests {
             task: Some(String::from("Log in with hunter2-sesame")),
             started: true,
             ending: Some(Ending::Stopped(SentTo::Search)),
+            asked_in: None,
         };
         // Another channel's other notices don't come here.
         for channel in ["local", "signal"] {
@@ -2804,6 +2810,22 @@ mod tests {
         }
         let told = "Scheduled work didn't finish. Hatchling stopped this run: it tried to send a saved secret to a search service. It won't run again until you look: it's held, and kept for you to review.";
         assert_eq!(*seen.lock().unwrap(), [told, told]);
+        // Of a chat deleted since, it names that chat first (WO-078).
+        for (deleted, line) in [
+            (None, ""),
+            (Some("Taxes"), "Asked in a chat you deleted, “Taxes”.\n\n"),
+        ] {
+            seen.lock().unwrap().clear();
+            let aside = FailureNotice {
+                asked_in: Some(AskedIn {
+                    chat_id: String::from("chat-1"),
+                    deleted: deleted.map(str::to_owned),
+                }),
+                ..stopped.clone()
+            };
+            delivery.notify_failure("local", &aside).unwrap();
+            assert_eq!(*seen.lock().unwrap(), [format!("{line}{told}")]);
+        }
         // How it ended survives the schedule store.
         let ending = Ending::Stopped(SentTo::Harness);
         let kept = serde_json::to_string(&ending).unwrap();
@@ -3373,11 +3395,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert!(
             matches!(failed, ScheduleResult::ScheduleError),
-            "{failed:?}"
+            "a store that fails stores none"
         );
         assert!(
             matches!(created, ScheduleResult::Created { .. }),
-            "{created:?}"
+            "asked for again, it's stored"
         );
         assert!(
             matches!(
@@ -3386,7 +3408,7 @@ mod tests {
                     reason: ScheduleRefusal::FollowupTaken
                 }
             ),
-            "{taken:?}"
+            "a second one is refused"
         );
     }
 

@@ -198,7 +198,8 @@ pub use surfaces::{
 /// `subscribe` with `side_chats`, without which a client is sent nothing of
 /// one; the event `chats_changed`; the chat an `agent_status`, an
 /// `agent_step` and a `messages_joined` are of, and the one a status waits
-/// for; and the refusals `no_such_chat` and `main_chat_only`.
+/// for; `list_decisions` with `side_chats`, and the chat a decision was asked
+/// in; and the refusals `no_such_chat` and `main_chat_only`.
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -1119,6 +1120,10 @@ pub struct FeedPost {
 pub struct DecisionRecord {
     /// The confirmation.
     pub confirmation_id: String,
+    /// The side chat it was asked in: none for the main one, as in every
+    /// record from before there were others (WO-078).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
     /// What was asked, the broker's words.
     pub summary: String,
     /// Its fields, in review order, each labelled with who stated it.
@@ -2861,7 +2866,12 @@ pub enum UiAction {
     },
     /// List the decisions the owner made, the newest first: the owner's
     /// alone.
-    ListDecisions {},
+    ListDecisions {
+        /// Whether the client knows side chats: without it, it's given those
+        /// made in the main chat alone (WO-078).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        side_chats: bool,
+    },
     /// List the requests the owner's standing grants covered, the newest
     /// first (WO-036): the owner's alone.
     ListCovered {},
@@ -6657,14 +6667,26 @@ mod tests {
 
     #[test]
     fn decisions_are_listed_as_kept() {
-        pinned(
-            &UiAction::ListDecisions {},
-            &json!({"action": "list_decisions"}),
-        );
+        for (side_chats, wire) in [
+            (false, json!({"action": "list_decisions"})),
+            (
+                true,
+                json!({"action": "list_decisions", "side_chats": true}),
+            ),
+        ] {
+            pinned(&UiAction::ListDecisions { side_chats }, &wire);
+        }
+        let aside: DecisionRecord = serde_json::from_value(json!({
+            "confirmation_id": "req-2", "chat_id": "chat-1", "summary": "s",
+            "fields": [], "decision": "deny", "decided_at": "t",
+        }))
+        .unwrap();
+        assert_eq!(aside.chat_id.as_deref(), Some("chat-1"));
         pinned(
             &UiActionResult::Decisions {
                 decisions: vec![DecisionRecord {
                     confirmation_id: s("req-1"),
+                    chat_id: None,
                     summary: s("Remember this about you?"),
                     fields: vec![ConfirmationField {
                         label: s("What it would remember"),

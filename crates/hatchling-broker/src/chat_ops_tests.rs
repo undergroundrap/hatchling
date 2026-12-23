@@ -19,6 +19,8 @@ use crate::conversation_store::ConversationStore;
 use crate::conversation_store::tests::kept;
 use crate::schedule_ops::{SealedScheduleStore, held_grants};
 use crate::skills::Skills;
+use crate::trace_store::tests::{Stuck, names, recorded};
+use crate::trace_store::{TraceStore, run_name};
 use hatchling_channel::LocalHub;
 
 /// A broker with an app attached: the owner's chats, and what reaches them.
@@ -409,7 +411,7 @@ fn without_a_list_to_read_the_main_chat_still_works() {
         world.sends(LOCAL_CHAT, "hello");
     });
     world("ops-unread", |world| {
-        world.open("Mine");
+        let mine = world.open("Mine");
         let store = &world.config.scheduler.conversation;
         let entry = |dir: &std::path::Path| {
             let files = std::fs::read_dir(dir).unwrap();
@@ -447,6 +449,25 @@ fn without_a_list_to_read_the_main_chat_still_works() {
         }
         assert_eq!(std::fs::read(&list).unwrap(), b"not sealed");
         after.sends(LOCAL_CHAT, "hello");
+        // Whether the chat is there isn't known, so it isn't said to be gone:
+        // an app told that would drop it, and what was being written there.
+        let chat_id = || mine.clone();
+        for asked in [
+            text(&mine, "in mine"),
+            UiAction::KeepGoing { chat_id: chat_id() },
+            UiAction::StopRun { chat_id: chat_id() },
+            UiAction::NewConversation {
+                chat_id: chat_id(),
+                idea: None,
+            },
+        ] {
+            assert_eq!(after.does(&asked), refused(ActionRefusal::Unavailable));
+        }
+        assert_eq!(
+            after.does(&text("chat-1", "x")),
+            refused(ActionRefusal::BadRequest),
+            "what no chat is ever called"
+        );
         let dir = world.config.scheduler.owner_dir();
         let unread = || crate::conversation_store::side::unread_in(&dir).unwrap();
         assert!(unread(), "doctor is told");
@@ -761,6 +782,186 @@ fn a_deleted_chat_leaves_nothing_to_happen_later() {
     });
 }
 
+/// What the owner decided says which side chat it was asked in, for an app
+/// that knows there are any, and is kept once that chat is deleted. Any other
+/// app is given the main chat's alone (WO-078).
+#[test]
+fn a_decision_says_which_chat_it_was_asked_in() {
+    world("ops-decisions", |world| {
+        let id = world.open("Mine");
+        let log = world.config.scheduler.decisions_log();
+        std::fs::create_dir_all(world.config.scheduler.owner_dir()).unwrap();
+        board(world.config).keep_decisions(log);
+        let main = world.asks_to_schedule("main-task", "Water the plants.");
+        let asks = board(world.config).of_chat("side-task", &id);
+        let aside = world.asks_to_schedule("side-task", "Feed the cat.");
+        drop(asks);
+        world.approves(&main);
+        world.approves(&aside);
+        let decided = |side_chats: bool| -> Vec<(String, Option<String>)> {
+            let listed = world.does(&UiAction::ListDecisions { side_chats });
+            let UiActionResult::Decisions { decisions } = listed else {
+                unreachable!("the decisions aren't given")
+            };
+            let of = decisions.into_iter();
+            of.map(|one| (one.confirmation_id, one.chat_id)).collect()
+        };
+        let both = [(aside, Some(id.clone())), (main.clone(), None)];
+        assert_eq!(decided(true), both);
+        assert_eq!(decided(false), [(main, None)]);
+        world.delete(&id);
+        world.sides.finish(&id);
+        assert_eq!(decided(true), both, "what was decided stays");
+    });
+}
+
+/// What the owner asked in a side chat, whose answer ran out of steps, can be
+/// kept for later from there too, once. One deleted since offers nothing.
+#[test]
+fn what_was_asked_in_a_side_chat_is_kept_for_later() {
+    use hatchling_core::ui::{SuggestionOp, SuggestionResult};
+    world("ops-keep", |world| {
+        let (stays, gone) = (world.open("Stays"), world.open("Gone"));
+        std::fs::create_dir_all(world.config.scheduler.owner_dir()).unwrap();
+        for (id, run) in [(&stays, "run-stays"), (&gone, "run-gone")] {
+            let hub = world.sides.get(id).unwrap().hub;
+            let (words, said) = (format!("asked in {run}"), String::from("this far"));
+            hub.offer(String::from(run), words, said, hub.conversation());
+        }
+        let keeps = |run: &str| {
+            let run = run.to_owned();
+            let op = SuggestionOp::Keep { run };
+            let kept = world.does(&UiAction::ManageSuggestions { op });
+            let UiActionResult::Suggestions { outcome } = kept else {
+                unreachable!("the Ideas page didn't answer")
+            };
+            outcome
+        };
+        world.delete(&gone);
+        assert_eq!(keeps("run-gone"), SuggestionResult::NotFound);
+        let SuggestionResult::Changed { suggestion } = keeps("run-stays") else {
+            unreachable!("it wasn't kept")
+        };
+        assert_eq!(suggestion.summary, "asked in run-stays");
+        assert_eq!(keeps("run-stays"), SuggestionResult::NotFound, "once");
+    });
+}
+
+/// The runs whose traces are kept in these tests, each by its cell and chat.
+fn traced(config: &Config, key: &MasterKey, side: &str) -> [String; 3] {
+    let traces = TraceStore::of(config, key).unwrap();
+    let started = now() - 10;
+    let runs = [
+        ("run-main", Some(LOCAL_CHAT)),
+        ("run-side", Some(side)),
+        ("run-scheduled", None),
+    ];
+    runs.map(|(cell, chat)| {
+        let calls = recorded(&[("ask", Some("said"))], started);
+        traces.keep(cell, chat, started, calls, now()).unwrap();
+        run_name(cell, started)
+    })
+}
+
+/// Turns tracing on, in the store beside the schedules'.
+fn tracing(config: &mut Config) {
+    config.scheduler.trace = config.scheduler.root.with_extension("trace");
+}
+
+/// A deleted chat's runs' traces go with it, and no other's do: not the main
+/// chat's, not a scheduled run's. Turning tracing off in between keeps none
+/// of them back.
+#[test]
+fn a_deleted_chats_traces_go_and_no_others() {
+    for off in [false, true] {
+        world_set("ops-traces", tracing, |world| {
+            let id = world.open("Mine");
+            let [main, _, scheduled] = traced(world.config, world.key, &id);
+            let mut config = world.config.clone();
+            if off {
+                config.scheduler.trace = std::path::PathBuf::new();
+            }
+            let sides = SideChats::at_start(&config, world.key, world.hub);
+            sides.remove(&id).unwrap();
+            sides.finish(&id);
+            let traces = TraceStore::of(world.config, world.key).unwrap();
+            assert_eq!(names(&traces), [main, scheduled], "off: {off}");
+            assert_eq!(sides.list().unwrap(), []);
+        });
+    }
+}
+
+/// A deleted chat whose traces can't all be removed keeps its line, marked to
+/// go, and is shown and served no more: each next start tries again, until
+/// they're gone, and the line with them.
+#[test]
+fn a_chat_whose_traces_stay_is_finished_at_a_later_start() {
+    world_set("ops-traces-stuck", tracing, |world| {
+        let id = world.open("Mine");
+        let [main, side, scheduled] = traced(world.config, world.key, &id);
+        let traces = TraceStore::of(world.config, world.key).unwrap();
+        let stuck = Stuck::request_of(world.config, &side);
+        world.delete(&id);
+        world.sides.finish(&id);
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let is_left = || {
+            let line = store.side_chats().unwrap();
+            assert!(matches!(&line[..], [one] if one.id == id && one.going));
+            let runs = [main.clone(), side.clone(), scheduled.clone()];
+            assert_eq!(names(&traces), runs);
+        };
+        is_left();
+        assert_eq!(world.listed(), []);
+        assert_eq!(world.sides.all().len(), 0);
+        let start = || SideChats::at_start(world.config, world.key, world.hub);
+        assert_eq!(start().all().len(), 0);
+        is_left();
+        stuck.frees();
+        assert_eq!(start().all().len(), 0);
+        assert_eq!(store.side_chats().unwrap(), []);
+        assert_eq!(names(&traces), [main.clone(), scheduled.clone()]);
+    });
+}
+
+/// A new conversation forgets the traces of the chat it's in alone: started
+/// in the main chat it leaves a side chat's and a scheduled run's, and in the
+/// side chat it leaves the others'.
+#[test]
+fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
+    world_set("ops-traces-new", tracing, |world| {
+        let id = world.open("Mine");
+        let [main, side, scheduled] = traced(world.config, world.key, &id);
+        let traces = TraceStore::of(world.config, world.key).unwrap();
+        let new = |chat_id: &str| {
+            let chat_id = chat_id.to_owned();
+            let idea = None;
+            let begun = world.does(&UiAction::NewConversation { chat_id, idea });
+            assert!(matches!(begun, UiActionResult::ConversationStarted { .. }));
+        };
+        new(LOCAL_CHAT);
+        assert_eq!(names(&traces), [side, scheduled.clone()]);
+        assert!(!names(&traces).contains(&main));
+        let [again, ..] = traced(world.config, world.key, &id);
+        new(&id);
+        assert_eq!(names(&traces).len(), 2);
+        assert!(names(&traces).contains(&again));
+        assert!(names(&traces).contains(&scheduled));
+        // With tracing off since, too.
+        let mut off = world.config.clone();
+        off.scheduler.trace = std::path::PathBuf::new();
+        let bus = Arc::clone(&world.bus);
+        let ops = Ops::new(&off, world.key, world.skills, Some(world.hub), bus);
+        let owner = Caller::new(String::from("uid 1000"), held_grants(&off));
+        let begin = UiAction::NewConversation {
+            chat_id: String::from(LOCAL_CHAT),
+            idea: None,
+        };
+        let done = ops.handle(&owner, &begin, &mut Replies::default());
+        assert_eq!(done.1, ApiOutcome::Served);
+        assert_eq!(names(&traces), [scheduled]);
+    });
+}
+
 /// A daily schedule `id`, which posts in the main chat.
 fn daily(id: &str) -> Schedule {
     hatchling_scheduler::validate(
@@ -806,7 +1007,10 @@ fn a_schedule_of_a_deleted_chat_says_which_it_was() {
         let answers: Vec<String> = world
             .schedules()
             .iter()
-            .map(|schedule| schedule.answer("Done."))
+            .map(|schedule| {
+                let asked = schedule.asked_in.as_ref();
+                asked.map_or_else(|| String::from("Done."), |asked| asked.told("Done."))
+            })
             .collect();
         let named = "Asked in a chat you deleted, \u{201c}Taxes\u{201d}.\n\nDone.";
         assert_eq!(answers, [named, "Done.", "Done."]);

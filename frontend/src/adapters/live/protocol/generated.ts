@@ -1452,6 +1452,11 @@ export type Decision = 'approve' | 'approve_session' | 'approve_day' | 'approve_
  */
 export type DecisionRecord = {
     /**
+     * The side chat it was asked in: none for the main one, as in every
+     * record from before there were others (WO-078).
+     */
+    readonly chat_id?: string | null;
+    /**
      * The confirmation.
      */
     readonly confirmation_id: string;
@@ -6911,6 +6916,11 @@ export type UiAction = {
     readonly op: SkillsOp;
 } | {
     readonly action: 'list_decisions';
+    /**
+     * Whether the client knows side chats: without it, it's given those
+     * made in the main chat alone (WO-078).
+     */
+    readonly side_chats?: boolean;
 } | {
     readonly action: 'list_covered';
 } | {

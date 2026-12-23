@@ -208,7 +208,7 @@ impl ApiRequest {
             UiAction::ManageGoals { .. } => Self::ManageGoals,
             UiAction::ManageMemory { .. } => Self::ManageMemory,
             UiAction::ManageSkills { .. } => Self::ManageSkills,
-            UiAction::ListDecisions {} => Self::ListDecisions,
+            UiAction::ListDecisions { .. } => Self::ListDecisions,
             UiAction::ListCovered {} => Self::ListCovered,
             UiAction::ReadUsage {} => Self::ReadUsage,
             UiAction::SetUsageLimits { .. } => Self::SetUsageLimits,
@@ -444,7 +444,7 @@ mod tests {
                 ApiRequest::ManageSkills,
             ),
             (
-                action(UiAction::ListDecisions {}),
+                action(UiAction::ListDecisions { side_chats: true }),
                 ApiRequest::ListDecisions,
             ),
             (action(UiAction::ListCovered {}), ApiRequest::ListCovered),

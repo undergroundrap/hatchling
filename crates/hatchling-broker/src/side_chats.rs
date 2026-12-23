@@ -316,6 +316,13 @@ impl<'k> SideChats<'k> {
         self.held().clone()
     }
 
+    /// Whether the list couldn't be read as the broker started: then which
+    /// chats there are isn't known.
+    #[must_use]
+    pub const fn is_unread(&self) -> bool {
+        self.unread
+    }
+
     /// The side chat `id`, unless it's going or there's none.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<Side> {
@@ -436,7 +443,8 @@ impl<'k> SideChats<'k> {
     /// Lets go of the side chat `id`, marked to go, with no run of its going:
     /// its entries, its runs' traces, and its line in the list last. What was
     /// scheduled in it goes on, and names it as it answers in the main chat.
-    /// One that can't go now does at the next start, and is served no more.
+    /// One that can't all go keeps its line, and is served no more: the next
+    /// start does the rest.
     pub fn finish(&self, id: &str) {
         let gone = self.listed().and_then(|store| {
             let listed = store.side_chats()?;
@@ -444,7 +452,7 @@ impl<'k> SideChats<'k> {
                 self.name_in_schedules(chat);
             }
             self.store_of(id)?.remove_side_chat()?;
-            if let Some(traces) = crate::trace_store::TraceStore::of(self.config, self.keys) {
+            if let Some(traces) = crate::trace_store::TraceStore::kept(self.config, self.keys) {
                 traces.forget_chat_before(id, i64::MAX)?;
             }
             store.change_list(|chats| {

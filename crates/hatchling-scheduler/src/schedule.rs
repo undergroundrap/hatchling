@@ -231,6 +231,18 @@ pub struct AskedIn {
     pub deleted: Option<String>,
 }
 
+impl AskedIn {
+    /// `text` as the owner is given it in the main chat: under a line naming
+    /// this chat, when it was deleted.
+    #[must_use]
+    pub fn told(&self, text: &str) -> String {
+        self.deleted.as_deref().map_or_else(
+            || text.to_owned(),
+            |title| format!("Asked in a chat you deleted, “{title}”.\n\n{text}"),
+        )
+    }
+}
+
 /// One stored schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
@@ -297,21 +309,6 @@ impl Schedule {
             return None;
         }
         Timestamp::from_second(self.next_due).ok()
-    }
-
-    /// `text`, what its run answered, as the owner is given it: under a line
-    /// naming the side chat it was asked in, when that was deleted since, as
-    /// it comes in the main one (WO-078).
-    #[must_use]
-    pub fn answer(&self, text: &str) -> String {
-        let deleted = self
-            .asked_in
-            .as_ref()
-            .and_then(|asked| asked.deleted.as_deref());
-        deleted.map_or_else(
-            || text.to_owned(),
-            |title| format!("Asked in a chat you deleted, “{title}”.\n\n{text}"),
-        )
     }
 
     /// Whether its next fire is one the owner asked for by itself: a run

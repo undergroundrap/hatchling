@@ -2026,7 +2026,8 @@ pub(crate) fn handle_egress_op(
 /// owner, as the session ends at `now` (WO-060): its `trail`'s trace, in
 /// the store `config` gives, opened with `key`. A store that fails is
 /// logged: the run's answer stands. Whether it keeps anything: a session
-/// with tracing off, or no model call, keeps nothing.
+/// with tracing off, or no model call, keeps nothing, and neither does one of
+/// a side chat deleted meanwhile, which may be all gone already.
 fn keep_trace(
     config: &Config,
     key: &dyn OpensStores,
@@ -2040,7 +2041,19 @@ fn keep_trace(
         return false;
     };
     let any = !recorded.is_empty();
-    match traces.keep(&cell, chat.as_deref(), started, recorded, now) {
+    let kept = traces.keep(&cell, chat.as_deref(), started, recorded, now);
+    // Looked at once it's kept: a chat deleted after this takes it along.
+    let deleted = chat.as_deref().filter(|chat| {
+        crate::conversation_store::side::is_id(chat)
+            && !crate::approval_board::board(config).has_chat(chat)
+    });
+    if let Some(chat) = deleted {
+        if let Err(error) = traces.forget_chat_before(chat, i64::MAX) {
+            tracing::error!(cell_id = %cell, %error, "a deleted chat's last trace is still there");
+        }
+        return false;
+    }
+    match kept {
         Ok(()) => any,
         Err(error) => {
             tracing::warn!(cell_id = %cell, %error, "a run's trace wasn't kept");
@@ -3690,6 +3703,8 @@ mod gate_scope_tests {
         let key = MasterKey::generate().unwrap();
         assert!(!traces(&config), "no trace path, no tracing");
         config.scheduler.trace = dir.0.join("schedules.trace");
+        // Its own board, which is found by it.
+        config.vault.root = dir.0.join("vault");
         assert!(traces(&config));
         let request = EgressRequest {
             method: String::from("POST"),
@@ -3731,6 +3746,24 @@ mod gate_scope_tests {
             )
         );
         assert!(!keep_trace(&config, &key, &mut called, 600), "taken once");
+        // A side chat's, whose session may end after the chat was deleted,
+        // and its traces with it (WO-078): nothing of it stays then.
+        let board = crate::approval_board::board(&config);
+        let side = format!("chat-{}", "ab".repeat(32));
+        let beside = |cell: &str, started: i64| {
+            let mut trail = crate::run_trail::Trail::new(None, "session", cell)
+                .in_chat(Some(side.clone()))
+                .tracing(true, started);
+            trail.traced(&request, Some(&reply), started, started);
+            keep_trace(&config, &key, &mut trail, 600)
+        };
+        let runs = || store.list().unwrap().len();
+        board.chat_opened(&side);
+        assert!(beside("run-0000000000000000000000ac", 501));
+        assert_eq!(runs(), 2);
+        board.forget_chat(&side);
+        assert!(!beside("run-0000000000000000000000ad", 502), "deleted");
+        assert_eq!(runs(), 1, "the main chat's alone");
         let mut quiet = trail(true);
         assert!(!keep_trace(&config, &key, &mut quiet, 600), "no model call");
         let mut off = trail(false);

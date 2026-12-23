@@ -1708,6 +1708,86 @@ fn an_answer_names_the_deleted_chat_it_was_asked_in() {
     }
 }
 
+/// One cancelled while its run went, its chat deleted before, has no record
+/// left to say so: what it came to names that chat all the same, delivered,
+/// kept while the owner's pause is on, and as its failure is told.
+#[test]
+fn a_cancelled_schedules_last_answer_names_its_deleted_chat() {
+    let named = "Asked in a chat you deleted, “Taxes”.\n\nthe summary";
+    // Whether the chat was deleted as the run went, or before it began.
+    for (as_it_went, paused, outcome) in [
+        (true, Pause::Off, Ok("the summary")),
+        (false, Pause::Off, Ok("the summary")),
+        (true, Pause::On, Ok("the summary")),
+        (true, Pause::Off, Err("it broke")),
+    ] {
+        let mut world = World::new();
+        let hourly = cron("0 * * * *", "UTC");
+        let mut asked = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+        let mut aside = hatchling_scheduler::AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: (!as_it_went).then(|| String::from("Taxes")),
+        };
+        asked.asked_in = Some(aside.clone());
+        let mut stored = world.store.schedules.borrow_mut();
+        stored.insert(String::from("s"), asked);
+        drop(stored);
+        world.tick("2026-09-21T13:00:00Z");
+        aside.deleted = Some(String::from("Taxes"));
+        if as_it_went {
+            if let Some(schedule) = world.store.schedules.borrow_mut().get_mut("s") {
+                schedule.asked_in = Some(aside.clone());
+            }
+            world.tick("2026-09-21T13:01:00Z");
+        }
+        world.store.remove("s").unwrap();
+        world.paused = paused;
+        world.launcher.run(0).finish(outcome);
+        world.tick("2026-09-21T13:02:00Z");
+        let delivered = world.delivery.delivered.borrow();
+        let parked = world.store.parked.borrow();
+        let failures = world.delivery.failures.borrow();
+        let said = delivered.iter().map(|(_, text)| text.as_str());
+        let said: Vec<&str> = said
+            .chain(parked.iter().map(|parked| parked.text.as_str()))
+            .collect();
+        if outcome.is_ok() {
+            assert_eq!(said, [named]);
+            assert_eq!(parked.len(), usize::from(paused == Pause::On));
+            assert!(failures.is_empty());
+        } else {
+            let [told] = &failures[..] else {
+                unreachable!("the failure isn't told once")
+            };
+            assert_eq!(told.asked_in.as_ref(), Some(&aside));
+        }
+    }
+}
+
+/// A failure of one that's still scheduled is told with its chat too.
+#[test]
+fn a_failure_says_which_chat_it_was_asked_in() {
+    for deleted in [None, Some("Taxes")] {
+        let mut world = World::new();
+        let hourly = cron("0 * * * *", "UTC");
+        let mut asked = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+        asked.asked_in = Some(hatchling_scheduler::AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: deleted.map(str::to_owned),
+        });
+        let expected = asked.asked_in.clone();
+        let mut stored = world.store.schedules.borrow_mut();
+        stored.insert(String::from("s"), asked);
+        drop(stored);
+        world.tick("2026-09-21T13:00:00Z");
+        world.launcher.run(0).finish(Err("it broke"));
+        world.tick("2026-09-21T13:01:00Z");
+        let failures = world.delivery.failures.borrow();
+        let told: Vec<_> = failures.iter().map(|told| told.asked_in.clone()).collect();
+        assert_eq!(told, [expected]);
+    }
+}
+
 /// WO-025: a result that can be neither delivered nor parked holds its
 /// schedule's next fire, loudly, rather than make room by dropping it; once
 /// it is delivered, the schedule fires again.

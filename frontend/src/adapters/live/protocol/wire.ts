@@ -1813,6 +1813,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "DecisionRecord": {
         "properties": {
+            "chat_id": {
+                "type": [
+                    "string",
+                    "null"
+                ]
+            },
             "confirmation_id": {
                 "type": "string"
             },
@@ -8237,6 +8243,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "action": {
                         "const": "list_decisions",
                         "type": "string"
+                    },
+                    "side_chats": {
+                        "type": "boolean"
                     }
                 },
                 "required": [

@@ -86,7 +86,9 @@ use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
 use jiff::Timestamp;
 
 use crate::hook::Hook;
-use crate::schedule::{Occurrence, OccurrenceState, Outcome, Schedule, Timing, effective_grants};
+use crate::schedule::{
+    AskedIn, Occurrence, OccurrenceState, Outcome, Schedule, Timing, effective_grants,
+};
 use crate::short_memory::{Short, Waited};
 
 /// How late a fire may be and still count as on time, in seconds. The
@@ -504,6 +506,9 @@ pub struct FailureNotice {
     pub started: bool,
     /// How the run ended, when it could say.
     pub ending: Option<Ending>,
+    /// The side chat its schedule was asked in, when it was in one: the
+    /// notice names it once it was deleted ([`AskedIn::told`]).
+    pub asked_in: Option<AskedIn>,
 }
 
 /// What one tick did, for the broker's logs and for tests.
@@ -551,6 +556,9 @@ struct Active<R> {
     channel: String,
     due: Timestamp,
     kind: Kind,
+    /// The side chat its schedule was asked in, as last read (WO-078): the
+    /// schedule may be cancelled before the run ends.
+    asked_in: Option<AskedIn>,
     /// What it came to, once it ended: a schedule run's result stays here
     /// until the store has it.
     ended: Option<Outcome>,
@@ -572,7 +580,7 @@ struct Start<'a> {
     kind: Kind,
     keeps_running: bool,
     /// The side chat it was asked in (WO-078).
-    asked_in: Option<&'a str>,
+    asked_in: Option<&'a AskedIn>,
 }
 
 /// The dispatcher's state: the runs in flight, one per schedule at most,
@@ -1121,6 +1129,11 @@ impl<R: Run> Dispatcher<R> {
     ) -> Result<(), S::Error> {
         let Self { active, told, .. } = self;
         let schedules = services.store.load()?;
+        for schedule in &schedules {
+            if let Some(run) = active.get_mut(&schedule.id) {
+                run.asked_in.clone_from(&schedule.asked_in);
+            }
+        }
         // Only what still waits, as that same fire.
         told.retain(|id, due| {
             schedules.iter().any(|schedule| {
@@ -1157,12 +1170,16 @@ impl<R: Run> Dispatcher<R> {
                 due: *due,
                 reason,
             };
-            let task = schedule.task_shown.then_some(schedule.task.as_str());
-            if !told.contains_key(id) && tell_failed(id, outcome, &schedule.channel, task, services)
-            {
+            let asked_in = schedule.asked_in.as_ref();
+            let of = Of {
+                id,
+                task: schedule.task_shown.then_some(schedule.task.as_str()),
+                asked_in,
+            };
+            if !told.contains_key(id) && tell_failed(&of, outcome, &schedule.channel, services) {
                 told.insert(id.clone(), *due);
             }
-            let answer = answered(&schedule, outcome);
+            let answer = answered(asked_in, outcome);
             let undelivered = undelivered(&answer, &schedule.channel, services, &parked);
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
@@ -1214,6 +1231,7 @@ impl<R: Run> Dispatcher<R> {
         let Some(active) = self.active.get(id) else {
             return;
         };
+        let outcome = &answered(active.asked_in.as_ref(), outcome);
         if let Outcome::Output { text, .. } = outcome {
             if answers_wait(services) {
                 let parked = Parked {
@@ -1306,7 +1324,7 @@ impl<R: Run> Dispatcher<R> {
                     feed: schedule.feed.as_ref(),
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
-                    asked_in: asked_in(schedule),
+                    asked_in: schedule.asked_in.as_ref(),
                 },
                 services,
                 report,
@@ -1368,7 +1386,7 @@ impl<R: Run> Dispatcher<R> {
                             feed: schedule.feed.as_ref(),
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
-                            asked_in: asked_in(schedule),
+                            asked_in: schedule.asked_in.as_ref(),
                         },
                         services,
                         report,
@@ -1466,7 +1484,7 @@ impl<R: Run> Dispatcher<R> {
             space: start.space.map(str::to_owned),
             feed: start.feed.cloned(),
             chat: false,
-            side: start.asked_in.map(str::to_owned),
+            side: start.asked_in.map(|asked| asked.chat_id.clone()),
             keeps_running: start.keeps_running,
             history: Vec::new(),
             earlier: Vec::new(),
@@ -1499,6 +1517,7 @@ impl<R: Run> Dispatcher<R> {
                 channel: start.channel.to_owned(),
                 due: start.due,
                 kind: start.kind,
+                asked_in: start.asked_in.cloned(),
                 ended,
             },
         );
@@ -1593,15 +1612,22 @@ fn hold_stopped<S: Store>(
     store.record(id, due, OccurrenceState::Stopped { started: true })
 }
 
-/// Tells the person on `channel` that the run of `id` failed, or didn't
-/// start, naming `task`, the owner's own text, when there is one: no
-/// scheduled run fails silently. An output isn't told of: it's delivered.
-/// Returns whether the notice went out.
+/// Whose run a failure is told of.
+struct Of<'a> {
+    id: &'a str,
+    /// The owner's own text, when there is one.
+    task: Option<&'a str>,
+    /// The side chat it was asked in, when it was in one.
+    asked_in: Option<&'a AskedIn>,
+}
+
+/// Tells the person on `channel` that a run `of` a schedule or hook failed,
+/// or didn't start: no scheduled run fails silently. An output isn't told of:
+/// it's delivered. Returns whether the notice went out.
 fn tell_failed<S, L, D: Delivery>(
-    id: &str,
+    of: &Of<'_>,
     outcome: &Outcome,
     channel: &str,
-    task: Option<&str>,
     services: &Services<'_, S, L, D>,
 ) -> bool {
     let (started, ending) = match outcome {
@@ -1619,10 +1645,11 @@ fn tell_failed<S, L, D: Delivery>(
         return false;
     }
     let notice = FailureNotice {
-        schedule_id: id.to_owned(),
-        task: task.map(str::to_owned),
+        schedule_id: of.id.to_owned(),
+        task: of.task.map(str::to_owned),
         started,
         ending,
+        asked_in: of.asked_in.cloned(),
     };
     let told = services.delivery.notify_failure(channel, &notice);
     if let Err(error) = &told {
@@ -1631,21 +1658,15 @@ fn tell_failed<S, L, D: Delivery>(
     told.is_ok()
 }
 
-/// The side chat `schedule` was asked in, when it was in one.
-fn asked_in(schedule: &Schedule) -> Option<&str> {
-    let asked = schedule.asked_in.as_ref();
-    asked.map(|asked| asked.chat_id.as_str())
-}
-
-/// `outcome` of a run of `schedule`'s, as it's delivered
-/// ([`Schedule::answer`]).
-fn answered(schedule: &Schedule, outcome: &Outcome) -> Outcome {
-    match outcome {
-        Outcome::Output { text, run } => Outcome::Output {
-            text: schedule.answer(text),
+/// `outcome` of a run asked for in the side chat `asked_in`, when it was in
+/// one, as it's delivered ([`AskedIn::told`]).
+fn answered(asked_in: Option<&AskedIn>, outcome: &Outcome) -> Outcome {
+    match (asked_in, outcome) {
+        (Some(asked), Outcome::Output { text, run }) => Outcome::Output {
+            text: asked.told(text),
             run: run.clone(),
         },
-        ended @ (Outcome::Failed { .. } | Outcome::NotStarted { .. }) => ended.clone(),
+        (_, ended) => ended.clone(),
     }
 }
 
@@ -1699,7 +1720,12 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         due: active.due.as_second(),
         reason,
     };
-    let _ = tell_failed(id, outcome, &active.channel, None, services);
+    let of = Of {
+        id,
+        task: None,
+        asked_in: active.asked_in.as_ref(),
+    };
+    let _ = tell_failed(&of, outcome, &active.channel, services);
     match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {
@@ -1749,6 +1775,13 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    /// A schedule whose task isn't shown, asked for in the main chat.
+    const SCH_1: Of<'static> = Of {
+        id: "sch-1",
+        task: None,
+        asked_in: None,
+    };
 
     /// A store that holds nothing and keeps what is parked.
     #[derive(Default)]
@@ -1956,6 +1989,10 @@ mod tests {
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
         let due = Timestamp::from_second(1_790_000_000).unwrap();
+        let aside = AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: None,
+        };
         let start = Start {
             id: "sch-1",
             task: "tidy the inbox",
@@ -1969,7 +2006,7 @@ mod tests {
             feed: None,
             kind: Kind::Schedule,
             keeps_running: true,
-            asked_in: Some("chat-1"),
+            asked_in: Some(&aside),
         };
         dispatcher.start(&start, &services, &mut report);
         let asked = launcher.0.borrow();
@@ -1996,6 +2033,9 @@ mod tests {
         );
         assert_eq!(report.launched, [(String::from("sch-1"), true)]);
         assert_eq!(dispatcher.active(), 1);
+        // Known from the start: the store may not be read again before it ends.
+        let kept = dispatcher.active.get("sch-1").unwrap();
+        assert_eq!(kept.asked_in.as_ref(), Some(&aside));
         drop(asked);
         // A second start while it runs is skipped, not launched again.
         dispatcher.start(&start, &services, &mut report);
@@ -2281,19 +2321,23 @@ mod tests {
         let unstarted = Outcome::NotStarted {
             reason: String::from("no cell"),
         };
-        assert!(tell_failed(
-            "sch-1",
-            &failed,
-            "local",
-            Some("Stretch"),
-            &telling
-        ));
-        assert!(tell_failed("sch-1", &unstarted, "local", None, &telling));
+        let aside = AskedIn {
+            chat_id: String::from("chat-1"),
+            deleted: Some(String::from("Taxes")),
+        };
+        let theirs = Of {
+            id: "sch-1",
+            task: Some("Stretch"),
+            asked_in: Some(&aside),
+        };
+        assert!(tell_failed(&theirs, &failed, "local", &telling));
+        assert!(tell_failed(&SCH_1, &unstarted, "local", &telling));
         let first = FailureNotice {
             schedule_id: String::from("sch-1"),
             task: Some(String::from("Stretch")),
             started: true,
             ending: Some(Ending::Exited(69)),
+            asked_in: Some(aside.clone()),
         };
         assert_eq!(
             *told.0.borrow(),
@@ -2306,12 +2350,13 @@ mod tests {
                         task: None,
                         started: false,
                         ending: None,
+                        asked_in: None,
                     }
                 ),
             ]
         );
         // Not on a channel the schedule may no longer send on.
-        assert!(!tell_failed("sch-1", &failed, "elsewhere", None, &telling));
+        assert!(!tell_failed(&SCH_1, &failed, "elsewhere", &telling));
         assert_eq!(told.0.borrow().len(), 2);
         // A path with no words of its own tells no one, and keeps it.
         assert!(Plain.notify_failure("local", &first).is_err());
@@ -2347,13 +2392,13 @@ mod tests {
             reason: String::from("stopped"),
             ending: Some(Ending::Stopped(SentTo::Harness)),
         };
-        assert!(tell_failed("sch-1", &stopped, "local", None, &telling));
+        assert!(tell_failed(&SCH_1, &stopped, "local", &telling));
         assert_eq!(told.0.borrow().len(), 1, "told, with no send held");
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
             ending: Some(Ending::TimedOut),
         };
-        assert!(!tell_failed("sch-1", &failed, "local", None, &telling));
+        assert!(!tell_failed(&SCH_1, &failed, "local", &telling));
         assert_eq!(told.0.borrow().len(), 1, "anything else isn't");
     }
 
@@ -2413,6 +2458,7 @@ mod tests {
             channel: String::from("local"),
             due: due_at(),
             kind: Kind::Hook,
+            asked_in: None,
             ended: None,
         };
         let mut now_report = TickReport::default();
@@ -2437,6 +2483,7 @@ mod tests {
                 channel: String::from("local"),
                 due: due_at(),
                 kind: Kind::Schedule,
+                asked_in: None,
                 ended: Some(output),
             },
         );
@@ -2600,6 +2647,7 @@ mod tests {
                     channel: String::from("local"),
                     due: due_at(),
                     kind: Kind::Hook,
+                    asked_in: None,
                     ended: Some(Outcome::Output {
                         text: String::from("the answer"),
                         run: None,
