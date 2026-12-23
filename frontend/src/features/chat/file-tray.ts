@@ -76,8 +76,8 @@ export interface TrayNeeds {
     stepped(): void;
     /** A message waits for the owner's word on a file with a secret. */
     asks(chatId: string): void;
-    /** The owner allowed a file, and the broker keeps nothing back of it (`gone`), so the agent may not be told of it, or didn't take the word (`failed`). */
-    worded(word: Extract<FileWord, 'gone' | 'failed'>): void;
+    /** The owner allowed a file, and the broker keeps nothing back of it (`gone`), didn't take the word (`failed`), or hasn't said (`late`); `isAsked`, a question about it is up again. */
+    worded(word: Exclude<FileWord, 'told' | 'lost'>, isAsked: boolean): void;
     /** What was sent didn't go, whatever page the owner is on; `hasWords`, a message with it. */
     stopped(why: TrayStop, hasWords: boolean): void;
 }
@@ -396,25 +396,31 @@ export class FileTray {
         for (const id of this.#needs.chats().flatMap(chatId => this.#unanswered(chatId)))
             if (!this.#asking.has(id)) {
                 this.#asking.add(id);
-                void this.#needs.inbox.tell(id).then(word => this.#worded(id, word));
+                void this.#needs.inbox.tell(id, word => this.#worded(id, word)).then(word => this.#worded(id, word));
             }
     }
     #worded(id: string, word: FileWord): void {
         const { inbox } = this.#needs;
+        // Said twice, as when the first answer came late: that one settled it.
+        if (this.#answered.has(id))
+            return;
         // One lost with its connection is said again on the next, not on this one.
         if (word !== 'lost')
             this.#asking.delete(id);
-        if (word === 'told' || word === 'gone')
+        // An answer that came late settles what the owner was asked again.
+        if (word === 'told' || word === 'gone') {
             this.#answered.add(id);
-        // The broker still keeps it back, so the owner is asked again: by either of its names.
-        if (word === 'failed')
+            this.#allowed.add(id);
+        }
+        // The broker keeps it back still, or may, so the owner is asked again: by either of its names.
+        if (word === 'failed' || word === 'late')
             for (const allowed of [...this.#allowed])
                 if (allowed === id || inbox.placed(allowed) === id)
                     this.#allowed.delete(allowed);
-        // One taken out meanwhile is nothing to be told of.
-        if ((word === 'gone' || word === 'failed') && inbox.given(id)?.removed === false)
-            this.#needs.worded(word);
         this.step();
+        // One taken out meanwhile is nothing to be told of. What asked may be over, as a call is, and then nothing is asked now.
+        if (word !== 'told' && word !== 'lost' && inbox.given(id)?.removed === false)
+            this.#needs.worded(word, this.#batch?.stage === 'secret');
         this.#needs.changed();
     }
     /** Looks again at which files are in with no message after them. */

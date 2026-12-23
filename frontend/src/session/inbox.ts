@@ -65,10 +65,11 @@ export type InboxState = {
 };
 /**
  * What came of the owner's word that the agent may be told of a file: the
- * broker took it; it keeps nothing back by that id, as when it was said before;
- * the connection was gone first; or the broker didn't take it, or say.
+ * broker took it; it keeps nothing back by that id, as when it was said before,
+ * from another window too; the connection was gone first; the broker didn't
+ * take it; or it hasn't said in time, and may have taken it.
  */
-export type FileWord = 'told' | 'gone' | 'lost' | 'failed';
+export type FileWord = 'told' | 'gone' | 'lost' | 'failed' | 'late';
 export interface InboxPort {
     /** Whether a file may be given in `chatId`: the main chat alone. */
     takes(chatId: string): boolean;
@@ -90,8 +91,8 @@ export interface InboxPort {
     given(messageId: string): GivenFile | undefined;
     /** The files put in `chatId` that no run is told of yet, by the message that says each was: one with a secret, till the owner allowed it. */
     untold(chatId: string): readonly string[];
-    /** Has the agent told of the file the chat's message `messageId` showed as put, which holds a secret: the broker tells no run of it before. */
-    tell(messageId: string): Promise<FileWord>;
+    /** Has the agent told of the file the chat's message `messageId` showed as put, which holds a secret: the broker tells no run of it before. Where it hasn't said in time, `settled` hears what it says after all. */
+    tell(messageId: string, settled: (word: FileWord) => void): Promise<FileWord>;
     /** Whether the agent may be at work: it is, or was when the connection was lost, and nothing is heard of it since. */
     mayWork(): boolean;
     /** Whether the app has heard what was said while it wasn't connected, or has waited long enough for that. */

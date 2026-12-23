@@ -944,8 +944,8 @@ mod tests {
         assert!(hub.take_notes().is_empty());
     }
 
-    /// Notes taken for a run come back only as they were taken (#498): one
-    /// forgotten meanwhile stays gone, and one never taken never comes.
+    /// Held notes are counted by themselves, the oldest going first, and a
+    /// note by the same key, held or not, is the newer file's (#612).
     #[test]
     fn held_notes_are_bounded_apart_and_a_name_used_again_is_the_newer_files() {
         let hub = LocalHub::new(OutputGate::disabled());
@@ -974,6 +974,8 @@ mod tests {
         assert_eq!(hub.take_notes(), [pair("0001-a", "newest")]);
     }
 
+    /// Notes taken for a run come back only as they were taken (#498): one
+    /// forgotten meanwhile stays gone, and one never taken never comes.
     #[test]
     fn only_notes_taken_and_not_forgotten_are_given_back() {
         let hub = LocalHub::new(OutputGate::disabled());

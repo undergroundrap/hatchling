@@ -132,11 +132,13 @@ const HELD: Readonly<Record<TrayHold, string>> = {
     files: 'Not yet: a file is still going to Hatchling. Try again once it’s in.',
     history: 'Not yet: the app is catching up with Hatchling. Try again in a moment.',
 };
-/** What's said of a file the owner allowed that the agent may not be told of: the broker kept nothing back by its id, or didn't take their word. */
-const WORDED = {
-    gone: 'Hatchling may not be told of the file you allowed. If it doesn’t know of it, name it in a message: it’s in the agent’s inbox.',
-    failed: 'Hatchling couldn’t be told of the file you allowed, so nothing has gone. The question is in the chat again.',
+/** What's said of a file the owner allowed that the agent may not be told of: the broker didn't take their word, or hasn't said. */
+const UNWORDED = {
+    failed: 'Hatchling couldn’t be told of the file you allowed',
+    late: 'Hatchling didn’t say whether it was told of the file you allowed',
 } as const;
+/** The same where the broker keeps nothing back by the file's id: it doesn't say why. */
+const NOT_KEPT_BACK = 'The file you allowed had been allowed already or taken out, or Hatchling restarted since. If Hatchling doesn’t know of it, name it in a message.';
 /** The tray of a live `app`: `saved` gives the words kept for a chat that isn't open, and `soon` has the page drawn. */
 export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'call' | 'completeQueuedDraft' | 'endOfChat' | 'toast'>, inbox: InboxPort, saved: (chatId: string) => string, soon: () => void): FileTray {
     let waking = false;
@@ -186,7 +188,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
             if (app.ui.route !== 'chat' || app.ui.chatId !== chatId)
                 app.toast(`${ASKED[tray.asker(chatId) ?? 'message'].title}, in the chat: a file in the agent’s inbox may hold a secret.`, true);
         },
-        worded: word => app.toast(WORDED[word], true),
+        worded: (word, isAsked) => app.toast(word === 'gone' ? NOT_KEPT_BACK : `${UNWORDED[word]}${isAsked ? ', so nothing has gone. The question is in the chat again.' : '.'}`, true),
         stopped: (why, hasWords) => {
             // The owner took the file out themselves, and is told that already.
             if (why !== 'removed')

@@ -6680,6 +6680,56 @@ mod recall_ask_tests {
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 
+    /// #612, end to end: a run isn't told of a file that waits for the
+    /// owner's word, but may find it in its inbox. However it looks there,
+    /// it's marked before it's answered: what it then says is the owner's
+    /// waits for them, and the chat is told.
+    #[test]
+    fn a_run_that_looks_in_its_inbox_unasked_is_marked() {
+        use hatchling_core::RoomOp;
+        let dir = crate::api_auth::tests::scratch("serve-inbox-found");
+        let inbox = crate::file_in::INBOX_IN_ROOM;
+        for (run, looks) in [
+            (
+                "run-0000000000000000000000000000a612",
+                RoomOp::Run {
+                    argv: vec![String::from("ls"), String::from(inbox)],
+                    dir: None,
+                    stdin: None,
+                    wait_secs: None,
+                    limit_secs: None,
+                },
+            ),
+            (
+                "run-0000000000000000000000000000b612",
+                RoomOp::Read {
+                    path: format!("{inbox}/0001-key.txt"),
+                    from: None,
+                    lines: None,
+                },
+            ),
+        ] {
+            crate::conversation_taint::began(run, false, false);
+            assert!(crate::conversation_taint::clean(run));
+            let (answers, waiting) = served_in_chat(
+                &dir.0,
+                run,
+                &[SessionRequest::Room(looks), proposing("They live in Bath.")],
+            );
+            assert_eq!(
+                answers.last(),
+                Some(&SessionResponse::Memory(MemoryResult::Proposed)),
+                "{answers:?}"
+            );
+            assert_eq!(
+                waiting.last().map(String::as_str),
+                Some("They live in Bath.")
+            );
+            assert!(crate::conversation_taint::ended(run), "the chat is told");
+        }
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
     /// #1078, end to end: a run that asks as it starts for the skills the
     /// owner enabled, with none enabled, and for the memory they kept, is
     /// still clean, so what the owner says is kept at once. A run that

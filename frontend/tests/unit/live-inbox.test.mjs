@@ -689,19 +689,34 @@ test('the owner’s word on a file is said by the broker’s own id for it, and 
     assert.equal(await word, 'lost');
     assert.equal(await inbox.tell('file-7'), 'lost');
     const slow = timed({ step: 5, end: 5, list: 9 }, () => undefined);
-    assert.equal(await slow.inbox.tell('file-7'), 'failed', 'not answered in time');
+    assert.equal(await slow.inbox.tell('file-7', word => assert.fail(word)), 'late', 'not answered in time');
+});
+test('an answer to the owner’s word that comes late is heard all the same', async () => {
+    for (const [answer, word] of [[{ result: 'told_of_file', upload_id: 'file-7' }, 'told'], [{ result: 'refused', reason: 'not_granted' }, 'failed'], [null, 'lost']]) {
+        const { transport, inbox } = timed({ step: 5, end: 5, list: 9 }, () => undefined);
+        const settled = [];
+        assert.equal(await inbox.tell('file-7', late => settled.push(late)), 'late');
+        assert.deepEqual(settled, []);
+        const { request_id } = transport.sent.find(frame => frame.action?.action === 'tell_of_file');
+        if (answer === null)
+            transport.drop();
+        else
+            transport.deliver({ type: 'action_result', request_id, result: answer });
+        await settle();
+        assert.deepEqual(settled, [word]);
+    }
 });
 test('a file with a secret stays untold, whatever the owner says, till it’s allowed or taken out; not one from before the app was here', async () => {
     const secret = { message_id: 'file-7', placed_as: '0007-key.txt', holds_secret: true };
     const says = (transport, id) => transport.deliver(sampleEvent(++seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: id, author: 'user', text: 'Hello' }));
     const word = action => action.action === 'tell_of_file' ? { result: 'told_of_file', upload_id: action.upload_id } : taking(4, ['0007-key.txt'])(action);
-    for (const end of ['allowed', 'removed']) {
-        const { transport, inbox } = connected(action => action.action === 'remove_inbox_file' ? { result: 'inbox_file_removed', name: action.name } : word(action));
+    for (const end of ['allowed', 'allowed elsewhere', 'removed']) {
+        const { transport, inbox } = connected(action => action.action === 'tell_of_file' && end === 'allowed elsewhere' ? { result: 'file_in_refused', reason: { refusal: 'unknown_upload' } } : action.action === 'remove_inbox_file' ? { result: 'inbox_file_removed', name: action.name } : word(action));
         await settle();
         transport.deliver(fileIn(secret));
         says(transport, 'under-way');
         assert.deepEqual(inbox.untold('main'), ['file-7'], 'the run it started was told nothing of it');
-        await (end === 'allowed' ? inbox.tell('file-7') : inbox.remove('0007-key.txt'));
+        await (end === 'removed' ? inbox.remove('0007-key.txt') : inbox.tell('file-7'));
         assert.deepEqual(inbox.untold('main'), ['file-7']);
         says(transport, 'after');
         assert.deepEqual(inbox.untold('main'), [], end);
@@ -711,23 +726,23 @@ test('a file with a secret stays untold, whatever the owner says, till it’s al
     transport.deliver(fileIn(secret));
     says(transport, 'long-ago');
     assert.deepEqual(inbox.untold('main'), []);
-    test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
-        const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
-        const { adapter, transport } = connected();
-        const drop = () => {
-            transport.drop();
-            void adapter.chatSession.reconnect();
-            transport.open();
-            transport.deliver(SAMPLE_WELCOME);
-        };
-        assert.equal(adapter.inbox.mayWork(), false);
-        drop();
-        assert.equal(adapter.inbox.mayWork(), false);
-        transport.deliver(agent('working'));
-        drop();
-        assert.equal(adapter.inbox.mayWork(), true);
-        transport.deliver(agent('idle'));
-        assert.equal(adapter.inbox.mayWork(), false);
-        assert.equal(new LiveInbox(new LiveClient(new FakeTransport(), 'test-ui', () => undefined), () => undefined, () => 'request-1').mayWork(), false);
-    });
+});
+test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
+    const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
+    const { adapter, transport } = connected();
+    const drop = () => {
+        transport.drop();
+        void adapter.chatSession.reconnect();
+        transport.open();
+        transport.deliver(SAMPLE_WELCOME);
+    };
+    assert.equal(adapter.inbox.mayWork(), false);
+    drop();
+    assert.equal(adapter.inbox.mayWork(), false);
+    transport.deliver(agent('working'));
+    drop();
+    assert.equal(adapter.inbox.mayWork(), true);
+    transport.deliver(agent('idle'));
+    assert.equal(adapter.inbox.mayWork(), false);
+    assert.equal(new LiveInbox(new LiveClient(new FakeTransport(), 'test-ui', () => undefined), () => undefined, () => 'request-1').mayWork(), false);
 });

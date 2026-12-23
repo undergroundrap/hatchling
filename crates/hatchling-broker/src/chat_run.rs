@@ -1190,9 +1190,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         match launcher.launch(request) {
             Ok(run) => {
                 // Files sent in taint the conversation they're given in
-                // (WO-057): the run reads them in its own computer. So does
-                // one it isn't told of yet, which is there to be found.
-                let files = !given.is_empty() || notes.holds();
+                // (WO-057): the run reads them in its own computer. One it
+                // isn't told of doesn't (#612): a run that finds it is
+                // marked as it reads, as by anything else in there.
+                let files = !given.is_empty();
                 let earlier = sent_in == self.conversation && self.tainted;
                 if files {
                     self.taint(sent_in);
@@ -1762,6 +1763,45 @@ mod tests {
                 "And then?"
             ]
         );
+    }
+
+    /// Many files beside one with a secret (#612): the run is told where each
+    /// of the others is, so it needn't look through the inbox for them, and
+    /// nothing of that one.
+    #[test]
+    fn a_run_beside_a_held_file_is_told_where_each_of_the_others_is() {
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let names: Vec<String> = (1..=20).map(|n| format!("{n:04}-a.txt")).collect();
+        for name in &names {
+            hub.note(name.clone(), crate::file_in::note(name, 3));
+        }
+        hub.hold_note(
+            String::from("file-21"),
+            String::from("0021-key.txt"),
+            crate::file_in::note("0021-key.txt", 3),
+        );
+        let launches = Launches::default();
+        launches
+            .outcomes
+            .borrow_mut()
+            .extend([Ok(answering("Yes."))]);
+        let mut chat = Chat::new(vec![send_local()]);
+        let started = chat.step_noted(
+            || Some((message("Read them"), 0)),
+            &hub,
+            0,
+            &launches,
+            &Answers::default(),
+            Timestamp::now(),
+        );
+        assert_eq!(started, Step::Started);
+        let requests = launches.requests.borrow();
+        let task = &requests.first().unwrap().task;
+        for name in &names {
+            assert!(task.contains(name.as_str()), "{name}: {task}");
+        }
+        assert!(!task.contains("0021"), "{task}");
+        assert!(!task.contains("List it"), "{task}");
     }
 
     /// A file with a secret (#612): a run that starts before the owner
@@ -4083,7 +4123,8 @@ mod tests {
         assert!(chat.is_tainted(), "at hand-over");
         assert_eq!(*recorded.2.borrow(), [7]);
         assert!(!crate::conversation_taint::clean("run-wo057-files"));
-        // One held is in the inbox too, and a run that lists it may read it.
+        // One held isn't given to the run beside it, which is marked only
+        // if it reads (`serve`'s own tests).
         hub.hold_note(
             String::from("file-2"),
             String::from("0002-b"),
@@ -4095,8 +4136,8 @@ mod tests {
             beside.step_noted(|| Some((message("hi"), 9)), &hub, 9, &found, &answers, now),
             Step::Started
         );
-        assert!(beside.is_tainted(), "beside a held file");
-        assert!(!crate::conversation_taint::clean("run-612-held"));
+        assert!(!beside.is_tainted(), "it was given no file");
+        assert!(crate::conversation_taint::clean("run-612-held"));
         hub.forget_note("0002-b");
         // With no file, a clean conversation's run starts clean.
         let mut clean = Chat::resuming(vec![send_local()], 8, Conversation::default(), ());

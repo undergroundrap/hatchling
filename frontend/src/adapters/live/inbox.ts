@@ -6,7 +6,7 @@
 // its end, a file whose answer was lost may have been, and the inbox's list,
 // or the file's own word on the stream, says which. It is never sent again
 // unasked.
-import type { Answer, LiveClient, Refusal } from './client.js';
+import type { Answer, LiveClient, Refusal, Reply } from './client.js';
 import type { FileInRefusal, UiAction, UiEventBody } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import type { FileSend, FileWord, GivenFile, InboxPort, InboxState } from '../../session/inbox.js';
@@ -266,12 +266,20 @@ export class LiveInbox implements InboxPort {
         const file = this.given(messageId);
         return this.#caughtUp && file?.holdsSecret === true && !file.removed && !this.#allowed.has(messageId);
     }
-    async tell(messageId: string): Promise<FileWord> {
+    async tell(messageId: string, settled: (word: FileWord) => void): Promise<FileWord> {
         // The message's id is the one the broker gave the file as it was begun: no other file's, whatever its name.
-        const asked = await this.#step({ action: 'tell_of_file', upload_id: messageId }, this.#waits.step);
-        if (!asked.ok)
-            return asked.why === 'late' ? 'failed' : 'lost';
-        const result = asked.result;
+        const asked = this.#client.request(this.#nextId(), { action: 'tell_of_file', upload_id: messageId });
+        const reply = await within(asked, this.#waits.step);
+        if (reply !== 'late')
+            return this.#word(messageId, reply);
+        void asked.then(late => settled(this.#word(messageId, late)));
+        return 'late';
+    }
+    /** What `reply` says of the owner's word on that file. */
+    #word(messageId: string, reply: Reply): FileWord {
+        if (reply.kind !== 'answered')
+            return 'lost';
+        const { result } = reply;
         const isTold = result.result === 'told_of_file' && result.upload_id === messageId;
         if (!isTold && !(result.result === 'file_in_refused' && result.reason.refusal === 'unknown_upload'))
             return 'failed';
