@@ -33,6 +33,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Delivery, history recovery and connector organization | `src/styles/reliability.css` |
 | Approval cards, approval history, reaction alignment | `src/styles/approvals.css` |
 | Shared loading / media states | `src/styles/loading.css` |
+| Files the agent gave, the look inside one, blocks of code in a live answer | `src/styles/file-cards.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
 | Native buttons, menus, dialogs, SVGs | `src/components/ui.ts`, `dialog.ts`, `floating.ts`, `icons.ts` |
@@ -115,6 +116,18 @@ Opening with a keyboard focuses a visible item. Arrow keys, Home / End, type-to-
 **Exception:** the horizontal emoji reaction picker remains a compact pill with its centered plus. It shares neutral surface colors but is not a vertical action list. Native form selects and dialogs are also distinct controls, not new action-menu themes.
 
 The menu ownership check applies even to historical stylesheets. Do not reintroduce `.chat-nav-row .menu-popover` colors, radii, fonts, shadows or padding in a feature file. Change the shared tokens/component and test every owner instead. Position-only rules and the documented reaction picker are permitted.
+
+### A file the agent gave
+
+`features/chat/file-out.ts` draws it in the chat, with the demo's `native-file-card`: **Look inside**, where the file has one, and **Download** are buttons on the card, side by side, and Download is in the menu too; `features/library/live-library.ts` on the Library page. The type is said as part of the name ("Named .md"), never as what the file is. The whole name is shown, wrapped.
+
+**Look inside** is the only way anything of the file reaches the page, and only at the owner's press (#521). `features/chat/file-look.ts` owns the box: a line above it says it's a preview of a file from the agent, outside the part that scrolls; the words are one text node in the monospace face, through `revealedText`, in a dashed box of a fixed height. Don't render Markdown, links, pictures or HTML in it, don't give it a control, and don't style it as a card, a message or an approval. In the chat it is `aria-live="off"`, so opening it doesn't read the whole of it out. A look belongs to the page it was opened on: the chat's and the Library dialog's don't open or close each other, and the dialog's closes with it.
+
+A block of code in a live answer (`features/chat/code-block.ts`) is framed and scrolls sideways, with Copy and Download. Its label is the language, when the fence's line names one in the list in `components/code-kind.ts` and nothing more; otherwise it is that whole line as the agent wrote it, in the monospace face, wrapped, through `revealedText`. Only the list picks the file's name. Elsewhere, where a block has no frame, the same words stand above the code. Where a fence begins and ends is decided in one place (`components/markdown.ts`), so nothing else reads fences by itself.
+
+**A live message's words are kept as the agent wrote them, and drawn with no links.** `chatWords` in `code-block.ts` is the only place the chat draws Markdown, and it turns links off outside the demo. A new place that shows a message's words uses it, or shows them as plain text; `tests/unit/live-words.test.mjs` holds each of them to that.
+
+**`markdown()` and `inlineText()` make no links unless they're asked to** (`links: true`). Only the demo's scripted words and Hatchling's own fixed texts ask. On a live install a page's words may be the agent's, so `[label](target)` is shown as it was written. `tests/unit/live-pages.test.mjs` draws every live page with hostile words in each field, and holds the list of files that ask: a new page goes in the first, a new caller that asks in the second.
 
 ## 6. Loading is part of the component
 

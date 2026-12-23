@@ -75,5 +75,9 @@ export function chatBox(stream: HTMLElement): ChatBox {
                     return place(text, words.character - before);
             return null;
         },
+        look(id: string) {
+            const look = [...stream.querySelectorAll<HTMLElement>('[data-look]')].find(box => box.id === id)?.dataset['look'];
+            return look === 'reading' || look === 'shown' ? look : null;
+        },
     };
 }

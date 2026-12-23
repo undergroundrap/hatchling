@@ -1,9 +1,11 @@
 // Files the agent gives the owner (WO-041): kept in Hatchling's Library,
 // listed, downloaded and removed. A download is the Library's copy, read in
-// parts and checked against its hash, saved as bytes only: never shown,
-// opened or put in the page. Optional frontend capability: only a live
+// parts and checked against its hash, saved as bytes only and never opened.
+// The first lines of a text file are shown when the owner asks to look inside
+// (#521), read and checked the same way. Optional frontend capability: only a live
 // install has it. NOT an addition to the frozen wire protocol.
 import type { CommandResult } from '../protocol/models.js';
+import type { Look, LookPage } from './file-look.js';
 import { isLibraryName } from './inbox.js';
 /** A file the Library keeps, as the broker lists it. */
 export interface AgentFile {
@@ -148,6 +150,14 @@ export interface AgentFilesPort {
     downloadMany(ids: readonly string[], name: string): Promise<CommandResult>;
     /** Reads every item out of the Library, checks each file, and saves them as one .zip. */
     downloadAll(): Promise<CommandResult>;
+    /** What the owner's look inside the file `id` shows on `page`, or how it's going; none when they have none open there. Asking reads nothing. */
+    look(id: string, page: LookPage): Look | undefined;
+    /** The owner asks to look inside the file `id`: reads it out of the Library and checks it, as a download is. Answers once it's been read, or needn't be. */
+    openLook(id: string, page: LookPage): Promise<void>;
+    /** Lets the look inside the file `id` on `page` go, read or not. */
+    closeLook(id: string, page: LookPage): void;
+    /** Saves `text`, the agent's words from an answer, as a file named `name`, the way a download is saved. */
+    saveText(name: string, text: string): CommandResult;
     /** The items the owner has chosen, of those the Library was last listed with. */
     chosen(): ReadonlySet<string>;
     /** Chooses the item `id`, or lets it go. */
@@ -317,7 +327,9 @@ export function runs(name: string): Runs | null {
     const dot = name.lastIndexOf('.');
     if (dot < 0)
         return null;
-    return RUNS[name.slice(dot + 1).toLowerCase()] ?? null;
+    const ending = name.slice(dot + 1).toLowerCase();
+    // Its own endings alone: every object has a "constructor".
+    return Object.hasOwn(RUNS, ending) ? RUNS[ending] ?? null : null;
 }
 /** What the owner is told of a file the agent gave, by what opening it can do. */
 export function caution(name: string): string {
