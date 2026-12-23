@@ -8,6 +8,7 @@ import { leaveLibrary, openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
 import { leave, PageMotion } from './page-motion.js';
 import { ApprovalReview } from '../features/approvals/review.js';
+import { connectionSeen } from '../features/connection/standing.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
 import type { CodePort } from '../session/codes.js';
 import type { CallPort } from '../session/call.js';
@@ -45,7 +46,7 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
-import { h, overlap, replacePreservingFocus } from '../components/dom.js';
+import { h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
@@ -184,7 +185,7 @@ export class App implements AppContext {
         this.disposeMenus = installFloatingMenus();
         const stopHearing = adapter.subscribe(this.frame.soon);
         const step = (): void => this.tray?.step();
-        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), guardDrops(window)];
+        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), this.delivery.subscribe(() => connectionSeen(this)), guardDrops(window)];
         this.unsubscribe = () => {
             stopHearing();
             for (const stop of stopSteps)
@@ -674,8 +675,11 @@ export class App implements AppContext {
     }
     private showChatPlace(isNear: boolean): void {
         const jump = this.root.querySelector<HTMLElement>('.jump-to-latest');
-        if (jump)
-            jump.hidden = isNear;
+        if (!jump)
+            return;
+        if (isNear)
+            handKeyboardOn(jump);
+        jump.hidden = isNear;
     }
     private onResize = (): void => {
         const width = window.innerWidth;

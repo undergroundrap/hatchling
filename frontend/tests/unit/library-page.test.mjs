@@ -33,7 +33,7 @@ globalThis.requestAnimationFrame = () => 0;
 const focused = [];
 const byId = new Map();
 globalThis.document = { createDocumentFragment: () => new FakeElement('fragment'), createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: id => byId.get(id) ?? null };
-const { liveLibrary, liveLibraryActions, librarySummary, hasGivenItems, endChoosing, showGivenItem } = await import('../../dist/app/features/library/live-library.js');
+const { liveLibrary, liveLibraryActions, liveLibraryOf, librarySummary, hasGivenItems, endChoosing, showGivenItem } = await import('../../dist/app/features/library/live-library.js');
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const { createFixtures } = await import('../../dist/app/adapters/fixtures.js');
 const { openLibrary } = await import('../../dist/app/app/library-place.js');
@@ -303,6 +303,15 @@ test('the page says the Library as read: not yet, why not with a retry, nothing 
     const failing = stand({ current: () => ({ kind: 'failed', detail: 'Hatchling couldn’t read its Library.' }) });
     const failed = page(liveLibrary(context(failing), failing));
     assert.match(text(failed), /^Your Library couldn’t loadHatchling couldn’t read its Library\.Try again$/u);
+    // Read before, its files stay under that it couldn't be, on Documents too.
+    const since = stand({ current: () => ({ ...read([FILE]), unread: 'Hatchling couldn’t read its Library.' }) });
+    for (const drawn of [liveLibrary(context(since), since), liveLibraryOf(context(since), since, 'documents')]) {
+        assert.match(text(drawn[0]), /^Your Library couldn’t loadHatchling couldn’t read its Library\. This is what it last read\.Try again$/u);
+        assert.match(text(page(drawn.slice(1))), new RegExp(FILE.name, 'u'));
+    }
+    assert.match(text(page(liveLibraryOf(context(since), since, 'images'))), /couldn’t load/u, 'and where it had none');
+    assert.match(librarySummary(since), /, when it was last read\.$/u);
+    assert.doesNotMatch(librarySummary(stand({ current: () => read([FILE]) })), /last/u);
     buttonNamed(failed, 'Try again').fire('click');
     assert.deepEqual(failing.asked, [['retry']]);
     const empty = stand({ current: () => read([]) });

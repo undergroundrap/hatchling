@@ -63,6 +63,17 @@ function isTextField(element: HTMLElement | null): boolean { return element inst
 export function opensKeyboard(element: HTMLElement | null): boolean {
     return isTextField(element) && matchMedia('(pointer: coarse)').matches;
 }
+/** Gives the keyboard, if `leaving` has it, to the first that's there of those it names to go on from. */
+export function handKeyboardOn(leaving: HTMLElement): void {
+    if (document.activeElement !== leaving)
+        return;
+    for (const id of (leaving.dataset['focusNext'] ?? '').split(' ')) {
+        const next = document.getElementById(id);
+        next?.focus({ preventScroll: true });
+        if (next !== null && document.activeElement === next)
+            return;
+    }
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const isMoved = content.some(node => node.contains(active));

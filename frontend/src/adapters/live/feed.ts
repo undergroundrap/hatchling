@@ -199,8 +199,11 @@ export class LiveFeed implements FeedPort {
     /** Read it each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            this.#failed = null;
             void this.refresh();
+        }
         this.#ready = ready;
     }
 }

@@ -31,8 +31,11 @@ export type Again = () => Promise<boolean>;
 /** How each Try again goes, by its button's id: kept through the redraws, and told to the one that's on the page now. */
 const attempts = new Map<string, {
     isTrying: boolean;
+    isSlow: boolean;
     /** When it was last tried and still couldn't be. */
     failedAt: string | null;
+    /** The one on the page, or the last that was. */
+    button: HTMLElement | null;
     draw: () => void;
 }>();
 /**
@@ -44,31 +47,38 @@ export function tryAgain(id: string, again: Again): {
     readonly button: HTMLElement;
     readonly said: HTMLElement;
 } {
-    const attempt = attempts.get(id) ?? { isTrying: false, failedAt: null, draw: () => undefined };
+    const attempt = attempts.get(id) ?? { isTrying: false, isSlow: false, failedAt: null, button: null, draw: () => undefined };
     attempts.set(id, attempt);
+    // Its button went off the page since: it was read, or the page was left, and what was tried before says nothing of now.
+    if (attempt.button?.isConnected === false)
+        attempt.failedAt = null;
     const press = (): void => {
         if (attempt.isTrying)
             return;
         attempt.isTrying = true;
         attempt.draw();
+        const slow = setTimeout(() => { attempt.isSlow = true; attempt.draw(); }, SLOW_MS);
         const ended = (isRead: boolean): void => {
+            clearTimeout(slow);
             attempt.isTrying = false;
+            attempt.isSlow = false;
             attempt.failedAt = isRead ? null : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             attempt.draw();
         };
         again().then(ended, () => ended(false));
     };
     const label = (): string => attempt.isTrying ? 'Trying…' : 'Try again';
-    const failed = (): string => attempt.failedAt === null || attempt.isTrying ? '' : `Tried again at ${attempt.failedAt}, and it still couldn’t be read.`;
+    const how = (): string => attempt.isTrying ? attempt.isSlow ? 'It’s taking longer than usual. It shows here once it’s read.' : '' : attempt.failedAt === null ? '' : `Tried again at ${attempt.failedAt}, and it still couldn’t be read.`;
     const retry = button(label(), press, { icon: 'refresh', id });
+    attempt.button = retry;
     // Read, the button goes away: the keyboard goes on from the page.
     retry.setAttribute('data-focus-next', 'main');
     retry.setAttribute('aria-disabled', String(attempt.isTrying));
-    const said = h('span', { class: 'tried-again', role: 'status' }, failed());
+    const said = h('span', { class: 'tried-again', role: 'status' }, how());
     attempt.draw = () => {
         retry.replaceChildren(icon('refresh', 16), label());
         retry.setAttribute('aria-disabled', String(attempt.isTrying));
-        said.replaceChildren(failed());
+        said.replaceChildren(how());
     };
     return { button: retry, said };
 }

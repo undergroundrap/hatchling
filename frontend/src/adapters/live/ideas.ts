@@ -227,8 +227,8 @@ export class LiveIdeas implements IdeasPort {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready) {
-            if (this.#failed === NOT_CONNECTED)
-                this.#failed = null;
+            // What the last connection couldn't, this one may.
+            this.#failed = null;
             void this.refresh();
         }
         this.#ready = ready;

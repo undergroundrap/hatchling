@@ -113,6 +113,8 @@ class ApprovalTests(unittest.TestCase):
         self.page.locator('#previous-task-approval').click()
         expect(self.page.locator('[id^="approval-task-"]')).to_be_visible()
         self.capture('06-multiple-requests')
+        # A card that just took another's place takes no answer for half a second.
+        self.page.wait_for_timeout(600)
         self.page.locator('[id^="approval-task-"]').click()
         expect(self.page.locator('.approvals-panel')).to_contain_text('Allowed for this task')
         expect(self.page.locator('.task-approval-card')).to_contain_text('Run the project setup check')

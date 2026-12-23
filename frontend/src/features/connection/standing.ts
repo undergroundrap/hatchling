@@ -19,10 +19,14 @@ export function isConnected(ctx: AppContext): boolean {
 export function connectionNote(ctx: AppContext, isRead: boolean, id = 'reconnect-page'): HTMLElement | null {
     if (isConnected(ctx))
         return null;
-    loadingEnded();
     const note = connectionBanner(ctx, { id, more: isRead ? LAST_READ : null });
     note?.setAttribute('data-motion', 'connection');
     return note;
+}
+/** Told of each change of the connection: without one nothing's being read, whatever page is open, and the next wait starts anew. */
+export function connectionSeen(ctx: AppContext): void {
+    if (!isConnected(ctx))
+        loadingEnded();
 }
 /** Where the list `name` stands, `listed` as it was last read: none when it's all there. `shown` is whether rows of it are on the page anyway. */
 export function listStanding(ctx: AppContext, list: {

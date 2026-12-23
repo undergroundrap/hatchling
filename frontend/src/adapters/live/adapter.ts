@@ -158,7 +158,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.#covered = new LiveCovered(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#profiles = new LiveProfiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         const keptLists = { 'skills': this.#skills, 'sites': this.#sites, 'signed-in': this.#profiles };
-        this.keptLists = { listed: list => keptLists[list].listed(), retry: list => keptLists[list].refresh().then(() => keptLists[list].listed() === 'read') };
+        this.keptLists = { listed: list => keptLists[list].listed(), retry: list => keptLists[list].refresh().then(() => keptLists[list].listed() !== 'failed') };
         this.#schedules = new LiveSchedules(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.attention = this.#schedules;
         this.signIns = new LiveSignIns(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);

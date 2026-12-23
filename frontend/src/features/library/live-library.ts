@@ -47,7 +47,7 @@ export function librarySummary(port: AgentFilesPort): string {
     if (state.kind === 'failed')
         return state.detail;
     const { standing } = state;
-    return `${standing.files} of ${standing.fileLimit} items, ${sizeWords(standing.bytes)} of ${sizeWords(standing.byteLimit)}.`;
+    return `${standing.files} of ${standing.fileLimit} items, ${sizeWords(standing.bytes)} of ${sizeWords(standing.byteLimit)}${state.unread === undefined ? '' : ', when it was last read'}.`;
 }
 /** Every item the page shows, in its order. */
 function shownItems(port: AgentFilesPort): LibraryItem[] {
@@ -340,6 +340,12 @@ export function endChoosing(ctx: AppContext, port: AgentFilesPort): void {
     ctx.ui.selectionMode = false;
     queueMicrotask(() => port.clearChosen());
 }
+/** That the Library is being read, or couldn't be, over the files it had. Not connected, the page says so once, over all it shows. */
+function libraryStanding(ctx: AppContext, port: AgentFilesPort): HTMLElement[] {
+    const state = port.current(), isRead = state.kind === 'read', why = isRead ? state.unread : state.kind === 'failed' ? state.detail : undefined;
+    const standing = isConnected(ctx) ? listStanding(ctx, { name: 'Library', listed: why === undefined ? state.kind : 'failed', shown: isRead, kind: 'library', layout: ctx.ui.libraryLayout, again: () => port.retry(), id: 'given-retry', detail: `${why ?? ''}${isRead ? ' This is what it last read.' : ''}` }) : null;
+    return standing === null ? [] : [standing];
+}
 /**
  * The files and folders the agent gave, for the Library page: the Library's
  * use, a .zip's progress or the choice under way, then each conversation's
@@ -349,11 +355,9 @@ export function liveLibrary(ctx: AppContext, port: AgentFilesPort): HTMLElement[
     const state = port.current();
     if (state.kind !== 'read' || !hasGivenItems(port))
         endChoosing(ctx, port);
-    // Not connected, the page says so once, over all it shows.
-    if (state.kind !== 'read') {
-        const standing = isConnected(ctx) ? listStanding(ctx, { name: 'Library', listed: state.kind, shown: false, kind: 'library', layout: ctx.ui.libraryLayout, again: () => port.retry(), id: 'given-retry', detail: state.kind === 'failed' ? state.detail : '' }) : null;
-        return standing === null ? [] : [standing];
-    }
+    const unread = libraryStanding(ctx, port);
+    if (state.kind !== 'read')
+        return unread;
     const groups = libraryGroups(state.files.filter(file => isGivenName(file.name)), state.folders, state.standing.conversation)
         .map(group => ({ ...group, replies: group.replies.map(reply => ({ ...reply, items: found(ctx, reply.items) })).filter(reply => reply.items.length > 0) }))
         .filter(group => group.replies.length > 0);
@@ -361,7 +365,7 @@ export function liveLibrary(ctx: AppContext, port: AgentFilesPort): HTMLElement[
     // How full it is comes first only when it keeps the agent from giving more: else the files do.
     const standing = h('p', { class: 'muted text-small given-standing', 'data-motion': 'given-standing' }, standingWords(state.standing), ' ', reread);
     const stopped = givingStopped(state.standing);
-    const blocks: HTMLElement[] = stopped ? [standing] : [];
+    const blocks: HTMLElement[] = stopped ? [...unread, standing] : unread;
     const foot: HTMLElement[] = [
         ...(stopped ? [] : [standing]),
         h('p', { class: 'muted text-small given-provenance', 'data-motion': 'given-provenance' }, 'These are the copies Hatchling made from the agent’s computer and checked for the secrets it keeps. A download is always this copy, each file checked against its SHA-256 and saved, never opened; many at once are one .zip, a folder’s files under its name.'),
@@ -409,5 +413,5 @@ export function liveLibraryOf(ctx: AppContext, port: AgentFilesPort, kind: keyof
         return liveLibrary(ctx, port);
     const items = found(ctx, shownItems(port)).filter(item => item.kind === 'file' && KINDS[kind].test(item.file.name))
         .sort((one, other) => keptAt(other).localeCompare(keptAt(one)));
-    return items.length === 0 ? [] : [h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...items.map(item => itemCard(ctx, port, item)))];
+    return items.length === 0 ? libraryStanding(ctx, port) : [...libraryStanding(ctx, port), h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...items.map(item => itemCard(ctx, port, item)))];
 }

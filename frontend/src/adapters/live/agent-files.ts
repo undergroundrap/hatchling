@@ -416,7 +416,7 @@ export class LiveAgentFiles implements AgentFilesPort {
     }
     async retry(): Promise<boolean> {
         await this.#reading.join(() => this.refresh());
-        return this.#state.kind === 'read';
+        return this.#state.kind === 'read' && this.#state.unread === undefined;
     }
     async #readList(): Promise<void> {
         const read = ++this.#reads;
@@ -426,7 +426,7 @@ export class LiveAgentFiles implements AgentFilesPort {
             return;
         this.#taken = read;
         if (reply.kind !== 'answered')
-            this.#state = { kind: 'failed', detail: reply.detail };
+            this.#couldNot(reply.detail);
         else if (reply.result.result === 'library') {
             const { files, folders, removed, standing } = reply.result;
             // An item it can't name is shown all the same, by its size, so
@@ -450,8 +450,12 @@ export class LiveAgentFiles implements AgentFilesPort {
                     this.#letLooksGo(id);
         }
         else
-            this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? NOT_READ[reply.result.reason] : NOT_READ.bad_request };
+            this.#couldNot(reply.result.result === 'refused' ? NOT_READ[reply.result.reason] : NOT_READ.bad_request);
         this.#changed();
+    }
+    /** The list couldn't be read, and why: what was last read stays. */
+    #couldNot(detail: string): void {
+        this.#state = this.#list === null ? { kind: 'failed', detail } : { ...this.#list, unread: detail };
     }
     /**
      * Downloads one item: a file as itself, a folder as one .zip. One
@@ -821,8 +825,11 @@ export class LiveAgentFiles implements AgentFilesPort {
     /** Read the Library each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            this.#state = this.#list ?? { kind: 'unread' };
             void this.refresh();
+        }
         if (!ready)
             this.#fresh = false;
         this.#ready = ready;

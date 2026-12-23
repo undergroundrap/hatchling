@@ -116,6 +116,8 @@ export type AgentFilesState = {
     /** What was removed that the open conversation gave, oldest first. */
     readonly removed: readonly AgentRemoved[];
     readonly standing: AgentFilesStanding;
+    /** Why it couldn't be read since: this is what was last read. */
+    readonly unread?: string;
 };
 /** A file a chat message showed as given, and whether it was removed since. */
 export interface OfferedFile extends AgentFile {

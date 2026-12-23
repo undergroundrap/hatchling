@@ -1529,10 +1529,37 @@ test('skills: the broker\'s list, loaded on connecting; enabled at the digest sh
     await flush();
     assert.deepEqual(transport.last().action, { action: 'manage_skills', op: { op: 'list' } });
     answer(transport, transport.last().request_id, { result: 'skills', outcome: { result: 'off' } });
-    assert.deepEqual([await again, adapter.keptLists.listed('skills')], [true, 'read'], 'an install that keeps none says so');
+    assert.deepEqual([await again, adapter.keptLists.listed('skills')], [true, 'off'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'skill.disable', name: 'web' })).ok, false);
+});
+test('a list the last connection couldn\'t read is being read again on the next, and not said to have failed', async () => {
+    const { transport, adapter } = connected();
+    const stands = () => [...['skills', 'sites', 'signed-in'].map(list => adapter.keptLists.listed(list)), adapter.attention.listed(), adapter.goals.listed(), adapter.memoryDetails.listed(), adapter.feed.current().kind, adapter.ideas.current().kind, adapter.inbox.current().kind, adapter.agentFiles.current().kind];
+    const all = kind => stands().map(() => kind);
+    /** Refuses whatever is asked, until nothing more is. */
+    const refuse = async (from) => {
+        for (let at = from; at < transport.sent.length; at++) {
+            const frame = transport.sent[at];
+            if (frame.type === 'action')
+                answer(transport, frame.request_id, { result: 'refused', reason: 'unavailable' });
+            await flush();
+        }
+    };
+    await refuse(0);
+    assert.deepEqual(stands(), all('failed'));
+    transport.drop();
+    await flush();
+    assert.deepEqual(stands(), all('failed'), 'not connected, nothing is being read');
+    const from = transport.sent.length;
+    await adapter.chatSession.reconnect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual(stands(), all('unread'));
+    await refuse(from);
+    assert.deepEqual(stands(), all('failed'));
+    adapter.dispose();
 });
 test('sign-ins: listed by label on each signed-in site, deleted by the owner, and never added here', async () => {
     const { transport, adapter } = connected();

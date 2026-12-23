@@ -381,8 +381,12 @@ export class LiveInbox implements InboxPort {
     /** Read the inbox each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#state.kind === 'failed')
+                this.#state = { kind: 'unread' };
             void this.refresh();
+        }
         if (!ready)
             this.#fresh = false;
         this.#ready = ready;

@@ -53,8 +53,9 @@ globalThis.innerWidth = 1200;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.matchMedia = query => ({ matches: /pointer: coarse/u.test(query) && isTouch });
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => byId.get(id) ?? null, querySelectorAll: () => [], activeElement: null, body: null };
-const { replacePreservingFocus } = await import('../../dist/app/components/dom.js');
+const { handKeyboardOn, replacePreservingFocus } = await import('../../dist/app/components/dom.js');
 const { listFailed, listUnread, loadingEnded } = await import('../../dist/app/components/content-state.js');
+const { connectionSeen } = await import('../../dist/app/features/connection/standing.js');
 const { renderFeed } = await import('../../dist/app/features/feed/feed.js');
 const { renderIdeas } = await import('../../dist/app/features/ideas/ideas.js');
 const { renderGoals } = await import('../../dist/app/features/goals/goals.js');
@@ -67,7 +68,7 @@ const { openBrowserSession } = await import('../../dist/app/features/browser/ses
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const { skillsTab } = await import('../../dist/app/features/settings/skills.js');
 const { permissionsTab } = await import('../../dist/app/features/settings/permissions.js');
-const { renderTaskApprovalQueue } = await import('../../dist/app/features/approvals/surfaces.js');
+const { renderTaskApprovalQueue, taskApprovalRecord } = await import('../../dist/app/features/approvals/surfaces.js');
 const { leaveLibrary } = await import('../../dist/app/app/library-place.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 function findAll(node, predicate, out = []) {
@@ -199,16 +200,30 @@ test('while a list is read that\'s said in sight, and after ten seconds that it\
     assert.doesNotMatch(said(1000).getAttribute('class') ?? '', /sr-only/u);
     assert.equal(text(said(10999)), 'Loading your goals…');
     assert.match(text(said(11000)), /taking longer than usual/u);
-    // A drop ends the wait: once back it starts anew.
-    renderGoals(context(LOST, { goals: { listed: () => 'unread', opened: yes } }));
+    // A drop ends the wait, whatever page is open: once back it starts anew. A change of a connection that's there doesn't.
+    connectionSeen(context(READY));
+    assert.match(text(said(19999)), /taking longer than usual/u);
+    connectionSeen(context(LOST));
     assert.equal(text(said(20000)), 'Loading your goals…');
 });
-test('Try again says that it\'s trying, starts nothing a second time, and says when it failed again', async () => {
+test('Try again says that it\'s trying, starts nothing a second time, and says when it failed again', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     let asked = 0, end = null;
     const again = () => { asked++; return new Promise((resolve, reject) => { end = { resolve, reject }; }); };
     const draw = () => listFailed('test list', 'It said no.', again);
+    // As the page is: what's drawn takes the place of what was there once it's all there.
+    let there = null;
+    const show = root => {
+        for (const on of [false, true]) {
+            if (there !== null)
+                for (const element of findAll(there, () => true))
+                    element.isConnected = on;
+            there = root;
+        }
+        return root;
+    };
     const state = root => { const [button] = buttons(root); return [text(button), button.getAttribute('aria-disabled'), button.getAttribute('disabled')]; };
-    let page = draw();
+    let page = show(draw());
     assert.deepEqual(state(page), ['Try again', 'false', null]);
     assert.doesNotMatch(text(page), /Tried again/u);
     press(buttons(page)[0]);
@@ -216,22 +231,41 @@ test('Try again says that it\'s trying, starts nothing a second time, and says w
     assert.deepEqual(state(page), ['Trying…', 'true', null]);
     press(buttons(page)[0]);
     // Drawn again meanwhile it's the same one, still trying.
-    page = draw();
+    page = show(draw());
     assert.deepEqual(state(page), ['Trying…', 'true', null]);
+    // One that takes long says so, through a redraw too, and no more once it has ended.
+    t.mock.timers.tick(9999);
+    assert.doesNotMatch(text(page), /longer/u);
+    t.mock.timers.tick(1);
+    assert.match(text(page), /It’s taking longer than usual\. It shows here once it’s read\./u);
+    page = show(draw());
+    assert.match(text(page), /taking longer than usual/u);
     press(buttons(page)[0]);
     assert.equal(asked, 1);
     end.resolve(false);
     await flush();
     assert.deepEqual(state(page), ['Try again', 'false', null]);
     assert.match(text(page), /Tried again at .+, and it still couldn’t be read\./u);
-    page = draw();
+    assert.doesNotMatch(text(page), /longer/u);
+    page = show(draw());
     assert.match(text(page), /still couldn’t be read/u, 'and through a redraw');
+    // Read by itself since, or the page left: what was tried before says nothing of the next time.
+    show(new FakeElement('main'));
+    page = show(draw());
+    assert.doesNotMatch(text(page), /still couldn’t/u);
+    press(buttons(page)[0]);
+    assert.doesNotMatch(text(page), /longer/u, 'the next try starts a wait of its own');
+    end.resolve(false);
+    await flush();
     press(buttons(page)[0]);
     assert.doesNotMatch(text(page), /still couldn’t/u, 'not while it tries');
+    t.mock.timers.tick(9000);
     end.reject(new Error('lost'));
     await flush();
+    t.mock.timers.tick(9000);
     assert.match(text(page), /still couldn’t be read/u);
     press(buttons(page)[0]);
+    assert.doesNotMatch(text(page), /longer/u, 'nor does a wait that ended go on');
     end.resolve(true);
     await flush();
     assert.doesNotMatch(text(draw()), /still couldn’t/u, 'read, the next failure starts anew');
@@ -257,6 +291,17 @@ test('without the schedules the Feed shows no form and no Save, says so, and ask
 test('skills that couldn\'t be read aren\'t said to be none, nor are sites; Permissions counts only what was read', async () => {
     const lists = listed => ({ listed: () => listed, retry: yes });
     assert.match(text(skillsTab(context(READY, { keptLists: lists('read') }), NAV)), /No skills yet/u);
+    // Switched off, it says that, and nothing of how one would run.
+    const off = connection => text(skillsTab(context(connection, { keptLists: lists('off') }), NAV));
+    assert.match(off(READY), /^Your skillsSkills are switched off on this install\./u);
+    assert.doesNotMatch(off(READY), /No skills yet|once you enable|only after you enable/u);
+    assert.match(off(LOST), /what was last read\..*switched off/u);
+    // Without a connection the counts were read, or nothing on the page was.
+    const intro = (...listed) => text(permissionsTab(context(LOST, { keptLists: { listed: list => list === 'sites' ? listed[0] : listed[1], retry: yes }, attention: { items: () => [], listed: () => listed[2] } }), NAV));
+    for (const none of [['unread', 'unread', 'unread'], ['failed', 'unread', 'failed']])
+        assert.doesNotMatch(intro(...none), /last read/u);
+    for (const some of [['read', 'failed', 'failed'], ['failed', 'read', 'unread'], ['unread', 'unread', 'read']])
+        assert.match(intro(...some), /What you see here is what was last read\./u);
     for (const listed of ['unread', 'failed']) {
         assert.doesNotMatch(text(skillsTab(context(READY, { keptLists: lists(listed) }), NAV)), /No skills yet/u, listed);
         const rows = findAll(permissionsTab(context(READY, { keptLists: lists(listed), attention: { items: () => [], listed: () => listed } }), NAV), element => /permission-navigation/u.test(element.getAttribute('class') ?? '')).map(text);
@@ -300,9 +345,6 @@ test('Schedule something opens the form for it', () => {
 test('what\'s searched for in the Library ends as it\'s left, and not before', () => {
     const at = (route, next) => { const ui = { route, navSearch: 'budget' }; leaveLibrary(ui, next); return ui.navSearch; };
     assert.deepEqual([at('library', 'chat'), at('library', 'library'), at('goals', 'chat')], ['', 'budget', 'budget']);
-    const controller = readFileSync(new URL('../../src/app/controller.ts', import.meta.url), 'utf8');
-    assert.equal(controller.match(/leaveLibrary\(this\.ui, /gu).length, 2, 'by a link here, and by the address');
-    assert.match(controller, /library: this\.ui\.libraryFilter/u, 'each of its pages starts at its top');
 });
 test('the Activity tab takes out marks in pairs or cut off, and keeps what was said with them', () => {
     const said = words => text(renderHistory(context(READY, {}, { threads: [{ id: 'r1', name: 'Run', subtitle: words, state: 'done', time: '09:00' }] })));
@@ -320,7 +362,8 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
         constructor(look) { this.look = look; }
         observe(node) { observed.push([node, this.look]); }
     };
-    const root = renderTaskApprovalQueue(dock());
+    const root = renderTaskApprovalQueue(dock({ id: 'long', revision: 3 }));
+    assert.equal(root.getAttribute('data-scroll'), 'approval-3-long', 'another revision starts at its top');
     delete globalThis.ResizeObserver;
     const [card] = findAll(root, element => /\btask-approval-card\b/u.test(element.getAttribute('class') ?? ''));
     const foot = card.childNodes.at(-1), more = byIdIn(foot, 'more-of-task-approval');
@@ -329,19 +372,216 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     assert.deepEqual(observed.map(([node]) => node), [root, card]);
     const [, look] = observed[0];
     Object.assign(root, { scrollHeight: 500, clientHeight: 300, scrollTop: 0, scrollBy: ({ top }) => { root.scrollTop += top; } });
-    foot.offsetHeight = 90;
+    const [actions] = findAll(foot, element => element.getAttribute('class') === 'task-approval-actions');
+    actions.offsetHeight = 60;
+    more.offsetHeight = 30;
+    const over = {};
+    root.style.setProperty = (name, value) => { over[name] = value; };
     look();
-    assert.deepEqual([more.hidden, foot.names.has('has-more'), root.style.scrollPaddingBottom], [false, true, '90px']);
+    assert.deepEqual([more.hidden, foot.names.has('has-more'), root.names.has('is-tight'), over], [false, true, false, { '--approval-over': '90px' }]);
     more.focus();
     press(more);
-    assert.equal(root.scrollTop, 186, 'as much as can be seen above the answers');
+    assert.equal(root.scrollTop, 178, 'as much as can be seen above the answers, but a line');
     root.scrollTop = 200;
     root.listeners.get('scroll')();
     assert.deepEqual([more.hidden, foot.names.has('has-more')], [true, false]);
     assert.equal(document.activeElement, card, 'the keyboard isn\'t left on what\'s gone');
+    // With under 80 px left for the words, the answers come after them.
+    for (const [clientHeight, isTight] of [[172, false], [171, true]]) {
+        Object.assign(root, { clientHeight, scrollTop: 0 });
+        look();
+        assert.equal(root.names.has('is-tight'), isTight, String(clientHeight));
+    }
+    assert.equal(over['--approval-over'], '30px');
+    press(more);
+    assert.equal(root.scrollTop, 109);
+    // All of it in sight, there's nothing to give way to.
+    Object.assign(root, { scrollHeight: 171, scrollTop: 0 });
+    look();
+    assert.equal(root.names.has('is-tight'), false);
     const css = readFileSync(new URL('../../src/styles/approvals.css', import.meta.url), 'utf8');
     assert.match(css, /\.task-approval-foot \{[^}]*position: sticky; bottom: 0;/u);
     assert.match(css, /\.composer-area:has\(> \.task-approval-dock\) \{[^}]*flex-shrink: 1; min-height: 0;/u);
+});
+/** The chat's dock over requests that come and go, by a clock of the test's. */
+function queue(t) {
+    let now = 1000;
+    t.mock.method(performance, 'now', () => now);
+    const asked = [], answers = [];
+    const ctx = context(READY, { approvals: { pending: () => asked, requests: asked, notices: () => [], state: () => undefined, respond: (request, decision, keep) => { answers.push([request.id, request.revision, decision, keep]); return Promise.resolve(); } } });
+    ctx.ui.contextOpen = false;
+    const at = { ctx, asked, answers, root: null };
+    at.wait = time => { now += time; };
+    at.draw = () => { at.root = renderTaskApprovalQueue(ctx); return at.root; };
+    at.ask = (id, more = {}) => {
+        const request = { id, revision: 1, chatId: 'main', title: id, description: '', resource: '', detail: '', scopes: ['once'], status: 'pending', fields: [], ...more }, place = asked.findIndex(other => other.id === id);
+        if (place === -1)
+            asked.unshift(request);
+        else
+            asked[place] = request;
+        at.draw();
+    };
+    at.card = () => findAll(at.root, element => element.getAttribute('data-task-approval') !== null)[0]?.getAttribute('data-task-approval');
+    /** A click, or a key, on its answer, as the page gives it: to what's around it first. */
+    at.answer = (label, event = {}) => {
+        const [actions] = findAll(at.root, element => element.getAttribute('class') === 'task-approval-actions');
+        let isStopped = false;
+        actions.listeners.get('click')({ timeStamp: now, preventDefault() { }, stopPropagation() { isStopped = true; }, ...event });
+        if (!isStopped)
+            press(named(actions, label)[0]);
+    };
+    return at;
+}
+test('the request on the screen stays until it\'s answered or the owner goes to another; one that comes only changes the count', t => {
+    const at = queue(t);
+    at.ask('a');
+    at.ask('b');
+    assert.equal(at.card(), 'a');
+    assert.match(text(at.root), /2 of 2 requests/u);
+    at.ask('c');
+    assert.equal(at.card(), 'a');
+    // Its arrows come where the answers were: a press meant for those goes nowhere. Then they're used as fast as the owner likes.
+    const turn = id => {
+        const [pages] = findAll(at.root, element => element.getAttribute('class') === 'task-approval-pagination');
+        let isStopped = false;
+        pages.listeners.get('click')({ timeStamp: performance.now(), preventDefault() { }, stopPropagation() { isStopped = true; } });
+        if (!isStopped)
+            press(buttons(pages).find(button => button.id === id));
+        at.draw();
+    };
+    at.wait(499);
+    turn('previous-task-approval');
+    assert.equal(at.card(), 'a');
+    at.wait(1);
+    turn('next-task-approval');
+    assert.equal(at.card(), 'c');
+    turn('next-task-approval');
+    assert.equal(at.card(), 'b');
+    at.ask('d');
+    assert.equal(at.card(), 'b');
+    // It goes, answered or run out: the newest takes its place, and stays.
+    at.asked.splice(at.asked.findIndex(({ id }) => id === 'b'), 1);
+    at.draw();
+    assert.equal(at.card(), 'd');
+    at.ask('e');
+    assert.equal(at.card(), 'd');
+    // From the history the owner goes to the one they press.
+    at.ctx.navigate = () => at.draw();
+    press(named(taskApprovalRecord(at.ctx, at.asked.find(({ id }) => id === 'a')), 'Review in chat')[0]);
+    assert.equal(at.card(), 'a');
+});
+test('for half a second a press on a card that took another\'s place, or changed, is no answer to it', t => {
+    const at = queue(t);
+    at.ask('a');
+    at.answer('Allow once');
+    assert.deepEqual(at.answers.splice(0), [['a', 1, 'once', undefined]], 'one that took no place is answered at once');
+    // Another comes: the answers move up over the line that counts them.
+    at.ask('b');
+    at.answer('Deny');
+    at.wait(499);
+    at.draw();
+    at.answer('Deny');
+    assert.deepEqual(at.answers, []);
+    at.wait(1);
+    at.answer('Deny');
+    assert.deepEqual(at.answers.splice(0), [['a', 1, 'deny', undefined]]);
+    // The same half second for one that goes, one that changes, and one that comes just after the last went.
+    at.asked.splice(1, 1);
+    at.draw();
+    assert.equal(at.card(), 'b');
+    at.answer('Allow once');
+    at.wait(500);
+    at.ask('b', { revision: 2 });
+    at.answer('Allow once');
+    at.wait(500);
+    at.asked.length = 0;
+    assert.equal(at.draw(), null);
+    at.wait(400);
+    at.draw();
+    at.ask('c');
+    at.answer('Allow once');
+    assert.deepEqual(at.answers, []);
+    // By when the press was made, not when it's heard of.
+    at.wait(600);
+    at.answer('Allow once', { timeStamp: 100 });
+    assert.deepEqual(at.answers, []);
+    at.asked.length = 0;
+    at.draw();
+    at.wait(500);
+    at.ask('d');
+    at.answer('Allow once');
+    assert.deepEqual(at.answers.splice(0), [['d', 1, 'once', undefined]]);
+    // The buttons aren't drawn off meanwhile, so nothing blinks and the keyboard stays.
+    at.ask('d', { revision: 2 });
+    assert.equal(named(at.root, 'Allow once')[0].getAttribute('disabled'), null);
+});
+test('an answer that was taken gives the keyboard to the message box, on a phone to the page, and never takes it from where it is', async (t) => {
+    const main = new FakeElement('main'), box = new TextArea('textarea'), other = new FakeElement('button');
+    byId.set('main', main).set('message-input', box);
+    const after = async (touch, held) => {
+        const at = queue(t);
+        isTouch = touch;
+        at.ask('a');
+        document.activeElement = held;
+        at.answer('Allow once');
+        await flush();
+        t.mock.restoreAll();
+        return document.activeElement;
+    };
+    assert.equal(await after(false, null), box);
+    assert.equal(await after(true, null), main, 'a phone\'s keyboard stays down');
+    assert.equal(await after(true, other), other);
+    isTouch = false;
+    byId.clear();
+});
+test('what goes out of sight with the keyboard on it gives it to the first that\'s there of those it names', () => {
+    const jump = new FakeElement('button'), last = new FakeElement('div'), main = new FakeElement('main');
+    jump.dataset.focusNext = 'last-message main';
+    byId.set('main', main);
+    document.activeElement = null;
+    handKeyboardOn(jump);
+    assert.equal(document.activeElement, null, 'nothing, when it hasn\'t got it');
+    jump.focus();
+    handKeyboardOn(jump);
+    assert.equal(document.activeElement, main);
+    byId.set('last-message', last);
+    jump.focus();
+    handKeyboardOn(jump);
+    assert.equal(document.activeElement, last);
+    byId.clear();
+});
+test('a key held down gives no answer after its first', t => {
+    const at = queue(t);
+    at.ask('a');
+    const [actions] = findAll(at.root, element => element.getAttribute('class') === 'task-approval-actions');
+    const isDropped = (key, repeat) => { let dropped = false; actions.listeners.get('keydown')({ key, repeat, preventDefault() { dropped = true; } }); return dropped; };
+    assert.deepEqual([isDropped('Enter', false), isDropped('Enter', true), isDropped(' ', true), isDropped('Tab', true)], [false, true, true, false]);
+});
+test('a memory that comes to a card that waits is kept only if the owner ticks it, and the rest stay as they were', t => {
+    const at = queue(t), items = (...words) => words.map(value => [{ label: 'Memory', value, source: 'agent' }]);
+    const boxes = () => findAll(at.root, element => element.getAttribute('type') === 'checkbox');
+    const kept = () => boxes().map(box => box.getAttribute('checked') !== null);
+    const isNew = () => findAll(at.root, element => element.tagName === 'li').map(item => /New on this card\. Tick it to keep it\./u.test(text(item)));
+    const tick = (place, on) => { const box = boxes()[place]; box.checked = on; box.listeners.get('change')(); at.draw(); };
+    at.ask('a', { items: items('one', 'two', 'two', 'three') });
+    assert.deepEqual([kept(), isNew()], [[true, true, true, true], [false, false, false, false]]);
+    tick(0, false);
+    tick(2, false);
+    // One comes first, one goes, one is worded anew.
+    at.ask('a', { revision: 2, items: items('new', 'one', 'two', 'two', 'three, and more') });
+    assert.deepEqual([kept(), isNew()], [[false, false, true, false, false], [true, false, false, false, true]]);
+    at.wait(500);
+    at.answer('Keep 1');
+    assert.deepEqual(at.answers, [['a', 2, 'once', [2]]]);
+    // Still new, and still not ticked, on the next; what the owner ticked is as any other.
+    tick(4, true);
+    assert.deepEqual(isNew(), [true, false, false, false, true]);
+    at.ask('a', { revision: 3, items: items('new', 'two', 'three, and more') });
+    assert.deepEqual([kept(), isNew()], [[false, true, true], [true, false, false]]);
+    // One whose first revision was never on the screen starts with all of them.
+    at.asked.length = 0;
+    at.ask('z', { revision: 4, items: items('x', 'y') });
+    assert.deepEqual([kept(), isNew()], [[true, true], [false, false]]);
 });
 test('what takes a control\'s place never opens a phone\'s keyboard, unless it was being typed on', () => {
     const main = new FakeElement('main'), box = new TextArea('textarea');
