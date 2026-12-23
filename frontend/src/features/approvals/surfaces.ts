@@ -114,7 +114,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const feedback = ctx.approvals.state(request.id);
     const header = h('header', { class: 'task-approval-heading' }, h('img', { src: avatarSource(ctx), alt: '', width: 28, height: 28 }), h('span', {}, icon('shield', 14), 'Task approval needed'), button('Approvals history', () => openHistory(ctx), { variant: 'link', id: 'open-task-approval-history' }));
     const copy = h('div', { class: 'task-approval-copy' }, h('strong', { id: `approval-title-${request.id}` }, request.title), h('p', {}, request.description));
-    const card = h('section', { class: 'task-approval-card', id: cardId(request), tabindex: -1, 'data-focus-next': `${pending.filter(item => item !== request).map(cardId).join(' ')} message-input main`.trim(), 'data-task-approval': request.id, 'aria-labelledby': `approval-title-${request.id}`, 'aria-busy': feedback?.phase === 'submitting' || feedback?.phase === 'checking' }, header, h('div', { class: 'task-approval-request' }, h('span', { class: 'task-approval-icon' }, icon(glyph(request), 20)), copy));
+    const card = h('section', { class: 'task-approval-card', id: cardId(request), 'data-motion': `ask-${request.id}`, tabindex: -1, 'data-focus-next': `${pending.filter(item => item !== request).map(cardId).join(' ')} message-input main`.trim(), 'data-task-approval': request.id, 'aria-labelledby': `approval-title-${request.id}`, 'aria-busy': feedback?.phase === 'submitting' || feedback?.phase === 'checking' }, header, h('div', { class: 'task-approval-request' }, h('span', { class: 'task-approval-icon' }, icon(glyph(request), 20)), copy));
     if (request.fields?.length)
         card.append(reviewFields(request.fields));
     if (request.items?.length) {
@@ -161,7 +161,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
 export function taskApprovalRecord(ctx: AppContext, request: TaskApproval): HTMLElement {
     const feedback = ctx.approvals.state(request.id);
     const meta = request.status === 'pending' && feedback ? feedback.phase === 'submitting' ? 'Saving decision…' : feedback.phase === 'checking' ? 'Checking status…' : feedback.phase === 'unknown' ? 'Decision not confirmed' : 'Decision not saved' : labels[request.status];
-    const details = h('details', { class: 'approval-record task-approval-record', 'data-approval': request.id, 'data-outcome': request.status, id: `approval-record-${request.id}` });
+    const details = h('details', { class: 'approval-record task-approval-record', 'data-approval': request.id, 'data-motion': `answered-${request.id}`, 'data-outcome': request.status, id: `approval-record-${request.id}` });
     details.append(h('summary', {}, h('span', { class: 'approval-icon' }, icon(glyph(request), 17)), h('span', { class: 'approval-copy' }, h('strong', {}, request.title), h('span', { class: 'approval-description' }, request.description), h('span', { class: 'approval-meta' }, `${meta} · ${request.time}`)), icon('chevron', 12)));
     const report = h('div', { class: 'approval-report' }, request.fields?.length ? reviewFields(request.fields) : null, request.items?.length ? reviewItems(request.items) : null, h('p', { class: 'task-approval-resource' }, request.resource), h('p', {}, request.detail), h('p', {}, request.report));
     if (request.status === 'pending')

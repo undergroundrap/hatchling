@@ -150,6 +150,40 @@ class NavigationCases:
         self.page.locator('#chat-navigation-toggle').click()
         self.assertEqual(self.page.locator('.navigation-panel').evaluate('(el)=>el.getAnimations().length'),0)
 
+    def test_159_a_page_moves_in_once_and_not_for_less_motion(self):
+        # What moves goes by a row's name: a page drawn anew as it was starts nothing (#612).
+        moving = '''document.getAnimations().filter(a => a.playState === 'running' && a.effect.target?.closest('[data-motion], .page')).length'''
+        # Goes to a page, or draws the one that's there anew, and counts what moves right after.
+        go = lambda to: self.page.evaluate('''to => new Promise(done => { addEventListener('hashchange', () => done(%s), { once: true });
+            if (location.hash === to) dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = to; })''' % moving, to)
+        still = lambda: self.page.wait_for_function('() => %s === 0' % moving)
+        self.page.emulate_media(reduced_motion='no-preference')
+        go('#goals')
+        still()
+        self.assertGreater(go('#ideas'), 1)
+        still()
+        before = self.page.locator('.page').element_handle()
+        self.assertEqual(go('#ideas'), 0)
+        self.assertFalse(before.evaluate('page => page.isConnected'), 'the page was drawn anew')
+        self.page.emulate_media(reduced_motion='reduce')
+        self.assertEqual(go('#goals'), 0)
+
+    def test_181_a_press_at_a_wide_buttons_edge_counts(self):
+        # A button whose box shrank as it went down slipped from under the pointer there (#612).
+        self.page.emulate_media(reduced_motion='no-preference')
+        self.route('goals')
+        row = self.page.locator('.goal-category').first
+        self.page.wait_for_function("() => document.querySelector('.goal-category') && !document.querySelector('.main-region').getAnimations({ subtree: true }).some(each => each.playState === 'running' && each.effect.getTiming().iterations !== Infinity)")
+        box = row.bounding_box()
+        for inset in (3, box['width'] - 3):
+            row.evaluate("row => { row.dataset.pressed = ''; row.addEventListener('click', event => { event.stopPropagation(); row.dataset.pressed = 'yes'; }, { capture: true, once: true }); }")
+            self.page.mouse.move(box['x'] + inset, box['y'] + box['height'] / 2)
+            self.page.mouse.down()
+            # All the way down, before it's let go.
+            self.page.wait_for_function("() => getComputedStyle(document.querySelector('.goal-category > svg')).scale === '0.84'")
+            self.page.mouse.up()
+            self.assertEqual(row.get_attribute('data-pressed'), 'yes', f'{inset}px in')
+
     def test_154_stream_updates_do_not_reopen_a_closed_list_or_rename_the_header(self):
         self.page.clock.install()
         self.scenario('bundle-files')

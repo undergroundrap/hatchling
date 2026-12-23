@@ -117,6 +117,10 @@ body:not(.has-browser-session) .message-row.agent .message-actions.message-react
   .message-actions.message-reactions, .kind-attachment .message-actions.message-reactions, .kind-browser .message-actions.message-reactions, body.has-browser-session .message-actions.message-reactions, body.has-browser-session .kind-browser .message-actions.message-reactions { position: relative; inset: auto; align-self: flex-start; height: 24px; margin-top: -2px; opacity: 1; pointer-events: auto; transform: none; }
   body:not(.has-browser-session) .message-row.agent .message-actions.message-reactions { inset: auto; transform: none; }
   .message-actions.message-reactions::before { content: none; }
+  /* With a mouse they come up under the message it points at; the last one's stay, and so do all of them on touch. */
+  @media (hover: hover) {
+    .message-row:not(:hover, :focus-within, :nth-last-child(1 of .message-row)) > .message-actions.message-reactions:not(:has(details[open])) { opacity: 0; }
+  }
   .message-row.user .message-actions.message-reactions, body.has-browser-session .message-row.user .message-actions.message-reactions { position: absolute; inset: auto 4px -28px auto; }
   .scheduled-message-card.stream-event { font-size: inherit; }
 }

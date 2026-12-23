@@ -2,6 +2,7 @@ import type { ContentLoading } from './content-loading.js';
 import type { CodePort } from '../session/codes.js';
 import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
+import type { FileTray } from '../features/chat/file-tray.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
 import type { ScheduleEditPort } from '../session/schedule-edit.js';
@@ -80,6 +81,8 @@ export interface AppContext {
     readonly call: CallPort | undefined;
     /** Files the owner gives the agent (WO-041): live installs alone. */
     readonly inbox: InboxPort | undefined;
+    /** The files beside a message, which go with it: where a file can be given to the agent. */
+    readonly tray: FileTray | undefined;
     /** Files the agent gave the owner, in Hatchling's Library: live installs only. */
     readonly agentFiles: AgentFilesPort | undefined;
     /** Where a new conversation is started, when the app is connected to Hatchling (WO-026). */

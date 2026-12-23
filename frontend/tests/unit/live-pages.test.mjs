@@ -33,6 +33,8 @@ class FakeElement extends FakeNode {
     hidden = false;
     value = '';
     constructor(tag) { super(); this.tagName = tag; }
+    get id() { return this.getAttribute('id') ?? ''; }
+    set id(value) { this.setAttribute('id', value); }
     setAttribute(name, value) { this.attributes.set(name, String(value)); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     hasAttribute(name) { return this.attributes.has(name); }
@@ -98,7 +100,7 @@ globalThis.IntersectionObserver = globalThis.ResizeObserver = globalThis.Mutatio
     disconnect() { }
     unobserve() { }
 };
-globalThis.CSS = { escape: words => words };
+globalThis.CSS = { escape: words => words, supports: () => false };
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => { } }, onLine: true } });
 globalThis.window = globalThis;
 // The pages' clocks don't keep the test going once it's done.
@@ -242,6 +244,9 @@ const { openSearch, searchRow } = await load('features/search/search');
 const { ContentLoading } = await load('app/content-loading');
 const { openSettings } = await load('features/settings/settings');
 const { searchWorkspace } = await load('features/search/search-model');
+const { FileTray } = await load('features/chat/file-tray');
+const { App } = await load('app/controller');
+const { outboxRow } = await load('features/chat/reliability-ui');
 const { openGoal } = await load('features/goals/goals');
 /** The page's context over the live `adapter`: what it opens is kept in `opened`, by its title. */
 function contextOf(adapter) {
@@ -348,6 +353,87 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     // The words are there to be drawn: a page that shows none would prove nothing.
     for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
+});
+test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    // The agent is at work, so Stop is there till the owner has something to send.
+    Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), turn: 'working' }) });
+    const sent = [];
+    ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
+    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
+    const composer = () => {
+        const form = PAGES.chat(ctx).querySelector('#composer');
+        const part = name => elements(form).find(element => element.getAttribute('aria-label') === name);
+        return { form, input: form.querySelector('textarea'), send: part('Send message'), give: part('Give Hatchling files'), stop: part('Stop'), hint: form.parentElement.querySelector('#file-tray-wordless') };
+    };
+    assert.deepEqual([composer().send.hidden, composer().hint], [true, null]);
+    ctx.tray.add('main', [new File(['x'], 'a.txt')]);
+    const before = composer();
+    assert.deepEqual([before.send.hidden, before.send.disabled, before.stop.hidden, before.hint.hidden, before.input.getAttribute('aria-describedby')], [false, false, true, false, 'file-tray-wordless'], 'files go without words, and the page says what that means');
+    ctx.ui.draft = 'Read it';
+    assert.equal(composer().hint.hidden, true);
+    for (const run of composer().form.listeners.get('submit'))
+        run({ preventDefault() { } });
+    await settle();
+    const after = composer();
+    assert.deepEqual([sent, ctx.tray.stage('main'), after.input.readOnly, after.give.disabled, after.send.disabled, after.stop.hidden], [[], 'connection', true, true, true, false], 'the message didn’t go before its file');
+    assert.equal(after.input.getAttribute('aria-describedby'), 'file-tray-note');
+    ctx.tray.hold();
+    assert.deepEqual([composer().input.readOnly, composer().give.disabled === true, ctx.ui.draft], [false, false, 'Read it']);
+    ctx.tray.remove(ctx.tray.staged('main')[0].id);
+    for (const run of composer().form.listeners.get('submit'))
+        run({ preventDefault() { } });
+    await settle();
+    assert.deepEqual(sent.map(([chatId, text]) => [chatId, text]), [['main', 'Read it']], 'with no file it goes as it did');
+    // A file given is on the owner's side of the chat, not the agent's.
+    const given = ctx.state.messages.find(message => message.kind === 'notice' && adapter.inbox.given(message.id) !== undefined);
+    const row = elements(PAGES.chat(ctx)).find(element => element.getAttribute('data-message-id') === given.id);
+    assert.match(row.getAttribute('class'), /^message-row user /u);
+    assert.ok(row.querySelector('.given-in'));
+});
+test('a message in the outbox says it waits for the owner’s word on a file, and the next one can be written', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const item = { id: 'one', command: { type: 'chat.send', chatId: 'main', text: 'Read it' }, phase: 'queued', detail: '', messageId: null };
+    for (const [stage, title] of [['secret', 'waiting for your word'], ['files', 'waiting for a file to go in'], ['history', 'catching up with Hatchling'], [null, 'waiting its turn']]) {
+        ctx.tray = { stage: chatId => chatId === 'main' ? stage : null, waits: () => stage, asker: () => 'outbox', unsure: () => [], mayMiss: () => false, holdsBox: () => false, hasFiles: () => false, withWords: () => false, count: () => 1, staged: () => [], sends: () => [], secrets: () => [], stop: () => null };
+        assert.equal(outboxRow(ctx, item).getAttribute('aria-label'), `Message: Queued · ${title}`);
+        assert.equal(PAGES.chat(ctx).querySelector('#composer').querySelector('textarea').readOnly, false);
+    }
+});
+test('files are taken where they can be given: not in a messaging app’s chat', async () => {
+    const { adapter } = await live();
+    for (const [channelId, isTaken] of [[null, true], ['whatsapp', false]]) {
+        const ctx = contextOf(adapter);
+        Object.defineProperty(ctx, 'state', { get: () => { const state = adapter.getSnapshot(); return { ...state, mode: 'scripted', channels: [{ id: 'whatsapp', name: 'WhatsApp' }], chats: state.chats.map(chat => ({ ...chat, channelId })) }; } });
+        assert.equal(PAGES.chat(ctx).dataset.drop !== undefined, isTaken);
+    }
+});
+test('the app has the files go on as it hears of them, and warns before one is lost by leaving', async () => {
+    const { adapter } = await live();
+    const listeners = new Map();
+    globalThis.addEventListener = (name, run) => { listeners.set(name, [...listeners.get(name) ?? [], run]); };
+    const app = new App(adapter, new FakeElement('div'), new FakeElement('div'), new FakeElement('div'));
+    const leaves = () => {
+        const event = { isStopped: false, preventDefault() { this.isStopped = true; } };
+        listeners.get('beforeunload').forEach(run => run(event));
+        return event.isStopped;
+    };
+    assert.equal(leaves(), false);
+    app.tray.add('main', [new File(['x'], 'a.txt')]);
+    assert.equal(leaves(), true);
+    // What only the adapter tells of, as how a file's send ended, is a step too.
+    let steps = 0;
+    app.tray.step = () => { steps++; };
+    void adapter.inbox.give('main', new File(['x'], 'b.txt'));
+    assert.ok(steps > 0);
+    // A new conversation holds the message back before it's asked for.
+    const order = [];
+    app.tray.moved = chatId => order.push(chatId);
+    adapter.conversations.start = async (...given) => { order.push(given); return { ok: true, message: '' }; };
+    await app.conversations.start('main', 'idea');
+    assert.deepEqual(order, ['main', ['main', 'idea']]);
 });
 test('only the demo and Hatchling’s own fixed texts ask for links', () => {
     // Another caller that asks has to be looked at, and added here and to the list in the threat note.

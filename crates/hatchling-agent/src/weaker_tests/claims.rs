@@ -274,18 +274,17 @@ impl Parts {
 
     /// What `expect(…)` says of its argument, in the calls after it.
     fn expected(&self, language: Language, call: &Call, given: Range<usize>) -> Claim {
-        let mut at = self.closes(call.open).unwrap_or(call.end);
         let (mut turned, mut between) = (false, String::new());
         let mut last = None;
-        while at < call.end {
-            let word = self.word(at + 1).unwrap_or_default();
+        self.onward(self.closes(call.open).unwrap_or(call.end), |at| {
+            let word = self.word(at + 1).filter(|_| at < call.end)?;
             if word == "not" {
                 turned = !turned;
             } else if let Some((before, _)) = last.replace((word, at + 2)) {
                 between.push_str(before);
             }
-            at = self.closes(at + 2).unwrap_or(at + 2);
-        }
+            Some(self.closes(at + 2).unwrap_or(at + 2))
+        });
         let (name, open) = last.unwrap_or(("", call.end));
         let (name, not) = without_not(name);
         let turned = turned != not;
@@ -365,9 +364,9 @@ impl Parts {
     /// The parts of a piece that are in none of its brackets.
     pub(super) fn top(&self, range: &Range<usize>) -> impl Iterator<Item = usize> {
         let (mut at, end) = (range.start, range.end);
-        std::iter::from_fn(move || {
+        range.clone().map_while(move |_| {
             let this = at;
-            at = self.closes(at).unwrap_or(at + 1);
+            at = self.beyond(at);
             (this < end).then_some(this)
         })
     }

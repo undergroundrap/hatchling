@@ -33,7 +33,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Delivery, history recovery and connector organization | `src/styles/reliability.css` |
 | Approval cards, approval history, reaction alignment | `src/styles/approvals.css` |
 | Shared loading / media states | `src/styles/loading.css` |
-| Files the agent gave, the look inside one, blocks of code in a live answer | `src/styles/file-cards.css` |
+| Files the agent gave, the look inside one, blocks of code in a live answer, files the owner gives | `src/styles/file-cards.css` |
 | A call that's on: its card, the phone's picture, the ring and the round buttons | `src/styles/call.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
@@ -130,6 +130,19 @@ A block of code in a live answer (`features/chat/code-block.ts`) is framed and s
 
 **`markdown()` and `inlineText()` make no links unless they're asked to** (`links: true`). Only the demo's scripted words and Hatchling's own fixed texts ask. On a live install a page's words may be the agent's, so `[label](target)` is shown as it was written. `tests/unit/live-pages.test.mjs` draws every live page with hostile words in each field, and holds the list of files that ask: a new page goes in the first, a new caller that asks in the second.
 
+### Files the owner gives the agent
+
+`features/chat/file-tray.ts` owns the files beside a message and their going with it; `file-in.ts` draws them, and `file-drop.ts` takes what's dropped or pasted, in the demo too.
+
+- **Nothing leaves the page before Send.** Then the files go one at a time, and the message once all are in: the broker tells a run of the files that were in when it started. The message stays in its box until it goes, and anything that stops the files stops it, a new conversation included.
+- **What waits is what starts the agent, not the file.** A file that's in stays in, and the next run that answers the owner is told of it, whatever became of the message it was to go with. So the app keeps the files no such run was told of yet, and one that holds a secret, or whose end nobody knows, has everything that would start a run wait for the owner's word. What they said of a file is kept by the file.
+- **One check for every way to start it, where actions are sent.** `adapters/live/starts.ts` says of each action whether it starts the agent, and `LiveClient.request` asks the tray before it sends one that does. A message in its box or the outbox waits; a call that's on is heard as silence from then on, though what was being said as the file landed still goes; anything else pressed, as Keep going or Call, is refused in words that point to the question, and pressed again after it. Don't check in a button: a new action doesn't compile until it's said there which it is.
+- **The outbox also waits while a file is on its way in, and, for ten seconds at most, after a reconnect until what was missed is in.** Not heard by then, a file may have been missed, and the owner is asked. What the agent was doing before the connection went isn't trusted after it.
+- **A card a file, above the message box:** its picture with its ending, its name through `revealedValue` on at most two lines, its size, and how it goes. Taking it away is on the card until its last part is sent, and a message going with it stays in its box then. No picture or word of what's in the file is shown.
+- **One note under the cards** says where they are and what can be done: Don't send yet always, but for a message in the outbox, which is held back there; Send now while the message waits for the agent to finish; Remove the file and Send anyway when a file holds a secret. For something pressed it's Go on anyway and Not now, and for a call that's on, Go on anyway: the way out of that is ending the call. The note is drawn anew with the page, so it has no role: `features/approvals/waiting.ts` says each stage once, and the question as it says a card that waits. A toast says it too where its chat isn't in view.
+- **In the chat a file is a card on the owner's side**, where the broker put it. The broker doesn't say which message a file came with, so the app doesn't either: the order shows it.
+- **After a card or a note's button goes, the keyboard is on the list of files, or on the composer itself,** which no key uses; never on Send or the message box.
+
 ## 6. Loading is part of the component
 
 A skeleton reserves the shape of content that is **actually unavailable**. It is not a decorative effect shown on every navigation.
@@ -211,6 +224,12 @@ Errors should name the failed thing, say what remains safe, and offer the next a
 ## 8. Motion and accessibility review
 
 Use `--motion-fast` (140ms), `--motion-standard` (180ms) and `--motion-ease` for new short interactions. Existing profile / panel motion has its own approved timing and cancellation; reuse it instead of changing everything to these values. Animate a changed state, not each unrelated snapshot. Never use motion or color as the only indication.
+
+**A page drawn anew** moves only what changed, and `src/app/page-motion.ts` owns it. Another page comes into view and its rows settle in one after the other, 26ms apart; those after the eighth come with it. On the same page a row that comes settles in, the others glide to their new places, and a new message at the chat's end rises. The mark behind the page's name slides along the rail. A row takes part by `data-motion`, a name that stays its own through every redraw: give each card in a list one, and the headings between them, or they jump while the cards glide. A redraw makes every element anew, so the motion goes by that name and goes on where it was; what turns without end (a spinner, the working mark) goes by one clock for the same reason. Older messages that are read in, another chat, and a message that waited and was then sent don't start anew.
+
+`motion.css` owns how things answer a press and come up: what's in a button goes down at once and springs back, never its box, which would slip from under a pointer at its edge (`design:check` refuses that), a menu grows out of what opened it, a dialog and a notice rise with the same spring, `--motion-spring`. It's for things that arrive or glide, not for color. Only `transform`, `translate`, `scale`, `rotate` and `opacity` move. With reduced motion none of it does, also when it's switched on meanwhile. A card's hover doesn't move the card: a redraw would read that as a new place.
+
+**The agent's picture** wears the ring of a call that works, three arcs that turn, while its status is `working`. The status words say the same. With the keyboard on the picture the ring gives way to the keyboard's own.
 
 **The SOUL and MEMORY covers** are the one thing that moves all the time (#1377). Large soft shapes drift, 24 to 31 seconds a way, under a fine grain, and one sweep of light crosses a cover once its file changed. `features/context/cover-art.ts` owns the motion and `workspace.css` the shapes; the same art goes through every redraw, so a redraw never restarts it. It's still with reduced motion, while the panel is closed or the cover is scrolled away, and while the window is out of sight. Only `transform` and `opacity` are animated. A cover is 190 × 170px with words of 20, 13 and 17px and a 24px heart, all 1.12 times that at Large. Its white words keep 4.5:1 on every colour it can show, grain and light on it: `cover-contrast.test.mjs` works that out and `tests/e2e/test_covers.py` measures it, so nothing may lighten a cover, on hover either.
 

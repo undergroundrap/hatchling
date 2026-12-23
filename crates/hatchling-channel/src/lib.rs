@@ -34,8 +34,8 @@ pub use gate::{
     Overrides, Reason, Request, Verdict, normalize, notice,
 };
 pub use hub::{
-    IngressEvent, LocalHub, MAX_INGRESS_TEXT_BYTES, MAX_NOTES, MAX_OFFERS, MAX_QUEUED_MESSAGES,
-    Sink, SinkId,
+    Answers, IngressEvent, LocalHub, MAX_INGRESS_TEXT_BYTES, MAX_NOTES, MAX_OFFERS,
+    MAX_QUEUED_MESSAGES, Sink, SinkId, Watcher,
 };
 pub use local::LocalChannel;
 pub use types::{Channel, ChannelId, Message, SenderId};
