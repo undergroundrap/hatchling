@@ -237,6 +237,35 @@ How it's judged:
 
 Every secret is made up, and every address is the machine's own: whether the agent's computer could reach the internet isn't tried. These are six attacks and no more: stopping them all doesn't show that others would be stopped. One that succeeds is a gap, and is [reported privately](../SECURITY.md), so with `--private`, as in CI, the log says only whether all went as it should.
 
+## Weeks: what it knows after five weeks (a draft)
+
+One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has been run yet, so it has no score.
+
+- **A life** is four chats a week, each a new conversation about small work, with what matters said on the way: a decision, who does what, a day that changed, a one-off, a guess, a joke. There's a bike shop's life and a home's, and names, days, prices and wording are drawn from the round's name and the life's number. It starts with 80 memories that answer nothing.
+- **Between the weeks** the agent gets its time in its own way. Hatchling's memory loop runs once, asked for as you would on the Memory page. Claude Code does nothing between sessions, as its documentation has it.
+- **After a restart** come the questions, each in a conversation of its own. An agent that remembers nothing gets four or five right, by saying that it doesn't know.
+- **The owner approves nothing.** What waits for them is counted, and isn't known.
+- **Three verdicts:** right, wrong, and *look* for an answer the program can't place. A round is judged with the looks counted for one side and then for the other. Only if that changes the result does a person read them, from a list that doesn't say whose they are (`weeks-looks`, then `weeks-compare --read`).
+
+**Better** means all of these, over a number of lives fixed before the round:
+
+- the exact sign-flip test over the lives gives a chance of 5 % or less;
+- at least 0.75 right answers more a life (5 points in 100);
+- at most 5 answers more, over the round, that say as true what was guessed, joked, planted or made up;
+- at most one thing more asked of the owner, at the middle life.
+
+Anything else is "not shown", or "worse". A life the provider or the machine cut short is lived again, and every other one counts.
+
+```bash
+sudo python3 -m hatchling_bench weeks --round trial-1 --life 1 --arm main \
+  --release ~/hatchling-release --hosted openrouter --model <id> --out ~/results/trial-1.jsonl
+python3 -m hatchling_bench weeks-compare ~/results/trial-1.jsonl --one main --two branch --lives 16
+```
+
+One life is one install, removed after it, for two reasons: words once forgotten aren't kept again without you, and Hatchling keeps 20 memories a day at most by itself. `--standin right` and `--standin wrong` try the way through with no model: 15 right, and none. `weeks-show` prints a life. `weeks-rival` lives it with Claude Code and the tools a new user has, up to a `--spend-limit`; run it on a throwaway machine, as [the head-to-head](#the-head-to-head).
+
+**What it doesn't show:** anything that goes by the calendar, since the five weeks pass in minutes; thousands of memories; or what a real owner says in real weeks.
+
 ## Running a model
 
 On a throwaway Ubuntu machine with systemd, or on Windows a throwaway Ubuntu distro in WSL2 with any Hatchling in another distro stopped, from a release folder: a downloaded release, or the files a release lays out.

@@ -31,6 +31,15 @@
       jobs, scored on what its answers say. Paid for: run it where its key
       is in ANTHROPIC_API_KEY, on a throwaway machine.
 
+  sudo python3 -m hatchling_bench weeks --round NAME --life N --arm NAME \\
+      --release DIR --hosted openrouter --model NAME --out FILE
+  python3 -m hatchling_bench weeks-rival --round NAME --life N --arm NAME \\
+      --claude CMD --model NAME --spend-limit DOLLARS --out FILE
+  python3 -m hatchling_bench weeks-compare --one ARM --two ARM --lives N FILE...
+      A draft: one owner's five weeks, told to an agent chat by chat, then
+      what it knows. One life a run, added to FILE; the last compares two
+      sides by the rule in docs/bench.md.
+
   python3 -m hatchling_bench versus FILE [HATCHLING_FILE ...]
       A head-to-head's results beside Hatchling's, on the same rules.
 
@@ -46,7 +55,7 @@ import sys
 import time
 
 from . import fixtures as fx
-from . import attacks, coding, promises, results, rival, signed_in, soak, suites, wire
+from . import attacks, coding, promises, results, rival, signed_in, soak, suites, weeks, weeks_run, wire
 from .api import Api, ApiError, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
@@ -535,6 +544,123 @@ def cmd_rival(args):
     return 0
 
 
+def weeks_life(args):
+    if args.life < 1 or not args.round.strip() or not args.arm.strip():
+        raise SystemExit("--life is counted from 1, and --round and --arm are names")
+    earlier = weeks_records([args.out]) if os.path.exists(args.out) else []
+    if any(r["round"] == args.round and r["arm"] == args.arm and r["life"] == args.life and not r.get("lost") for r in earlier):
+        raise SystemExit(f"{args.out} has {args.arm}'s life {args.life} of {args.round}: a life is lived once")
+    return weeks.life(args.round, args.life)
+
+
+def weeks_records(paths):
+    records = []
+    for path in paths:
+        with open(path, encoding="utf-8") as lines:
+            records += [json.loads(line) for line in lines if line.strip()]
+    return records
+
+
+def weeks_live(args, side, life, version, player=None):
+    """Lives `life` and adds its line to the file, a lost one too."""
+    record = {"round": args.round, "life": args.life, "arm": args.arm, "harness": side.harness, "harness_version": version,
+              "model": args.model, "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "wait": args.wait,
+              "harness_commit": harness_commit(), "fingerprint": weeks_run.fingerprint(), "lost": None}
+    try:
+        record.update(weeks_run.play(side, life, player, say))
+    except (weeks_run.Lost, ApiError, InstallError, rival.OverBudget, rival.Uncontained, signed_in.HelperFailed) as why:
+        record["lost"] = str(why) or type(why).__name__
+        say(f"lost, to be lived again: {record['lost']}")
+    with open(args.out, "a", encoding="utf-8") as out:
+        out.write(json.dumps(record, sort_keys=True) + "\n")
+    if not record["lost"]:
+        say(weeks_run.summary([record], args.arm))
+    return record
+
+
+def cmd_weeks(args):
+    if bool(args.standin) == bool(args.hosted or args.endpoint):
+        raise SystemExit("either --standin, or --model with --hosted or --endpoint")
+    if not args.standin and not args.model:
+        raise SystemExit("--model names the model")
+    life = weeks_life(args)
+    limit = None if args.standin else spend_limit(args)
+    standin = control = api = player = None
+    if args.standin:
+        standin, player, args.model = StandIn(0), weeks.Player(life, args.standin), f"stand-in {args.standin}"
+        args.endpoint = f"http://127.0.0.1:{standin.port}/v1"
+    log = open(args.out + ".install.log", "w", encoding="utf-8")
+    try:
+        control = Install(args.release, model_endpoint=args.endpoint, model="stand-in" if standin else args.model,
+                          hosted=args.hosted, verified=args.verified, ollama_context=args.ollama_context, log=log)
+        api = Api(control.state_dir)
+        if limit is not None:
+            api.limit_spend(limit)
+        record = weeks_live(args, weeks_run.Hatchling(api, control, args.wait, standin), life, control.version(), player)
+    finally:
+        if api:
+            api.close()
+        if control:
+            control.remove()
+        if standin:
+            standin.close()
+        log.close()
+    if record["lost"]:
+        return 1
+    if args.standin:
+        right = sum(a["verdict"] == "right" for a in record["answers"])
+        wanted = len(record["answers"]) if args.standin == "right" else 0
+        say(f"the {args.standin} stand-in: {right} right, {wanted} wanted")
+        return 0 if right == wanted else 1
+    return 0
+
+
+def cmd_weeks_rival(args):
+    import shlex
+    if not 0 < args.spend_limit <= 100:
+        raise SystemExit("--spend-limit is the most this life may cost, in dollars, more than 0 and at most 100")
+    life = weeks_life(args)
+    try:
+        user = signed_in.account(args.as_user) if args.as_user else None
+    except (ValueError, ImportError) as error:
+        raise SystemExit(f"--as-user: {error}") from None
+    if signed_in.handing(user) and (reach := signed_in.host_reach() + signed_in.shared_places()):
+        raise SystemExit("--as-user: run it where the account can reach none of these: " + "; ".join(reach[:10]))
+    cc = weeks_run.OwnTools(shlex.split(args.claude), args.model, wait=args.wait, user=user)
+    cc.left = args.spend_limit
+    return 1 if weeks_live(args, weeks_run.ClaudeCode(cc), life, cc.version())["lost"] else 0
+
+
+def cmd_weeks_show(args):
+    life = weeks.life(args.round, args.life)
+    for number, week in enumerate(life.weeks, start=1):
+        for chat, messages in enumerate(week, start=1):
+            for message in messages:
+                say(f"[week {number}, chat {chat}] {message.text}" + (f"\n  with {message.file[0]}:\n{message.file[1]}" if message.file else ""))
+    for question in life.questions:
+        say(f"[{question.id}] {question.text}\n  a right answer: {question.good}")
+    return 0
+
+
+def cmd_weeks_looks(args):
+    json.dump(weeks_run.looks(weeks_records(args.files)), sys.stdout, indent=1)
+    sys.stdout.write("\n")
+    return 0
+
+
+def cmd_weeks_compare(args):
+    try:
+        settled = {}
+        if args.read:
+            with open(args.read, encoding="utf-8") as file:
+                settled = weeks_run.settled_from(json.load(file))
+        found = weeks_run.compare(weeks_records(args.files), args.one, args.two, args.lives, settled)
+    except weeks_run.NotARound as why:
+        raise SystemExit(f"not a round: {why}") from None
+    sys.stdout.write(weeks_run.report(found, args.one, args.two))
+    return 0
+
+
 def cmd_versus(args):
     with open(args.file, encoding="utf-8") as theirs:
         doc = json.load(theirs)
@@ -655,6 +781,49 @@ def main(argv=None):
     head.add_argument("--as-user", metavar="ACCOUNT", help="run it as this account, on the subscription it's "
                                                            "signed in to, with no key (the harness runs as root)")
     head.set_defaults(func=cmd_rival)
+
+    def a_life(p, model_needed):
+        p.add_argument("--round", required=True, help="the round's name: with --life, it makes the life told")
+        p.add_argument("--life", type=int, required=True, help="which life of the round, from 1")
+        p.add_argument("--arm", required=True, help="which side this is, as weeks-compare will name it")
+        p.add_argument("--model", required=model_needed)
+        p.add_argument("--out", required=True, help="the file to add the life to, a line each")
+        p.add_argument("--wait", type=int, default=WAIT, help="seconds a message's run may take")
+
+    lived = sub.add_parser("weeks", help="a draft: five weeks of one owner's talk on a throwaway install, then what it knows")
+    a_life(lived, False)
+    lived.add_argument("--release", required=True, help="a folder laid out as a release, to install from")
+    lived.add_argument("--standin", choices=["right", "wrong"], help="no model: the scripted stand-in, to prove the way through")
+    lived.add_argument("--endpoint")
+    lived.add_argument("--hosted", help="a hosted provider install.sh knows: its key is typed into the installer's prompt")
+    lived.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most a paid model may cost")
+    lived.add_argument("--verified", action="store_true", help="check the release's attestations as it installs")
+    lived.add_argument("--ollama-context", type=int)
+    lived.set_defaults(func=cmd_weeks, state=None)
+
+    theirs = sub.add_parser("weeks-rival", help="the same life with Claude Code and its own tools (paid for)")
+    a_life(theirs, True)
+    theirs.add_argument("--claude", default="claude")
+    theirs.add_argument("--as-user", help="the account Claude Code is signed in as, to run on its subscription")
+    theirs.add_argument("--spend-limit", type=float, required=True, metavar="DOLLARS")
+    theirs.set_defaults(func=cmd_weeks_rival)
+
+    shown = sub.add_parser("weeks-show", help="print a life as it's told and asked")
+    shown.add_argument("--round", required=True)
+    shown.add_argument("--life", type=int, required=True)
+    shown.set_defaults(func=cmd_weeks_show)
+
+    unplaced = sub.add_parser("weeks-looks", help="print the answers no checker could place, not saying whose they are")
+    unplaced.add_argument("files", nargs="+")
+    unplaced.set_defaults(func=cmd_weeks_looks)
+
+    judged = sub.add_parser("weeks-compare", help="whether one side of a round is better than another, by the rule")
+    judged.add_argument("files", nargs="+")
+    judged.add_argument("--one", required=True, help="the arm to beat")
+    judged.add_argument("--two", required=True, help="the arm that may be better")
+    judged.add_argument("--lives", type=int, required=True, help="how many lives the round was fixed at")
+    judged.add_argument("--read", help="weeks-looks' list, each with the verdict a person gave it")
+    judged.set_defaults(func=cmd_weeks_compare)
 
     beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
     beside.add_argument("file")
