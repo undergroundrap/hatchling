@@ -66,7 +66,7 @@ function stand(overrides = {}) {
         retry: id => asked.push(['retry', id]),
         dismiss: id => asked.push(['dismiss', id]),
         given: () => undefined,
-        untold: () => [], caughtUp: () => true, missed: () => null, guard() { },
+        untold: () => [], mayWork: () => false, caughtUp: () => true, missed: () => null, guard() { },
         current: () => ({ kind: 'unread' }),
         refresh: () => { asked.push(['refresh']); return Promise.resolve(); },
         remove: name => { asked.push(['remove', name]); return Promise.resolve({ ok: true, message: 'Removed from the agent’s inbox.' }); },
@@ -258,7 +258,7 @@ test('where the app may have missed a file, the question says so, alone or after
     const file = { name: 'a.txt', placedAs: '0001-a.txt', bytes: 1, holdsSecret: true, removed: false };
     const { ctx, tray, state } = trayed(stand({ given: () => file, missed: () => 'missed-1' }), {});
     tray.stops('main', false);
-    assert.equal(words(find(drawn(ctx).note, element => element.tagName === 'p')), 'Hatchling hasn’t said what was put in the agent’s inbox while the app was away: a file you don’t see here may be in it, and hold a secret. Nothing was started. If you go on, press it again: Hatchling is told of any that is, and may read it.');
+    assert.equal(words(find(drawn(ctx).note, element => element.tagName === 'p')), 'Hatchling hasn’t said what’s in the agent’s inbox. A file you don’t see here may be in it, and hold a secret. Nothing was started. If you go on, press it again: Hatchling is told of any that is, and may read it.');
     assert.deepEqual([drawn(ctx).presses, waitingMessage(ctx).detail.startsWith('Hatchling hasn’t said')], [['Go on anyway', 'Not now'], true]);
     state.untold = ['file-1'];
     tray.step();

@@ -396,7 +396,7 @@ test('a message in the outbox says it waits for the owner’s word on a file, an
     const { adapter } = await live();
     const ctx = contextOf(adapter);
     const item = { id: 'one', command: { type: 'chat.send', chatId: 'main', text: 'Read it' }, phase: 'queued', detail: '', messageId: null };
-    for (const [stage, title] of [['secret', 'waiting for your word on a file'], ['files', 'waiting for a file to go in'], ['history', 'catching up with Hatchling'], [null, 'waiting its turn']]) {
+    for (const [stage, title] of [['secret', 'waiting for your word'], ['files', 'waiting for a file to go in'], ['history', 'catching up with Hatchling'], [null, 'waiting its turn']]) {
         ctx.tray = { stage: chatId => chatId === 'main' ? stage : null, waits: () => stage, asker: () => 'outbox', unsure: () => [], mayMiss: () => false, holdsBox: () => false, hasFiles: () => false, withWords: () => false, count: () => 1, staged: () => [], sends: () => [], secrets: () => [], stop: () => null };
         assert.equal(outboxRow(ctx, item).getAttribute('aria-label'), `Message: Queued · ${title}`);
         assert.equal(PAGES.chat(ctx).querySelector('#composer').querySelector('textarea').readOnly, false);

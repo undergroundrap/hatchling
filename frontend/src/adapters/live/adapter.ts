@@ -177,6 +177,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.review = this.#review;
         this.runs = new LiveRuns(this.#client, threadId => this.#activity.cellOf(threadId), () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#inbox = new LiveInbox(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#inbox.mayWork = () => this.#surfaces.mayWork();
         this.inbox = this.#inbox;
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });

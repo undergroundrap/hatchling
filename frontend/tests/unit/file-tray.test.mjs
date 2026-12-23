@@ -914,7 +914,7 @@ test('an old conversation’s start, told again with the history, stops no messa
     await flush();
     assert.deepEqual([one.order, one.toasts], [['begin a.txt', 'placed a.txt', 'message Look'], []]);
 });
-test('what the agent was doing before the connection was lost isn’t waited for: a broker that started again says nothing of it', async () => {
+test('what the agent was doing before the connection was lost isn’t waited for once a broker that started again says it’s idle', async () => {
     const one = app({ isLong: true });
     one.delivery.enqueue('main', 'M1', []);
     await flush();
@@ -922,6 +922,7 @@ test('what the agent was doing before the connection was lost isn’t waited for
     one.drop();
     await flush();
     one.reconnect();
+    one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
     say(one, 'n', 'system', 'Hatchling started again.');
     say(one, 'since', 'agent', 'Kept.');
     await flush();
@@ -929,6 +930,35 @@ test('what the agent was doing before the connection was lost isn’t waited for
     one.send('M2');
     await flush();
     assert.deepEqual([one.order.at(-1), one.tray.stage('main')], ['message M2', null]);
+});
+test('a run that was on when the connection was lost, and isn’t heard of since, is waited for: it would be told of no file', async () => {
+    const one = app({ isLong: true });
+    one.delivery.enqueue('main', 'M1', []);
+    await flush();
+    one.drop();
+    await flush();
+    one.reconnect();
+    await flush();
+    assert.equal(one.adapter.getSnapshot().turn, 'idle', 'nothing is heard of it yet');
+    one.tray.add('main', [file('a.txt')]);
+    one.send('Look at it');
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main')], ['placed a.txt', 'answer']);
+    say(one, 'done', 'agent', 'Done.');
+    assert.equal(one.tray.stage('main'), 'answer', 'its last words aren’t its end');
+    one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main')], ['message Look at it', null]);
+});
+test('a message held back tells Hatchling of no other file, not even its name', async () => {
+    const one = app({ isHeld: action => action.action === 'begin_file_in' });
+    const names = ['a.txt', 'b.txt', 'c.txt', 'd.txt'];
+    one.tray.add('main', names.map(name => file(name)));
+    one.send('Read these');
+    await flush();
+    one.tray.hold();
+    await flush();
+    assert.deepEqual([one.held.map(frame => frame.action.name), one.names()], [['a.txt'], names]);
 });
 test('a step heard after a reconnect says the agent works still, and one heard late, after it was said to be done, doesn’t', async () => {
     const one = app();

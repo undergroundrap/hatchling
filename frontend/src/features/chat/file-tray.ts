@@ -459,11 +459,11 @@ export class FileTray {
     #takeBack(): void {
         const batch = this.#batch;
         this.#batch = null;
-        for (const id of batch?.ids ?? []) {
-            const file = this.#needs.inbox.takeBack(id);
-            if (batch !== null && file !== undefined)
-                this.#staged = [...this.#staged, { id: `staged-${++this.#serial}`, chatId: batch.chatId, name: file.name, bytes: file.size, file }];
-        }
+        if (batch === null)
+            return;
+        // The last first: with one let go of the next would begin, and Hatchling hear its name.
+        const back = batch.ids.toReversed().flatMap(id => this.#needs.inbox.takeBack(id) ?? []).toReversed();
+        this.#staged = [...this.#staged, ...back.map(file => ({ id: `staged-${++this.#serial}`, chatId: batch.chatId, name: file.name, bytes: file.size, file }))];
     }
     #end(why: TrayStop): void {
         const batch = this.#batch;

@@ -84,6 +84,8 @@ export interface InboxPort {
     given(messageId: string): GivenFile | undefined;
     /** The files put in `chatId` that no run is told of yet, by the message that says each was. */
     untold(chatId: string): readonly string[];
+    /** Whether the agent may be at work: it is, or was when the connection was lost, and nothing is heard of it since. */
+    mayWork(): boolean;
     /** Whether the app has heard what was said while it wasn't connected, or has waited long enough for that. */
     caughtUp(): boolean;
     /** Where it waited long enough and hasn't heard: a file may have been put that it doesn't know of. A name for that, another each time it's connected. */

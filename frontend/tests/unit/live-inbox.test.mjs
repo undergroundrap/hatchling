@@ -666,3 +666,22 @@ test('after a run was cut off, what the owner says tells of no file till somethi
         assert.deepEqual(inbox.untold('main'), []);
     }
 });
+test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
+    const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
+    const { adapter, transport } = connected();
+    const drop = () => {
+        transport.drop();
+        void adapter.chatSession.reconnect();
+        transport.open();
+        transport.deliver(SAMPLE_WELCOME);
+    };
+    assert.equal(adapter.inbox.mayWork(), false);
+    drop();
+    assert.equal(adapter.inbox.mayWork(), false);
+    transport.deliver(agent('working'));
+    drop();
+    assert.equal(adapter.inbox.mayWork(), true);
+    transport.deliver(agent('idle'));
+    assert.equal(adapter.inbox.mayWork(), false);
+    assert.equal(new LiveInbox(new LiveClient(new FakeTransport(), 'test-ui', () => undefined), () => undefined, () => 'request-1').mayWork(), false);
+});
