@@ -2,7 +2,7 @@ import { domainPendingCount } from './domain.js';
 import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import type { ApprovalDecision, ApprovalStatus, TaskApproval } from '../../session/task-approvals.js';
-import { h, isAtEnd, opensKeyboard } from '../../components/dom.js';
+import { h, isAtEnd, opensKeyboard, wasLeftAtEnd } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { button, iconButton } from '../../components/ui.js';
@@ -136,16 +136,13 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         foot.classList.toggle(name, wasLaid && Boolean(before?.querySelector(`.${name}`)));
     dock.classList.toggle('is-tight', wasLaid && Boolean(before?.classList.contains('is-tight')));
     foot.prepend(more);
-    /** Whether the owner left it at its end, and how much of it was in sight then: neither is known until it's first looked at. */
-    let ended = false, room: number | null = null;
+    let ended = false;
     const toEnd = (): void => {
         if (ended && !isAtEnd(dock))
             dock.scrollTop = dock.scrollHeight;
     };
     const look = (): void => {
-        if (room === null || room === dock.clientHeight)
-            ended = isAtEnd(dock);
-        room = dock.clientHeight;
+        ended = wasLeftAtEnd(dock);
         toEnd();
         const isMore = dock.scrollHeight - dock.scrollTop - dock.clientHeight > 4;
         if (!isMore && document.activeElement === more)
@@ -163,10 +160,8 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         // The answers may have moved under the words, which makes it longer.
         toEnd();
     };
-    dock.addEventListener('scroll', () => {
-        ended = isAtEnd(dock);
-        look();
-    }, { passive: true });
+    // A scroll may be the browser's own, with less room or more: it's looked at like any other change.
+    dock.addEventListener('scroll', look, { passive: true });
     // What Tab goes to behind the answers comes out over them: a browser can take it for in sight, as it's in the dock.
     dock.addEventListener('keyup', event => {
         const to = event.target;

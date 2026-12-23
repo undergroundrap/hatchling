@@ -1023,6 +1023,33 @@ class AccessibilityTests(unittest.TestCase):
         # Left among its words, that's where it stays.
         self.assertEqual(self.page.evaluate(redrawn, ['ready', 30])[3], 30)
 
+    def test_a_card_read_to_its_end_stays_there_as_the_window_changes(self):
+        """A phone's keyboard takes its height and gives it back, and a phone is turned over and back: each draws the page anew (#1424)."""
+        left = "() => { const dock = document.querySelector('.task-approval-dock'); return [dock.scrollTop > 0, dock.scrollHeight - dock.scrollTop - dock.clientHeight <= 4, dock.clientHeight]; }"
+        for size, other in (((390, 664), (390, 360)), ((390, 664), (664, 390))):
+            with self.subTest(size=size, other=other):
+                self.open(*size)
+                self.page.evaluate(ASKED)
+                self.page.evaluate("() => window.__ask({ id: 'first', times: 25 })")
+                self.settle()
+                self.page.evaluate("() => { document.querySelector('.task-approval-dock').scrollTop = 9999; }")
+                self.settle()
+                room = self.page.evaluate(left)[2]
+                for width, height in (other, size, other):
+                    self.page.set_viewport_size({'width': width, 'height': height})
+                    self.page.wait_for_function('([width, height]) => innerWidth === width && innerHeight === height', arg=[width, height])
+                    self.settle()
+                    now = self.page.evaluate(left)
+                    self.assertEqual(now[:2], [True, True], (width, height, now))
+                    self.assertNotEqual(now[2], room)
+                    room = now[2]
+                # Left among its words, that's where it is after it too.
+                self.page.evaluate("() => { document.querySelector('.task-approval-dock').scrollTop = 40; }")
+                self.settle()
+                self.page.set_viewport_size({'width': size[0], 'height': size[1]})
+                self.settle()
+                self.assertEqual(self.page.evaluate("() => document.querySelector('.task-approval-dock').scrollTop"), 40)
+
     def test_what_is_opened_at_a_cards_end_stays_where_it_was_pressed(self):
         """The card gets longer under it, and isn't taken on to its new end (#1424)."""
         for by in ('mouse', 'Enter', 'Space'):

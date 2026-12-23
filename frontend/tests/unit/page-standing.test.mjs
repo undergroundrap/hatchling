@@ -61,7 +61,7 @@ globalThis.innerWidth = 1200;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.matchMedia = query => ({ matches: /pointer: coarse/u.test(query) && isTouch });
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => byId.get(id) ?? null, querySelector: sought => byId.get(sought) ?? null, elementFromPoint: () => null, querySelectorAll: sought => page === null || sought !== '[data-answers]' ? [] : findAll(page, element => element.dataset.answers !== undefined), activeElement: null, body: null, addEventListener() { } };
-const { handKeyboardOn, replacePreservingFocus } = await import('../../dist/app/components/dom.js');
+const { handKeyboardOn, isAtEnd, replacePreservingFocus, wasLeftAtEnd } = await import('../../dist/app/components/dom.js');
 const { listFailed, listUnread, loadingEnded } = await import('../../dist/app/components/content-state.js');
 const { connectionSeen } = await import('../../dist/app/features/connection/standing.js');
 const { renderFeed } = await import('../../dist/app/features/feed/feed.js');
@@ -411,8 +411,10 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     assert.equal(document.activeElement, card, 'the keyboard isn\'t left on what\'s gone');
     // With under 80 px left for the words, the answers come after them.
     for (const [clientHeight, isTight] of [[172, false], [171, true]]) {
-        Object.assign(root, { clientHeight, scrollTop: 0 });
+        root.scrollTop = 0;
         root.listeners.get('scroll')();
+        root.clientHeight = clientHeight;
+        look();
         assert.equal(root.names.has('is-tight'), isTight, String(clientHeight));
     }
     assert.equal(over['--approval-over'], '30px');
@@ -473,6 +475,19 @@ test('an approval read to its end stays there as its room changes, and one left 
     root.clientHeight = 120;
     look();
     assert.deepEqual([root.names.has('is-tight'), root.scrollTop, foot.names.has('has-more')], [true, 395, false]);
+    root.clientHeight = 300;
+    look();
+    assert.equal(root.scrollTop, 166);
+    // The browser may scroll it by itself as the room changes, before it's looked at.
+    root.clientHeight = 250;
+    root.listeners.get('scroll')();
+    assert.equal(root.scrollTop, 216);
+    // Drawn anew before it's looked at, it's still one that was left at its end; and in the same room, it's as it stands.
+    root.clientHeight = 200;
+    assert.deepEqual([wasLeftAtEnd(root), isAtEnd(root)], [true, false]);
+    assert.equal(wasLeftAtEnd(root), false);
+    root.scrollTop = 999;
+    look();
     root.clientHeight = 300;
     look();
     assert.equal(root.scrollTop, 166);

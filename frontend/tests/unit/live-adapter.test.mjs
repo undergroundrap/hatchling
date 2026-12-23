@@ -1083,6 +1083,18 @@ test('Hatchling’s clock is known by what comes as it happens, and not by what 
     assert.equal(client.time(), null);
     device(65 - 11);
     assert.equal(client.time(), null);
+    // Connected again, Hatchling may have another clock: it's known once something happens.
+    device(65);
+    assert.equal(second(client.time()), 5);
+    void client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.equal(client.time(), null);
+    pass(2000);
+    transport.quiet();
+    assert.deepEqual([client.time(), second(client.clock())], [null, 7]);
+    transport.deliver(said(3, 8));
+    assert.equal(second(client.time()), 8);
 });
 test('what waits is all known once nothing more has come for a moment, whatever the clocks say', async (t) => {
     const { pass, device } = clocks(t);

@@ -534,14 +534,13 @@ export class LiveSchedules implements AttentionPort {
         if (summary === undefined || summary.held || !isPlanned(summary.next_due))
             return undefined;
         const at = summary.next_due * 1000;
-        const known = this.#client.time(), heard = this.#client.clock();
-        const heardAt = heard - (performance.now() - this.#asked.page);
+        const known = this.#client.time(), heardAt = this.#client.clock() - (performance.now() - this.#asked.page);
         return {
             at,
             before: plannedBefore(summary.when, at, this.#zone()),
-            // What Hatchling's events say is never too late: a device's clock that's before it is behind.
-            now: known ?? Math.max(Date.now(), heard),
-            readAt: known === null ? Math.max(this.#asked.device, heardAt) : heardAt,
+            now: known ?? Date.now(),
+            byDevice: known === null,
+            readAt: known === null ? this.#asked.device : heardAt,
             heardAt,
             once: summary.when.every === 'once',
         };

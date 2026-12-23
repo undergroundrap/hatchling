@@ -552,7 +552,7 @@ test('the time a schedule was planned for before its next is said for the form�
 test('when a schedule runs next is said while the list is read, never for one that’s held or isn’t planned', async (t) => {
     t.mock.timers.enable({ apis: ['Date'], now: 1789999000000 });
     t.mock.method(performance, 'now', () => 5000);
-    const clocks = { now: 1789999000000, readAt: 1789999000000, heardAt: Number.NEGATIVE_INFINITY };
+    const clocks = { now: 1789999000000, byDevice: true, readAt: 1789999000000, heardAt: Number.NEGATIVE_INFINITY };
     const minutes = { every: 'cron', expr: '*/5 * * * *', tz: ZONE };
     const { client, schedules } = surface([listed([summary('on', { when: minutes }), summary('once', { when: { every: 'once', at: '2026-09-21T09:46', tz: ZONE } }), summary('held', { held: { due: 1, started: true } }), summary('never', { next_due: 0 })]), kept([]), heldHooks(), { kind: 'unknown', detail: 'No answer.' }]);
     assert.equal(schedules.nextRun('on'), undefined, 'not read yet');
@@ -562,29 +562,29 @@ test('when a schedule runs next is said while the list is read, never for one th
     assert.equal(client.sent.length, 4);
     assert.equal(schedules.nextRun('on'), undefined, 'it couldn’t be read again');
 });
-test('what time it is for a schedule is Hatchling’s where that’s known, and never before what its events say', async (t) => {
+test('what time it is for a schedule is Hatchling’s where that’s known, and otherwise this device’s, which it says', async (t) => {
     const at = 1789999000000, minute = 60000;
     let page = 5000;
     t.mock.timers.enable({ apis: ['Date'], now: at });
     t.mock.method(performance, 'now', () => page);
     const { client, schedules } = surface([listed([summary('on')]), kept([]), heldHooks()]);
     await schedules.refresh();
-    const clocks = () => { const { now, readAt, heardAt } = schedules.nextRun('on'); return [now, readAt, heardAt].map(time => (time - at) / minute); };
+    const clocks = () => { const { now, readAt, heardAt, byDevice } = schedules.nextRun('on'); return [byDevice, ...[now, readAt, heardAt].map(time => (time - at) / minute)]; };
     // Three minutes on by both of this device's counts.
     page += 3 * minute;
     t.mock.timers.setTime(at + 3 * minute);
-    assert.deepEqual(clocks(), [3, 0, Number.NEGATIVE_INFINITY]);
+    assert.deepEqual(clocks(), [true, 3, 0, Number.NEGATIVE_INFINITY]);
     // Its clock is five minutes ahead, or five behind: the list was asked for by Hatchling's clock too.
     client.known = at - 2 * minute;
-    assert.deepEqual(clocks(), [-2, -5, -5]);
+    assert.deepEqual(clocks(), [false, -2, -5, -5]);
     client.known = at + 8 * minute;
-    assert.deepEqual(clocks(), [8, 5, 5]);
-    // An old event says little. One that's later than this device's clock says that's behind.
+    assert.deepEqual(clocks(), [false, 8, 5, 5]);
+    // What its events say is kept beside it, for what's surely so.
     client.known = null;
     client.heard = at - 60 * minute;
-    assert.deepEqual(clocks(), [3, 0, -63]);
+    assert.deepEqual(clocks(), [true, 3, 0, -63]);
     client.heard = at + 8 * minute;
-    assert.deepEqual(clocks(), [8, 5, 5]);
+    assert.deepEqual(clocks(), [true, 3, 0, 5]);
 });
 test('which schedules keep running while the owner is away, and only those whose task they wrote can be marked (WO-070)', async () => {
     const { client, schedules } = surface([listed([summary('sch-1', { task: 'Back up', keeps_running: true }), summary('sch-2', { task: 'Tidy' }), summary('sch-3', { keeps_running: true })]), kept([]), heldHooks()]);

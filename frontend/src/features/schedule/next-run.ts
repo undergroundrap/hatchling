@@ -23,17 +23,17 @@ function about(ms: number, whole: (minutes: number) => number): string {
 }
 /** How long it is until `next`, in words; due, or overdue, once that time has gone by. */
 export function dueWords(next: Omit<NextRun, 'before'>): string {
-    const left = next.at - next.now;
+    const left = next.at - next.now, by = next.byDevice ? ', by this device’s clock' : '';
     if (left > 0)
-        return left <= MINUTE ? 'in less than a minute' : `in ${about(left, Math.ceil)}`;
+        return `in ${left <= MINUTE ? 'less than a minute' : about(left, Math.ceil)}${by}`;
     // Hatchling may have started it since it was asked: overdue is only what it still said a while after.
     if (next.readAt <= next.at + GRACE)
-        return 'due now';
+        return `due now${by}`;
     // It may only be that this device's clock is ahead of Hatchling's.
     if (next.heardAt <= next.at + GRACE)
-        return 'By this device’s clock, its time has passed.';
+        return `its time has passed${by}`;
     const ago = about(-left, Math.floor);
-    return next.once ? `It was due ${ago} ago, and may be running now.` : `Overdue: it was due ${ago} ago.`;
+    return next.once ? `It was due ${ago} ago${by}. It may be running now.` : `Overdue: it was due ${ago} ago${by}.`;
 }
 /** How a schedule's next run stands now: its words, how far along the line is, whether to ask Hatchling after it, and after how long the words may be others. None when nothing's known. */
 function standing(ctx: AppContext, id: string, at: number): {

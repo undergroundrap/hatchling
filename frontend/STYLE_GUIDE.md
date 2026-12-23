@@ -162,7 +162,7 @@ A skeleton reserves the shape of content that is **actually unavailable**. It is
 | Slow read | Say it is taking longer; keep the workspace usable; do not invent percentages or success |
 | Retry | Preserve scope, metadata, drafts and selections; do not reset the whole workspace |
 
-How long it is until something planned is said by `nextRunNote` (`features/schedule/next-run.ts`), beside the time itself: in a few words that change once a minute, without drawing the page again, and only while the app is connected, the list was read and it's known whether Hatchling is paused. It counts from Hatchling's clock where that's known, and never says **Overdue** by this device's alone. Its line is for the eye alone, moves only with the words, and isn't there where the time before isn't known.
+How long it is until something planned is said by `nextRunNote` (`features/schedule/next-run.ts`), beside the time itself: in a few words that change once a minute, without drawing the page again, and only while the app is connected, the list was read and it's known whether Hatchling is paused. It counts from Hatchling's clock where that's known, and otherwise from this device's, which it then says: **in 28 minutes, by this device's clock**. It never says **Overdue** by this device's clock alone. Its line is for the eye alone, moves only with the words, and isn't there where the time before isn't known.
 
 A command in one of Hatchling's own sentences is written between backticks and shown through `withCommands` (`components/commands.ts`), which sets it as code. It knows them by a list, as the same places show words that may be the agent's: a new command goes in the list, and a unit test says when one is missing.
 

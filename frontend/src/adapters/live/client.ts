@@ -5,6 +5,7 @@
 // not conform ends the connection loudly instead of being skipped, because a
 // skipped event would be lost for good.
 import type { ConnectionState } from '../../session/chat-session.js';
+import { HatchlingClock } from './clock.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
@@ -69,8 +70,6 @@ export const GREETING_MS = 15000;
  * doesn't say it: this device's clock may be behind Hatchling's.
  */
 export const QUIET_MS = 1500;
-/** How far apart this page's count of time and this device's clock may go before neither says how long ago an event came: the device slept, or its clock was set. */
-const DRIFT_MS = 10000;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
@@ -132,10 +131,8 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
-    /** How far the newest event's time was ahead of this page's own count of time as it came, in milliseconds. */
-    #ahead = Number.NEGATIVE_INFINITY;
-    /** How far it was ahead of this device's clock, for one that came as it happened: one that was kept may be old. */
-    #skew: number | null = null;
+    /** What the events' times say of Hatchling's own clock. */
+    readonly #clock = new HatchlingClock();
     /** Whether what the broker kept is all in, on this connection. */
     #isCaughtUp = false;
     /** When this connection last said something that may be kept, by the page's count. */
@@ -242,7 +239,7 @@ export class LiveClient {
      * taken off the page by this alone. It goes on while the connection is lost.
      */
     clock(): number {
-        return performance.now() + this.#ahead;
+        return this.#clock.clock(performance.now());
     }
     /**
      * What time it is by Hatchling's clock, in milliseconds: none where that isn't
@@ -250,8 +247,7 @@ export class LiveClient {
      * is never later than that, but may be long before it.
      */
     time(): number | null {
-        const at = this.clock();
-        return this.#skew !== null && Math.abs(Date.now() + this.#skew - at) <= DRIFT_MS ? at : null;
+        return this.#clock.time({ page: performance.now(), device: Date.now() });
     }
     /** Runs `run` after `ms`, unless what's returned is called first. */
     wait(run: () => void, ms: number): () => void {
@@ -322,6 +318,7 @@ export class LiveClient {
             }
             this.#greeting();
             this.#phase = 'open';
+            this.#clock.opened();
             this.#grants = handshake.grants;
             this.#heardAt = performance.now();
             this.#awaitQuiet(QUIET_MS);
@@ -339,11 +336,7 @@ export class LiveClient {
                         this.#notify();
                     return;
                 }
-                const at = Date.parse(response.ts);
-                if (!Number.isNaN(at)) {
-                    this.#ahead = at - performance.now();
-                    this.#skew = this.#isCaughtUp ? at - Date.now() : null;
-                }
+                this.#clock.heard(Date.parse(response.ts), this.#isCaughtUp, { page: performance.now(), device: Date.now() });
                 const broken = this.#sink(response);
                 if (broken !== undefined) {
                     this.#fail(broken);
