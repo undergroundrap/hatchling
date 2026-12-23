@@ -875,8 +875,12 @@ fn a_window_with_no_place_for_what_it_gives_is_skipped_in_the_end() {
         proposal,
     };
     let rook = || crate::memory_proposal::Checked::owner("The owner has a dog called Rook.");
+    // How far through the older memories a run got is kept with its window
+    // alone: until then it's shown the same ones again.
+    let turn = Some((4, String::from("user/m1")));
     let run = |judged| {
         let mut run = ending(&config, &key, kept());
+        run.given.looked_to.clone_from(&turn);
         run.done(judged, false, "background-memory", &Noted::default());
         background::Run::more(&run)
     };
@@ -884,6 +888,7 @@ fn a_window_with_no_place_for_what_it_gives_is_skipped_in_the_end() {
     let _ = run(vec![waits(None)]);
     assert_eq!((kept().applied.failed, kept().applied.no_place), (1, 0));
     assert_eq!((kept().read_to, kept().failing), (None, None));
+    assert_eq!(kept().looked_to, None);
     let _ = run(vec![waits(Some(rook()))]);
     assert_eq!(kept().failing.map(|failing| failing.runs), Some(1));
     let _ = run(vec![waits(None), waits(Some(rook()))]);
@@ -892,11 +897,12 @@ fn a_window_with_no_place_for_what_it_gives_is_skipped_in_the_end() {
     for runs in 1..MAX_FAILED_RUNS {
         assert!(!run(vec![waits(Some(rook()))]), "it got nowhere");
         assert_eq!((kept().applied.failed, kept().applied.no_place), (1, 1));
-        assert_eq!(kept().read_to, None);
+        assert_eq!((kept().read_to, kept().looked_to), (None, None));
         assert_eq!(kept().failing.map(|failing| failing.runs), Some(runs));
     }
     let _ = run(vec![waits(Some(rook()))]);
     assert_eq!((kept().read_to, kept().failing), (Some(7), None));
+    assert_eq!(kept().looked_to, turn);
     assert_eq!(kept().skipped.len(), 1);
     assert_eq!(kept().waiting, [5], "what it couldn't read still waits");
 }

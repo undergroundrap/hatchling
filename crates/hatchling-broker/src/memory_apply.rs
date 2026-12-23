@@ -705,8 +705,9 @@ impl Writer<'_> {
             false,
         ) {
             Some(hatchling_core::MemoryResult::Proposed) => Did::Waiting,
-            Some(result) if crate::memory_keep::queue_full(&result) => Did::NoPlace,
-            _ => Did::Failed,
+            // Said of nothing but a page with no place left.
+            Some(_) => Did::NoPlace,
+            None => Did::Failed,
         }
     }
 

@@ -756,11 +756,6 @@ const QUEUE_FULL: &str =
 /// agent is asked to keep in a chat, and by a scheduled run (#800).
 pub const LOOP_WAITING_ROOM: usize = 192;
 
-/// Whether `result` says that nothing more can wait for the owner.
-pub(crate) fn queue_full(result: &MemoryResult) -> bool {
-    matches!(result, MemoryResult::Unasked { reason } if reason == QUEUE_FULL)
-}
-
 /// How many of `items` still wait for the owner.
 fn still_waiting(items: &[hatchling_core::ui::ReviewItem]) -> usize {
     items
@@ -783,8 +778,9 @@ fn has_a_place(run: Option<&str>, waiting: usize) -> bool {
 
 /// Puts `proposal` on the owner's Review page, asked where `from` says,
 /// from words `heard` so, in a conversation given no paste when
-/// `unpasted`, with the store `key` opens: what the agent is told, or none
-/// when it couldn't be, and it's a card instead.
+/// `unpasted`, with the store `key` opens: what the agent is told, that it's
+/// asked or that the page is full, or none when it couldn't be, and it's a
+/// card instead.
 pub(crate) fn wait_for_review(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
