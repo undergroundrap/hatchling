@@ -35,9 +35,12 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const history = ctx.delivery.history(chat.id);
     const messages = history.hasCache || history.phase === 'ready' ? ctx.state.messages.filter(message => message.chatId === chat.id) : [];
     const pending = ctx.delivery.visibleEntries(chat.id);
-    // What this conversation gave in replies it doesn't show, kept apart under none.
-    const elsewhere = chat.id === 'main' && messages.length > 0 ? givenElsewhere(ctx) : null;
-    const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), elsewhere, ...messages.map(message => renderMessage(ctx, message)), ...pending.map(item => outboxRow(ctx, item)));
+    const { earlier, drawn, later } = ctx.chatParts.of(chat.id, messages);
+    // What this conversation gave in replies it doesn't show, kept apart under none: at the chat's own top.
+    const elsewhere = chat.id === 'main' && messages.length > 0 && earlier === 0 ? givenElsewhere(ctx) : null;
+    const lastAnswer = messages.findLastIndex(message => message.role === 'agent');
+    const rows = drawn.map((message, at) => renderMessage(ctx, message, { next: messages[earlier + at + 1], isAnswered: lastAnswer > earlier + at }));
+    const column = h('div', { class: 'chat-column' }, messages.length ? null : historyPlaceholder(ctx), earlier > 0 ? moreMessages(ctx, 'earlier') : null, elsewhere, ...rows, ...(later > 0 ? [moreMessages(ctx, 'later')] : pending.map(item => outboxRow(ctx, item))));
     const stream = h('div', { class: `chat-scroll${messages.length === 0 ? ' has-history-state' : ''}`, 'data-scroll': `chat-${ctx.ui.chatId}`, role: 'log', 'aria-label': 'Conversation', 'aria-live': 'polite', 'aria-busy': history.phase === 'loading' }, column);
     scrolledByKeyboard(stream);
     const connection = connectionBanner(ctx);
@@ -64,20 +67,27 @@ export function renderChat(ctx: AppContext): HTMLElement {
     view.querySelector('.composer-area')?.append(jump);
     return view;
 }
-/** Whether the agent has said anything since the message `id`. */
-export function answered(messages: readonly Pick<Message, 'id' | 'role'>[], id: string): boolean {
-    return messages.slice(messages.findIndex(item => item.id === id) + 1).some(item => item.role === 'agent');
+/** The way to messages further up or down for who doesn't scroll: they're drawn as the owner nears them. */
+function moreMessages(ctx: AppContext, way: 'earlier' | 'later'): HTMLElement {
+    const more = button(`Show ${way} messages`, () => ctx.showMore(way), { id: `chat-${way}`, variant: 'ghost' });
+    more.dataset['focusNext'] = 'main';
+    return h('div', { class: 'chat-more' }, more);
 }
-function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement {
+/** What a message's row says of what came after it: the next message, and whether the agent has said anything since. */
+interface After {
+    readonly next: DeepReadonly<Message> | undefined;
+    readonly isAnswered: boolean;
+}
+function renderMessage(ctx: AppContext, message: DeepReadonly<Message>, after: After): HTMLElement {
     const given = message.kind === 'notice' ? givenFileCard(ctx, message) : null;
     // The owner gave it: it's on their side, as a message of theirs is.
     const user = message.role === 'user' || given !== null;
     const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}`, 'data-message-id': message.id });
+    if (message.id === ctx.ui.shownMessage)
+        root.tabIndex = -1;
     if (message.source)
         root.append(pill(message.source, 'source-pill'));
-    const chatMessages = ctx.state.messages.filter(item => item.chatId === message.chatId);
-    const nextMessage = chatMessages[chatMessages.findIndex(item => item.id === message.id) + 1];
-    if (user && nextMessage?.kind === 'browser')
+    if (user && after.next?.kind === 'browser')
         root.append(h('time', { class: 'browser-message-time' }, message.time));
     if (given !== null)
         root.append(given);
@@ -147,7 +157,7 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
         root.append(reaction);
     }
     // Until the agent answers: the answer says it arrived.
-    if (user && ctx.delivery.receipt(message.id) && !answered(chatMessages, message.id))
+    if (user && ctx.delivery.receipt(message.id) && !after.isAnswered)
         root.append(h('div', { class: 'delivery-status delivery-confirmed', role: 'group', 'aria-label': 'Message sent' }, icon('check', 13), h('span', {}, 'Sent')));
     root.append(messageActions(ctx, message));
     return root;

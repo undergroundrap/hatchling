@@ -388,6 +388,58 @@ class AccessibilityTests(unittest.TestCase):
     def ask(self, scenario, chat='reference'):
         self.page.evaluate('([scenario, chat]) => { window.__app.approvals.port.preview(scenario, chat); window.__app.render(); }', [scenario, chat])
 
+    def test_183_a_long_chat_draws_only_what_is_near_and_holds_its_place(self):
+        # A redraw made every message anew: 3.3 seconds for 1,500 of them (#1407).
+        self.page.evaluate("""() => {
+            const app = window.__app, all = app.adapter.state.messages, one = all.find(message => message.kind === 'text');
+            app.navigate('chat', 'main');
+            for (let at = 0; at < 600; at += 1)
+                all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(8 + at % 40) });
+            app.render();
+        }""")
+        rows = self.page.locator('[data-message-id]')
+        stream = self.page.locator('.chat-scroll')
+        expect(rows).to_have_count(40)
+        self.assertLess(stream.evaluate('box => box.scrollHeight - box.scrollTop - box.clientHeight'), 2)
+        # An old one, reached: up from there and down to the end, what's in sight moves by what was scrolled and by nothing else.
+        self.assertTrue(self.page.evaluate("() => { const row = window.__app.showMessage('long-300'); row?.scrollIntoView({ block: 'center', behavior: 'instant' }); return row !== null; }"))
+        expect(self.page.locator('.jump-to-latest')).to_be_visible()
+        walked = self.page.evaluate("""async () => {
+            const box = () => document.querySelector('.chat-scroll'), all = () => [...document.querySelectorAll('[data-message-id]')];
+            const drawn = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+            let most = 0, worst = 0;
+            const walk = async (way, until) => {
+                for (let step = 0; step < 400 && document.querySelector(until); step += 1) {
+                    const before = box().scrollTop, top = box().getBoundingClientRect().top, row = all().find(item => item.getBoundingClientRect().bottom > top + 200), was = row.getBoundingClientRect().top;
+                    box().scrollTop += way * 700;
+                    const went = box().scrollTop - before;
+                    await drawn();
+                    const now = all().find(item => item.dataset.messageId === row.dataset.messageId);
+                    worst = Math.max(worst, now ? Math.abs(now.getBoundingClientRect().top - was + went) : Infinity);
+                    most = Math.max(most, all().length);
+                }
+            };
+            await drawn();
+            await walk(-1, '#chat-earlier');
+            const first = all()[0].dataset.messageId;
+            await walk(1, '#chat-later');
+            return { most, worst, first, isFirst: first === window.__app.state.messages.find(message => message.chatId === 'main').id, last: all().at(-1).dataset.messageId };
+        }""")
+        self.assertLessEqual(walked['most'], 160)
+        self.assertLess(walked['worst'], 2)
+        self.assertEqual((walked['isFirst'], walked['last']), (True, 'long-599'))
+        # From far up, the way to the latest draws them.
+        self.page.evaluate("() => window.__app.showMessage('long-10').scrollIntoView({ block: 'center', behavior: 'instant' })")
+        self.page.locator('.jump-to-latest').click()
+        self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.scrollHeight - box.scrollTop - box.clientHeight < 2 && !document.querySelector('#chat-later'); }")
+        expect(rows).to_have_count(40)
+        # Without scrolling: a button, that keeps the keyboard.
+        more = self.page.locator('#chat-earlier')
+        more.focus()
+        self.page.keyboard.press('Enter')
+        expect(rows).to_have_count(80)
+        expect(more).to_be_focused()
+
     def test_a_chat_is_answered(self):
         self.open()
         self.page.evaluate("() => { window.__app.navigate('chat', 'main'); document.activeElement.blur(); }")

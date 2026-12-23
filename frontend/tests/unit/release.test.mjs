@@ -44,6 +44,8 @@ test('scripted bubble convention is normalized below the seam with stable ids', 
     assert.equal(snapshot.messages[2].text, '[[break]]literal user text');
     assert.deepEqual(presentationSnapshot(state), snapshot);
     assert.equal(state.messages.length, 2);
+    state.messages[0].text += '[[break]]Third.';
+    assert.deepEqual(presentationSnapshot(state).messages.map(item => item.text), ['First.\n\nKeep this paragraph.', 'Second.', 'Third.', '[[break]]literal user text']);
 });
 test('non-text message kinds cross the adapter without fake text rows', () => {
     const state = createFixtures();

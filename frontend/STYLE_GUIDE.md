@@ -166,6 +166,10 @@ Image watchdogs start when an eager image is requested or a lazy image reaches t
 
 Fast operations are never forced to wait for a skeleton. Non-demo content-operation notices use a 120ms reveal threshold; successful operations settle immediately. Image pulse reveal also has a short delay. No minimum skeleton hold time is imposed.
 
+### A long chat
+
+Only a part of a chat is drawn (#1407): its last 40 messages as it opens, 40 more as the owner nears either end of what's drawn, and never over 160. `src/app/chat-part.ts` owns which, `src/app/chat-place.ts` what stays in sight. So nothing may look a message up in the page alone: `ctx.showMessage(id)` draws the part it's in and returns its row, and the chat's messages are in `ctx.state`, all of them. "Show earlier messages" and "Show later messages" are for the keyboard and a screen reader; scrolling does the same without a press. The end of what's drawn isn't the chat's end while later messages are left out: the way to the latest stays, and new words don't pull the owner down.
+
 ### The chat's working line
 
 While a chat run is working, the line above the composer says the step the run is on and the time since the owner asked: **Asking the model · 45 s**. Live, the step is the broker's word for what kind of thing is being done, in the three words a status title has; until the broker has said, it is **Working on it**. Never show a command, a path, a page or the model's own thinking there, and never a percentage or a bar: nothing knows how long a model will take.

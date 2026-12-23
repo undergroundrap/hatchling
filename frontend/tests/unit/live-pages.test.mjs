@@ -113,6 +113,7 @@ const { WIRE_DEFINITIONS } = await load('adapters/live/protocol/wire');
 const { isUiResponse } = await load('adapters/live/protocol/decode');
 const { LiveAdapter } = await load('adapters/live/adapter');
 const { SAMPLE_WELCOME } = await load('adapters/live/fixtures');
+const { ChatParts } = await import('../../dist/app/app/chat-part.js');
 const { ChatDelivery } = await load('features/chat/delivery');
 const { ApprovalReview } = await load('features/approvals/review');
 /** The words with a link in every form one is written, known by their number. */
@@ -270,8 +271,10 @@ function contextOf(adapter) {
     };
     for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention', 'happenings'])
         ctx[port] = adapter[port];
-    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
+    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'showMore', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
         ctx[nothing] = () => { };
+    ctx.chatParts = new ChatParts(() => true);
+    ctx.showMessage = () => null;
     ctx.delivery = new ChatDelivery(adapter, () => { }, undefined, () => { });
     ctx.approvals = new ApprovalReview(adapter.taskApprovals, () => { }, undefined, () => { });
     ctx.contentLoading = new ContentLoading(() => { });
@@ -352,6 +355,31 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'notifications', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
 });
+test('a long chat has its latest part drawn, and the rows of a redraw don\'t grow with it', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const said = [...adapter.getSnapshot().messages].find(message => message.kind === 'text' && message.role === 'agent');
+    let made = 0;
+    let messages = [];
+    Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), messages }) });
+    const receipt = ctx.delivery.receipt.bind(ctx.delivery);
+    ctx.delivery.receipt = id => { made += 1; return id.startsWith('own-') || receipt(id); };
+    const chat = count => {
+        messages = Array.from({ length: count }, (_, at) => ({ ...said, id: `${at % 2 ? 'said' : 'own'}-${at}`, role: at % 2 ? 'agent' : 'user', chatId: 'main', text: `Words ${at}` }));
+        made = 0;
+        const page = PAGES.chat(ctx);
+        const rows = elements(page).filter(element => element.hasAttribute('data-message-id'));
+        return { rows, made, sent: rows.filter(row => elements(row).some(element => element.getAttribute('aria-label') === 'Message sent')).map(row => row.getAttribute('data-message-id')), more: elements(page).some(element => element.getAttribute('id') === 'chat-earlier') };
+    };
+    const short = chat(39);
+    assert.deepEqual([short.rows.length, short.more], [39, false]);
+    // The last one is the owner's, and nothing was said since.
+    assert.deepEqual(short.sent, ['own-38']);
+    ctx.chatParts = new ChatParts(() => true);
+    const long = chat(1500);
+    assert.deepEqual([long.rows.length, long.more, long.made <= 40, long.rows.at(-1).getAttribute('data-message-id')], [40, true, true, 'said-1499']);
+    assert.deepEqual(long.sent, []);
+});
 test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
     const { adapter } = await live();
     const ctx = contextOf(adapter);
@@ -386,6 +414,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     assert.deepEqual(sent.map(([chatId, text]) => [chatId, text]), [['main', 'Read it']], 'with no file it goes as it did');
     // A file given is on the owner's side of the chat, not the agent's.
     const given = ctx.state.messages.find(message => message.kind === 'notice' && adapter.inbox.given(message.id) !== undefined);
+    ctx.chatParts.reach('main', ctx.state.messages.filter(message => message.chatId === 'main'), given.id);
     const row = elements(PAGES.chat(ctx)).find(element => element.getAttribute('data-message-id') === given.id);
     assert.match(row.getAttribute('class'), /^message-row user /u);
     assert.ok(row.querySelector('.given-in'));

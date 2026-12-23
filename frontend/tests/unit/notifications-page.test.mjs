@@ -77,7 +77,7 @@ function context(more = {}) {
         agentFiles: { refresh: () => { did.push('files'); return Promise.resolve(); } },
         memoryDetails: { of: id => ({ due: given.due.includes(id) }), retry: () => { did.push('memory'); return Promise.resolve(); } },
         happenings: { items: () => given.happened, missing: () => given.missing, read: () => given.read, opened: () => did.push('happenings'), isNew: item => given.news.includes(item.id), shown: () => did.push('shown'), waiting: () => given.waiting },
-        navigate: (route, detail) => did.push(['go', route, ...(detail === undefined ? [] : [detail])]), render: () => did.push('drawn'), openThread: id => did.push(['thread', id]), openBrowser: id => did.push(['browser', id]), run: never('run'), toast: never('toast'),
+        navigate: (route, detail) => did.push(['go', route, ...(detail === undefined ? [] : [detail])]), render: () => did.push('drawn'), openThread: id => did.push(['thread', id]), openBrowser: id => did.push(['browser', id]), showMessage: id => [...there.values()].find(node => node.dataset?.messageId === id) ?? null, run: never('run'), toast: never('toast'),
     };
     return ctx;
 }
