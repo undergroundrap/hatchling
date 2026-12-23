@@ -246,7 +246,7 @@ button[data-tooltip] { position: relative; }
 .search-unsearched { margin: 8px 8px 4px; font-size: calc(12px * var(--ui-scale, 1)); color: var(--context-muted); }
 .search-unsearched:empty { display: none; }
 .search-results:has(+ .search-unsearched:not(:empty)) { max-height: min(406px, calc(100dvh - 292px)); }
-.search-empty { padding: 28px 15px 36px; font-size: calc(14px * var(--ui-scale, 1)); color: var(--context-muted); text-align: center; }
+.search-empty:not(:empty) { padding: 28px 15px 36px; font-size: calc(14px * var(--ui-scale, 1)); color: var(--context-muted); text-align: center; }
 .context-backdrop { display: none; }
 /* Feature pages retain the quieter, more compact header scale from the earlier references. */
 @media (min-width: 1101px) {

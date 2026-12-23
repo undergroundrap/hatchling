@@ -49,6 +49,26 @@ function harness(options = {}) {
     return { delivery, state, calls, accept, emit, port, adapter, saved: () => saved, changes: () => changes, streams: () => streams };
 }
 function cleanup(t, h) { t.after(() => h.delivery.dispose()); return h; }
+test('where a chat’s messages stand is told apart: read, on their way, not here without a connection, or not to be had', t => {
+    const h = cleanup(t, harness());
+    const stands = () => h.delivery.standing('main');
+    assert.equal(stands(), 'read', 'an adapter with nothing to say of it has them all');
+    let caughtUp = false;
+    h.port.caughtUp = () => caughtUp;
+    assert.equal(stands(), 'loading');
+    for (const [kind, standing] of [['reconnecting', 'loading'], ['offline', 'away'], ['locked', 'away'], ['ready', 'loading']]) {
+        h.emit(kind);
+        assert.equal(stands(), standing, kind);
+        assert.equal(h.delivery.history('main').phase, 'ready', 'none of it holds a message back');
+    }
+    caughtUp = true;
+    h.emit('offline');
+    assert.equal(stands(), 'read');
+    for (const [phase, standing] of [['loading', 'loading'], ['error', 'failed']]) {
+        h.emit('ready', { main: { phase, hasCache: false, detail: '' } });
+        assert.equal(stands(), standing);
+    }
+});
 test('offline messages are visible, never dispatched, then delivered exactly once in order', async (t) => {
     const h = cleanup(t, harness({ connection: 'offline' }));
     assert.equal(h.delivery.enqueue('main', 'first', []), true);

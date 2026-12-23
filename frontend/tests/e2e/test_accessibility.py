@@ -160,6 +160,8 @@ STATES = {
     'context panel': "document.querySelector('#window-use-trigger').click();",
     'dialog': "app.dialogs.confirm('Delete this side chat?', 'It goes from this demo.', () => {}, { label: 'Delete chat', danger: true });",
     'search': "app.openSearch();",
+    'search, nothing found': "app.openSearch(); const sought = document.querySelector('#workspace-search'); sought.value = 'no such thing 99z'; sought.dispatchEvent(new Event('input'));",
+    'new schedule': "app.navigate('schedule'); [...document.querySelectorAll('main .button')].find(each => each.textContent.includes('New schedule')).click();",
     'shortcuts': "document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true }));",
     'previews': "app.openScenarios();",
     'activity': "app.openThread('t-weekend');",
@@ -827,13 +829,66 @@ class AccessibilityTests(unittest.TestCase):
                         window.__ask({ id: 'first', times });
                         return [was, at()];
                     }""", times)
-                    self.assertGreater(abs(now[0] - was[0]), 20)
-                    self.assertEqual(now[1:], was[1:])
-                self.assertEqual(self.page.evaluate("() => { const dock = document.querySelector('.task-approval-dock'); return dock.scrollHeight > dock.clientHeight + 4; }"), height == 664)
+                    self.assertGreater(abs(now[0] - was[0]), 20, f'{times} times')
+                    self.assertEqual(now[1:], was[1:], f'{times} times')
                 # So a press right then is one on the answer that was there.
                 self.page.locator('#approval-once-first').click()
                 self.page.wait_for_function('() => window.__answers.length > 0')
                 self.assertEqual(self.page.evaluate('() => window.__answers'), [['first', 'once', None]])
+
+    def test_a_card_read_to_its_end_stays_there_as_its_room_changes(self):
+        """On a phone held sideways its answers come after its words, and a notice that comes or goes changes the room (#1424)."""
+        self.open(844, 390)
+        self.page.evaluate(ASKED)
+        self.page.evaluate("() => window.__ask({ id: 'first', times: 12 })")
+        self.settle()
+        redrawn = """([scenario, top]) => {
+            const was = document.querySelector('.task-approval-dock'), before = was.clientHeight;
+            if (top !== null) was.scrollTop = top;
+            window.__app.adapter.chatSession.preview(scenario, 'reference');
+            window.__app.render();
+            window.__app.frame.flush();
+            const dock = document.querySelector('.task-approval-dock');
+            return [dock !== was, Math.abs(dock.clientHeight - before) > 20, dock.scrollHeight - dock.scrollTop - dock.clientHeight <= 4, dock.scrollTop];
+        }"""
+        left = "() => { const dock = document.querySelector('.task-approval-dock'); return dock.scrollHeight - dock.scrollTop - dock.clientHeight; }"
+        for scenario in ('offline', 'ready', 'offline'):
+            # In the same go as it's drawn, and once it's laid out in the room it has: nothing's shown in between.
+            self.assertEqual(self.page.evaluate(redrawn, [scenario, 9999 if scenario == 'offline' else None])[:3], [True, True, True], scenario)
+            self.page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+            self.assertLessEqual(self.page.evaluate(left), 4, scenario)
+        # Left among its words, that's where it stays.
+        self.assertEqual(self.page.evaluate(redrawn, ['ready', 30])[3], 30)
+
+    def test_the_answers_stand_at_one_place_whether_the_card_fits_or_not(self):
+        """However wide the letters are: it grows a little at a time until there's more of it than room for, and past that, and goes back."""
+        for width, height in ((390, 844), (390, 664), (1280, 720)):
+            with self.subTest(width=width, height=height):
+                self.open(width, height)
+                self.page.evaluate(ASKED)
+                self.page.evaluate("() => window.__ask({ id: 'first', times: 1 })")
+                self.settle()
+                seen = self.page.evaluate("""async () => {
+                    const at = when => { const dock = document.querySelector('.task-approval-dock'), { left, top } = document.querySelector('#approval-once-first').getBoundingClientRect(); return [when, dock.scrollHeight > dock.clientHeight, Math.round(left), Math.round(top), dock.scrollWidth - dock.clientWidth]; };
+                    const seen = [at('first')];
+                    // In the same go as it's drawn, and once it's laid out in the room it has.
+                    const ask = async (times, way) => {
+                        window.__ask({ id: 'first', times });
+                        seen.push(at(`${way} to ${times}, as it's drawn`));
+                        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+                        seen.push(at(`${way} to ${times}, laid out`));
+                    };
+                    let times = 1;
+                    for (let past = 0; past < 3 && times < 60; past += seen.at(-1)[1] ? 1 : 0)
+                        await ask(times += 1, 'grown');
+                    for (const less of [times - 2, times - 3, times - 4, 1])
+                        await ask(less, 'shrunk');
+                    return seen;
+                }""")
+                self.assertEqual([seen[0][1], seen[-1][1], any(each[1] for each in seen)], [False, False, True])
+                # A scroll bar that takes room has it given back as it's laid out, before anything's shown.
+                self.assertEqual([each for each in seen if each[3] != seen[0][3] or 'drawn' not in each[0] and each[2:] != seen[0][2:]], [], seen[0])
+                self.assertEqual(seen[0][4], 0)
 
     def test_a_press_on_what_lies_over_an_answer_never_goes_on_to_the_answer(self):
         place = "sought => { const box = document.querySelector(sought).getBoundingClientRect(); return [box.left + box.width / 2, box.top + box.height / 2]; }"

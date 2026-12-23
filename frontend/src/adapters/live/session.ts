@@ -20,11 +20,17 @@ export class LiveChatSession implements ChatSessionPort {
     readonly #chats: ChatBook;
     readonly #latest: (artifactId: string) => number | undefined;
     readonly #sends = new Map<string, Promise<DeliveryOutcome>>();
+    #wasCaughtUp = false;
     /** `latest` names an artifact's newest revision, which is the one an attachment sends. */
     constructor(client: LiveClient, chats: ChatBook, latest: (artifactId: string) => number | undefined) {
         this.#client = client;
         this.#chats = chats;
         this.#latest = latest;
+        client.subscribe(() => { this.#wasCaughtUp ||= client.caughtUp(); });
+    }
+    /** What came over an earlier connection is here still. */
+    caughtUp(): boolean {
+        return this.#wasCaughtUp;
     }
     /** No history-loading states yet: history arrives as events, after the connection opens. */
     getSnapshot(): ChatSessionSnapshot {

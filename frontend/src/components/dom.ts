@@ -57,6 +57,10 @@ export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLEle
 function scrolledIn(root: HTMLElement): HTMLElement[] {
     return [...root.querySelectorAll<HTMLElement>('[data-scroll]')];
 }
+/** How much of `region` there still is under what's in sight. */
+function below(region: HTMLElement): number { return region.scrollHeight - region.scrollTop - region.clientHeight; }
+/** Whether `region`, scrolled, stands at its end. One that has it all in sight doesn't: nobody took it there. */
+export function isAtEnd(region: HTMLElement): boolean { return region.scrollTop > 0 && below(region) <= 4; }
 /** Whether something is typed in it. */
 function isTextField(element: HTMLElement | null): boolean { return element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement; }
 /** Whether going there would bring up a phone's keyboard, over what the owner was reading. A narrow window with a keyboard of its own is none. */
@@ -87,14 +91,15 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
     // Read in one go, and only what was scrolled is put back: a long chat has a box for each block of code.
-    const scrolls = scrolledIn(root).map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft })).filter(({ top, left }) => top !== 0 || left !== 0);
+    const scrolls = scrolledIn(root).map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft, atEnd: 'keepsEnd' in element.dataset && isAtEnd(element) })).filter(({ top, left }) => top !== 0 || left !== 0);
     root.replaceChildren(...content);
     // The first of each key, as they come.
     const targets = scrolls.length === 0 ? null : new Map(scrolledIn(root).reverse().map((element) => [element.dataset['scroll'], element]));
     for (const saved of scrolls) {
         const target = targets?.get(saved.key);
         if (target) {
-            target.scrollTop = saved.top;
+            // One that asks to be kept at its end is there again, however much longer or shorter it is now.
+            target.scrollTop = saved.atEnd ? target.scrollHeight : saved.top;
             target.scrollLeft = saved.left;
         }
     }

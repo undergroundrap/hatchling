@@ -1,9 +1,10 @@
 import type { AppContext } from '../../app/context.js';
 import { isConnected, listStanding } from '../connection/standing.js';
-import { h, valueOf } from '../../components/dom.js';
+import { h, replacePreservingFocus, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, toggle } from '../../components/ui.js';
 import { attentionSection, attentionUnread, healthPill, isUnreadSaid, schedulerOff } from '../context/schedules.js';
+import { nextRunNote } from './next-run.js';
 import { liveNotifications } from '../notifications/notifications.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
 const KEEPS_RUNNING_SAID = 'Keeps running while Hatchling is paused for your being away.';
@@ -43,7 +44,7 @@ export function renderSchedule(ctx: AppContext): HTMLElement {
     if (unread)
         page.append(unread);
     for (const job of jobs)
-        page.append(h('article', { class: 'job-card', 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), healthPill(job), menu(`Manage ${job.title}`, [...(ctx.state.mode === 'live' ? [] : [{ label: 'Edit schedule', icon: 'edit' as const, action: () => createJob(ctx, job.id) }, { label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
+        page.append(h('article', { class: 'job-card', 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), healthPill(job), menu(`Manage ${job.title}`, [...(ctx.state.mode === 'live' ? [] : [{ label: 'Edit schedule', icon: 'edit' as const, action: () => createJob(ctx, job.id) }, { label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun), nextRunNote(ctx, job.id)))));
     // Beside something that needs the owner, it isn't said that there's none.
     const isNone = listed === 'read' && !jobs.length && !attention;
     if (isNone && ctx.ui.scheduleFilter !== 'all')
@@ -116,11 +117,10 @@ export function createJob(ctx: AppContext, id?: string): void {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const draft = { title: existing?.title ?? '', schedule: existing?.schedule ?? '', source: existing?.source ?? 'GitHub', event: existing?.event ?? 'Pull request opened', date: tomorrow(), time: '09:00', minutes: '15', day: 'mon', cron: '' };
     const body = h('div', { class: 'stack' });
-    const ref = ctx.dialogs.open(existing ? 'Edit schedule' : 'Arrange a useful result', body);
     const render = (): void => {
         const repeats = (): boolean => kind === 'time' ? repeat !== 'once' : recurring;
         const approvalLabel = (): string => repeats() ? (existing ? 'Save and approve this recurrence' : 'Create and approve this recurrence') : (existing ? 'Save one run only' : 'Create one run only');
-        const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), field('What should happen?', 'title', draft.title, { required: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
+        const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), field('What should happen?', 'title', draft.title, { required: true, autofocus: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
         const approval = h('button', { class: 'button primary', type: 'submit' }, approvalLabel());
         if (kind === 'time') {
             const repeatField = selectField('Repeat', 'repeat', REPEATS, repeat);
@@ -174,9 +174,12 @@ export function createJob(ctx: AppContext, id?: string): void {
             else
                 submit();
         });
-        body.replaceChildren(form);
+        // Another repeat is another form: the keyboard stays on what changed it.
+        replacePreservingFocus(body, form);
     };
+    // Its first field is there as it opens, so that's where the keyboard goes.
     render();
+    const ref = ctx.dialogs.open(existing ? 'Edit schedule' : 'Arrange a useful result', body);
 }
 export function renderNotifications(ctx: AppContext): HTMLElement {
     if (ctx.state.mode === 'live')

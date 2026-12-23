@@ -1042,6 +1042,19 @@ test('a request that isn’t offered again is in doubt once all is in, also when
         assert.deepEqual(stands(adapter), { gone: ['pending', undefined] }, 'offered, it’s held');
     }
 });
+test('a chat is empty only once what was kept has come, and stays read when the connection goes', async (t) => {
+    const { pass } = clocks(t);
+    const { transport, adapter } = connected();
+    const read = () => adapter.chatSession.caughtUp();
+    assert.equal(read(), false);
+    await again(transport, adapter);
+    assert.equal(read(), false, 'connected, but not all here');
+    pass(1500);
+    transport.quiet();
+    assert.equal(read(), true);
+    transport.drop();
+    assert.equal(read(), true, 'what came is here still');
+});
 test('what waits is all known once nothing more has come for a moment, whatever the clocks say', async (t) => {
     const { pass, device } = clocks(t);
     const { transport, adapter } = connected();

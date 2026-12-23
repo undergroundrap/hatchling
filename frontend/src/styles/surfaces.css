@@ -47,6 +47,8 @@
 .ideas-page > .page-header:hover .menu, .ideas-page > .page-header:focus-within .menu { opacity: 1; }
 .ideas-intro { font-size: calc(18.5px * var(--ui-scale, 1)); line-height: calc(26px * var(--ui-scale, 1)); letter-spacing: -.35px; margin-bottom: 42px; }
 .ideas-page .idea-row { position: relative; gap: 16px; margin: 0 0 24px; padding: 0; }
+/* What asks for more of them stands as far from the first as they do from each other. */
+.ideas-page > .action-row { margin-bottom: 24px; }
 .idea-pictogram { display: block; flex: 0 0 40px; width: 40px; height: 44px; margin-top: 0; }
 .idea-pictogram svg { width: 40px; height: 44px; }
 .idea-pictogram.large { width: 64px; height: 64px; }

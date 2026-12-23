@@ -18,13 +18,13 @@ export function openSearch(ctx: AppContext): void {
     const list = h('div', { class: 'search-results', id: 'workspace-search-results', role: 'listbox', 'aria-label': 'Search results' });
     const heading = h('h3', { class: 'search-section-label' }, 'Recents');
     const unsearched = h('p', { class: 'search-unsearched', role: 'status' });
-    const body = h('div', { class: 'search-overlay-content' }, h('div', { class: 'search-input-row' }, icon('search', 18), input), heading, list, unsearched, h('p', { class: 'sr-only', id: 'search-instructions' }, 'Use up and down arrows to select a result, Enter to open, and Escape to close.'));
+    const empty = h('p', { class: 'search-empty', role: 'status' });
+    const body = h('div', { class: 'search-overlay-content' }, h('div', { class: 'search-input-row' }, icon('search', 18), input), heading, empty, list, unsearched, h('p', { class: 'sr-only', id: 'search-instructions' }, 'Use up and down arrows to select a result, Enter to open, and Escape to close.'));
     input.setAttribute('aria-describedby', 'search-instructions');
     const ref = ctx.dialogs.open('Search', body, 'search-dialog');
     const hiddenClose = ref.element.querySelector<HTMLButtonElement>('.dialog-header button');
     if (hiddenClose)
         hiddenClose.hidden = true;
-    const empty = h('p', { class: 'search-empty', role: 'status' });
     let results: SearchResult[] = [];
     let selected = 0;
     /** Each result's row by what it's known by, and what the row was drawn from: one that's the same is left as it is. */
@@ -106,7 +106,7 @@ export function openSearch(ctx: AppContext): void {
     /** Finds the results again. `stay`: the owner did nothing, so what they chose stays chosen, and what they look at stays where it is. */
     const render = (stay: boolean): void => {
         const query = input.value.trim();
-        const all = searchWorkspace(ctx.state, query, ctx.ui.recentChatIds, [...givenResults(ctx.agentFiles), ...inboxResults(ctx.inbox)]);
+        const all = searchWorkspace(ctx.state, query, ctx.ui.recentChatIds, [...givenResults(ctx.agentFiles), ...inboxResults(ctx.inbox)], (chatId) => ctx.delivery.standing(chatId));
         const chosen = stay ? results[selected] : undefined;
         const { listed, more } = listedResults(all, chosen);
         const again = chosen ? listed.findIndex((item) => resultKey(item) === resultKey(chosen)) : 0;
@@ -125,10 +125,13 @@ export function openSearch(ctx: AppContext): void {
         }
         rows = next;
         say(heading, query ? 'Results' : 'Recents');
-        say(empty, listed.length ? '' : `No results for “${query}”`);
+        say(empty, listed.length ? '' : query ? `No results for “${query}”` : 'No recent chats.');
         say(unsearched, query ? searchedWords(searchedLists(ctx), { found: listed.length > 0, more }) : '');
         const inList = list.contains(document.activeElement);
-        place(list, listed.length ? [...rows.values()].map(({ row }) => row) : [empty]);
+        place(list, [...rows.values()].map(({ row }) => row));
+        // A list with nothing in it isn't one to go into.
+        list.hidden = listed.length === 0;
+        input.setAttribute('aria-expanded', String(!list.hidden));
         mark();
         // The keyboard is the input's: a row that went with it would leave it nowhere.
         if (inList)

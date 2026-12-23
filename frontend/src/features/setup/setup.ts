@@ -11,6 +11,7 @@ import { connectionBanner } from '../chat/reliability-ui.js';
 import { commandLine, commandRow } from '../settings/live-data.js';
 import { setupFinished, setupProgress, setupReminder, setupSteps, STEP_STATUS, stoppedNote } from '../../session/setup.js';
 import type { SetupStep } from '../../session/setup.js';
+import { withCommands } from '../../components/commands.js';
 const INTRO = 'Run each command in a terminal you opened yourself. Anything secret you type goes there, and never through this app.';
 const RESTARTS = 'Each one restarts Hatchling, so this page goes offline for a moment. The command says what to run next, and the address it gives brings you back, with that step ticked.';
 const INTRO_WINDOWS = 'Each step ticks itself here when it’s done. Anything secret is typed in the window it opens, and never through this app.';
@@ -65,7 +66,7 @@ export function setupNotice(ctx: AppContext): HTMLElement | null {
 }
 export function renderSetup(ctx: AppContext): HTMLElement {
     const page = h('div', { class: 'page setup-page reading-wide', 'data-scroll': 'setup' });
-    const heading = (...notes: readonly string[]): HTMLElement => h('header', { class: 'page-header' }, h('div', { class: 'setup-intro' }, h('h1', {}, 'Set up Hatchling'), ...notes.map(note => h('p', { class: 'muted' }, note))));
+    const heading = (...notes: readonly string[]): HTMLElement => h('header', { class: 'page-header' }, h('div', { class: 'setup-intro' }, h('h1', {}, 'Set up Hatchling'), ...notes.map(note => h('p', { class: 'muted' }, ...withCommands(note)))));
     const banner = connectionBanner(ctx);
     if (banner !== null)
         page.append(banner);

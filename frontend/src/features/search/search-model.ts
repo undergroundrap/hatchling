@@ -1,4 +1,5 @@
 import type { AppState, DeepReadonly, IconName } from '../../protocol/models.js';
+import type { MessagesStanding } from '../chat/delivery.js';
 export interface SearchResult {
     id: string;
     kind: 'chat' | 'artifact' | 'goal' | 'memory' | 'given' | 'inbox';
@@ -7,8 +8,10 @@ export interface SearchResult {
     time: string;
     icon: IconName;
 }
-/** Pure selector: deterministic recents, transcript search, and every workspace result. The Library's `files` are found by name. */
-export function searchWorkspace(state: DeepReadonly<AppState>, input: string, recentIds: readonly string[] = ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], files: readonly SearchResult[] = []): SearchResult[] {
+/** What a chat with no message here says for one, by where its messages stand: that there are none, only once they were read. */
+const NO_MESSAGE: Readonly<Record<MessagesStanding, string>> = { read: 'No messages yet', loading: 'Its messages are still loading', away: 'Its messages aren’t here yet', failed: 'Its messages couldn’t be read' };
+/** Pure selector: deterministic recents, transcript search, and every workspace result. The Library's `files` are found by name, and `standing` says where a chat's messages stand. */
+export function searchWorkspace(state: DeepReadonly<AppState>, input: string, recentIds: readonly string[] = ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], files: readonly SearchResult[] = [], standing: (chatId: string) => MessagesStanding = () => 'read'): SearchResult[] {
     const query = input.trim().toLocaleLowerCase();
     const results: SearchResult[] = [];
     const chats = query ? state.chats.filter((chat) => !chat.archived) : recentIds.flatMap((id) => state.chats.filter((chat) => chat.id === id && !chat.archived));
@@ -19,7 +22,7 @@ export function searchWorkspace(state: DeepReadonly<AppState>, input: string, re
         const message = query && !titleMatch ? messages.findLast((item) => 'text' in item && item.text.toLocaleLowerCase().includes(query)) : messages.findLast((item) => item.kind === 'text') ?? messages.at(-1);
         if (query && !titleMatch && !message)
             continue;
-        results.push({ id: chat.id, kind: 'chat', title, preview: message && 'text' in message ? message.text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ') : 'No messages yet', time: message?.time ?? '', icon: 'chat' });
+        results.push({ id: chat.id, kind: 'chat', title, preview: message && 'text' in message ? message.text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ') : NO_MESSAGE[standing(chat.id)], time: message?.time ?? '', icon: 'chat' });
     }
     if (!query)
         return results;

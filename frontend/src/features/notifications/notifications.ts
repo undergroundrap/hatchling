@@ -15,6 +15,7 @@ import { postId } from '../feed/feed.js';
 import { entryId } from '../memory/note.js';
 import { lead, needsNotRead, needsYou, readNeeds } from './needs.js';
 import type { Need } from './needs.js';
+import { withCommands } from '../../components/commands.js';
 /** How many of what happened are shown at first, and how many more each time. */
 export const MANY = 40;
 const NEEDS_ID = 'notifications-needs';
@@ -71,7 +72,7 @@ function line(ctx: AppContext, at: {
     readonly next: string;
 }, open: () => void): HTMLElement {
     const words = (text: string): HTMLElement => h('bdi', { dir: 'auto' }, revealedRun(text));
-    const row = h('button', { type: 'button', class: 'notification-line', id: at.id, 'data-focus-next': at.next }, h('span', { class: 'row-icon' }, icon(at.picture, 20)), h('span', { class: 'notification-words' }, h('strong', {}, words(at.title)), h('span', { class: 'notification-detail' }, words(at.detail)), at.when === '' ? null : h('span', { class: 'notification-when' }, at.when)), at.isNew ? pill('New', 'attention') : null, icon('chevron', 14));
+    const row = h('button', { type: 'button', class: 'notification-line', id: at.id, 'data-focus-next': at.next }, h('span', { class: 'row-icon' }, icon(at.picture, 20)), h('span', { class: 'notification-words' }, h('strong', {}, words(at.title)), h('span', { class: 'notification-detail' }, h('bdi', { dir: 'auto' }, ...withCommands(at.detail, revealedRun))), at.when === '' ? null : h('span', { class: 'notification-when' }, at.when)), at.isNew ? pill('New', 'attention') : null, icon('chevron', 14));
     row.addEventListener('click', () => {
         open();
         if (ctx.ui.route !== 'notifications')
