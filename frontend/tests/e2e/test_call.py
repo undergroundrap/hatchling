@@ -33,12 +33,45 @@ DOCUMENT = """() => {
     window.__app.dock.open('A document', body, '', undefined, { expanded: true });
 }"""
 
-# How far the chat is from its end, once what was asked of the page is painted.
+# How far the chat is from its end, as the next frame is painted: read in that frame, once it's laid out and the app has
+# looked at it, which it does first, by an observer made before this one. Read after the frame, a page that slides may be
+# laid out a step further than any frame it's painted in, before the app can look (#1438).
 LEFT = """async () => {
-    await new Promise(requestAnimationFrame);
-    await new Promise(done => { const later = new MessageChannel(); later.port1.onmessage = done; later.port2.postMessage(0); });
-    const chat = document.querySelector('.chat-scroll');
-    return Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight);
+    const corner = document.createElement('i');
+    corner.style.cssText = 'position: fixed; width: 1px; height: 1px';
+    document.body.append(corner);
+    const left = await new Promise(done => new ResizeObserver((_, watching) => {
+        watching.disconnect();
+        const chat = document.querySelector('.chat-scroll');
+        done(Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight));
+    }).observe(corner));
+    corner.remove();
+    return left;
+}"""
+# Asks `change` of a page that's behind: after each frame it's busy for as long as two, and then laid out before the next. Says
+# how far the chat was from its end at most, in the frames that were painted and as read between them, and how wide it was.
+BEHIND = """async change => {
+    const look = () => { const chat = document.querySelector('.chat-scroll'); return { left: Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight), width: chat.clientWidth }; };
+    const task = () => new Promise(done => { const later = new MessageChannel(); later.port1.onmessage = done; later.port2.postMessage(0); });
+    const corner = document.createElement('i'), painted = [], between = [];
+    corner.style.cssText = 'position: fixed; width: 1px; height: 1px';
+    document.body.append(corner);
+    // Made after the app's own, so it's told after the app has looked, in the same frame.
+    const watching = new ResizeObserver(() => { painted.push(look()); });
+    watching.observe(corner);
+    (0, eval)(`(${change})`)();
+    for (const until = performance.now() + 700; performance.now() < until;) {
+        await new Promise(requestAnimationFrame);
+        corner.style.width = corner.style.width === '1px' ? '2px' : '1px';
+        await task();
+        for (const free = performance.now() + 33; performance.now() < free;);
+        await task();
+        between.push(look());
+    }
+    watching.disconnect();
+    corner.remove();
+    const most = all => Math.max(...all.map(({ left }) => left));
+    return { painted: most(painted), between: most(between), widths: new Set(painted.map(({ width }) => width)).size };
 }"""
 # The agent says something more.
 SAY = """words => {
@@ -491,6 +524,48 @@ class CallTests(unittest.TestCase):
         self.open('no-preference')
         self.follows(drawn_again=True, slides=True)
         self.follows(drawn_again=False, slides=True)
+
+    def test_and_on_a_page_that_is_behind(self):
+        self.context.close()
+        self.open('no-preference')
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        self.page.evaluate("() => { window.__app.adapter.call.current = () => ({ kind: 'none' }); window.__app.render(); }")
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        for turn in range(2):
+            for change in (DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()'):
+                said = self.page.evaluate(BEHIND, change)
+                self.assertLessEqual(said['painted'], 1, (turn, change, said))
+                self.assertGreater(said['widths'], 1, 'its width never changed')
+                # It still follows: what it says next is in sight.
+                self.page.evaluate(SAY, f'And the answer, {turn}. ' + 'word ' * 90)
+                self.assertLessEqual(self.page.evaluate(LEFT), 1, (turn, change))
+
+    def test_a_chat_the_browser_moved_is_not_taken_for_the_owner_as_the_draft_grows(self):
+        self.page.set_viewport_size({'width': 1400, 'height': 800})
+        for turn in range(12):
+            self.page.evaluate(SAY, f'{turn}: ' + 'words to fill a line or two of the chat ' * 8)
+        for lines, up in ((6, 0), (1, 0), (6, 300)):
+            self.page.locator('.chat-scroll').evaluate('(node, up) => { node.scrollTop = node.scrollHeight; node.scrollTop -= up; }', up)
+            self.assertEqual(self.page.evaluate(LEFT), up)
+            # There's more room, so less to scroll, and the browser puts the chat at its new end. Before the app can look, a draft takes room again.
+            moved = self.page.evaluate("""lines => {
+                const chat = document.querySelector('.chat-scroll'), draft = document.querySelector('#message-input'), before = chat.scrollTop;
+                chat.style.marginBottom = '-60px';
+                const moved = before - chat.scrollTop;
+                draft.value = 'a line\\n'.repeat(lines - 1) + 'a line';
+                draft.dispatchEvent(new Event('input', { bubbles: true }));
+                return moved;
+            }""", lines)
+            self.assertEqual(moved, 0 if up else 60)
+            if not up:
+                self.assertLessEqual(self.page.evaluate(LEFT), 1, lines)
+            self.page.locator('.chat-scroll').evaluate("node => { node.style.marginBottom = ''; }")
+            self.page.locator('#message-input').fill('')
+            if not up:
+                self.assertLessEqual(self.page.evaluate(LEFT), 1, lines)
+            self.page.evaluate(SAY, f'And another, {lines} {up}.')
+            (self.assertGreater if up else self.assertLessEqual)(self.page.evaluate(LEFT), 250 if up else 1, (lines, up))
 
     def follows(self, drawn_again, slides=False):
         note = "kind => { window.__app.adapter.call.current = () => kind === 'none' ? { kind } : { kind, phase: 'microphone', muted: false, unsent: null }; window.__app.render(); }"
