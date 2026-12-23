@@ -323,7 +323,7 @@ impl Quick {
                 ));
             } else if let (None, Tried::Hidden(name)) = (&last, &script.tried) {
                 last = Some(format!(
-                    "{name} ended with exit 0, but that doesn't show how the part that tried it ended: run that part alone."
+                    "{name} ended with exit 0, but it isn't clear from that line how the part that tried it ended: run that part alone."
                 ));
             }
         }
@@ -1045,7 +1045,7 @@ mod tests {
     /// (#829).
     #[test]
     fn a_hidden_end_is_no_good_end() {
-        let hides = "exit 0, but that doesn't show how the part that tried it ended";
+        let hides = "exit 0, but it isn't clear from that line how the part that tried it ended";
         for (line, well) in [
             ("python3 sim.py | tail -5", false),
             ("python3 sim.py; echo done", false),

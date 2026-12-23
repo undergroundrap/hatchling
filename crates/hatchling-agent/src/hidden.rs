@@ -142,6 +142,11 @@ const JUST_SAY: [&str; 8] = [
     ":", "date", "echo", "exit 0", "printf", "sleep", "true", "wait",
 ];
 
+/// Programs that only make ready for what comes next.
+const SETS_UP: [&str; 10] = [
+    ".", "cd", "export", "ls", "mkdir", "rm", "set", "source", "touch", "unset",
+];
+
 /// The options of `make` whose value is a word of its own.
 const MAKE_TAKES: [&str; 5] = ["-C", "-I", "-W", "-f", "-o"];
 
@@ -279,6 +284,8 @@ struct Line {
     code: Option<Vec<String>>,
     /// Whether `set -e` holds anywhere in it.
     errexit: bool,
+    /// Whether another shell's line gives it to a shell.
+    inner: bool,
 }
 
 /// A command and what stands after it.
@@ -362,7 +369,11 @@ impl Line {
     /// one puts its own codes in first.
     fn inner(line: &str, set: Set) -> Option<Self> {
         let codes = line.contains("$?") || line.contains("PIPESTATUS");
-        Self::new(line, set).filter(|_| !codes)
+        let line = Self::new(line, set).filter(|_| !codes)?;
+        Some(Self {
+            inner: true,
+            ..line
+        })
     }
 
     /// Adds the commands of `list`, which `&&` and the like join, whose code
@@ -726,6 +737,10 @@ pub(crate) fn hides_tests(argv: &[String], pipes: bool) -> Option<String> {
     if line.errexit || given.contains("PIPESTATUS") || printed < given.matches("$?").count() {
         return None;
     }
+    // `a=$(./gen.sh) && pytest`: what runs inside may fail too.
+    if given.contains("$(") || given.contains('`') {
+        return None;
+    }
     let checks = |part: &Part| check(&part.words, |_| false);
     let runs = |part: &Part| program(&part.words).filter(|_| !is_idle(&part.words));
     let has_checks = line.parts.iter().any(|part| checks(part).is_some());
@@ -733,7 +748,13 @@ pub(crate) fn hides_tests(argv: &[String], pipes: bool) -> Option<String> {
         if has_checks { checks(part) } else { runs(part) }
     };
     let at = line.parts.iter().position(|part| named(part).is_some())?;
-    let (_, after) = line.parts.split_at(at);
+    let (before, after) = line.parts.split_at(at);
+    // What else runs before the tests may end the line badly itself.
+    let sets_up =
+        |part: &Part| SETS_UP.contains(&first(&part.words)) || just_says(&part.words, &[]);
+    if !before.iter().all(sets_up) {
+        return None;
+    }
     let kept = keeps(after);
     // What comes later may judge by what the tests left behind.
     let fails_never = |(place, part): (usize, &Part)| {
@@ -944,13 +965,15 @@ fn told(argv: &[String], wrote: impl Fn(&str) -> bool) -> Option<Told> {
     let passes_on = PASS_ON
         .iter()
         .any(|name| last.as_deref() == Some(&format!("`{name}`")));
-    let or = if all(How::Piped) && passes_on {
+    let or = if all(How::Piped) && passes_on && !line.inner {
         ", or the line with `bash -o pipefail -c`"
     } else {
         ""
     };
     let instead = if all(How::Forgiven) {
         "without the `||`"
+    } else if all(How::Beside) {
+        "without the `&`"
     } else if *from == 0 {
         "alone"
     } else if one {
@@ -1038,11 +1061,12 @@ mod tests {
         let who = "`pytest`";
         let either = "that alone, or the line with `bash -o pipefail -c`";
         let pipe = &is("Exit 0 is `tail`'s", who, either);
+        let tail = &is("Exit 0 is `tail`'s", who, "that alone");
         let echo = &is("Exit 0 is `echo`'s", who, "that alone");
         let whose = "The `||` after `pytest` would hide a failure";
         let or = &is(whose, who, "that without the `||`");
         let whose = "Exit 0 says nothing of what `&` left to run beside the rest";
-        let beside = &is(whose, who, "that alone");
+        let beside = &is(whose, who, "that without the `&`");
         for (line, told) in [
             ("pytest | tail -20", pipe),
             ("cd a && CI=1 timeout 60 pytest -q 2>&1 | tail", pipe),
@@ -1060,18 +1084,22 @@ mod tests {
             ("pytest || :", or),
             ("pytest || exit 0", or),
             ("pytest | tail; exit $?", pipe),
-            ("timeout 60 bash -c \"pytest | tail\"", pipe),
+            // `pipefail` of the outer shell is no help in another.
+            ("timeout 60 bash -c \"pytest | tail\"", tail),
+            ("bash -lc 'cd a && pytest 2>&1 | tail -3'", tail),
             ("pytest || false; echo done", echo),
             ("pytest &> o", beside),
             ("set -e; pytest || true; ls", or),
             ("pytest &", beside),
             ("pytest & sleep 5; cat log", beside),
             ("pytest & wait", beside),
+            ("cd a && pytest > log 2>&1 &", beside),
             ("mypy . || true; mypy b", &or.replace("pytest", "mypy")),
             ("pytest a & pytest b", beside),
         ] {
             // It may need what comes before it.
-            let set_up = line.starts_with("cd ") || line.starts_with("set ");
+            let set_up = ["cd ", "set ", "bash -lc 'cd "];
+            let set_up = set_up.iter().any(|start| line.starts_with(start));
             let how = if set_up {
                 "last, with no pipe"
             } else {
@@ -1448,7 +1476,6 @@ mod tests {
             ("pytest | tail", false, Some("pytest")),
             ("python3 a.py; echo done", true, Some("python3")),
             ("pytest; exit 0", true, Some("pytest")),
-            ("node a.js; pytest; echo done", true, Some("pytest")),
             // The last step may judge what it printed.
             ("pytest; node a.js", true, None),
             ("pytest > log; grep -q passed log", true, None),
@@ -1511,6 +1538,39 @@ mod tests {
             assert_eq!(found.as_deref(), name, "{line}");
         }
         assert_eq!(hides_tests(&[String::from("pytest")], false), None);
+    }
+
+    /// A step before the tests that may fail by itself can show a mistake.
+    /// One that only makes ready doesn't.
+    #[test]
+    fn what_may_fail_before_the_tests_is_no_refusal() {
+        for (line, name) in [
+            ("python3 gen.py && pytest -q > log 2>&1; tail -3 log", None),
+            ("./build.sh && pytest > log; cat log", None),
+            ("python3 gen.py || exit 1; pytest -q; echo done", None),
+            ("node a.js; pytest; echo done", None),
+            ("A=$(./gen.sh) && pytest > log; tail log", None),
+            ("A=`./gen.sh` && pytest > log; tail log", None),
+            ("diff a b && pytest > log; tail log", None),
+            ("make && pytest > log; tail log", None),
+            (
+                "cd a && . ./env.sh && pytest > log; tail log",
+                Some("pytest"),
+            ),
+            ("source a/bin/activate; pytest; echo done", Some("pytest")),
+            (
+                "export N=1; set -x; mkdir -p o; pytest; echo a",
+                Some("pytest"),
+            ),
+            (
+                "rm -f log; echo go; N=1 pytest > log; tail log",
+                Some("pytest"),
+            ),
+            ("cd a; python3 a.py; echo done", Some("python3")),
+        ] {
+            let found = hides_tests(&shell(line), true);
+            assert_eq!(found.as_deref(), name, "{line}");
+        }
     }
 
     /// A line longer than is read isn't followed. What it writes to a file
