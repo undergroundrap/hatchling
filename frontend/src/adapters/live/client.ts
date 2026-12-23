@@ -319,10 +319,7 @@ export class LiveClient {
             this.#grants = handshake.grants;
             this.#ledger.welcomed(handshake.keptTo);
             this.#keptTo = handshake.keptTo ?? -1;
-            this.#late = this.#transport.wait(() => {
-                this.#allIn();
-                this.#notify();
-            }, LATE_MS);
+            this.#awaitRest();
             const after = this.#ledger.reconnected();
             // What was missed is asked for first: who hears that it's open asks after that.
             this.#follow(after);
@@ -332,6 +329,8 @@ export class LiveClient {
         }
         switch (response.type) {
             case 'event': {
+                if (!this.#isCaughtUp)
+                    this.#awaitRest();
                 const isOther = this.#ledger.heard(response);
                 const mark = this.#ledger.afterSeq();
                 if (mark !== null && response.seq <= mark) {
@@ -380,6 +379,18 @@ export class LiveClient {
             return false;
         this.#allIn();
         return true;
+    }
+    /**
+     * Waits for the rest of what was kept, from the last of it to come: a long
+     * one takes a slow device a while. It ends, as whatever comes after the
+     * newest that was kept says that's in.
+     */
+    #awaitRest(): void {
+        this.#late();
+        this.#late = this.#transport.wait(() => {
+            this.#allIn();
+            this.#notify();
+        }, LATE_MS);
     }
     #allIn(): void {
         this.#late();
