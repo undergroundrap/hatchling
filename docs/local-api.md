@@ -102,7 +102,7 @@ Beside the main chat, `local`, the owner can keep up to 32 more, each a conversa
   - `{"op": "list"}` is `listed` with the `chats` in the order they were opened, each its `chat_id`, `title` and `opened_at`. The main chat isn't in it: it's always there;
   - `{"op": "open", "title": "Taxes"}` is `opened` with the new `chat`. A title is one line of 1 to 60 characters, and only the owner's to read: no run is given it, and it isn't on the stream;
   - `{"op": "rename", "chat_id": "chat-…", "title": "…"}` is `renamed` with the `chat`;
-  - `{"op": "delete", "chat_id": "chat-…"}` is `deleted`. Its run stops, messages waiting in it are dropped, what it asked for and wasn't answered is withdrawn, and its conversation and its runs' [traces](model-trace.md) are removed once its run has ended. What can't be removed then is tried again each time Hatchling starts. Some things [stay](#what-stays-of-a-deleted-chat);
+  - `{"op": "delete", "chat_id": "chat-…"}` is `deleted`. Its run stops, messages waiting in it are dropped, what it asked for and wasn't answered is withdrawn, and its conversation and its runs' [traces](model-trace.md) are removed once its run has ended. What it asked to remember or forget and still waits on the Memory page goes too. What can't be removed then is tried again each time Hatchling starts. Some things [stay](#what-stays-of-a-deleted-chat);
   - what isn't done is `refused`: a `reason` (`title`, `full`, `unknown`, `main_chat`, `unreadable`, `off` or `failed`) and `said`, the same in plain words. Then nothing changed.
 - **A message goes to the chat it names.** `send_message`, `keep_going`, `stop_run` and `new_conversation` take a side chat's `chat_id` as they take `local`. A chat that isn't there any more is `no_such_chat`, so a message meant for it never lands in another; an id no chat can have is `bad_request`. While the list can't be read, a side chat's id is refused `unavailable`: whether it's there isn't known, so an app keeps it, and what was being written in it.
 - **One chat run at a time, for all chats:** the oldest message first, whichever chat it's in. A side chat whose message waits is told `agent_status` `working` with `waits_for`, the chat whose run it waits for, and again without it once its own run starts. The main chat waits the same way.
@@ -117,10 +117,15 @@ Beside the main chat, `local`, the owner can keep up to 32 more, each a conversa
 Deleting a chat removes its conversation, not everything that came of it. These stay, each until the owner removes it or it's the oldest where only so many are kept:
 
 - **The approvals the owner answered in it,** in the decisions file, each with the card as it was shown and its words. That file [isn't sealed](your-security.md#what-it-cant-do).
-- **What Hatchling remembered,** as memory is one for all chats, and an idea the owner kept for later from it.
+- **What Hatchling remembered,** as memory is one for all chats, and an idea the owner kept for later from it. What it asked to remember or forget and still waits on the Memory page goes with the chat: nothing was agreed to.
 - **Schedules asked for in it,** each with its task, and with the chat's name to say above its answers.
 - **Files the agent made or changed** in its own computer.
 - **A line for each of its runs in the activity log,** with the chat's id, never its name or what was said.
+- **The addresses its runs opened under a site grant that stands,** in the log of what such grants covered (`list_covered`, the newest 1,000). The agent wrote them, so they may hold words of the chat.
+- **What its schedules' own runs sent their models,** in their [traces](model-trace.md), for up to seven days as any run's. They ran for the schedule, not in the chat.
+- **Messages the output gate held back or changed,** as they were, sealed, where the operator turned that on (`HATCHLING_REDACTION_KEEP_RAW`).
+
+What goes is removed once the chat's run has ended. Where the broker runs no chat, as with no model set for it, that's when Hatchling next starts.
 
 A backup made before still has the chat, and restoring it brings the chat back.
 

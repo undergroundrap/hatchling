@@ -304,6 +304,6 @@ fn off_is_off_and_an_unreadable_store_fails() {
     kept(&traces, "run-a", 1000, 1, "ask", "");
     let other = MasterKey::generate().unwrap();
     assert_eq!(handle(&config, &other, &RunsOp::List), RunsResult::Failed);
-    config.scheduler.trace = std::path::PathBuf::new();
+    config.scheduler.trace = PathBuf::new();
     assert_eq!(handle(&config, &key, &RunsOp::List), RunsResult::Off);
 }

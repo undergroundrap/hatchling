@@ -134,6 +134,24 @@ impl Store {
     /// forwarded it (WO-060).
     pub const TRACE: Self = Self("trace");
 
+    /// Every store there is.
+    pub const ALL: [Self; 14] = [
+        Self::SECRETS,
+        Self::SCHEDULES,
+        Self::ARTIFACTS,
+        Self::SPACES,
+        Self::REDACTIONS,
+        Self::SITES,
+        Self::PROFILES,
+        Self::CREDENTIALS,
+        Self::CONVERSATION,
+        Self::LIBRARY,
+        Self::SKILLS,
+        Self::MEMORY,
+        Self::GOALS,
+        Self::TRACE,
+    ];
+
     /// The store's label.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -143,24 +161,7 @@ impl Store {
     /// The store `label` names, if it names one.
     #[must_use]
     pub fn from_label(label: &str) -> Option<Self> {
-        [
-            Self::SECRETS,
-            Self::SCHEDULES,
-            Self::ARTIFACTS,
-            Self::SPACES,
-            Self::REDACTIONS,
-            Self::SITES,
-            Self::PROFILES,
-            Self::CREDENTIALS,
-            Self::CONVERSATION,
-            Self::LIBRARY,
-            Self::SKILLS,
-            Self::MEMORY,
-            Self::GOALS,
-            Self::TRACE,
-        ]
-        .into_iter()
-        .find(|store| store.0 == label)
+        Self::ALL.into_iter().find(|store| store.0 == label)
     }
 
     /// The associated data an envelope of `name` in this store carries.

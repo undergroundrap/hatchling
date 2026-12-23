@@ -29,6 +29,10 @@ use super::{
 use crate::Config;
 use crate::schedule_ops::SealedScheduleStore;
 
+/// What the owner is told in the main chat when what a deleted chat's runs
+/// sent to their models couldn't all be removed (#1427).
+pub const TRACES_STAYED: &str = "The chat you deleted is gone, but some of what its runs' models were sent may still be on this computer. Hatchling tries again when it next starts, and its log says why.";
+
 /// The most side chats there are, one being removed among them.
 pub const MOST: usize = 32;
 
@@ -252,7 +256,8 @@ impl<'k> SideChats<'k> {
         chats.tell_doctor();
         for chat in listed {
             if chat.going {
-                chats.finish(&chat.id);
+                // Said when it was deleted, and logged each time since.
+                let _stay = chats.let_go(&chat.id);
             } else if let Some(store) = chats.store() {
                 let start = AtStart::read(&store.in_chat(Some(chat.id.clone())), config);
                 chats.serve(chat.id, start);
@@ -440,21 +445,39 @@ impl<'k> SideChats<'k> {
         crate::schedule_ops::hold_asked_by_each(&self.config.scheduler, self.keys, &stopped);
     }
 
-    /// Lets go of the side chat `id`, marked to go, with no run of its going:
-    /// its entries, its runs' traces, and its line in the list last. What was
-    /// scheduled in it goes on, and names it as it answers in the main chat.
-    /// One that can't all go keeps its line, and is served no more: the next
-    /// start does the rest.
+    /// Lets go of the side chat `id`, marked to go, with no run of its going
+    /// ([`Self::let_go`]). The owner is told when its runs' traces didn't all
+    /// go.
     pub fn finish(&self, id: &str) {
+        if self.let_go(id) {
+            crate::approval_board::board(self.config).tell_owner(TRACES_STAYED);
+        }
+    }
+
+    /// Removes what there is of the side chat `id`: its entries, the memories
+    /// it asked to keep or forget that still wait for the owner, its runs'
+    /// traces, and its line in the list last. What was scheduled in it goes
+    /// on, and names it as it answers in the main chat. One that can't all go
+    /// keeps its line, and is served no more: the next start does the rest.
+    /// Whether some of its runs' traces stay.
+    fn let_go(&self, id: &str) -> bool {
+        let mut traces_stay = false;
         let gone = self.listed().and_then(|store| {
             let listed = store.side_chats()?;
             if let Some(chat) = listed.iter().find(|chat| chat.id == id) {
                 self.name_in_schedules(chat);
             }
-            self.store_of(id)?.remove_side_chat()?;
-            if let Some(traces) = crate::trace_store::TraceStore::kept(self.config, self.keys) {
-                traces.forget_chat_before(id, i64::MAX)?;
-            }
+            // Each is tried, whatever became of the others.
+            let entries = self
+                .store_of(id)
+                .and_then(|store| Ok(store.remove_side_chat()?));
+            let scheduler = &self.config.scheduler;
+            let waiting = crate::review_queue::let_go_of_chat(scheduler, self.keys, id);
+            let traces = crate::trace_store::forget_chat(self.config, self.keys, id, i64::MAX);
+            traces_stay = traces.is_err();
+            entries?;
+            waiting.map_err(|error| error.to_string())?;
+            traces?;
             store.change_list(|chats| {
                 chats.retain(|chat| chat.id != id);
                 Ok(())
@@ -467,6 +490,7 @@ impl<'k> SideChats<'k> {
             );
         }
         self.held().retain(|side| side.id != id);
+        traces_stay
     }
 
     /// Keeps on each schedule asked for in `chat`, which is going, what the

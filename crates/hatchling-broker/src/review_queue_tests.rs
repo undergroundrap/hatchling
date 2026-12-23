@@ -458,3 +458,73 @@ fn only_a_rejected_forget_is_recorded() {
     decide(&scheduler, &key, &no, false, at(T0)).unwrap();
     assert!(rejected("k-no"));
 }
+
+/// Of a chat that's deleted, what it asked to be remembered or forgotten goes
+/// while it waits, and nothing else does: not what the owner decided, nor
+/// another chat's, nor a run's, nor another kind that cites the same chat. No
+/// entry of what went is left, nor of one a stop had half removed.
+#[test]
+fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
+    use ReviewKind::{Forget, Remember, Unresolved};
+    let (root, scheduler) = store("chat-goes");
+    let key = MasterKey::generate().unwrap();
+    let asked_of = std::cell::Cell::new(0);
+    let asks = |kind, cited: &[&str]| {
+        let cited: Vec<String> = cited.iter().map(|one| (*one).to_owned()).collect();
+        let asked = Proposal {
+            kind,
+            ..proposal("tea", &cited)
+        };
+        // Each of a memory of its own.
+        asked_of.set(asked_of.get() + 1);
+        let detail = serde_json::json!({ "id": format!("m{}", asked_of.get()), "content": "tea" });
+        queued(propose_with(&scheduler, &key, &asked, Some(&detail), at(T0)).unwrap())
+    };
+    let in_a = ["run:r", "chat:a"];
+    let (kept, forgets) = (asks(Remember, &in_a), asks(Forget, &in_a));
+    let half = asks(Remember, &in_a);
+    let stays = [
+        asks(Unresolved, &in_a),
+        asks(Remember, &["run:r", "chat:b"]),
+        asks(Forget, &["run:r"]),
+        asks(Remember, &["chat:ab"]),
+        asks(Remember, &in_a),
+        asks(Forget, &in_a),
+    ];
+    let [.., yes, no] = &stays;
+    for (id, approve) in [(yes, true), (no, false)] {
+        let decided = decide(&scheduler, &key, id, approve, at(T0 + 1)).unwrap();
+        assert!(matches!(decided, ReviewResult::Decided { .. }));
+    }
+    let files = || -> Vec<String> {
+        std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let half_file = files()
+        .into_iter()
+        .find(|name| name.contains(&half) && !name.contains("detail"));
+    std::fs::remove_file(root.0.join(half_file.unwrap())).unwrap();
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    let ids: Vec<String> = list(&scheduler, &key)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|item| item.item_id)
+        .collect();
+    assert_eq!(ids, stays);
+    for gone in [&kept, &forgets, &half] {
+        assert!(files().iter().all(|name| !name.contains(gone.as_str())));
+        assert_eq!(detail(&scheduler, &key, gone).unwrap(), None);
+    }
+    for id in &stays {
+        assert!(detail(&scheduler, &key, id).unwrap().is_some());
+    }
+    let index: Vec<String> = read_json(&vault(&scheduler, &key).unwrap(), INDEX)
+        .unwrap()
+        .unwrap();
+    assert_eq!(index, stays);
+    // With scheduling off there's no page, and none is made.
+    let_go_of_chat(&SchedulerConfig::disabled(), &key, "a").unwrap();
+}

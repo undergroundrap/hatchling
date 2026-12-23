@@ -549,28 +549,147 @@ fn a_call_past_the_bound_has_no_bodies() {
     );
 }
 
-/// With tracing off, there is no store to keep a run in or to read. What was
-/// kept before it was turned off can still be forgotten.
-#[test]
-fn with_tracing_off_there_is_no_store() {
-    let (mut config, scratch, key) = store("off");
+/// A broker with tracing off since, and a folder with a run in it from when
+/// it was on.
+fn turned_off(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey, PathBuf) {
+    let (mut config, scratch, key) = store(&format!("left-{name}"));
     config.scheduler.root = scratch.0.join("schedules");
+    let left = scratch.0.join("schedules.trace");
+    config.scheduler.trace.clone_from(&left);
     let on = TraceStore::of(&config, &key).unwrap();
     on.keep("run-a", Some("local"), 1, recorded(&[("ask", None)], 1), 1)
         .unwrap();
     config.scheduler.trace = PathBuf::new();
-    assert!(TraceStore::of(&config, &key).is_none());
-    let left = TraceStore::kept(&config, &key).unwrap();
-    assert_eq!(left.forget_chat_before("local", 2).unwrap(), 1);
-    config.scheduler.root = scratch.0.join("elsewhere");
-    assert!(TraceStore::kept(&config, &key).is_none());
+    (config, scratch, key, left)
 }
 
-/// The trace store is reached from three places alone: the session's end,
-/// which never reads one, the owner's local API, and a side chat's end, which
-/// lets go of its runs' (WO-078). No session op a cell sends can read one
-/// (WO-060's threat model). A new caller fails this until it's reviewed and
-/// added.
+/// With tracing off, there is no store to keep a run in or to read, and what
+/// was kept before it was turned off goes: as the broker starts, and with a
+/// chat's own if any is still there. With tracing on, it stays.
+#[test]
+fn with_tracing_off_there_is_no_store_and_none_is_left() {
+    let (mut config, _scratch, key, left) = turned_off("off");
+    assert!(TraceStore::of(&config, &key).is_none());
+    let was = std::mem::replace(&mut config.scheduler.trace, left.clone());
+    assert_eq!(remove_left(&config), Ok(()));
+    remove_left_at_start(&config);
+    assert_eq!(still_left(&config), None);
+    assert_eq!(names(&TraceStore::of(&config, &key).unwrap()).len(), 1);
+    config.scheduler.trace = was;
+    assert_eq!(still_left(&config), Some(left.clone()));
+    remove_left_at_start(&config);
+    assert!(!left.exists());
+    assert_eq!(still_left(&config), None);
+    // Nothing there is nothing to do.
+    assert_eq!(remove_left(&config), Ok(()));
+    let (config, _scratch, key, left) = turned_off("off-chat");
+    assert_eq!(forget_chat(&config, &key, "chat-other", 0), Ok(()));
+    assert!(!left.exists());
+}
+
+/// It goes whole whatever became of its key or its mode, as it's never
+/// opened: a key it's no longer sealed under, one cut short, none, and a
+/// folder others may read or its own user may not write in.
+#[test]
+fn what_tracing_left_goes_whatever_became_of_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for case in ["another key", "a short key", "no key", "0755", "0500"] {
+        let (config, _scratch, _key, left) = turned_off("damaged");
+        let key_file = left.join(".store-key");
+        assert!(key_file.is_file());
+        match case {
+            "another key" => {
+                let other = MasterKey::generate().unwrap();
+                std::fs::remove_dir_all(&left).unwrap();
+                SealedVault::open_in(&left, &other, Store::TRACE).unwrap();
+            }
+            "a short key" => std::fs::write(&key_file, b"short").unwrap(),
+            "no key" => std::fs::remove_file(&key_file).unwrap(),
+            "0755" => mode(&left, 0o755),
+            _ => mode(&left, 0o500),
+        }
+        assert_eq!(remove_left(&config), Ok(()), "{case}");
+        assert!(!left.exists(), "{case}");
+    }
+}
+
+/// What's where traces were and isn't a folder of Hatchling's own is left as
+/// it is, and stops nothing: a link, whose target is untouched, and a file. A
+/// link in the folder goes, and not what it names.
+#[test]
+fn no_link_is_followed_where_traces_were() {
+    let (config, scratch, _key, left) = turned_off("link");
+    let theirs = scratch.0.join("theirs");
+    std::fs::create_dir(&theirs).unwrap();
+    std::fs::write(theirs.join("letter"), b"theirs").unwrap();
+    let untouched = || {
+        assert_eq!(std::fs::read(theirs.join("letter")).unwrap(), b"theirs");
+    };
+    std::os::unix::fs::symlink(&theirs, left.join("inside")).unwrap();
+    assert_eq!(remove_left(&config), Ok(()));
+    assert!(std::fs::symlink_metadata(&left).is_err());
+    untouched();
+    std::os::unix::fs::symlink(&theirs, &left).unwrap();
+    assert_eq!(remove_left(&config), Ok(()));
+    assert_eq!(still_left(&config), None);
+    assert!(std::fs::symlink_metadata(&left).unwrap().is_symlink());
+    untouched();
+    std::fs::remove_file(&left).unwrap();
+    std::fs::write(&left, b"a file").unwrap();
+    assert_eq!(remove_left(&config), Ok(()));
+    assert_eq!(std::fs::read(&left).unwrap(), b"a file");
+}
+
+/// With another of Hatchling's directories in it, reached through a link or
+/// not, nothing of the folder goes: why is said, the start goes on, and once
+/// it's elsewhere the next try removes the rest.
+#[test]
+fn a_directory_of_hatchlings_in_it_is_kept_and_the_next_try_removes_the_rest() {
+    let (mut config, scratch, _key, left) = turned_off("held");
+    let within = left.join("artifacts");
+    std::fs::create_dir(&within).unwrap();
+    std::fs::write(within.join("build"), b"b").unwrap();
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&within, &link).unwrap();
+    let held = std::fs::read_dir(&left).unwrap().count();
+    for root in [&within, &link] {
+        config.artifacts.root.clone_from(root);
+        assert!(remove_left(&config).is_err());
+        remove_left_at_start(&config);
+        assert_eq!(std::fs::read_dir(&left).unwrap().count(), held);
+        assert_eq!(std::fs::read(within.join("build")).unwrap(), b"b");
+        assert_eq!(still_left(&config), Some(left.clone()));
+    }
+    config.artifacts.root = PathBuf::new();
+    assert_eq!(remove_left(&config), Ok(()));
+    assert!(!left.exists());
+}
+
+/// A try that runs out of time says some is still there, and each gets on:
+/// the next goes on from there, until it's all gone.
+#[test]
+fn a_try_out_of_time_goes_on_at_the_next() {
+    let (config, _scratch, _key, left) = turned_off("time");
+    let files = std::fs::read_dir(&left).unwrap().count();
+    assert!(files > 2);
+    for gone in 1..files {
+        let tried = remove_left_within(&config, Duration::ZERO);
+        assert!(tried.is_err(), "it says it's done with some left");
+        assert_eq!(std::fs::read_dir(&left).unwrap().count(), files - gone);
+    }
+    assert_eq!(remove_left(&config), Ok(()));
+    assert!(!left.exists());
+}
+
+/// The trace store is reached from four places alone: the session's end,
+/// which never reads one, the owner's local API, a side chat's end, which
+/// lets go of its runs' (WO-078), and the broker's start, which removes what's
+/// left with tracing off, unopened, and keeps its reach of what it couldn't.
+/// No session op a cell sends can read one (WO-060's threat model). A new
+/// caller fails this until it's reviewed and added.
 #[test]
 fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -600,18 +719,30 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
         [
             "api_ops.rs",
             "chat_ops_tests.rs",
+            "confine.rs",
             "serve.rs",
             "side_chats.rs",
-            "trace_store_tests.rs"
+            "trace_store_tests.rs",
+            "vault_ops.rs"
         ]
     );
-    // In the code that ships, its tests left out: the session's end keeps;
-    // it never lists or reads.
+    // In the code that ships, its tests left out: what tracing left goes once
+    // the broker is its own user, and before it's held to its paths, which
+    // then have what couldn't go.
     let shipped = |file: &str| {
         crate::test_source::shipped(&std::fs::read_to_string(source.join(file)).unwrap())
     };
     let serve = shipped("serve.rs");
-    assert_eq!(serve.matches("trace_store::").count(), 1);
+    let after = |start: &str| serve.find(start).unwrap();
+    let goes = after("crate::trace_store::remove_left_at_start(config);");
+    assert!(after("crate::broker_user::drop_to_broker()?") < goes);
+    assert!(goes < after("crate::confine::confine_broker(config"));
+    let confine = shipped("confine.rs");
+    assert_eq!(confine.matches("trace_store::").count(), 1);
+    assert!(confine.contains("trace_store::still_left(config)"));
+    assert!(!shipped("vault_ops.rs").contains("trace_store::"));
+    // The session's end keeps; it never lists or reads.
+    assert_eq!(serve.matches("trace_store::").count(), 2);
     for read in [".list(", ".head(", ".bodies("] {
         let after = serve
             .split("TraceStore::of(config, key)")
@@ -622,7 +753,7 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     }
     let sides = shipped("side_chats.rs");
     assert_eq!(sides.matches("trace_store::").count(), 1);
-    assert_eq!(sides.matches("traces.").count(), 1);
+    assert!(sides.contains("trace_store::forget_chat("));
     // The API forgets a conversation's traces, and reads them only for
     // the owner: in `owned`, past its refusal of anyone else. Whose are
     // forgotten is tested by what's left of them (`chat_ops_tests.rs`).

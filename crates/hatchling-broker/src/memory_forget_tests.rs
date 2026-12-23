@@ -1712,3 +1712,56 @@ fn a_forget_asked_in_a_side_chat_is_told_there() {
     assert_eq!(chats, [Some(side.clone()), Some(side.clone()), Some(side)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Deleting a chat takes what it asked to keep and to forget that still waits
+/// on the Memory page: nothing was agreed to. What the owner kept from it
+/// stays, and so does what another chat asked.
+#[test]
+fn what_a_deleted_chat_asked_goes_while_it_waits() {
+    let (config, dir, _bus) = broker("chat-gone", "What's on today?");
+    let key = MasterKey::generate().unwrap();
+    let (parking, cat) = (keep(&config, &key, PARKING), keep(&config, &key, CAT));
+    let given = given(&config);
+    let [gone, other] = ["0a", "0b"].map(|byte| format!("chat-{}", byte.repeat(32)));
+    let from = |chat: &str| ProposedIn {
+        chat: Some(chat.to_owned()),
+        ..in_chat()
+    };
+    let asks = |chat: &str, words: &str| {
+        board(&config).chat_opened(chat);
+        let words = Asking::about_owner(words);
+        let asked = propose_in(&config, Some(&key), "task-s", &words, from(chat), false);
+        assert_eq!(asked, MemoryResult::Proposed);
+    };
+    let forgets = |chat: &str, id: &str| {
+        let cell = "run-forget-gone";
+        crate::conversation_taint::began(cell, false, false);
+        let asked = forget_asked(&config, Some(&key), (cell, true), id, &from(chat), &given);
+        let _ = crate::conversation_taint::ended(cell);
+        assert_eq!(asked, MemoryResult::Proposed);
+    };
+    asks(&gone, "Their bike is red.");
+    let agreed = review(&config, &key);
+    decide(&config, &key, agreed.first().unwrap(), true);
+    asks(&gone, "Their boat is blue.");
+    asks(&other, "Their van is white.");
+    forgets(&gone, &parking);
+    forgets(&other, &cat);
+    let waiting = |config: &Config| -> Vec<String> {
+        let waits = review(config, &key).into_iter();
+        waits
+            .filter(|item| item.state == ReviewState::Waiting)
+            .map(|item| item.change)
+            .collect()
+    };
+    assert_eq!(waiting(&config).len(), 4);
+    let before = words(&config);
+    assert!(before.contains(&String::from("Their bike is red.")));
+    crate::review_queue::let_go_of_chat(&config.scheduler, &key, &gone).unwrap();
+    assert_eq!(waiting(&config), [CAT, "Their van is white."]);
+    assert_eq!(words(&config), before);
+    // Asked again elsewhere, it may wait again: it was never refused.
+    forgets(&other, &parking);
+    assert_eq!(waiting(&config).len(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}

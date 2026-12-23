@@ -41,7 +41,7 @@ Read a trace with `trace` and `call`, and write it wherever you like. The broker
   - at most 8 MiB a run. Each request is kept as what it doesn't share with the one before, so a long run keeps mostly what was new. A call past the bound is listed without its bodies.
   - the last 7 days or 200 runs, whichever is less.
 - **Forgotten:**
-  - a new conversation forgets the traces of that chat's earlier runs. What couldn't be removed is said in the chat, stays listed, and is tried again at the next one. A deleted side chat's traces go with it, also with tracing off by then;
+  - a new conversation forgets the traces of that chat's earlier runs. What couldn't be removed is said in the chat, stays listed, and is tried again at the next one. A deleted side chat's traces go with it; what couldn't is said in the main chat, and tried again when Hatchling next starts;
   - every reset clears them, a backup leaves them out, and a restore clears them.
 - **Yours alone:** no agent can read a trace, and only a client holding every grant you hold can.
-- **Off:** `HATCHLING_TRACE=off` keeps none. The app then says there's no trace.
+- **Off:** `HATCHLING_TRACE=off` keeps none. The app then says there's no trace. **Turning it off removes what was kept,** all of it, as Hatchling starts: one start with it off is enough, and turning it on again brings nothing back. No key is needed for that, so an old or damaged `<scheduler dir>.trace/` never stops a start or a change of the vault's key. What couldn't be removed is in the log, and is tried again with each new conversation, each deleted chat and each start. A link in that folder's place, or a folder that isn't Hatchling's own, is left as it is, and the log says so.

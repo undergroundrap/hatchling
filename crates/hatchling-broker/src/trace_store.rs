@@ -13,16 +13,19 @@
 //!   `manage_runs` ([`handle`]); no session op reaches it.
 //! - **Forgotten with its conversation:** a new conversation forgets the
 //!   traces of its chat's runs from before it, and a deleted chat's go with it
-//!   ([`TraceStore::forget_chat_before`]), with tracing off since too
-//!   ([`TraceStore::kept`]).
+//!   ([`forget_chat`]).
+//! - **None with tracing off:** whatever was kept while it was on is removed
+//!   as the broker starts, whole and unopened ([`remove_left`]). It's no store
+//!   then, and no key of it is needed, by a start or by a rekey.
 //! - **Listed until it's gone:** a run that couldn't all be removed stays in
 //!   the list, for the next removal to finish (#1427).
 //! - **Not in backups:** a trace is for looking into a run, not for
 //!   restoring ([`crate::backup`]).
 
-use std::borrow::Cow;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use base64::Engine as _;
 use hatchling_core::ui::{
@@ -44,6 +47,13 @@ pub const MAX_AGE_SECS: i64 = 7 * 24 * 60 * 60;
 /// its write, so no run kept meanwhile falls out of the list (#1427).
 /// Nothing that holds it waits for another lock.
 static INDEX: Mutex<()> = Mutex::new(());
+
+/// Holds what one change to the store at a time holds: a test that forks
+/// does, or its child could start with it held by a thread it doesn't have.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    INDEX.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A run the store keeps, as listed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +93,7 @@ struct Index {
 
 /// The trace store, over its sealed vault.
 pub struct TraceStore<'k> {
-    root: Cow<'k, Path>,
+    root: &'k Path,
     keys: &'k dyn OpensStores,
 }
 
@@ -249,28 +259,125 @@ fn failed(what: &str, error: &sealed_blobs::Failure) -> String {
     format!("the trace store couldn't {what}: {error:?}")
 }
 
+/// Forgets the traces of `chat`'s runs that started before `before`, in Unix
+/// seconds.
+///
+/// They're in the store `config` gives, opened with `keys`. With tracing off
+/// nothing is kept, so whatever is left from before goes ([`remove_left`]).
+///
+/// # Errors
+///
+/// Why some of them are still there.
+pub fn forget_chat(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+    chat: &str,
+    before: i64,
+) -> Result<(), String> {
+    TraceStore::of(config, keys).map_or_else(
+        || remove_left(config),
+        |traces| traces.forget_chat_before(chat, before).map(drop),
+    )
+}
+
+/// How long one try at removing what tracing left may take. What's still
+/// there after it goes at the next.
+const LEFT_LIMIT: Duration = Duration::from_secs(10);
+
+/// The directory `path` when it's one itself, and this user's: none when
+/// nothing is there. A link, a file or another user's directory isn't
+/// Hatchling's to remove, nor followed: it's logged, and none.
+fn own_directory(path: PathBuf) -> Result<Option<PathBuf>, String> {
+    let seen = match std::fs::symlink_metadata(&path) {
+        Ok(seen) => seen,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("what tracing left can't be looked at: {error}")),
+    };
+    if seen.is_dir() && seen.uid() == hatchling_sys::euid() {
+        return Ok(Some(path));
+    }
+    tracing::warn!(
+        path = %path.display(),
+        "left alone what's where runs' traces were kept: it isn't a directory of Hatchling's own"
+    );
+    Ok(None)
+}
+
+/// With tracing off, removes all that was kept while it was on, whole and
+/// unopened: no key of it is needed, however old, damaged or lost it is.
+///
+/// Tried as the broker starts ([`remove_left_at_start`]), then with each new
+/// conversation and each deleted chat, until it's gone. With tracing on, it
+/// does nothing.
+///
+/// Only a directory of this user's own is emptied, and no link is followed,
+/// there or in it. One with another of Hatchling's directories in it is left
+/// whole. Its own name may stay, empty, where only another user can take it
+/// out of the directory it's in.
+///
+/// # Errors
+///
+/// Why some of it is still there.
+pub fn remove_left(config: &crate::Config) -> Result<(), String> {
+    remove_left_within(config, LEFT_LIMIT)
+}
+
+/// [`remove_left`], a try taking `limit` at most.
+fn remove_left_within(config: &crate::Config, limit: Duration) -> Result<(), String> {
+    let Some(left) = config.scheduler.traces_left() else {
+        return Ok(());
+    };
+    // One at a time: what another is removing isn't what couldn't go.
+    let _alone = INDEX.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(left) = own_directory(left)? else {
+        return Ok(());
+    };
+    if !std::fs::read_dir(&left).is_ok_and(|mut held| held.next().is_none()) {
+        if crate::sweep::holds_state(&left, config).map_err(|error| error.to_string())? {
+            return Err(String::from(
+                "another of Hatchling's directories is in what tracing left",
+            ));
+        }
+        let emptied = hatchling_sys::empty_tree(&left, &[hatchling_sys::euid()], limit)
+            .map_err(|error| error.to_string())?;
+        if emptied != hatchling_sys::Removed::Whole {
+            return Err(String::from(
+                "some of what tracing left couldn't be removed",
+            ));
+        }
+        tracing::info!("tracing is off: what it had kept of earlier runs is removed");
+    }
+    let _emptied = std::fs::remove_dir(&left);
+    Ok(())
+}
+
+/// [`remove_left`], as the broker starts: a start never stops at it. What
+/// couldn't go is logged, and tried again while it serves.
+pub(crate) fn remove_left_at_start(config: &crate::Config) {
+    if let Err(error) = remove_left(config) {
+        tracing::error!(%error, "tracing is off, but some of what it had kept is still there");
+    }
+}
+
+/// What tracing left, when the start couldn't remove it: the broker keeps
+/// its reach of it, to try again.
+pub(crate) fn still_left(config: &crate::Config) -> Option<PathBuf> {
+    own_directory(config.scheduler.traces_left()?)
+        .ok()
+        .flatten()
+}
+
 impl<'k> TraceStore<'k> {
     /// The store `config` gives the broker, opened with `keys`; `None`
     /// when tracing is off or scheduling is.
     #[must_use]
     pub fn of(config: &'k crate::Config, keys: &'k dyn OpensStores) -> Option<Self> {
         let root = config.scheduler.trace.as_path();
-        (!root.as_os_str().is_empty()).then_some(Self {
-            root: Cow::Borrowed(root),
-            keys,
-        })
-    }
-
-    /// The store there is to forget from: as [`Self::of`], and with tracing
-    /// off, what was kept while it was on. `None` when nothing was.
-    #[must_use]
-    pub fn kept(config: &crate::Config, keys: &'k dyn OpensStores) -> Option<Self> {
-        let root = Cow::Owned(config.scheduler.traces_kept()?);
-        Some(Self { root, keys })
+        (!root.as_os_str().is_empty()).then_some(Self { root, keys })
     }
 
     fn vault(&self) -> Result<SealedVault<'_>, String> {
-        SealedVault::open_in(&self.root, self.keys, Store::TRACE)
+        SealedVault::open_in(self.root, self.keys, Store::TRACE)
             .map_err(|error| format!("the trace store can't be opened: {error}"))
     }
 
@@ -436,7 +543,7 @@ impl<'k> TraceStore<'k> {
         for position in 0..calls.max(listed.calls) {
             for side in [&b"request"[..], b"reply"] {
                 let body = body_key(run, position, side);
-                if let Err(error) = sealed_blobs::remove_whole(vault, &self.root, &body) {
+                if let Err(error) = sealed_blobs::remove_whole(vault, self.root, &body) {
                     why.get_or_insert_with(|| failed("remove a body", &error));
                 }
             }
@@ -444,7 +551,7 @@ impl<'k> TraceStore<'k> {
         if let Some(why) = why {
             return Err(why);
         }
-        sealed_blobs::remove_whole(vault, &self.root, &head_key(run))
+        sealed_blobs::remove_whole(vault, self.root, &head_key(run))
             .map(|_| ())
             .map_err(|error| failed("remove a head", &error))
     }

@@ -449,7 +449,7 @@ fn wait(
     }
     let evidence: Vec<String> = [
         from.run.as_ref().map(|run| format!("run:{run}")),
-        from.chat.as_ref().map(|chat| format!("chat:{chat}")),
+        from.chat.as_deref().map(crate::review_queue::asked_in),
     ]
     .into_iter()
     .flatten()

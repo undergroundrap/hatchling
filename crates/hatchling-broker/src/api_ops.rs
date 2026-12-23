@@ -1371,13 +1371,12 @@ impl Ops<'_> {
     ) -> (UiActionResult, ApiOutcome) {
         // The owner is told when they didn't all go (#1427).
         let mut text = String::from(NEW_CONVERSATION);
-        if let Some(traces) = crate::trace_store::TraceStore::kept(self.config, self.key) {
-            let now = Timestamp::now().as_second();
-            if let Err(error) = traces.forget_chat_before(chat_id, now) {
-                tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
-                text.push(' ');
-                text.push_str(TRACES_STAYED);
-            }
+        let now = Timestamp::now().as_second();
+        let forgotten = crate::trace_store::forget_chat(self.config, self.key, chat_id, now);
+        if let Err(error) = forgotten {
+            tracing::error!(%error, "the traces of the last conversation weren't all forgotten");
+            text.push(' ');
+            text.push_str(TRACES_STAYED);
         }
         self.bus.push(
             Timestamp::now().to_string(),

@@ -328,6 +328,36 @@ fn harness_user() -> Option<CellUser> {
     })
 }
 
+/// Whether one of `kept` is the directory at `path`, or in it, each as it
+/// resolves now.
+///
+/// # Errors
+///
+/// When `path` doesn't resolve.
+fn holds(path: &Path, kept: &[PathBuf]) -> std::io::Result<bool> {
+    let real = std::fs::canonicalize(path)?;
+    Ok(kept.iter().any(|dir| {
+        std::fs::canonicalize(dir)
+            .map_or_else(|_| dir.starts_with(path), |dir| dir.starts_with(&real))
+    }))
+}
+
+/// Whether the directory at `path` holds a state directory or a store of
+/// `config`'s, or a project a harness works in.
+///
+/// # Errors
+///
+/// When `path` doesn't resolve.
+pub(crate) fn holds_state(path: &Path, config: &Config) -> std::io::Result<bool> {
+    let mut dirs = kept(config, None);
+    dirs.extend(
+        crate::sealed_stores(config, None)
+            .into_iter()
+            .map(|it| it.1),
+    );
+    holds(path, &dirs)
+}
+
 /// Removes the harness's run directory at `path`, claimed by the caller,
 /// unless one of `kept` is in it.
 ///
@@ -335,12 +365,7 @@ fn harness_user() -> Option<CellUser> {
 ///
 /// Why it, or some of it, stays.
 fn remove_harness(path: &Path, kept: &[PathBuf]) -> Result<(), String> {
-    let real = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-    let inside = |dir: &PathBuf| {
-        std::fs::canonicalize(dir)
-            .map_or_else(|_| dir.starts_with(path), |dir| dir.starts_with(&real))
-    };
-    if kept.iter().any(inside) {
+    if holds(path, kept).map_err(|error| error.to_string())? {
         return Err(String::from("a state directory is in it"));
     }
     crate::harness_dirs::remove(path, harness_user)

@@ -738,7 +738,7 @@ Everything a run's model was sent and answered is kept by the broker, for the ow
 - **What already left.** Only request bodies the broker forwarded, and replies after the egress proxy's scrub. No headers are kept, so the credential the proxy swaps in at the boundary never is.
 - **A cell can't read it.** No session op reaches the store. It's read only by the owner's `manage_runs`, refused to any caller holding less than every grant the owner holds. A test checks that no other module names the store.
 - **Sealed.** `Store::TRACE`, under the vault's key, bound to its store and name. Without the key its files are noise.
-- **Bounded, and forgotten.** At most 8 MiB a run and the last 7 days or 200 runs. A new conversation forgets its chat's earlier runs, every reset clears them, and backups leave them out. `HATCHLING_TRACE=off` keeps none.
+- **Bounded, and forgotten.** At most 8 MiB a run and the last 7 days or 200 runs. A new conversation forgets its chat's earlier runs, every reset clears them, and backups leave them out. `HATCHLING_TRACE=off` keeps none, and the start removes what was kept, unopened, so no key of it can stop a start or a rekey. No link is followed, and only a directory of the broker's own user is emptied.
 - **Never written where a caller says.** No op takes a path: a client reads a trace and writes its own file.
 
 ### A model that passed the capability probe

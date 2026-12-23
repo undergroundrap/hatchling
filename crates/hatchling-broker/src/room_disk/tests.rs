@@ -1499,6 +1499,12 @@ fn the_room_directory_is_apart_from_everything_kept() {
     assert!(apart.contains(&PathBuf::from("/var/lib/hatchling/vault")));
     assert!(apart.contains(&PathBuf::from("/var/lib/hatchling/sock")));
     assert!(apart.contains(&PathBuf::from("/var/lib/hatchling/memory")));
+    // With tracing off, where it was kept is emptied: no place for the room.
+    let traces = PathBuf::from("/var/lib/hatchling/schedules.trace");
+    assert!(apart.contains(&traces));
+    let mut off = config;
+    off.scheduler.trace = PathBuf::new();
+    assert!(kept_apart(&off, Some(&redaction), &keyring).contains(&traces));
     for place in &apart {
         assert!(
             check_apart(Path::new(DEFAULT_DIR), std::slice::from_ref(place)).is_ok(),

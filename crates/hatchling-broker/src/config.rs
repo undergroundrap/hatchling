@@ -353,15 +353,14 @@ impl SchedulerConfig {
         owner_dir_of(&self.root)
     }
 
-    /// Where runs' traces are kept: [`Self::trace`], or with tracing off, the
-    /// store that's there from when it was on. `None` when there's neither.
+    /// With tracing off, where runs' traces were kept while it was on, for
+    /// what's left there to go, whole and unopened. It's no store then: nothing
+    /// needs its key. `None` with tracing on, or with
+    /// scheduling off. Whether anything is there isn't looked at.
     #[must_use]
-    pub fn traces_kept(&self) -> Option<PathBuf> {
-        if !self.trace.as_os_str().is_empty() {
-            return Some(self.trace.clone());
-        }
-        let left = self.root.with_extension("trace");
-        left.is_dir().then_some(left)
+    pub fn traces_left(&self) -> Option<PathBuf> {
+        (self.enabled() && self.trace.as_os_str().is_empty())
+            .then(|| self.root.with_extension("trace"))
     }
 
     /// Where the owner's decisions are kept: `decisions` in
@@ -2526,26 +2525,21 @@ mod tests {
     use std::collections::HashMap;
 
     /// Builds a lookup closure over a map, so tests never touch process env.
-    /// What there is to forget from: the store that's traced to, and with
-    /// tracing off the one that's left from before, which is found by where it
-    /// would be. None when nothing was ever kept, or with scheduling off.
+    /// What tracing left goes once it's off, found by where it would be: with
+    /// tracing on nothing is left over, nor with scheduling off.
     #[test]
     fn traces_kept_before_tracing_was_turned_off_are_found() {
-        let dir = crate::api_auth::tests::scratch("traces-kept");
-        let root = dir.0.join("schedules").to_string_lossy().into_owned();
-        let left = dir.0.join("schedules.trace");
         let mut vars = valid_vars();
-        vars.insert("HATCHLING_SCHEDULER_DIR", root.as_str());
+        vars.insert("HATCHLING_SCHEDULER_DIR", "/srv/hatchling/schedules");
         let on = Config::parse(lookup(&vars)).unwrap().scheduler;
-        assert_eq!(on.traces_kept().as_ref(), Some(&left), "not made yet");
+        assert_eq!(on.trace, Path::new("/srv/hatchling/schedules.trace"));
+        assert_eq!(on.traces_left(), None);
         vars.insert("HATCHLING_TRACE", "off");
         let mut off = Config::parse(lookup(&vars)).unwrap().scheduler;
-        assert_eq!(off.traces_kept(), None);
-        std::fs::create_dir(&left).unwrap();
-        assert_eq!(off.traces_kept(), Some(left));
+        assert_eq!(off.traces_left(), Some(on.trace));
         assert!(off.trace.as_os_str().is_empty(), "and nothing is traced");
         off.root = PathBuf::new();
-        assert_eq!(off.traces_kept(), None);
+        assert_eq!(off.traces_left(), None);
     }
 
     /// WO-060: runs' traces sit beside the scheduler's store, on unless

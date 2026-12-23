@@ -17,7 +17,9 @@
 //! **Append-only.** A waiting item is never removed, and a decided one is
 //! kept as it was decided. Only when the queue is full does the oldest
 //! decided item give way. A queue of waiting items alone refuses a new one,
-//! and the loop goes on without it.
+//! and the loop goes on without it. One exception: what a chat asked to be
+//! remembered or forgotten, and still waits, goes when the owner deletes that
+//! chat ([`let_go_of_chat`]). They agreed to none of it.
 //!
 //! **A decision is recorded, not applied here.** An approved item is
 //! applied by its loop's own apply step, which rechecks its target's
@@ -475,6 +477,70 @@ pub fn mark_stale(
     }
     item.state = ReviewState::Stale;
     write_json(&vault, &entry(id), &item)
+}
+
+/// What an item's evidence says when it was asked in the chat `chat`, by the
+/// broker's id for it.
+#[must_use]
+pub fn asked_in(chat: &str) -> String {
+    format!("chat:{chat}")
+}
+
+/// Removes what the chat `chat`, which is being deleted, asked to remember or
+/// forget and still waits for the owner (WO-078).
+///
+/// Nothing was agreed to, and where it was asked is gone. What they decided
+/// stays, as it does of every chat.
+///
+/// Each item goes before what it needs to be applied, and its place in the
+/// index last: what a stop in between leaves is removed the next time.
+///
+/// # Errors
+///
+/// When the store can't be opened, read or written.
+pub fn let_go_of_chat(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    chat: &str,
+) -> Result<(), Error> {
+    if !scheduler.enabled() {
+        return Ok(());
+    }
+    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let vault = vault(scheduler, key)?;
+    let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+    let asked_here = asked_in(chat);
+    let mut stay = Vec::with_capacity(index.len());
+    for id in &index {
+        let item: Option<ReviewItem> = read_json(&vault, &entry(id))?;
+        let goes = item.is_none_or(|item| {
+            item.state == ReviewState::Waiting
+                && matches!(item.kind, ReviewKind::Remember | ReviewKind::Forget)
+                && item.evidence.contains(&asked_here)
+        });
+        if goes {
+            for part in [entry(id), detail_entry(id)] {
+                remove(&vault, &part)?;
+            }
+        } else {
+            stay.push(id.as_str());
+        }
+    }
+    if stay.len() < index.len() {
+        write_json(&vault, INDEX, &stay)?;
+    }
+    Ok(())
+}
+
+/// Removes the entry `name`: one already gone is fine.
+fn remove(vault: &SealedVault<'_>, name: &str) -> Result<(), Error> {
+    let name = name.parse().map_err(|error| Error::ScheduleStore {
+        reason: format!("no name for a review item: {error}"),
+    })?;
+    match vault.remove(&name) {
+        Ok(()) | Err(hatchling_vault::Error::NotFound { .. }) => Ok(()),
+        Err(source) => Err(Error::Vault { source }),
+    }
 }
 
 /// Whether the owner rejected forgetting the memory `id` while its words

@@ -923,8 +923,12 @@ fn what_was_asked_in_a_side_chat_is_kept_for_later() {
 
 /// The runs whose traces are kept in these tests, each by its cell and chat.
 fn traced(config: &Config, key: &MasterKey, side: &str) -> [String; 3] {
+    traced_at(config, key, side, now() - 10)
+}
+
+/// [`traced`], the runs having `started` then: a run is known by that too.
+fn traced_at(config: &Config, key: &MasterKey, side: &str, started: i64) -> [String; 3] {
     let traces = TraceStore::of(config, key).unwrap();
-    let started = now() - 10;
     let runs = [
         ("run-main", Some(LOCAL_CHAT)),
         ("run-side", Some(side)),
@@ -942,27 +946,163 @@ fn tracing(config: &mut Config) {
     config.scheduler.trace = config.scheduler.root.with_extension("trace");
 }
 
+/// `config` with tracing turned off since.
+fn untraced(config: &Config) -> Config {
+    let mut off = config.clone();
+    off.scheduler.trace = std::path::PathBuf::new();
+    off
+}
+
+/// Whether anything is where `config` traces.
+fn is_traced(config: &Config) -> bool {
+    config.scheduler.trace.symlink_metadata().is_ok()
+}
+
 /// A deleted chat's runs' traces go with it, and no other's do: not the main
-/// chat's, not a scheduled run's. Turning tracing off in between keeps none
-/// of them back.
+/// chat's, not a scheduled run's. With tracing off since, none is kept, so
+/// what the start couldn't remove goes whole.
 #[test]
 fn a_deleted_chats_traces_go_and_no_others() {
-    for off in [false, true] {
-        world_set("ops-traces", tracing, |world| {
-            let id = world.open("Mine");
-            let [main, _, scheduled] = traced(world.config, world.key, &id);
-            let mut config = world.config.clone();
-            if off {
-                config.scheduler.trace = std::path::PathBuf::new();
-            }
+    world_set("ops-traces", tracing, |world| {
+        let id = world.open("Mine");
+        let [main, _, scheduled] = traced(world.config, world.key, &id);
+        let traces = TraceStore::of(world.config, world.key).unwrap();
+        for off in [false, true] {
+            let config = if off {
+                untraced(world.config)
+            } else {
+                world.config.clone()
+            };
             let sides = SideChats::at_start(&config, world.key, world.hub);
+            let id = if off {
+                sides.open("Mine").unwrap().id
+            } else {
+                id.clone()
+            };
             sides.remove(&id).unwrap();
             sides.finish(&id);
-            let traces = TraceStore::of(world.config, world.key).unwrap();
-            assert_eq!(names(&traces), [main, scheduled], "off: {off}");
             assert_eq!(sides.list().unwrap(), []);
-        });
-    }
+            assert_eq!(is_traced(world.config), !off);
+            if !off {
+                assert_eq!(names(&traces), [main.clone(), scheduled.clone()]);
+            }
+        }
+        assert_eq!(world.said(), []);
+    });
+}
+
+/// With tracing off, what's left that can't go yet is said, in the main chat,
+/// where a chat was deleted and where a conversation starts; the deleted chat
+/// keeps its line until a later start. Once it can go, it does, and nothing
+/// more is said of it.
+#[test]
+fn what_tracing_left_and_cant_go_is_said_and_tried_again() {
+    world_set("ops-traces-left", tracing, |world| {
+        let id = world.open("Mine");
+        let _runs = traced(world.config, world.key, &id);
+        // Another store of Hatchling's in the folder: it's kept, whole.
+        let within = world.config.scheduler.trace.join("artifacts");
+        std::fs::create_dir(&within).unwrap();
+        let mut held = untraced(world.config);
+        held.artifacts.root.clone_from(&within);
+        let new = |config: &Config| {
+            let bus = Arc::clone(&world.bus);
+            let ops = Ops::new(config, world.key, world.skills, Some(world.hub), bus);
+            let owner = Caller::new(String::from("uid 1000"), held_grants(config));
+            let begin = UiAction::NewConversation {
+                chat_id: String::from(LOCAL_CHAT),
+                idea: None,
+            };
+            let done = ops.handle(&owner, &begin, &mut Replies::default());
+            assert_eq!(done.1, ApiOutcome::Served);
+        };
+        let sides = SideChats::at_start(&held, world.key, world.hub);
+        sides.remove(&id).unwrap();
+        sides.finish(&id);
+        new(&held);
+        assert!(within.is_dir());
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let line = store.side_chats().unwrap();
+        assert!(matches!(&line[..], [one] if one.id == id && one.going));
+        // A start says nothing: it was said when the chat was deleted.
+        assert_eq!(
+            SideChats::at_start(&held, world.key, world.hub).all().len(),
+            0
+        );
+        let begun = crate::api_ops::NEW_CONVERSATION;
+        let main = |text: String| (String::from(LOCAL_CHAT), ChatAuthor::System, text);
+        let said = [
+            main(String::from(crate::conversation_store::side::TRACES_STAYED)),
+            main(format!("{begun} {}", crate::api_ops::TRACES_STAYED)),
+        ];
+        assert_eq!(world.said(), said);
+        let freed = untraced(world.config);
+        new(&freed);
+        assert!(!is_traced(world.config));
+        assert_eq!(world.said().last(), Some(&main(String::from(begun))));
+        assert_eq!(
+            SideChats::at_start(&freed, world.key, world.hub)
+                .all()
+                .len(),
+            0
+        );
+        assert_eq!(store.side_chats().unwrap(), []);
+        assert_eq!(world.said().len(), 3);
+    });
+}
+
+/// What a chat asked to be remembered or forgotten, and still waits on the
+/// Memory page, goes when it's deleted, though its traces can't: another
+/// chat's waits on. While the page can't be read, the chat keeps its line, for
+/// the next start to do it.
+#[test]
+fn a_deleted_chats_waiting_memories_go_with_it() {
+    use hatchling_core::ui::ReviewKind;
+    world_set("ops-waiting", tracing, |world| {
+        let (id, other) = (world.open("Mine"), world.open("Other"));
+        let [_, side, _] = traced(world.config, world.key, &id);
+        let scheduler = &world.config.scheduler;
+        for (kind, chat) in [
+            (ReviewKind::Remember, &id),
+            (ReviewKind::Forget, &id),
+            (ReviewKind::Remember, &other),
+        ] {
+            let asked = crate::review_queue::Proposal {
+                proposed_by: "chat",
+                kind,
+                target: None,
+                change: chat,
+                why: "it was asked",
+                evidence: &[crate::review_queue::asked_in(chat)],
+            };
+            crate::review_queue::propose(scheduler, world.key, &asked, Timestamp::now()).unwrap();
+        }
+        let stuck = Stuck::request_of(world.config, &side);
+        world.delete(&id);
+        world.sides.finish(&id);
+        let waiting = crate::review_queue::list(scheduler, world.key).unwrap();
+        assert!(matches!(&waiting[..], [one] if one.change == other));
+        assert_eq!(world.left_of(&id), [""; 0]);
+        stuck.frees();
+        let page = scheduler.root.join("review-index");
+        let was = std::fs::read(&page).unwrap();
+        std::fs::write(&page, b"unread").unwrap();
+        world.delete(&other);
+        world.sides.finish(&other);
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        let going = || -> Vec<String> {
+            let line = store.side_chats().unwrap().into_iter();
+            line.map(|chat| chat.id).collect()
+        };
+        let both = [&id, &other].map(String::as_str).join(" ");
+        assert_eq!(going().join(" "), both);
+        std::fs::write(&page, was).unwrap();
+        let started = SideChats::at_start(world.config, world.key, world.hub);
+        assert_eq!(started.all().len(), 0);
+        assert_eq!(going(), [""; 0]);
+        let waiting = crate::review_queue::list(scheduler, world.key).unwrap();
+        assert!(waiting.is_empty());
+    });
 }
 
 /// A deleted chat whose traces can't all be removed keeps its line, marked to
@@ -977,6 +1117,9 @@ fn a_chat_whose_traces_stay_is_finished_at_a_later_start() {
         let stuck = Stuck::request_of(world.config, &side);
         world.delete(&id);
         world.sides.finish(&id);
+        let stays = String::from(crate::conversation_store::side::TRACES_STAYED);
+        let told = [(String::from(LOCAL_CHAT), ChatAuthor::System, stays)];
+        assert_eq!(world.said(), told);
         let store = ConversationStore::of(world.config, world.key).unwrap();
         let is_left = || {
             let line = store.side_chats().unwrap();
@@ -994,17 +1137,19 @@ fn a_chat_whose_traces_stay_is_finished_at_a_later_start() {
         assert_eq!(start().all().len(), 0);
         assert_eq!(store.side_chats().unwrap(), []);
         assert_eq!(names(&traces), [main.clone(), scheduled.clone()]);
+        assert_eq!(world.said(), told, "each start says nothing more");
     });
 }
 
 /// A new conversation forgets the traces of the chat it's in alone: started
 /// in the main chat it leaves a side chat's and a scheduled run's, and in the
-/// side chat it leaves the others'.
+/// side chat it leaves the others'. With tracing off since, it leaves none.
 #[test]
 fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
     world_set("ops-traces-new", tracing, |world| {
         let id = world.open("Mine");
-        let [main, side, scheduled] = traced(world.config, world.key, &id);
+        let started = now() - 10;
+        let [main, side, scheduled] = traced_at(world.config, world.key, &id, started);
         let traces = TraceStore::of(world.config, world.key).unwrap();
         let new = |chat_id: &str| {
             let chat_id = chat_id.to_owned();
@@ -1015,14 +1160,12 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
         new(LOCAL_CHAT);
         assert_eq!(names(&traces), [side, scheduled.clone()]);
         assert!(!names(&traces).contains(&main));
-        let [again, ..] = traced(world.config, world.key, &id);
+        let [again, ..] = traced_at(world.config, world.key, &id, started);
         new(&id);
         assert_eq!(names(&traces).len(), 2);
         assert!(names(&traces).contains(&again));
         assert!(names(&traces).contains(&scheduled));
-        // With tracing off since, too.
-        let mut off = world.config.clone();
-        off.scheduler.trace = std::path::PathBuf::new();
+        let off = untraced(world.config);
         let bus = Arc::clone(&world.bus);
         let ops = Ops::new(&off, world.key, world.skills, Some(world.hub), bus);
         let owner = Caller::new(String::from("uid 1000"), held_grants(&off));
@@ -1032,7 +1175,7 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
         };
         let done = ops.handle(&owner, &begin, &mut Replies::default());
         assert_eq!(done.1, ApiOutcome::Served);
-        assert_eq!(names(&traces), [scheduled]);
+        assert!(!is_traced(world.config));
     });
 }
 
