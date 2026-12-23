@@ -20,6 +20,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use hatchling_core::RoomResult;
 use hatchling_core::checks::{Does, does, shell_line};
 
+use crate::hidden::may_show_others;
 use crate::no_tests;
 
 /// The most commands kept apart: the first is forgotten for one more.
@@ -186,7 +187,8 @@ impl Flaky {
         let passed = match (going.does, &going.command) {
             // Tests on copies say nothing of the agent's own files.
             (Does::Reads, _) | (Does::Tests, None) => return None,
-            (Does::Tests, Some(_)) => passed(result),
+            (Does::Tests, Some(command)) => passed(result)
+                .filter(|passed| !*passed || !may_show_others(&command.argv, |_| false)),
             (Does::Anything, _) => None,
         };
         let Some(passed) = passed else {
@@ -388,6 +390,16 @@ mod tests {
         assert!(told_after(|flaky| {
             flaky.started_apart("b");
             assert_eq!(flaky.saw(&ended("b", 0, "1 of 1 caught.")), None);
+        }));
+    }
+
+    /// A line that shows a log after its tests may show an old pass, but tests
+    /// that fail there only ran: what others came out as before them counts.
+    #[test]
+    fn a_failure_among_other_tests_changes_nothing() {
+        let shown = line("python3 -m unittest test_b; cat old.log");
+        assert!(told_after(|flaky| {
+            assert_eq!(run(flaky, &shown, 0, FAIL), None);
         }));
     }
 

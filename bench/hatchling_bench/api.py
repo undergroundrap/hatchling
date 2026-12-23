@@ -32,12 +32,16 @@ class ApiError(Exception):
     """The broker refused, closed, or never answered."""
 
 
+class Unreached(ApiError):
+    """It closed, or never answered: it didn't say no."""
+
+
 def _readn(sock, n):
     data = b""
     while len(data) < n:
         chunk = sock.recv(n - len(data))
         if not chunk:
-            raise ApiError("the broker closed the connection")
+            raise Unreached("the broker closed the connection")
         data += chunk
     return data
 
@@ -69,7 +73,7 @@ def connect_as(path, uid, gid):
             parent.close()
             _, status = os.waitpid(pid, 0)
         if status != 0 or not fds:
-            raise ApiError(f"couldn't connect to {path} as uid {uid}")
+            raise Unreached(f"couldn't connect to {path} as uid {uid}")
         return socket.socket(fileno=fds[0])
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.connect(path)
@@ -205,17 +209,17 @@ class Api:
         except socket.timeout:
             return None
         if not head:
-            raise ApiError("the broker closed the connection")
+            raise Unreached("the broker closed the connection")
         # The rest of a frame that has begun comes at once; one that stalls
         # or claims more than a frame may hold is the broker gone wrong.
         self.sock.settimeout(30)
         try:
             n = struct.unpack(">I", _readn(self.sock, 4))[0]
             if n > MAX_FRAME:
-                raise ApiError(f"a frame of {n} bytes, more than {MAX_FRAME}")
+                raise Unreached(f"a frame of {n} bytes, more than {MAX_FRAME}")
             frame = json.loads(_readn(self.sock, n))
         except socket.timeout:
-            raise ApiError("a frame stalled partway") from None
+            raise Unreached("a frame stalled partway") from None
         self.note(frame)
         return frame
 
@@ -246,10 +250,10 @@ class Api:
                     backend = (answer or {}).get("backend")
                     if not (answer and answer.get("type") == "incompatible" and isinstance(backend, int)
                             and OLDEST <= backend != version):
-                        raise ApiError(f"the broker didn't welcome the harness: {answer}")
+                        raise Unreached(f"the broker didn't welcome the harness: {answer}")
                     version = backend
                 else:
-                    raise ApiError("the broker didn't welcome the harness")
+                    raise Unreached("the broker didn't welcome the harness")
                 del token
                 self.welcome = answer
                 self.send({"type": "subscribe", "after_seq": None})
@@ -296,7 +300,7 @@ class Api:
                 return whole(parts, frame["result"])
             if frame.get("type") == "event":
                 self.events.append(frame.get("body", {}))
-        raise ApiError(f"no answer to {action.get('action')} within {timeout}s")
+        raise Unreached(f"no answer to {action.get('action')} within {timeout}s")
 
     def next_event(self, timeout):
         if self.events:
