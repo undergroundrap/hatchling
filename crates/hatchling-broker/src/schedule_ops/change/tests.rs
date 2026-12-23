@@ -135,6 +135,66 @@ fn place(to: &mut SchedulePlan) {
 
 const DONE: ScheduleChange = ScheduleChange::Changed { owed: false };
 
+/// A key that looks, each time a store is opened with it, at who has to
+/// wait: whoever pauses, and whoever writes a schedule.
+#[derive(Debug)]
+struct Looking<'k> {
+    key: &'k MasterKey,
+    waits: std::sync::Mutex<Vec<(bool, bool)>>,
+}
+
+impl OpensStores for Looking<'_> {
+    fn key_for(
+        &self,
+        vault: &hatchling_vault::Vault,
+        root: &std::path::Path,
+        store: hatchling_vault::Store,
+    ) -> Result<hatchling_vault::OpenedKey<'_>, hatchling_vault::Error> {
+        let writes = matches!(STORE.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        self.waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((crate::pause_ops::is_held(), writes));
+        self.key.key_for(vault, root, store)
+    }
+
+    fn keys_of(
+        &self,
+        stores: &[(hatchling_vault::Store, &std::path::Path)],
+    ) -> Result<hatchling_vault::StoreKeys, hatchling_vault::Error> {
+        self.key.keys_of(stores)
+    }
+}
+
+/// From the look at the pause to the record written, no pause begins or is
+/// lifted, and while the record is read and written nothing else writes one,
+/// the clock's claim of a run included. Another test may be at either store
+/// just then, so it's looked at often: each time has to say so.
+#[test]
+fn nobody_pauses_or_claims_a_run_in_the_middle_of_a_change() {
+    let kept = Kept::new("alone");
+    for turn in 0..40 {
+        let was = plan(&kept.stored());
+        let mut to = was.clone();
+        to.task = format!("words {turn}");
+        let key = Looking {
+            key: &kept.key,
+            waits: std::sync::Mutex::default(),
+        };
+        assert_eq!(
+            change_schedule(&kept.config, &key, "sch-1", &was, &to, at(NOW)),
+            DONE
+        );
+        let waits = key
+            .waits
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(waits.len() >= 2, "the pause's look and the change's own");
+        assert!(waits.iter().all(|(pause, _)| *pause), "turn {turn}");
+        assert!(waits.last().is_some_and(|(_, claim)| *claim), "turn {turn}");
+    }
+}
+
 /// One schedule before and after, under one id: what starts on its runs
 /// still does, and only what it may send to moved with its place.
 #[test]

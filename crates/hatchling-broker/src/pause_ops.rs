@@ -28,6 +28,12 @@ const PAUSE: &str = "pause-state";
 /// One change to the pause at a time, within this broker.
 static UPDATE: Mutex<()> = Mutex::new(());
 
+/// Whether a pause can't begin or be lifted now, as something else is at it.
+#[cfg(test)]
+pub(crate) fn is_held() -> bool {
+    matches!(UPDATE.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
 /// The pause as it's kept: none when Hatchling isn't paused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
