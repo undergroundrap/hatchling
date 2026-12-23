@@ -1,1 +1,1 @@
-- A chat that stood at its end could stop following what is said when you pasted several lines just as a document beside it opened or closed. Now it stays at its end.
+- **A chat at its end stays there as your draft grows** ([#1438](https://github.com/undergroundrap/hatchling/issues/1438)). On a slow computer, with a document closing beside the chat, pasting several lines could be taken for you scrolling up. The chat then no longer followed what the agent said. Now it stays at its end.
