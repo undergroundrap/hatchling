@@ -505,7 +505,7 @@ jobs:
           ExecStart=/bin/sh -ec 'until test -e /run/hatchling-ci-release-broker; do sleep 0.1; done; exec /usr/local/bin/hatchling-broker'
           EOF
           : > "$RUNNER_TEMP/install.log"
-          (cd "$HOME" && sh get-hatchling.sh --from-url "file://$RUNNER_TEMP/release" --model-endpoint http://localhost:18089/v1 --model stand-in) | tee "$RUNNER_TEMP/install.log" &
+          (cd "$HOME" && sh get-hatchling.sh --from-url "file://$RUNNER_TEMP/release" --model-endpoint http://127.0.0.1:18089/v1 --model stand-in) | tee "$RUNNER_TEMP/install.log" &
           install_pid=$!
           for _ in $(seq 120); do
             grep -Fq "waiting for the broker's app tokens" "$RUNNER_TEMP/install.log" && break
@@ -533,6 +533,11 @@ jobs:
           # Into a pipe, it doesn't write the app's address, a key (#1046).
           if grep -q "hatchling-ui=" "$RUNNER_TEMP/install.log"; then exit 1; fi
           grep -q "^  hatchling-host url$" "$RUNNER_TEMP/install.log"
+          # The model's address was given as 127.0.0.1, and is written down as
+          # localhost, which the agent takes (#1422): the chat below is answered.
+          grep -q "http://127.0.0.1:18089/v1 is taken as http://localhost:18089/v1" "$RUNNER_TEMP/install.log"
+          sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_ENDPOINT=http://localhost:18089/v1' /etc/hatchling/hatchling.env
+          if sudo grep -v '^#' /etc/hatchling/hatchling.env | grep -F '127.0.0.1'; then exit 1; fi
           timeout 180 python3 docs/examples/first-run.py /var/lib/hatchling/api.sock
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:7340/ > /dev/null
           token=$(cat /var/lib/hatchling/ui.sock.token)
@@ -1085,6 +1090,33 @@ jobs:
           sudo grep -q '^HATCHLING_MEMORY_GRANTS=user:recall,project:recall,user:propose' /etc/hatchling/hatchling.env
           sudo grep -q '^HATCHLING_API_GRANTS=.*,memory:user:propose' /etc/hatchling/hatchling.env
           sudo sh -c 'ls /etc/hatchling/hatchling.env.before-*'
+
+      - name: Upgrade a configuration that names its model's server by number
+        run: |
+          # As an older installer wrote one given as 127.0.0.1, which no chat
+          # could use (#1422), with a window its owner set and a server set up
+          # beside it. The update puts the address right and stops for
+          # nothing: the chat answers, and the window is still there.
+          env=/etc/hatchling/hatchling.env
+          sudo sed -i -E \
+            -e '/^HATCHLING_SCHEDULER_MODEL_(CONTEXT_WINDOW|SERVERS)=/d' \
+            -e '/^HATCHLING_/s/localhost:18089/127.0.0.1:18089/g' "$env"
+          printf 'HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=65536\nHATCHLING_SCHEDULER_MODEL_SERVERS=/etc/hatchling/models\n' | sudo tee -a "$env" > /dev/null
+          sudo install -d -m 755 /etc/hatchling/models
+          echo '{"version": 1, "endpoint": "http://127.0.0.1:18089/v1", "model": "stand-in", "context_window": 65536}' \
+            | sudo install -m 644 /dev/stdin /etc/hatchling/models/second.json
+          [ "$(sudo grep -c '^HATCHLING_.*127\.0\.0\.1:18089' "$env")" = 4 ]
+          sudo scripts/install.sh --from "$RUNNER_TEMP/files" --keep-model > "$RUNNER_TEMP/install-by-number.log"
+          grep -qF 'HATCHLING_SCHEDULER_MODEL_ENDPOINT: http://127.0.0.1:18089/v1 is now http://localhost:18089/v1' "$RUNNER_TEMP/install-by-number.log"
+          if sudo grep -F '127.0.0.1:' "$env" /etc/hatchling/models/second.json; then exit 1; fi
+          sudo grep -qx 'HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=65536' "$env"
+          timeout 180 python3 docs/examples/first-run.py /var/lib/hatchling/api.sock
+          python3 scripts/upgrade_state.py verify /var/lib/hatchling/api.sock "$RUNNER_TEMP/state.json"
+          sudo hatchling-broker doctor
+          # Run again there's nothing to do, and nothing is written.
+          before=$(sudo sh -c 'ls /etc/hatchling' | sort)
+          sudo hatchling-broker mend-address | grep -q 'nothing was changed'
+          [ "$(sudo sh -c 'ls /etc/hatchling' | sort)" = "$before" ]
 
       - name: The installs' and services' logs
         if: always()

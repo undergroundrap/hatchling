@@ -189,6 +189,13 @@ fn kept_within<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// Whether `kept`, a server's endpoint in an owner's choice, is `endpoint`.
+/// A choice made while the settings named this machine as `127.0.0.1` holds
+/// for the server written as `localhost` since ([`crate::model_mend`]).
+fn chosen_at(kept: &str, endpoint: &str) -> bool {
+    kept == endpoint || crate::model_mend::usable(kept).as_deref() == Some(endpoint)
+}
+
 /// The model the owner chose, kept in `owner_dir`: none when they
 /// haven't, or it doesn't read (logged).
 #[must_use]
@@ -234,7 +241,7 @@ pub fn reasoning_chosen(
     kept.chosen
         .into_iter()
         .rev()
-        .find(|choice| choice.endpoint == endpoint && choice.model == model)
+        .find(|choice| chosen_at(&choice.endpoint, endpoint) && choice.model == model)
         .map(|choice| choice.reasoning)
 }
 
@@ -251,7 +258,7 @@ pub fn switched<'a>(owner_dir: &Path, others: &'a [OtherModel]) -> Option<&'a Ot
     let kept = kept::<KeptServer>(owner_dir, SERVER_FILE, "the server switched to")?;
     others.iter().find(|other| {
         // A switch kept before servers had names was to the other.
-        other.endpoint == kept.endpoint
+        chosen_at(&kept.endpoint, &other.endpoint)
             && kept.label.as_deref().unwrap_or(crate::model_servers::OTHER) == other.label
     })
 }
@@ -498,7 +505,7 @@ pub fn set_reasoning(
     )
     .unwrap_or_default();
     kept.chosen
-        .retain(|choice| choice.endpoint != endpoint || choice.model != model);
+        .retain(|choice| !chosen_at(&choice.endpoint, &endpoint) || choice.model != model);
     if let Some(reasoning) = reasoning {
         kept.chosen.push(ReasoningChoice {
             endpoint,
@@ -1377,6 +1384,50 @@ mod tests {
         )
         .unwrap();
         assert!(server(&config).other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the owner chose while the settings named a server as 127.0.0.1
+    /// holds once they name it as localhost: the server switched to, and how
+    /// hard its model thinks, which can still be taken back. No other
+    /// server takes the choice (#1422).
+    #[test]
+    fn a_choice_made_by_number_holds_by_name() {
+        let dir = scratch("by-number");
+        let mut config = scheduler(&dir);
+        config.other_models = vec![local()];
+        let owner = config.owner_dir();
+        std::fs::create_dir_all(&owner).unwrap();
+        std::fs::write(
+            owner.join(SERVER_FILE),
+            r#"{"endpoint":"http://127.0.0.1:11434/v1","label":"other"}"#,
+        )
+        .unwrap();
+        let kept = KeptReasoning {
+            chosen: vec![ReasoningChoice {
+                endpoint: String::from("http://127.0.0.1:11434/v1"),
+                model: String::from("gemma4:12b"),
+                reasoning: hatchling_core::ModelReasoning::Disabled,
+            }],
+        };
+        std::fs::write(
+            owner.join(REASONING_FILE),
+            serde_json::to_vec(&kept).unwrap(),
+        )
+        .unwrap();
+        let now = server(&config);
+        assert!(now.other);
+        assert_eq!(now.reasoning, hatchling_core::ModelReasoning::Disabled);
+        set_reasoning(&config, None).unwrap();
+        assert_eq!(server(&config).reasoning, local().reasoning);
+        for other in [
+            "http://localhost:11435/v1",
+            "http://localhost:11434/v2",
+            "https://127.0.0.1:11434/v1",
+        ] {
+            config.other_models.first_mut().unwrap().endpoint = String::from(other);
+            assert!(!server(&config).other, "{other}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

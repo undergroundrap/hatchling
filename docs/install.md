@@ -79,6 +79,8 @@ gh release download v0.13.0 --repo undergroundrap/hatchling --dir release
 sudo scripts/install.sh --from release --model-endpoint http://localhost:11434/v1 --model qwen3.5:9b
 ```
 
+A model on this machine is `http://localhost:<port>/...`. Given as `http://127.0.0.1:<port>/...`, it's written down as `localhost`, the one name the agent takes for this machine, and the installer says so. An update writes an older install's address the same way ([Updating](updating.md#from-a-release-in-a-terminal)).
+
 Or, with a hosted model and none on this machine, `sudo scripts/install.sh --from release --hosted openrouter` (or `openai`, or `anthropic`): it asks for the key at its own prompt. `--add openai,anthropic` sets those up beside it, to switch to, each asking for its key in turn.
 
 **The agent's computer** (x86_64, from 0.9.0): the release's image of it, `room-system-x86_64.squashfs`, `.verity` and `.root-hash`, comes with the rest. The installer copies each into a folder only root can reach, checks the copy against the release's `SHA256SUMS`, verifies its hash tree with `veritysetup` (it adds `cryptsetup-bin`), and only then admits it. `release/` and the files in it must be yours or root's, and nobody else's to write, or nothing is installed. Without the image files, the install says so and goes on without the agent's computer. `SHA256SUMS` is what the installer trusts, for the image as for the programs: [Verifying a release](releasing.md#verifying-a-release) checks it is the release's.

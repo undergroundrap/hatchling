@@ -183,17 +183,10 @@ refuse_another_hatchling
 
 # The model: an http endpoint on this machine, as host:port, unless it's
 # hosted.
-HOSTPORT=
+HOSTPORT= RENAMED=
 if [ -z "$HOSTED$KEEP_MODEL" ]; then
-  case "$ENDPOINT" in
-    http://localhost:*|http://127.0.0.1:*) ;;
-    *) fail "--model-endpoint must be http://localhost:<port>/...: for a hosted model, --hosted openrouter, openai or anthropic (docs/hosted-models.md)" ;;
-  esac
-  HOSTPORT=${ENDPOINT#http://}
-  HOSTPORT=${HOSTPORT%%/*}
-  case "$HOSTPORT" in
-    *:*[!0-9]*|*:) fail "--model-endpoint has no port: $ENDPOINT" ;;
-  esac
+  . "$PACKAGING/local-model-address.sh"
+  local_model_address
 fi
 case "$MODEL" in
   *[!A-Za-z0-9._:/-]*) fail "--model has a character a model's name doesn't: $MODEL" ;;
@@ -381,6 +374,7 @@ if [ -f "$ENV" ] && [ -z "$FORCE" ]; then
   keep_up
 else
   say "writing the configuration: $ENV"
+  [ -z "$RENAMED" ] || say "$RENAMED"
   mkdir -p -m 755 /etc/hatchling
   # Hosted, the model's lines are left empty, and egress reaches no model
   # server yet: use-hosted sets them, after the vault is sealed.
@@ -396,6 +390,13 @@ else
   grep -q '^[^#]*@[A-Z_][A-Z_]*@' "$ENV.new" && fail "the packaged configuration has a placeholder this installer doesn't fill"
   chmod 600 "$ENV.new"
   mv "$ENV.new" "$ENV"
+fi
+# An older install may name its model's server on this machine as 127.0.0.1,
+# which no chat can use (#1422). It's written as localhost before doctor looks,
+# and each change is said. A configuration it can't mend is doctor's to name.
+if [ -n "$KEPT_CONFIG" ]; then
+  /usr/local/bin/hatchling-broker mend-address \
+    || say "the model's address wasn't looked at: if doctor, below, finds something wrong with it, it says what to do"
 fi
 
 say "installing the services"
@@ -461,6 +462,7 @@ if [ -z "$(ls -A /var/lib/hatchling/vault)" ]; then
 fi
 
 if [ -n "$RESUME_LOCAL" ]; then
+  [ -z "$RENAMED" ] || say "$RENAMED"
   /usr/local/bin/hatchling-broker use-local --model "$MODEL" --endpoint "$ENDPOINT" --no-restart \
     || fail "the local model wasn't set up, and nothing was started: run this again"
 fi
