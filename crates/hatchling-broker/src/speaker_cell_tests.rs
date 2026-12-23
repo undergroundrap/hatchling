@@ -425,7 +425,8 @@ fn one_that_isnt_ready_says_so_and_goes_on() {
     let (_given, to) = hatchling_sys::pipe().unwrap();
     let (from, said) = hatchling_sys::pipe().unwrap();
     let line = Line::over(File::from(to), File::from(from), SOON);
-    write(&mut File::from(said), b"\x02aa").unwrap();
+    // It's refused by its length, maybe before the rest of it is written.
+    let _ = write(&mut File::from(said), b"\x02aa");
     let why = line.ready(SOON).unwrap_err();
     assert!(why.contains("3 bytes, and 0"), "{why}");
 }
