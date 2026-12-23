@@ -28,6 +28,7 @@ class FakeElement extends FakeNode {
     click() { this.clicked++; }
     fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }
     querySelector() { return null; }
+    replaceChildren(...nodes) { this.childNodes = nodes.map(node => typeof node === 'string' ? new FakeText(node) : node); }
     focus() { this.focused++; }
 }
 globalThis.Node = FakeNode;
@@ -77,7 +78,7 @@ function context(inbox, mode = 'live', tray = undefined) {
     const shown = { toasts: [], confirms: [], went: [] };
     return {
         shown,
-        state: { mode },
+        delivery: { connection: { kind: 'ready', detail: '' } }, state: { mode },
         ui: { chatId: 'main', draft: '' },
         inbox,
         tray,
@@ -336,7 +337,7 @@ test('the Library lists the inbox\'s files newest first, by the inbox\'s names, 
     assert.match(text(view({ kind: 'read', files: FILES }, { navSearch: 'none such' }).root), /No file here matches your search/u);
 });
 test('an inbox not read yet, not read, or empty says so, and offers what can be done', () => {
-    assert.match(text(view({ kind: 'unread' }).root), /Loading the files you gave the agent/u);
+    assert.match(text(view({ kind: 'unread' }).root), /Loading your files…/u);
     const failed = view({ kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' });
     assert.match(text(failed.root), /isn’t on/u);
     buttonNamed(failed.root, 'Try again').fire('click');

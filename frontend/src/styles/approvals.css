@@ -3,9 +3,24 @@
 .reaction-menu .menu-popover > .more-reactions { margin: 0 0 0 3px; gap: 0; }
 .reaction-menu .more-reactions > svg { display: block; flex: 0 0 16px; width: 16px; height: 16px; margin: 0; }
 .reaction-menu .menu-popover > .button > span { display: block; line-height: 1; }
+/* In a short window what's asked comes before the chat's past, and the notice over it takes one line. */
+@media (max-height: 600px) {
+  .chat-view:has(.task-approval-foot) .chat-scroll { padding-block: 0 var(--space-1); }
+  .chat-view:has(.task-approval-foot) .connection-banner { flex-wrap: nowrap; align-items: center; padding-block: var(--space-2); }
+  .chat-view:has(.task-approval-foot) .connection-banner .button { margin-left: 0; }
+}
 /* The permission request is part of the bottom layout, not a floating overlay. */
-/* Tall enough that a request's answers are in sight with it; a longer one scrolls, its answers after its words. */
-.task-approval-dock { min-width: 0; max-height: min(60dvh, 540px); overflow: auto; overscroll-behavior: contain; margin-bottom: 10px; scrollbar-width: thin; }
+/* It takes the room its words need, but no more than the chat's notices and its message box leave: the words scroll, the answers stay at its foot. */
+.composer-area:has(> .task-approval-dock) { display: flex; flex-direction: column; flex-shrink: 1; min-height: 0; }
+.composer-area:has(> .task-approval-dock) > * { flex-shrink: 0; }
+.composer-area > .task-approval-dock { flex: 0 1 auto; min-width: 0; min-height: 0; max-height: min(60dvh, 540px); overflow: auto; overscroll-behavior: contain; margin-bottom: 10px; border-radius: 20px; scrollbar-width: thin; }
+.composer-area > .task-approval-dock:has(.task-approval-foot) { min-height: 120px; }
+.task-approval-foot { position: sticky; bottom: 0; z-index: 1; background: var(--surface); }
+.task-approval-foot.has-more { margin-inline: calc(-1 * var(--space-2)); padding: 0 var(--space-2) var(--space-2); border-top: 1px solid var(--border-strong); }
+.task-approval-foot.has-more::before { content: ''; position: absolute; inset: auto 0 100%; height: 28px; background: linear-gradient(to top, var(--surface), transparent); pointer-events: none; }
+.task-approval-foot > .task-approval-more { display: flex; width: 100%; min-height: 28px; padding: 4px; justify-content: center; font-size: calc(12px * var(--ui-scale)); color: var(--muted); }
+.task-approval-foot > .task-approval-more[hidden] { display: none; }
+.task-approval-more > svg { rotate: 90deg; }
 .task-approval-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 14px 16px; font-size: calc(13px * var(--ui-scale)); line-height: 1.45; color: var(--text); }
 .task-approval-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .task-approval-heading > img { flex: 0 0 28px; object-fit: contain; border-radius: 50%; background: #fff; }
@@ -81,9 +96,6 @@
   .reaction-menu .menu-popover { gap: 0; padding: 5px; }
   .reaction-menu .menu-popover > .button { flex-basis: 32px; width: 32px; height: 40px; min-height: 40px; }
   .reaction-menu .menu-popover > .more-reactions { height: 32px; min-height: 32px; }
-}
-@media (max-height: 550px) {
-  .task-approval-dock { max-height: 35dvh; }
 }
 
 .domain-approval-card .task-approval-actions { margin-top: 12px; }

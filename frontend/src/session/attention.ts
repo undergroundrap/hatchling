@@ -9,6 +9,8 @@ import type { CommandResult } from '../protocol/models.js';
 export const HIDDEN_TASK = 'Scheduled work (its task isn’t shown: you didn’t write it here)';
 /** The same, for work that starts on an event. */
 export const HIDDEN_HOOK = 'Work that starts on an event (its task isn’t shown: you didn’t write it here)';
+/** The item that says the schedules can't be read. */
+export const SCHEDULES_UNREAD_ID = 'unread:schedules';
 /** What the owner can do about an item. */
 export type AttentionAction = 'retry' | 'resolve' | 'dismiss';
 export interface AttentionItem {
@@ -29,8 +31,8 @@ export type ScheduleListView = 'unread' | 'read' | 'failed';
 export interface AttentionPort {
     /** Whether the schedules were read, as last asked. */
     listed?(): ScheduleListView;
-    /** Read them again. */
-    refresh?(): Promise<void>;
+    /** Read them, and what waits for the owner, again: whether all of it could be. */
+    retry?(): Promise<boolean>;
     /** What needs the owner, oldest first. */
     items(): readonly AttentionItem[];
     /** Do `action` about the item `id`. */

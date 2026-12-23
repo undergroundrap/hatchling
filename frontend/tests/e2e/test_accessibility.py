@@ -52,6 +52,10 @@ CLEAR = """([wide]) => {
     app.adapter.memoryDetails = undefined;
     app.adapter.inbox = undefined;
     app.adapter.agentFiles = undefined;
+    app.adapter.goals = undefined;
+    if (window.__goals)
+        [app.adapter.state.goals, window.__goals] = [window.__goals, undefined];
+    app.adapter.feed = undefined;
     app.adapter.state.messages = app.adapter.state.messages.filter(message => message.id !== 'gave');
     app.ui.navSearch = '';
     app.adapter.state.mode = 'scripted';
@@ -68,6 +72,8 @@ SETUP = """
     const setup = more => { app.adapter.setup = { current: () => steps(more), refresh: async () => {}, pause: async () => ({ kind: 'paused' }), resume: async () => ({ kind: 'resumed', missed: [] }), setAway: async () => ({ kind: 'set' }), remembers: () => false, remember: () => {} }; };
 """
 CONNECTED = "app.adapter.state.mode = 'live';" + SETUP + "setup({});"
+# The broker went away.
+LOST = "app.adapter.chatSession.connection = { kind: 'unavailable', detail: 'Hatchling isn\u2019t answering.' };"
 # The owner's memory, as Hatchling gives it: the side panel's cover, and the file it opens.
 MEMORY = CONNECTED + """
     app.adapter.memoryDetails = { newest: () => 'Dec 20, 2026', listed: () => 'read', of: () => ({ origin: 'Approved by you', kind: 'About you' }), retry: async () => {}, readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n- Has a cat. <!-- m:user/m2 -->\\n' }) };
@@ -201,6 +207,11 @@ STATES = {
         ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    'connected, not connected any more': CONNECTED + LOST + "app.adapter.goals = { listed: () => 'read', opened: async () => {}, fresh: () => false }; app.navigate('goals');",
+    'connected, the settings not connected any more': CONNECTED + LOST + "app.openSettings('permissions');",
+    'connected, the feed without its schedules': CONNECTED + "app.adapter.feed = { current: () => ({ kind: 'read', schedules: 'failed', setup: null, writing: false }), retry: async () => false }; app.navigate('feed');",
+    'connected, goals not read': CONNECTED + "app.adapter.goals = { listed: () => 'unread', opened: async () => {}, fresh: () => false }; window.__goals = app.adapter.state.goals; app.adapter.state.goals = []; app.navigate('goals');",
+    'given by the agent, searched in the library': GIVEN + "app.navigate('library'); app.ui.navSearch = 'notes'; app.render();",
     'connected, data controls': KEEPS + "app.openSettings('data');",
     'connected, data controls, the end': KEEPS + "app.openSettings('data'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",
     'connected, your privacy': KEEPS + "app.openSettings('data'); document.querySelector('.privacy-card .button').click();",
@@ -527,9 +538,14 @@ class AccessibilityTests(unittest.TestCase):
         self.page.evaluate("""() => {
             const app = window.__app;
             Object.assign(app.adapter.state, { mode: 'live', artifacts: [] });
-            app.adapter.agentFiles = { current: () => ({ kind: 'unread' }), refresh: async () => {}, chosen: () => new Set(), downloadProgress: () => null, givenIn: () => [], givenElsewhere: () => [] };
+            let current = { kind: 'unread' };
+            window.__read = () => { current = { kind: 'read', files: [], folders: [], unnamed: [], removed: [], standing: { conversation: 1, given: 0, givenLimit: 16, read: 0, readLimit: 134217728, files: 0, fileLimit: 64, filesInAll: 0, filesInAllLimit: 4096, bytes: 0, byteLimit: 268435456, off: false } }; app.render(); };
+            app.adapter.agentFiles = { current: () => current, refresh: async () => {}, retry: async () => false, chosen: () => new Set(), clearChosen() {}, downloading: () => false, downloadProgress: () => null, givenIn: () => [], givenElsewhere: () => [] };
             app.navigate('library', 'documents');
         }""")
+        # Not read yet, it isn't known that there's anything to go to.
+        self.assertNotIn('Go to All artifacts', self.page.evaluate("() => document.querySelector('#main').textContent"))
+        self.page.evaluate('() => window.__read()')
         self.page.evaluate("() => { [...document.querySelectorAll('#main button')].find(node => node.textContent === 'Go to All artifacts').focus(); }")
         self.page.keyboard.press('Enter')
         self.assertEqual(self.page.evaluate('() => [window.__app.ui.libraryFilter, document.activeElement.id]'), ['all', 'main'])

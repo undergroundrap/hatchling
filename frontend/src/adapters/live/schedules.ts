@@ -7,9 +7,10 @@
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
 import type { AttentionAction, AttentionItem, AttentionPort, ScheduleListView } from '../../session/attention.js';
-import { HIDDEN_HOOK, HIDDEN_TASK } from '../../session/attention.js';
+import { HIDDEN_HOOK, HIDDEN_TASK, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
+import { Reading } from './reading.js';
 import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
@@ -216,7 +217,7 @@ function hookDetail(hook: HeldHook, title: (id: string) => string, unlisted: boo
 }
 /** What's shown when Hatchling can't read some of what's scheduled: nothing to do about it here. */
 const unread = (id: string, title: string, detail: string): AttentionItem => ({ id, title, detail: `${detail} \`hatchling-broker doctor\`, run as root, says what to do.`, when: '', result: null, actions: [] });
-const SCHEDULES_UNREAD = unread('unread:schedules', 'Your schedules', 'Hatchling can’t read its schedules, so none of them runs, and nothing that starts on an event does.');
+const SCHEDULES_UNREAD = unread(SCHEDULES_UNREAD_ID, 'Your schedules', 'Hatchling can’t read its schedules, so none of them runs, and nothing that starts on an event does.');
 const HOOKS_UNREAD = unread('unread:hooks', 'Work that starts on an event', 'Hatchling can’t read what’s set to start on an event, so none of it runs.');
 /** The same, on the schedule's card. */
 function heldBriefly(held: HeldFire): string {
@@ -270,6 +271,7 @@ export class LiveSchedules implements AttentionPort {
     /** Whether the broker said it can't read its schedules, and what starts on an event. */
     #unread = { schedules: false, hooks: false };
     #listed: ScheduleListView = 'unread';
+    readonly #reading = new Reading();
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -291,7 +293,14 @@ export class LiveSchedules implements AttentionPort {
         return this.#summaries;
     }
     /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. One it can't read hides neither of the others. */
-    async refresh(): Promise<void> {
+    refresh(): Promise<void> {
+        return this.#reading.start(this.#read());
+    }
+    async retry(): Promise<boolean> {
+        await this.#reading.join(() => this.refresh());
+        return this.#listed === 'read' && !this.#unread.hooks;
+    }
+    async #read(): Promise<void> {
         let summaries: ScheduleSummary[] = [];
         const cannot = { schedules: false, hooks: false };
         let after: string | null = null;
@@ -355,7 +364,7 @@ export class LiveSchedules implements AttentionPort {
         this.#parked = parked;
         this.#hooks = hooks;
         this.#unread = cannot;
-        this.#listed = 'read';
+        this.#listed = cannot.schedules ? 'failed' : 'read';
         this.#changed();
     }
     /** Whether `hook` starts after a schedule that isn't listed: removed, or one this connection isn't shown. Not said while the schedules can't be read. */

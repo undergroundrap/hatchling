@@ -10,6 +10,7 @@ import { liveUsage } from './usage.js';
 import { liveModel } from './model.js';
 import { liveSetup } from './live-data.js';
 import { memoryModeToggle } from '../memory/memory.js';
+import { isConnected } from '../connection/standing.js';
 /**
  * Connected to Hatchling: whether what the agent asks to remember is kept
  * at once (WO-057), as on the Memory page.
@@ -17,7 +18,7 @@ import { memoryModeToggle } from '../memory/memory.js';
 export function liveMemoryMode(ctx: AppContext, refresh: () => void): HTMLElement {
     const mode = ctx.memoryDetails?.mode();
     const choice = memoryModeToggle(ctx, refresh);
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Memory'), choice ?? h('div', { class: 'settings-group' }, h('p', {}, mode === 'off' ? 'Hatchling keeps no memory on this install.' : ctx.memoryDetails?.listed() === 'failed' ? 'Hatchling couldn’t read your memory setting just now.' : 'Reading your memory setting…')));
+    return h('section', { class: 'general-section' }, h('h3', {}, 'Memory'), choice ?? h('div', { class: 'settings-group' }, h('p', {}, mode === 'off' ? 'Hatchling keeps no memory on this install.' : ctx.memoryDetails?.listed() === 'failed' ? 'Hatchling couldn’t read your memory setting just now.' : isConnected(ctx) ? 'Reading your memory setting…' : 'Your memory setting shows here once Hatchling’s connected.')));
 }
 function usage(label: string, used: number, note: string, suffix = ''): HTMLElement {
     return h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, `${used}% used${suffix}`)), h('p', {}, note), h('meter', { min: 0, max: 100, value: used, 'aria-label': label, title: 'Synthetic sample quota. Not an actual account balance.' }));

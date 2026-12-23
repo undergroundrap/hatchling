@@ -118,8 +118,10 @@
   .connector-chat-row > .menu > summary { opacity: 1; }
   .connector-chat-link { padding-right: 28px; }
 }
-@media (max-height: 600px) {
+@media (max-height: 600px) and (min-width: 801px) {
   .chat-notices { margin-top: 54px; }
+}
+@media (max-height: 600px) {
   .history-placeholder { padding-block: 15px; gap: 10px; }
   .history-skeleton { display: none; }
   .connector-section-caption { display: none; }

@@ -746,7 +746,7 @@ test('the Feed page: its prompt is a daily schedule that posts there, a post now
     answer(transport, last('read_feed').request_id, { result: 'feed', posts: [{ post_id: 'post-1', written_at: '2026-11-04T13:30:00Z', text: 'Your Tuesday\nTwo goals moved.' }] });
     await flush();
     assert.deepEqual(adapter.getSnapshot().posts.map(post => [post.id, post.title, post.body]), [['post-1', 'Your Tuesday', 'Two goals moved.']]);
-    assert.deepEqual(adapter.feed.current(), { kind: 'read', setup: null, writing: false });
+    assert.deepEqual(adapter.feed.current(), { kind: 'read', schedules: 'read', setup: null, writing: false });
     // Until a time is picked, the prompt's post is written at 08:30.
     const saving = adapter.execute({ type: 'feed.prompt', text: 'What moved.' });
     const create = transport.last();
@@ -787,7 +787,7 @@ test('the Feed page: its prompt is a daily schedule that posts there, a post now
     answer(transport, last('read_feed').request_id, { result: 'feed', posts: [{ post_id: 'post-2', written_at: '2026-11-04T13:31:00Z', text: 'Wednesday\nOne goal closed.' }, { post_id: 'post-1', written_at: '2026-11-04T13:30:00Z', text: 'Your Tuesday\nTwo goals moved.' }] });
     await flush();
     assert.deepEqual(adapter.getSnapshot().posts.map(post => post.id), ['post-2', 'post-1']);
-    assert.deepEqual(adapter.feed.current(), { kind: 'read', setup: { prompt: 'Shorter.', time: '08:30', when: 'Every day at 08:30 (UTC)' }, writing: false });
+    assert.deepEqual(adapter.feed.current(), { kind: 'read', schedules: 'read', setup: { prompt: 'Shorter.', time: '08:30', when: 'Every day at 08:30 (UTC)' }, writing: false });
 });
 test('the Ideas page: the agent\'s suggestions, started, set aside and brought back by id, and read again when a run ends', async () => {
     const { transport, adapter } = connected();
@@ -1342,6 +1342,7 @@ test('allowed sites: the broker\'s list, loaded on connecting; revoked by the ow
     const listing = transport.sent.find(frame => frame.type === 'action' && frame.action.action === 'manage_grants');
     assert.deepEqual(listing?.action, { action: 'manage_grants', op: { op: 'list' } }, 'asked for on connecting');
     assert.deepEqual(adapter.getSnapshot().websitePermissions, [], 'empty until the broker answers');
+    assert.equal(adapter.keptLists.listed('sites'), 'unread', 'which isn’t that there are none');
     answer(transport, listing.request_id, { result: 'grants', outcome: { result: 'listed', grants: [{ key: 'web.visit:https://a.example', kind: 'web.visit', target: 'https://a.example', scope: 'always', made_at: '2026-10-20T08:00:00Z', state: 'covering' }, { key: 'web.visit:https://day.example', kind: 'web.visit', target: 'https://day.example', scope: 'day', made_at: '2026-10-20T09:00:00Z', ends_at: '2026-10-21T09:00:00Z', state: 'clock_behind' }] } });
     await flush();
     assert.deepEqual(adapter.getSnapshot().websitePermissions, [{ host: 'https://a.example', policy: 'allow', grant: { key: 'web.visit:https://a.example', scope: 'always', madeAt: '2026-10-20T08:00:00Z', endsAt: null, covering: true } }, { host: 'https://day.example', policy: 'allow', grant: { key: 'web.visit:https://day.example', scope: 'day', madeAt: '2026-10-20T09:00:00Z', endsAt: '2026-10-21T09:00:00Z', covering: false } }]);
@@ -1380,6 +1381,17 @@ test('allowed sites: the broker\'s list, loaded on connecting; revoked by the ow
     }
     // A list the broker didn't give leaves the last one as it was.
     assert.deepEqual(adapter.getSnapshot().websitePermissions, []);
+    // That it couldn't be read is known, and asking again reads it.
+    assert.equal(adapter.keptLists.listed('sites'), 'failed');
+    const refused = adapter.keptLists.retry('sites');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.equal(await refused, false);
+    const again = adapter.keptLists.retry('sites');
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'manage_grants', op: { op: 'list' } });
+    answer(transport, transport.last().request_id, { result: 'grants', outcome: { result: 'off' } });
+    assert.deepEqual([await again, adapter.keptLists.listed('sites')], [true, 'read'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'permission.website', host: 'https://a.example', policy: 'ask' })).ok, false);
@@ -1435,6 +1447,17 @@ test('signed-in sites: the broker\'s list, loaded on connecting; signed out of a
     }
     // A list the broker didn't give leaves the last one as it was.
     assert.deepEqual(adapter.getSnapshot().signedInSites, []);
+    // That it couldn't be read is known, and asking again reads it.
+    assert.equal(adapter.keptLists.listed('signed-in'), 'failed');
+    const refused = adapter.keptLists.retry('signed-in');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.equal(await refused, false);
+    const again = adapter.keptLists.retry('signed-in');
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'manage_profiles', op: { op: 'list' } });
+    answer(transport, transport.last().request_id, { result: 'profiles', outcome: { result: 'off' } });
+    assert.deepEqual([await again, adapter.keptLists.listed('signed-in')], [true, 'read'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'profile.delete', id: 'profile-1' })).ok, false);
@@ -1496,6 +1519,17 @@ test('skills: the broker\'s list, loaded on connecting; enabled at the digest sh
     }
     // A list the broker didn't give leaves the last one as it was.
     assert.deepEqual(adapter.getSnapshot().skills, []);
+    // That it couldn't be read is known, and asking again reads it.
+    assert.equal(adapter.keptLists.listed('skills'), 'failed');
+    const refused = adapter.keptLists.retry('skills');
+    await flush();
+    answer(transport, transport.last().request_id, { result: 'refused', reason: 'unavailable' });
+    assert.equal(await refused, false);
+    const again = adapter.keptLists.retry('skills');
+    await flush();
+    assert.deepEqual(transport.last().action, { action: 'manage_skills', op: { op: 'list' } });
+    answer(transport, transport.last().request_id, { result: 'skills', outcome: { result: 'off' } });
+    assert.deepEqual([await again, adapter.keptLists.listed('skills')], [true, 'read'], 'an install that keeps none says so');
     // Offline, nothing is sent and the owner is told.
     adapter.dispose();
     assert.equal((await adapter.execute({ type: 'skill.disable', name: 'web' })).ok, false);

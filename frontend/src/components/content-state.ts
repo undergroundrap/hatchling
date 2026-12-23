@@ -5,16 +5,77 @@ import { icon } from './icons.js';
 import { button } from './ui.js';
 import { loadingRegion, type SkeletonKind } from './skeleton.js';
 const names: Record<ContentResource, string> = { ideas: 'ideas', feed: 'feed', library: 'artifacts' };
-/** Connected to Hatchling, a page's list before it's first read: said once, over placeholder rows. */
-export function listUnread(name: string, kind: SkeletonKind, layout: 'grid' | 'list' = 'grid'): HTMLElement {
-    return loadingRegion(`Loading ${name}`, kind, layout);
+/** How long a list may take before the page says it's slow, as the demo's do. */
+const SLOW_MS = 10000;
+/** Since when each list has been on a page unread, through the redraws. */
+const waitedSince = new Map<string, number>();
+/** Nothing's being read any more: a list that's asked for again starts its wait anew. */
+export function loadingEnded(): void { waitedSince.clear(); }
+/** Connected to Hatchling, a page's list before it's first read: said over placeholder rows, and, when it's slow, that it is. */
+export function listUnread(name: string, kind: SkeletonKind, layout: 'grid' | 'list' = 'grid', now = Date.now()): HTMLElement {
+    const since = waitedSince.get(name) ?? now;
+    waitedSince.set(name, since);
+    const slow = `Loading ${name} is taking longer than usual. It shows here once it’s read.`;
+    const left = since + SLOW_MS - now;
+    const region = loadingRegion(left > 0 ? `Loading ${name}…` : slow, kind, layout, true);
+    region.setAttribute('data-motion', `loading-${name}`);
+    // On the page only once it's drawn: one that never is has nothing to say later.
+    queueMicrotask(() => {
+        if (left > 0 && region.isConnected)
+            setTimeout(() => region.querySelector('[role="status"]')?.replaceChildren(slow), left);
+    });
+    return region;
 }
-/** A page's list that couldn't be read: that it couldn't, why, and a way to ask again. Never said as an empty list. */
-export function listFailed(name: string, detail: string, again: () => void, id = `retry-${name}`): HTMLElement {
-    const retry = button('Try again', again, { icon: 'refresh', id });
+/** Asks for something again: whether it could be read, once that's known. */
+export type Again = () => Promise<boolean>;
+/** How each Try again goes, by its button's id: kept through the redraws, and told to the one that's on the page now. */
+const attempts = new Map<string, {
+    isTrying: boolean;
+    /** When it was last tried and still couldn't be. */
+    failedAt: string | null;
+    draw: () => void;
+}>();
+/**
+ * The button `id` that asks for something again, and what it says of how that
+ * went. While it's read the button is off, and says so: a second press starts
+ * nothing. It keeps the keyboard, so it isn't disabled.
+ */
+export function tryAgain(id: string, again: Again): {
+    readonly button: HTMLElement;
+    readonly said: HTMLElement;
+} {
+    const attempt = attempts.get(id) ?? { isTrying: false, failedAt: null, draw: () => undefined };
+    attempts.set(id, attempt);
+    const press = (): void => {
+        if (attempt.isTrying)
+            return;
+        attempt.isTrying = true;
+        attempt.draw();
+        const ended = (isRead: boolean): void => {
+            attempt.isTrying = false;
+            attempt.failedAt = isRead ? null : new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            attempt.draw();
+        };
+        again().then(ended, () => ended(false));
+    };
+    const label = (): string => attempt.isTrying ? 'Trying…' : 'Try again';
+    const failed = (): string => attempt.failedAt === null || attempt.isTrying ? '' : `Tried again at ${attempt.failedAt}, and it still couldn’t be read.`;
+    const retry = button(label(), press, { icon: 'refresh', id });
     // Read, the button goes away: the keyboard goes on from the page.
     retry.setAttribute('data-focus-next', 'main');
-    return h('section', { class: 'content-state list-failed' }, h('div', { class: 'content-state-copy', role: 'status' }, icon('warning', 17), h('div', {}, h('strong', {}, `Your ${name} couldn’t load`), h('p', {}, detail))), retry);
+    retry.setAttribute('aria-disabled', String(attempt.isTrying));
+    const said = h('span', { class: 'tried-again', role: 'status' }, failed());
+    attempt.draw = () => {
+        retry.replaceChildren(icon('refresh', 16), label());
+        retry.setAttribute('aria-disabled', String(attempt.isTrying));
+        said.replaceChildren(failed());
+    };
+    return { button: retry, said };
+}
+/** A page's list that couldn't be read: that it couldn't, why, and a way to ask again. Never said as an empty list. */
+export function listFailed(name: string, detail: string, again: Again, id = `retry-${name}`, title = `Your ${name} couldn’t load`): HTMLElement {
+    const retry = tryAgain(id, again);
+    return h('section', { class: 'content-state list-failed', 'data-motion': `failed-${name}` }, h('div', { class: 'content-state-copy' }, icon('warning', 17), h('div', {}, h('div', { role: 'status' }, h('strong', {}, title), h('p', {}, detail)), retry.said)), retry.button);
 }
 /** Returns true only when the not-yet-loaded content must be withheld. Cached rows remain readable. */
 export function appendContentState(ctx: AppContext, host: HTMLElement, resource: ContentResource): boolean {

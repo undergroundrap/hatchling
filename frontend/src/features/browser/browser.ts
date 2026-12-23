@@ -4,6 +4,7 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, pill } from '../../components/ui.js';
 import { browserFrame, controlPill, switchingControl } from './session.js';
+import { connectionNote } from '../connection/standing.js';
 import { purchaseCard } from '../chat/purchase-card.js';
 /** Where a browser task stands, in words. */
 const STATE_WORDS: Readonly<Record<BrowserTask['state'], string>> = { assigned: 'Ready to start', queued: 'Waiting its turn', running: 'Working', parked: 'Needs you', completed: 'Finished', cancelled: 'Stopped', failed: 'Didn’t finish' };
@@ -13,7 +14,13 @@ export function renderBrowser(ctx: AppContext): HTMLElement {
     const tasks = ctx.state.browserTasks;
     const task = tasks.find((item) => ['parked', 'running'].includes(item.state)) ?? tasks.find((item) => item.state === 'assigned') ?? tasks.at(-1);
     const page = h('div', { class: 'page browser-page', 'data-scroll': 'browser' }, h('header', { class: 'page-header' }, h('div', {}, h('h1', {}, 'Browser'), h('p', { class: 'muted text-small' }, 'A window into the work. Control stays with you.')), ctx.state.mode === 'scripted' ? button('Demo scenarios', ctx.openScenarios, { icon: 'play' }) : null));
+    // What it's doing isn't known without a connection, and nothing here would reach it.
+    const lost = connectionNote(ctx, task !== undefined);
+    if (lost !== null)
+        page.append(lost);
     if (!task) {
+        if (lost !== null)
+            return page;
         const empty = emptyState('browser', 'Hatchling isn’t browsing right now.', 'When a job needs a website, you can watch it here, take over, or stop it. Ask for one in your chat.');
         empty.append(button('Go to the chat', () => ctx.navigate('chat', 'main'), { variant: 'ghost' }));
         page.append(empty);
@@ -23,7 +30,7 @@ export function renderBrowser(ctx: AppContext): HTMLElement {
     const controls = h('div', { class: 'browser-controls' });
     if (!(ctx.state.mode === 'live') && (task.state === 'assigned' || task.state === 'queued'))
         controls.append(button('Start sample task', () => { void ctx.run({ type: 'browser.start', id: task.id }); }, { icon: 'play', variant: 'primary' }));
-    if (!['cancelled', 'completed'].includes(task.state))
+    if (!['cancelled', 'completed'].includes(task.state) && lost === null)
         controls.append(task.controller === 'switching' ? switchingControl() : task.controller === 'agent' ? button('Take over', () => { void ctx.run({ type: 'browser.takeover', id: task.id }); }, { icon: 'device', variant: 'primary' }) : button('Hand control back', () => { void ctx.run({ type: 'browser.resume', id: task.id }); }, { icon: 'run' }), button('Stop task', () => ctx.dialogs.confirm('Stop this browser task?', 'No more actions will run. A submitted or unknown payment is not cancelled by stopping this task.', () => { void ctx.run({ type: 'browser.cancel', id: task.id }); }, { label: 'Stop task', danger: true }), { icon: 'stop', variant: 'danger' }));
     page.append(controls, h('div', { class: 'browser-window' }, h('div', { class: 'browser-chrome' }, h('span', { class: 'window-dots', 'aria-hidden': 'true' }, '● ● ●'), h('span', { class: 'address-bar' }, icon('lock', 13), `${task.site}${ctx.state.mode === 'scripted' ? ' · local scripted view' : ''}`), icon('more', 18)), simulatedViewport(ctx, task)), h('div', { class: 'browser-evidence' }, h('div', {}, h('h3', {}, 'Last confirmed page state'), h('p', {}, task.lastConfirmedState)), live && !task.constraints.length ? null : h('div', {}, h('h3', {}, 'Task boundaries'), h('ul', {}, ...task.constraints.map((constraint) => h('li', {}, constraint))), ctx.state.mode === 'live' ? null : h('p', {}, `${task.attemptsRemaining} attempts remaining`), task.credentialReference ? h('p', { class: 'tiny muted' }, `Protected reference: ${task.credentialReference}`) : null), live && !task.granted.length ? null : h('div', {}, h('h3', {}, 'Active grants'), task.granted.length ? h('ul', {}, ...task.granted.map((grant) => h('li', {}, grant))) : h('p', {}, 'No challenge or payment permission granted.'), task.continuedFrom ? pill('Continued after takeover') : null)));
     // On a live install the one task is already the page: the list is for the others.

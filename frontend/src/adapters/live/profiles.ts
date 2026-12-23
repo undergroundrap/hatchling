@@ -3,6 +3,7 @@
 // sign-in; signed out or deleted only by the owner, here. The list is the
 // broker's, never this app's guess: until the broker answers it is empty.
 import type { CommandResult, SignedInSite } from '../../protocol/models.js';
+import type { ListView } from '../../session/kept-lists.js';
 import type { LiveClient, Reply } from './client.js';
 import type { ProfileOp, ProfileResult } from './protocol/generated.js';
 const SIGNED_OUT = 'Signed out. Its sites still open in a browser of their own, signed out, until you delete it.';
@@ -16,6 +17,7 @@ export class LiveProfiles {
     readonly #changed: () => void;
     readonly #nextId: () => string;
     #profiles: readonly SignedInSite[] = [];
+    #listed: ListView = 'unread';
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -27,12 +29,19 @@ export class LiveProfiles {
     profiles(): readonly SignedInSite[] {
         return this.#profiles;
     }
+    listed(): ListView {
+        return this.#listed;
+    }
     /** Ask the broker for the list. */
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
-        if (outcome?.result !== 'listed')
+        if (outcome?.result !== 'listed' && outcome?.result !== 'off') {
+            this.#listed = 'failed';
+            this.#changed();
             return;
-        this.#profiles = outcome.profiles.map(profile => ({ id: profile.profile_id, sites: [...profile.sites], signedIn: profile.signed_in, lastUsed: profile.last_used, signIns: [] }));
+        }
+        this.#listed = 'read';
+        this.#profiles = outcome.result === 'off' ? [] : outcome.profiles.map(profile => ({ id: profile.profile_id, sites: [...profile.sites], signedIn: profile.signed_in, lastUsed: profile.last_used, signIns: [] }));
         this.#changed();
     }
     /** Sign out of `id`: its session is dropped, its sites kept. */

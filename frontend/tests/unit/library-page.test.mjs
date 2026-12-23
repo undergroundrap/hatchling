@@ -32,9 +32,10 @@ globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 const focused = [];
 const byId = new Map();
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: id => byId.get(id) ?? null };
-const { liveLibrary, liveLibraryActions, librarySummary, hasGivenItems, endChoosing } = await import('../../dist/app/features/library/live-library.js');
+globalThis.document = { createDocumentFragment: () => new FakeElement('fragment'), createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), querySelectorAll: () => [], activeElement: null, body: null, getElementById: id => byId.get(id) ?? null };
+const { liveLibrary, liveLibraryActions, librarySummary, hasGivenItems, endChoosing, showGivenItem } = await import('../../dist/app/features/library/live-library.js');
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
+const { createFixtures } = await import('../../dist/app/adapters/fixtures.js');
 const { openLibrary } = await import('../../dist/app/app/library-place.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
@@ -61,6 +62,7 @@ function stand(overrides = {}) {
         asked,
         current: () => read(),
         refresh: () => { asked.push(['refresh']); return Promise.resolve(); },
+        retry: () => { asked.push(['retry']); return Promise.resolve(false); },
         offered: () => undefined,
         offeredFolder: () => undefined,
         givenIn: () => [],
@@ -85,7 +87,7 @@ function context(agentFiles, ui = {}) {
     const shown = { toasts: [], confirms: [], dialogs: [], went: [], drawn: 0, closed: 0 };
     return {
         shown,
-        state: { mode: 'live' },
+        delivery: { connection: { kind: 'ready', detail: '' } }, state: { mode: 'live' },
         agentFiles,
         ui: { libraryLayout: 'grid', selectionMode: false, libraryFilter: 'documents', navSearch: '', ...ui },
         render: () => { shown.drawn++; },
@@ -246,8 +248,8 @@ test('Select chooses cards, the bar downloads the chosen as one .zip in the page
     byId.set('given-select', { focus: () => focused.push('given-select') });
     const drawnBefore = ctx.shown.drawn;
     buttonNamed(root, 'Done').fire('click');
-    // Letting the chosen go draws the page; Done draws nothing more.
-    assert.deepEqual([ctx.ui.selectionMode, port.asked.at(-1), ctx.shown.drawn - drawnBefore, focused.at(-1)], [false, ['clear'], 0, 'given-select']);
+    // Drawn at once, so what the keyboard goes to is there.
+    assert.deepEqual([ctx.ui.selectionMode, port.asked.at(-1), ctx.shown.drawn - drawnBefore, focused.at(-1)], [false, ['clear'], 1, 'given-select']);
     // One chosen downloads as itself; none chosen offers nothing to do.
     const alone = stand({ current: () => read(files), chosen: () => new Set(['k2']) });
     const single = page(liveLibrary(context(alone, { selectionMode: true }), alone));
@@ -297,12 +299,12 @@ test('while a .zip is made its progress is said in place, and nothing offers a s
     assert.deepEqual(liveLibraryActions(context(port), port), []);
 });
 test('the page says the Library as read: not yet, why not with a retry, nothing yet with the way to the chat, and what it can\'t name', async () => {
-    assert.match(text(page(liveLibrary(context(stand()), stand({ current: () => ({ kind: 'unread' }) })))), /^Loading Hatchling’s Library$/u);
+    assert.match(text(page(liveLibrary(context(stand()), stand({ current: () => ({ kind: 'unread' }) })))), /^Loading your Library…$/u);
     const failing = stand({ current: () => ({ kind: 'failed', detail: 'Hatchling couldn’t read its Library.' }) });
     const failed = page(liveLibrary(context(failing), failing));
     assert.match(text(failed), /^Your Library couldn’t loadHatchling couldn’t read its Library\.Try again$/u);
     buttonNamed(failed, 'Try again').fire('click');
-    assert.deepEqual(failing.asked, [['refresh']]);
+    assert.deepEqual(failing.asked, [['retry']]);
     const empty = stand({ current: () => read([]) });
     const emptyCtx = context(empty);
     const nothing = page(liveLibrary(emptyCtx, empty));
@@ -402,6 +404,86 @@ test('Images and Documents show what the agent gave, by the names it carries, an
     assert.doesNotMatch(text(shown('images', { kind: 'unread' })), /No pictures/u);
     // Sorting is for what the builds made: with none, it isn't offered.
     assert.deepEqual(findAll(shown('all'), element => element.getAttribute('aria-label') === 'Sort artifacts'), []);
+});
+/** The Library page as `filter` shows `files` and `folders`, connected to Hatchling. */
+const shownAs = (filter, files, { folders = [], ui = {}, artifacts = [], unnamed = [] } = {}) => { const port = stand({ current: () => read(files, folders, unnamed) }), ctx = { ...context(port, { libraryFilter: filter, librarySort: 'opened', selectedArtifacts: new Set(), ...ui }), state: { mode: 'live', artifacts }, contentLoading: { read: () => ({ phase: 'ready' }) } }; return { ctx, port, root: renderLibrary(ctx) }; };
+const names = root => findAll(root, element => element.tagName === 'article').map(card => text(findAll(card, element => element.tagName === 'strong')[0]));
+const files = (...all) => all.map((name, at) => ({ ...FILE, id: `f${at}`, name }));
+test('a file is a picture or a document by the ending of its name, in any case, and by nothing else in it', () => {
+    const pictures = ['a.png', 'b.JPG', 'c.jpeg', 'd.jfif', 'e.gif', 'f.webp', 'g.svg', 'h.tif', 'i.tiff', 'j.heic', 'k.heif'];
+    const documents = ['a.pdf', 'b.md', 'c.markdown', 'd.txt', 'e.csv', 'f.tsv', 'g.docx', 'h.docm', 'i.xlsx', 'j.xlsm', 'k.pptx', 'l.pptm', 'm.epub', 'n.html'];
+    const neither = ['x.png.exe', 'y.pdf.exe', 'png', 'pdf', 'z.zip', 'notes', 'report.pdfx', 'my.png file.bin'];
+    const all = files(...pictures, ...documents, ...neither), folders = ['pics.png', 'papers.pdf'].map((name, at) => ({ ...FOLDER, id: `d${at}`, name }));
+    assert.deepEqual(names(shownAs('images', all, { folders }).root).toSorted(), pictures.toSorted());
+    assert.deepEqual(names(shownAs('documents', all, { folders }).root).toSorted(), documents.toSorted());
+});
+test('with none of a kind, what no kind could be told for is said, with the way to it', () => {
+    const page = (filter, all, folders = []) => text(shownAs(filter, all, { folders }).root);
+    assert.match(page('documents', files('setup.exe', 'data')), /Nothing here is named as a document\.2 other items, whose names don’t say what they are, are in All artifacts/u);
+    assert.match(page('images', files('data')), /Nothing here is named as a picture\.1 other item, whose name doesn’t say what it is, is in All artifacts/u);
+    assert.match(page('images', [], [FOLDER]), /1 other item/u);
+    // Those of the other kind are known not to be: none are left to look through.
+    assert.match(page('images', files('a.pdf')), /No pictures here/u);
+    assert.doesNotMatch(page('images', files('a.pdf', 'b')), /No pictures/u);
+});
+test('Images and Documents show the last given first', () => {
+    const [old, late, middle] = files('old.pdf', 'late.pdf', 'middle.pdf');
+    old.keptAt = '2026-11-01T09:00:00Z';
+    late.keptAt = '2026-11-20T09:00:00Z';
+    middle.keptAt = '2026-11-10T09:00:00Z';
+    assert.deepEqual(names(shownAs('documents', [old, late, middle]).root), ['late.pdf', 'middle.pdf', 'old.pdf']);
+});
+test('Go to All artifacts is offered only once it\'s known what there is, and gives the keyboard to the page', () => {
+    const { root, ctx } = shownAs('documents', []);
+    const all = buttonNamed(root, 'Go to All artifacts');
+    assert.equal(all.getAttribute('data-focus-next'), 'main');
+    all.fire('click');
+    assert.deepEqual(ctx.shown.went, ['library']);
+    for (const kind of ['unread', 'failed']) {
+        const port = stand({ current: () => ({ kind, detail: '' }) });
+        assert.equal(buttonNamed(renderLibrary({ ...ctx, agentFiles: port }), 'Go to All artifacts'), undefined, kind);
+    }
+});
+test('while a search is on, the page says what it shows, and Clear shows everything again; on every page of the Library', () => {
+    const inbox = { current: () => ({ kind: 'read', files: [{ name: '0001-budget.pdf', bytes: 1 }] }) };
+    for (const filter of ['all', 'documents', 'images', 'inbox']) {
+        const { ctx, port } = shownAs(filter, files('budget.pdf', 'other.pdf'), { ui: { navSearch: ' budget ' } });
+        const root = renderLibrary({ ...ctx, inbox, agentFiles: port });
+        assert.match(text(root), /Showing files that match ‘budget’/u, filter);
+        const clear = findAll(root, element => element.getAttribute('id') === 'library-clear-search')[0];
+        assert.deepEqual([text(clear), clear.getAttribute('aria-label'), clear.getAttribute('data-focus-next')], ['Clear', 'Clear the search', 'library-search main']);
+        clear.fire('click');
+        assert.deepEqual([ctx.ui.navSearch, ctx.shown.drawn], ['', 1]);
+        assert.doesNotMatch(text(renderLibrary({ ...ctx, inbox, agentFiles: port })), /Showing files that match/u);
+    }
+    // What was typed is shown as it is, never as markup.
+    assert.match(text(shownAs('all', files('a'), { ui: { navSearch: '<b>x' } }).root), /match ‘<b>x’/u);
+});
+test('a search that finds many offers no "Download all": that would take those it hides too', () => {
+    const offered = navSearch => findAll(shownAs('all', files('a.pdf', 'b.pdf', 'c.zip'), { ui: { navSearch } }).root, element => element.getAttribute('id') === 'given-download-all').length;
+    assert.deepEqual([offered(''), offered('.pdf'), offered('.')], [1, 0, 0]);
+});
+test('a search hides no file the app\'s own search takes the owner to', () => {
+    const { ctx } = shownAs('all', files('budget.pdf'), { ui: { navSearch: 'other' } });
+    ctx.navigate = route => { ctx.shown.went.push([route, ctx.ui.navSearch]); };
+    showGivenItem(ctx, 'f0');
+    assert.deepEqual([ctx.shown.went, ctx.shown.dialogs.length], [[['library', '']], 1]);
+});
+test('Done, with a search that finds none, gives the keyboard to what ends the search', () => {
+    const { ctx, root } = shownAs('all', files('a.pdf'), { ui: { navSearch: 'none such', selectionMode: true } });
+    const held = byId.get('given-select');
+    byId.delete('given-select');
+    byId.set('library-clear-search', { focus: () => focused.push('library-clear-search') });
+    ctx.render = () => { ctx.shown.drawn++; focused.push('drawn'); };
+    buttonNamed(root, 'Done').fire('click');
+    assert.deepEqual(focused.slice(-2), ['drawn', 'library-clear-search']);
+    byId.delete('library-clear-search');
+    byId.set('given-select', held);
+});
+test('a live install\'s builds are sorted once there are two', () => {
+    const [one, other] = createFixtures().artifacts.filter(item => item.kind === 'document' && item.trashUntil === null);
+    const sorts = artifacts => findAll(shownAs('all', [], { artifacts }).root, element => element.getAttribute('aria-label') === 'Sort artifacts').length;
+    assert.deepEqual([sorts([one]), sorts([one, other])], [0, 1]);
 });
 test('Settings says the Library in a few words', () => {
     assert.equal(librarySummary(stand()), '1 of 64 items, 2 KB of 256 MB.');

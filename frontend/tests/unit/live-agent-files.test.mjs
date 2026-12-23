@@ -216,6 +216,17 @@ test('the Library is read when the connection opens, and said as the broker answ
     again.deliver({ type: 'event', seq: 1, ts: '2026-11-16T00:00:00Z', body: { kind: 'agent_status', state: 'idle', detail: '' } });
     assert.equal(reads(), before, 'read again without the connection opening again');
 });
+test('asked for again, the Library is read once for all who ask, and whether it could be is told', async () => {
+    let isRefused = true;
+    const { transport, files } = library(action => isRefused ? { result: 'refused', reason: 'unavailable' } : keeping([])(action));
+    await settle();
+    const before = transport.actions('list_library').length;
+    assert.deepEqual(await Promise.all([files.retry(), files.retry()]), [false, false]);
+    assert.equal(transport.actions('list_library').length - before, 1);
+    isRefused = false;
+    assert.equal(await files.retry(), true);
+    assert.equal(files.current().kind, 'read');
+});
 test('the Library is as this connection has it only once it’s read on it', async () => {
     const { transport, client, files } = library(keeping([{ file: wire(bytesOf(3)), bytes: bytesOf(3) }]));
     assert.equal(files.fresh(), false);

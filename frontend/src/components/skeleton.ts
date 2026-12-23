@@ -28,7 +28,8 @@ export function skeletonContent(kind: SkeletonKind, layout: 'grid' | 'list' = 'g
     }
     return body;
 }
-export function loadingRegion(label: string, kind: SkeletonKind, layout: 'grid' | 'list' = 'grid'): HTMLElement {
+/** `isSaid`: its label can be seen too, not only heard. */
+export function loadingRegion(label: string, kind: SkeletonKind, layout: 'grid' | 'list' = 'grid', isSaid = false): HTMLElement {
     // A busy live region may defer speech. Keep the status OUTSIDE that region.
-    return h('div', { class: 'loading-region' }, h('p', { class: 'sr-only', role: 'status', 'aria-live': 'polite' }, label), h('div', { 'aria-busy': true, 'aria-label': label, role: 'region' }, skeletonContent(kind, layout)));
+    return h('div', { class: 'loading-region' }, h('p', { class: isSaid ? 'loading-said' : 'sr-only', role: 'status', 'aria-live': 'polite' }, label), h('div', { 'aria-busy': true, 'aria-label': label, role: 'region' }, skeletonContent(kind, layout)));
 }

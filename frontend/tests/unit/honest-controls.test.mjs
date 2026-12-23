@@ -41,7 +41,7 @@ const SIDE = { id: 'chat-1', title: 'Conversation', channelId: null, pinned: fal
 const context = (mode, route) => ({
     ui: { route, chatId: 'main', libraryFilter: 'all', navSearch: '', navOpen: true, sideChatsOpen: true, connectorChatsOpen: true, showArchived: false, preparingChats: new Set(), fileImports: new Map(), navigationWidth: 240 },
     state: { mode, clock: '2026-12-07T00:00:00Z', chats: [{ ...SIDE, id: 'main', title: 'Main' }, SIDE], settings: { keepChatPanelVisible: true }, connectors: [], websitePermissions: [], signedInSites: [], artifacts: [], publications: [], jobs: [], permissions: [] },
-    delivery: { count: () => 0, attention: () => false },
+    delivery: { connection: { kind: 'ready', detail: '' }, count: () => 0, attention: () => false },
     approvals: { pending: () => [] },
 });
 test('a real install’s side chats have no menu and no way to add one, and the demo’s do', () => {

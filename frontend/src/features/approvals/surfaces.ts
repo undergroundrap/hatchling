@@ -2,7 +2,7 @@ import { domainPendingCount } from './domain.js';
 import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import type { ApprovalDecision, ApprovalStatus, TaskApproval } from '../../session/task-approvals.js';
-import { h } from '../../components/dom.js';
+import { h, opensKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { avatarSource } from '../context/presence.js';
@@ -50,8 +50,9 @@ function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
             return;
         void ctx.approvals.respond(request, decision, keep).then(() => {
             // Never steal focus from a new draft or another conversation on a late response.
+            const next = document.getElementById('message-input');
             if (ctx.ui.chatId === request.chatId && document.activeElement === document.body)
-                document.getElementById('message-input')?.focus({ preventScroll: true });
+                (opensKeyboard(next) ? document.getElementById('main') : next)?.focus({ preventScroll: true });
         });
     };
     actions.append(button('Deny', () => decide('deny'), { id: `approval-deny-${request.id}`, disabled: offline || blocked || busy }));
@@ -83,6 +84,32 @@ function dismissButton(ctx: AppContext, id: string): HTMLElement {
 /** An answer that reached a closed request: what it was, that nothing was decided, and where the record is. */
 function unansweredNotices(ctx: AppContext): HTMLElement[] {
     return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, 'Answer not taken. '), notice.detail, ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id))));
+}
+/**
+ * The dock takes only the room the chat has left, its answers stay at its foot,
+ * and the words scroll above them. While there are more of those than can be
+ * seen, the foot says so, with a way on for the keyboard as well.
+ */
+function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElement): void {
+    const more = button('More to read', () => { dock.scrollBy({ top: Math.max(40, dock.clientHeight - foot.offsetHeight - 24), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, { icon: 'chevron', variant: 'ghost', className: 'task-approval-more', id: 'more-of-task-approval' });
+    more.hidden = true;
+    foot.prepend(more);
+    const look = (): void => {
+        const isMore = dock.scrollHeight - dock.scrollTop - dock.clientHeight > 4;
+        if (!isMore && document.activeElement === more)
+            card.focus({ preventScroll: true });
+        more.hidden = !isMore;
+        foot.classList.toggle('has-more', isMore);
+        // What the keyboard goes to isn't left behind the answers.
+        dock.style.scrollPaddingBottom = `${foot.offsetHeight}px`;
+    };
+    dock.addEventListener('scroll', look, { passive: true });
+    // Its first look is once it's on the page and laid out.
+    if (typeof ResizeObserver !== 'function')
+        return;
+    const sizes = new ResizeObserver(look);
+    sizes.observe(dock);
+    sizes.observe(card);
 }
 export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     const notices = unansweredNotices(ctx);
@@ -128,7 +155,8 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
         card.append(h('p', { class: 'task-approval-feedback', role: 'status' }, icon('pause', 14), 'Reconnect to decide. Permissions are never queued or automatically approved.'));
     else if (ctx.state.chats.find(chat => chat.id === ctx.ui.chatId)?.archived)
         card.append(h('p', { class: 'task-approval-feedback', role: 'status' }, 'Restore this chat to review its request.'));
-    card.append(decisionActions(ctx, request));
+    const foot = h('div', { class: 'task-approval-foot' }, decisionActions(ctx, request));
+    card.append(foot);
     if (pending.length > 1) {
         const choose = (offset: number): void => {
             const next = pending[(index + offset + pending.length) % pending.length];
@@ -143,7 +171,9 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
         next.id = 'next-task-approval';
         card.append(h('footer', { class: 'task-approval-pagination' }, h('span', { role: 'status' }, `${index + 1} of ${pending.length} requests · each needs its own decision`), previous, next));
     }
-    return h('div', { class: 'task-approval-dock' }, ...notices, card);
+    const dock = h('div', { class: 'task-approval-dock', 'data-scroll': `approval-${request.id}` }, ...notices, card);
+    keepAnswersInSight(dock, card, foot);
+    return dock;
 }
 export function taskApprovalRecord(ctx: AppContext, request: TaskApproval): HTMLElement {
     const feedback = ctx.approvals.state(request.id);

@@ -1,6 +1,6 @@
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, Goal, GoalCategory, IconName } from '../../protocol/models.js';
-import { listFailed, listUnread } from '../../components/content-state.js';
+import { listStanding } from '../connection/standing.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, menu, pill, textareaField } from '../../components/ui.js';
@@ -32,6 +32,11 @@ export function renderGoals(ctx: AppContext): HTMLElement {
         { label: 'About this workspace', icon: 'help', action: () => { ctx.dialogs.open('Sample workspace', h('p', {}, 'The initial tracking rows are synthetic examples, not your current tasks or project results. New goals and lifecycle changes are local to the scripted adapter.')); } },
     ]);
     const page = h('div', { class: 'page goals-page', 'data-scroll': 'goals' }, h('header', { class: 'page-header' }, h('h1', {}, ctx.ui.goalFilter === 'closed' ? 'Closed goals' : 'Goals'), listed === 'off' ? null : options));
+    const port = ctx.goals;
+    // A list that wasn't read is said to be, never "no goals": those last read stay.
+    const standing = port === undefined || listed === 'off' ? null : listStanding(ctx, { name: 'goals', listed, shown: ctx.state.goals.length > 0, kind: 'ideas', again: () => port.opened().then(() => port.listed() !== 'failed'), detail: ctx.state.goals.length ? 'These are the goals it last read.' : 'What you’ve set isn’t shown until it can be read.' });
+    if (standing !== null)
+        page.append(standing);
     const goals = ctx.state.goals.filter((goal) => (!goal.sampleOnly || ctx.ui.goalExamples) && (goal.status === 'closed') === (ctx.ui.goalFilter === 'closed'));
     for (const kind of ['user', 'tracking'] as const) {
         const matches = goals.filter((goal) => goal.kind === kind);
@@ -41,11 +46,6 @@ export function renderGoals(ctx: AppContext): HTMLElement {
         group.append(...matches.map((goal) => goalRow(ctx, goal)));
         page.append(group);
     }
-    // A list that wasn't read is said to be, never "no goals": those last read stay.
-    if (listed === 'failed')
-        page.append(listFailed('goals', ctx.state.goals.length ? 'These are the goals it last read.' : 'What you’ve set isn’t shown until it can be read.', () => { void ctx.goals?.opened(); }));
-    else if (listed === 'unread' && !ctx.state.goals.length)
-        page.append(listUnread('your goals', 'ideas'));
     if (listed === 'off') {
         page.append(emptyState('goal', 'Hatchling keeps no goals on this install.'));
         return page;

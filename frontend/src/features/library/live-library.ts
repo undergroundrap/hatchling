@@ -12,7 +12,7 @@ import type { AgentFile, AgentFilesPort, AgentFilesStanding, AgentFolder, AgentU
 import type { Look } from '../../session/file-look.js';
 import type { SearchResult } from '../search/search-model.js';
 import { h } from '../../components/dom.js';
-import { listFailed, listUnread } from '../../components/content-state.js';
+import { isConnected, listStanding } from '../connection/standing.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState } from '../../components/ui.js';
 import { caution, isGivenName, itemId, itemName, leftOutWords, libraryGroups, runs } from '../../session/agent-files.js';
@@ -65,8 +65,8 @@ function found(ctx: AppContext, items: readonly LibraryItem[]): LibraryItem[] {
 }
 /** The Library's views of one kind of file. A name says only what a file calls itself, so each still says "Named". */
 const KINDS = {
-    images: /\.(?:png|jpe?g|gif|webp|avif|bmp|svg|heic)$/iu,
-    documents: /\.(?:pdf|md|txt|docx?|odt|rtf|csv|xlsx?|ods|pptx?|odp|html?)$/iu,
+    images: /\.(?:png|jpe?g|jfif|gif|webp|avif|bmp|svg|hei[cf]|tiff?)$/iu,
+    documents: /\.(?:pdf|epub|md|markdown|txt|doc[xm]?|odt|rtf|csv|tsv|xls[xm]?|ods|ppt[xm]?|odp|html?)$/iu,
 } as const;
 /** Whether a file's name is a picture's. */
 function namedImage(name: string): boolean { return KINDS.images.test(name); }
@@ -211,6 +211,8 @@ export function givenResults(port: AgentFilesPort | undefined): SearchResult[] {
 export function showGivenItem(ctx: AppContext, id: string): void {
     const port = ctx.agentFiles;
     const item = port === undefined ? undefined : shownItems(port).find(each => itemId(each) === id);
+    // Whatever was searched for there would hide it.
+    ctx.ui.navSearch = '';
     ctx.navigate('library');
     if (port === undefined || item === undefined) {
         ctx.toast('It isn’t in Hatchling’s Library any more.', true);
@@ -304,7 +306,9 @@ function selectionBar(ctx: AppContext, port: AgentFilesPort): HTMLElement {
         ctx.ui.selectionMode = false;
         // Letting the chosen go draws the page again, once.
         port.clearChosen();
-        document.getElementById('given-select')?.focus({ preventScroll: true });
+        ctx.render();
+        // With a search that finds none there's nothing to select: on to what ends the search.
+        (document.getElementById('given-select') ?? document.getElementById('library-clear-search') ?? document.getElementById('main'))?.focus({ preventScroll: true });
     }, { variant: 'ghost', id: 'given-select-done' });
     const [one] = picked;
     const take = picked.length === 1 && one !== undefined
@@ -345,21 +349,22 @@ export function liveLibrary(ctx: AppContext, port: AgentFilesPort): HTMLElement[
     const state = port.current();
     if (state.kind !== 'read' || !hasGivenItems(port))
         endChoosing(ctx, port);
-    if (state.kind === 'unread')
-        return [listUnread('Hatchling’s Library', 'library', ctx.ui.libraryLayout)];
-    if (state.kind === 'failed')
-        return [listFailed('Library', state.detail, () => { void port.refresh(); }, 'given-retry')];
+    // Not connected, the page says so once, over all it shows.
+    if (state.kind !== 'read') {
+        const standing = isConnected(ctx) ? listStanding(ctx, { name: 'Library', listed: state.kind, shown: false, kind: 'library', layout: ctx.ui.libraryLayout, again: () => port.retry(), id: 'given-retry', detail: state.kind === 'failed' ? state.detail : '' }) : null;
+        return standing === null ? [] : [standing];
+    }
     const groups = libraryGroups(state.files.filter(file => isGivenName(file.name)), state.folders, state.standing.conversation)
         .map(group => ({ ...group, replies: group.replies.map(reply => ({ ...reply, items: found(ctx, reply.items) })).filter(reply => reply.items.length > 0) }))
         .filter(group => group.replies.length > 0);
     const reread = button('Refresh', () => { void port.refresh(); }, { variant: 'link', id: 'given-refresh' });
     // How full it is comes first only when it keeps the agent from giving more: else the files do.
-    const standing = h('p', { class: 'muted text-small given-standing' }, standingWords(state.standing), ' ', reread);
+    const standing = h('p', { class: 'muted text-small given-standing', 'data-motion': 'given-standing' }, standingWords(state.standing), ' ', reread);
     const stopped = givingStopped(state.standing);
     const blocks: HTMLElement[] = stopped ? [standing] : [];
     const foot: HTMLElement[] = [
         ...(stopped ? [] : [standing]),
-        h('p', { class: 'muted text-small given-provenance' }, 'These are the copies Hatchling made from the agent’s computer and checked for the secrets it keeps. A download is always this copy, each file checked against its SHA-256 and saved, never opened; many at once are one .zip, a folder’s files under its name.'),
+        h('p', { class: 'muted text-small given-provenance', 'data-motion': 'given-provenance' }, 'These are the copies Hatchling made from the agent’s computer and checked for the secrets it keeps. A download is always this copy, each file checked against its SHA-256 and saved, never opened; many at once are one .zip, a folder’s files under its name.'),
     ];
     if (port.downloadProgress() !== null)
         blocks.push(progressLine(port));
@@ -382,10 +387,27 @@ export function liveLibrary(ctx: AppContext, port: AgentFilesPort): HTMLElement[
         blocks.push(h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...state.unnamed.map(item => unnamedCard(ctx, port, item))));
     return [...blocks, ...foot];
 }
+/** What the page's search leaves out is said on the page, with a way to end it: on a phone the box it's typed in is out of sight. None when nothing's searched for. */
+export function searchNote(ctx: AppContext): HTMLElement | null {
+    const words = ctx.ui.navSearch.trim();
+    if (words === '')
+        return null;
+    const clear = button('Clear', () => { ctx.ui.navSearch = ''; ctx.render(); }, { variant: 'ghost', icon: 'close', id: 'library-clear-search' });
+    clear.setAttribute('aria-label', 'Clear the search');
+    clear.setAttribute('data-focus-next', 'library-search main');
+    return h('div', { class: 'library-search-note', 'data-motion': 'library-search-note' }, icon('search', 16), h('span', {}, `Showing files that match ‘${words}’`), clear);
+}
+/** How many of what the agent gave are neither named as a document nor as a picture: folders, and files whose names don't say. */
+export function unsorted(port: AgentFilesPort): number {
+    return shownItems(port).filter(item => item.kind === 'folder' || !(KINDS.images.test(item.file.name) || KINDS.documents.test(item.file.name))).length;
+}
+/** When the item was kept, as the broker wrote it. */
+function keptAt(item: LibraryItem): string { return item.kind === 'file' ? item.file.keptAt : item.folder.keptAt; }
 /** The files the agent gave that are named as the page's `kind`, newest first, for its Documents and Images: none when there are none, and the Library's own words while it isn't read. */
 export function liveLibraryOf(ctx: AppContext, port: AgentFilesPort, kind: keyof typeof KINDS): HTMLElement[] {
     if (port.current().kind !== 'read')
         return liveLibrary(ctx, port);
-    const items = found(ctx, shownItems(port)).filter(item => item.kind === 'file' && KINDS[kind].test(item.file.name));
+    const items = found(ctx, shownItems(port)).filter(item => item.kind === 'file' && KINDS[kind].test(item.file.name))
+        .sort((one, other) => keptAt(other).localeCompare(keptAt(one)));
     return items.length === 0 ? [] : [h('div', { class: `${ctx.ui.libraryLayout === 'grid' ? 'artifact-grid' : 'artifact-list'} given-cards` }, ...items.map(item => itemCard(ctx, port, item)))];
 }

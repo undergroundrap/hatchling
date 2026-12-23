@@ -43,7 +43,7 @@ test('a card on hold says when it was due, unless it starts on an event', () => 
     assert.doesNotMatch(unread, /Due|Run again|Mark resolved|Dismiss/u);
 });
 test('that there is no scheduled work is said only when nothing needs the owner', () => {
-    const live = items => ({ attention: { items: () => items }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
+    const live = items => ({ attention: { items: () => items }, delivery: { connection: { kind: 'ready', detail: '' } }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
     for (const [render, none] of [[renderContextSchedules, /No scheduled work yet/u], [renderSchedule, /Nothing’s scheduled yet/u]]) {
         assert.match(text(render(live([]))), none);
         const held = text(render(live([item('hook:hk-1', '', ['resolve'])])));

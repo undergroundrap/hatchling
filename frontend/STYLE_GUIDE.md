@@ -14,6 +14,7 @@ Preserve these product decisions:
 
 - Side chats and **Connector chats** are separate. Connector chats remain at the bottom with independent collapse, unread and connection states.
 - A pending task approval sits **above the composer**, in the layout, not over the input. Request identity and outcomes match Activity and Approvals history.
+- That approval takes only the room the chat's notices and its message box leave. Its words scroll; its answers stay at its foot, in sight, and **More to read** stands over them until the words' end is reached. Never cut the words short, and never let the answers scroll away.
 - Drafts, outbox items, file preparation, scroll position and approvals remain attached to the owning chat. A late response does not navigate the user away or overwrite their next draft.
 - “Permission allowed” does not mean “action completed.” Missing delivery, payment or approval evidence must never be dressed up as success.
 - Do not remount an active editor or the persistent profile for unrelated updates. Keep focus, selection, independent scrolling, and reduced-motion cancellation.
@@ -98,7 +99,7 @@ Use `button()`, `iconButton()`, `menu()`, the existing dialog manager and artifa
 
 A control's `aria-label` starts from the words seen on it, and what else is seen on it goes in its `aria-description`. A picture's words, such as a document's in its preview, are `aria-hidden`. A `span` or `div` with an `aria-label` needs a role: `img` for a mark, `group` for a set of controls.
 
-A control keeps the keyboard when the page is drawn anew: by its `id`, or by its place and name. One that goes away as it's used names those to go on from in `data-focus-next`, and never a button or a message box with words in it: the same key pressed once more would use that. A card that waits for the owner is said by `features/approvals/waiting.ts`, outside what's drawn anew; don't add another live region for it.
+A control keeps the keyboard when the page is drawn anew: by its `id`, or by its place and name. One that goes away as it's used names those to go on from in `data-focus-next`, and never a button or a message box with words in it: the same key pressed once more would use that. On a touch screen the keyboard is never handed on to a text box, unless it came from one: that would open the phone's keyboard. A card that waits for the owner is said by `features/approvals/waiting.ts`, outside what's drawn anew; don't add another live region for it.
 
 Icons are existing SVGs, centered with flex or grid. The reaction plus is **a 16 × 16 SVG inside a 32 × 32 circle**, not a text glyph with a font-baseline adjustment. Keep the circle geometrically centered. Touch hit areas may be larger than the glyph; new touch actions should use the `--control-touch` 44px minimum. The existing compact reaction row is a documented exception, not a model for every new action.
 
@@ -155,7 +156,7 @@ A skeleton reserves the shape of content that is **actually unavailable**. It is
 | Slow read | Say it is taking longer; keep the workspace usable; do not invent percentages or success |
 | Retry | Preserve scope, metadata, drafts and selections; do not reset the whole workspace |
 
-Use `skeletonContent('ideas' | 'feed' | 'library' | 'document' | 'chat')` for decorative shapes, or `loadingRegion(label, kind)` for a named busy region. Library shapes support both grid and list. A live page whose list has a port says it isn't read yet with `listUnread(...)` and that it couldn't be with `listFailed(...)` (`components/content-state.ts`): neither is ever shown as an empty list. Every bar uses the same neutral `--skeleton-base`, stable dimensions and rounded treatment. Width variation is deterministic; no random layout shifts on re-render.
+Use `skeletonContent('ideas' | 'feed' | 'library' | 'document' | 'chat')` for decorative shapes, or `loadingRegion(label, kind)` for a named busy region. Library shapes support both grid and list. On a live install, `listStanding(ctx, ...)` (`features/connection/standing.ts`) says where a page's list stands, above any rows it still has: **Loading your goals…** in sight, and after ten seconds that it's slow; that it couldn't be read, with **Try again**; or, without a connection, the connection's own words and its way back, with **What you see here is what was last read.** when something is. None of these is ever shown as an empty list, and nothing is counted or offered that isn't known. A page with more than one list says the connection once, with `connectionNote(ctx, ...)`. **Try again** (`tryAgain` in `components/content-state.ts`) says **Trying…** and does nothing more while it reads, keeps the keyboard, and says when it failed again; the port's `retry()` shares one read among all who ask. Every bar uses the same neutral `--skeleton-base`, stable dimensions and rounded treatment. Width variation is deterministic; no random layout shifts on re-render.
 
 The low-key pulse is 1800ms, enabled **only** when reduced motion is not requested. Reduced motion keeps a static shape. Status labels stay opaque and readable. Do not add a second shimmer animation per page.
 

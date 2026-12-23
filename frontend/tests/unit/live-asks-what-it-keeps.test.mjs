@@ -68,6 +68,7 @@ function app(mode) {
     const ctx = {
         get state() { return { ...adapter.getSnapshot(), mode: mode ?? adapter.getSnapshot().mode }; },
         ui: { goalFilter: 'active', goalExamples: true, libraryFilter: 'all', librarySort: 'opened', libraryLayout: 'grid', navSearch: '', selectionMode: false, selectedArtifacts: new Set() },
+        delivery: { connection: { kind: 'ready', detail: '' } },
         agentFiles: adapter.agentFiles,
         contentLoading: { read: () => ({ phase: 'ready' }) },
         dialogs: { open: (title, body) => { const ref = { title, body, closed: false, close() { ref.closed = true; } }; dialogs.push(ref); return ref; } },

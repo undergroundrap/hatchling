@@ -57,6 +57,12 @@ export function findAgain(root: HTMLElement, active: HTMLElement): () => HTMLEle
 function scrolledIn(root: HTMLElement): HTMLElement[] {
     return [...root.querySelectorAll<HTMLElement>('[data-scroll]')];
 }
+/** Whether something is typed in it. */
+function isTextField(element: HTMLElement | null): boolean { return element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement; }
+/** Whether going there would bring up a phone's keyboard, over what the owner was reading. A narrow window with a keyboard of its own is none. */
+export function opensKeyboard(element: HTMLElement | null): boolean {
+    return isTextField(element) && matchMedia('(pointer: coarse)').matches;
+}
 export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElement[]): void {
     const active = document.activeElement;
     const isMoved = content.some(node => node.contains(active));
@@ -79,7 +85,8 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
     }
     if (find !== null) {
         // One that's out of reach doesn't take it.
-        const target = [find(), ...next.map(id => id === '' ? null : document.getElementById(id))].find((found) => {
+        const goOn = next.map(id => id === '' ? null : document.getElementById(id));
+        const target = [find(), ...(isTextField(held) ? goOn : goOn.filter(found => !opensKeyboard(found)))].find((found) => {
             found?.focus({ preventScroll: true });
             return found !== null && document.activeElement === found;
         });

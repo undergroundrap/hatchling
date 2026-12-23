@@ -6,6 +6,7 @@ import type { CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/mo
 import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
+import { connectionNote, listStanding } from '../connection/standing.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 const filters: readonly {
@@ -78,24 +79,22 @@ function liveMemory(ctx: AppContext): HTMLElement {
     const mode = port?.mode() ?? 'unread';
     const listed = port?.listed() ?? 'unread';
     const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', { id: TITLE_ID, tabindex: -1 }, 'Memory'), port && listed !== 'off' ? button('Add a note', () => addNote(ctx, port), { icon: 'plus', variant: 'primary', id: ADD_ID }) : null), h('p', { class: 'page-intro muted' }, INTRO[mode]));
+    const kept = ctx.state.memory.length > 0;
+    const lost = connectionNote(ctx, kept || listed === 'read');
+    if (lost)
+        page.append(lost);
     const choice = memoryModeToggle(ctx, () => ctx.render());
     if (choice)
         page.append(choice);
     appendLoop(ctx, page);
     appendMap(ctx, page);
     appendReview(ctx, page);
-    const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
-    const withRetry = (state: HTMLElement): HTMLElement => { state.append(retry()); return state; };
-    const kept = ctx.state.memory.length > 0;
+    const standing = port === undefined || listed === 'off' || lost ? null : listStanding(ctx, { name: 'memory', listed, shown: kept, kind: 'ideas', again: () => port.retry().then(() => port.listed() === 'read'), id: 'memory-retry', detail: kept ? 'This is what it last read.' : 'What’s kept isn’t shown until it can be read.' });
+    if (standing)
+        page.append(standing);
     if (listed === 'off')
         page.append(emptyState('memory', 'Hatchling keeps no memory on this install.', 'Its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).'));
-    else if (listed === 'failed' && kept)
-        page.append(h('p', { class: 'notice' }, 'Hatchling couldn’t read your memory just now. This is what it last read. ', retry()));
-    else if (listed === 'failed')
-        page.append(withRetry(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.')));
-    else if (listed === 'unread' && !kept)
-        page.append(withRetry(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.')));
-    else if (!kept)
+    else if (listed === 'read' && !kept)
         page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
     const filter = ctx.ui.keptFilter;
     const shown = ctx.state.memory.filter((entry) => isIn(port?.of(entry.id), filter));

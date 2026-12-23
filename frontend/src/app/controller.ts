@@ -4,7 +4,7 @@ import { endRing } from '../features/chat/call-ring.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
 import { whenBackInView } from './back-in-view.js';
-import { openLibrary } from './library-place.js';
+import { leaveLibrary, openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
 import { leave, PageMotion } from './page-motion.js';
 import { ApprovalReview } from '../features/approvals/review.js';
@@ -14,6 +14,7 @@ import type { CallPort } from '../session/call.js';
 import type { InboxPort } from '../session/inbox.js';
 import type { AgentFilesPort } from '../session/agent-files.js';
 import type { AttentionPort } from '../session/attention.js';
+import type { KeptListsPort } from '../session/kept-lists.js';
 import type { ConversationPort } from '../session/conversations.js';
 import type { UsagePort } from '../session/usage.js';
 import type { SetupPort } from '../session/setup.js';
@@ -122,6 +123,9 @@ export class App implements AppContext {
     get attention(): AttentionPort | undefined {
         return this.adapter.attention;
     }
+    get keptLists(): KeptListsPort | undefined {
+        return this.adapter.keptLists;
+    }
     readonly dock: ArtifactDock;
     private readonly disposeTooltips: () => void;
     private readonly disposeMenus: () => void;
@@ -162,6 +166,7 @@ export class App implements AppContext {
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
+        readonly keptLists?: KeptListsPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
         this.dock = new ArtifactDock(dialogRoot, this.onDockChange);
@@ -251,7 +256,7 @@ export class App implements AppContext {
         if (needsSidebar && sidebarOpen)
             shell.append(renderSidebar(this));
         // Another list on the same page starts at its top.
-        const lists: Partial<Record<Route, string>> = { goals: this.ui.goalFilter, ideas: this.ui.ideaFilter, memory: this.ui.memoryFilter };
+        const lists: Partial<Record<Route, string>> = { goals: this.ui.goalFilter, library: this.ui.libraryFilter, ideas: this.ui.ideaFilter, memory: this.ui.memoryFilter };
         const main = h('main', { id: 'main', class: 'main-region', 'data-scroll': `${this.ui.route} ${lists[this.ui.route] ?? ''}`, tabindex: -1 });
         if (this.ui.route !== 'chat')
             main.append(h('div', { class: 'mobile-page-toolbar' }, iconButton('panel', 'Toggle navigation', () => {
@@ -400,6 +405,7 @@ export class App implements AppContext {
             this.artifactOrigin = null;
         if (route === 'chat')
             this.selectChat(detail ?? 'main');
+        leaveLibrary(this.ui, route);
         this.ui.route = route;
         this.ui.pageNavOpen = false;
         if (route === 'library')
@@ -590,6 +596,7 @@ export class App implements AppContext {
             return;
         }
         if (isRoute(segment)) {
+            leaveLibrary(this.ui, segment);
             this.ui.route = segment;
             if (segment === 'chat') {
                 this.selectChat(detail || (location.hash ? 'main' : 'reference'));
