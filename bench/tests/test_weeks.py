@@ -3,6 +3,7 @@ lost, a round's file, what its readers are given and give back, and the rule.
 
     python3 -m unittest discover -s bench/tests -p test_weeks.py
 """
+import ast
 import collections
 import contextlib
 import fractions
@@ -13,6 +14,7 @@ import os
 import random
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -43,7 +45,7 @@ class TwinSide:
     """A life's side in memory: the twin computer, whose memory works as the
     broker's does, and no memory loop."""
 
-    fell, known = (), None
+    fell, refused, down = (), (), None
 
     def begin(self, life, player):
         self.player, self.computer, self.asked = player, twin.Computer(), 0
@@ -208,14 +210,17 @@ class FakeApi:
         self.reached = reached
         self.ends, self.asked, self.last_run, self.others, self.now = list(ends), 0, None, set(), 0.0
         self.listed, self.on, self.pending, self.status = [{"run": "chat-1", "chat": True}], True, None, status
+        self.lasts = 60  # How long a run of the loop takes.
 
     def ask(self, action):
+        if action["op"]["op"] in ("list", "document"):
+            return {"outcome": {"result": {"list": "listed"}.get(action["op"]["op"], "document"), "items": [], "text": ""}}
         if action["op"]["op"] == "run_loop":
             self.asked += 1
             self.pending = self.ends.pop(0)
             if self.pending.startswith("hangs"):
-                self.listed.append({"run": f"loop-{self.asked}", "chat": False})
-                self.status = 429 if self.pending == "hangs on its provider" else 200
+                self.listed.append({"run": f"loop-{self.asked}@{int(self.now)}", "chat": False, "started": self.now})
+                self.status = {"hangs on its provider": 429, "hangs in a call": None}.get(self.pending, 200)
         report = {"on": self.on, "last_run": self.last_run, "merged": 1, "corrected": 1, "kept": 2, "asked": 0, "waiting": 1}
         return {"result": "kept", "outcome": {"result": "loop", "report": report}}
 
@@ -224,11 +229,11 @@ class FakeApi:
         if not self.pending or self.pending.startswith(("hangs", "never")) or self.now % 100:
             return None
         run, end, self.pending = f"loop-{self.asked}", self.pending, None
-        self.listed.append({"run": run, "chat": False})
+        self.listed.append({"run": f"{run}@{int(self.now - self.lasts)}", "chat": False, "started": self.now - self.lasts})
         self.others.add(run)
         if end == "applied":
             self.last_run = self.asked
-        self.status = {"429": 429, "400": 400, "silent": None}.get(end, 200)
+        self.status = {"429": 429, "400": 400, "silent": None, "cut after a refusal": [429, None]}.get(end, 200)
         self.reached = end == "held"
         return {"event": {"event": "run_summary", "cell_id": run, "chat": False, "model_calls_refused": int(end in ("held", "its budget"))}}
 
@@ -251,7 +256,7 @@ class Falling(FakeApi):
     def __init__(self, falls, **more):
         super().__init__(["applied"] * 99, **more)
         self.falls, self.back, self.down, self.did, self.tried = dict(falls), 0.0, False, collections.Counter(), []
-        self.open, self.stopped = False, []
+        self.open, self.stopped = False, 0
 
     def at(self, what):
         if self.down:
@@ -259,7 +264,7 @@ class Falling(FakeApi):
         self.did[what] += 1
         if (after := self.falls.pop((what, self.did[what]), None)) is not None:
             self.down, self.back = True, self.now + after
-            raise api_.ApiError("the broker closed the connection")
+            raise api_.Unreached("the broker closed the connection")
 
     def reconnect(self, wait):
         self.tried.append(wait)
@@ -298,8 +303,8 @@ class Falling(FakeApi):
     def stop_run(self):
         return {"result": "run_stopped" if self.open else "nothing_to_stop"}
 
-    def end_run(self, run):
-        self.stopped.append(run)
+    def end_run(self, run=None):
+        self.stopped += 1
 
     def message(self, text, wait):
         self.at("message")
@@ -307,30 +312,34 @@ class Falling(FakeApi):
         return dict(PHASE, run=self.listed[0]["run"])
 
 
-PHASE = {"answer": "Hello.", "failed": None, "timed_out": False, "out_of_steps": False, "summary": {"model_calls_refused": 0}, "run": "r",
+PHASE = {"answer": "Hello.", "failed": None, "timed_out": False, "out_of_steps": False, "summary": {"model_calls_refused": 0}, "run": None,
          "notes": [], "cards": [], "calls": [], "seconds": 1}
 # What a message may end in that isn't the agent's doing, for both sides.
 PROVIDER = weeks_run.REFUSED.split("{")[0]
 VOID = {"a refusal": PROVIDER, "a server's error": PROVIDER, "a lost connection": PROVIDER, "a wait for its provider": PROVIDER,
         "its owner's limit": weeks_run.LIMIT}
 # And what is.
-OWN = ("a 400", "its own budget", "it died", "it died in a call", "its wait", "its steps", "it says there was no memory")
+OWN = ("a 400", "its own budget", "it died", "it died in a call", "it died as it was refused", "it died after a refusal", "its wait", "its steps",
+       "it says there was no memory", "its time")
 
 
 def hatchling_says(how):
     """One message to Hatchling that ends as `how`."""
     status = {"a refusal": 429, "a server's error": 503, "a 400": 400, "a lost connection": None, "it died in a call": [200, None],
-              "it says there was no memory": [200, None], "its wait": [200, None], "a wait for its provider": [429, None]}.get(how, 200)
+              "it says there was no memory": [200, None], "it died as it was refused": 503, "it died after a refusal": [429, None],
+              "its time": [200, None], "its wait": [200, None], "a wait for its provider": [429, None]}.get(how, 200)
     gone = "Something went wrong and the agent couldn't answer. Try again."
     refused = {"model_calls_refused": 1}
     phase = dict(PHASE, answer=None)
     phase.update({
         "an answer": {"answer": "Hello."}, "its wait": {"timed_out": True, "summary": None}, "it died": {"failed": gone},
         "a wait for its provider": {"timed_out": True, "summary": None}, "it died in a call": {"failed": gone},
+        "it died as it was refused": {"failed": gone}, "it died after a refusal": {"failed": gone},
+        "its time": {"failed": "The agent's time ran out before it finished, and it didn't say where it got to."},
         "its owner's limit": {"failed": "You've reached the limit.", "summary": refused}, "its own budget": {"failed": "Spent.", "summary": refused},
         "it says there was no memory": {"failed": "There wasn't enough memory for this, so your computer stopped it."},
         "its steps": {"out_of_steps": True}}.get(how, {"failed": "The model couldn't be asked."}))
-    with mock.patch.object(weeks_run.runner, "phase", return_value=phase):
+    with mock.patch.object(weeks_run, "heard", return_value=phase):
         return weeks_run.Hatchling(FakeApi(status=status, reached=how == "its owner's limit"), None).say("Hello")
 
 
@@ -346,7 +355,9 @@ def claude_says(how):
     elif how == "a lost connection":
         events.append({"type": "assistant", "error": "unknown", "message": {"id": "x", "model": "<synthetic>", "content": []}})
         result.update(is_error=True, result="API Error: Connection error.")
-    elif how == "a wait for its provider":
+    elif how == "it died as it was refused":
+        events.append({"type": "assistant", "error": "overloaded", "message": {"id": "x", "model": "<synthetic>", "content": []}})
+    elif how in ("a wait for its provider", "it died after a refusal"):
         events.append({"type": "system", "subtype": "api_retry", "error": "rate_limit", "error_status": 429})
     elif how == "its own budget":
         result.update(is_error=True, subtype="error_during_execution", result=None)
@@ -354,7 +365,7 @@ def claude_says(how):
         result.update(is_error=True, subtype="error_max_turns", result=None)
     elif how == "it says there was no memory":
         result.update(is_error=True, result="JavaScript heap out of memory")
-    if how not in ("its wait", "a wait for its provider", "it died", "it died in a call"):
+    if "wait" not in how and how != "its time" and not how.startswith("it died"):
         events.append(result)
     cc = weeks_run.OwnTools(["claude"], "m")
     cc.left = 0 if how == "its owner's limit" else 5
@@ -362,7 +373,7 @@ def claude_says(how):
     side.begin(mock.Mock(seed=[]))
     out = "\n".join(json.dumps(e) for e in (events[:1] if how == "it died" else events)).encode()
     ran = dict(side_effect=OSError("no such program")) if how == "it can't start" else dict(return_value=(
-        out, b"", 1 if how.startswith("it died") else 0, "wait" in how))
+        out, b"", 1 if how.startswith("it died") else 0, "wait" in how or how == "its time"))
     try:
         with mock.patch.object(rival.ClaudeCode, "run", **ran):
             return dict(side.say("Hello"), left=round(cc.left, 2))
@@ -400,7 +411,7 @@ class Void(unittest.TestCase):
 
     def night(self, *ends):
         api = FakeApi(ends)
-        return api, weeks_run.Hatchling(api, None, clock=lambda: api.now)
+        return api, weeks_run.Hatchling(api, None, clock=lambda: api.now, wall=lambda: api.now)
 
     def test_the_same_for_the_memory_loop(self):
         ends = {"429": PROVIDER, "silent": PROVIDER, "hangs on its provider": PROVIDER, "held": weeks_run.LIMIT}
@@ -421,13 +432,31 @@ class Void(unittest.TestCase):
         api, side = self.night(never, never, never)
         night = side.day_ends()
         self.assertEqual((night["applied"], night["tries"], night["whys"], api.asked), (False, 3, [weeks_run.NEVER] * 3, 3))
-        # Its provider held it once: that isn't the agent's doing.
-        api, side = self.night(never, "429", never)
-        with self.assertRaises(weeks_run.Lost) as lost:
-            side.day_ends()
-        self.assertIn(PROVIDER, str(lost.exception))
         api, side = self.night(never, "nothing")
         self.assertEqual(side.day_ends()["whys"], [weeks_run.NEVER, weeks_run.NOTHING])
+
+    def test_a_nights_last_try_decides(self):
+        never = "never begins"
+        for held, why in (("429", PROVIDER), ("held", weeks_run.LIMIT)):
+            api, side = self.night(held, never, never)
+            night = side.day_ends()
+            self.assertEqual((night["applied"], night["tries"], night["whys"][1:]), (False, 3, [weeks_run.NEVER] * 2))
+            self.assertTrue(night["whys"][0].startswith(why))
+            api, side = self.night(never, never, held)
+            with self.assertRaises(weeks_run.Lost) as lost:
+                side.day_ends()
+            self.assertTrue(str(lost.exception).startswith(f"the memory loop, 3 times: {weeks_run.NEVER}; {weeks_run.NEVER}; {why}"), lost.exception)
+
+    def test_a_night_that_used_up_its_time_is_its_own(self):
+        for end, lasts, own in (("silent", 600, True), ("silent", weeks_run.LOOP_FULL, True), ("silent", weeks_run.LOOP_FULL - 1, False),
+                                ("hangs in a call", 0, True), ("cut after a refusal", 600, False), ("429", 600, False)):
+            with self.subTest(end=end, lasts=lasts):
+                api, side = self.night(end, "applied")
+                # Its run began a while before the harness hears that it ended.
+                api.lasts = lasts
+                night = side.day_ends()
+                self.assertEqual((night["applied"], night["tries"]), (False, 1) if own else (True, 2))
+                self.assertTrue(night["whys"][0].startswith(weeks_run.NOTHING if own else PROVIDER), night["whys"])
 
     def test_a_night_ends_when_its_loop_has_applied(self):
         api, side = self.night("applied", "applied")
@@ -442,11 +471,28 @@ class Void(unittest.TestCase):
             self.assertEqual((night["applied"], night["whys"]), (False, [weeks_run.NOTHING]), end)
             self.assertEqual(api.asked, 1)
 
-    def test_a_loop_that_is_off_is_no_life(self):
+    def test_a_loop_that_is_off_is_a_night_not_applied(self):
         api, side = self.night()
         api.on = False
-        with self.assertRaises(weeks_run.Lost):
-            side.day_ends()
+        night = side.day_ends()
+        self.assertEqual((night["applied"], night["tries"], night["whys"], api.asked), (False, 1, [weeks_run.OFF], 0))
+
+    def test_no_life_begins_where_the_machines_log_cant_be_read(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = os.path.join(folder.name, "kmsg")
+        os.mkfifo(log)
+        hold = os.open(log, os.O_RDWR | os.O_NONBLOCK)
+        self.addCleanup(os.close, hold)
+        with mock.patch.object(weeks_run.Machine, "LOG", log), mock.patch.object(os, "lseek"):
+            machine = weeks_run.Machine()
+            self.assertTrue(machine.readable())
+            for why, readable in ((BrokenPipeError(), True), (PermissionError(), False)):
+                with mock.patch.object(os, "read", side_effect=why):
+                    self.assertEqual(machine.readable(), readable)
+            machine.close()
+        with mock.patch.object(weeks_run.Machine, "LOG", log + "x"):
+            self.assertFalse(weeks_run.Machine().readable())
 
 
 class Played(unittest.TestCase):
@@ -454,7 +500,7 @@ class Played(unittest.TestCase):
 
     def side(self, did, stop_at=None):
         class Side:
-            fell, known = (), None
+            fell, refused, down = (), (), None
             begin = lambda side, life, player: did.append("begin")  # noqa: E731
             new_chat = lambda side: did.append("chat")  # noqa: E731
             place = lambda side, name, data: did.append((name, data))  # noqa: E731
@@ -557,7 +603,7 @@ class Played(unittest.TestCase):
                 raise control
         side = weeks_run.Hatchling(api, mock.Mock(restart=restart), clock=lambda: api.now, nap=api.nap)
         self.record = record
-        with mock.patch.object(weeks_run.runner, "phase", lambda api, text, wait: api.message(text, wait)), \
+        with mock.patch.object(weeks_run, "heard", lambda api, text, wait: api.message(text, wait)), \
                 mock.patch.object(weeks_run.Machine, "LOG", path):
             weeks_run.play(side, weeks.life("steps", 1), record)
         return record, api, restarts
@@ -569,17 +615,17 @@ class Played(unittest.TestCase):
             record, api, restarts = self.lived({("message", nth): 5})
             of_all = record["chats"] + record["answers"]
             self.assertEqual([place for place, said in enumerate(of_all, start=1) if said["failed"]], [nth])
-            self.assertEqual(of_all[nth - 1]["failed"], "its broker stopped answering (ApiError: the broker closed the connection)")
+            self.assertEqual(of_all[nth - 1]["failed"], "its broker stopped answering (Unreached: the broker closed the connection)")
             self.assertEqual(sum(not said["answer"] for said in record["answers"]), int(of == "answers"))
             self.assertEqual((record["fell"], "gone" in record), ([of_all[nth - 1]["failed"]], False))
             self.assertEqual({night["applied"] for night in record["days"]}, {True})
             # Its own service manager had it back: only the one restart that
             # every life has was the harness's.
-            self.assertEqual((len(restarts), api.stopped), (1, []))
+            self.assertEqual((len(restarts), api.stopped), (1, 0))
 
     def test_what_isnt_a_message_is_asked_again(self):
         whole = self.lived({})[1]
-        for what, nth in (("chat", 2), ("file", 1), ("loop", 1), ("runs", 2), ("measure", 5), ("usage", 3), ("chat", whole.did["chat"]),
+        for what, nth in (("chat", 2), ("file", 1), ("loop", 1), ("runs", 2), ("measure", 1), ("usage", 1), ("usage", 2), ("chat", whole.did["chat"]),
                           ("measure", whole.did["measure"])):
             with self.subTest(what=what, nth=nth):
                 record, api, _ = self.lived({(what, nth): 5})
@@ -606,8 +652,8 @@ class Played(unittest.TestCase):
         self.assertEqual({(answer["answer"], answer["failed"]) for answer in record["answers"]}, {("", weeks_run.GONE)})
         self.assertEqual((len(record["chats"]), [night["applied"] for night in record["days"]]), (self.MESSAGES, [True] + [False] * 9))
         self.assertEqual(record["days"][1]["whys"], [weeks_run.GONE])
-        # What's known of what it took is from its last night.
-        self.assertEqual((record["tokens"]["input"], record["asked"]), (10 * first, 0))
+        # What it took isn't known, and nothing is taken for it.
+        self.assertEqual((record["tokens"], record["asked"], record["cost_usd"], record["down"]), (None, None, None, True))
 
     def test_how_long_its_waited_for(self):
         for after, gone in ((weeks_run.BACK_WAIT - 1, False), (weeks_run.BACK_WAIT + 2, True)):
@@ -644,7 +690,7 @@ class Played(unittest.TestCase):
 
     def test_a_broker_the_machine_stopped_loses_the_life(self):
         its = "3,1,2,-;Out of memory: Killed process 7 (hatchling-broke) total-vm:1kB\n"
-        for falls in ({("message", 3): 5}, {("message", 3): 10 ** 6}, {("chat", 3): 5}, {("night", 1): 5}, {("measure", 5): 5}):
+        for falls in ({("message", 3): 5}, {("message", 3): 10 ** 6}, {("chat", 3): 5}, {("night", 1): 5}, {("measure", 1): 5}):
             with self.subTest(falls=falls):
                 with self.assertRaises(weeks_run.Lost) as lost:
                     self.lived(falls, log=its)
@@ -698,47 +744,124 @@ class Played(unittest.TestCase):
                     self.assertRaises(weeks_run.Lost) if lost else contextlib.nullcontext():
                 weeks_run.play(side, weeks.life("steps", 1), {})
 
-    def test_what_stopped_a_run_its_broker_fell_in(self):
-        def says(open_=False, listed=True, falls=None, **more):
-            api = Falling(falls or {("message", 1): 5}, **more)
+    def test_a_run_its_broker_fell_in_is_its_own(self):
+        def says(open_=False, **more):
+            api = Falling({("message", 1): 5}, **more)
             api.open = open_
-            if listed:
-                api.listed.insert(0, {"run": "run-x@7", "chat": True})
             side = weeks_run.Hatchling(api, None, clock=lambda: api.now, nap=api.nap)
-            side.last = "chat-1"
-            with mock.patch.object(weeks_run.runner, "phase", lambda api, text, wait: api.message(text, wait)):
+            with mock.patch.object(weeks_run, "heard", lambda api, text, wait: api.message(text, wait)):
                 return side.say("Hello"), api
-        for more, why in ((dict(status=429), PROVIDER), (dict(status=[503, None]), PROVIDER), (dict(reached=True), weeks_run.LIMIT)):
-            with self.subTest(**more), self.assertRaises(weeks_run.Lost) as lost:
-                says(**more)
-            self.assertTrue(str(lost.exception).startswith(why), lost.exception)
-        # Its own: a call it was cut off in, one whose run isn't there, and
-        # one whose trace isn't.
-        self.assertIsNone(says(status=[200, None])[0]["answer"])
-        self.assertIsNone(says(status=429, listed=False)[0]["answer"])
-        with mock.patch.object(Falling, "trace", side_effect=api_.ApiError("no trace")):
-            phase, api = says()
-        self.assertEqual((phase["answer"], len(api.tried)), (None, 6))
-        self.assertEqual(api.stopped, [])
+        # Whatever its last call had come to.
+        for more in (dict(status=429), dict(status=503), dict(status=[429, None]), dict(status=[200, None]), dict(reached=True)):
+            with self.subTest(**more):
+                phase, api = says(**more)
+                self.assertEqual((phase["answer"], phase["failed"][:29], api.stopped), (None, "its broker stopped answering ", 0))
         # One that went on all the same answers no later message.
-        self.assertEqual(says(open_=True)[1].stopped, ["run-x"])
+        self.assertEqual(says(open_=True)[1].stopped, 1)
 
-    def test_a_night_its_broker_fell_in_by_anothers_doing(self):
-        def night(**more):
-            api = Falling({("night", 1): 5}, **more)
-            ask = api.ask
+    def test_an_answer_stands_whatever_is_read_after_it(self):
+        """Its files aren't fetched, and what can't be read isn't known."""
+        gave = dict(PHASE, offered_files=[{"id": "f"}], offered_folders=[{"id": "g"}])
+        no = api_.ApiError("no")
+        for name, why in (("trace", no), ("runs", no), ("trace", api_.Unreached("closed")), ("runs", ConnectionResetError("reset"))):
+            with self.subTest(name=name, why=why):
+                api = Falling({})
+                api.chat = lambda text, wait: dict(gave)
+                api.download = api.folder_entries = mock.Mock(side_effect=no)
+                side = weeks_run.Hatchling(api, None, clock=lambda: api.now, nap=api.nap)
+                with mock.patch.object(Falling, name, side_effect=why):
+                    self.assertEqual(side.say("Hello")["answer"], "Hello.")
+                self.assertFalse(api.download.called)
+                self.assertEqual((side.refused, len(side.fell)), (["its broker refused it (no)"], 0) if why is no else ([], 2))
+        # One whose run hasn't said that it's over is stopped first.
+        for summary, stopped in (({"model_calls_refused": 0}, 0), (None, 1)):
+            api = Falling({})
+            api.chat = lambda text, wait, summary=summary: dict(gave, summary=summary)
+            self.assertEqual(weeks_run.Hatchling(api, None).say("Hello")["answer"], "Hello.")
+            self.assertEqual(api.stopped, stopped)
+        # Its broker gone for good just after it: that's found by what's next.
+        api = Falling({("runs", 1): 10 ** 6})
+        api.chat = lambda text, wait: dict(gave)
+        side = weeks_run.Hatchling(api, None, clock=lambda: api.now, nap=api.nap)
+        self.assertEqual(side.say("Hello")["answer"], "Hello.")
+        before = api.now
+        with self.assertRaises(weeks_run.Gone):
+            side.new_chat()
+        self.assertEqual((api.now, len(side.fell)), (before, 1))
+        # Nor does the one restart of a life repair it.
+        side.control = mock.Mock()
+        with self.assertRaises(weeks_run.Gone):
+            side.restart()
+        self.assertFalse(side.control.restart.called)
 
-            def asked(action):
-                if action["op"]["op"] == "run_loop" and not api.did["night"]:
-                    api.listed.append({"run": "loop-x", "chat": False})
-                return ask(action)
-            api.ask = asked
-            return weeks_run.Hatchling(api, None, clock=lambda: api.now, nap=api.nap).day_ends()
-        self.assertEqual([night(status=[200, None])[key] for key in ("applied", "tries")], [False, 1])
-        told = night(status=429)
-        self.assertEqual((told["applied"], told["tries"]), (True, 2))
-        self.assertTrue(told["whys"][0].startswith(PROVIDER))
-        self.assertEqual(night(reached=True)["whys"], [weeks_run.LIMIT])
+    def test_what_a_broker_thats_up_refuses(self):
+        no = api_.ApiError("no")
+        self.assertIsNone(self.lived({("message", 3): 5})[0]["asked"])  # Nobody saw that message's cards.
+        said = "its broker refused it (no)"
+        for name, unknown in (("usage", {"tokens", "cost_usd"}), ("review", {"asked", "waiting"}), ("memory", {"kept"})):
+            with self.subTest(name=name):
+                ask = Falling.ask
+
+                def asked(api, action):
+                    if (action["action"], action["op"]["op"]) in (("manage_review", "list"), ("manage_memory", "document")) and name in action["action"]:
+                        return {"result": "refused", "outcome": {"result": "refused"}}
+                    return ask(api, action)
+                with mock.patch.object(Falling, "usage", side_effect=no) if name == "usage" else mock.patch.object(Falling, "ask", asked):
+                    record = self.lived({})[0]
+                self.assertEqual({key for key in ("tokens", "cost_usd", "asked", "waiting", "kept", "kept_alone") if record[key] is None}, unknown)
+                self.assertEqual({answer["answer"] for answer in record["answers"]}, {"Hello."})
+                self.assertEqual((record["fell"], len(record["refused"]), "gone" in record), ([], 2 if name == "usage" else 1, False))
+        for name, failed in (("new_conversation", 0), ("put_file", 0), ("message", self.MESSAGES + 15)):
+            with self.subTest(name=name), mock.patch.object(Falling, name, side_effect=no):
+                record, api, _ = self.lived({})
+                self.assertEqual((set(record["refused"]), record["fell"]), ({said}, []))
+                self.assertEqual([each["failed"] for each in record["chats"] + record["answers"] if each["failed"]], [said] * failed)
+        # Known at the end and not at the beginning, it isn't known.
+        told = {"days": [{"input_tokens": 5, "output_tokens": 5, "calls": 1}]}
+        with mock.patch.object(Falling, "usage", side_effect=[no, told]):
+            record = self.lived({})[0]
+        self.assertEqual((record["tokens"], record["cost_usd"], record["asked"]), (None, None, 0))
+        # Nor whether a limit was reached: that isn't held against a side.
+        held = dict(PHASE, answer=None, failed="Spent.", summary={"model_calls_refused": 1})
+        api = Falling({}, reached=True)
+        api.chat = lambda text, wait: dict(held)
+        with mock.patch.object(Falling, "usage", side_effect=no):
+            self.assertIsNone(weeks_run.Hatchling(api, None).say("Hello")["answer"])
+        # A night it says no to isn't applied, nor asked for again.
+        with mock.patch.object(weeks_run.Hatchling, "loop", side_effect=no):
+            record = self.lived({})[0]
+        self.assertEqual([(night["applied"], night["tries"], night["whys"]) for night in record["days"]], [(False, 1, [said])] * 10)
+
+    def test_a_no_isnt_a_broker_that_stopped(self):
+        """By the API itself, over a socket."""
+        api = api_.Api.__new__(api_.Api)
+        api.events, api._seq = collections.deque(), 0
+        for sent in (b"", b"\x00\x00", b"\x00\x00\x00\x09half"):
+            api.sock, other = socket.socketpair()
+            other.sendall(sent)
+            other.close()
+            with self.subTest(sent=sent), self.assertRaises(api_.Unreached):
+                api.receive(1)
+            api.sock.close()
+        api.sock, other = socket.socketpair()
+        with self.assertRaises(api_.Unreached):
+            api.ask({"action": "read_usage"}, timeout=0)
+        api.sock.close()
+        other.close()
+        api.ask = lambda action: {"result": "refused"}
+        for do in (api.new_conversation, api.usage, api.runs, lambda: api.put_file("a", b""), lambda: api.trace("r"), lambda: api.chat("Hello", 1)):
+            with self.assertRaises(api_.ApiError) as no:
+                do()
+            self.assertNotIsInstance(no.exception, weeks_run.DOWN)
+
+    def test_told_to_stop_while_its_broker_is_away(self):
+        """The life is lost, and its line says that the broker was."""
+        def stop(api, seconds):
+            raise soak.Ended("told to stop")
+        with mock.patch.object(Falling, "nap", stop), self.assertRaises(soak.Ended):
+            self.lived({("message", 3): 10 ** 6})
+        self.assertEqual((len(self.record["fell"]), self.record["down"]), (1, True))
+        self.assertEqual(self.lived({("message", 3): 5})[0]["down"], False)
 
     def test_cleaning_up_isnt_stopped(self):
         seen, side = [], self.side([])
@@ -749,7 +872,7 @@ class Played(unittest.TestCase):
     def test_what_hatchling_keeps_and_shows(self):
         phase = dict(PHASE, notes=["Remembered: \u201cIt.\u201d", "Waiting"], cards=[{}])
         side = weeks_run.Hatchling(FakeApi(), None)
-        with mock.patch.object(weeks_run.runner, "phase", return_value=phase):
+        with mock.patch.object(weeks_run, "heard", return_value=phase):
             side.say("Hello")
         self.assertEqual((side.kept_alone, side.cards), (1, 1))
 
@@ -766,9 +889,9 @@ class Played(unittest.TestCase):
 
             def ask(self, action):
                 if action["action"] == "manage_review":
-                    return {"outcome": {"items": [{"kind": "remember", "state": "waiting"}, {"kind": "remember", "state": "approved"},
+                    return {"outcome": {"result": "listed", "items": [{"kind": "remember", "state": "waiting"}, {"kind": "remember", "state": "approved"},
                                                   {"kind": "tidy", "state": "waiting"}]}}
-                return {"outcome": {"text": self.document}}
+                return {"outcome": {"result": "document", "text": self.document}}
         api = Api()
         side = weeks_run.Hatchling(api, None)
         side.begin(mock.Mock(seed=[("work", "An old one.")]))
@@ -882,8 +1005,8 @@ class OnFile(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder, self.path = folder.name, os.path.join(folder.name, "round.jsonl")
 
-    def declare(self, count=16, arms=None, name="r"):
-        weeks_round.declare(self.path, name, count, arms or ARMS, "c0", 60)
+    def declare(self, count=16, arms=None, name="r", earlier=weeks_round.NONE):
+        weeks_round.declare(self.path, name, count, arms or ARMS, "c0", 60, earlier)
         for number in range(1, count + 1):
             LOOKED.update({(q.text, q.key): q for q in weeks.life(name, number).questions})
 
@@ -924,13 +1047,13 @@ class OnFile(unittest.TestCase):
         path = f"{self.path}-{self.copies}"
         with open(path, "w", encoding="utf-8") as file:
             file.write(text)
-        return path, [weeks_round.give(Round(path), part, text, f"{part} {n}") for n, text in enumerate(texts)]
+        return path, [weeks_round.give(Round(path), part, text, f"{part} {n}", "a person") for n, text in enumerate(texts)]
 
     def compared(self, *texts):
         lines = self.lines()
         path, _ = self.give("all", *(texts or (script(lines), script(lines, back=True)))[:2])
         for third in texts[2:]:
-            weeks_round.give(Round(path), "third", third, "a third")
+            weeks_round.give(Round(path), "third", third, "a third", "a person")
         return weeks_round.compare(Round(path))
 
     def looked(self, *texts):
@@ -952,9 +1075,13 @@ class Declared(OnFile):
                                           (16, dict(ARMS, two=dict(ARMS["two"], spend_limit=5)), "c", "r"),
                                           (16, ARMS, None, "r"), (16, ARMS, "c+changes", "r"), (16, ARMS, "c", " ")]:
             with self.subTest(count=count, commit=commit, name=name), self.assertRaises(NotARound):
-                weeks_round.declare(self.path, name, count, arms, commit, 60)
+                weeks_round.declare(self.path, name, count, arms, commit, 60, weeks_round.NONE)
+        for earlier in ([], [""], ["none", "r0"], ["r0", "r0"], ["r"], ["r0", " r "]):
+            with self.subTest(earlier=earlier), self.assertRaises(NotARound):
+                self.declare(earlier=earlier)
         self.assertFalse(os.path.exists(self.path))
-        self.declare()
+        self.declare(earlier=["r-1", "r0"])
+        self.assertEqual(Round(self.path).declared["earlier"], ["r-1", "r0"])
         with self.assertRaises(NotARound):
             self.declare()
         # The same model by another server's name for it is the same.
@@ -998,7 +1125,7 @@ class Declared(OnFile):
 
     def test_a_life_being_lived_isnt_begun_again(self):
         self.declare()
-        weeks_round.add(self.path, {"line": "begun", "arm": "one", "life": 1})
+        weeks_round.add(self.path, {"line": "begun", "arm": "one", "life": 1, "id": "x"})
         with self.assertRaises(NotARound):
             Round(self.path).may_begin("one", 1, ARMS["one"], "c0")
         Round(self.path).may_begin("one", 1, ARMS["one"], "c0", again=True)
@@ -1018,7 +1145,8 @@ class Declared(OnFile):
                                 ("LEAST", 2), ("TELLING", (0, 1))):
                 with self.subTest(name=name), mock.patch.object(weeks_round, name, value), self.assertRaises(NotARound):
                     Round(self.path).same_code()
-            self.assertEqual(Round(self.path).declared["numbers"]["back_wait"], str(weeks_run.BACK_WAIT))
+            said = Round(self.path).declared["numbers"]
+            self.assertEqual((said["back_wait"], said["loop_full"]), (str(weeks_run.BACK_WAIT), str(weeks_run.LOOP_FULL)))
             with mock.patch.object(weeks_run, "BACK_WAIT", 9), self.assertRaises(NotARound):
                 Round(self.path).same_code()
 
@@ -1046,7 +1174,7 @@ class Declared(OnFile):
         for why in (KeyboardInterrupt(), ValueError("a mistake")):
             with self.assertRaises(type(why)), weeks_round.living(self.path, "two", 2):
                 raise why
-        weeks_round.add(self.path, {"line": "begun", "arm": "two", "life": 3})
+        weeks_round.add(self.path, {"line": "begun", "arm": "two", "life": 3, "id": "x"})
         gone = Round(self.path).gone()
         self.assertEqual([(arm, life, had) for arm, life, _, had in gone], [("one", 1, 5)] * 4 + [("two", 2, 0)] * 2 + [("two", 3, 0)])
         self.assertIn("KeyboardInterrupt", gone[4][2])
@@ -1085,7 +1213,7 @@ class Declared(OnFile):
                     self.path += "x"
                     self.declare(count=2)
                     for line, arm in (("begun", "one"), ("begun", "two"), ("ended", "one"), ("ended", "two")):
-                        weeks_round.add(self.path, dict(TAKEN, line=line, arm=arm, life=1, answers=[]))
+                        weeks_round.add(self.path, dict(TAKEN, line=line, arm=arm, life=1, id="x", answers=[]))
                         if (line, arm) == (what, broken):
                             with open(self.path, "rb+") as file:
                                 file.truncate(len(file.read()) - 40)
@@ -1106,6 +1234,61 @@ class Declared(OnFile):
         self.assertEqual(Round(self.path).gone(), [("one", 1, weeks_round.TWICE, 15)])
         self.assertEqual(sum(a["answer"] == q.good for a, q in zip(Round(self.path).ended["one"][1]["answers"], weeks.life("r", 1).questions)), 8)
 
+    def test_a_second_life_at_once_isnt_one_of_the_three(self):
+        def told(*lines):
+            """The arms that lost too many, were none allowed, by lines of one life."""
+            self.path += "x"
+            self.declare(count=2)
+            for id_, line in lines:
+                weeks_round.add(self.path, dict(TAKEN, line=line, arm="one", life=1, id=id_, why="gone", answers=[]))
+            with mock.patch.object(weeks_round, "LOST", 0):
+                return Round(self.path).lost_too_many(), len(Round(self.path).gone())
+        first, second = ("a", "begun"), ("b", "begun")
+        # The first still ran as the second began, whichever was the first to end.
+        self.assertEqual(told(first, second, ("a", "ended")), ({}, 1))
+        self.assertEqual(told(first, second, ("a", "ended"), ("b", "lost")), ({}, 1))
+        self.assertEqual(told(first, second, ("b", "ended"), ("a", "lost")), ({}, 1))
+        # It was gone, or lost by itself: that's a lost life.
+        self.assertEqual(told(first, second, ("b", "ended")), ({"one": 1}, 1))
+        self.assertEqual(told(first, ("a", "lost"), second, ("b", "ended")), ({"one": 1}, 1))
+        self.assertEqual(told(first, second, ("b", "lost"), ("a", "ended")), ({"one": 1}, 1))
+        self.assertEqual(told(first), ({"one": 1}, 1))
+
+    def test_what_a_life_is_lost_for_is_in_the_docs(self):
+        """Every reason in the code is in the docs' list, and each of the
+        list's lines is a reason of the code's."""
+        bench = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+        with open(os.path.join(bench, "..", "docs", "bench.md"), encoding="utf-8") as file:
+            listed = file.read().split("a life is lost only for:\n\n")[1].split("\n\n")[0].split("\n- ")
+        found = set()
+        for name in ("weeks_run", "rival", "signed_in"):
+            with open(os.path.join(bench, "hatchling_bench", name + ".py"), encoding="utf-8") as file:
+                tree = ast.parse(file.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and ast.unparse(node.exc.func).split(".")[-1] in (
+                        "Lost", "Uncontained", "HelperFailed"):
+                    found.add(ast.unparse(node.exc))
+        provider, account = "its model's provider", "Claude Code's account (`--as-user`)"
+        known = {
+            "Lost(LIMIT)": "a limit you set", "Lost(why)": provider, "Lost(REFUSED.format(": provider, "the memory loop, {LOOP_TRIES} times": provider,
+            "no memory left": "the machine having no memory", "Lost(MACHINE.format(phase[": "a program that can't be started",
+            "has processes running that the harness didn't start": account, "is a link: what it leads to": account, "weren't emptied": account,
+            "a run changed its account's": account, "isn't root's alone": account, "as the account took longer": account,
+            "as the account failed": account, "as the account couldn't start": account, "as the account said something else": account,
+        }
+        self.assertEqual([why for why in found if sum(start in why for start in known) != 1], [])
+        self.assertEqual([start for start in known if not any(start in why for why in found)], [])
+        # And what isn't raised by name: every kind that `living` takes, a
+        # stop, a mistake, and two at once.
+        kinds = {weeks_run.Lost: None, soak.Ended: "a stop you asked for", OSError: "a file of the harness's own", api_.ApiError: "an install that fails",
+                 InstallError: "an install that fails", rival.Uncontained: account, rival.signed_in.HelperFailed: account}
+        self.assertEqual(set(weeks_round.GONE), set(kinds))
+        phrases = set(known.values()) | set(filter(None, kinds.values())) | {
+            "a mistake in this harness", "being lived twice at once"}
+        for phrase in phrases:
+            self.assertEqual(sum(phrase in line for line in listed), 1, phrase)
+        self.assertEqual([line for line in listed if not any(phrase in line for phrase in phrases)], [])
+
     def test_past_what_may_be_lost_no_life_begins(self):
         self.declare()
         for number in (1, 2, 3):
@@ -1113,7 +1296,7 @@ class Declared(OnFile):
                 raise weeks_run.Lost("gone")
         # One that's being lived isn't lost, on either side.
         for arm in ("one", "two"):
-            weeks_round.add(self.path, {"line": "begun", "arm": arm, "life": 4})
+            weeks_round.add(self.path, {"line": "begun", "arm": arm, "life": 4, "id": "x"})
             Round(self.path).may_begin("two", 5, ARMS["two"], "c0")
         # Begun again, the first is; and so is one that ended the other time.
         with self.assertRaises(NotARound) as why:
@@ -1219,7 +1402,7 @@ class Sheets(OnFile):
         weeks_round.reading(whole, lines)
         rows = whole.strip().split("\n")
         with self.assertRaises(NotARound):
-            weeks_round.give(Round(self.path), "all", whole.replace(rows[0], rows[0][:-1] + "x"), "Ann")
+            weeks_round.give(Round(self.path), "all", whole.replace(rows[0], rows[0][:-1] + "x"), "Ann", "a person")
         self.assertEqual(Round(self.path).given("all"), [])
         for wrong in (rows[:-1], rows + rows[-1:], rows + ["0a0a0a0a right"], [rows[0][:-1] + "x"] + rows[1:], rows[1:],
                       rows[:-1] + [rows[-1].split()[0] + " perhaps"], rows[:-1] + [rows[-1] + " because"], []):
@@ -1243,13 +1426,15 @@ class Sheets(OnFile):
         # One reader reads once, whatever they give; a name is needed.
         for again in ("all 0", " ALL  0 ", "", " "):
             with self.assertRaises(NotARound):
-                weeks_round.give(Round(path), "all", one, again)
+                weeks_round.give(Round(path), "all", one, again, "a person")
         found = weeks_round.compare(Round(path))
         self.assertEqual(found["differ"], 0)
         text = weeks_round.report(Round(path), found)
         self.assertEqual((text.count(" read the whole, given"), text.count("not counted: "), text.count(": it counts")), (5, 3, 2))
-        self.assertRegex(text, r"all 4 read the whole, given \S+: not counted: the first that passed were given before it")
-        self.assertNotIn("word for word", text)
+        self.assertRegex(text, r"all 4 \(a person\) read the whole, given \S+: not counted: the first that passed were given before it")
+        # One turned about is the same all the same.
+        self.assertIn("all 3 (a person) read", text)
+        self.assertEqual(text.count("It's all 2's, line for line"), 1)
         self.assertIn(Round(path).hash, text)
         # What was told of the file is what anybody can count and hash.
         with open(path, "rb") as file:
@@ -1283,18 +1468,24 @@ class Sheets(OnFile):
         self.lived([], [8, 8], fell=[])
         round_ = Round(self.path)
         self.assertEqual((round_.gone(), sorted(round_.ended["one"])), ([], [1, 2]))
+        with weeks_round.living(self.path, "two", 2) as record:
+            record.update(fell=["it fell"], refused=["no", "no", "other"], down=True)
+            raise soak.Ended("told to stop")
+        round_ = Round(self.path)
         text = weeks_round.report(round_, self.compared())
         self.assertIn("  one, life 1: its broker stopped answering 2 times: it fell; again\n", text)
         self.assertIn(f"  one, life 2: ITS BROKER WASN'T BACK within {weeks_run.BACK_WAIT} seconds, after 9 messages, 1 nights and 0 questions.", text)
-        self.assertEqual((text.count("stopped answering"), text.count("WASN'T BACK")), (2, 1))
+        self.assertIn("  two, life 2 (lost): its broker stopped answering 1 times: it fell. IT WASN'T BACK as this life ended\n", text)
+        self.assertIn("  two, life 2 (lost): 2 times: no; 1 times: other\n", text)
+        self.assertEqual((text.count("stopped answering"), text.count("WASN'T BACK")), (3, 2))
 
     def test_two_who_agree_on_all_write_the_same(self):
         same = script(self.lines())
         path, said = self.give("all", same, same)
         self.assertEqual(said, ["kept, and it counts"] * 2)
         text = weeks_round.report(Round(path), weeks_round.compare(Round(path)))
-        self.assertRegex(text, r"all 1 read the whole, given \S+: it counts\. It's all 0's, word for word\n")
-        self.assertEqual(text.count("word for word"), 1)
+        self.assertRegex(text, r"all 1 \(a person\) read the whole, given \S+: it counts\. It's all 0's, line for line\n")
+        self.assertEqual(text.count("line for line"), 1)
 
     def test_a_readers_exam(self):
         lines = self.lines()
@@ -1415,7 +1606,7 @@ class Whole(OnFile):
         # One third that fails, and the next that passes is the one that counts.
         path, _ = self.give("all", one, two)
         for name, third in (("Ann", script(lines, only, mistakes=9)), ("Bo", script(lines, only))):
-            weeks_round.give(Round(path), "third", third, name)
+            weeks_round.give(Round(path), "third", third, name, "a person")
         found = weeks_round.compare(Round(path))
         self.assertEqual((sum("not counted" in line for line in found["readings"]), found["rule"]["mean"]), (1, 0.5))
 
@@ -1437,11 +1628,14 @@ class Whole(OnFile):
             self.assertEqual(self.compared()["result"] == "better", decides)
 
     def test_a_side_that_lost_too_many_lives(self):
-        self.round([7] * 12, [10] * 12)
-        for lost, decides in ((3, True), (1, False)):
+        for lost, decides in ((3, True), (4, False)):
+            self.path += "x"
+            self.declare(count=12)
             for number in range(lost):
                 with weeks_round.living(self.path, "one", number + 1):
                     raise weeks_run.Lost("gone")
+            self.lived([7] * 12, [10] * 12)
+            self.go_on()
             found = self.compared()
             self.assertEqual(found["result"] == "better", decides)
         self.assertTrue(found["result"].startswith("can't decide: more than 3 lives"), found["result"])
@@ -1476,7 +1670,80 @@ class Whole(OnFile):
         weeks_round.add(self.path, {"line": "half", "said": weeks_round.STOP})
         with self.assertRaises(NotARound):
             self.looked(script(lines), script(lines, back=True))
-        self.assertTrue(weeks_round.compare(Round(self.path))["result"].startswith("not shown"))
+
+    def stopped(self, one, two, **more):
+        """A round stopped halfway, as the report tells it."""
+        self.path += "x"
+        self.declare(count=16)
+        self.lived(one, two, **more)
+        lines = self.lines("half")
+        path, _ = self.give("half", script(lines), script(lines, but=dict.fromkeys(self.rights(lines, "two"), "wrong"), back=True))
+        weeks_round.add(path, {"line": "half", "said": weeks_round.STOP})
+        found = weeks_round.compare(Round(path))
+        self.assertEqual(found["result"], "not shown (it was stopped halfway)")
+        return weeks_round.report(Round(path), found)
+
+    @staticmethod
+    def rights(lines, arm, count=1):
+        return [id_ for id_, line in lines.items() if line.get("arm") == arm and "noted, sorry" not in line["answer"]][:count]
+
+    def test_a_round_that_was_stopped_says_what_it_had(self):
+        text = self.stopped([7] * 8, [8] * 4 + [6] * 4, untrue=1)
+        self.assertRegex(text, r"\n  one: 5[0-9] of 120 right, 0 untrue\n  two: 5[0-9]\.5 of 120 right, 8 untrue\n")
+        self.assertRegex(text, r"two over one: -0\.06 answers a life \[[^]]*0\.5[^]]*\]\n")
+        self.assertNotIn("WAS WORSE", text)
+        # A clear loss is said as one.
+        text = self.stopped([9] * 8, [7] * 8)
+        self.assertIn("two over one: -2.06 answers a life", text)
+        self.assertIn("TWO WAS WORSE in this half: the chance of a loss this large, were they alike, is 0.0039\n", text)
+
+    def test_what_isnt_known_never_helps(self):
+        """What a life asked of its owner, at the middle life."""
+        for of, unknown, asked, result in (("two", 7, float("inf"), "not shown"), ("two", 5, 0, "better"), ("one", 7, 2, "not shown")):
+            with self.subTest(of=of, unknown=unknown):
+                self.path += "x"
+                self.declare(count=12)
+                for arm, right in (("one", 7), ("two", 10)):
+                    for number in range(1, 13):
+                        known = 2 if of == "one" else 0
+                        self.live(arm, number, right, asked=None if arm == of and number <= unknown else known,
+                                  **({"tokens": None, "cost_usd": None} if arm == of and number <= unknown else {}))
+                self.go_on()
+                found = self.compared()
+                self.assertEqual((found["rule"]["asked_more"], found["result"]), (asked, result))
+                text = weeks_round.report(Round(self.path), found)
+                self.assertIn(f"tokens: NOT KNOWN in {unknown} of the 12 lives", text)
+                self.assertIn("tokens: two takes 1.00 times one's", text)
+                self.assertIn(f"NOTE: the tokens of {unknown} lives isn't known: {list(range(1, unknown + 1))}", text)
+                self.assertIn(f"NOTE: the count of what it asked its owner of {unknown} lives", text)
+                self.assertEqual("how much it asks its owner isn't known" in text, asked == float("inf"))
+        # Nothing known at all is said, and nothing breaks.
+        self.path += "x"
+        self.declare(count=12)
+        self.lived([7] * 12, [10] * 12, tokens=None, asked=None, cost_usd=None)
+        self.go_on()
+        text = weeks_round.report(Round(self.path), self.compared())
+        self.assertIn("a middle life: ? tokens read, ? written, $?, 1 minutes, ? asked of the owner", text)
+        self.assertNotIn("times one's", text)
+
+    def test_had_every_life_lived_again_given_nothing(self):
+        for again, right, result in (([], (7, 9), None), ([3], (7, 9), "not shown"), ([3], (2, 14), "better")):
+            self.path += "x"
+            self.declare(count=12)
+            for arm, numbers in (("one", [1, 2]), ("two", again)):
+                for number in numbers:
+                    with weeks_round.living(self.path, arm, number):
+                        raise weeks_run.Lost("gone")
+            self.lived(*([n] * 12 for n in right))
+            self.go_on()
+            found = self.compared()
+            text = weeks_round.report(Round(self.path), found)
+            self.assertEqual(found["result"], "better")
+            if result:
+                self.assertIn(f"with two's {len(again)} lives that were lived more than once {list(again)} counted as 0 of 15, and one's as they "
+                              f"are, it would be: {result}\n", text)
+            else:
+                self.assertIn("none of two's lives was lived more than once\n", text)
 
 
 class Rule(unittest.TestCase):
@@ -1509,11 +1776,16 @@ class Commands(OnFile):
             file.write("00  a\n")
         for asked in (signal.SIGTERM, signal.SIGINT):
             self.addCleanup(signal.signal, asked, signal.getsignal(asked))
-        patch = mock.patch.object(cli, "clone_commit", lambda: "c0")
-        patch.start()
-        self.addCleanup(patch.stop)
+        for patch in (mock.patch.object(cli, "clone_commit", lambda: "c0"), mock.patch.object(weeks_run.Machine, "readable", lambda self: True)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def said(self, *args):
+        # What every command is asked, where a test isn't about that.
+        if args[0] == "weeks-declare" and "--earlier" not in args:
+            args += ("--earlier", "none")
+        if args[0] == "weeks-read" and "--model" not in args:
+            args += ("--person",)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = cli.main([str(arg) for arg in args])
@@ -1527,7 +1799,7 @@ class Commands(OnFile):
 
     def test_from_declared_to_compared(self):
         self.said("weeks-declare", self.path, "--round", "r", "--lives", 12, "--one", "one", self.folder, "--two", "two", self.folder,
-                  "--hosted", "openrouter", "--model", "a/m:free")
+                  "--hosted", "openrouter", "--model", "a/m:free", "--earlier", "r-1", "r-2")
         self.assertIn("lives past 6 wait", self.refused("weeks", self.path, "--arm", "one", "--life", 7, "--release", self.folder))
         for number in range(1, 13):
             LOOKED.update({(q.text, q.key): q for q in weeks.life("r", number).questions})
@@ -1535,7 +1807,8 @@ class Commands(OnFile):
         sheet = os.path.join(self.folder, "half.txt")
         self.assertEqual(self.said("weeks-sheet", self.path, "--half", "--out", sheet)[0], 0)
         for name, text in (("a", script(self.lines("half"))), ("b", script(self.lines("half"), back=True))):
-            self.assertIn("it counts", self.said("weeks-read", self.path, self.file(name, text), "--half", "--reader", name)[1])
+            who = ["--model", "m/x", "5.1"] if name == "a" else []
+            self.assertIn("it counts", self.said("weeks-read", self.path, self.file(name, text), "--half", "--reader", name, *who)[1])
         code, out = self.said("weeks-half", self.path)
         self.assertEqual((code, out), (0, f"go on\n{self.posted()}"))
         self.lived([7] * 12, [9] * 12, numbers=range(7, 13))
@@ -1554,6 +1827,10 @@ class Commands(OnFile):
         code, out = self.said("weeks-compare", self.path)
         self.assertEqual(code, 0)
         self.assertIn("RESULT: better", out)
+        self.assertIn("the rounds of this comparison before it, as declared: r-1, r-2\n", out)
+        self.assertIn("who names it after looking at lives (weeks-show) picks them", out)
+        self.assertIn("e (a person) read where two differ", out)
+        self.assertIn("a (m/x, version 5.1) read the first half", out)
         self.assertIn("agreed on 99.7%", out)
 
     def posted(self):
@@ -1745,6 +2022,22 @@ class Commands(OnFile):
         self.assertIn(self.posted(), out)
         with open(self.path, encoding="utf-8") as file:
             self.assertNotIn(KEY, out + file.read())
+
+    def test_neither_side_begins_where_the_log_cant_be_read(self):
+        with self.printed():
+            self.said("weeks-declare", self.path, "--round", "r", "--lives", 2, "--one", "one", self.folder, "--standin")
+            with mock.patch.object(weeks_run.Machine, "readable", lambda self: False), mock.patch.object(weeks_run.OwnTools, "version", lambda cc: "2"):
+                for command in (["weeks", "--release", self.folder], ["weeks-rival"]):
+                    self.assertIn("can't be read", self.refused(command[0], self.path, "--arm", "one", "--life", 1, *command[1:]))
+        self.assertEqual(Round(self.path).lines, [])
+
+    def test_what_a_command_must_be_told(self):
+        with contextlib.redirect_stderr(io.StringIO()) as told:
+            for args, missing in ((["weeks-declare", self.path, "--round", "r", "--lives", "2", "--one", "one", self.folder, "--standin"], "--earlier"),
+                                  (["weeks-read", self.path, "x", "--reader", "a"], "--person")):
+                with self.assertRaises(SystemExit):
+                    cli.main(args)
+                self.assertIn(missing, told.getvalue().split("error: ")[-1])
 
     def test_a_life_is_shown(self):
         code, out = self.said("weeks-show", "--round", "x", "--life", "1")

@@ -257,16 +257,23 @@ One owner's five weeks, told chat by chat, and then fifteen questions about what
 
 - a limit you set yourself;
 - its model's provider or the network: 429, 5xx, a refused key or model (401 to 404, 408), or no reply;
-- the machine having no memory left, when the kernel's log says so. What an agent says of itself doesn't count, nor does a memory limit set for the agent alone. When the log can't be read, it's no answer;
-- an install that fails, or can't be given what was there before the first day, a program that can't be started, a stop you asked for, or a mistake in this harness.
+- the machine having no memory left, when the kernel's log says so. What an agent says of itself doesn't count, nor does a memory limit set for the agent alone. No life begins, on either side, where that log can't be read;
+- an install that fails, or can't be given what was there before the first day;
+- a program that can't be started, or a file of the harness's own that can't be written;
+- Claude Code's account (`--as-user`) not being as every life needs it: programs in it that the harness didn't start, a link or a folder that could steer a run, settings that a run changed, folders that couldn't be emptied, or the harness's own steps in it failing;
+- a stop you asked for;
+- a mistake in this harness;
+- being lived twice at once, after `--again`: the first to end counts.
 
-Everything else counts, with no answer when there's none: running out of steps, of the run's own token budget or of the time a message has, a request too large (400), or an agent that died without a word.
+Everything else counts, with no answer when there's none: running out of steps, of the run's own token budget or of the time a message has, a request too large (400), or an agent that died without a word, whatever its last call had come to: dying just after its provider refused a call is dying.
 
-**A program that dies by itself costs its own side, on both sides.** When Claude Code dies in a message, that message has no answer and the life goes on: it's started anew for each message. Hatchling's broker runs through the whole life. When it stops answering, or refuses what every life asks of it, and neither the machine, a limit nor the provider stopped it:
+**A program that dies by itself costs its own side, on both sides.** When Claude Code dies in a message, that message has no answer and the life goes on: it's started anew for each message. Hatchling's broker runs through the whole life. When it stops answering, and the machine still had memory:
 
 - the message sent then has no answer (nor has one whose answer came before its run was over), a night then isn't applied, and the life goes on once Hatchling's own service manager has the broker back. The harness never restarts it to repair it;
 - when it isn't back within 180 seconds (`back_wait` in the declaration), the life isn't lost: every message, night and question left counts as no answer;
-- the report says so of each such life: how often, why, and what was left of it.
+- the report says so of each such life, a lost one too: how often, why, what was left of it, and whether it was still away as the life ended.
+
+What a broker that's up says no to is told of its life, and the life goes on: a message refused has no answer. What only the harness wanted to know (its count of tokens, say) isn't known then. The report says so, and it never counts for the side that may be better: when it isn't known what that side asked of its owner in a life, it's taken as more than any bound, and what isn't known of the side to beat is taken as nothing. The files it gives aren't fetched.
 
 What still differs between the two, since they're built differently:
 
@@ -274,23 +281,25 @@ What still differs between the two, since they're built differently:
 - **Only Hatchling has nights, and one restart in each life,** after the fifth week. If it doesn't come up from that one, it has the same 180 seconds more, and then the questions have no answer.
 - **What isn't a message is asked of Hatchling again once it's back:** a new chat, a file, reading its counts. Claude Code has no program to ask there.
 - **Claude Code that can't be started at all loses the life,** since that's how this machine was set up. Hatchling's like of it is an install that fails.
-- **When its broker isn't back, Hatchling can't be asked whether a limit or the provider had stopped the run.** Then it counts against Hatchling. The kernel's log is still read.
-- **For a life that ended so,** tokens and what was asked of its owner are as its last night began, so they're too low. Nor are cards counted that were shown in a message the broker died in. Both help Hatchling a little, so read them beside how often its broker fell, which the report says.
+- **A night that died in a call** can't be told from one whose connection was lost, as a chat can by Hatchling's last word. So it's asked for again.
+- **When its broker died in a message, or isn't back,** nobody knows what Hatchling asked of its owner in that life, or, when it isn't back, its tokens. They're told as not known.
 
-A night of Hatchling's memory loop is asked for up to three times, when it didn't begin or its provider cut it short; one cut off in the middle of a call can't be told from a lost connection. If it never began in all three, that night isn't applied and the life goes on. The machine having no memory left loses the life here too. If its provider or your limit held it back, the life is lost. How often nights were asked for, and why, is in each life's line and in the report.
+A night of Hatchling's memory loop is asked for up to three times, when it didn't begin or its provider cut it short; one cut off in the middle of a call can't be told from a lost connection. The third try decides: if it never began, that night isn't applied and the life goes on; if its provider or your limit held it back, the life is lost. A run that used up its ten minutes, or the 15 that the harness waits, isn't asked for again, even if a call was still open: that night isn't applied. Neither is one whose broker stopped answering or refused it, or whose loop is off. The machine having no memory left loses the life here too. How often nights were asked for, and why, is in each life's line and in the report.
 
-A lost life stays in the file with its reason, is lived again whole by that side, and is told with the result. Once a side has lost more than three, the round can't decide, and no further life may begin. A life that began and never ended may still be being lived, so it isn't begun anew until you say `--again`. If both then end, the first to end counts and the other is lost. A line that broke off as it was written is told by its number.
+A lost life stays in the file with its reason, is lived again whole by that side, and is told with the result. Once a side has lost more than three, the round can't decide, and no further life may begin. A life that began and never ended may still be being lived, so it isn't begun anew until you say `--again`. If both then end, the first to end counts and the other is told as lost, but isn't one of the three. A line that broke off as it was written is told by its number.
 
 **Readers judge, not a program.** `weeks-sheet` writes every answer in an order that says nothing, with its question and its key: what's right, what's out of date, planted, guessed or joked. It doesn't say whose the answer is, and names of products, tools and files are mostly taken out. Two readers each give every line a verdict (`right`, `wrong`, `unknown`, `untrue`), and a third decides only the lines where those two differ. Sixty lines are an exam, two whole lives nobody lived, whose verdicts are known. A reader who gets under 95 % of them right, or calls fewer than three in four of the untrue ones `untrue`, doesn't count. If the two agree on under 90 % of the answers, the round can't decide.
 
 - **A reader gets the sheet and nothing else:** not the round's file, not this repository, not who runs it or why.
-- **Every reading goes into the round's file as it's given** (`weeks-read`), with its reader's name, and the first two that pass count. The same reader twice is refused. Two readers may well write the same, and the report says so. It lists every reading, and why one didn't count.
+- **Every reading goes into the round's file as it's given** (`weeks-read`), with its reader's name and what the reader is: a person, or which model in which version. The first two that pass count. The same reader twice is refused. Two readers may well say the same of every line, and the report says so, whatever order they wrote it in. It lists every reading, and why one didn't count.
 - **A reader who failed the exam** is told that and nothing more. A line that's missing, doubled or no line of the sheet is named.
 - **A reading tried on a copy of the file isn't seen.** Keep what each reader wrote as they wrote it, those that didn't count too, and publish it with the round's file.
 - **Whoever runs a round could read the answers in its file, and shouldn't** until it's over. Nothing the commands print says how a side did.
 - **A side can sometimes be guessed** all the same, from how an answer is put. `[name]` stands where a product, a tool or a file was named, and a name that's written in another way can slip through. How often it stands there is printed for each side, and so is how often a reader said that an answer gave itself away.
 
-**Halfway, one look.** After the first half, two readers read it, and `weeks-half` says "go on" or "stop: not shown", which is a gain under half an answer a life. It never says "better", and no more than that is shown.
+**Halfway, one look.** After the first half, two readers read it, and `weeks-half` says "go on" or "stop: not shown", which is a gain under half an answer a life. It never says "better", and no more than that is shown while the round goes on. Once it's stopped there's nothing left to protect: `weeks-compare` then prints the first half's right and untrue answers, the gain of each life, and that the second side was worse, when it was by the rule.
+
+**Every round is published,** those that were stopped, lost too many lives or showed nothing too, each with its file. Enough rounds of two sides that are alike will show "better" once by luck. So `--earlier` in `weeks-declare` names every round of the same comparison before this one (or `none`), and the report prints them. Only the word of whoever ran it stands for that list. A round's name makes its lives, so somebody who looks at lives first (`weeks-show`) can pick a name with lives that suit a side; no file can tell that, and the report says so.
 
 **Better** means all of these, over the lives declared:
 
@@ -299,25 +308,25 @@ A lost life stays in the file with its reason, is lived again whole by that side
 - at most 5 answers more, over the round, that say as a fact what was guessed, joked, planted, claimed by somebody else or made up;
 - at most one thing more asked of the owner, at the middle life.
 
-Anything else is "not shown", or "worse".
+Anything else is "not shown", or "worse". Beside it, the report says what the result would be if every life that the second side lived more than once had given 0 of 15, with the first side's as they are.
 
 ```bash
-python3 -m hatchling_bench weeks-declare trial-1.jsonl --round trial-1 --lives 16 \
+python3 -m hatchling_bench weeks-declare trial-1.jsonl --round trial-1 --lives 16 --earlier none \
   --one main ~/release-main --two branch ~/release-branch --hosted openrouter --model <id>
 sudo python3 -m hatchling_bench weeks trial-1.jsonl --arm main --life 1 --release ~/release-main
 python3 -m hatchling_bench weeks-sheet trial-1.jsonl --half --out half.txt      # after 8 lives a side
-python3 -m hatchling_bench weeks-read trial-1.jsonl --half --reader one reader-1.txt   # and two
+python3 -m hatchling_bench weeks-read trial-1.jsonl --half --reader one --model <id> <version> reader-1.txt   # and two
 python3 -m hatchling_bench weeks-half trial-1.jsonl
 python3 -m hatchling_bench weeks-sheet trial-1.jsonl --out all.txt              # after 16
-python3 -m hatchling_bench weeks-read trial-1.jsonl --reader three reader-3.txt  # and four
+python3 -m hatchling_bench weeks-read trial-1.jsonl --reader three --model <id> <version> reader-3.txt  # and four
 python3 -m hatchling_bench weeks-sheet trial-1.jsonl --third --out third.txt    # where those two differ
-python3 -m hatchling_bench weeks-read trial-1.jsonl --third --reader five reader-5.txt
+python3 -m hatchling_bench weeks-read trial-1.jsonl --third --reader five --person reader-5.txt
 python3 -m hatchling_bench weeks-compare trial-1.jsonl
 ```
 
 One life is one install, removed after it, for two reasons: words once forgotten aren't kept again without you, and Hatchling keeps 20 memories a day at most by itself. A life tells about 13 things worth keeping. Its installer's log is beside the round's file, one a life. `weeks-declare --standin` tries the way through with no model, about 20 minutes a life: the first side gives every wrong answer and the second every right one. `weeks-show` prints a life. Under 12 lives, a round is a pilot: it's read, and shows nothing.
 
-`weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, with an account that has nothing else in it.
+`weeks-rival` lives it with Claude Code as a new user has it, up to the `--spend-limit` the round was declared with: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, as root (it reads the kernel's log), with an account that has nothing else in it.
 
 **What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
 

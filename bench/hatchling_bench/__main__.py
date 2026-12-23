@@ -32,11 +32,13 @@
       is in ANTHROPIC_API_KEY, on a throwaway machine.
 
   python3 -m hatchling_bench weeks-declare FILE --round NAME --lives 16 \\
+      --earlier none \\
       --one ARM DIR --two ARM DIR --hosted openrouter --model NAME
   sudo python3 -m hatchling_bench weeks FILE --arm ARM --life N --release DIR
-  python3 -m hatchling_bench weeks-rival FILE --arm ARM --life N --claude CMD
+  sudo -E python3 -m hatchling_bench weeks-rival FILE --arm ARM --life N --claude CMD
   python3 -m hatchling_bench weeks-sheet FILE --out SHEET [--half | --third]
-  python3 -m hatchling_bench weeks-read FILE READING [--half | --third]
+  python3 -m hatchling_bench weeks-read FILE READING --reader NAME \\
+      (--person | --model MODEL VERSION) [--half | --third]
   python3 -m hatchling_bench weeks-half FILE
   python3 -m hatchling_bench weeks-compare FILE
       A draft: one owner's five weeks, told to an agent chat by chat, then
@@ -584,7 +586,7 @@ def cmd_weeks_declare(args):
                          "via": args.hosted or args.endpoint, **install}
     if len(arms) != (2 if args.two else 1):
         raise SystemExit("the two arms need two names")
-    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, clone_commit(), args.wait, args.standin)
+    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, clone_commit(), args.wait, args.earlier, args.standin)
     say(f"declared: {args.round}, {args.lives} lives of {' and '.join(arms)}")
     say(f"its hash, to post before the first life: {hash_}")
     return 0
@@ -593,6 +595,12 @@ def cmd_weeks_declare(args):
 def weeks_begin(args, is_):
     """The life `args` asks for, when the round has it and it's due, and what
     its arm was declared as; `is_` is what's said of that arm now."""
+    machine = weeks_run.Machine()
+    readable = machine.readable()
+    machine.close()
+    if not readable:
+        raise SystemExit("this machine's log (/dev/kmsg) can't be read, so nobody could tell a machine out of memory from an agent that "
+                         "died: live both sides' lives as root")
     round_ = weeks_round.Round(args.file)
     declared = round_.declared["arms"].get(args.arm, {})
     round_.may_begin(args.arm, args.life, {**declared, **is_}, clone_commit(), args.again)
@@ -708,7 +716,8 @@ def cmd_weeks_sheet(args):
 def cmd_weeks_read(args):
     with open(args.reading, encoding="utf-8") as file:
         text = file.read()
-    say(weeks_round.give(weeks_round.Round(args.file), weeks_part(args), text, args.reader))
+    say(weeks_round.give(weeks_round.Round(args.file), weeks_part(args), text, args.reader,
+                         "a person" if args.person else "{}, version {}".format(*args.model)))
     weeks_posted(args.file)
     return 0
 
@@ -865,6 +874,8 @@ def main(argv=None):
     said.add_argument("--one", nargs=2, required=True, metavar=("ARM", "SOURCE"),
                       help="the side to beat: its name, and a release's folder or claude-code")
     said.add_argument("--two", nargs=2, metavar=("ARM", "SOURCE"), help="the side that may be better; a pilot may have none")
+    said.add_argument("--earlier", nargs="+", required=True, metavar="ROUND",
+                      help="every round of the same comparison before this one, those stopped or undecided too; or: none")
     said.add_argument("--model")
     said.add_argument("--standin", action="store_true", help="no model: scripted stand-ins, to prove the way through")
     said.add_argument("--hosted", help="a hosted provider install.sh knows")
@@ -915,6 +926,9 @@ def main(argv=None):
     read.add_argument("file", help="the round's file")
     read.add_argument("reading", metavar="READING")
     read.add_argument("--reader", required=True, help="who read it, by a name nobody else in the round has: it's in the report")
+    who = read.add_mutually_exclusive_group(required=True)
+    who.add_argument("--person", action="store_true", help="the reader is a person")
+    who.add_argument("--model", nargs=2, metavar=("MODEL", "VERSION"), help="the reader is this model")
     a_part(read)
     read.set_defaults(func=weeks_checked(cmd_weeks_read))
 

@@ -5,11 +5,12 @@ the hash of the line before it:
 
 - `declared`, first and once: its name, how many lives, its arms (the
   release or program, the model and how it's reached), the harness commit,
-  the waits, the rule's numbers and the print of the code. Nothing after it
-  may differ.
+  the waits, the rule's numbers, the print of the code and the names of the
+  rounds of the same comparison before it. Nothing after it may differ.
 - `begun` as each life begins, and `ended` or `lost` as it's over, with what
   it had answered (`living`). One that began and never ended is shown too.
-- `reading`, the moment a reader's is given, whether it counts or not.
+- `reading`, the moment a reader's is given, whether it counts or not, with
+  what the reader is.
 - `half`, once: whether the round goes on past its first half. It may stop
   there as "not shown", never as "better".
 
@@ -107,7 +108,7 @@ def numbers():
     return {name: str(value) for name, value in dict(
         chance=CHANCE, gain=GAIN, untrue_more=UNTRUE_MORE, asked_more=ASKED_MORE, half_gain=HALF_GAIN, least=LEAST, lost=LOST, exam=EXAM,
         exam_pass=PASS, untrue_pass=UNTRUE_PASS, agree=AGREE, day_keeps=DAY_KEEPS, capped=CAPPED, telling=TELLING, loop_wait=weeks_run.LOOP_WAIT,
-        loop_settle=weeks_run.LOOP_SETTLE, loop_tries=weeks_run.LOOP_TRIES, back_wait=weeks_run.BACK_WAIT).items()}
+        loop_settle=weeks_run.LOOP_SETTLE, loop_tries=weeks_run.LOOP_TRIES, loop_full=weeks_run.LOOP_FULL, back_wait=weeks_run.BACK_WAIT).items()}
 
 
 def fingerprint():
@@ -124,10 +125,17 @@ def fingerprint():
     return hashlib.sha256(json.dumps([lives.VERSION, made, code, exam.CASES, numbers()], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
-def declare(path, name, count, arms, commit, wait, standin=False):
+def declare(path, name, count, arms, commit, wait, earlier, standin=False):
     """Writes the round's first line, and returns its hash. `arms` is
     {name: what it is}: the one to beat first, then the one that may be
-    better. With a `standin` no model is asked, so any copy may play it."""
+    better; `earlier` names every round of the same comparison before it,
+    those stopped or undecided too, or is `NONE`. With a `standin` no model
+    is asked, so any copy may play it."""
+    earlier = [" ".join(one.split()) for one in earlier]
+    if not earlier or not all(earlier) or len(set(earlier)) != len(earlier) or NONE[0] in earlier and earlier != NONE:
+        raise NotARound("it names every earlier round of its comparison, once each, or says none")
+    if name in earlier:
+        raise NotARound(f"{name} was a round already: a new one has a name of its own")
     if not name.strip() or count < 2 or count % 2:
         raise NotARound("a round has a name and an even number of lives, half of each kind")
     if len(arms) > 2 or not all(arm.strip() for arm in arms):
@@ -145,8 +153,12 @@ def declare(path, name, count, arms, commit, wait, standin=False):
     if os.path.exists(path):
         raise NotARound(f"{path} is there already: a round has a file of its own")
     return add(path, {"line": "declared", "round": name, "lives": count, "half": count // 2 if count >= LEAST else count,
-                      "order": list(arms), "arms": arms, "harness_commit": commit, "fingerprint": fingerprint(), "wait": wait,
+                      "order": list(arms), "arms": arms, "harness_commit": commit, "fingerprint": fingerprint(), "wait": wait, "earlier": earlier,
                       "salt": secrets.token_hex(8), "numbers": numbers()})
+
+
+# What a round says that is the first of its comparison.
+NONE = ["none"]
 
 
 def reached(via):
@@ -254,20 +266,32 @@ class Round:
     def gone(self):
         """Every life that was begun and didn't count: (arm, life, why, how
         many answers it had)."""
-        out, open_ = [], []
-        for line in self.lines:
+        return [tried[:4] for tried in self.tried()]
+
+    def tried(self):
+        """The same, each with whether it's the second of two lived at once:
+        the one that counts had ended before it did, or was still being lived
+        as it began."""
+        out, open_, counted = [], {}, {}
+        for place, line in enumerate(self.lines):
+            if line["line"] not in ("begun", "ended", "lost"):
+                continue
+            life = line["arm"], line["life"]
             if line["line"] == "begun":
-                open_.append((line["arm"], line["life"]))
-            elif line["line"] in ("ended", "lost") and (line["arm"], line["life"]) in open_:
-                open_.remove((line["arm"], line["life"]))
-            if line["line"] == "lost":
-                out.append((line["arm"], line["life"], line["why"], len(line.get("answers") or [])))
-        return out + [(arm, life, OPEN, 0) for arm, life in sorted(open_)]
+                open_[(*life, line["id"])] = place
+                continue
+            began = open_.pop((*life, line["id"]), place)
+            if line["line"] == "ended":
+                counted[life] = began
+            else:
+                out.append((*life, line["why"], len(line.get("answers") or []), life in counted))
+        return out + [(arm, life, OPEN, 0, began > counted.get((arm, life), began)) for (arm, life, _), began in sorted(open_.items())]
 
     def lost_too_many(self, begun=None):
         """The arms that lost more lives than a round may, with how many. As
-        a life is `begun`, any other with no end may still be being lived."""
-        gone = self.gone()
+        a life is `begun`, any other with no end may still be being lived. A
+        life lived twice at once was lost once at most."""
+        gone = [tried[:4] for tried in self.tried() if not tried[4]]
         lost = collections.Counter(arm for arm, *_ in gone)
         if begun:
             lost.subtract(arm for arm, life in {(arm, life) for arm, life, why, _ in gone if why == OPEN}
@@ -301,8 +325,8 @@ def living(path, arm, number, secret=None):
                     return dict(line, line="lost", why=TWICE)
         return line
 
-    add(path, {"line": "begun", "arm": arm, "life": number}, secret)
-    record = {"arm": arm, "life": number}
+    record = {"arm": arm, "life": number, "id": secrets.token_hex(4)}
+    add(path, dict(record, line="begun"), secret)
     try:
         yield record
     except BaseException as why:
@@ -473,10 +497,11 @@ def readings(round_, part):
     return lines, only, counting(round_, part, lines, only)
 
 
-def give(round_, part, text, reader):
+def give(round_, part, text, reader, is_):
     """Puts what `reader` made of a sheet into the round's file, whether it
-    counts or not, and says which. Each reads once: two who agree on all may
-    write the same, and one who's asked again is no second reader."""
+    counts or not, and says which; `is_` says what the reader is: a person,
+    or which model. Each reads once: two who agree on all may write the
+    same, and one who's asked again is no second reader."""
     round_.same_code()
     reader = " ".join(reader.split())
     if not reader or any(reader.casefold() == line["reader"].casefold() for line in round_.given("half", "all", "third")):
@@ -486,7 +511,7 @@ def give(round_, part, text, reader):
         raise NotARound("the two readings don't differ: no third is needed")
     if text.split()[:2] != ["sheet", sheet(lines, only)[1]]:
         raise NotARound("a reading is of another sheet, or its sheet was changed")
-    add(round_.path, {"line": "reading", "part": part, "reader": reader, "text": text})
+    add(round_.path, {"line": "reading", "part": part, "reader": reader, "is": is_, "text": text})
     if len(before) == (1 if part == "third" else 2):
         return "kept, and not counted: the first that passed were given before it"
     try:
@@ -510,19 +535,31 @@ def halfway(round_):
         raise NotARound("a pilot has no look halfway")
     if round_.look:
         raise NotARound("it was looked at halfway already")
+    gains = first_half(round_)["gains"]
+    return ON if fractions.Fraction(sum(gains), len(gains)) >= HALF_GAIN else STOP
+
+
+def first_half(round_):
+    """What the two readings of the first half say: right and untrue answers
+    of each arm, and what the second had right more, life by life. Where the
+    two differ, each counts half."""
     lines, _, read = readings(round_, "half")
     if len(read) < 2:
         raise NotARound(f"{len(read)} of its two readings of the first half are given that count")
-    right = collections.Counter()
+    found, lived = {RIGHT: collections.Counter(), UNTRUE: collections.Counter()}, collections.Counter()
     for verdicts, _ in read:
-        right.update(lines[id_]["arm"] for id_, verdict in verdicts.items() if verdict == RIGHT)
+        for id_, said in verdicts.items():
+            if said in found:
+                found[said][lines[id_]["arm"]] += fractions.Fraction(1, 2)
+            lived[lines[id_]["arm"], lines[id_]["life"]] += fractions.Fraction(said == RIGHT, 2)
     one, two = round_.order
-    return ON if fractions.Fraction(right[two] - right[one], len(read) * round_.half) >= HALF_GAIN else STOP
+    return {**found, "gains": [lived[two, n] - lived[one, n] for n in range(1, round_.half + 1)]}
 
 
 def every_reading(round_):
     """Every reading that was given, as text: whose and of what, and whether
-    it counts, or why not. Two that are alike word for word are named."""
+    it counts, or why not. Two that say the same of every line are named, in
+    whatever order they say it."""
     out, before = [], {}
     for part, name in (("half", "the first half"), ("all", "the whole"), ("third", "where two differ")):
         given = round_.given(part)
@@ -537,9 +574,9 @@ def every_reading(round_):
                 left -= bool(left)
             except NotARound as why:
                 said = f"not counted: {why}"
-            alike = before.setdefault(tuple(line["text"].split()), line["reader"])
-            out.append(f"{line['reader']} read {name}, given {line['at']}: {said}"
-                       + (f". It's {alike}'s, word for word" if alike != line["reader"] else ""))
+            alike = before.setdefault(tuple(sorted(" ".join(row.split()) for row in line["text"].split("\n") if row.strip())), line["reader"])
+            out.append(f"{line['reader']} ({line['is']}) read {name}, given {line['at']}: {said}"
+                       + (f". It's {alike}'s, line for line" if alike != line["reader"] else ""))
     return out
 
 
@@ -570,7 +607,8 @@ def verdict(gains, untrue, asked):
         if untrue > UNTRUE_MORE:
             out["held_back"].append(f"it says as a fact what never was {untrue} times more (at most {UNTRUE_MORE})")
         if asked > ASKED_MORE:
-            out["held_back"].append(f"it asks the owner {asked} things more a life (at most {ASKED_MORE})")
+            out["held_back"].append(f"it asks the owner {asked} things more a life (at most {ASKED_MORE})" if asked < float("inf")
+                                    else "how much it asks its owner isn't known")
         out["result"] = "not shown" if out["held_back"] else "better"
     elif other <= CHANCE and mean <= -GAIN:
         out["result"] = "worse"
@@ -584,7 +622,9 @@ def compare(round_):
     sheet, and a third of the lines those differ on, when they do."""
     round_.same_code()
     if round_.look == STOP:
-        return {"result": "not shown (it was stopped halfway)", "gone": round_.gone(), "readings": every_reading(round_)}
+        half = first_half(round_)
+        half["rule"] = verdict(half["gains"], half[UNTRUE][round_.order[1]] - half[UNTRUE][round_.order[0]], 0)
+        return {"result": "not shown (it was stopped halfway)", "half": half, "gone": round_.gone(), "readings": every_reading(round_)}
     lines, _, read = readings(round_, "all")
     if len(read) < 2:
         raise NotARound(f"{len(read)} of its two readings are given that count")
@@ -617,8 +657,12 @@ def compare(round_):
         return dict(out, result="a pilot: it shows nothing")
     a, b = ([round_.ended[arm][n] for n in numbers] for arm in round_.order)
     ours, theirs = (score[arm] for arm in round_.order)
-    out["rule"] = verdict([theirs[n] - ours[n] for n in numbers], theirs[UNTRUE] - ours[UNTRUE],
-                          statistics.median(y["asked"] - x["asked"] for x, y in zip(a, b)))
+    more = theirs[UNTRUE] - ours[UNTRUE], statistics.median(asked_more(x["asked"], y["asked"]) for x, y in zip(a, b))
+    out["rule"] = verdict([theirs[n] - ours[n] for n in numbers], *more)
+    # For whoever doubts it: had each life that the second arm lived more
+    # than once given nothing right, and the first arm's stayed as they are.
+    relived = {life for arm, life, *_ in round_.tried() if arm == round_.order[1]}
+    out["relived"] = sorted(relived), verdict([(0 if n in relived else theirs[n]) - ours[n] for n in numbers], *more)["result"]
     out["capped"] = {arm: sum(1 for r in side if (r["kept_alone"] or 0) >= DAY_KEEPS) for arm, side in zip(round_.order, (a, b))}
     if agreed < AGREE:
         out["result"] = f"can't decide: its readers agreed on only {float(agreed):.1%} of the answers"
@@ -627,6 +671,13 @@ def compare(round_):
     else:
         out["result"] = out["rule"]["result"]
     return out
+
+
+def asked_more(ours, theirs):
+    """How many things more the second arm asked in a life. A count that isn't
+    known is taken as the worst for it: nothing of the first, no end of its
+    own."""
+    return (float("inf") if theirs is None else theirs) - (ours or 0)
 
 
 # -- as text ------------------------------------------------------------------------------------
@@ -641,10 +692,17 @@ def summary(round_, arm, found):
     if not TELLING[0] <= right <= TELLING[1]:
         out.append(f"  NOTE: outside {TELLING[0]:.0%} to {TELLING[1]:.0%}: these questions tell little about it")
     out += [f"  {id_:<12} " + ", ".join(f"{said[v]} {v}" for v in VERDICTS if said[v]) for id_, said in sorted(found["tally"][arm].items())]
-    middle = lambda pick: statistics.median(pick(r) for r in records)  # noqa: E731
-    out.append(f"  a middle life: {middle(lambda r: r['tokens'].get('input', 0)):,.0f} tokens read, "
-               f"{middle(lambda r: r['tokens'].get('output', 0)):,.0f} written, ${middle(lambda r: r['cost_usd']):,.2f}, "
-               f"{middle(lambda r: r['took']) / 60:.0f} minutes, {middle(lambda r: r['asked']):g} asked of the owner")
+
+    def middle(pick, told, how=",.0f"):
+        known = [n for n in map(pick, records) if n is not None]
+        return told.format(format(statistics.median(known), how) if known else "?")
+    out.append("  a middle life: " + ", ".join((
+        middle(lambda r: (r["tokens"] or {}).get("input"), "{} tokens read"), middle(lambda r: (r["tokens"] or {}).get("output"), "{} written"),
+        middle(lambda r: r["cost_usd"], "${}", ",.2f"), middle(lambda r: r["took"] / 60, "{} minutes"),
+        middle(lambda r: r["asked"], "{} asked of the owner", "g"))))
+    for name, what in (("tokens", "tokens"), ("cost_usd", "cost"), ("asked", "count of what it asked its owner")):
+        if unknown := [n for n, r in enumerate(records, start=1) if r[name] is None]:
+            out.append(f"  NOTE: the {what} of {len(unknown)} lives isn't known: {unknown}")
     nights = [day for r in records for day in r["days"] if day["applied"] is not None]
     if nights:
         out.append(f"  the memory loop: {sum(1 for night in nights if night['applied'])} of {len(nights)} nights applied, "
@@ -664,12 +722,16 @@ def report(round_, found):
     said = round_.declared
     out = [f"{said['round']}: {round_.count} lives, declared {said['at']}, harness {said['harness_commit']}\n",
            f"  the declaration's hash: {round_.hash}\n",
+           "  the rounds of this comparison before it, as declared: " + ", ".join(said["earlier"]) + "\n",
+           "  a round's name makes its lives: who names it after looking at lives (weeks-show) picks them, and this file can't tell\n",
            f"  the file's {round_.last[0]} lines, the last one's hash: {round_.last[1]}\n"]
     out += [f"  line {place} broke off as it was written: what it said isn't known\n" for place in round_.broken]
     out += [f"  {arm}: {json.dumps(is_, sort_keys=True)}\n" for arm, is_ in said["arms"].items()]
     if "tally" in found:
         out += [summary(round_, arm, found) for arm in round_.order]
         out.append(f"the two readers agreed on {found['agreed']:.1%}; a third decided {found['differ']}\n")
+    if "half" in found:
+        out.append(half_told(round_, found["half"]))
     out += [f"  {line}\n" for line in found["readings"]]
     out.append(f"lives lost and lived again, or not: {len(found['gone'])}\n")
     out += [f"  {arm}, life {life}, with {had} answers: {why}\n" for arm, life, why, had in found["gone"]]
@@ -679,29 +741,56 @@ def report(round_, found):
         rule = found["rule"]
         out.append(f"{two} over {one}: {rule['mean']:+.2f} answers a life {rule['gains']}, chance {rule['p']:.4f}, {rule['untrue_more']:+d} "
                    f"untrue, {rule['asked_more']:+g} asked" + "".join(f"; {why}" for why in rule["held_back"]) + "\n")
+        lives_, still = found["relived"]
+        out.append(f"with {two}'s {len(lives_)} lives that were lived more than once {lives_} counted as 0 of 15, and {one}'s as they are, "
+                   f"it would be: {still}\n" if lives_ else f"none of {two}'s lives was lived more than once\n")
         met = {arm: n for arm, n in found["capped"].items() if n}
         out.append(f"lives that met the day's bound on memories: {met}\n" if met else "")
-        ratios = [tokens(round_.ended[two][n]) / tokens(round_.ended[one][n]) for n in range(1, round_.count + 1)
-                  if tokens(round_.ended[one][n])]
+        spent = [(tokens(round_.ended[two][n]), tokens(round_.ended[one][n])) for n in range(1, round_.count + 1)]
+        ratios, unknown = [b / a for b, a in spent if a and b is not None], sum(None in pair for pair in spent)
         if ratios:
             out.append(f"tokens: {two} takes {statistics.median(ratios):.2f} times {one}'s at the middle life\n")
+        if unknown:
+            out.append(f"tokens: NOT KNOWN in {unknown} of the {round_.count} lives, on one side or both: they aren't in that\n")
     out.append(f"RESULT: {found['result']}\n")
     return "".join(out)
 
 
+def half_told(round_, half):
+    """The first half of a round that was stopped there, as text."""
+    one, two = round_.order
+    rule = half["rule"]
+    told = [f"its first half, {round_.half} lives a side, by its two readers (where they differ, each counts half):\n"]
+    told += [f"  {arm}: {float(half[RIGHT][arm]):g} of {round_.half * len(lives.life(round_.declared['round'], 1).questions)} right, "
+             f"{float(half[UNTRUE][arm]):g} untrue\n" for arm in round_.order]
+    told.append(f"  {two} over {one}: {rule['mean']:+.2f} answers a life {[float(gain) for gain in rule['gains']]}\n")
+    if rule["result"] == "worse":
+        told.append(f"  {two.upper()} WAS WORSE in this half: the chance of a loss this large, were they alike, is "
+                    f"{float(chance([-gain for gain in rule['gains']])):.4f}\n")
+    return "".join(told)
+
+
 def fallen(round_):
-    """Each life that counts whose broker stopped answering, as text: how
-    often, and what was left of it when it wasn't back."""
+    """Each life, counted or lost, whose broker stopped answering or said no,
+    as text: how often, and what was left of it when it wasn't back."""
     out = []
-    for arm, number, record in ((arm, number, record) for arm in round_.order for number, record in sorted(round_.ended[arm].items())):
-        if record.get("fell"):
-            out.append(f"  {arm}, life {number}: its broker stopped answering {len(record['fell'])} times: {'; '.join(record['fell'])}\n")
-        if gone := record.get("gone"):
-            out.append(f"  {arm}, life {number}: ITS BROKER WASN'T BACK within {round_.declared['numbers']['back_wait']} seconds, after "
+    for line in round_.lines:
+        if line["line"] not in ("ended", "lost"):
+            continue
+        whose = f"  {line['arm']}, life {line['life']}{' (lost)' if line['line'] == 'lost' else ''}"
+        if line.get("fell"):
+            out.append(f"{whose}: its broker stopped answering {len(line['fell'])} times: {'; '.join(line['fell'])}"
+                       + (". IT WASN'T BACK as this life ended" if line.get("down") else "") + "\n")
+        if gone := line.get("gone"):
+            out.append(f"{whose}: ITS BROKER WASN'T BACK within {round_.declared['numbers']['back_wait']} seconds, after "
                        f"{gone['messages']} messages, {gone['nights']} nights and {gone['questions']} questions. All the rest of it counts as "
-                       "no answer; its tokens and what it asked of its owner are as its last night began\n")
+                       "no answer\n")
+        if line.get("refused"):
+            told = collections.Counter(line["refused"])
+            out.append(f"{whose}: " + "; ".join(f"{count} times: {why}" for why, count in sorted(told.items())) + "\n")
     return out
 
 
 def tokens(record):
-    return record["tokens"].get("input", 0) + record["tokens"].get("output", 0)
+    """What a life read and wrote, or None when that isn't known."""
+    return None if record["tokens"] is None else record["tokens"].get("input", 0) + record["tokens"].get("output", 0)
