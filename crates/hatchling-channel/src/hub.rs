@@ -420,7 +420,9 @@ impl LocalHub {
     /// any earlier one, and at once of what is now, if only that nothing is.
     pub fn watch(&self, watcher: Watcher) {
         let mut state = self.state();
-        watcher(state.now().map(String::as_str));
+        let now = state.now().cloned();
+        watcher(now.as_deref());
+        state.told = now;
         state.watcher = Some(watcher);
     }
 
@@ -969,6 +971,28 @@ mod tests {
         assert_eq!(heard(&told), [None], "neither is");
         hub.tell_queued();
         assert_eq!(heard(&told), [None::<String>; 0]);
+    }
+
+    /// One who was told at once that a message is answered is told when it
+    /// no longer is: a session took it, or nothing answers any more.
+    #[test]
+    fn what_a_watcher_is_told_at_once_is_taken_back() {
+        for ends in [true, false] {
+            let hub = LocalHub::new(OutputGate::disabled());
+            let answers = hub.answers();
+            let _ = hub.inject(msg("one"));
+            let (now, told) = std::sync::mpsc::channel();
+            hub.watch(Box::new(move |text| {
+                let _ = now.send(text.map(str::to_owned));
+            }));
+            assert_eq!(told.try_recv(), Ok(Some(String::from("one"))));
+            if ends {
+                drop(answers);
+            } else {
+                assert!(hub.take().is_some());
+            }
+            assert_eq!(told.try_recv(), Ok(None), "{ends}");
+        }
     }
 
     /// One who starts watching in the middle is told at once (#1414).
