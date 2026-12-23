@@ -740,6 +740,7 @@ fn the_next_thing_due_is_the_earliest_in_hand() {
         reply,
         until: at(1),
         started: true,
+        longer: false,
     });
     assert_eq!(kept.next(&clock), at(5), "a wait on a job being stopped");
     kept.flights.get_mut(&job("a")).unwrap().stopping = None;
@@ -953,6 +954,39 @@ fn queued(name: &str) -> Queued {
     }
 }
 
+/// Gives the job `name` a place at `now`, as the supervisor has it once it
+/// was sent.
+fn has_a_place<D, P>(kept: &mut Kept<D, P>, name: &str, now: Instant)
+where
+    D: FnMut(RoomDiskOp) -> DiskReply,
+    P: FnMut(&InboxOp) -> InboxReply,
+{
+    kept.place(queued(name), now);
+    kept.flights.get_mut(&job(name)).unwrap().sent = true;
+    kept.asks.clear();
+}
+
+/// Puts the job `name` in line for a caller that waits `until` then: the
+/// broker's end of its connection, and where its answer comes.
+fn waits_in_line<D, P>(
+    kept: &mut Kept<D, P>,
+    name: &str,
+    until: Instant,
+) -> (UnixStream, Receiver<JobReply>) {
+    let (broker, requester) = UnixStream::pair().unwrap();
+    let (reply, answer) = mpsc::channel();
+    kept.line.push_back(queued(name));
+    kept.waiters.push(Waiter {
+        job: job(name),
+        requester,
+        reply,
+        until,
+        started: true,
+        longer: true,
+    });
+    (broker, answer)
+}
+
 /// The jobs that wait in line, the first first.
 fn in_line<D, P>(kept: &Kept<D, P>) -> Vec<&str> {
     kept.line.iter().map(|queued| queued.job.as_str()).collect()
@@ -1012,7 +1046,7 @@ fn a_wait_for_a_place_that_runs_out_says_whose_the_places_are() {
                 ..ordinary()
             };
             let (_broker, answer) = ask_held(&rig.door, name, held_to);
-            assert_eq!(wait(&answer), Err(no_place(NONE_FREE, own)), "{name}");
+            assert_eq!(wait(&answer), Err(no_place(NONE_FREE, own, true)), "{name}");
             assert!(asked.elapsed() >= time, "{name} wasn't waited for");
             let (_known_broker, known) = ask_job(&rig.door, name, LONG);
             assert_eq!(wait(&known), Err(String::from(NO_JOB)), "{name}");
@@ -1097,18 +1131,20 @@ fn a_job_that_waited_has_its_whole_time_once_it_starts() {
     });
 }
 
-/// A job in line doesn't keep its session past its time limit: its caller
-/// hears why the session ended, and nothing of the job is lost, because
-/// nothing of it ran.
+/// A job in line doesn't keep its session past its time limit. Its caller
+/// is let go without an answer, once the Room is down, to ask again of the
+/// next session: nothing of the job is lost, because nothing of it ran.
+/// Whoever only asked after it hears why the session ended.
 #[test]
 fn a_job_that_waits_keeps_no_session_from_its_time_limit() {
     let (rig, mut kept) = new_rig(Limits {
-        cap: SHORT * 4,
+        cap: LONG / 2,
         ..limits()
     });
     let names = ["a", "b", "c", "d"];
     let _running = names.map(|name| ask_run(&rig.door, name));
     let (_broker, waiting) = ask_run(&rig.door, "waits");
+    let (_after_broker, after) = ask_job(&rig.door, "waits", LONG);
     std::thread::scope(|scope| {
         let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
         let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
@@ -1119,10 +1155,110 @@ fn a_job_that_waits_keeps_no_session_from_its_time_limit() {
         seen_out(held, &rig.room);
     });
     assert_eq!(in_line(&kept), [""; 0], "a session that is over has a line");
+    assert_eq!(
+        waiting.try_recv(),
+        Err(mpsc::TryRecvError::Empty),
+        "let go before the Room was down"
+    );
     kept.finish(Ok(()), |_| unreachable!());
-    assert_eq!(wait(&waiting), Err(String::from(CAPPED)));
+    assert_eq!(waiting.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(wait(&after), Err(String::from(CAPPED)));
     assert!(opened(&rig.ledger).get(&job("waits")).is_none());
     assert!(opened(&rig.ledger).get(&job("a")).is_some());
+}
+
+/// So is the caller of a job that had a place and was never given to the
+/// supervisor, as when its place came free just before the time limit.
+#[test]
+fn a_job_with_a_place_and_no_start_goes_on_at_the_time_limit() {
+    let (rig, mut kept) = new_rig(Limits {
+        cap: SHORT,
+        ..limits()
+    });
+    let (_broker, placed) = ask_run(&rig.door, "placed");
+    let (_after_broker, after) = ask_job(&rig.door, "placed", LONG);
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        // It is never ready, so nothing is sent to it.
+        let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+        seen_out(held, &rig.room);
+    });
+    kept.finish(Ok(()), |_| unreachable!());
+    assert_eq!(placed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert_eq!(wait(&after), Err(String::from(CAPPED)));
+    assert!(opened(&rig.ledger).get(&job("placed")).is_none());
+}
+
+/// A job that waited in line as its session reached its time limit is
+/// asked for again of the next one, for the same caller.
+#[test]
+fn a_job_in_line_goes_on_to_the_next_session() {
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    let sessions = Sessions::new(Arc::default(), move |seat: Seat| {
+        let generation = count.fetch_add(1, Atomic::SeqCst) + 1;
+        std::thread::Builder::new().spawn(move || {
+            if generation > 1 {
+                stand_in(generation, &seat);
+                return;
+            }
+            let brief = Limits {
+                cap: SHORT,
+                ..limits()
+            };
+            let mut kept = Kept::new(
+                seat,
+                brief,
+                Arc::default(),
+                |_: RoomDiskOp| -> DiskReply { unreachable!() },
+                |_: &InboxOp| -> InboxReply { unreachable!() },
+            );
+            for name in ["a", "b", "c", "d"] {
+                has_a_place(&mut kept, name, Instant::now());
+            }
+            let (supervisor, _room) = UnixStream::pair().unwrap();
+            let (launcher, _alive) = hatchling_sys::pipe().unwrap();
+            kept.hold(&supervisor, launcher.as_fd());
+            assert_eq!(kept.owed.len(), 1, "the job wasn't in line");
+            kept.finish(Ok(()), |_| unreachable!());
+        })
+    });
+    assert_eq!(run(&sessions, "waits"), Ok(stood_in(2, "waits")));
+    assert_eq!(started.load(Atomic::SeqCst), 2);
+}
+
+/// A session that ends for any other reason tells whoever waits in line
+/// why, as it tells the rest: its supervisor stopped answering, or its disk
+/// is being closed. The job never ran, so it isn't kept as lost.
+#[test]
+fn a_line_hears_why_its_session_ended() {
+    for (quiet, why) in [(true, UNANSWERED), (false, DISK_CLOSING)] {
+        let (rig, mut kept) = new_rig(Limits {
+            answer: if quiet { LONG / 5 } else { LONG },
+            ..limits()
+        });
+        let mut closed = None;
+        let (_running, (_broker, waiting)) = std::thread::scope(|scope| {
+            let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+            let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+            say_ready(&rig.room);
+            let running = takes_every_place(&rig.door, &rig.room, ["a", "b", "c", "d"]);
+            let waits = ask_run(&rig.door, "waits");
+            if quiet {
+                let _stopping = ask_stop(&rig.door, "a");
+                assert!(matches!(hears(&rig.room), Ask::Stop { .. }));
+            } else {
+                closed = Some(ask_disk(&rig.door, RoomDiskOp::Close));
+            }
+            seen_out(held, &rig.room);
+            (running, waits)
+        });
+        kept.finish(Ok(()), |_| Ok(None));
+        assert_eq!(wait(&waiting), Err(String::from(why)));
+        assert!(opened(&rig.ledger).get(&job("waits")).is_none(), "{why}");
+        assert!(opened(&rig.ledger).get(&job("a")).is_some(), "{why}");
+        assert!(closed.is_none_or(|closed| wait(&closed) == Ok(None)));
+    }
 }
 
 /// The line has an end: one more job than may wait is refused as it is
@@ -1138,7 +1274,7 @@ fn only_so_many_jobs_wait_in_line() {
     for (name, own) in [("ja-over", 4), ("jb-1", 0)] {
         let (_broker, refused) = ask_run(&rig.door, name);
         assert_eq!(kept.intake(), Ok(()));
-        assert_eq!(wait(&refused), Err(no_place(LINE_FULL, own)));
+        assert_eq!(wait(&refused), Err(no_place(LINE_FULL, own, false)));
     }
     assert_eq!(kept.line.len(), LINE_MAX);
     assert!(asked.iter().all(|(_, answer)| answer.try_recv().is_err()));
@@ -1152,10 +1288,9 @@ fn a_free_place_goes_to_the_first_in_line() {
     let (_rig, mut kept) = new_rig(limits());
     let now = Instant::now();
     for name in ["ja-1", "ja-2", "jb-1", "jc-1"] {
-        kept.place(queued(name), now);
+        has_a_place(&mut kept, name, now);
     }
-    kept.asks.clear();
-    kept.line.push_back(queued("jz-1"));
+    let _waits = waits_in_line(&mut kept, "jz-1", now + LONG);
     kept.fill(now);
     assert_eq!(in_line(&kept), ["jz-1"], "it had a place none had left");
     assert_eq!((kept.taken(), kept.own(&job("ja-9"))), (4, 2));
@@ -1173,6 +1308,85 @@ fn a_free_place_goes_to_the_first_in_line() {
     kept.fill(now);
     assert_eq!(in_line(&kept), ["jy-1"]);
     assert_eq!(kept.asks, [Asking::Start(job("jz-1"))]);
+}
+
+/// A place that comes free is given to nobody who has gone, though the
+/// session hasn't been told yet that they have: the next in line has it.
+#[test]
+fn a_free_place_is_not_given_to_a_caller_that_has_gone() {
+    let (_rig, mut kept) = new_rig(limits());
+    let now = Instant::now();
+    for name in ["a", "b", "c"] {
+        has_a_place(&mut kept, name, now);
+    }
+    let (broker, left) = waits_in_line(&mut kept, "left", now + LONG);
+    let (_stays_broker, stays) = waits_in_line(&mut kept, "stays", now + LONG);
+    gone(&broker);
+    kept.fill(now);
+    assert_eq!(left.try_recv(), Ok(Err(String::from(REQUESTER_GONE))));
+    assert_eq!(kept.asks, [Asking::Start(job("stays"))]);
+    assert_eq!((kept.taken(), kept.line.len()), (4, 0));
+    assert!(stays.try_recv().is_err(), "told before it started");
+}
+
+/// A caller that has gone before its ask is taken in starts nothing, though
+/// a place is free. The broker asks after its job on another connection,
+/// and may be told first that there is none: nothing would stop it then.
+#[test]
+fn a_job_asked_for_by_a_caller_that_has_gone_never_starts() {
+    let (rig, mut kept) = new_rig(limits());
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| {
+            kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                .unwrap_err()
+        });
+        say_ready(&rig.room);
+        assert_eq!(wait(&ask_probe(&rig.door)), Ok(()), "it isn't ready");
+        let (_first_broker, first) = ask_job(&rig.door, "left", LONG);
+        assert_eq!(wait(&first), Err(String::from(NO_JOB)));
+        let (broker, requester) = UnixStream::pair().unwrap();
+        gone(&broker);
+        let (reply, left) = mpsc::channel();
+        let sent = rig.door.send(Message::Run {
+            run: Box::new(a_run("left", &["true"])),
+            checked: ordinary(),
+            requester,
+            received: Instant::now(),
+            reply,
+        });
+        assert!(sent.is_ok(), "the session had ended");
+        assert_eq!(wait(&left), Err(String::from(REQUESTER_GONE)));
+        assert!(unasked(&rig.room, SHORT), "started for a caller that went");
+        let (_none_broker, none) = ask_job(&rig.door, "left", LONG);
+        assert_eq!(wait(&none), Err(String::from(NO_JOB)));
+        drop(rig.door);
+        assert_eq!(held.join().unwrap(), UNOWNED);
+    });
+}
+
+/// A job's limit counts from when it has its place, and its caller's wait
+/// from when it was asked for: one asked for again of the next session has
+/// waited already.
+#[test]
+fn a_limit_counts_from_the_place_and_a_wait_from_the_ask() {
+    let (_rig, mut kept) = new_rig(limits());
+    let received = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let taken_in = Instant::now();
+    let (_broker, requester) = UnixStream::pair().unwrap();
+    let (reply, _answer) = mpsc::channel();
+    kept.run(
+        a_run("j", &["true"]),
+        ordinary(),
+        requester,
+        received,
+        reply,
+    );
+    let flight = kept.flights.get(&job("j")).unwrap();
+    assert!(flight.placed >= taken_in, "its wait counts as run");
+    assert!(flight.limit >= taken_in + LONG, "its limit was cut short");
+    assert_eq!(kept.waiters.first().unwrap().until, received + LONG);
 }
 
 /// A job in line is in hand: its session isn't idle, and the end of its
@@ -1203,6 +1417,7 @@ fn a_job_in_line_is_in_hand_until_its_callers_wait_is_over() {
         reply,
         until: at(8),
         started: true,
+        longer: true,
     });
     assert_eq!(kept.next(&clock), at(8), "a wait for a place");
     kept.waited(at(8));
@@ -1221,6 +1436,7 @@ fn a_job_in_line_is_in_hand_until_its_callers_wait_is_over() {
         reply,
         until: at(8),
         started: true,
+        longer: true,
     });
     kept.waited(at(7));
     assert!(
@@ -1228,7 +1444,7 @@ fn a_job_in_line_is_in_hand_until_its_callers_wait_is_over() {
         "refused before its wait was over"
     );
     kept.waited(at(8));
-    assert_eq!(answer.try_recv(), Ok(Err(no_place(NONE_FREE, 0))));
+    assert_eq!(answer.try_recv(), Ok(Err(no_place(NONE_FREE, 0, true))));
     assert!(unstarted.try_recv().is_err(), "told of a job not started");
     assert_eq!(in_line(&kept), [""; 0], "it may still start");
     assert_eq!(kept.taken(), 4, "another job was let go with it");
@@ -1251,7 +1467,7 @@ fn a_name_in_line_is_known() {
         let (_first_broker, first) = ask_run(&rig.door, "once");
         let (_again_broker, again) = ask_run(&rig.door, "once");
         let (_now_broker, now) = ask_job(&rig.door, "once", Duration::ZERO);
-        assert_eq!(wait(&now), Err(no_place(NONE_FREE, 0)));
+        assert_eq!(wait(&now), Err(no_place(NONE_FREE, 0, false)));
         ends(&rig.room, "a", Ended::Exited(0), b"");
         starts(&rig.room, "once");
         ends(&rig.room, "b", Ended::Exited(0), b"");
@@ -1309,17 +1525,35 @@ fn a_room_is_launched_for_a_job_in_line() {
 #[test]
 fn a_caller_that_gets_no_place_is_told_what_to_do() {
     assert_eq!(
-        no_place(NONE_FREE, 0),
+        no_place(NONE_FREE, 0, true),
         "the Room runs 4 programs at once, and no place came free in time. None of those running is yours: ask again later, or wait longer"
     );
     assert_eq!(
-        no_place(NONE_FREE, 1),
+        no_place(NONE_FREE, 0, false),
+        "the Room runs 4 programs at once, and no place came free in time. None of those running is yours: ask again later"
+    );
+    assert_eq!(
+        no_place(NONE_FREE, 1, true),
         "the Room runs 4 programs at once, and no place came free in time. 1 of those running is yours: wait for it to end or stop it, or ask again later"
     );
     assert_eq!(
-        no_place(LINE_FULL, 3),
+        no_place(LINE_FULL, 3, false),
         "the Room runs 4 programs at once, and as many as may wait for a place already do. 3 of those running are yours: wait for one to end or stop one, or ask again later"
     );
+}
+
+/// Only a caller that could have waited longer is told to: an agent waits
+/// a minute at most.
+#[test]
+fn a_caller_that_waited_as_long_as_it_may_is_not_told_to_wait_longer() {
+    let (rig, mut kept) = new_rig(limits());
+    let _asked = [("ja-1", 59), ("jb-1", 60)].map(|(name, secs)| {
+        let wait = Duration::from_secs(secs);
+        ask_held(&rig.door, name, Checked { wait, ..ordinary() })
+    });
+    assert_eq!(kept.intake(), Ok(()));
+    let longer: Vec<bool> = kept.waiters.iter().map(|waiter| waiter.longer).collect();
+    assert_eq!(longer, [true, false]);
 }
 
 /// A name the session knows starts nothing: whoever asks by it again is
@@ -2206,6 +2440,22 @@ fn nothing_is_launched_for_a_caller_that_has_gone() {
         Ok(None)
     });
     assert_eq!(wait(&closed), Ok(None));
+}
+
+/// A caller that asks just after a launch was given up, its own caller
+/// having gone, isn't told that it went: it is let go without an answer, to
+/// ask again.
+#[test]
+fn a_caller_that_comes_as_a_launch_is_given_up_is_let_go_to_ask_again() {
+    let (rig, mut kept) = new_rig(limits());
+    let (broker, left) = ask_run(&rig.door, "left");
+    gone(&broker);
+    let given_up = kept.begin();
+    assert_eq!(given_up, Err(String::from(REQUESTER_GONE)));
+    let (_stays_broker, stays) = ask_run(&rig.door, "stays");
+    kept.finish(given_up, |_| unreachable!());
+    assert_eq!(wait(&left), Err(String::from(REQUESTER_GONE)));
+    assert_eq!(stays.try_recv(), Err(mpsc::TryRecvError::Disconnected));
 }
 
 /// A launch that fails before the session took anything in still answers
@@ -4948,9 +5198,10 @@ fn a_failure_in_the_rooms_words_reaches_the_agent_as_it_is() {
     let ours = [
         String::from(not_started(NotStarted::Full)),
         String::from(UNPLACED),
-        no_place(NONE_FREE, 0),
-        no_place(NONE_FREE, 1),
-        no_place(LINE_FULL, 3),
+        no_place(NONE_FREE, 0, true),
+        no_place(NONE_FREE, 0, false),
+        no_place(NONE_FREE, 1, true),
+        no_place(LINE_FULL, 3, false),
         String::from(LOST),
         String::from(BAD_LISTED),
         String::from(UNSETTLED),

@@ -74,7 +74,7 @@ impl Fake {
             .borrow()
             .get(job.as_str())
             .cloned()
-            .unwrap_or_else(|| Err(String::from(crate::room_session::NO_JOB)))
+            .unwrap_or_else(|| Err(String::from(NO_JOB)))
             .map(|state| RoomJobAnswer {
                 started: false,
                 job: RoomJob {
@@ -729,6 +729,26 @@ fn a_run_with_no_answer_is_asked_after_before_it_is_told() {
             .as_slice()
         )
     );
+}
+
+/// A command whose ask was let go, and that the spawner then knows nothing
+/// of, never starts: its name is forgotten, however many there are, and
+/// nothing is asked for them as their session ends.
+#[test]
+fn a_command_let_go_and_not_known_is_forgotten() {
+    let fake = Fake::default();
+    let mut room = session(&fake);
+    for _ in 0..3 {
+        let reason = String::from(crate::room_session::REQUESTER_GONE);
+        fake.answers_run(Err(reason.clone()));
+        assert_eq!(
+            room.handle(&run(&["true"])),
+            RoomResult::Failed { reason, job: None }
+        );
+    }
+    let before = fake.asked().len();
+    drop(room);
+    assert_eq!(fake.asked().get(before..), Some([].as_slice()));
 }
 
 /// A command is asked for with the connection its session is asked on, so

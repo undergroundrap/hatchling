@@ -328,7 +328,13 @@ session holds.
     input. The broker waits `wait_secs` for it to end (10 when none is
     named, never more than 60), and it may run for `limit_secs` (the
     Room's 120 when none is named, never more than 600) before it is
-    stopped.
+    stopped. With as many commands running as the Room runs at once, it
+    waits for a place first, in the same `wait_secs`; `limit_secs` counts
+    from when it has one. With no place by then, or with too many waiting
+    already, it comes back as `Failed` with no `job`: nothing was started.
+    A frame sent before a `Run` is answered ends its wait, as hanging up
+    does: a command still without a place never starts. The frame is read
+    next, after the `Run` is answered.
   - `Job { job, wait_secs? }`: ask how a command this session ran is,
     waiting as a run does.
   - `Stop { job }`: stop one: everything it started is ended.

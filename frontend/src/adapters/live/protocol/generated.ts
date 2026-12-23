@@ -5424,7 +5424,9 @@ export type SessionRequest = {
     /**
      * How long to wait for it to end, in seconds: [`ROOM_WAIT_SECS`]
      * when none is named, and never more than [`ROOM_WAIT_MAX_SECS`].
-     * One still running then is answered as running, and goes on.
+     * It waits for a place first when the Room runs as many as it
+     * may. One still running then is answered as running, and goes
+     * on; one still without a place failed, and never starts.
      */
     readonly wait_secs?: number | null;
 } | {

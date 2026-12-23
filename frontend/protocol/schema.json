@@ -13022,7 +13022,7 @@
                   ]
                 },
                 "wait_secs": {
-                  "description": "How long to wait for it to end, in seconds: [`ROOM_WAIT_SECS`]\nwhen none is named, and never more than [`ROOM_WAIT_MAX_SECS`].\nOne still running then is answered as running, and goes on.",
+                  "description": "How long to wait for it to end, in seconds: [`ROOM_WAIT_SECS`]\nwhen none is named, and never more than [`ROOM_WAIT_MAX_SECS`].\nIt waits for a place first when the Room runs as many as it\nmay. One still running then is answered as running, and goes\non; one still without a place failed, and never starts.",
                   "format": "uint32",
                   "minimum": 0,
                   "type": [

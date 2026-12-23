@@ -776,6 +776,10 @@ static SPAWNER: OnceLock<Spawner> = OnceLock::new();
 
 /// The spawner this broker started, if it started one.
 pub(crate) fn spawner() -> Option<&'static Spawner> {
+    #[cfg(test)]
+    if let Some(stand_in) = tests::STAND_IN.get() {
+        return Some(stand_in);
+    }
     SPAWNER.get()
 }
 
@@ -1345,8 +1349,9 @@ impl Spawner {
     /// first job, lasts until it has been idle for fifteen minutes or
     /// has lived an hour, whichever is first. It runs only so many jobs
     /// at once. A job still running when its session ends is lost with
-    /// it, and is said to be; closing or wiping the room disk ends the
-    /// session.
+    /// it, and is said to be. One that hadn't started when the session had
+    /// lived its hour goes on to the next one, in the wait it has left.
+    /// Closing or wiping the room disk ends the session.
     ///
     /// How a job ended and what it wrote come from the supervisor
     /// confined in the Room, and are untrusted.
@@ -1683,10 +1688,18 @@ impl Spawner {
             .set_read_timeout(Some(patience))
             .map_err(|error| error.to_string())?;
         send(&connection, request).map_err(|error| error.to_string())?;
-        if let Some(caller) = caller {
-            answered_first(&connection, caller, patience)?;
+        let reply = caller
+            .map_or(Ok(()), |caller| {
+                answered_first(&connection, caller, patience)
+            })
+            .and_then(|()| receive(&connection).map_err(|error| error.to_string()));
+        if reply.is_err() {
+            // Ended, and not only closed: a child being forked may hold a
+            // copy of it for a moment, and the spawner must see that this
+            // ask was let go before it hears anything asked after it.
+            let _ = connection.shutdown(std::net::Shutdown::Both);
         }
-        match receive(&connection).map_err(|error| error.to_string())? {
+        match reply? {
             Reply::RoomJob { started, job } => Ok(RoomJobAnswer { started, job }),
             Reply::Refused { reason } => Err(reason),
             Reply::Started { .. }
@@ -3216,10 +3229,50 @@ fn supervise(
     reason = "crate-visible on purpose: the artifact operations' tests deliver through it"
 )]
 pub(crate) mod tests {
+    use std::cell::Cell;
     use std::io::Read as _;
 
     use super::*;
     use crate::own_processes::{ENDED_EXIT, exit_when_one_ends, when_ended};
+
+    thread_local! {
+        /// The spawner this thread is given in place of the broker's own.
+        pub(super) static STAND_IN: Cell<Option<&'static Spawner>> = const { Cell::new(None) };
+    }
+
+    /// Gives this thread, and no other test's, `spawner` as the broker's.
+    /// It is kept to the end of the process, as the broker's own is.
+    pub(crate) fn stand_in_here(spawner: Spawner) {
+        STAND_IN.set(Some(Box::leak(Box::new(spawner))));
+    }
+
+    /// Takes the next thing asked of a spawner whose end is `theirs` about
+    /// a Room job: the connection it is asked on, what is asked, and the
+    /// job's name.
+    pub(crate) fn asked_of_a_job(theirs: &UnixStream) -> (UnixStream, &'static str, String) {
+        let limit = Duration::from_secs(10);
+        let asked = hatchling_sys::wait_readable_for(&[theirs.as_fd()], limit).unwrap();
+        assert_eq!(asked, [true], "nothing was asked of the spawner");
+        let stream = UnixStream::from(hatchling_sys::net::recv_fd(theirs.as_fd()).unwrap());
+        stream.set_read_timeout(Some(limit)).unwrap();
+        let request = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+        let (what, job) = if let Request::RoomRun { run } = request {
+            ("run", run.job)
+        } else if let Request::RoomJob { job, .. } = request {
+            ("job", job)
+        } else if let Request::RoomStop { job } = request {
+            ("stop", job)
+        } else {
+            unreachable!("asked {request:?}")
+        };
+        (stream, what, job.as_str().to_owned())
+    }
+
+    /// Answers on `stream` that there is no such job.
+    pub(crate) fn no_such_job(stream: &UnixStream) {
+        let none = Err(String::from(crate::room_session::NO_JOB));
+        send(stream, &room_job_reply(none)).unwrap();
+    }
 
     /// A spawner, over a pair, writing deliveries into `workspace` for
     /// this process's own user, and the broker's end.
@@ -6871,7 +6924,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
     ) -> impl Fn(&[u8]) -> Result<Listed, String> {
         // No folder has more pages than the most names over a whole page,
         // and one: a listing that asks for more never ends.
-        let asked = std::cell::Cell::new(0_u32);
+        let asked = Cell::new(0_u32);
         move |after: &[u8]| -> Result<Listed, String> {
             asked.set(asked.get() + 1);
             assert!(asked.get() <= 17, "asked for more pages than a folder has");

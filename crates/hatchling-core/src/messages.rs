@@ -1356,7 +1356,9 @@ pub enum RoomOp {
         stdin: Option<String>,
         /// How long to wait for it to end, in seconds: [`ROOM_WAIT_SECS`]
         /// when none is named, and never more than [`ROOM_WAIT_MAX_SECS`].
-        /// One still running then is answered as running, and goes on.
+        /// It waits for a place first when the Room runs as many as it
+        /// may. One still running then is answered as running, and goes
+        /// on; one still without a place failed, and never starts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         wait_secs: Option<u32>,
         /// How long it may run, in seconds, before it is stopped: the
@@ -1488,11 +1490,12 @@ pub struct LeftOut {
 /// How many lines a read hands back when it names no count.
 pub const ROOM_READ_LINES: u32 = 200;
 
-/// How long a Room op waits for its command to end when it names no wait,
-/// in seconds.
+/// How long a Room op waits for its command to have a place and end, when
+/// it names no wait, in seconds.
 pub const ROOM_WAIT_SECS: u32 = 10;
 
-/// The longest a Room op waits for its command to end, in seconds.
+/// The longest a Room op waits for its command to have a place and end, in
+/// seconds.
 pub const ROOM_WAIT_MAX_SECS: u32 = 60;
 
 /// How much of the start of a stream a [`RoomText`] shows, in bytes.

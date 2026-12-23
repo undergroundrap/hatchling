@@ -1539,7 +1539,7 @@ impl Tool for RunTool<'_> {
                 },
                 "wait_seconds": {
                     "type": "integer",
-                    "description": "How long to wait for it to end: 10 unless you say, at most 60."
+                    "description": "How long to wait for it to end, and first for a place if all are taken: 10 unless you say, at most 60."
                 },
                 "limit_seconds": {
                     "type": "integer",

@@ -33,7 +33,7 @@ use hatchling_core::{
 
 use crate::config::Config;
 use crate::room_job::{RoomJob, RoomJobAnswer, RoomJobState, RoomJobStopped, RoomRun};
-use crate::room_session::for_the_agent;
+use crate::room_session::{NO_JOB, for_the_agent};
 use crate::spawner::{RoomChange, RoomChanged, RoomSearch};
 
 /// What a session without its person there is told.
@@ -414,10 +414,17 @@ impl<'r> RoomSession<'r> {
     /// A run the spawner didn't answer with a job: whether one was
     /// started all the same is asked before anything is said, so nothing
     /// is run twice for a lost answer.
+    ///
+    /// A spawner that knows no such job never will, though this is asked on
+    /// another connection than the run was. An ask that got no answer has
+    /// its own connection ended before this one is opened, and a session
+    /// starts nothing for a caller that has gone, however late it takes the
+    /// ask in. So the name is forgotten: kept, each would be one more stop
+    /// to ask for as this session ends.
     fn unanswered(&mut self, rooms: &dyn Rooms, job: &JobId, reason: String) -> RoomResult {
         match rooms.job(job, 0) {
             Ok(answer) => self.told(rooms, answer.job),
-            Err(none) if none == crate::room_session::NO_JOB => {
+            Err(none) if none == NO_JOB => {
                 self.ran.remove(job);
                 RoomResult::Failed { reason, job: None }
             }

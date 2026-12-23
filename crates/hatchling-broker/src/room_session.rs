@@ -17,9 +17,9 @@
 //! A job has a limit, counted from when it has a place: still running
 //! then, it is stopped, which kills every process in its group. Its caller
 //! waits for it only so long, and is then told it is running; whoever asks
-//! by its name later is told how it is, or how it came out. What is known of a job that is over
-//! is kept in a ledger that outlives the session, so a name the spawner
-//! knows is never run twice.
+//! by its name later is told how it is, or how it came out. What is known
+//! of a job that is over is kept in a ledger that outlives the session, so
+//! a name the spawner knows is never run twice.
 //!
 //! The supervisor in the Room is asked one thing at a time and must answer
 //! it; the one thing it says unasked is that a job has ended. Anything
@@ -40,7 +40,10 @@
 //! stopped and confirmed gone, its cgroup is drained and its image mapping
 //! closed. Until that has worked the thread keeps the Room's disk claimed
 //! and refuses new work. A job still running when its session ends is
-//! lost with it, and is said to be.
+//! lost with it, and is said to be. One the supervisor was never given,
+//! in line or just out of it, goes on to the next session when this one
+//! only reached its time limit: it is asked for again there, in what is
+//! left of its caller's wait.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
@@ -483,10 +486,14 @@ fn told(job: &JobId, state: RoomJobState, started: bool) -> RoomJobAnswer {
 
 /// What the caller of a job that got no place is told, for `why`, when
 /// `own` of those running are its own run's. The others are another run's
-/// business: only how many run is said.
-fn no_place(why: &str, own: usize) -> String {
+/// business: only how many run is said. Waiting longer is spoken of only
+/// where the caller could have: `longer`.
+fn no_place(why: &str, own: usize, longer: bool) -> String {
     let next = match own {
-        0 => String::from("None of those running is yours: ask again later, or wait longer"),
+        0 if longer => {
+            String::from("None of those running is yours: ask again later, or wait longer")
+        }
+        0 => String::from("None of those running is yours: ask again later"),
         1 => String::from(
             "1 of those running is yours: wait for it to end or stop it, or ask again later",
         ),
@@ -759,6 +766,8 @@ struct Waiter {
     until: Instant,
     /// Whether its ask is what started the job.
     started: bool,
+    /// Whether an agent that asked for the job could have waited longer.
+    longer: bool,
 }
 
 /// A connection waiting for a page of a file.
@@ -804,6 +813,10 @@ struct Lister {
 enum Owed {
     /// How a job came out, or why it isn't known.
     Job(Sender<JobReply>, JobReply),
+    /// Nothing: a job the supervisor was never given is asked for again,
+    /// of the next session, by whoever finds this let go
+    /// ([`Sessions::ask_or_start`]).
+    Again(Sender<JobReply>),
     /// Why there is no page.
     Page(Sender<PageReply>, String),
     /// Why nothing was searched.
@@ -823,6 +836,7 @@ impl Owed {
             Self::Job(reply, answer) => {
                 let _ = reply.send(answer);
             }
+            Self::Again(reply) => drop(reply),
             Self::Page(reply, reason) => {
                 let _ = reply.send(Err(reason));
             }
@@ -844,7 +858,7 @@ impl Owed {
     /// Says instead that nothing can be answered, and why.
     fn refuse(self, reason: &str) {
         match self {
-            Self::Job(reply, _) => {
+            Self::Job(reply, _) | Self::Again(reply) => {
                 let _ = reply.send(Err(reason.to_owned()));
             }
             Self::Page(reply, _) => {
@@ -1039,9 +1053,9 @@ fn words() -> &'static BTreeSet<String> {
             NotStarted::NoSession,
         ]
         .map(|why| String::from(not_started(why)));
-        let unplaced = [NONE_FREE, LINE_FULL]
+        let unplaced = [(NONE_FREE, true), (NONE_FREE, false), (LINE_FULL, false)]
             .into_iter()
-            .flat_map(|why| [0, 1, 2].map(|own| no_place(why, own)));
+            .flat_map(|(why, longer)| [0, 1, 2].map(|own| no_place(why, own, longer)));
         fixed
             .into_iter()
             .chain(unstarted)
@@ -1141,6 +1155,8 @@ pub(crate) struct Kept<D, P> {
     /// a waiter: one nobody waits for any more is let go.
     line: VecDeque<Queued>,
     waiters: Vec<Waiter>,
+    /// Whether a job was asked for by a caller that had gone by then.
+    late: bool,
     /// The connections waiting for a page that hasn't been asked for.
     readers: VecDeque<Reader>,
     /// Who is told of the page the supervisor has been asked for.
@@ -1198,6 +1214,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             flights: BTreeMap::new(),
             line: VecDeque::new(),
             waiters: Vec::new(),
+            late: false,
             readers: VecDeque::new(),
             reading: None,
             seekers: VecDeque::new(),
@@ -1379,6 +1396,11 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// Takes a job to run: it has a place if one is free and nothing waits
     /// for it already, and waits in line otherwise. A name that is known
     /// starts nothing: its caller is told of the job that has it.
+    ///
+    /// Nor does a caller that has gone start anything. The broker lets go
+    /// of an ask before it asks after its job on another connection, and
+    /// that can be served first: by now it may have been told that there
+    /// is no such job.
     fn run(
         &mut self,
         run: RoomRun,
@@ -1396,6 +1418,11 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         }
         let known = self.flights.contains_key(&job) || self.waits(&job);
         if !known {
+            if !quiet(&requester) {
+                self.late = true;
+                let _ = reply.send(Err(String::from(REQUESTER_GONE)));
+                return;
+            }
             let queued = Queued {
                 job: job.clone(),
                 argv,
@@ -1404,11 +1431,13 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                 limit: checked.limit,
             };
             if self.line.is_empty() && self.taken() < RUNNING_MAX {
-                self.place(queued, received);
+                // Its limit counts from now, not from when it was asked
+                // for: that may have been of the session before.
+                self.place(queued, Instant::now());
             } else if self.line.len() < LINE_MAX {
                 self.line.push_back(queued);
             } else {
-                let _ = reply.send(Err(no_place(LINE_FULL, self.own(&job))));
+                let _ = reply.send(Err(no_place(LINE_FULL, self.own(&job), false)));
                 return;
             }
         }
@@ -1418,6 +1447,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             reply,
             until: received + checked.wait,
             started: !known,
+            longer: checked.wait
+                < Duration::from_secs(u64::from(hatchling_core::ROOM_WAIT_MAX_SECS)),
         });
     }
 
@@ -1462,8 +1493,14 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         );
     }
 
-    /// Gives every free place to whichever job has waited longest for one.
+    /// Gives every free place to whichever job has waited longest for one
+    /// and still has a caller: one may have gone since it was last looked
+    /// for.
     fn fill(&mut self, now: Instant) {
+        if self.line.is_empty() || self.taken() >= RUNNING_MAX {
+            return;
+        }
+        self.part(|waiter| !quiet(&waiter.requester));
         for _ in self.taken()..RUNNING_MAX {
             let Some(next) = self.line.pop_front() else {
                 return;
@@ -1490,6 +1527,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                 reply,
                 until,
                 started: false,
+                longer: false,
             });
         } else {
             let _ = reply.send(Err(String::from(NO_JOB)));
@@ -1912,7 +1950,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                     let state = RoomJobState::Running { ran_ms };
                     Ok(told(&waiter.job, state, waiter.started))
                 }
-                None => Err(no_place(NONE_FREE, self.own(&waiter.job))),
+                None => Err(no_place(NONE_FREE, self.own(&waiter.job), waiter.longer)),
             };
             let _ = waiter.reply.send(answer);
         }
@@ -2382,6 +2420,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             }
             while let Ok(message) = self.seat.inbox.try_recv() {
                 match message {
+                    // The caller this Room was wanted for had gone, and
+                    // this one came since: that is no reason to refuse it.
+                    // Let go unanswered, its run is asked for again.
+                    Message::Run { .. } if reason == REQUESTER_GONE => {}
                     Message::Run { reply, .. } => {
                         let _ = reply.send(Err(reason.clone()));
                     }
@@ -2422,7 +2464,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
     fn begin(&mut self) -> Result<(), String> {
         self.intake()?;
         // Nothing is launched for callers that have all gone.
-        let asked = self.wanted();
+        let asked = self.wanted() || self.late;
         self.part(|waiter| !quiet(&waiter.requester));
         self.unread();
         self.unsought();
@@ -2445,14 +2487,25 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
         // it was never given didn't start, one in line among them: its
         // name stays free.
         self.asks.clear();
-        self.line.clear();
+        let line = std::mem::take(&mut self.line);
+        let mut ungiven: Vec<JobId> = line.into_iter().map(|queued| queued.job).collect();
         self.asked = None;
         for (job, flight) in std::mem::take(&mut self.flights) {
             if flight.sent {
                 opened(&self.ledger).put(job, Over::lost(&reason));
+            } else {
+                ungiven.push(job);
             }
         }
         for waiter in std::mem::take(&mut self.waiters) {
+            // A session that only reached its time limit says nothing
+            // against the next one. What the supervisor was never given,
+            // in line or with a place, is asked for again there, in the
+            // wait it has left: it can't run twice.
+            if reason == CAPPED && waiter.started && ungiven.contains(&waiter.job) {
+                self.owed.push(Owed::Again(waiter.reply));
+                continue;
+            }
             let answer = self.over(&waiter.job).map_or_else(
                 || Err(reason.clone()),
                 |state| Ok(told(&waiter.job, state, waiter.started)),
@@ -2628,7 +2681,9 @@ impl Sessions {
     /// Runs `run` in the kept Room for the connection at `requester`,
     /// starting a session when there is none. With every place taken it
     /// waits in line for one, for as long as `run` says its caller waits.
-    /// A name the spawner knows starts nothing.
+    /// Still without a start when that session reaches its time limit, it
+    /// is asked for again of the next, in the wait it has left. A name the
+    /// spawner knows starts nothing.
     pub(crate) fn run(&self, run: &RoomRun, requester: &UnixStream) -> JobReply {
         let checked = crate::room_job::check(run)?;
         let received = Instant::now();
