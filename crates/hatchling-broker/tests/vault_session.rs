@@ -149,6 +149,34 @@ fn a_vault_request_ends_the_session_and_leaves_the_vault_as_it_was() {
     }
 }
 
+/// The owner's word that a file may be told of is an action of the app's
+/// (#612): a cell that says it, as the app would or as a request of its own,
+/// has its session ended without an answer.
+#[test]
+fn a_cell_that_allows_a_file_has_its_session_ended() {
+    for (index, frame) in [
+        br#"{"action":"tell_of_file","upload_id":"file-1"}"#.as_slice(),
+        br#"{"kind":"tell_of_file","upload_id":"file-1"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = MasterKey::generate().unwrap();
+        let (mut client, root) =
+            spawn_session_keyed(&format!("tell-of-file-{index}"), real_uid(), key).unwrap();
+        handshake(&client).unwrap();
+        write_frame(&client, frame).unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            client.read(&mut buf).unwrap(),
+            0,
+            "answered: {}",
+            String::from_utf8_lossy(frame)
+        );
+        cleanup(&root);
+    }
+}
+
 #[test]
 fn wrong_uid_peer_never_reaches_vault() {
     // The kernel reports our real uid; the broker expects another. The

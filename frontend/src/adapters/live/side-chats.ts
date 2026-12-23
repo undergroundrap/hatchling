@@ -26,6 +26,8 @@ export class LiveSideChats {
     #list: SideChatList = { kind: 'unread' };
     #gone: GoneChat[] = [];
     #ready = false;
+    /** Whether it was answered on this connection. */
+    #fresh = false;
     #reading: Promise<void> | null = null;
     /** What's being read may be of before a change: read again, and then only that counts. */
     #again = false;
@@ -38,6 +40,10 @@ export class LiveSideChats {
     }
     list(): SideChatList {
         return this.#list;
+    }
+    /** Whether the broker said which there are, or that it can't, since the app connected. */
+    fresh(): boolean {
+        return this.#fresh;
     }
     /** Them, the one opened last first. */
     chats(): readonly SideChatView[] {
@@ -68,8 +74,10 @@ export class LiveSideChats {
                 if (!this.#again)
                     this.#read(reply);
             } while (this.#again);
+            // At once: asked for from here on, it's read anew.
+            this.#reading = null;
         };
-        this.#reading = read().finally(() => { this.#reading = null; });
+        this.#reading = read();
         return this.#reading;
     }
     async open(title: string): Promise<CommandResult> {
@@ -128,6 +136,7 @@ export class LiveSideChats {
         // The connection went: it's read again as the next one opens.
         if (reply.kind !== 'answered')
             return;
+        this.#fresh = true;
         const { result } = reply;
         if (result.result === 'chats' && result.outcome.result === 'listed') {
             const { chats } = result.outcome;
@@ -153,8 +162,10 @@ export class LiveSideChats {
     /** Read it each time the connection opens: what changed meanwhile isn't said. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            this.#fresh = false;
             void this.refresh();
+        }
         this.#ready = ready;
     }
 }

@@ -18,7 +18,7 @@ the kernel's choice, so #1357 itself is pinned by the broker's own tests.
 
 Usage: python3 scripts/browser_end_to_end.py <address>
 
-The address is the one hatchling-host printed, with the UI token in its
+The address is the one `hatchling-host url` prints, with the UI token in its
 fragment. The broker behind it must have a browser configured and answer
 with scripts/browsing_model.py, the site served by scripts/sign_in_site.py;
 scripts/browser_end_to_end.sh names the broker's process, its log, the

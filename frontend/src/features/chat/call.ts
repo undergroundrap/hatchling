@@ -6,7 +6,7 @@ import type { CallPhase } from '../../session/call.js';
 import { pauseOf } from '../../app/pause-note.js';
 import { avatarSource, floatingAgent, offersAgent } from '../context/presence.js';
 import { callRing, endRing } from './call-ring.js';
-import { isSideChat, onlyInMain } from './side-chats.js';
+import { homeChat, isSideChat, onlyInMain } from './side-chats.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { iconButton } from '../../components/ui.js';
@@ -83,7 +83,8 @@ export function callNote(ctx: AppContext): HTMLElement | null {
         return null;
     if (view.kind === 'over')
         return note(`file-import-status${view.asked ? '' : ' failed'}`, h('span', { class: 'status-glyph', 'aria-hidden': 'true' }, icon(view.asked ? 'phone' : 'warning', 14)), h('span', { role: 'status' }, view.detail), leadsOn(iconButton('close', 'Dismiss', () => port.dismiss()), 'call-dismiss'));
-    const doing = ctx.tray?.waits('main') === 'secret' ? `It hears only silence for now: a file that may hold a secret waits for your word, in the ${ctx.sideChats !== undefined && ctx.state.chats.length > 1 ? 'main ' : ''}chat.` : (view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase];
+    const why = ctx.tray?.waits('main');
+    const doing = why === 'secret' ? `It hears only silence for now: a file that may hold a secret waits for your word, in ${homeChat(ctx)}.` : why === 'telling' ? 'It hears only silence for a moment: Hatchling is being told of the file you allowed.' : (view.muted ? MUTED[view.phase] : undefined) ?? DOING[view.phase];
     const unsent = view.unsent === null ? null : h('span', { class: 'call-unsent' }, ...(view.unsent === '' ? [' That couldn’t be made out. Please say it again.'] : [' Not sent, please say it again: ', h('bdi', {}, view.unsent)]));
     // Each has a place of its own, so none moves under the pointer as another comes and goes.
     const mute = view.phase === 'microphone' ? null : leadsOn(iconButton('mic', view.muted ? 'Unmute' : 'Mute', () => port.mute(!view.muted), `call-control${view.muted ? ' is-muted' : ''}`), 'call-mute');

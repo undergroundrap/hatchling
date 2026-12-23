@@ -195,7 +195,7 @@ That answer took the whole path: the broker started a fresh cell as `hatchling-c
 
 ### Using the app
 
-The app is Hatchling's UI: chat with the agent and see what it's doing. `hatchling-host` serves it on `127.0.0.1` and carries its channel to the broker's UI socket. The host decides nothing: the broker asks every connection for the UI token it minted at start, which the host puts in the address it prints, after the `#`, the part a browser never sends to a server.
+The app is Hatchling's UI: chat with the agent and see what it's doing. `hatchling-host` serves it on `127.0.0.1` and carries its channel to the broker's UI socket. The host decides nothing: the broker asks every connection for the UI token it minted at start, which the address holds after the `#`, the part a browser never sends to a server.
 
 Build the app and start the host as yourself, still in the clone and the broker's shell:
 
@@ -209,7 +209,9 @@ Hatchling's UI: open http://127.0.0.1:7340/#hatchling-ui=3f9c...
 Hatchling's Machine view: open http://127.0.0.1:7340/machine.html#hatchling-operator=8d21...
 ```
 
-Open that address in a browser on the same machine and say something in the main chat: the agent answers there, each message in a fresh cell, holding the API's grants. On WSL2, a browser in Windows reaches it too. To keep a topic apart, open a side chat with the **+** beside **Side chats**: the agent isn't given what's said in your other chats, only what it remembers. Files, calls and the answers of schedules are in the main chat, and one chat's run goes at a time. While the broker runs, the address is a key to your agent: don't share it. Each broker start mints a new token, so restart the host after the broker. `HATCHLING_HOST_PORT` picks another port.
+The host prints its addresses only to a terminal. Into a file, a pipe or a service's log it says which port it serves on, and `hatchling-host url` and `hatchling-host url machine`, run as the same user with the same settings, print them.
+
+Open the first address in a browser on the same machine and say something in the main chat: the agent answers there, each message in a fresh cell, holding the API's grants. On WSL2, a browser in Windows reaches it too. To keep a topic apart, open a side chat with the **+** beside **Side chats**: the agent isn't given what's said in your other chats, only what it remembers. Files, calls and the answers of schedules are in the main chat, and one chat's run goes at a time. While the broker runs, the address is a key to your agent: don't share it. Each broker start mints a new token, so restart the host after the broker. `HATCHLING_HOST_PORT` picks another port.
 
 The second address is the **Machine view**, for whoever runs the machine: the broker's version and uptime, the cells running, the connections open and the recent egress decisions, refreshed every two seconds. It reads the broker's operator socket, with a token of its own, and sees metadata only: never what anyone said, a task, a secret or a request's body. It can't act as a user, and the app's address can't open it.
 

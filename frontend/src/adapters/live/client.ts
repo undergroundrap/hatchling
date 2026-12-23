@@ -5,6 +5,7 @@
 // not conform ends the connection loudly instead of being skipped, because a
 // skipped event would be lost for good.
 import type { ConnectionState } from '../../session/chat-session.js';
+import { HatchlingClock } from './clock.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
@@ -142,8 +143,8 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
-    /** How far the newest event's time was ahead of this page's own count of time as it came, in milliseconds. */
-    #ahead = Number.NEGATIVE_INFINITY;
+    /** What the events' times say of Hatchling's own clock. */
+    readonly #clock = new HatchlingClock();
     /** Whether what the broker kept is all in, on this connection. */
     #isCaughtUp = false;
     /** Stops the bound on the wait for it. */
@@ -152,7 +153,7 @@ export class LiveClient {
     #guard: (chatId: string | null, isSound: boolean) => string = () => '';
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
-    /** The newest event the broker's stream still kept for this app as it was last welcomed; not welcomed yet, any there may be. */
+    /** The newest event the broker's stream still kept for this app as it was last welcomed: none, where it named none. One after it comes as it happens. Not welcomed yet, any there may be. */
     #keptTo = Infinity;
     /**
      * `sink` receives each event once, in order, before listeners hear of it.
@@ -244,7 +245,7 @@ export class LiveClient {
         const standing = this.#ledger.standing(confirmationId);
         return standing === 'held' && this.#phase !== 'open' ? 'unsure' : standing;
     }
-    /** Whether this connection has said all that the broker kept: the newest it named as it welcomed the app has come, or is waited for no more. */
+    /** Whether this connection has said all that the broker kept: the newest it named as it welcomed the app has come, or is waited for no more. Some of it may then still come. */
     caughtUp(): boolean {
         return this.#isCaughtUp;
     }
@@ -254,7 +255,15 @@ export class LiveClient {
      * taken off the page by this alone. It goes on while the connection is lost.
      */
     clock(): number {
-        return performance.now() + this.#ahead;
+        return this.#clock.clock(performance.now());
+    }
+    /**
+     * What time it is by Hatchling's clock, in milliseconds: none where that isn't
+     * known, as until something happens there while the app is connected. `clock()`
+     * is never later than that, but may be long before it.
+     */
+    time(): number | null {
+        return this.#clock.time({ page: performance.now(), device: Date.now() });
     }
     /** Runs `run` after `ms`, unless what's returned is called first. */
     wait(run: () => void, ms: number): () => void {
@@ -325,6 +334,7 @@ export class LiveClient {
             }
             this.#greeting();
             this.#phase = 'open';
+            this.#clock.opened();
             this.#grants = handshake.grants;
             this.#ledger.welcomed(handshake.keptTo);
             this.#keptTo = handshake.keptTo ?? -1;
@@ -347,9 +357,8 @@ export class LiveClient {
                         this.#notify();
                     return;
                 }
-                const at = Date.parse(response.ts);
-                if (!Number.isNaN(at))
-                    this.#ahead = at - performance.now();
+                // Told by its number, and not by whether all that was kept is in: that may only be waited for no more, and some of it still come.
+                this.#clock.heard(Date.parse(response.ts), response.seq > this.#keptTo, { page: performance.now(), device: Date.now() });
                 const broken = this.#sink(response);
                 if (broken !== undefined) {
                     this.#fail(broken);

@@ -213,6 +213,23 @@ test('a chat deleted on another device goes with all that was said in it, and is
     await live.list(TAXES, GARDEN);
     assert.deepEqual([titles(live), live.state().messages.map(({ id }) => id).filter(id => id !== 'm5'), live.state().threads], [['Main', 'Garden', 'Taxes'], ['m3'], []]);
 });
+test('what ended in a side chat isn’t taken for seen, or for news, before it’s known which chats there are', async () => {
+    const live = await stand();
+    const { happenings } = live.adapter;
+    live.said('chat-taxes', 'm1', { run: 'run-a', out_of_steps: true });
+    const others = async () => {
+        for (const frame of live.transport.sent.filter(({ action }) => action !== undefined && action.action !== 'manage_chats'))
+            await live.result(frame, { result: 'refused', reason: 'unavailable' });
+    };
+    await others();
+    assert.deepEqual([happenings.items(), happenings.read()], [[], false]);
+    happenings.shown();
+    await live.list(TAXES);
+    assert.deepEqual([happenings.items().length, happenings.read(), happenings.waiting()], [1, true, false], 'the first time the owner looks, nothing is news');
+    happenings.shown();
+    live.said('chat-taxes', 'm2', { run: 'run-b', out_of_steps: true });
+    assert.equal(happenings.waiting(), true);
+});
 test('what the agent does is each chat’s own, with the chat a message waits for', async () => {
     const live = await stand(TAXES);
     const turns = () => ['main', 'chat-taxes'].map(id => [live.port.turn(id), live.port.waitsFor(id)]);

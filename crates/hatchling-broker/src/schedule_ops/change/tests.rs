@@ -260,6 +260,24 @@ fn a_place_changed_there_and_back_leaves_the_same_permissions_stored() {
     }
 }
 
+/// One asked for in a side chat (WO-078) is still that chat's once the owner
+/// changed it, and says which it was when the chat goes, before or after.
+#[test]
+fn a_changed_schedule_is_still_of_the_chat_it_was_asked_in() {
+    let kept = Kept::new("side");
+    kept.store().keep_asked_in("sch-1", "chat-1").unwrap();
+    let asked = || {
+        let asked = kept.stored().asked_in.unwrap();
+        (asked.chat_id, asked.deleted)
+    };
+    let in_chat = |deleted: Option<&str>| (String::from("chat-1"), deleted.map(str::to_owned));
+    assert_eq!(kept.edit(NOW, words), DONE);
+    assert_eq!(asked(), in_chat(None));
+    kept.store().chat_deleted("chat-1", "Taxes").unwrap();
+    assert_eq!(kept.edit(NOW, time), DONE);
+    assert_eq!(asked(), in_chat(Some("Taxes")));
+}
+
 /// Two devices change it from one reading: the first stands. The same
 /// change asked for again is done already, and isn't written again.
 #[test]

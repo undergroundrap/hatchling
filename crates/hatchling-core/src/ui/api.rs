@@ -146,6 +146,8 @@ pub enum ApiRequest {
     FileInPart,
     /// [`UiAction::EndFileIn`].
     EndFileIn,
+    /// [`UiAction::TellOfFile`].
+    TellOfFile,
     /// [`UiAction::StartCall`].
     StartCall,
     /// [`UiAction::CallSound`].
@@ -231,6 +233,7 @@ impl ApiRequest {
             UiAction::BeginFileIn { .. } => Self::BeginFileIn,
             UiAction::FileInPart { .. } => Self::FileInPart,
             UiAction::EndFileIn { .. } => Self::EndFileIn,
+            UiAction::TellOfFile { .. } => Self::TellOfFile,
             UiAction::StartCall { .. } => Self::StartCall,
             UiAction::CallSound { .. } => Self::CallSound,
             UiAction::StopSpeaking { .. } => Self::StopSpeaking,
@@ -570,6 +573,10 @@ mod tests {
             (
                 action(UiAction::EndCall { call_id: id() }),
                 ApiRequest::EndCall,
+            ),
+            (
+                action(UiAction::TellOfFile { upload_id: id() }),
+                ApiRequest::TellOfFile,
             ),
             (action(UiAction::ListInbox {}), ApiRequest::ListInbox),
             (

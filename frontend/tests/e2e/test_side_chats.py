@@ -362,6 +362,36 @@ class SideChatTests(unittest.TestCase):
         expect(self.page.locator('[data-message-id="m7"]')).to_be_in_viewport()
         self.assertTrue(self.page.url.endswith('#chat/chat-taxes'))
 
+    def test_each_long_chat_keeps_its_own_place_and_how_much_of_it_is_drawn(self):
+        self.open(TAXES)
+        self.broker("for (const [chat, name] of [['chat-taxes', 't'], ['local', 'm']]) for (let at = 0; at < 200; at += 1) broker.chat(chat, `${name}${at}`, at % 2 ? 'agent' : 'user', `Message ${at}. `.repeat(20));")
+        rows = self.page.locator('[data-message-id]')
+        box = self.page.locator('.chat-scroll')
+        left = 'node => node.scrollHeight - node.scrollTop - node.clientHeight'
+        self.go('Taxes')
+        expect(rows).to_have_count(40)
+        # Up to the older part, so that more of this one is drawn, and a little on from there.
+        box.evaluate('node => { node.scrollTop = 0; }')
+        self.page.wait_for_function("() => document.querySelectorAll('[data-message-id]').length > 40")
+        self.settle()
+        box.evaluate('node => { node.scrollTop += 200; }')
+        self.settle()
+        drawn, before = rows.count(), box.evaluate(left)
+        self.go('Main chat')
+        expect(rows.last).to_have_attribute('data-message-id', 'm199')
+        expect(rows).to_have_count(40)
+        self.assertLess(box.evaluate(left), 2)
+        self.broker("broker.chat('local', 'm200', 'agent', 'One more in the main chat.');")
+        expect(rows.last).to_have_attribute('data-message-id', 'm200')
+        self.go('Taxes')
+        expect(rows.last).to_have_attribute('data-message-id', 't199')
+        self.settle()
+        self.assertEqual(rows.count(), drawn)
+        self.assertLess(abs(box.evaluate(left) - before), 3)
+        self.go('Main chat')
+        self.settle()
+        self.assertLess(box.evaluate(left), 2)
+
     def test_an_answer_asked_for_in_a_deleted_chat_says_so_in_the_main_one(self):
         self.open()
         self.broker("broker.chat('local', 'late', 'agent', 'Asked in a chat you deleted, “Taxes”.\\n\\nThe rates changed.');")

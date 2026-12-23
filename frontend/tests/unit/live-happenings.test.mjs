@@ -16,8 +16,8 @@ const FOLDER = { id: 'd1', name: 'site', files: 3, bytes: 4096, keptAt: at(8) };
 const summary = (id, channel = 'local', task = `Do ${id}`) => ({ id, kind: 'task', when: { every: 'cron', expr: '0 8 * * *', tz: 'UTC' }, channel, grants: [], next_due: 1790000000, task });
 /** Its sources, each empty but as `given`, with what this browser keeps. */
 function stand(given = {}) {
-    const from = { files: { kind: 'read', files: [], folders: [] }, feed: { kind: 'read' }, posts: [], summaries: [], named: 'read', fresh: undefined, sides: [], ...given };
-    const live = new LiveHappenings({ hasChat: chatId => from.sides.includes(chatId), files: () => from.files, feed: () => from.feed, posts: () => from.posts, summaries: () => from.summaries, named: () => from.named, fresh: () => from.fresh ?? { said: true, files: from.files.kind === 'read', feed: from.feed.kind === 'read' } });
+    const from = { files: { kind: 'read', files: [], folders: [] }, feed: { kind: 'read' }, posts: [], summaries: [], named: 'read', fresh: undefined, hasKept: true, sides: [], ...given };
+    const live = new LiveHappenings({ hasChat: chatId => from.sides.includes(chatId), files: () => from.files, feed: () => from.feed, posts: () => from.posts, summaries: () => from.summaries, named: () => from.named, fresh: () => from.fresh ?? { said: true, files: from.files.kind === 'read', feed: from.feed.kind === 'read' }, hasKept: () => from.hasKept });
     let seq = 0;
     return { from, live, ran: (outcome, schedule_id, when) => { live.scheduled({ outcome, schedule_id, detail: '' }, when, ++seq); } };
 }
@@ -208,6 +208,23 @@ test('new is what came after what this browser last showed, told as the page is 
     // Another load of the page goes by what the browser kept.
     again.live.activity(act('run_interrupted', { event_id: 'third', ts: at(3) }));
     assert.equal(again.live.waiting(), true);
+});
+test('what was kept and is still to come isn’t new to who was never here, though it isn’t waited for any more', () => {
+    const { from, live } = stand({ hasKept: false });
+    live.activity(act('run_interrupted', { event_id: 'first', ts: at(1) }));
+    live.shown();
+    assert.deepEqual([live.read(), kept()], [true, JSON.stringify({ said: null, files: 0, feed: 0 })]);
+    live.activity(act('run_interrupted', { event_id: 'late', ts: at(2) }));
+    from.hasKept = true;
+    live.opened();
+    assert.deepEqual([newOnes(live), live.waiting()], [[], false]);
+    live.shown();
+    assert.equal(kept(), JSON.stringify({ said: Date.parse(at(2)), files: 0, feed: 0 }));
+    // Who was here before has seen what's here: what comes after it is new to them, late or not.
+    from.hasKept = false;
+    live.activity(act('run_interrupted', { event_id: 'third', ts: at(3) }));
+    live.shown();
+    assert.equal(kept(), JSON.stringify({ said: Date.parse(at(3)), files: 0, feed: 0 }));
 });
 test('a list that always fails holds back what it would have, and nothing else', () => {
     for (const [name, failed, source] of [['feed', { feed: { kind: 'failed', detail: 'x' } }, 'feed'], ['files', { files: { kind: 'failed', detail: 'x' } }, 'files'], ['schedules', { named: 'failed' }, null]]) {

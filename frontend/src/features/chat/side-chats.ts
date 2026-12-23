@@ -26,6 +26,10 @@ export function waitsFor(ctx: Chats, chatId: string): string | null {
 export function isSideChat(ctx: Chats, chatId: string): boolean {
     return ctx.sideChats !== undefined && chatId !== MAIN && ctx.state.chats.some(chat => chat.id === chatId && chat.channelId === null);
 }
+/** What the chat that files and calls are in is called: only with others beside it is it the main one. */
+export function homeChat(ctx: Chats): string {
+    return ctx.sideChats !== undefined && ctx.state.chats.length > 1 ? 'the main chat' : 'the chat';
+}
 /** What a chat is called in a sentence. */
 export function chatName(ctx: Chats, chatId: string): string {
     if (chatId === MAIN)

@@ -232,6 +232,7 @@ export class App implements AppContext {
         window.addEventListener('hashchange', this.readLocation);
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
+        root.addEventListener('input', this.beforeInput, true);
         root.addEventListener('input', this.lookAtChat);
         window.addEventListener('keydown', this.onKeyboard);
         window.addEventListener('keydown', this.onStopSpeaking, true);
@@ -252,6 +253,7 @@ export class App implements AppContext {
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopReading: () => void;
     private pressTimer = 0;
+    private ended = false;
     /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
     private readonly pressed = (): void => {
         this.frame.hold();
@@ -264,6 +266,9 @@ export class App implements AppContext {
         void this.adapter.setup?.refresh();
     };
     render = (): void => {
+        // Something begun before the end can finish after it, and what stands here now isn't the app's.
+        if (this.ended)
+            return;
         const active = document.activeElement;
         this.frame.cancel();
         const gone = this.letGo();
@@ -838,6 +843,11 @@ export class App implements AppContext {
         if (stream && key)
             this.fillChat(stream, key);
     };
+    /**
+     * Before the message box grows for what's typed. The browser may have put a shorter chat at its new end since it was
+     * last looked at; with a taller box it wouldn't stand there any more, and that would be taken for the owner scrolling up (#1438).
+     */
+    private readonly beforeInput = (): void => { this.placeChat(); };
     /** Keeps where the owner is in the chat in sight. */
     private placeChat(): HTMLElement | null {
         const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
@@ -961,6 +971,7 @@ export class App implements AppContext {
         }
     };
     dispose(): void {
+        this.ended = true;
         this.contentLoading.dispose();
         this.delivery.dispose();
         this.approvals.dispose();
@@ -988,6 +999,7 @@ export class App implements AppContext {
         window.removeEventListener('hashchange', this.readLocation);
         window.removeEventListener('popstate', this.readLocation);
         window.removeEventListener('resize', this.onResize);
+        this.root.removeEventListener('input', this.beforeInput, true);
         this.root.removeEventListener('input', this.lookAtChat);
         window.removeEventListener('keydown', this.onKeyboard);
         window.removeEventListener('keydown', this.onStopSpeaking, true);

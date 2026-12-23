@@ -94,6 +94,11 @@ test('parts of an answer are one again: its lists, and those of the values in it
     assert.deepEqual(wholeAnswer([decisions('1')], decisions('2', '3')), decisions('1', '2', '3'));
     assert.deepEqual(wholeAnswer([], refused), refused);
     assert.deepEqual(wholeAnswer([decisions('1')], refused), refused);
+    // A name that every object has is a field like any other, and changes nothing outside the answer.
+    for (const [text, end] of [['{"result":"decisions","decisions":[],"__proto__":{"seen":"everywhere"}}', decisions('1')], ['{"result":"goals","outcome":{"result":"off","constructor":{"prototype":{"seen":"everywhere"}},"__proto__":{"seen":"everywhere"}}}', { result: 'goals', outcome: { result: 'off' } }]]) {
+        assert.ok(wholeAnswer([JSON.parse(text), JSON.parse(text)], end));
+        assert.equal({}.seen, undefined);
+    }
     // Parts that are no answer together aren't taken for one.
     const goals = outcome => ({ result: 'goals', outcome });
     assert.equal(wholeAnswer([goals({ result: 'off' })], goals({ result: 'listed' })), undefined);

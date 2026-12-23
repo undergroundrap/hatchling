@@ -9,21 +9,21 @@ type Fields = Record<string, unknown>;
 function isFields(value: unknown): value is Fields {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-/** Adds the part `next` to `whole`; `inner` says whether the lists of the values in it go on too. */
-function goOn(whole: Fields, next: object, inner: boolean): void {
-    const entries: [
-        string,
-        unknown
-    ][] = Object.entries(next);
-    for (const [key, value] of entries) {
-        const kept = whole[key];
+/**
+ * `whole` with the part `next` added; `inner` says whether the lists of the
+ * values in it go on too. No name in an answer is ever written into an object:
+ * `__proto__` is one too, and would change every object there is.
+ */
+function goneOn(whole: object, next: object, inner: boolean): Fields {
+    const fields = new Map<string, unknown>(Object.entries(whole));
+    for (const [key, value] of Object.entries(next)) {
+        const kept = fields.get(key);
         if (Array.isArray(kept) && Array.isArray(value))
-            whole[key] = kept.concat(value);
-        else if (inner && isFields(kept) && isFields(value))
-            goOn(kept, value, false);
+            fields.set(key, kept.concat(value));
         else
-            whole[key] = isFields(value) ? { ...value } : value;
+            fields.set(key, inner && isFields(kept) && isFields(value) ? goneOn(kept, value, false) : value);
     }
+    return Object.fromEntries(fields);
 }
 /**
  * The whole answer that came as `parts` and ended in `last`: `last` alone when
@@ -33,8 +33,6 @@ function goOn(whole: Fields, next: object, inner: boolean): void {
 export function wholeAnswer(parts: readonly UiActionResult[], last: UiActionResult): UiActionResult | undefined {
     if (parts.length === 0 || parts.some(part => part.result !== last.result))
         return last;
-    const whole: Fields = {};
-    for (const part of [...parts, last])
-        goOn(whole, part, true);
+    const whole = [...parts, last].reduce<Fields>((before, part) => goneOn(before, part, true), {});
     return isUiActionResult(whole) ? whole : undefined;
 }

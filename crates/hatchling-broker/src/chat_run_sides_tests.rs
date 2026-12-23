@@ -301,6 +301,38 @@ fn a_run_is_joined_only_from_its_own_chat() {
     assert_eq!(kept.exchanges.first().unwrap().user, "in main");
 }
 
+/// A file is given in the main chat, whose runs alone are told of it: a side
+/// chat's isn't, neither while one waits for the owner's word nor once they
+/// gave it (#612).
+#[test]
+fn a_file_is_told_of_in_the_main_chat_alone() {
+    let (config, _scratch, key) = kept("sides-files");
+    let echoes = Echoes::from(0x0078_a000);
+    let mut broker = Broker::started(&config, &key);
+    let side = broker.open("one");
+    let tasks = |echoes: &Echoes| -> Vec<String> {
+        let asked = echoes.asked();
+        asked.into_iter().map(|request| request.task).collect()
+    };
+    broker
+        .main
+        .note(String::from("0001-a"), String::from("[a file]"));
+    broker.main.hold_note(
+        String::from("file-2"),
+        String::from("0002-b"),
+        String::from("[one held]"),
+    );
+    sends(&side.hub, "before");
+    broker.settle(&echoes);
+    assert!(broker.main.allow_note("file-2"));
+    sends(&side.hub, "after");
+    broker.settle(&echoes);
+    assert_eq!(tasks(&echoes), ["before", "after"]);
+    sends(&broker.main, "in main");
+    broker.settle(&echoes);
+    assert_eq!(tasks(&echoes), ["[a file]\n[one held]\n\nin main"]);
+}
+
 /// A chat that read from outside is tainted, and no other is, before and
 /// after a restart.
 #[test]

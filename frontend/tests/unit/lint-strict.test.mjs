@@ -28,6 +28,9 @@ test('strict rules hold everywhere', () => {
 test('the live adapter may not swallow errors or blur conditions', () => {
     flagged(live, 'try { work(); } catch { }', /Empty catch/);
     flagged(live, 'const yes = !!value;', /Double negation/);
+    flagged(live, 'whole[key] = value;', /may be __proto__/);
+    flagged(live, 'this.#kept[key] ??= [];', /may be __proto__/);
+    clean(live, 'kept.set(key, value); const one = kept[key]; const next = { ...kept, [key]: value };');
     clean(live, 'try { work(); } catch (error) { report(error); }\nconst yes = value !== undefined;');
     // The same code elsewhere is held to the repository-wide rules only.
     clean(anywhere, 'try { work(); } catch { }\nconst yes = !!value;');

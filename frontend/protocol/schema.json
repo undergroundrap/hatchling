@@ -1021,6 +1021,11 @@
           "type": "string"
         },
         {
+          "const": "tell_of_file",
+          "description": "[`UiAction::TellOfFile`].",
+          "type": "string"
+        },
+        {
           "const": "start_call",
           "description": "[`UiAction::StartCall`].",
           "type": "string"
@@ -4488,7 +4493,7 @@
           "type": "object"
         },
         {
-          "description": "No file of that id is on its way in on this connection.",
+          "description": "No file of that id is on its way in on this connection, or none\nwaits for the owner's word.",
           "properties": {
             "refusal": {
               "const": "unknown_upload",
@@ -17807,6 +17812,24 @@
           "type": "object"
         },
         {
+          "description": "Have the agent told of a file that's in and holds a secret, or\ncouldn't be checked (v50): the owner's alone. Until then no run is\ntold of it. It's in the inbox all the same, where a run may find it.",
+          "properties": {
+            "action": {
+              "const": "tell_of_file",
+              "type": "string"
+            },
+            "upload_id": {
+              "description": "The file, as its beginning answered: never its name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "upload_id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Start a call in a chat (v50): the owner's alone, one at a time. It\nbelongs to this connection, and ends with it.",
           "properties": {
             "action": {
@@ -19069,7 +19092,25 @@
           "type": "object"
         },
         {
-          "description": "The file wasn't taken in, or the inbox wasn't listed or changed\n(v5).",
+          "description": "The next run that answers the owner is told of the file (v50).",
+          "properties": {
+            "result": {
+              "const": "told_of_file",
+              "type": "string"
+            },
+            "upload_id": {
+              "description": "The file.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "upload_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The file wasn't taken in, the inbox wasn't listed or changed (v5),\nor no file by that id waits for the owner's word (v50).",
           "properties": {
             "reason": {
               "$ref": "#/$defs/FileInRefusal",

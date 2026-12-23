@@ -10,10 +10,12 @@
 // with, and the agent is told of it with the next one. So the files no message
 // has followed yet are kept apart from the message on its way: one that holds
 // a secret has whatever would start the agent wait for the owner's word, till
-// they give it or the file is out of the inbox. So does one the broker never
+// they give it or the file is out of the inbox. The broker tells no run of it
+// before that word either, and is given it first: what waits goes once it
+// answered. So does one the broker never
 // said was in, or wasn't. A message waits in its box, or in the outbox, and
 // goes by that word; anything else is refused, and asked for again (`stops`).
-import type { FileSend, GivenFile, InboxPort } from '../../session/inbox.js';
+import type { FileSend, FileWord, GivenFile, InboxPort } from '../../session/inbox.js';
 import { isStoppable } from '../../session/inbox.js';
 /** A file chosen, not sent yet. */
 export interface StagedFile {
@@ -26,10 +28,11 @@ export interface StagedFile {
 /**
  * Where files on their way with a message are: waiting for the connection;
  * going; in, with a file the owner has to look at first, as it holds a
- * secret; or in, while the agent finishes what it's doing. A message sent
- * meanwhile would join that, which isn't told of the files.
+ * secret; allowed by the owner, which the broker is being told; or in, while
+ * the agent finishes what it's doing. A message sent meanwhile would join that,
+ * which isn't told of the files.
  */
-export type TrayStage = 'connection' | 'files' | 'secret' | 'answer';
+export type TrayStage = 'connection' | 'files' | 'secret' | 'telling' | 'answer';
 /**
  * Why a message with files didn't go: a file didn't arrive; the connection
  * was lost once one had; the message was changed; the file with a secret was
@@ -39,8 +42,8 @@ export type TrayStage = 'connection' | 'files' | 'secret' | 'answer';
 export type TrayStop = 'failed' | 'lost' | 'changed' | 'removed' | 'dismissed' | 'conversation' | 'asked' | 'blocked';
 /** What waits for the owner's word: a message in its box; one in the outbox; the call that's on; or something pressed that starts the agent, which is pressed again. */
 export type TrayAsker = 'message' | 'outbox' | 'call' | 'press';
-/** Why nothing may start the agent now: the owner's word on a file; a file still going; or what was missed isn't in yet. */
-export type TrayHold = 'secret' | 'files' | 'history';
+/** Why nothing may start the agent now: the owner's word on a file; the broker isn't told of that word yet; a file still going; or what was missed isn't in yet. */
+export type TrayHold = 'secret' | 'telling' | 'files' | 'history';
 /** What the tray needs of the app. */
 export interface TrayNeeds {
     readonly inbox: InboxPort;
@@ -73,6 +76,8 @@ export interface TrayNeeds {
     stepped(): void;
     /** A message waits for the owner's word on a file with a secret. */
     asks(chatId: string): void;
+    /** The owner allowed a file, and the broker keeps nothing back of it (`gone`), didn't take the word (`failed`), or hasn't said (`late`); `isAsked`, a question about it is up again. */
+    worded(word: Exclude<FileWord, 'told' | 'lost'>, isAsked: boolean): void;
     /** What was sent didn't go, whatever page the owner is on; `hasWords`, a message with it. */
     stopped(why: TrayStop, hasWords: boolean): void;
 }
@@ -113,6 +118,9 @@ export class FileTray {
     readonly #kept = new Map<string, Map<string, Kept>>();
     /** The files the owner has the agent told of though they hold a secret, or may: said once of each. */
     readonly #allowed = new Set<string>();
+    /** Of those, by the message that says each is in: the ones the broker is being told of, and the ones it answered. */
+    readonly #asking = new Set<string>();
+    readonly #answered = new Set<string>();
     readonly #stops = new Map<string, TrayStop>();
     /** The chats where what was stopped had words, not files alone. */
     readonly #wordy = new Set<string>();
@@ -234,6 +242,8 @@ export class FileTray {
             return 'history';
         if (this.#held(this.#home(chatId)).length > 0)
             return 'secret';
+        if (this.#unanswered(this.#home(chatId)).length > 0)
+            return 'telling';
         return this.sends(chatId).some(isGoing) ? 'files' : null;
     }
     /**
@@ -244,7 +254,7 @@ export class FileTray {
     stops(chatId: string, isSound: boolean): TrayHold | null {
         const why = this.waits(chatId);
         if (isSound)
-            return this.#held(this.#home(chatId)).length > 0 ? 'secret' : null;
+            return this.#held(this.#home(chatId)).length > 0 ? 'secret' : this.#unanswered(this.#home(chatId)).length > 0 ? 'telling' : null;
         if (why === 'secret' && this.#batch === null)
             this.#question(this.#home(chatId), 'press');
         return why;
@@ -258,8 +268,8 @@ export class FileTray {
             return true;
         this.#stops.delete(chatId);
         const hasFiles = this.hasFiles(chatId) || this.sends(chatId).some(isGoing);
-        // What was pressed waits no longer: the message is what's asked about.
-        if (this.#batch?.asker === 'press')
+        // What was pressed waits no longer: the message is what's asked about. Nor does what was allowed: that goes on by itself.
+        if (this.#batch?.asker === 'press' || (this.#batch?.stage === 'telling' && this.#batch.asker !== 'message'))
             this.#batch = null;
         // It goes after the one in the outbox, which waits for the owner's word, and so then does this.
         if (!hasFiles && (text === '' || this.stage(chatId) !== null || !this.#isWaitedFor(chatId)))
@@ -308,6 +318,7 @@ export class FileTray {
     /** Goes on, if it can: asked each time the app hears anything. */
     step(): void {
         this.#look();
+        this.#tell();
         const batch = this.#batch;
         if (batch?.asker === 'message')
             this.#step(batch);
@@ -360,6 +371,8 @@ export class FileTray {
             this.#ask(batch);
         else if (batch.stage === 'secret' && this.#isGone(batch) !== null)
             this.#end(this.#isGone(batch) ?? 'removed');
+        else if (this.#unanswered(chatId).length > 0)
+            this.#at(batch, 'telling');
         else if (!batch.isNow && (this.#kept.get(chatId)?.size ?? 0) > 0 && this.#needs.working(chatId))
             this.#at(batch, 'answer');
         else {
@@ -384,8 +397,50 @@ export class FileTray {
     #stepOther(batch: Batch): void {
         if (this.#held(batch.chatId).length > 0 && (batch.asker === 'press' || this.#isWaiting(batch.chatId)))
             this.#ask(batch);
+        else if (this.#unanswered(batch.chatId).length > 0)
+            this.#at(batch, 'telling');
         else
             this.#done();
+    }
+    /** The files with a secret the owner allowed, not yet told of, that the broker hasn't answered for: it takes that word before anything that starts a run. */
+    #unanswered(chatId: string): readonly string[] {
+        return [...this.#kept.get(chatId)?.keys() ?? []].filter(id => this.#allowed.has(id) && !this.#answered.has(id) && this.#needs.inbox.given(id)?.holdsSecret === true);
+    }
+    /** Has the broker told of each of those, once a connection, till it answers: the owner's word stands when one was gone before that. */
+    #tell(): void {
+        if (!this.#needs.connected()) {
+            this.#asking.clear();
+            return;
+        }
+        for (const id of this.#needs.chats().flatMap(chatId => this.#unanswered(chatId)))
+            if (!this.#asking.has(id)) {
+                this.#asking.add(id);
+                void this.#needs.inbox.tell(id, word => this.#worded(id, word)).then(word => this.#worded(id, word));
+            }
+    }
+    #worded(id: string, word: FileWord): void {
+        const { inbox } = this.#needs;
+        // Said twice, as when the first answer came late: that one settled it.
+        if (this.#answered.has(id))
+            return;
+        // One lost with its connection is said again on the next, not on this one.
+        if (word !== 'lost')
+            this.#asking.delete(id);
+        // An answer that came late settles what the owner was asked again.
+        if (word === 'told' || word === 'gone') {
+            this.#answered.add(id);
+            this.#allowed.add(id);
+        }
+        // The broker keeps it back still, or may, so the owner is asked again: by either of its names.
+        if (word === 'failed' || word === 'late')
+            for (const allowed of [...this.#allowed])
+                if (allowed === id || inbox.placed(allowed) === id)
+                    this.#allowed.delete(allowed);
+        this.step();
+        // One taken out meanwhile is nothing to be told of. What asked may be over, as a call is, and then nothing is asked now.
+        if (word !== 'told' && word !== 'lost' && inbox.given(id)?.removed === false)
+            this.#needs.worded(word, this.#batch?.stage === 'secret');
+        this.#needs.changed();
     }
     /** Looks again at which files are in with no message after them. */
     #look(): void {

@@ -462,6 +462,8 @@ test('while the microphone is open every page says so, with the way to mute and 
     const beside = { ...held, sideChats: {}, state: { ...held.state, chats: [{ id: 'main' }, { id: 'chat-taxes' }] } };
     assert.match(text(callNote(beside)), /waits for your word, in the main chat\./u, 'which one, as there are others');
     assert.doesNotMatch(text(callNote(held)), /Listening/u);
+    held.tray = { waits: () => 'telling' };
+    assert.match(text(callNote(held)), /hears only silence for a moment: Hatchling is being told of the file you allowed\./u);
     assert.match(text(callNote(page(on({ unsent: 'delete it' })))), /Not sent.*delete it/u);
     assert.match(text(callNote(page(on({ unsent: '' })))), /couldn’t be made out/u);
     assert.doesNotMatch(text(callNote(page(on({})))), /say it again/u);

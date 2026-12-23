@@ -2,7 +2,7 @@ import { domainPendingCount } from './domain.js';
 import type { AppContext } from '../../app/context.js';
 import type { IconName } from '../../protocol/models.js';
 import type { ApprovalDecision, ApprovalStatus, TaskApproval } from '../../session/task-approvals.js';
-import { h, isAtEnd, opensKeyboard } from '../../components/dom.js';
+import { h, isAtEnd, opensKeyboard, wasLeftAtEnd } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { button, iconButton } from '../../components/ui.js';
@@ -125,7 +125,9 @@ const ROOM = 80, MORE = 32;
  * that pressing it on to there never ends on an answer.
  *
  * Read to its end, where its answers are, it stays there as the chat's room
- * changes, as when the agent starts to work or stops (#1424).
+ * changes, as when the agent starts to work or stops (#1424). A card that gets
+ * longer in the same room was opened by the owner's own hand: what they pressed
+ * stays where it is, and that's no longer the end.
  */
 function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElement): void {
     // The answers, and the arrows to the other requests under them.
@@ -150,14 +152,13 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         foot.classList.toggle(name, wasLaid && Boolean(before?.querySelector(`.${name}`)));
     dock.classList.toggle('is-tight', wasLaid && Boolean(before?.classList.contains('is-tight')));
     foot.prepend(more);
-    /** Whether the owner left it at its end: not known until it's first looked at. */
-    let ended: boolean | null = null;
+    let ended = false;
     const toEnd = (): void => {
-        if (ended === true && !isAtEnd(dock))
+        if (ended && !isAtEnd(dock))
             dock.scrollTop = dock.scrollHeight;
     };
     const look = (): void => {
-        ended ??= isAtEnd(dock);
+        ended = wasLeftAtEnd(dock);
         toEnd();
         const isMore = dock.scrollHeight - dock.scrollTop - dock.clientHeight > 4;
         if (!isMore && document.activeElement === more)
@@ -175,10 +176,8 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         // The answers may have moved under the words, which makes it longer.
         toEnd();
     };
-    dock.addEventListener('scroll', () => {
-        ended = isAtEnd(dock);
-        look();
-    }, { passive: true });
+    // A scroll may be the browser's own, with less room or more: it's looked at like any other change.
+    dock.addEventListener('scroll', look, { passive: true });
     // What Tab goes to behind the answers comes out over them: a browser can take it for in sight, as it's in the dock.
     dock.addEventListener('keyup', event => {
         const to = event.target;

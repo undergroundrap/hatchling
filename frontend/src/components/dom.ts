@@ -67,6 +67,18 @@ function scrolledIn(root: HTMLElement): HTMLElement[] {
 function below(region: HTMLElement): number { return region.scrollHeight - region.scrollTop - region.clientHeight; }
 /** Whether `region`, scrolled, stands at its end. One that has it all in sight doesn't: nobody took it there. */
 export function isAtEnd(region: HTMLElement): boolean { return region.scrollTop > 0 && below(region) <= 4; }
+/** How each region that keeps its end was last seen: whether it was left there, and with how much of it in sight. */
+const seen = new WeakMap<HTMLElement, {
+    readonly isEnded: boolean;
+    readonly room: number;
+}>();
+/** Looks at `region`, and says whether the owner left it at its end. With other room than it had, it may stand elsewhere by that alone: it's as it was left before. */
+export function wasLeftAtEnd(region: HTMLElement): boolean {
+    const last = seen.get(region), room = region.clientHeight;
+    const isEnded = last === undefined || last.room === room ? isAtEnd(region) : last.isEnded;
+    seen.set(region, { isEnded, room });
+    return isEnded;
+}
 /** Whether something is typed in it. */
 function isTextField(element: HTMLElement | null): boolean { return element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement; }
 /** Whether going there would bring up a phone's keyboard, over what the owner was reading. A narrow window with a keyboard of its own is none. */
@@ -97,7 +109,7 @@ export function replacePreservingFocus(root: HTMLElement, ...content: HTMLElemen
     const next = active instanceof HTMLElement ? (active.dataset['focusNext'] ?? '').split(' ') : [];
     const selection = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? [active.selectionStart, active.selectionEnd] : null;
     // Read in one go, and only what was scrolled is put back: a long chat has a box for each block of code.
-    const scrolls = scrolledIn(root).map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft, atEnd: 'keepsEnd' in element.dataset && isAtEnd(element) })).filter(({ top, left }) => top !== 0 || left !== 0);
+    const scrolls = scrolledIn(root).map((element) => ({ key: element.dataset['scroll'], top: element.scrollTop, left: element.scrollLeft, atEnd: 'keepsEnd' in element.dataset && wasLeftAtEnd(element) })).filter(({ top, left }) => top !== 0 || left !== 0);
     root.replaceChildren(...content);
     // The first of each key, as they come.
     const targets = scrolls.length === 0 ? null : new Map(scrolledIn(root).reverse().map((element) => [element.dataset['scroll'], element]));

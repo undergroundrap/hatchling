@@ -1071,6 +1071,95 @@ test('a chat is empty only once what was kept has come, and stays read when the 
     transport.drop();
     assert.equal(read(), true, 'what came is here still');
 });
+/** A time, in the samples' seconds. */
+const second = time => time === null ? null : (time - Date.parse(sampleTime(0))) / 1000;
+test('Hatchling’s clock is known by what comes as it happens, and not by what was kept, nor once the device slept', async (t) => {
+    const { pass, device } = clocks(t);
+    const transport = new FakeTransport(), client = new LiveClient(transport, 'raw', () => undefined);
+    void client.connect();
+    transport.open();
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: 1 });
+    // This device's clock is a minute ahead of it, all along.
+    device(60);
+    transport.deliver(said(1, -30));
+    assert.deepEqual([second(client.time()), second(client.clock())], [null, -30], 'it’s old, however new it seems');
+    pass(2000);
+    assert.equal(client.time(), null);
+    transport.deliver(said(2, 2));
+    assert.equal(second(client.time()), 2);
+    pass(3000);
+    assert.equal(second(client.time()), 5);
+    // Gone and back without a word of it, the count goes on.
+    transport.drop();
+    assert.equal(second(client.time()), 5);
+    // Its clock goes on in its sleep, and the page's count may not: neither says how long that was. A little is no sleep.
+    device(65 + 10);
+    assert.equal(second(client.time()), 5);
+    device(65 + 11);
+    assert.equal(client.time(), null);
+    device(65 - 11);
+    assert.equal(client.time(), null);
+    // Connected again, Hatchling may have another clock: it's known once something happens.
+    device(65);
+    assert.equal(second(client.time()), 5);
+    void client.connect();
+    transport.open();
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: 3 });
+    assert.equal(client.time(), null);
+    pass(2000);
+    assert.deepEqual([client.time(), second(client.clock())], [null, 7]);
+    // What was missed meanwhile is no news of what time it is now.
+    transport.deliver(said(3, 6));
+    assert.deepEqual([client.time(), second(client.clock())], [null, 6]);
+    transport.deliver(said(4, 8));
+    assert.equal(second(client.time()), 8);
+});
+test('what is still to come of what was kept is old, though it isn’t waited for any more', async (t) => {
+    const { pass } = clocks(t);
+    const transport = new FakeTransport(), client = new LiveClient(transport, 'raw', () => undefined);
+    void client.connect();
+    transport.open();
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: 3 });
+    transport.deliver(said(1, -50));
+    pass(LATE_MS);
+    transport.late();
+    assert.equal(client.caughtUp(), true);
+    // As near as one that was only held up on its way, so its time alone doesn't tell.
+    transport.deliver(said(2, -40));
+    assert.deepEqual([client.time(), second(client.clock())], [null, -40]);
+    pass(1000);
+    transport.deliver(said(3, -39));
+    assert.equal(client.time(), null, 'the newest of them');
+    transport.deliver(said(4, 9));
+    assert.equal(second(client.time()), 9);
+});
+test('the first after what was kept comes as it happens, whether the newest of that came or not', async (t) => {
+    clocks(t);
+    for (const [kept_to, came] of [[2, [1, 2]], [2, [1]], [2, []]]) {
+        const transport = new FakeTransport(), client = new LiveClient(transport, 'raw', () => undefined);
+        void client.connect();
+        transport.open();
+        transport.deliver({ ...SAMPLE_WELCOME, kept_to });
+        for (const seq of came) {
+            transport.deliver(said(seq, -5));
+            assert.equal(client.time(), null);
+        }
+        transport.deliver(said(3, -1));
+        assert.equal(second(client.time()), -1, came.join());
+    }
+});
+test('from a broker that kept nothing, or names nothing it kept, whatever comes is as it happens', async (t) => {
+    clocks(t);
+    for (const none of [{}, { kept_to: null }]) {
+        const transport = new FakeTransport(), client = new LiveClient(transport, 'raw', () => undefined);
+        void client.connect();
+        transport.open();
+        transport.deliver({ ...SAMPLE_WELCOME, ...none });
+        assert.deepEqual([client.caughtUp(), client.time()], [true, null]);
+        transport.deliver(said(1, -1));
+        assert.equal(second(client.time()), -1);
+    }
+});
 test('what waits is all known once the newest that was kept has come over this connection, or isn’t waited for any more', async () => {
     const { transport, adapter } = connected();
     const known = () => adapter.taskApprovals.caughtUp();
@@ -1167,7 +1256,7 @@ test('numbers that began anew are gone through once, though a request from befor
 test('what happened has the schedules’ names and the Feed page’s posts, and is read once each list is', async () => {
     const { transport, adapter } = connected();
     const answered = async (kind, result) => {
-        const sent = transport.sent.filter(frame => frame.type === 'action' && (frame.action.op?.op ?? frame.action.action) === kind && (kind !== 'list' || frame.action.action === 'manage_schedule')).at(-1);
+        const sent = transport.sent.filter(frame => frame.type === 'action' && (kind === 'manage_chats' ? frame.action.action : frame.action.op?.op ?? frame.action.action) === kind && (kind !== 'list' || frame.action.action === 'manage_schedule')).at(-1);
         answer(transport, sent.request_id, result);
         await flush();
     };
@@ -1178,6 +1267,7 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     };
     const daily = { id: 's1', kind: 'task', when: { every: 'cron', expr: '0 8 * * *', tz: 'UTC' }, channel: 'local', grants: [], next_due: 1790000000, task: 'Water the plants' };
     const read = () => adapter.happenings.read();
+    const chats = () => answered('manage_chats', { result: 'refused', reason: 'not_granted' });
     const files = () => answered('list_library', { result: 'library', files: [], folders: [], removed: [], standing: { files: 0, file_limit: 1, bytes: 0, byte_limit: 1, given: 0, given_limit: 1, off: false, files_in_all: 0, files_in_all_limit: 1, read: 0, read_limit: 1, conversation: 0 } });
     const posts = () => answered('read_feed', { result: 'feed', posts: [{ post_id: 'p1', written_at: sampleTime(5), text: 'A title\n\nAnd more.' }] });
     await files();
@@ -1194,10 +1284,13 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     await posts();
     assert.equal(read(), false, 'nor before what the broker kept is in');
     allIn();
+    assert.equal(read(), false, 'nor before it’s known which chats there are');
+    await chats();
     assert.equal(read(), true);
     assert.deepEqual(adapter.happenings.items().map(({ title, detail }) => [title, detail]), [['A new post in your feed', 'A title'], ['Scheduled work ran', 'Water the plants']]);
     // Over a new connection nothing is read until it's read again.
     await again(transport, adapter, 3);
+    await chats();
     assert.equal(read(), false);
     assert.equal(adapter.happenings.items().length, 2, 'what it last said stays');
     await files();
@@ -1209,14 +1302,31 @@ test('what happened has the schedules’ names and the Feed page’s posts, and 
     transport.deliver(sampleEvent(3, 1, { kind: 'agent_step', tool: null, tokens: 40 }));
     assert.deepEqual([read(), adapter.happenings.missing()], [true, ['your schedules']]);
     // Whichever list comes last is waited for.
-    for (const [next, last] of [[files, posts], [posts, files]]) {
+    for (const [first, next, last] of [[chats, files, posts], [chats, posts, files], [files, posts, chats]]) {
         await again(transport, adapter, 3);
         await schedules({ result: 'listed', schedules: [daily] });
+        await first();
         await next();
         assert.equal(read(), false);
         await last();
         assert.equal(read(), true);
     }
+    // On a first visit, what's still to come of what was kept is no news, though it's waited for no more.
+    await again(transport, adapter, 9);
+    await chats();
+    await schedules({ result: 'listed', schedules: [daily] });
+    await files();
+    await posts();
+    transport.late();
+    assert.equal(read(), true);
+    adapter.happenings.shown();
+    transport.deliver(said(4, 30));
+    assert.equal(adapter.happenings.waiting(), false);
+    transport.deliver(said(9, 31));
+    adapter.happenings.shown();
+    assert.equal(adapter.happenings.waiting(), false);
+    transport.deliver(said(10, 32));
+    assert.equal(adapter.happenings.waiting(), true);
 });
 test('Hatchling’s own word has what waits on the Memory page read again, though a read is under way', async () => {
     const { transport } = connected();

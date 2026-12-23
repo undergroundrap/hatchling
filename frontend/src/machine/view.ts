@@ -16,12 +16,12 @@ export function statusLine(machine: Machine): string {
             return `Disconnected. ${machine.detail}`;
     }
 }
-/** A section with its heading, its count, and a table or an empty state. */
+/** A section with its heading, its count, and a table or an empty state. The heading takes the keyboard from a table that empties. */
 function section(id: string, title: string, count: number, empty: string, head: string[], rows: HTMLElement[][]): HTMLElement {
     const body = rows.length === 0
         ? h('p', { className: 'machine-empty' }, empty)
-        : h('div', { id: `${id}-table`, className: 'machine-table-wrap', role: 'region', tabindex: 0, 'aria-labelledby': `${id}-title`, 'data-scroll': id }, h('table', { className: 'machine-table', 'aria-labelledby': `${id}-title` }, h('thead', {}, h('tr', {}, ...head.map(label => h('th', { scope: 'col' }, label)))), h('tbody', {}, ...rows.map(cells => h('tr', {}, ...cells)))));
-    return h('section', { className: 'machine-section', 'aria-labelledby': `${id}-title` }, h('h2', { id: `${id}-title` }, title, ' ', h('span', { className: 'machine-count' }, String(count))), body);
+        : h('div', { id: `${id}-table`, className: 'machine-table-wrap', role: 'region', tabindex: 0, 'aria-labelledby': `${id}-title`, 'data-scroll': id, 'data-focus-next': `${id}-title` }, h('table', { className: 'machine-table', 'aria-labelledby': `${id}-title` }, h('thead', {}, h('tr', {}, ...head.map(label => h('th', { scope: 'col' }, label)))), h('tbody', {}, ...rows.map(cells => h('tr', {}, ...cells)))));
+    return h('section', { className: 'machine-section', 'aria-labelledby': `${id}-title` }, h('h2', { id: `${id}-title`, tabindex: -1 }, title, ' ', h('span', { className: 'machine-count' }, String(count))), body);
 }
 const cell = (text: string, className?: string): HTMLElement => h('td', className === undefined ? {} : { className }, text);
 /** The view of `machine`. */
@@ -40,7 +40,7 @@ export function machineView(machine: Machine): HTMLElement {
 }
 /** The page shown when it was opened without an operator token. */
 export function withoutToken(): HTMLElement {
-    return h('main', { className: 'machine', id: 'main' }, h('header', { className: 'machine-header' }, h('h1', {}, 'Machine')), h('p', { className: 'machine-empty' }, 'Open the Machine view from the address hatchling-host printed: it carries the operator token this page needs.'));
+    return h('main', { className: 'machine', id: 'main' }, h('header', { className: 'machine-header' }, h('h1', {}, 'Machine')), h('p', { className: 'machine-empty' }, 'Open the Machine view at the address that `hatchling-host url machine` prints: it carries the operator token this page needs.'));
 }
 /** Shows `machine` in `root`, keeping focus and scroll. */
 export function render(root: HTMLElement, machine: Machine): void {

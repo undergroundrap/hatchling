@@ -39,8 +39,13 @@ export interface NextRun {
     readonly at: number;
     /** The time it was planned for before that: none where its timing doesn't say. */
     readonly before: number | null;
-    /** When Hatchling was asked. */
+    /** What time it is: by Hatchling's clock where that's known, or else by this device's (`byDevice`), which may be wrong. */
+    readonly now: number;
+    readonly byDevice: boolean;
+    /** When Hatchling was asked, by the same clock. */
     readonly readAt: number;
+    /** That it surely was no earlier than this, by the times Hatchling itself gave: without any, it's before all else. */
+    readonly heardAt: number;
     /** Whether it runs only once: Hatchling still gives that time while it runs, so past it, it may be running. */
     readonly once: boolean;
 }
