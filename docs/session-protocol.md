@@ -62,13 +62,13 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
-| Schedule | `ScheduleOp` | `ScheduleResult` | v7; `Propose` v19, `KeepRunning` v45 |
+| Schedule | `ScheduleOp` | `ScheduleResult` | v7; `Propose` v19, `KeepRunning` v45, `ListHeldHooks` v46 |
 | Hook | `HookOp` | `HookResult` | v8 |
 | Artifact | `ArtifactOp` | `ArtifactResult` | v9 |
 | Space | `SpaceOp` | `SpaceResult` | v10 |
 | Subagent | `SubagentOp` | `SubagentResult` | v10 |
 | Web | `WebOp` | `WebResult` | v14 |
-| Browser | `BrowserOp` | `BrowserResult` | v15; `SignIn` v16; `Code` v17 |
+| Browser | `BrowserOp` | `BrowserResult` | v15; `SignIn` v16; `Code` v17; the failure `OutOfMemory` v46 |
 | Suggest | `SuggestOp` | `SuggestResult` | v20; `needs`, `from` v27 |
 | Room | `RoomOp` | `RoomResult` | v21; `Read` v22; `Search` v25; `Write`, `Edit` v26 |
 | Chat | `ChatOp` | `ChatResult` | v24 |
@@ -225,7 +225,9 @@ session holds.
     be acted on through (`PageSnapshot`), the page's words; and the sites
     the session doesn't hold that the browser was refused;
   - `Waiting`, `Denied`, `Expired`, `Unasked`: as for `WebResult`;
-  - `Failed { failure }`: the browser couldn't do it (`BrowserFailure`);
+  - `Failed { failure }`: the browser couldn't do it (`BrowserFailure`),
+    `OutOfMemory` when the kernel stopped something in its cell for want of
+    memory;
   - `Refused { reason }`: refused before the browser: the URL, the
     operator's refusal of the site, typed text holding a secret, or a
     browser that couldn't start;
@@ -328,7 +330,13 @@ session holds.
     input. The broker waits `wait_secs` for it to end (10 when none is
     named, never more than 60), and it may run for `limit_secs` (the
     Room's 120 when none is named, never more than 600) before it is
-    stopped.
+    stopped. With as many commands running as the Room runs at once, it
+    waits for a place first, in the same `wait_secs`; `limit_secs` counts
+    from when it has one. With no place by then, or with too many waiting
+    already, it comes back as `Failed` with no `job`: nothing was started.
+    A frame sent before a `Run` is answered ends its wait, as hanging up
+    does: a command still without a place never starts. The frame is read
+    next, after the `Run` is answered.
   - `Job { job, wait_secs? }`: ask how a command this session ran is,
     waiting as a run does.
   - `Stop { job }`: stop one: everything it started is ended.
@@ -869,6 +877,10 @@ same commit.
 - **No grant names the vault.** `HATCHLING_VAULT_GRANTS` is refused at startup, as an API grant of `vault:…` is, and no schedule, space or subagent can be given one. A schedule stored with one before keeps its other grants and fires without it, as with any grant the operator no longer gives.
 - **Only a browser cell gets a vault channel,** to have its sign-ins typed for it. The spawner names it with its cell, uid and profile, and nothing else; anything a cell sends on it ends it.
 - **Secrets still reach the outside the same ways:** an egress destination's secret is added by the proxy, a channel account's by the broker, a sign-in's by the keeper. No cell is given any.
+- **A page lost for want of memory says so** (#1352): `BrowserFailure::OutOfMemory` (`out_of_memory`), in place of whichever failure the cell's controller gave, when the kernel has counted a program killed for memory in the browser's cell since it last showed its page, or was last told to open one. The broker decides it by that count alone, never by what the cell's controller says. It's the count of the browser cell's own group, so another cell's program stopped meanwhile says nothing of this one. A browser that's gone whole takes its group with it: only then is the count for every cell read, so another cell's program stopped in the same time could be taken for it. The run is told that the page may have been lost, that a click or what it typed or sent may have gone through all the same, so it's to read the page again and check before doing it again, and that a page that's gone will probably end the same way.
+- **The owner's app can list the hooks on hold** (#1293): `ScheduleOp::ListHeldHooks` (`{"op":"list-held-hooks"}`), answered `ScheduleResult::HeldHooks`, each with its id and event and never its task. When some can't be read, those that can are listed, the last page still names a `next`, and asking for that is `ScheduleError`. It's the owner's alone, as `list-parked` is: a cell's session is refused it (`denied`).
+- **What's on hold is let go by the owner alone:** a cell's cancel of a schedule or a hook that's on hold is refused (`denied`), and it stays as it is. The owner's app cancels either with `ScheduleOp::Cancel`, a hook by its `hk-` id, also one whose record can't be read.
+- **A listing can say what it leaves out:** `ScheduleSummary` gains `grants_not_shown`, how many of a schedule's grants the owner's app isn't shown, as it doesn't hold them. It's left out when it's 0, and a cell is never sent another number: a schedule it can't see whole isn't in its list.
 
 ## v45 — Schedules that keep running while the owner is away
 

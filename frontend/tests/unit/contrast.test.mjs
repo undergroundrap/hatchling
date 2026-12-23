@@ -23,3 +23,6 @@ for (const [mode, palette] of [['dark', dark], ['light', light]])
             assert.ok(ratio >= 4.5, `${mode} ${foreground} / ${background}: ${ratio.toFixed(2)}:1`);
         }
     });
+test('a quote in the owner’s own message is in that bubble’s own text colour, not the page’s muted one', () => {
+    assert.match(readFileSync('src/styles/reliability.css', 'utf8'), /^\.user-bubble \.markdown blockquote \{ color: inherit; /mu);
+});

@@ -20,9 +20,12 @@ export type Segment = {
  * hyphen, tag characters), every code point Unicode says to draw as nothing
  * where it isn't supported (variation selectors, the Hangul fillers, the
  * combining grapheme joiner, unassigned ones a browser draws as nothing),
- * and control characters but tab and line breaks.
+ * control characters but tab and line breaks, and the characters drawn as an
+ * empty space that Unicode doesn't call one, which no property lists: the
+ * blank Braille pattern, the null notehead, the blank hieroglyphs and the
+ * Khitan filler.
  */
-const HIDDEN = /\p{Cf}|\p{Default_Ignorable_Code_Point}|[^\P{Cc}\t\n\r]/u;
+const HIDDEN = /\p{Cf}|\p{Default_Ignorable_Code_Point}|[^\P{Cc}\t\n\r]|[\u2800\u{1D159}\u{13441}\u{13442}\u{16FE4}]/u;
 /** `U+` and the code point of `character`, in hex. */
 function codePoint(character: string): string {
     return `U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`;

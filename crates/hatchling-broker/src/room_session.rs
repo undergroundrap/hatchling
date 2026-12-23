@@ -7,12 +7,20 @@
 //! a session is decided in two places.
 //!
 //! A command in the Room is a job, named by whoever asks for it. Only so
-//! many run at once. A job has a limit: still running then, it is stopped,
-//! which kills every process in its group. Its caller waits for it only so
-//! long, and is then told it is running; whoever asks by its name later is
-//! told how it is, or how it came out. What is known of a job that is over
-//! is kept in a ledger that outlives the session, so a name the spawner
-//! knows is never run twice.
+//! many run at once. One asked for when every place is taken waits in line
+//! for the next, first come first served, for as long as its caller waits:
+//! a place is often free in seconds, and a caller turned away would go on
+//! without what the job was for. One that gets none in that time never
+//! starts, and its caller is told how many run and how many of them are
+//! its own run's, never whose the others are.
+//!
+//! A job has a limit, counted from when it has a place, or from the ask
+//! where one was free: still running then, it is stopped, which kills
+//! every process in its group. Its caller waits for it only so long, and
+//! is then told it is running; whoever asks by its name later is told how
+//! it is, or how it came out. What is known
+//! of a job that is over is kept in a ledger that outlives the session, so
+//! a name the spawner knows is never run twice.
 //!
 //! The supervisor in the Room is asked one thing at a time and must answer
 //! it; the one thing it says unasked is that a job has ended. Anything
@@ -33,8 +41,12 @@
 //! stopped and confirmed gone, its cgroup is drained and its image mapping
 //! closed. Until that has worked the thread keeps the Room's disk claimed
 //! and refuses new work. A job still running when its session ends is
-//! lost with it, and is said to be.
+//! lost with it, and is said to be. One the supervisor was never given,
+//! in line or just out of it, goes on to the next session when this one
+//! only reached its time limit: it is asked for again there, in what is
+//! left of its caller's wait.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
 use std::io::{self, Read as _, Write as _};
@@ -53,11 +65,16 @@ use hatchling_core::room::{
 
 use crate::room_disk::{InboxAnswer, InboxOp, RoomDiskOp, RoomDiskStatus};
 use crate::room_job::{
-    Checked, RoomJob, RoomJobAnswer, RoomJobState, RoomJobStopped, RoomRun, not_started,
+    Checked, RoomJob, RoomJobAnswer, RoomJobState, RoomJobStopped, RoomRun, not_started, of_run,
 };
 use crate::room_launch::Session;
 
-const FULL: &str = "the Room is running as many jobs as it may";
+/// Why a job got no place: its caller's wait ran out first.
+const NONE_FREE: &str = "no place came free in time";
+/// Why a job got no place: the line for one is full.
+const LINE_FULL: &str = "as many as may wait for a place already do";
+/// What whoever waited for a job is told when it is stopped in line.
+const UNPLACED: &str = "the job was stopped before it had a place";
 pub(crate) const NO_JOB: &str = "there is no Room job by that name";
 const NOT_OVER: &str =
     "the job is still running: what it has written so far is in its file in the Room";
@@ -66,7 +83,7 @@ const EXPIRED: &str = "the job's limit passed before the Room could start it";
 const UNREADY: &str = "the Room supervisor did not become ready in time";
 const CAPPED: &str = "the Room session reached its time limit";
 const IDLE: &str = "the Room session was idle";
-const REQUESTER_GONE: &str = "the broker ended the Room request";
+pub(crate) const REQUESTER_GONE: &str = "the broker ended the Room request";
 const LAUNCHER_ENDED: &str = "the Room's first process ended";
 const OUT_OF_TURN: &str = "the Room supervisor spoke out of turn";
 pub(crate) const CLOSED: &str = "the Room supervisor closed";
@@ -123,6 +140,12 @@ const ATTEMPTS: usize = 4;
 /// How many jobs that are over the spawner remembers. The oldest goes
 /// when another is over, and its name is free again.
 const LEDGER_MAX: usize = 64;
+
+/// How many jobs may wait for a place at once. Each holds its input, a
+/// connection and a thread of the spawner's, so the line has an end. Four
+/// for each place: one behind those would seldom have its turn in the time
+/// a caller waits.
+const LINE_MAX: usize = 16;
 
 /// What asking about a job comes to.
 pub(crate) type JobReply = Result<RoomJobAnswer, String>;
@@ -463,6 +486,26 @@ fn told(job: &JobId, state: RoomJobState, started: bool) -> RoomJobAnswer {
     }
 }
 
+/// What the caller of a job that got no place is told, for `why`, when
+/// `own` of those running are its own run's. The others are another run's
+/// business: only how many run is said. Waiting longer is spoken of only
+/// where the caller could have: `longer`.
+fn no_place(why: &str, own: usize, longer: bool) -> String {
+    let next = match own {
+        0 if longer => {
+            String::from("None of those running is yours: ask again later, or wait longer")
+        }
+        0 => String::from("None of those running is yours: ask again later"),
+        1 => String::from(
+            "1 of those running is yours: wait for it to end or stop it, or ask again later",
+        ),
+        many => format!(
+            "{many} of those running are yours: wait for one to end or stop one, or ask again later"
+        ),
+    };
+    format!("the Room runs {RUNNING_MAX} programs at once, and {why}. {next}")
+}
+
 /// A length of time in whole milliseconds.
 fn millis(time: Duration) -> u64 {
     u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
@@ -470,12 +513,14 @@ fn millis(time: Duration) -> u64 {
 
 /// What a connection asks of the session's thread.
 pub(crate) enum Message {
-    /// Run this job, for the connection at `requester`.
+    /// Run this job, for the connection at `requester`: asked of this
+    /// session at `asked`, by a caller that waits `until`.
     Run {
         run: Box<RoomRun>,
         checked: Checked,
         requester: UnixStream,
-        received: Instant,
+        asked: Instant,
+        until: Instant,
         reply: Sender<JobReply>,
     },
     /// Say how this job is, waiting up to `wait` for it to end.
@@ -687,13 +732,23 @@ struct Landed {
     wanted: usize,
 }
 
-/// A job the session has in hand.
+/// A job waiting for a place.
+struct Queued {
+    job: JobId,
+    argv: Vec<String>,
+    dir: String,
+    stdin: Vec<u8>,
+    /// How long it may run, once it has a place.
+    limit: Duration,
+}
+
+/// A job that has a place, or had one and is having its output fetched.
 struct Flight {
     argv: Vec<String>,
     dir: String,
     stdin: Vec<u8>,
-    /// When it was asked for.
-    asked: Instant,
+    /// When it had its place: as it was asked for, unless it waited.
+    placed: Instant,
     /// When it is stopped if it is still running.
     limit: Instant,
     /// Its start has gone to the supervisor.
@@ -710,10 +765,13 @@ struct Waiter {
     job: JobId,
     requester: UnixStream,
     reply: Sender<JobReply>,
-    /// When it is told the job is running, if it still is.
+    /// When it is told the job is running, if it still is, or that it
+    /// got no place, if it still waits for one.
     until: Instant,
     /// Whether its ask is what started the job.
     started: bool,
+    /// Whether an agent that asked for the job could have waited longer.
+    longer: bool,
 }
 
 /// A connection waiting for a page of a file.
@@ -759,6 +817,10 @@ struct Lister {
 enum Owed {
     /// How a job came out, or why it isn't known.
     Job(Sender<JobReply>, JobReply),
+    /// Nothing: a job the supervisor was never given is asked for again,
+    /// of the next session, by whoever finds this let go
+    /// ([`Sessions::ask_or_start`]).
+    Again(Sender<JobReply>),
     /// Why there is no page.
     Page(Sender<PageReply>, String),
     /// Why nothing was searched.
@@ -778,6 +840,7 @@ impl Owed {
             Self::Job(reply, answer) => {
                 let _ = reply.send(answer);
             }
+            Self::Again(reply) => drop(reply),
             Self::Page(reply, reason) => {
                 let _ = reply.send(Err(reason));
             }
@@ -799,7 +862,7 @@ impl Owed {
     /// Says instead that nothing can be answered, and why.
     fn refuse(self, reason: &str) {
         match self {
-            Self::Job(reply, _) => {
+            Self::Job(reply, _) | Self::Again(reply) => {
                 let _ = reply.send(Err(reason.to_owned()));
             }
             Self::Page(reply, _) => {
@@ -952,7 +1015,7 @@ fn words() -> &'static BTreeSet<String> {
         use crate::room_job::not_started;
         use hatchling_core::room::NotStarted;
         let fixed = [
-            FULL,
+            UNPLACED,
             NO_JOB,
             NOT_OVER,
             LOST,
@@ -994,9 +1057,13 @@ fn words() -> &'static BTreeSet<String> {
             NotStarted::NoSession,
         ]
         .map(|why| String::from(not_started(why)));
+        let unplaced = [(NONE_FREE, true), (NONE_FREE, false), (LINE_FULL, false)]
+            .into_iter()
+            .flat_map(|(why, longer)| [0, 1, 2].map(|own| no_place(why, own, longer)));
         fixed
             .into_iter()
             .chain(unstarted)
+            .chain(unplaced)
             .chain(
                 WHATS
                     .into_iter()
@@ -1088,7 +1155,12 @@ pub(crate) struct Kept<D, P> {
     inbox: P,
     /// The jobs in hand: running, or ended with output still to fetch.
     flights: BTreeMap<JobId, Flight>,
+    /// The jobs waiting for a place, the first to have one first. Each has
+    /// a waiter: one nobody waits for any more is let go.
+    line: VecDeque<Queued>,
     waiters: Vec<Waiter>,
+    /// Whether a job was asked for by a caller that had gone by then.
+    late: bool,
     /// The connections waiting for a page that hasn't been asked for.
     readers: VecDeque<Reader>,
     /// Who is told of the page the supervisor has been asked for.
@@ -1144,7 +1216,9 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             disk,
             inbox,
             flights: BTreeMap::new(),
+            line: VecDeque::new(),
             waiters: Vec::new(),
+            late: false,
             readers: VecDeque::new(),
             reading: None,
             seekers: VecDeque::new(),
@@ -1168,6 +1242,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// change, a piece of a file or a page of a folder.
     fn wanted(&self) -> bool {
         !self.flights.is_empty()
+            || !self.line.is_empty()
             || !self.readers.is_empty()
             || !self.seekers.is_empty()
             || !self.changers.is_empty()
@@ -1182,9 +1257,13 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
 
     /// Whether the session has anything in hand: a job, a page or a
     /// search still to ask for, or an ask the supervisor hasn't answered.
-    /// Whoever waits, waits for one of them.
+    /// Whoever waits, waits for one of them. A job in line is in hand too:
+    /// its caller is there, and is owed its place more than being told the
+    /// session was idle. It keeps no session for long, as its wait is
+    /// bounded, and the session's time limit holds whatever is in hand.
     fn busy(&self) -> bool {
         !self.flights.is_empty()
+            || !self.line.is_empty()
             || !self.readers.is_empty()
             || !self.seekers.is_empty()
             || !self.changers.is_empty()
@@ -1206,9 +1285,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                     run,
                     checked,
                     requester,
-                    received,
+                    asked,
+                    until,
                     reply,
-                } => self.run(*run, checked, requester, received, reply),
+                } => self.run(*run, checked, requester, asked, until, reply),
                 Message::Job {
                     job,
                     wait,
@@ -1318,14 +1398,21 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         Ok(())
     }
 
-    /// Takes a job to run. A name that is known starts nothing: its
-    /// caller is told of the job that has it.
+    /// Takes a job to run: it has a place if one is free and nothing waits
+    /// for it already, and waits in line otherwise. A name that is known
+    /// starts nothing: its caller is told of the job that has it.
+    ///
+    /// Nor does a caller that has gone start anything. The broker lets go
+    /// of an ask before it asks after its job on another connection, and
+    /// that can be served first: by now it may have been told that there
+    /// is no such job.
     fn run(
         &mut self,
         run: RoomRun,
         checked: Checked,
         requester: UnixStream,
-        received: Instant,
+        asked: Instant,
+        until: Instant,
         reply: Sender<JobReply>,
     ) {
         let RoomRun {
@@ -1335,39 +1422,98 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             let _ = reply.send(Ok(told(&job, state, false)));
             return;
         }
-        let known = self.flights.contains_key(&job);
+        let known = self.flights.contains_key(&job) || self.waits(&job);
         if !known {
-            let running = self
-                .flights
-                .values()
-                .filter(|flight| flight.landed.is_none());
-            if running.count() >= RUNNING_MAX {
-                let _ = reply.send(Err(String::from(FULL)));
+            if !quiet(&requester) {
+                self.late = true;
+                let _ = reply.send(Err(String::from(REQUESTER_GONE)));
                 return;
             }
-            self.flights.insert(
-                job.clone(),
-                Flight {
-                    argv,
-                    dir: checked.dir,
-                    stdin,
-                    asked: received,
-                    limit: received + checked.limit,
-                    sent: false,
-                    started: false,
-                    stopping: None,
-                    landed: None,
-                },
-            );
-            self.asks.push_back(Asking::Start(job.clone()));
+            let queued = Queued {
+                job: job.clone(),
+                argv,
+                dir: checked.dir,
+                stdin,
+                limit: checked.limit,
+            };
+            if self.line.is_empty() && self.taken() < RUNNING_MAX {
+                // Its limit counts from the ask, as its caller's wait does:
+                // one that waits out the limit is told how the job came
+                // out, not that it runs a moment before it is stopped.
+                self.place(queued, asked);
+            } else if self.line.len() < LINE_MAX {
+                self.line.push_back(queued);
+            } else {
+                let _ = reply.send(Err(no_place(LINE_FULL, self.own(&job), false)));
+                return;
+            }
         }
         self.waiters.push(Waiter {
             job,
             requester,
             reply,
-            until: received + checked.wait,
+            until,
             started: !known,
+            longer: checked.wait
+                < Duration::from_secs(u64::from(hatchling_core::ROOM_WAIT_MAX_SECS)),
         });
+    }
+
+    /// How many places are taken: a job that has ended gives its own up,
+    /// though its output is still being fetched.
+    fn taken(&self) -> usize {
+        self.flights
+            .values()
+            .filter(|flight| flight.landed.is_none())
+            .count()
+    }
+
+    /// How many places are taken by jobs of the run `job` is of.
+    fn own(&self, job: &JobId) -> usize {
+        self.flights
+            .iter()
+            .filter(|(other, flight)| flight.landed.is_none() && of_run(other) == of_run(job))
+            .count()
+    }
+
+    /// Whether `job` waits in line for a place.
+    fn waits(&self, job: &JobId) -> bool {
+        self.line.iter().any(|queued| queued.job == *job)
+    }
+
+    /// Gives `queued` a place, `at` which its limit starts to count.
+    fn place(&mut self, queued: Queued, at: Instant) {
+        self.asks.push_back(Asking::Start(queued.job.clone()));
+        self.flights.insert(
+            queued.job,
+            Flight {
+                argv: queued.argv,
+                dir: queued.dir,
+                stdin: queued.stdin,
+                placed: at,
+                limit: at + queued.limit,
+                sent: false,
+                started: false,
+                stopping: None,
+                landed: None,
+            },
+        );
+    }
+
+    /// Gives every free place to whichever job has waited longest for one
+    /// and still has a caller: one may have gone since it was last looked
+    /// for.
+    fn fill(&mut self, now: Instant) {
+        if self.line.is_empty() || self.taken() >= RUNNING_MAX {
+            return;
+        }
+        self.part(|waiter| !quiet(&waiter.requester));
+        for _ in self.taken()..RUNNING_MAX {
+            let Some(next) = self.line.pop_front() else {
+                return;
+            };
+            self.place(next, now);
+        }
     }
 
     /// Has a connection wait to be told of `job`: at once, if it is over
@@ -1381,13 +1527,14 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     ) {
         if let Some(state) = self.over(&job) {
             let _ = reply.send(Ok(told(&job, state, false)));
-        } else if self.flights.contains_key(&job) {
+        } else if self.flights.contains_key(&job) || self.waits(&job) {
             self.waiters.push(Waiter {
                 job,
                 requester,
                 reply,
                 until,
                 started: false,
+                longer: false,
             });
         } else {
             let _ = reply.send(Err(String::from(NO_JOB)));
@@ -1395,8 +1542,13 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     }
 
     /// Stops `job` if it is running: its process group is killed. One
-    /// that was never sent to the supervisor is let go instead.
+    /// that was never sent to the supervisor is let go instead, one that
+    /// waits in line among them.
     fn stop(&mut self, job: &JobId, why: RoomJobStopped, now: Instant) {
+        if self.waits(job) {
+            self.unstarted(job, UNPLACED);
+            return;
+        }
         let Some(flight) = self.flights.get_mut(job) else {
             return;
         };
@@ -1415,6 +1567,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// whoever waited for it hears why.
     fn unstarted(&mut self, job: &JobId, reason: &str) {
         self.flights.remove(job);
+        self.line.retain(|queued| queued.job != *job);
         self.asks
             .retain(|asking| !matches!(asking, Asking::Start(id) if id == job));
         let (theirs, others) = std::mem::take(&mut self.waiters)
@@ -1440,16 +1593,18 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     }
 
     /// Lets go of every job that nobody waits for any more and that
-    /// hasn't been sent to the supervisor: nothing is started for a
-    /// caller that has gone.
+    /// hasn't been sent to the supervisor, in line or not: nothing is
+    /// started for a caller that has gone.
     fn unwanted(&mut self) {
-        let unwanted: Vec<JobId> = self
+        let unsent = self
             .flights
             .iter()
-            .filter(|(job, flight)| {
-                !flight.sent && !self.waiters.iter().any(|waiter| waiter.job == **job)
-            })
-            .map(|(job, _)| job.clone())
+            .filter(|(_, flight)| !flight.sent)
+            .map(|(job, _)| job);
+        let unwanted: Vec<JobId> = unsent
+            .chain(self.line.iter().map(|queued| &queued.job))
+            .filter(|job| !self.waiters.iter().any(|waiter| waiter.job == **job))
+            .cloned()
             .collect();
         for job in unwanted {
             self.unstarted(&job, REQUESTER_GONE);
@@ -1718,7 +1873,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
 
     /// Does what is due at `now`: a job at its limit is stopped, and a
     /// caller that has waited as long as it said is told its job is
-    /// running. `Err` is why the session ends.
+    /// running, or got no place. `Err` is why the session ends.
     fn expire(&mut self, clock: &Clock, now: Instant) -> Result<(), String> {
         let (at, due) = clock.due(&self.limits, self.busy());
         if at <= now {
@@ -1764,7 +1919,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             }
         }
         for waiter in &self.waiters {
-            if self.runs(&waiter.job) {
+            if self.runs(&waiter.job) || self.waits(&waiter.job) {
                 next = next.min(waiter.until);
             }
         }
@@ -1784,21 +1939,29 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     }
 
     /// Tells every caller that has waited as long as it said that its
-    /// job is running, where it is.
+    /// job is running, where it is, or that it got no place, where it is
+    /// still in line. Such a job is let go: it never starts. While a place
+    /// is free nobody is told there was none: the line moves up first.
     fn waited(&mut self, now: Instant) {
+        let full = self.taken() >= RUNNING_MAX;
         let (waited, waiting): (Vec<Waiter>, Vec<Waiter>) = std::mem::take(&mut self.waiters)
             .into_iter()
-            .partition(|waiter| waiter.until <= now && self.runs(&waiter.job));
+            .partition(|waiter| {
+                waiter.until <= now && (self.runs(&waiter.job) || (full && self.waits(&waiter.job)))
+            });
         self.waiters = waiting;
         for waiter in waited {
-            if let Some(flight) = self.flights.get(&waiter.job) {
-                let ran_ms = millis(now.saturating_duration_since(flight.asked));
-                let state = RoomJobState::Running { ran_ms };
-                let _ = waiter
-                    .reply
-                    .send(Ok(told(&waiter.job, state, waiter.started)));
-            }
+            let answer = match self.flights.get(&waiter.job) {
+                Some(flight) => {
+                    let ran_ms = millis(now.saturating_duration_since(flight.placed));
+                    let state = RoomJobState::Running { ran_ms };
+                    Ok(told(&waiter.job, state, waiter.started))
+                }
+                None => Err(no_place(NONE_FREE, self.own(&waiter.job), waiter.longer)),
+            };
+            let _ = waiter.reply.send(answer);
         }
+        self.unwanted();
     }
 
     /// Keeps the launched Room until it must end, and says why it must.
@@ -1822,6 +1985,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             let now = Instant::now();
             let busy = self.busy();
             self.expire(&clock, now)?;
+            self.fill(now);
             if let Some(known) = &clock.ready {
                 for probe in self.probes.drain(..) {
                     let _ = probe.send(Ok(()));
@@ -2074,7 +2238,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             state: RoomJobState::Ended {
                 how,
                 stopped: flight.stopping.map(|(_, why)| why),
-                ran_ms: millis(now.saturating_duration_since(flight.asked)),
+                ran_ms: millis(now.saturating_duration_since(flight.placed)),
                 stdout,
                 stderr,
             },
@@ -2263,6 +2427,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             }
             while let Ok(message) = self.seat.inbox.try_recv() {
                 match message {
+                    // The caller this Room was wanted for had gone, and
+                    // this one came since: that is no reason to refuse it.
+                    // Let go unanswered, its run is asked for again.
+                    Message::Run { .. } if reason == REQUESTER_GONE => {}
                     Message::Run { reply, .. } => {
                         let _ = reply.send(Err(reason.clone()));
                     }
@@ -2303,7 +2471,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
     fn begin(&mut self) -> Result<(), String> {
         self.intake()?;
         // Nothing is launched for callers that have all gone.
-        let asked = self.wanted();
+        let asked = self.wanted() || self.late;
         self.part(|waiter| !quiet(&waiter.requester));
         self.unread();
         self.unsought();
@@ -2323,15 +2491,28 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
         };
         tracing::info!(%reason, "the Room session ended");
         // Every job the supervisor was given is lost with the Room. One
-        // it was never given didn't start: its name stays free.
+        // it was never given didn't start, one in line among them: its
+        // name stays free.
         self.asks.clear();
+        let line = std::mem::take(&mut self.line);
+        let mut ungiven: Vec<JobId> = line.into_iter().map(|queued| queued.job).collect();
         self.asked = None;
         for (job, flight) in std::mem::take(&mut self.flights) {
             if flight.sent {
                 opened(&self.ledger).put(job, Over::lost(&reason));
+            } else {
+                ungiven.push(job);
             }
         }
         for waiter in std::mem::take(&mut self.waiters) {
+            // A session that only reached its time limit says nothing
+            // against the next one. What the supervisor was never given,
+            // in line or with a place, is asked for again there, in the
+            // wait it has left: it can't run twice.
+            if reason == CAPPED && waiter.started && ungiven.contains(&waiter.job) {
+                self.owed.push(Owed::Again(waiter.reply));
+                continue;
+            }
             let answer = self.over(&waiter.job).map_or_else(
                 || Err(reason.clone()),
                 |state| Ok(told(&waiter.job, state, waiter.started)),
@@ -2505,17 +2686,25 @@ impl Sessions {
     }
 
     /// Runs `run` in the kept Room for the connection at `requester`,
-    /// starting a session when there is none. A name the spawner knows
-    /// starts nothing.
+    /// starting a session when there is none. With every place taken it
+    /// waits in line for one, for as long as `run` says its caller waits.
+    /// Still without a start when that session reaches its time limit, it
+    /// is asked for again of the next, in the wait it has left. A name the
+    /// spawner knows starts nothing.
     pub(crate) fn run(&self, run: &RoomRun, requester: &UnixStream) -> JobReply {
         let checked = crate::room_job::check(run)?;
         let received = Instant::now();
+        let until = received + checked.wait;
+        // Asked again, of the session after, it is asked then: its limit
+        // doesn't count what it waited in the one before.
+        let first = Cell::new(Some(received));
         let message = |reply: Sender<JobReply>| -> Result<Message, String> {
             Ok(Message::Run {
                 run: Box::new(run.clone()),
                 checked: checked.clone(),
                 requester: requester.try_clone().map_err(|error| error.to_string())?,
-                received,
+                asked: first.take().unwrap_or_else(Instant::now),
+                until,
                 reply,
             })
         };

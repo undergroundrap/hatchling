@@ -24,6 +24,8 @@ export interface CallPort {
     /** Whether a call may be made in `chatId`: the main chat alone. */
     takes(chatId: string): boolean;
     current(): CallView;
+    /** How loud it is now, from 0 to 1: what's read out while it speaks, what the microphone hears while it listens, and otherwise nothing. */
+    level(): number;
     /** Asks for the microphone, then starts a call, unless one is on. */
     start(): void;
     /** Muted, the microphone is let go of, and the agent hears silence. */
@@ -53,6 +55,8 @@ export interface CallSound {
     play(samples: Int16Array): void;
     /** Plays nothing more of what it was given. */
     hush(): void;
+    /** How loud what plays now is, or what the microphone hears, from 0 to 1. Measured as it's asked, and kept nowhere. */
+    level(of: 'played' | 'heard'): number;
     /** Closes both. The microphone is let go of. */
     close(): void;
 }

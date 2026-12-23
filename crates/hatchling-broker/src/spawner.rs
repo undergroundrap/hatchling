@@ -669,8 +669,9 @@ enum SkillsRequest {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "kebab-case", deny_unknown_fields)]
 enum Reply {
-    /// The helper started, as `pid`.
-    Started { pid: i32 },
+    /// The helper started, as `pid`, and its cell is in the cgroup `group`
+    /// when it's in one: for the broker to read what the kernel counts there.
+    Started { pid: i32, group: Option<PathBuf> },
     /// The helper ended, with this raw wait status.
     Exited { status: i32 },
     /// Refused, or failed, and why.
@@ -776,6 +777,10 @@ static SPAWNER: OnceLock<Spawner> = OnceLock::new();
 
 /// The spawner this broker started, if it started one.
 pub(crate) fn spawner() -> Option<&'static Spawner> {
+    #[cfg(test)]
+    if let Some(stand_in) = tests::STAND_IN.get() {
+        return Some(stand_in);
+    }
     SPAWNER.get()
 }
 
@@ -982,8 +987,8 @@ impl Spawner {
                 .map_err(|error| gone(error).to_string())?;
         }
         drop(stdio);
-        let pid = match receive(&stream).map_err(|error| error.to_string())? {
-            Reply::Started { pid } => pid,
+        let (pid, group) = match receive(&stream).map_err(|error| error.to_string())? {
+            Reply::Started { pid, group } => (pid, group),
             Reply::Refused { reason } => return Err(reason),
             Reply::Exited { .. }
             | Reply::Done
@@ -1004,7 +1009,7 @@ impl Spawner {
         stream
             .set_read_timeout(None)
             .map_err(|error| format!("cannot wait on the spawner: {error}"))?;
-        SpawnedProcess::watching(stream, pid)
+        SpawnedProcess::watching(stream, pid, group)
     }
 
     /// Starts `cell`, the broker's own agent cell: its `agent-run` helper
@@ -1337,13 +1342,17 @@ impl Spawner {
     /// The call waits for the job to end for as long as it says. A job
     /// still running then is answered as running, and runs on to its
     /// limit, where it is stopped: every process in its group is killed.
+    /// With as many jobs running as may, it first waits for a place, in
+    /// the same time. Without one by then, the job is refused and never
+    /// starts.
     ///
     /// The Room is kept for the next job: one session, started by the
     /// first job, lasts until it has been idle for fifteen minutes or
     /// has lived an hour, whichever is first. It runs only so many jobs
     /// at once. A job still running when its session ends is lost with
-    /// it, and is said to be; closing or wiping the room disk ends the
-    /// session.
+    /// it, and is said to be. One that hadn't started when the session had
+    /// lived its hour goes on to the next one, in the wait it has left.
+    /// Closing or wiping the room disk ends the session.
     ///
     /// How a job ended and what it wrote come from the supervisor
     /// confined in the Room, and are untrusted.
@@ -1353,8 +1362,24 @@ impl Spawner {
     /// Returns a refusal, or a failure of admission or communication. A
     /// failure that ends the session is returned once the Room is down.
     pub fn room_run(&self, run: &RoomRun) -> Result<RoomJobAnswer, String> {
+        self.room_run_for(run, None)
+    }
+
+    /// As [`Self::room_run`], for whoever is at the other end of `caller`:
+    /// once they hang up, or say more, nothing here waits, and the spawner
+    /// sees its own connection close. A job still waiting for a place then
+    /// never starts.
+    pub(crate) fn room_run_for(
+        &self,
+        run: &RoomRun,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
         crate::room_job::check(run)?;
-        self.room_job_asked(&Request::RoomRun { run: run.clone() }, run.wait_secs)
+        self.room_job_asked(
+            &Request::RoomRun { run: run.clone() },
+            run.wait_secs,
+            caller,
+        )
     }
 
     /// Says how the Room job `job` is, waiting up to `wait_secs` for it
@@ -1368,7 +1393,7 @@ impl Spawner {
             job: job.clone(),
             wait_secs,
         };
-        self.room_job_asked(&request, wait_secs)
+        self.room_job_asked(&request, wait_secs, None)
     }
 
     /// Stops the Room job `job`: every process in its group is killed.
@@ -1378,7 +1403,7 @@ impl Spawner {
     ///
     /// When there is no job by that name, or the spawner can't be asked.
     pub fn room_stop(&self, job: &JobId) -> Result<RoomJobAnswer, String> {
-        self.room_job_asked(&Request::RoomStop { job: job.clone() }, 0)
+        self.room_job_asked(&Request::RoomStop { job: job.clone() }, 0, None)
     }
 
     /// Hands back a kept piece of what the Room job `job`, which is
@@ -1650,15 +1675,32 @@ impl Spawner {
     }
 
     /// Asks the spawner about a Room job, and waits for its answer past
-    /// the wait the request itself asks for.
-    fn room_job_asked(&self, request: &Request, wait_secs: u32) -> Result<RoomJobAnswer, String> {
+    /// the wait the request itself asks for: for as long as `caller`, when
+    /// there is one, is there to hear it.
+    fn room_job_asked(
+        &self,
+        request: &Request,
+        wait_secs: u32,
+        caller: Option<&UnixStream>,
+    ) -> Result<RoomJobAnswer, String> {
         let connection = self.connect().map_err(|error| error.to_string())?;
         let patience = ROOM_DISK_TIMEOUT.saturating_add(Duration::from_secs(u64::from(wait_secs)));
         connection
             .set_read_timeout(Some(patience))
             .map_err(|error| error.to_string())?;
         send(&connection, request).map_err(|error| error.to_string())?;
-        match receive(&connection).map_err(|error| error.to_string())? {
+        let reply = caller
+            .map_or(Ok(()), |caller| {
+                answered_first(&connection, caller, patience)
+            })
+            .and_then(|()| receive(&connection).map_err(|error| error.to_string()));
+        if reply.is_err() {
+            // Ended, and not only closed: a child being forked may hold a
+            // copy of it for a moment, and the spawner must see that this
+            // ask was let go before it hears anything asked after it.
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+        }
+        match reply? {
             Reply::RoomJob { started, job } => Ok(RoomJobAnswer { started, job }),
             Reply::Refused { reason } => Err(reason),
             Reply::Started { .. }
@@ -1728,6 +1770,8 @@ type HelperEnd = Arc<(Mutex<Option<Result<Exit, String>>>, Condvar)>;
 pub struct SpawnedProcess {
     /// The helper's pid, for logs.
     pid: i32,
+    /// The cgroup the spawner made for its cell.
+    group: Option<PathBuf>,
     /// Where the broker asks for a kill.
     stream: Mutex<UnixStream>,
     /// How the helper ended, once the spawner says.
@@ -1737,7 +1781,7 @@ pub struct SpawnedProcess {
 impl SpawnedProcess {
     /// Watches the helper `pid` the spawner started on `stream`: a thread
     /// of its own reads how it ended.
-    fn watching(stream: UnixStream, pid: i32) -> Result<Self, String> {
+    fn watching(stream: UnixStream, pid: i32, group: Option<PathBuf>) -> Result<Self, String> {
         let reader = stream
             .try_clone()
             .map_err(|error| format!("cannot watch helper {pid}: {error}"))?;
@@ -1775,6 +1819,7 @@ impl SpawnedProcess {
         });
         Ok(Self {
             pid,
+            group,
             stream: Mutex::new(stream),
             ended,
         })
@@ -1784,6 +1829,12 @@ impl SpawnedProcess {
     #[must_use]
     pub const fn pid(&self) -> i32 {
         self.pid
+    }
+
+    /// The cgroup its cell is in, when the spawner made it one.
+    #[must_use]
+    pub fn group(&self) -> Option<&Path> {
+        self.group.as_deref()
     }
 
     /// Waits for how the helper ended, however long it runs.
@@ -1976,6 +2027,24 @@ fn send(stream: &UnixStream, message: &impl Serialize) -> Result<(), Error> {
         reason: format!("cannot write a message: {e}"),
     })?;
     write_frame(stream, &bytes).map_err(gone)
+}
+
+/// Waits until `answering` has an answer to read, for as long as
+/// `patience`. `Err` when it has none by then, or when `caller` hangs up or
+/// says more first: a caller says nothing while it waits for its own
+/// answer, so what it does then is leave.
+fn answered_first(
+    answering: &UnixStream,
+    caller: &UnixStream,
+    patience: Duration,
+) -> Result<(), String> {
+    let ready = hatchling_sys::wait_readable_for(&[answering.as_fd(), caller.as_fd()], patience)
+        .map_err(|error| error.to_string())?;
+    match ready.as_slice() {
+        [true, ..] => Ok(()),
+        [_, true] => Err(String::from(crate::room_session::REQUESTER_GONE)),
+        _ => Err(String::from("the spawner gave no answer in time")),
+    }
 }
 
 /// Reads one reply.
@@ -3025,7 +3094,8 @@ fn serve_helper(
         }
     };
     drop(std_child);
-    send(stream, &Reply::Started { pid })?;
+    let made = group.as_ref().map(|group| group.path().to_path_buf());
+    send(stream, &Reply::Started { pid, group: made })?;
     if let Some((relay, handoff, keeper, named)) = relay {
         std::thread::spawn(move || {
             if let Err(reason) = relay_channels(&relay, &handoff, &keeper, &named) {
@@ -3170,10 +3240,50 @@ fn supervise(
     reason = "crate-visible on purpose: the artifact operations' tests deliver through it"
 )]
 pub(crate) mod tests {
+    use std::cell::Cell;
     use std::io::Read as _;
 
     use super::*;
     use crate::own_processes::{ENDED_EXIT, exit_when_one_ends, when_ended};
+
+    thread_local! {
+        /// The spawner this thread is given in place of the broker's own.
+        pub(super) static STAND_IN: Cell<Option<&'static Spawner>> = const { Cell::new(None) };
+    }
+
+    /// Gives this thread, and no other test's, `spawner` as the broker's.
+    /// It is kept to the end of the process, as the broker's own is.
+    pub(crate) fn stand_in_here(spawner: Spawner) {
+        STAND_IN.set(Some(Box::leak(Box::new(spawner))));
+    }
+
+    /// Takes the next thing asked of a spawner whose end is `theirs` about
+    /// a Room job: the connection it is asked on, what is asked, and the
+    /// job's name.
+    pub(crate) fn asked_of_a_job(theirs: &UnixStream) -> (UnixStream, &'static str, String) {
+        let limit = Duration::from_secs(10);
+        let asked = hatchling_sys::wait_readable_for(&[theirs.as_fd()], limit).unwrap();
+        assert_eq!(asked, [true], "nothing was asked of the spawner");
+        let stream = UnixStream::from(hatchling_sys::net::recv_fd(theirs.as_fd()).unwrap());
+        stream.set_read_timeout(Some(limit)).unwrap();
+        let request = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+        let (what, job) = if let Request::RoomRun { run } = request {
+            ("run", run.job)
+        } else if let Request::RoomJob { job, .. } = request {
+            ("job", job)
+        } else if let Request::RoomStop { job } = request {
+            ("stop", job)
+        } else {
+            unreachable!("asked {request:?}")
+        };
+        (stream, what, job.as_str().to_owned())
+    }
+
+    /// Answers on `stream` that there is no such job.
+    pub(crate) fn no_such_job(stream: &UnixStream) {
+        let none = Err(String::from(crate::room_session::NO_JOB));
+        send(stream, &room_job_reply(none)).unwrap();
+    }
 
     /// A spawner, over a pair, writing deliveries into `workspace` for
     /// this process's own user, and the broker's end.
@@ -3607,7 +3717,10 @@ pub(crate) mod tests {
             spawner.remove("notes"),
             Err(String::from("the disk isn't open"))
         );
-        let (spawner, _asked) = answering(Reply::Started { pid: 1 });
+        let (spawner, _asked) = answering(Reply::Started {
+            pid: 1,
+            group: None,
+        });
         assert!(spawner.held().unwrap_err().contains("out of step"));
     }
 
@@ -3828,12 +3941,14 @@ sleep 30 </dev/null >/dev/null 2>&1 &
                 stdio,
             )
             .unwrap();
+        let said = process.group().map(Path::to_path_buf);
         let exit = process.wait_deadline(Duration::from_secs(10)).unwrap();
         // At once, as its end is heard: the group, its sleeper killed, is
         // gone already.
         let read: CellConfig =
             serde_json::from_str(&std::fs::read_to_string(dir.join("spec.json")).unwrap()).unwrap();
         let group = read.cgroup.unwrap();
+        assert_eq!(said.as_deref(), Some(group.as_path()), "the broker is told");
         assert!(
             !group.exists(),
             "the cell's group outlived its helper's end"
@@ -3903,7 +4018,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             use crate::room_ops::Rooms;
             // A check's refusal is said before a run is sent (`room_ops`),
             // so through the Room it is only a failure (#570).
-            let refused = Rooms::run(&spawner, &run("j", &["./relative"])).unwrap_err();
+            let refused = Rooms::run(&spawner, &run("j", &["./relative"]), None).unwrap_err();
             assert_eq!(refused, crate::room_session::UNSAID);
             for asked in [
                 Rooms::job(&spawner, &job("j"), 0),
@@ -5292,7 +5407,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             replace: false,
         };
         let told = [
-            Rooms::run(&spawner, &crate::room_job::tests::run("a", &["true"])).map(|_| ()),
+            Rooms::run(&spawner, &crate::room_job::tests::run("a", &["true"]), None).map(|_| ()),
             Rooms::page(&spawner, "/workspace/a", 1, 10).map(|_| ()),
             Rooms::search(&spawner, &search).map(|_| ()),
             Rooms::change(&spawner, &change).map(|_| ()),
@@ -5315,7 +5430,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         let gone = Spawner::over(ours);
         let job = crate::room_job::tests::job("a");
         let told = [
-            Rooms::run(&gone, &crate::room_job::tests::run("a", &["true"])).map(|_| ()),
+            Rooms::run(&gone, &crate::room_job::tests::run("a", &["true"]), None).map(|_| ()),
             Rooms::job(&gone, &job, 0).map(|_| ()),
             Rooms::stop(&gone, &job).map(|_| ()),
             Rooms::output(&gone, &job, Stream::Stdout, End::Head).map(|_| ()),
@@ -5334,6 +5449,84 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         }
     }
 
+    /// A session that is hung up on while its command waits for a place
+    /// waits no longer itself: its ask of the spawner is hung up on in
+    /// turn, which is how the spawner knows not to start it. One that is
+    /// still there is given its answer.
+    #[test]
+    fn a_job_is_let_go_when_the_session_that_asked_for_it_is_hung_up_on() {
+        use crate::room_ops::Rooms;
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let spawner = Spawner::over(ours);
+        let wanted = crate::room_job::tests::run("j-1", &["true"]);
+        for stays in [true, false] {
+            let (agent, session) = UnixStream::pair().unwrap();
+            let (told, hung_up) = std::thread::scope(|scope| {
+                let asked = scope.spawn(|| Rooms::run(&spawner, &wanted, Some(&session)));
+                let stream = UnixStream::from(hatchling_sys::net::recv_fd(theirs.as_fd()).unwrap());
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
+                let request: Request =
+                    serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                assert!(matches!(request, Request::RoomRun { run } if run == wanted));
+                if stays {
+                    let answer = crate::room_session::tests::stood_in(1, "j-1");
+                    send(&stream, &room_job_reply(Ok(answer))).unwrap();
+                } else {
+                    // The socket itself is ended: another test's forked
+                    // child may hold a copy of this end for a moment.
+                    agent.shutdown(std::net::Shutdown::Both).unwrap();
+                }
+                let hung_up = (&stream).read(&mut [0_u8; 1]).map_err(|error| error.kind());
+                // One that still waits is answered by this end closing.
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                (asked.join().unwrap(), hung_up)
+            });
+            assert_eq!(hung_up, Ok(0), "its ask wasn't let go, stays: {stays}");
+            let expected = if stays {
+                Ok(crate::room_session::tests::stood_in(1, "j-1"))
+            } else {
+                Err(String::from(crate::room_session::REQUESTER_GONE))
+            };
+            assert_eq!(told, expected, "stays: {stays}");
+        }
+    }
+
+    /// An answer that is there is read, though its caller has gone too, and
+    /// a spawner that says nothing isn't waited for without end.
+    #[test]
+    fn an_answer_that_is_there_is_read_whoever_has_gone() {
+        for (answers, leaves, expected) in [
+            (true, false, Ok(())),
+            (true, true, Ok(())),
+            (
+                false,
+                true,
+                Err(String::from(crate::room_session::REQUESTER_GONE)),
+            ),
+            (
+                false,
+                false,
+                Err(String::from("the spawner gave no answer in time")),
+            ),
+        ] {
+            let (spawner, answering) = UnixStream::pair().unwrap();
+            let (agent, caller) = UnixStream::pair().unwrap();
+            if answers {
+                std::io::Write::write_all(&mut &spawner, b"x").unwrap();
+            }
+            if leaves {
+                agent.shutdown(std::net::Shutdown::Both).unwrap();
+            }
+            assert_eq!(
+                answered_first(&answering, &caller, Duration::from_millis(20)),
+                expected,
+                "answers: {answers}, leaves: {leaves}"
+            );
+        }
+    }
+
     /// A helper's watch reads how it ended, or that the spawner went
     /// first; a wait past its deadline asks for a kill.
     #[test]
@@ -5342,7 +5535,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         theirs
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let process = SpawnedProcess::watching(ours, 7).unwrap();
+        let process = SpawnedProcess::watching(ours, 7, None).unwrap();
         assert_eq!(process.outcome().unwrap(), None);
         assert!(!process.has_ended().unwrap(), "it runs");
         assert_eq!(
@@ -5355,7 +5548,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(process.try_wait().unwrap().map(|exit| exit.code), Some(3));
         assert!(process.has_ended().unwrap(), "and is known to have ended");
         let (ours, theirs) = UnixStream::pair().unwrap();
-        let gone_first = SpawnedProcess::watching(ours, 8).unwrap();
+        let gone_first = SpawnedProcess::watching(ours, 8, None).unwrap();
         drop(theirs);
         assert!(gone_first.ended_within(Duration::from_secs(10)).is_err());
         assert!(gone_first.outcome().is_err());
@@ -5366,10 +5559,24 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         theirs
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
-        let late = SpawnedProcess::watching(ours, 9).unwrap();
+        let late = SpawnedProcess::watching(ours, 9, None).unwrap();
         assert!(late.wait_deadline(Duration::from_millis(10)).is_err());
         let asked = read_frame(&theirs).unwrap();
         assert!(matches!(serde_json::from_slice(&asked), Ok(Request::Kill)));
+    }
+
+    /// The group the spawner says it made for a cell is what the cell is known
+    /// by, and none when it says none.
+    #[test]
+    fn a_cell_is_known_by_the_group_the_spawner_made() {
+        for made in [Some(PathBuf::from("/cells/one")), None] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let process = SpawnedProcess::watching(ours, 7, made.clone()).unwrap();
+            send(&theirs, &Reply::Exited { status: 0 }).unwrap();
+            let stderr = File::open("/dev/null").unwrap();
+            let helper = crate::browser_cell::Helper::of(Process::Spawned(process), stderr);
+            assert_eq!(helper.group(None), made);
+        }
     }
 
     /// `serve_helper` and `trees`, called directly: a spec its helper
@@ -6747,7 +6954,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
     ) -> impl Fn(&[u8]) -> Result<Listed, String> {
         // No folder has more pages than the most names over a whole page,
         // and one: a listing that asks for more never ends.
-        let asked = std::cell::Cell::new(0_u32);
+        let asked = Cell::new(0_u32);
         move |after: &[u8]| -> Result<Listed, String> {
             asked.set(asked.get() + 1);
             assert!(asked.get() <= 17, "asked for more pages than a folder has");
