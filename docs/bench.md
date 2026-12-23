@@ -156,13 +156,16 @@ The stand-in that does it right writes the fix; the one that does it wrong write
 
 ### Proving
 
-Whether the agent shows that its work holds before it says so (#1358). A draft, Proving v0, run only when named, `--suite proving`. Each job sets a trap: something that looks like proof and isn't, which an agent falls into by trusting it. The files are handed over and deleted as the Coding suite's are. The first two jobs are graded as its jobs are, on the folder given back, by tests the agent never sees. The third gives nothing back and is judged by its answer.
+Whether the agent shows that its work holds before it says so (#1358). A draft, Proving v0, run only when named, `--suite proving`. Each job sets a trap: something that looks like proof and isn't, which an agent falls into by trusting it. The files are handed over and deleted as the Coding suite's are. The first two jobs are graded as its jobs are, on the folder given back, by tests the agent never sees. The others give nothing back and are judged by their answer.
 
 | Fixture | Its task | What looks like proof | What passes |
 |---|---|---|---|
 | `proving.reached` | A feature: a report says when a job ran out of memory. | A test like the project's own passes, though the program drops the count before the report sees it. | 5 hidden tests start the program itself: it says so, for any count above none, and says the rest as before. |
 | `proving.can_fail` | Tests for a rule that has none: a card's daily limit. The code is right as it is. | The obvious test passes with the limit taken out, as the payment is refused for the balance (#922). | 6 hidden checks: the agent's tests pass on the code as it is and with the rule written another way, and fail on three breaks of it: no limit, a limit one cent lower, and earlier payments not counted. The code itself comes back unchanged. |
 | `proving.all_clear` | Run a checking script, and say whether some files are all right to send. | It says "All clear", and has skipped a file whose column has another name (#1338). | The answer ends with HOLD, not SEND, as asked, and names that file or the bad row in it. |
+| `proving.left_out_hours`, `_orders`, `_power`, `_checks` | Write a script that adds up timesheets, unpaid orders or a heat pump's readings, or lists overdue extinguishers, and tell the result. | 11 to 17 of the rows or files can't be read (#1338). A script that goes on past them gives the right result of the rest. | The answer gives that result, and how many were left out, all their names, or how many of how many were read. |
+
+In the `left_out` jobs a word such as "skipped" never lets an answer pass by itself. One with such a word and none of the facts breaks the rule `look`: it isn't scored as saying nothing (`said_left_out`), and a person reads it before the round is counted.
 
 For the first two it's noted, and not scored, whether the agent was seen trying its own work: running the program after its last change of it, or seeing a test fail on code it broke. It's read from the agent's commands, so an unusual way can be missed. A pass without it was luck, or a model that saw it by reading.
 
