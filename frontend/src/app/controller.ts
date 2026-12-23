@@ -49,7 +49,7 @@ import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
-import { fitComposer, renderChat } from '../features/chat/chat.js';
+import { fitComposer, renderChat, writeOn } from '../features/chat/chat.js';
 import { openActivity } from '../features/activity/activity.js';
 import { renderContextPanel } from '../features/context/panel.js';
 import { renderLibrary, createArtifactDialog } from '../features/library/library.js';
@@ -58,6 +58,7 @@ import { renderGoals } from '../features/goals/goals.js';
 import { renderIdeas } from '../features/ideas/ideas.js';
 import { renderFeed } from '../features/feed/feed.js';
 import { renderMemory } from '../features/memory/memory.js';
+import { hasUnsavedNotes } from '../features/memory/note.js';
 import { renderSchedule, renderNotifications } from '../features/schedule/schedule.js';
 import { renderBrowser } from '../features/browser/browser.js';
 import { openSearch } from '../features/search/search.js';
@@ -457,8 +458,8 @@ export class App implements AppContext {
         this.ui.draft = this.ui.draft.trim() ? `${this.ui.draft.trimEnd()}\n${text}` : text;
         this.render();
         const input = document.querySelector<HTMLTextAreaElement>('#message-input');
-        input?.focus();
-        input?.setSelectionRange(input.value.length, input.value.length);
+        if (input)
+            writeOn(input);
     };
     saveComposer = (): void => {
         const exists = this.state.chats.some(chat => chat.id === this.ui.chatId);
@@ -744,7 +745,7 @@ export class App implements AppContext {
     }
     private networkChanged = (): void => { this.delivery.setBrowserOffline(!navigator.onLine); };
     private beforeUnload = (event: BeforeUnloadEvent): void => {
-        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0) {
+        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || hasUnsavedNotes(this)) {
             event.preventDefault();
             event.returnValue = '';
         }

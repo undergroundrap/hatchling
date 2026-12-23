@@ -18,6 +18,8 @@ export const MEMORY_KINDS: readonly {
 ];
 /** One kept memory's details, as the page shows them. */
 export interface MemoryDetail {
+    /** Whether Hatchling recorded how it was kept: one from before it did can't be given a kind on its own. */
+    readonly recorded: boolean;
     /** What kind of thing it is, in the page's words. */
     readonly kind: string | null;
     readonly why: string | null;
@@ -134,6 +136,8 @@ export type MemorySave = {
     /** No answer, or another: nothing is known to be saved. */
     readonly kind: 'failed';
     readonly message: string;
+    /** Hatchling answered, that it couldn't: nothing is still on its way. */
+    readonly answered?: true;
 };
 /** What a save would do, in the page's words: "Keep 1, change 2, forget 1". */
 export function saveSaid(save: {
@@ -198,6 +202,24 @@ export function documentBullets(text: string): readonly DocumentBullet[] {
         const reference = /<!-- m:([a-z]+\/[A-Za-z0-9_-]{1,128}) -->$/u.exec(bullet);
         return { id: reference?.[1] ?? null, words: trimmed(bullet.slice(0, reference?.index)) };
     });
+}
+/** The document `text` without the bullet of the memory `id`: every other line as it was. */
+export function withoutBullet(text: string, id: string): string {
+    const parts: string[][] = [[]];
+    let open = false;
+    for (const line of text.split('\n')) {
+        const starts = /^[-*•] /u.test(line);
+        const goesOn: boolean = open && line.startsWith('  ');
+        if (starts || (open && !goesOn))
+            parts.push([]);
+        open = starts || goesOn;
+        parts.at(-1)?.push(line);
+    }
+    return parts.map(lines => lines.join('\n')).filter(part => !documentBullets(part).some(bullet => bullet.id === id)).join('\n');
+}
+/** The document `text` with a bullet of `words` added at its end, under the heading `kind`: the memory `id`'s, or a new one's when null. */
+export function withBullet(text: string, kind: string, words: string, id: string | null): string {
+    return `${text.trimEnd()}\n\n## ${kind}\n\n- ${words.replaceAll('\n', '\n  ')}${id === null ? '' : ` <!-- m:${id} -->`}\n`;
 }
 /** The memory each bullet of the document is, in order, by its id: null for one that names none. */
 export function bulletIds(text: string): readonly (string | null)[] {
