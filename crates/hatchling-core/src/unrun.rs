@@ -433,6 +433,7 @@ mod tests {
             &["bash", "-c", "cd x && \\\ngit diff"],
             &["bash", "-c", "GIT_PAGER=cat LC_ALL=C git diff"],
             &["bash", "-c", "A_1=2"],
+            &["bash", "-c", "cat \"$1\"", "sh", "a.py"],
             &["bash", "-c", "grep '# a' a.py"],
             &["bash", "-c", "grep '#' a.py"],
             &["awk", "{print $1}", "a.py"],

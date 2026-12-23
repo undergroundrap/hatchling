@@ -52,6 +52,23 @@ class TouchupCases:
         self.page.keyboard.press('Escape')
         expect(self.page.locator('#message-input')).to_be_visible()
 
+    def test_182_message_actions_wait_for_the_pointer_in_a_narrow_chat(self):
+        # The last message's stay, and the keyboard brings them up as the mouse does (#612).
+        self.page.set_viewport_size({'width': 700, 'height': 800})
+        self.scenario('mixed-stream')
+        self.page.mouse.move(2, 2)
+        rows = self.page.locator('.message-row:has(> .message-actions)')
+        shown = "rows => rows.map(row => getComputedStyle(row.querySelector('.message-actions')).opacity)"
+        self.page.wait_for_function("() => { const all = [...document.querySelectorAll('.message-row > .message-actions')].map(one => getComputedStyle(one).opacity); return all.length > 2 && all.at(-1) === '1' && all.slice(0, -1).every(each => each === '0'); }")
+        first = rows.first
+        first.scroll_into_view_if_needed()
+        first.hover()
+        self.page.wait_for_function("() => getComputedStyle(document.querySelector('.message-row > .message-actions')).opacity === '1'")
+        self.page.mouse.move(2, 2)
+        first.locator('.message-actions summary').first.focus()
+        self.page.wait_for_function("() => getComputedStyle(document.querySelector('.message-row > .message-actions')).opacity === '1'")
+        self.assertEqual(rows.evaluate_all(shown)[1], '0')
+
     def test_175_scheduled_card_keeps_its_real_evidence_action(self):
         self.scenario('mixed-stream')
         card = self.page.locator('[data-message-id="mixed-scheduled"] .scheduled-message-card')

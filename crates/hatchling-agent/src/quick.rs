@@ -894,6 +894,7 @@ mod tests {
             ("cd lib && python3 sim.py &> a", None),
             ("python3 lib/sim.py & python3 b.py", None),
             ("bash -x -o pipefail lib/sim.py", None),
+            ("bash --norc lib/sim.py", None),
             ("timeout -s INT 900 python3 lib/sim.py", None),
             ("/usr/bin/env -u N python3 lib/sim.py", None),
             ("cat > a.md <<'END'\n(cd b)\nEND\npython3 lib/sim.py", None),
@@ -950,6 +951,7 @@ mod tests {
             ("cd ~; ./lib/sim.py", None),
             ("cd -; ./lib/sim.py", None),
             ("cd; ./lib/sim.py", None),
+            ("cd; cd workspace; ./lib/sim.py", None),
             // Nor whether it starts.
             ("[ -f a ] || python3 lib/sim.py", None),
             ("make || python3 lib/sim.py", None),
@@ -1015,6 +1017,10 @@ mod tests {
             ("cat > a.py <<EOF\nx\nEOF\npython3 a.py", true),
             ("cat > a.py <<EOF\npython3 sim.py", true),
             ("cat > a.md <<EOF\npython3 sim.py\nEOF", false),
+            ("cat > a.md <<-EOF\n\tpython3 sim.py\n\tEOF", false),
+            ("cat > a.md <<EOF; ls\npython3 sim.py\nEOF", false),
+            ("cat <<EOF; python3 sim.py\nx\nEOF", true),
+            ("cat <<< a\npython3 sim.py\n\nls", true),
             ("python3 -m py_compile sim.py", false),
             ("python3 -m pip install numpy", false),
             ("python3 sim.py --help", false),
@@ -1167,6 +1173,11 @@ mod tests {
         bad();
         quick.changed("sim.py");
         assert!(!long(&quick).unwrap().contains("badly"));
+        // A shell that's given a script runs one program.
+        quick.changed("a.sh");
+        ran(&quick, "bash a.sh", 1, "");
+        let told = self::held(&quick, &shell("bash a.sh"), None).unwrap();
+        assert!(told.contains("`bash a.sh` ended badly"), "{told}");
     }
 
     /// How a program ended is told from its code, what tests counted, whether
@@ -1475,9 +1486,14 @@ mod tests {
     /// A path isn't followed further than Linux would.
     #[test]
     fn a_line_of_many_folders_costs_little() {
-        let line = Line::new(&shell(&"cd aa;./b;".repeat(5000)), None);
-        assert!(line.runs.len() < 1500 && line.several);
-        assert!(line.runs.iter().all(|path| path.len() <= MAX_PATH + 2));
+        // Of the first, one folder's path is as long as may be.
+        for (folder, longest) in [("aa", MAX_PATH), ("aaa", MAX_PATH - 2)] {
+            let each = format!("cd {folder};./b;");
+            let line = Line::new(&shell(&each.repeat(5000)), None);
+            assert!(line.several);
+            let long = line.runs.iter().map(String::len).max();
+            assert_eq!(long, Some(longest + 2), "{folder}");
+        }
     }
 
     /// `try_breaks` that ended well ran the tests on every script as it is. A
