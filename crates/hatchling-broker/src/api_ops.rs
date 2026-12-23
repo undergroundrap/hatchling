@@ -31,7 +31,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hatchling_channel::{ChannelId, LocalHub, MAX_INGRESS_TEXT_BYTES, Message, SenderId};
 use hatchling_channel::{IngressEvent, SinkId};
@@ -221,6 +221,8 @@ pub struct Ops<'a> {
     /// Where a call's cells come from: the broker's own, unless a test gives
     /// them.
     calls: Option<&'static Calls>,
+    /// How long a connection with a call on may send nothing.
+    call_silent: Duration,
 }
 
 impl std::fmt::Debug for Ops<'_> {
@@ -248,6 +250,7 @@ impl<'a> Ops<'a> {
             hub,
             bus,
             calls: None,
+            call_silent: crate::api::CALL_SILENT,
         }
     }
 
@@ -256,6 +259,18 @@ impl<'a> Ops<'a> {
     pub(crate) const fn calling_on(mut self, calls: &'static Calls) -> Self {
         self.calls = Some(calls);
         self
+    }
+
+    /// These, a call over once nothing comes from it for `silent`.
+    #[cfg(test)]
+    pub(crate) const fn calls_silent_for(mut self, silent: Duration) -> Self {
+        self.call_silent = silent;
+        self
+    }
+
+    /// How long a connection with a call on may send nothing.
+    pub(crate) const fn call_silent(&self) -> Duration {
+        self.call_silent
     }
 
     /// The stream replies and sent messages are pushed to.
