@@ -161,8 +161,21 @@ function fit(input: HTMLTextAreaElement): void {
 /** As high as its draft, once it's on the page and can be measured. */
 export function fitComposer(root: HTMLElement): void {
     const input = root.querySelector<HTMLTextAreaElement>('#message-input');
-    if (input?.value)
+    if (input?.value) {
         fit(input);
+        showCaret(input);
+    }
+}
+/** Scrolls the message box to its end when the caret is there: what's written next is in sight. */
+function showCaret(input: HTMLTextAreaElement): void {
+    if (document.activeElement === input && input.selectionEnd === input.value.length)
+        input.scrollTop = input.scrollHeight;
+}
+/** Puts the keyboard at the end of the message box, and the end in sight. */
+export function writeOn(input: HTMLTextAreaElement): void {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    showCaret(input);
 }
 function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     if (readOnly)

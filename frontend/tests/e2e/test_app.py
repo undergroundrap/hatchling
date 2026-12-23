@@ -710,7 +710,7 @@ class FrontendTests(TouchupCases, ReleaseCases, NavigationCases, PolishCases, Co
         post.get_by_role('button', name=re.compile('Enlarge image:')).click()
         expect(self.page.get_by_role('dialog').locator('img')).to_be_visible()
         self.page.keyboard.press('Escape')
-        post.get_by_role('button', name='Discuss', exact=True).click()
+        post.get_by_role('button', name=re.compile('^Discuss ')).click()
         expect(self.page.get_by_role('textbox', name='Message', exact=True)).to_have_value(re.compile('synthetic editorial example'))
 
     def test_40_system_file_hierarchy_search_sort_and_protection(self):

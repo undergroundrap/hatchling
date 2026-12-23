@@ -2,11 +2,12 @@ import type { AppContext, UiState } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, toggle } from '../../components/ui.js';
-import type { CommandResult } from '../../protocol/models.js';
-import type { MemoryDetail, MemoryModeView } from '../../session/memory.js';
+import type { CommandResult, DeepReadonly, MemoryEntry } from '../../protocol/models.js';
+import type { MemoryDetail, MemoryDetailsPort, MemoryModeView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
+import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
     label: string;
@@ -55,28 +56,28 @@ export function memoryModeToggle(ctx: AppContext, after: () => void): HTMLElemen
 }
 /** The page's intro, by the mode the broker said; none said, neither mode's. */
 const INTRO: Readonly<Record<MemoryModeView, string>> = {
-    automatic: 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Forget anything here.',
-    ask: 'What the agent is given in every chat and scheduled run. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here.',
-    unread: 'What the agent is given in every chat and scheduled run. Forget anything here.',
-    off: 'What the agent is given in every chat and scheduled run. Forget anything here.',
+    automatic: 'What the agent is given in every chat and scheduled run. What you tell it about yourself is kept at once, and the chat says so, unless the conversation read something from outside, or it repeats what a skill says: then it waits here for you. Forget anything here, and edit what’s yours.',
+    ask: 'What the agent is given in every chat and scheduled run. It asks to remember something when you tell it about yourself, and it’s kept only once you approve the words. Forget anything here, and edit what’s yours.',
+    unread: 'What the agent is given in every chat and scheduled run. Forget anything here, and edit what’s yours.',
+    off: 'What the agent is given in every chat and scheduled run. Forget anything here, and edit what’s yours.',
 };
 /** How something comes to be kept, by the mode the broker said. */
 const HOW_KEPT: Readonly<Partial<Record<MemoryModeView, string>>> = {
-    automatic: 'Tell the agent something about yourself worth keeping: it’s kept, and the chat says so.',
-    ask: 'Tell the agent something about yourself worth keeping: it asks to remember it, and you approve.',
+    automatic: 'Tell the agent something about yourself worth keeping: it’s kept, and the chat says so. Or add a note here.',
+    ask: 'Tell the agent something about yourself worth keeping: it asks to remember it, and you approve. Or add a note here.',
 };
 /**
  * Connected to Hatchling: what the agent is given, each as approved or kept
- * automatically, and forgotten here. Nothing is added from this page: the
- * agent asks in the chat, and it's kept at once or once the owner approves.
- * It says only what it read (#835): a list it couldn't read is said to be,
+ * automatically, and changed or forgotten here. The owner adds one in their
+ * own words; the agent asks in the chat, and it's kept at once or once the
+ * owner approves. It says only what it read (#835): a list it couldn't read is said to be,
  * never "nothing kept", and a mode the broker hasn't said isn't described.
  */
 function liveMemory(ctx: AppContext): HTMLElement {
     const port = ctx.memoryDetails;
     const mode = port?.mode() ?? 'unread';
     const listed = port?.listed() ?? 'unread';
-    const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', {}, 'Memory')), h('p', { class: 'page-intro muted' }, INTRO[mode]));
+    const page = h('div', { class: 'page memory-page reading-wide', 'data-scroll': 'memory' }, h('header', { class: 'page-header' }, h('h1', { id: TITLE_ID, tabindex: -1 }, 'Memory'), port && listed !== 'off' ? button('Add a note', () => addNote(ctx, port), { icon: 'plus', variant: 'primary', id: ADD_ID }) : null), h('p', { class: 'page-intro muted' }, INTRO[mode]));
     const choice = memoryModeToggle(ctx, () => ctx.render());
     if (choice)
         page.append(choice);
@@ -105,11 +106,30 @@ function liveMemory(ctx: AppContext): HTMLElement {
         page.append(filter === 'automatic'
             ? emptyState('memory', 'Nothing kept automatically.', 'What the agent kept at once, from what you said, is listed here.')
             : emptyState('memory', 'Nothing of this kind.', 'All lists everything that’s kept.'));
-    for (const entry of shown)
-        page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Forget', () => ctx.dialogs.confirm('Forget this?', 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Forget', danger: true }), { variant: 'ghost' })), ...memoryDetails(ctx, entry.id)));
+    for (const [at, entry] of shown.entries())
+        page.append(h('article', { class: 'memory-entry', id: entryId(entry.id), tabindex: -1 }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), h('div', { class: 'memory-entry-actions' }, port ? editButton(ctx, port, entry) : null, forgetButton(ctx, entry, shown[at + 1] ?? shown[at - 1]))), ...memoryDetails(ctx, entry.id)));
     appendForgotten(ctx, page);
     page.append(h('div', { class: 'notice muted' }, icon('lock', 20), 'Passwords, codes, tokens, card and account numbers don’t belong in memory: say no if the agent ever asks to keep one.'));
     return page;
+}
+/** The page's heading: where the keyboard goes when the last memory is forgotten. */
+const TITLE_ID = 'memory-title';
+const forgetId = (id: string): string => `memory-forget-${id}`;
+/** Forgets one memory, once the owner confirms. The keyboard goes on to `next`'s button, or the heading when there's none. */
+function forgetButton(ctx: AppContext, entry: DeepReadonly<MemoryEntry>, next: DeepReadonly<MemoryEntry> | undefined): HTMLElement {
+    const forget = button('Forget', () => ctx.dialogs.confirm(`Forget “${opening(entry.body)}”?`, 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void forgetting(ctx, ctx.memoryDetails, [entry.id], () => ctx.run({ type: 'memory.delete', id: entry.id })); }, { label: 'Forget', danger: true }), { variant: 'ghost', id: forgetId(entry.id) });
+    forget.setAttribute('data-focus-next', next ? `${forgetId(next.id)} ${TITLE_ID}` : TITLE_ID);
+    forget.setAttribute('aria-label', `Forget: ${revealedText(entry.title)}`);
+    return forget;
+}
+/** Changes one memory's words or kind. None for one the MEMORY file doesn't hold: only the owner's own are in it. */
+function editButton(ctx: AppContext, port: MemoryDetailsPort, entry: DeepReadonly<MemoryEntry>): HTMLElement | null {
+    if (!entry.id.startsWith('user/'))
+        return null;
+    const opening = isOpening(entry.id);
+    const edit = button(opening ? 'Opening…' : 'Edit', () => { void correctNote(ctx, port, entry.id); }, { variant: 'ghost', id: `memory-edit-${entry.id}` });
+    edit.setAttribute('aria-label', `${opening ? 'Opening' : 'Edit'}: ${revealedText(entry.title)}`);
+    return edit;
 }
 /**
  * What the agent forgot in the last 30 days (WO-068), each with a way to
@@ -247,7 +267,9 @@ function tidyEntry(ctx: AppContext, port: ReviewPort, entry: ReviewEntry, said: 
             return;
         deciding.add(entry.id);
         ctx.render();
-        void port.tidy(entry.id, places).then((result) => { ticked.delete(entry.id); said(result); }).finally(() => { deciding.delete(entry.id); ctx.render(); });
+        // A tidy names its memories by their words alone.
+        const words = places.map(place => entry.candidates[place]?.words);
+        void forgetting(ctx, ctx.memoryDetails, ctx.state.memory.filter(({ body }) => words.includes(body)).map(({ id }) => id), () => port.tidy(entry.id, places)).then((result) => { ticked.delete(entry.id); said(result); }).finally(() => { deciding.delete(entry.id); ctx.render(); });
     };
     const rows = entry.candidates.map((candidate, place) => {
         const box = h('input', { type: 'checkbox', checked: chosen.has(place), disabled: busy, 'aria-label': `Forget: ${revealedText(candidate.words)}` });
