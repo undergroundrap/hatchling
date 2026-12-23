@@ -6,6 +6,7 @@ import { ContentLoading } from './content-loading.js';
 import { whenBackInView } from './back-in-view.js';
 import { openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
+import { leave, PageMotion } from './page-motion.js';
 import { ApprovalReview } from '../features/approvals/review.js';
 import type { TaskApprovalPort } from '../session/task-approvals.js';
 import type { CodePort } from '../session/codes.js';
@@ -60,6 +61,9 @@ import { renderIdeas } from '../features/ideas/ideas.js';
 import { renderFeed } from '../features/feed/feed.js';
 import { renderMemory } from '../features/memory/memory.js';
 import { hasUnsavedNotes } from '../features/memory/note.js';
+import type { FileTray } from '../features/chat/file-tray.js';
+import { trayFor } from '../features/chat/file-in.js';
+import { guardDrops } from '../features/chat/file-drop.js';
 import { renderSchedule, renderNotifications } from '../features/schedule/schedule.js';
 import { renderBrowser } from '../features/browser/browser.js';
 import { openSearch } from '../features/search/search.js';
@@ -70,6 +74,7 @@ const routeTitles: Readonly<Record<Route, string>> = { chat: 'Chat', search: 'Se
 export class App implements AppContext {
     readonly ui: UiState = { sideChatsOpen: true, connectorChatsOpen: true, fileImports: new Map(), preparingChats: new Set(), navigationWidth: 240, route: 'chat', chatId: 'reference', libraryFilter: 'all', search: '', navSearch: '', draft: '', navOpen: window.innerWidth > 800, pageNavOpen: false, lastMotionRoute: null, contextOpen: window.innerWidth > 1100, contextTab: 'identity', contextScroll: new Map(), recentChatIds: ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], libraryLayout: 'grid', librarySort: 'opened', selectionMode: false, selectedArtifacts: new Set<string>(), goalFilter: 'active', goalExamples: false, ideaExamples: false, feedPromptOpen: false, systemSort: 'asc', ideaFilter: 'suggested', memoryFilter: 'profile', keptFilter: 'all', scheduleFilter: 'all', showArchived: false, attachmentNames: [], systemFolder: '', systemExpanded: new Set<string>(), systemSelected: '', publicationId: '' };
     readonly delivery: ChatDelivery;
+    readonly tray: FileTray | undefined;
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;
     readonly dialogs: DialogManager;
@@ -86,7 +91,16 @@ export class App implements AppContext {
         return this.adapter.codes;
     }
     get conversations(): ConversationPort | undefined {
-        return this.adapter.conversations;
+        const port = this.adapter.conversations;
+        if (port === undefined)
+            return undefined;
+        return {
+            start: (chatId, idea) => {
+                // A message still waiting for its files was written in the one that ends.
+                this.tray?.moved(chatId);
+                return port.start(chatId, idea);
+            },
+        };
     }
     get usage(): UsagePort | undefined {
         return this.adapter.usage;
@@ -133,6 +147,7 @@ export class App implements AppContext {
     private readonly drafts = new ComposerDrafts();
     private readQueued = false;
     /** What the broker changes is drawn at the next frame, once (#528); what the owner does, at once. */
+    private motion: PageMotion | undefined;
     private readonly frame = new FrameDraw(() => this.render(), window);
     private readonly colorScheme = window.matchMedia('(prefers-color-scheme: light)');
     private lastViewportWidth = window.innerWidth;
@@ -168,6 +183,7 @@ export class App implements AppContext {
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
+        this.tray = adapter.inbox === undefined ? undefined : trayFor(this, adapter.inbox, chatId => this.drafts.read(chatId).text, this.frame.soon);
         for (const draft of this.delivery.savedDrafts())
             this.drafts.save(draft.chatId, draft.text, draft.attachments);
         const recovered = this.drafts.read(this.ui.chatId);
@@ -175,10 +191,15 @@ export class App implements AppContext {
         this.ui.attachmentNames = [...recovered.attachments];
         this.disposeTooltips = installTooltips();
         this.disposeMenus = installFloatingMenus();
-        this.unsubscribe = adapter.subscribe(this.frame.soon);
+        const stopHearing = adapter.subscribe(this.frame.soon);
+        const step = (): void => this.tray?.step();
+        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), guardDrops(window)];
+        this.unsubscribe = () => {
+            stopHearing();
+            for (const stop of stopSteps)
+                stop();
+        };
         window.addEventListener('beforeunload', this.beforeUnload);
-        window.addEventListener('online', this.networkChanged);
-        window.addEventListener('offline', this.networkChanged);
         window.addEventListener('hashchange', this.readLocation);
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
@@ -198,8 +219,6 @@ export class App implements AppContext {
         this.stopSeeing = whenBackInView(() => { void this.adapter.inbox?.opened(); });
         this.readLocation();
         this.startFocus();
-        if (!navigator.onLine)
-            this.networkChanged();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopSeeing: () => void;
@@ -324,6 +343,8 @@ export class App implements AppContext {
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
+        const motion = this.motion ??= new PageMotion(this.root);
+        const seen = motion.look();
         replacePreservingFocus(this.root, shell);
         // The agent's profile is the same one, moved to the new page, and loses the keyboard on the way.
         if (active instanceof HTMLElement && document.activeElement === document.body && this.root.contains(active))
@@ -366,6 +387,8 @@ export class App implements AppContext {
             this.chatSize?.disconnect();
             this.chatSize?.observe(stream);
         }
+        // Once everything is where it stays.
+        motion.move(seen);
         const contextBody = this.root.querySelector<HTMLElement>('.context-body');
         if (contextBody)
             contextBody.scrollTop = this.ui.contextScroll.get(this.ui.contextTab) ?? 0;
@@ -435,9 +458,9 @@ export class App implements AppContext {
     toast = (message: string, error = false): void => {
         if (!message)
             return;
-        const toast = h('div', { class: `toast ${error ? 'error' : ''}`, role: error ? 'alert' : 'status' }, icon(error ? 'warning' : 'check', 20), h('span', {}, message), iconButton('close', 'Dismiss notification', () => toast.remove()));
+        const toast = h('div', { class: `toast ${error ? 'error' : ''}`, role: error ? 'alert' : 'status' }, icon(error ? 'warning' : 'check', 20), h('span', {}, message), iconButton('close', 'Dismiss notification', () => leave(toast)));
         this.toastRoot.append(toast);
-        window.setTimeout(() => toast.remove(), error ? 9000 : 4800);
+        window.setTimeout(() => leave(toast), error ? 9000 : 4800);
     };
     openSettings = (tab?: string): void => { openSettings(this, tab); };
     openArtifact = (id: string): void => {
@@ -755,9 +778,8 @@ export class App implements AppContext {
         if (generated)
             window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
-    private networkChanged = (): void => { this.delivery.setBrowserOffline(!navigator.onLine); };
     private beforeUnload = (event: BeforeUnloadEvent): void => {
-        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || hasUnsavedNotes(this)) {
+        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || hasUnsavedNotes(this)) {
             event.preventDefault();
             event.returnValue = '';
         }
@@ -773,8 +795,6 @@ export class App implements AppContext {
         window.removeEventListener('pointerup', this.frame.release, true);
         window.removeEventListener('pointercancel', this.frame.release, true);
         window.removeEventListener('beforeunload', this.beforeUnload);
-        window.removeEventListener('online', this.networkChanged);
-        window.removeEventListener('offline', this.networkChanged);
         this.chatSize?.disconnect();
         this.callSize?.disconnect();
         endRing(this);

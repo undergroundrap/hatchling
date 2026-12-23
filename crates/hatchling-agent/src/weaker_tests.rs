@@ -521,8 +521,12 @@ impl Read {
         let mut inside: Vec<(String, usize)> = Vec::new();
         // Nothing is looked for inside a test or a table but its checks, nor
         // twice in what stands before one.
-        let (mut at, mut test_end, mut table_end) = (0, 0, 0);
-        while parts.0.get(at).is_some() {
+        let (mut past, mut test_end, mut table_end) = (0, 0, 0);
+        for at in 0..parts.0.len() {
+            // One in a check is read with it.
+            if at < past {
+                continue;
+            }
             while inside.last().is_some_and(|(_, end)| *end <= at) {
                 inside.pop();
             }
@@ -561,7 +565,7 @@ impl Read {
                 Some(Cases::Elsewhere) => read.elsewhere = true,
                 None => {}
             }
-            at = if let Some(call) = parts.call(language, at) {
+            if let Some(call) = parts.call(language, at) {
                 // What it's a method of is its own: `m` of `m.assert_called()`.
                 let owner = parts.text(parts.owned_by(at).start..at);
                 if let Some(rest) = test.rest.strip_suffix(&owner) {
@@ -570,14 +574,11 @@ impl Read {
                 let mut check = parts.check(language, &call);
                 (check.test, check.at) = (name.to_owned(), test.rest.len());
                 read.checks.push(check);
-                call.end
-            } else {
+                past = call.end;
+            } else if !parts.sign(at, ';') {
                 let next = at + 1;
-                if !parts.sign(at, ';') {
-                    test.rest.push_str(&parts.text(at..next));
-                }
-                next
-            };
+                test.rest.push_str(&parts.text(at..next));
+            }
         }
         read
     }
@@ -733,14 +734,15 @@ impl Parts {
     /// check nothing when the test runs.
     fn types(&mut self) {
         let mut kept = Vec::with_capacity(self.0.len());
-        let mut at = 0;
-        while let Some(part) = self.0.get(at) {
+        let mut past = 0;
+        for (at, part) in self.0.iter().enumerate() {
+            if at < past {
+                continue;
+            }
             let typed = self.sign(at, '<') && matches!(self.before(at), Some(Part::Word(_)));
-            if let Some(end) = typed.then(|| self.types_end(at)).flatten() {
-                at = end;
-            } else {
-                kept.push(part.clone());
-                at += 1;
+            match typed.then(|| self.types_end(at)).flatten() {
+                Some(end) => past = end,
+                None => kept.push(part.clone()),
             }
         }
         self.0 = kept;
@@ -771,20 +773,23 @@ impl Parts {
     /// `assert (a == 1, "why")`, which is a pair, and always holds.
     fn bare_asserts(&mut self) {
         let mut kept = Vec::with_capacity(self.0.len());
-        let mut at = 0;
-        while let Some(part) = self.0.get(at) {
+        let mut past = 0;
+        for (at, part) in self.0.iter().enumerate() {
+            if at < past {
+                continue;
+            }
             kept.push(part.clone());
             let whole = self.word(at) == Some("assert") && !self.after(at, '.');
-            at += 1;
-            let end = self.closes(at).filter(|end| {
+            let open = at + 1;
+            let end = self.closes(open).filter(|end| {
                 let last = matches!(self.0.get(*end), None | Some(Part::End | Part::Sign(',')));
-                let one = self.comma(at, *end).is_none();
-                whole && last && one && self.sign(at, '(') && self.after(*end, ')')
+                let one = self.comma(open, *end).is_none();
+                whole && last && one && self.sign(open, '(') && self.after(*end, ')')
             });
             if let Some(end) = end {
-                let inside = self.0.get(at + 1..end - 1).unwrap_or_default();
+                let inside = self.0.get(open + 1..end - 1).unwrap_or_default();
                 kept.extend(inside.iter().filter(|part| **part != Part::End).cloned());
-                at = end;
+                past = end;
             }
         }
         self.0 = kept;
@@ -838,30 +843,25 @@ impl Parts {
         if !(self.sign(at, '#') && self.sign(at + 1, '[')) {
             return None;
         }
-        let mut last = at + 2;
-        while self.sign(last + 1, ':') {
-            last += 3;
-        }
+        let last = self.onward(at + 2, |at| self.sign(at + 1, ':').then_some(at + 3));
         self.word(last)
     }
 
     /// Where the attributes or decorators end that start at `at`.
     fn past_attributes(&self, language: Language, at: usize) -> usize {
-        let mut start = at;
         match language {
-            Language::Rust => {
-                while self.sign(start, '#') && self.sign(start + 1, '[') {
-                    start = self.closes(start + 1).unwrap_or(self.0.len());
-                }
-            }
+            Language::Rust => self.onward(at, |at| {
+                let one = self.sign(at, '#') && self.sign(at + 1, '[');
+                self.closes(at + 1).filter(|_| one)
+            }),
             Language::Python if matches!(self.before(at), None | Some(Part::End)) => {
-                while self.sign(start, '@') {
-                    start = self.past_ends(self.statement(start));
-                }
+                self.onward(at, |at| {
+                    let one = self.sign(at, '@');
+                    one.then(|| self.past_ends(self.statement(at)))
+                })
             }
-            Language::Python | Language::Script => {}
+            Language::Python | Language::Script => at,
         }
-        start
     }
 
     /// The test that starts at `at`, or what some tests are kept in: its
@@ -878,19 +878,21 @@ impl Parts {
                 if self.word(at) == Some("mod") && self.sign(at + 2, '{') {
                     return Some((self.text(at..at + 2), self.closes(at + 2)?, false));
                 }
-                while self.word(start) != Some("fn") {
-                    // `pub(crate) async`, after its attributes.
-                    let before =
-                        matches!(self.word(start), Some("pub" | "async" | "unsafe" | "const"));
-                    if start == at || !(before || self.sign(start, '(')) {
-                        return None;
-                    }
-                    start = self.closes(start).unwrap_or(start + 1);
+                // `pub(crate) async`, after its attributes.
+                let before = |at| {
+                    self.sign(at, '(')
+                        || matches!(self.word(at), Some("pub" | "async" | "unsafe" | "const"))
+                };
+                if start != at {
+                    start = self.onward(start, |at| before(at).then(|| self.beyond(at)));
+                }
+                if self.word(start) != Some("fn") {
+                    return None;
                 }
                 self.word(start + 1)?;
                 let body = self.next(start, TYPES, |at| self.sign(at, '{'));
                 let end = body.and_then(|body| self.closes(body));
-                let name = self.text(start + 1..start + 2);
+                let name = self.text(start..start + 2);
                 Some((name, end.unwrap_or(start + 2), true))
             }
             Language::Python => {
@@ -901,18 +903,15 @@ impl Parts {
                     return None;
                 }
                 // Up to the next one, whatever comes between.
-                let mut end = self.statement(start);
-                while self.0.get(end).is_some() {
+                let end = self.onward(self.statement(start), |end| {
+                    self.0.get(end)?;
                     let next = self.past_ends(end);
                     let test = next + usize::from(self.word(next) == Some("async"));
-                    if self.word(next) == Some("class")
-                        || (!class && (self.sign(next, '@') || self.starts_test(language, test)))
-                    {
-                        break;
-                    }
-                    end = self.statement(next.max(end + 1));
-                }
-                Some((self.text(start + 1..start + 2), end, !class))
+                    let other = self.word(next) == Some("class")
+                        || (!class && (self.sign(next, '@') || self.starts_test(language, test)));
+                    (!other).then(|| self.statement(next))
+                });
+                Some((self.text(start..start + 2), end, !class))
             }
             Language::Script => {
                 let around = matches!(self.word(at), Some("describe" | "fdescribe" | "xdescribe"));
@@ -927,7 +926,7 @@ impl Parts {
                     } else if let Some(Part::Value(title)) = self.0.get(open + 1) {
                         return Some((title.clone(), self.closes(open)?, !around));
                     } else {
-                        open = self.closes(open).unwrap_or(open + 1);
+                        open = self.beyond(open);
                     }
                 }
                 None
@@ -1016,13 +1015,13 @@ impl Parts {
             (Language::Rust, Some("values")) => {
                 (self.after(at, '[') && self.sign(at + 1, '(')).then_some(Cases::Elsewhere)
             }
-            (Language::Python, Some("parametrize")) if self.sign(at + 1, '(') => {
+            (Language::Python, Some("parametrize")) => {
                 let end = self.closes(at + 1)?;
                 let table = self.comma(at + 1, end)?;
                 let end = self.comma(table, end).unwrap_or(end);
                 Some(self.table(self.unnamed(table + 1)..end))
             }
-            (Language::Script, Some("each")) if self.after(at, '.') => {
+            (Language::Script, Some("each")) => {
                 let mut owner = self.owner(at);
                 if matches!(owner, Some("only" | "skip" | "concurrent")) {
                     owner = self.owner(at.checked_sub(2)?);
@@ -1044,8 +1043,9 @@ impl Parts {
 
     /// The first part from `at` that is no line's end.
     fn past_ends(&self, at: usize) -> usize {
-        let rest = self.0.iter().skip(at);
-        at + rest.take_while(|part| **part == Part::End).count()
+        let mut rest = at..self.0.len();
+        rest.find(|at| self.0.get(*at) != Some(&Part::End))
+            .unwrap_or(self.0.len())
     }
 
     /// Where the argument at `at` starts, past the name it's given by.
@@ -1059,10 +1059,10 @@ impl Parts {
         // What it names each row comes first, and it's short.
         let from = at + 1 + usize::from(language == Language::Script);
         let start = self.next(from, 40, |at| matches!(self.word(at), Some("in" | "of")))?;
-        let mut start = start + 1;
-        while self.sign(start, '&') || self.word(start) == Some("mut") {
-            start += 1;
-        }
+        let mut start = self.onward(start + 1, |at| {
+            let named = self.sign(at, '&') || self.word(at) == Some("mut");
+            named.then_some(at + 1)
+        });
         if self.word(start) == Some("vec") {
             start += 2;
         }
@@ -1094,7 +1094,7 @@ impl Parts {
             if self.sign(at, ';') || self.0.get(at).is_none() {
                 return None;
             }
-            at = self.closes(at).unwrap_or(at + 1);
+            at = self.beyond(at);
         }
         None
     }
@@ -1112,14 +1112,15 @@ impl Parts {
         }
         let end = end - usize::from(self.closing(end - 1));
         let mut rows = Vec::new();
-        loop {
+        let inside = before + 1..end;
+        let commas = self.top(&inside).filter(|at| self.sign(*at, ','));
+        for next in commas.chain([end]) {
             let row = self.past_ends(before + 1);
             if row >= end {
-                return Cases::Table(rows);
+                break;
             }
-            let next = self.comma(before, end);
             // One of these is many rows, or none.
-            let many = self.top(&(row..next.unwrap_or(end))).any(|at| {
+            let many = self.top(&(row..next)).any(|at| {
                 (at == row && (self.sign(at, '*') || self.sign(at, '.')))
                     || self.sign(at, ';')
                     || self.word(at) == Some("for")
@@ -1127,12 +1128,10 @@ impl Parts {
             if many {
                 return Cases::Elsewhere;
             }
-            rows.push(self.text(row..next.unwrap_or(end)));
-            match next {
-                Some(comma) => before = comma,
-                None => return Cases::Table(rows),
-            }
+            rows.push(self.text(row..next));
+            before = next;
         }
+        Cases::Table(rows)
     }
 
     /// The check that starts at `at`.
@@ -1205,8 +1204,11 @@ impl Parts {
             }
         }
         call.end = self.closes(call.open)?;
-        while call.chained && self.sign(call.end, '.') && self.word(call.end + 1).is_some() {
-            call.end = self.closes(call.end + 2).unwrap_or(call.end + 2);
+        if call.chained {
+            call.end = self.onward(call.end, |at| {
+                let more = self.sign(at, '.') && self.word(at + 1).is_some();
+                more.then(|| self.closes(at + 2).unwrap_or(at + 2))
+            });
         }
         Some(call)
     }
@@ -1216,14 +1218,31 @@ impl Parts {
         self.1.get(at).copied().flatten()
     }
 
+    /// The next part after the one at `at` and all that's in its bracket.
+    fn beyond(&self, at: usize) -> usize {
+        self.closes(at).unwrap_or(at + 1)
+    }
+
+    /// Where it ends that goes on from `at` to each place `next` gives. Each
+    /// is further on, so there are no more of them than parts: with that for
+    /// its bound, a mistake in one can't keep it going.
+    fn onward(&self, at: usize, mut next: impl FnMut(usize) -> Option<usize>) -> usize {
+        let mut last = at;
+        for _ in &self.0 {
+            let Some(place) = next(last) else {
+                break;
+            };
+            last = place;
+        }
+        last
+    }
+
     /// Where a Python statement that starts at `at` ends: at a line's end
     /// outside every bracket.
     fn statement(&self, at: usize) -> usize {
-        let mut place = at;
-        while place < self.0.len() && self.0.get(place) != Some(&Part::End) {
-            place = self.closes(place).unwrap_or(place + 1);
-        }
-        place
+        let ends = |at: &usize| self.0.get(*at) == Some(&Part::End);
+        let line = at..self.0.len();
+        self.top(&line).find(ends).unwrap_or(self.0.len())
     }
 
     /// A check's failure message, from the comma before it: what comes after
@@ -1236,18 +1255,15 @@ impl Parts {
         let bracket = call.open != call.at && self.closing(closed - 1);
         let end = closed - usize::from(bracket);
         let mock = self.word(call.at).is_some_and(|name| name.contains('_'));
-        let (mut arguments, mut from) = (1, call.open);
-        while let Some(comma) = self.comma(from, end) {
+        let inside = call.open + 1..end;
+        let commas = self.top(&inside).filter(|at| self.sign(*at, ','));
+        let mut arguments = (1..).zip(commas);
+        let message = arguments.find(|(arguments, comma)| {
             let given = self.named(comma + 1);
-            let after = given.is_none() && arguments == call.kept;
-            let named = given == Some("msg") && !mock;
-            if after || named {
-                return comma..end;
-            }
-            arguments += 1;
-            from = comma;
-        }
-        end..end
+            let after = given.is_none() && *arguments == call.kept;
+            after || (given == Some("msg") && !mock)
+        });
+        message.map_or(end, |(_, comma)| comma)..end
     }
 
     /// Reads one check: what it says, but for its failure message, and how
@@ -1258,18 +1274,14 @@ impl Parts {
         let own = usize::from(call.open != call.at);
         let closed = self.closes(call.open).unwrap_or(call.end);
         let message = self.message(call);
-        let (mut depth, mut place) = (0_usize, call.at);
-        while let Some(part) = self.0.get(place).filter(|_| place < call.end) {
-            if message.contains(&place) {
-                place = message.end;
+        let mut depth = 0_usize;
+        for (place, part) in self.0.iter().enumerate().take(call.end).skip(call.at) {
+            // A comma at the end comes and goes with the layout.
+            let last = *part == Part::Sign(',') && self.closing(place + 1);
+            if last || message.contains(&place) {
                 continue;
             }
             match part {
-                Part::Sign(',') if self.closing(place + 1) => {
-                    // One at the end comes and goes with the layout.
-                    place += 1;
-                    continue;
-                }
                 Part::Sign('(' | '[' | '{') => depth += 1,
                 Part::Sign(')' | ']' | '}') => depth = depth.saturating_sub(1),
                 Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End => {}
@@ -1288,7 +1300,6 @@ impl Parts {
                 check.expected.clear();
                 check.names.clear();
             }
-            place += 1;
         }
         check.strength = self.strength(call, own, &message);
         check.always = self.always(call, &message);
@@ -1392,14 +1403,7 @@ impl Parts {
     /// The first comma right inside the bracket that opens at `open`, and
     /// closes just before `end`.
     fn comma(&self, open: usize, end: usize) -> Option<usize> {
-        let mut at = open + 1;
-        while at < end {
-            if self.sign(at, ',') {
-                return Some(at);
-            }
-            at = self.closes(at).unwrap_or(at + 1);
-        }
-        None
+        self.top(&(open + 1..end)).find(|at| self.sign(*at, ','))
     }
 
     /// Whether the call that opens at `open` names the kind of error it asks
@@ -1571,8 +1575,13 @@ fn split(language: Language, code: &str) -> Vec<Part> {
     // The signs in this line so far. A mark that has no second one on it is
     // one of them, and the next marks like it have none either.
     let mut lone = BTreeSet::new();
-    let mut rest = code;
-    while let Some(first) = rest.chars().next() {
+    let mut past = 0;
+    for (at, first) in code.char_indices() {
+        // It's in the part before it.
+        if at < past {
+            continue;
+        }
+        let rest = code.get(at..).unwrap_or_default();
         let mut length = first.len_utf8();
         let known = lone.contains(&first);
         if let Some(comment) = comment(language, rest) {
@@ -1608,11 +1617,10 @@ fn split(language: Language, code: &str) -> Vec<Part> {
                 lone.insert(first);
             }
         }
-        let (read, after) = rest.split_at_checked(length).unwrap_or((rest, ""));
-        if read.contains('\n') {
+        if rest.get(..length).is_some_and(|read| read.contains('\n')) {
             lone.clear();
         }
-        rest = after;
+        past = at + length;
     }
     parts
 }
@@ -1797,15 +1805,13 @@ fn quoted(language: Language, code: &str) -> Option<usize> {
         // The letters before it say how it's read: `rb'a'`.
         let text = code.trim_start_matches(['r', 'R', 'b', 'B', 'f', 'F', 'u', 'U']);
         let kind = code.len() - text.len();
-        if kind > 0 {
-            let marked = text.starts_with(['"', '\'']);
-            return Some(kind + marked.then(|| quoted(language, text)).flatten()?);
-        }
         for triple in ["\"\"\"", "'''"] {
-            if let Some(text) = code.strip_prefix(triple) {
-                return Some(text.find(triple).map_or(code.len(), |end| end + 6));
+            if let Some(inside) = text.strip_prefix(triple) {
+                return Some(inside.find(triple).map_or(code.len(), |end| kind + end + 6));
             }
         }
+        let mark = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        return Some(kind + ends_at(text, mark, false)?);
     }
     if !(matches!(first, '"' | '\'') || (first == '`' && language == Language::Script)) {
         return None;

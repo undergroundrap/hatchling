@@ -1,0 +1,36 @@
+/* How things answer a press, come up and slide along. What moves as a page is drawn anew is owned by app/page-motion.ts. */
+/* The mark behind the page's name: a layer of its own, under every icon, so that it can slide past them. */
+.rail-primary { isolation: isolate; }
+.rail-primary .icon-button { position: relative; }
+.rail-primary .icon-button.active, .rail-primary .icon-button.active:hover { background: transparent; }
+.rail-primary .icon-button.active::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--surface-raised); }
+/* While the agent works its picture wears the ring of a call that works: three arcs, which turn. On a call it has the call's own. */
+.floating-agent-toggle.working::before, .agent-profile:has(.agent-status.working) .agent-portrait::before {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
+  background: repeating-conic-gradient(var(--attention) 0 78deg, transparent 78deg 120deg);
+  -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 3px), black calc(100% - 2.5px));
+  mask: radial-gradient(closest-side, transparent calc(100% - 3px), black calc(100% - 2.5px));
+}
+/* The keyboard's own ring goes there. */
+.floating-agent-toggle.working:focus-visible::before { content: none; }
+@media (forced-colors: active) {
+  .rail-primary .icon-button.active::before { border: 2px solid Highlight; }
+  .floating-agent-toggle.working::before, .agent-profile:has(.agent-status.working) .agent-portrait::before { forced-color-adjust: none; background: repeating-conic-gradient(Highlight 0 78deg, transparent 78deg 120deg); }
+}
+.floating-agent-toggle.working { overflow: visible; }
+.call-ring > .floating-agent-toggle.working::before { content: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .floating-agent-toggle.working::before, .agent-profile:has(.agent-status.working) .agent-portrait::before { animation: picture-turn 2400ms linear infinite; }
+  @keyframes picture-turn { to { rotate: 360deg; } }
+  /* What's in it goes down, never its box: a box that shrinks slips from under a pointer at its edge, and the press is lost. */
+  :where(.button, .icon-button, .rail-more > summary) > svg, .chat-navigation-glyph { transition: scale 320ms var(--motion-spring); }
+  .button:active:not(:disabled) > svg, .icon-button:active:not(:disabled) > svg, .rail-more > summary:active > svg, .chat-navigation-pill:active .chat-navigation-glyph { scale: .84; transition-duration: 70ms; }
+  .dialog[open]:not(.activity-dialog, .settings-dialog) { animation: dialog-rise 380ms var(--motion-spring); }
+  .dialog[open]::backdrop { animation: dialog-dim 220ms ease-out; }
+  .menu-popover:popover-open { animation: menu-open 260ms var(--motion-spring); }
+  .toast { animation: toast-drop 420ms var(--motion-spring); }
+  @keyframes dialog-rise { from { opacity: 0; translate: 0 14px; scale: .97; } to { opacity: 1; translate: 0 0; scale: 1; } }
+  @keyframes dialog-dim { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes menu-open { from { opacity: 0; translate: 0 4px; scale: .95; } to { opacity: 1; translate: 0 0; scale: 1; } }
+  @keyframes toast-drop { from { opacity: 0; translate: 0 -16px; scale: .94; } to { opacity: 1; translate: 0 0; scale: 1; } }
+}

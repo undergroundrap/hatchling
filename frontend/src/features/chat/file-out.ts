@@ -35,7 +35,7 @@ function documentCard(ctx: AppContext, port: AgentFilesPort, item: {
     return h('article', { class: 'given-card', 'aria-label': item.name, 'data-given': item.id }, h('div', { class: 'native-file-card attachment-card' }, h('div', { class: 'native-file-open' }, picture, h('div', { class: 'row-copy' }, h('strong', {}, item.name), h('span', { class: 'native-file-type' }, known), h('div', { class: 'given-presses' }, look, save))), more), ...under, busy ? h('p', { class: 'given-file-detail', role: 'status' }, 'Downloading…') : null);
 }
 /** The picture at a card's start: the file's ending on it, or a folder. */
-function glyph(name: string | null): HTMLElement {
+export function glyph(name: string | null): HTMLElement {
     return h('span', { class: `native-file-glyph${name === null ? ' folder' : ''}`, 'aria-hidden': 'true' }, icon(name === null ? 'folder' : 'file', 32), name === null ? null : h('small', {}, extensionLabel(name) ?? ''));
 }
 /** The card of a file the agent gave. A text file's opens a look inside it. */
