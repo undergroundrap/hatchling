@@ -1096,6 +1096,61 @@ test('what waits is all known once the newest that was kept has come over this c
     transport.drop();
     assert.equal(transport.lates().length, 0);
 });
+test('the wait for what was kept begins again with each of it that comes, however long it all takes', async () => {
+    const { transport, adapter } = connected();
+    await again(transport, adapter, 3);
+    const [first] = transport.lates();
+    transport.deliver(said(1));
+    assert.equal(first.live, false, 'more is coming');
+    assert.equal(transport.lates().length, 1);
+    transport.deliver(said(2));
+    assert.equal(transport.lates().length, 1);
+    assert.equal(adapter.taskApprovals.caughtUp(), false);
+    transport.deliver(said(3));
+    assert.deepEqual([adapter.taskApprovals.caughtUp(), transport.lates().length], [true, 0]);
+    transport.deliver(said(4));
+    assert.equal(transport.lates().length, 0, 'nothing is waited for any more');
+});
+test('who hears that the connection is open hears whether anything more is to come', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(said(2));
+    let known;
+    adapter.taskApprovals.subscribe(() => { known = adapter.taskApprovals.caughtUp(); });
+    await again(transport, adapter, 2);
+    assert.equal(known, true);
+});
+test('a new connection begins from the oldest request that waits, not the newest', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(asked(2, 'one'));
+    transport.deliver(asked(3, 'two'));
+    transport.deliver(said(5));
+    assert.equal(await again(transport, adapter), 1);
+});
+test('a request said again under a number had before is told of, once', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(asked(2, 'one'));
+    transport.deliver(asked(3, 'two'));
+    transport.deliver(said(5));
+    await again(transport, adapter, 9);
+    transport.deliver(asked(3, 'two'));
+    assert.deepEqual(stands(adapter), { one: ['pending', 'missed'], two: ['pending', undefined] });
+    let told = 0;
+    adapter.taskApprovals.subscribe(() => { told++; });
+    transport.deliver(asked(2, 'one'));
+    assert.deepEqual([stands(adapter)['one'], told], [['pending', undefined], 1]);
+    transport.deliver(asked(2, 'one'));
+    assert.equal(told, 1, 'nothing new');
+});
+test('numbers that began anew are gone through once, though a request from before them is gone', async () => {
+    const { transport, adapter } = connected();
+    transport.deliver(asked(5, 'one'));
+    assert.equal(await again(transport, adapter, 2), null);
+    transport.deliver(said(1));
+    transport.deliver(said(2));
+    assert.deepEqual(stands(adapter)['one'], ['pending', 'missed']);
+    assert.equal(await again(transport, adapter, 2), 2);
+    assert.deepEqual([adapter.taskApprovals.caughtUp(), stands(adapter)['one']], [true, ['pending', 'missed']]);
+});
 test('what happened has the schedules’ names and the Feed page’s posts, and is read once each list is', async () => {
     const { transport, adapter } = connected();
     const answered = async (kind, result) => {
