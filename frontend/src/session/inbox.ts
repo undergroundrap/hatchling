@@ -92,6 +92,8 @@ export interface InboxPort {
     untold(chatId: string): readonly string[];
     /** Has the agent told of the file the chat's message `messageId` showed as put, which holds a secret: the broker tells no run of it before. */
     tell(messageId: string): Promise<FileWord>;
+    /** Whether the agent may be at work: it is, or was when the connection was lost, and nothing is heard of it since. */
+    mayWork(): boolean;
     /** Whether the app has heard what was said while it wasn't connected, or has waited long enough for that. */
     caughtUp(): boolean;
     /** Where it waited long enough and hasn't heard: a file may have been put that it doesn't know of. A name for that, another each time it's connected. */

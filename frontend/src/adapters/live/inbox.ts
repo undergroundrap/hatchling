@@ -136,6 +136,8 @@ export class LiveInbox implements InboxPort {
         readonly list: number;
     };
     readonly limit = FILE_IN_BYTES;
+    /** Asked of what the app hears of the agent: the adapter says how. */
+    mayWork: () => boolean = () => false;
     #sends: Held[] = [];
     #serial = 0;
     /** The send under way, begun or about to be: another each time one is, so what comes of one let go of is nothing. */

@@ -2,7 +2,7 @@
 // sent in parts, in order, one file at a time, each step answered before the
 // next; how each send ends, before its end and after it; the stream's word
 // settling one not confirmed; and the inbox's list and removal.
-import test from 'node:test';
+import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveAdapter } from '../../dist/app/adapters/live/adapter.js';
 import { LiveClient } from '../../dist/app/adapters/live/client.js';
@@ -525,7 +525,10 @@ test('a file is untold until a run starts with something the owner says', async 
     assert.deepEqual(inbox.untold('main'), []);
 });
 /** A file whose reading never comes to anything, as one kept on a computer that's away. */
-const stuck = (name = 'stuck.txt') => Object.assign(fileOf('abc', name), { slice: () => ({ arrayBuffer: () => new Promise(() => { }) }) });
+const stuck = (name = 'stuck.txt') => Object.assign(fileOf('abc', name), { slice: () => ({ arrayBuffer: () => new Promise((_, fail) => { reads.push(fail); }) }) });
+/** Ends the reads that would never come, or the limit on each would hold this file's run for a minute. */
+const reads = [];
+afterEach(() => reads.splice(0).forEach(fail => fail(new Error('let go of'))));
 /** An inbox over a client of its own, which waits `waits`; what its clock is asked for is kept. */
 function timed(waits, respond = taking()) {
     const transport = new FakeTransport(), clock = [];
@@ -708,4 +711,23 @@ test('a file with a secret stays untold, whatever the owner says, till it’s al
     transport.deliver(fileIn(secret));
     says(transport, 'long-ago');
     assert.deepEqual(inbox.untold('main'), []);
+    test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
+        const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
+        const { adapter, transport } = connected();
+        const drop = () => {
+            transport.drop();
+            void adapter.chatSession.reconnect();
+            transport.open();
+            transport.deliver(SAMPLE_WELCOME);
+        };
+        assert.equal(adapter.inbox.mayWork(), false);
+        drop();
+        assert.equal(adapter.inbox.mayWork(), false);
+        transport.deliver(agent('working'));
+        drop();
+        assert.equal(adapter.inbox.mayWork(), true);
+        transport.deliver(agent('idle'));
+        assert.equal(adapter.inbox.mayWork(), false);
+        assert.equal(new LiveInbox(new LiveClient(new FakeTransport(), 'test-ui', () => undefined), () => undefined, () => 'request-1').mayWork(), false);
+    });
 });

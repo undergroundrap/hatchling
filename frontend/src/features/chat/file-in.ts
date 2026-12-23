@@ -148,7 +148,8 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         caughtUp: () => inbox.caughtUp(),
         calling: chatId => app.call?.takes(chatId) === true && app.call.current().kind === 'on',
         working: chatId => {
-            if (app.state.turn !== 'idle')
+            // After a reconnect too: a message sent into a run that's on tells it of no file.
+            if (app.state.turn !== 'idle' || inbox.mayWork())
                 return true;
             const isSoon = isComing(app, inbox, chatId);
             // Nothing else may be heard once that moment is over.
@@ -233,13 +234,13 @@ const ASKED: Readonly<Record<TrayAsker, {
 function secretWords(asker: TrayAsker, secret: number, unsure: number, mayMiss: boolean): string {
     const count = secret + unsure;
     if (count === 0)
-        return `Hatchling hasn’t said what was put in the agent’s inbox while the app was away: a file you don’t see here may be in it, and hold a secret. ${ASKED[asker].waits} Hatchling may come across any that is, and read it.`;
+        return `Hatchling hasn’t said what’s in the agent’s inbox. A file you don’t see here may be in it, and hold a secret. ${ASKED[asker].waits} Hatchling may come across any that is, and read it.`;
     const why = unsure === 0
         ? `${many(count, 'holds a secret Hatchling keeps, or couldn’t be checked. It’s', 'each hold a secret Hatchling keeps, or couldn’t be checked. They’re')} in the agent’s inbox already, where Hatchling may come across ${many(count, 'it', 'them')}.`
         : secret === 0
             ? `may be in the agent’s inbox: Hatchling didn’t say, nor whether ${many(count, 'it holds', 'they hold')} a secret.`
             : 'each hold a secret Hatchling keeps, or couldn’t be checked, or may be in the agent’s inbox without Hatchling having said so.';
-    return `${why} ${ASKED[asker].waits} Hatchling is told of ${many(count, 'the file', 'the files')}, and may read ${many(count, 'it', 'them')}.${mayMiss ? ' Others may be in it too: Hatchling hasn’t said what was put there while the app was away.' : ''}`;
+    return `${why} ${ASKED[asker].waits} Hatchling is told of ${many(count, 'the file', 'the files')}, and may read ${many(count, 'it', 'them')}.${mayMiss ? ' Others may be in it too: Hatchling hasn’t said.' : ''}`;
 }
 /** What waits for the owner's word on files that hold a secret, or may, a message most often, and the chat it's in. */
 export interface WaitingMessage {

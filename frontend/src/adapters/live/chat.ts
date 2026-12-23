@@ -63,7 +63,7 @@ const FORGET_SUFFIX = ':forget';
 /** What the owner is told of a file given that holds a secret Hatchling keeps. */
 /** Why a file the agent tried to give was withheld. */
 export const WITHHELD = 'it holds a secret Hatchling keeps. Giving files is off for this conversation; a new conversation turns it back on.';
-export const HOLDS_SECRET = 'This file holds a secret Hatchling keeps, or it couldn’t be checked. Hatchling reads what’s in it, and with a hosted model, so does the model’s provider. Removing it from the agent’s inbox stops later reads; it can’t undo one already made.';
+export const HOLDS_SECRET = 'This file holds a secret Hatchling keeps, or it couldn’t be checked. Hatchling may read what’s in it, and with a hosted model, so may the model’s provider. Removing it from the agent’s inbox stops later reads; it can’t undo one already made.';
 /** A run's record, as the line under the answer it wrote. */
 interface Trail {
     readonly threadId: string;

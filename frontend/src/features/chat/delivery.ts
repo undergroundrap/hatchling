@@ -27,7 +27,6 @@ export class ChatDelivery {
     private readonly unlisten: (() => void) | undefined;
     private readonly listeners = new Set<() => void>();
     private disposed = false;
-    private browserOffline = false;
     private serial = 0;
     private readonly prefix = `outbox-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     private pausedAfterRestore = false;
@@ -66,9 +65,8 @@ export class ChatDelivery {
         });
         this.observeHistory();
     }
+    /** Never by whether the browser is online: Hatchling is on the same computer, and needs no internet (#1417). */
     get connection(): ConnectionState {
-        if (this.browserOffline)
-            return { kind: 'offline', detail: 'Your browser is offline. Queued messages will wait here until the connection returns.' };
         if (this.reconnecting)
             return { kind: 'reconnecting', detail: 'Checking the connection. Your draft stays here.' };
         if (this.connectionError)
@@ -142,12 +140,6 @@ export class ChatDelivery {
         return true;
     }
     resumeRecovered(): void { this.pausedAfterRestore = false; this.publish(); this.pump(); }
-    setBrowserOffline(value: boolean): void {
-        this.browserOffline = value;
-        this.publish();
-        if (!value)
-            this.pump();
-    }
     sync(): void { queueMicrotask(() => this.pump()); }
     retry(id: string): void {
         const item = this.items.find(entry => entry.id === id);
@@ -250,7 +242,7 @@ export class ChatDelivery {
         }
     }
     async reconnect(): Promise<void> {
-        if (!this.port || this.reconnecting || this.browserOffline)
+        if (!this.port || this.reconnecting)
             return;
         this.reconnecting = true;
         this.connectionError = '';
