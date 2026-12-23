@@ -4585,7 +4585,7 @@ mod tests {
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
         let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
-        assert!(held.len() > 1, "{held:?}");
+        assert!(held.len() > 1, "the owner has one permission");
         let owner = caller(&held);
         let mut replies = Replies::default();
         let made = ops.handle(&owner, &create(vec![local_send()]), &mut replies);
@@ -4593,7 +4593,7 @@ mod tests {
             outcome: ScheduleResult::Created { id },
         } = made.0
         else {
-            unreachable!("{made:?}");
+            unreachable!("no schedule was made");
         };
         let plan = |task: &str| SchedulePlan {
             when: ScheduleSpec::Cron {
@@ -4611,7 +4611,7 @@ mod tests {
         let task = || {
             let list = list_for_the_owner(&config, &key, &ops.owner_grants(), None);
             let ScheduleResult::Listed { schedules, .. } = list else {
-                unreachable!("{list:?}");
+                unreachable!("no list came");
             };
             schedules.first().and_then(|shown| shown.task.clone())
         };
