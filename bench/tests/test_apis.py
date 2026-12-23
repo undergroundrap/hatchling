@@ -324,6 +324,25 @@ def usage(limits=None, cost=0, **more):
                                          "spent": {"cost_month_micro_usd": cost}, **more}}
 
 
+class FilesIn(unittest.TestCase):
+    def put(self, holds_secret, *more):
+        api, asked = asking({"result": "file_in_begun", "upload_id": "file-7", "part_bytes": 4},
+                            {"result": "file_in_part_taken"},
+                            {"result": "file_in_placed", "upload_id": "file-7",
+                             "file": {"placed_as": "0007-key.txt", "holds_secret": holds_secret}}, *more)
+        try:
+            return api.put_file("key.txt", b"key"), asked[3:]
+        except ApiError as failed:
+            return str(failed), asked[3:]
+
+    def test_one_with_a_secret_is_allowed_as_its_owner_would(self):
+        tell = {"action": "tell_of_file", "upload_id": "file-7"}
+        self.assertEqual(self.put(True, {"result": "told_of_file", "upload_id": "file-7"}), ("0007-key.txt", [tell]))
+        self.assertEqual(self.put(False), ("0007-key.txt", []))
+        why, asked = self.put(True, {"result": "refused", "reason": "not_granted"})
+        self.assertEqual((why.split(":")[0], asked), ("file not told of", [tell]))
+
+
 class Spend(unittest.TestCase):
     def test_the_limit_replaces_the_months_and_keeps_the_others(self):
         api, asked = asking(usage({"monthly_spend_micro_usd": 100_000_000, "daily_tokens": 5}),

@@ -685,6 +685,64 @@ test('after a run was cut off, what the owner says tells of no file till somethi
         assert.deepEqual(inbox.untold('main'), []);
     }
 });
+test('the owner’s word on a file is said by the broker’s own id for it, and each answer is what it is', async () => {
+    const unknown = { result: 'file_in_refused', reason: { refusal: 'unknown_upload' } };
+    for (const [answer, word] of [
+        [{ result: 'told_of_file', upload_id: 'file-7' }, 'told'],
+        [unknown, 'gone'],
+        [{ result: 'told_of_file', upload_id: 'file-8' }, 'failed'],
+        [{ result: 'file_in_refused', reason: { refusal: 'busy' } }, 'failed'],
+        [{ result: 'refused', reason: 'not_granted' }, 'failed'],
+    ]) {
+        const { transport, inbox } = connected(action => action.action === 'tell_of_file' ? answer : taking()(action));
+        await settle();
+        assert.equal(await inbox.tell('file-7'), word);
+        assert.deepEqual(transport.actions('tell_of_file'), [{ action: 'tell_of_file', upload_id: 'file-7' }]);
+    }
+    const { transport, inbox } = connected();
+    const word = inbox.tell('file-7');
+    transport.drop();
+    assert.equal(await word, 'lost');
+    assert.equal(await inbox.tell('file-7'), 'lost');
+    const slow = timed({ step: 5, end: 5, list: 9 }, () => undefined);
+    assert.equal(await slow.inbox.tell('file-7', word => assert.fail(word)), 'late', 'not answered in time');
+});
+test('an answer to the owner’s word that comes late is heard all the same', async () => {
+    for (const [answer, word] of [[{ result: 'told_of_file', upload_id: 'file-7' }, 'told'], [{ result: 'refused', reason: 'not_granted' }, 'failed'], [null, 'lost']]) {
+        const { transport, inbox } = timed({ step: 5, end: 5, list: 9 }, () => undefined);
+        const settled = [];
+        assert.equal(await inbox.tell('file-7', late => settled.push(late)), 'late');
+        assert.deepEqual(settled, []);
+        const { request_id } = transport.sent.find(frame => frame.action?.action === 'tell_of_file');
+        if (answer === null)
+            transport.drop();
+        else
+            transport.deliver({ type: 'action_result', request_id, result: answer });
+        await settle();
+        assert.deepEqual(settled, [word]);
+    }
+});
+test('a file with a secret stays untold, whatever the owner says, till it’s allowed or taken out; not one from before the app was here', async () => {
+    const secret = { message_id: 'file-7', placed_as: '0007-key.txt', holds_secret: true };
+    const says = (transport, id) => transport.deliver(sampleEvent(++seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: id, author: 'user', text: 'Hello' }));
+    const word = action => action.action === 'tell_of_file' ? { result: 'told_of_file', upload_id: action.upload_id } : taking(4, ['0007-key.txt'])(action);
+    for (const end of ['allowed', 'allowed elsewhere', 'removed']) {
+        const { transport, inbox } = connected(action => action.action === 'tell_of_file' && end === 'allowed elsewhere' ? { result: 'file_in_refused', reason: { refusal: 'unknown_upload' } } : action.action === 'remove_inbox_file' ? { result: 'inbox_file_removed', name: action.name } : word(action));
+        await settle();
+        transport.deliver(fileIn(secret));
+        says(transport, 'under-way');
+        assert.deepEqual(inbox.untold('main'), ['file-7'], 'the run it started was told nothing of it');
+        await (end === 'removed' ? inbox.remove('0007-key.txt') : inbox.tell('file-7'));
+        assert.deepEqual(inbox.untold('main'), ['file-7']);
+        says(transport, 'after');
+        assert.deepEqual(inbox.untold('main'), [], end);
+    }
+    // Told again as the page opens, before the list is answered: whether it was allowed then isn't known, and isn't asked.
+    const { transport, inbox } = connected(() => undefined);
+    transport.deliver(fileIn(secret));
+    says(transport, 'long-ago');
+    assert.deepEqual(inbox.untold('main'), []);
+});
 test('the agent may be at work after a reconnect, till something is heard of it; an inbox alone knows of none', () => {
     const agent = state => sampleEvent(++seq, 30, { kind: 'agent_status', state, detail: '' });
     const { adapter, transport } = connected();

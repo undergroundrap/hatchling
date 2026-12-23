@@ -15,7 +15,7 @@ globalThis.setTimeout = (run, ms, ...given) => {
 const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
-const { trayFor, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
+const { trayFor, trayProgress, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
 const flush = async () => {
     for (let turn = 0; turn < 60; turn++)
         await new Promise(resolve => setImmediate(resolve));
@@ -23,7 +23,7 @@ const flush = async () => {
 const file = (name, words = 'abc') => new File([words], name);
 /** A live app, as far as its composer, over a broker that answers as `options` say. */
 function app(options = {}) {
-    const order = [], toasts = [], held = [], inbox = [];
+    const order = [], toasts = [], held = [], inbox = [], told = [];
     let handlers, seq = 0, uploads = 0, upload, said;
     const deliver = frame => handlers.received(JSON.stringify(frame));
     const tell = body => deliver({ type: 'event', seq: ++seq, ts: '2026-12-22T09:00:00Z', body });
@@ -58,6 +58,13 @@ function app(options = {}) {
                 tell({ kind: 'file_in', ...placed });
                 return { result: 'file_in_placed', upload_id: upload.id, file: placed };
             }
+            case 'tell_of_file':
+                // The broker's word on its order is asked for by the tests that are about it.
+                told.push(action.upload_id);
+                assert.ok(told.length < 20, 'told of it without end');
+                if (options.isWordInOrder === true)
+                    order.push(`tell of ${action.upload_id}`);
+                return options.word?.(action) ?? { result: 'told_of_file', upload_id: action.upload_id };
             case 'remove_inbox_file':
                 inbox.splice(inbox.indexOf(action.name), 1);
                 return { result: 'inbox_file_removed', name: action.name };
@@ -112,11 +119,11 @@ function app(options = {}) {
                 drafts.delete(chatId);
         },
     };
-    const tray = trayFor(context, adapter.inbox, saved, () => { });
+    const tray = trayFor(context, adapter.inbox, saved, () => options.drawn?.());
     adapter.subscribe(() => tray.step());
     delivery.subscribe(() => tray.step());
     return {
-        adapter, delivery, tray, ui, order, toasts, drafts, held, tell, files: inbox, inbox: adapter.inbox,
+        adapter, delivery, tray, ui, order, toasts, drafts, held, told, tell, files: inbox, inbox: adapter.inbox,
         /** The page opened again over the same broker: nothing's left of what the last one kept. */
         again: () => trayFor(context, adapter.inbox, saved, () => { }),
         /** Answers what was held, and holds nothing more. */
@@ -501,6 +508,7 @@ test('Send anyway is kept for each file it was said of, and no other', async () 
     one.send('Read');
     await flush();
     one.tray.anyway();
+    await flush();
     assert.equal(one.tray.stage('main'), 'answer');
     one.tray.hold();
     one.send('Read');
@@ -713,6 +721,7 @@ test('Keep going, a call, and a message sent any other way are held back like a 
         assert.equal((await press(one)).ok, false);
         assert.equal(one.tray.stage('main'), 'secret', 'asked again');
         one.tray.anyway();
+        await flush();
         assert.equal(one.tray.stage('main'), null);
         assert.equal(one.order.length, before, 'the owner presses it again: nothing goes by itself');
         assert.equal((await press(one)).ok, true);
@@ -852,7 +861,7 @@ test('a file nobody knows is in is asked about, and then as what it turns out to
     await flush();
     assert.equal(allowed.tray.waits('main'), null);
 });
-test('a message said into a run already working tells the agent of no file: it’s kept for the next', async () => {
+test('a message sent elsewhere tells the agent of no file with a secret, whether it joins a run or starts one, till that’s allowed', async () => {
     const one = app({ isLong: true });
     one.delivery.enqueue('main', 'M1', []);
     await flush();
@@ -865,7 +874,13 @@ test('a message said into a run already working tells the agent of no file: it�
     one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
     say(one, 't3', 'user', 'Another, that starts a run');
     await flush();
-    assert.equal(one.tray.waits('main'), null);
+    assert.deepEqual([one.tray.waits('main'), one.inbox.untold('main')], ['secret', ['file-1']], 'the broker keeps it back');
+    one.tray.stops('main', false);
+    one.tray.anyway();
+    await flush();
+    say(one, 't4', 'user', 'And one after');
+    await flush();
+    assert.deepEqual([one.tray.waits('main'), one.inbox.untold('main')], [null, []]);
 });
 test('after a loss the chat’s order says nothing: what it tells again after a file isn’t a message sent since', async () => {
     const one = await held();
@@ -1120,6 +1135,7 @@ test('why a call was held back is let go of once the question is answered or put
         one.tray.step();
         assert.equal(isDismissed, false, 'the question is there');
         one.tray[answer]();
+        await flush();
         assert.equal(isDismissed, true, answer);
         // Why another call ended stays till the owner lets go of it.
         view = { kind: 'over', detail: 'The call ended.', asked: false };
@@ -1127,4 +1143,240 @@ test('why a call was held back is let go of once the question is answered or put
         one.tray.step();
         assert.equal(isDismissed, false);
     }
+});
+const isWord = action => action.action === 'tell_of_file';
+/** A page with a file with a secret in, and `Read it` waiting for the owner's word on it. */
+async function asked(options = {}) {
+    const one = app({ isWordInOrder: true, ...options });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('Read it');
+    await flush();
+    assert.equal(one.tray.stage('main'), 'secret');
+    return one;
+}
+test('the owner’s word on a file is told to the broker, which answers before the message goes', async () => {
+    const one = await asked({ isHeld: isWord });
+    assert.deepEqual(one.held, [], 'nothing is said of it before the owner’s word');
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order, one.held.map(frame => frame.action), one.tray.stage('main'), one.tray.asker('main'), one.tray.waits('main')], [['begin secret.txt', 'placed secret.txt'], [{ action: 'tell_of_file', upload_id: 'file-1' }], 'telling', null, 'telling']);
+    assert.match(one.tray.withWords('main') ? trayProgress(one) : '', /^Letting Hatchling know of what you allowed\. Your message goes after\.$/u);
+    // Looked at again meanwhile, it isn't asked twice; and nothing else starts the agent.
+    one.tray.step();
+    one.tray.step();
+    const going = await one.adapter.execute({ type: 'chat.send', chatId: 'main', text: 'By another way' });
+    assert.equal(one.held.length, 1);
+    assert.match(going.message, /being told of the file you allowed/u);
+    one.go();
+    await flush();
+    assert.deepEqual([one.order.slice(2), one.tray.stage('main'), one.toasts], [['tell of file-1', 'message Read it'], null, []]);
+    one.send('And this');
+    one.delivery.enqueue('main', 'And this', []);
+    await flush();
+    assert.deepEqual(one.told, ['file-1'], 'said once of each file');
+});
+test('each file asked about is told of, one the broker didn’t name by its name alone never', async () => {
+    const one = app({ isWordInOrder: true });
+    await flush();
+    one.tray.add('main', [file('secret-1.txt'), file('b.txt'), file('secret-2.txt')]);
+    one.send('Read them');
+    await flush();
+    await one.inbox.remove('0001-secret-1.txt');
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.told], ['message Read them', ['file-3']], 'neither the plain one nor the one taken out');
+});
+test('where the broker keeps nothing back of a file, the message goes, and the owner is told what that may mean', async () => {
+    const one = await asked({ word: () => ({ result: 'file_in_refused', reason: { refusal: 'unknown_upload' } }) });
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.told, one.toasts], ['message Read it', ['file-1'], ['The file you allowed had been allowed already or taken out, or Hatchling restarted since. If Hatchling doesn’t know of it, name it in a message.']]);
+});
+test('a word the broker doesn’t take sends nothing: the owner is asked again', async () => {
+    const answers = [{ result: 'refused', reason: 'unavailable' }, { result: 'told_of_file', upload_id: 'file-1' }];
+    const one = await asked({ word: () => answers.shift() });
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.tray.stage('main'), one.ui.draft, one.toasts], ['tell of file-1', 'secret', 'Read it', ['Hatchling couldn’t be told of the file you allowed, so nothing has gone. The question is in the chat again.']]);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.order.slice(2), one.toasts.length], [['tell of file-1', 'tell of file-1', 'message Read it'], 1]);
+});
+/** Has the wait for the broker's word on what the owner allowed run out. */
+async function wentLate() {
+    later.findLast(({ ms }) => ms === 60000).run();
+    await flush();
+}
+test('where the broker hasn’t said in time, the app says that, and what it says later settles it', async () => {
+    const asks = 'Hatchling didn’t say whether it was told of the file you allowed, so nothing has gone. The question is in the chat again.';
+    for (const [word, order, toasts] of [
+        [undefined, ['tell of file-1', 'message Read it'], [asks]],
+        [{ result: 'refused', reason: 'unavailable' }, ['tell of file-1'], [asks, 'Hatchling couldn’t be told of the file you allowed, so nothing has gone. The question is in the chat again.']],
+    ]) {
+        const one = await asked({ isHeld: isWord, word: () => word });
+        one.tray.anyway();
+        await flush();
+        await wentLate();
+        assert.deepEqual([one.tray.stage('main'), one.toasts, one.ui.draft], ['secret', [asks], 'Read it']);
+        one.go();
+        await flush();
+        assert.deepEqual([one.order.slice(2), one.toasts, one.tray.waits('main')], [order, toasts, word === undefined ? null : 'secret']);
+    }
+});
+test('allowed again before the first answer came, a file is settled by that one, and nothing is said of the second', async () => {
+    const words = [undefined, { result: 'file_in_refused', reason: { refusal: 'unknown_upload' } }];
+    const one = await asked({ isHeld: isWord, word: () => words.shift() });
+    one.tray.anyway();
+    await flush();
+    await wentLate();
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.held.length, one.tray.stage('main')], [2, 'telling']);
+    one.go();
+    await flush();
+    assert.deepEqual([one.order.slice(2), one.toasts.length], [['tell of file-1', 'tell of file-1', 'message Read it'], 1]);
+});
+test('once the call that asked is over, a word not taken says of no question, as none is up', async () => {
+    for (const [isLate, says] of [[false, 'Hatchling couldn’t be told of the file you allowed.'], [true, 'Hatchling didn’t say whether it was told of the file you allowed.']]) {
+        let kind = 'on';
+        const one = app({ call: { takes: chatId => chatId === 'main', current: () => ({ kind, phase: 'listening', muted: false, unsent: null }) }, isHeld: isWord, word: () => ({ result: 'refused', reason: 'unavailable' }) });
+        await flush();
+        one.tray.add('main', [file('secret.txt')]);
+        one.send('');
+        await flush();
+        assert.equal(one.tray.asker('main'), 'call');
+        one.tray.anyway();
+        await flush();
+        kind = 'over';
+        if (isLate)
+            await wentLate();
+        else
+            one.go();
+        await flush();
+        assert.deepEqual([one.tray.stage('main'), one.toasts], [null, [says]]);
+        assert.equal(one.tray.waits('main'), 'secret', 'it’s asked about again by what would start the agent');
+    }
+});
+test('the page is drawn again once the broker answered, where nothing waited for that', async () => {
+    let drawn = 0;
+    let upload;
+    const one = app({ isHeld: isWord, drawn: () => { drawn += 1; }, end: which => { upload = which; return { result: 'file_in_refused', reason: { refusal: 'unknown' } }; } });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.send('Go on');
+    one.tray.anyway();
+    await flush();
+    one.files.push('0001-secret.txt');
+    one.tell({ kind: 'file_in', chat_id: 'local', message_id: upload.id, name: 'secret.txt', placed_as: '0001-secret.txt', bytes: 3, holds_secret: true });
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.tray.waits('main')], [null, 'telling']);
+    drawn = 0;
+    one.go();
+    await flush();
+    assert.deepEqual([one.tray.waits('main'), drawn > 0], [null, true]);
+});
+test('a word lost with the connection is said again once it’s back, and not asked for again', async () => {
+    const one = await asked({ isHeld: isWord });
+    one.tray.anyway();
+    await flush();
+    one.drop();
+    await flush();
+    assert.equal(one.held.length, 1, 'nothing is said while it isn’t connected');
+    one.go();
+    one.told.length = 0;
+    one.reconnect();
+    await flush();
+    assert.deepEqual([one.told, one.tray.secrets('main'), one.toasts.length], [['file-1'], [], 1]);
+    assert.match(one.toasts[0], /The connection was lost after a file went in/u);
+});
+test('a file taken out as it’s allowed is said nothing of', async () => {
+    const one = await asked({ isHeld: isWord, word: () => ({ result: 'file_in_refused', reason: { refusal: 'unknown_upload' } }) });
+    one.tray.anyway();
+    await one.inbox.remove('0001-secret.txt');
+    one.go();
+    await flush();
+    assert.deepEqual([one.order.slice(2), one.toasts], [['message Read it', 'tell of file-1'], []], 'nothing’s left to wait for');
+});
+test('a file allowed before it was known to be in is told of once it is, and asked about again if that isn’t taken', async () => {
+    for (const [isTaken, isSecret] of [[true, true], [false, true], [true, false]]) {
+        let upload;
+        const one = app({ isWordInOrder: true, word: () => isTaken ? undefined : { result: 'refused', reason: 'unavailable' }, end: which => { upload = which; return { result: 'file_in_refused', reason: { refusal: 'unknown' } }; } });
+        await flush();
+        one.tray.add('main', [file('secret.txt')]);
+        one.send('');
+        await flush();
+        one.send('Go on');
+        one.tray.anyway();
+        await flush();
+        assert.deepEqual([one.order.at(-1), one.told], ['message Go on', []], 'nobody knows yet that it’s in');
+        one.files.push('0001-secret.txt');
+        one.tell({ kind: 'file_in', chat_id: 'local', message_id: upload.id, name: 'secret.txt', placed_as: '0001-secret.txt', bytes: 3, holds_secret: isSecret });
+        await flush();
+        assert.deepEqual([one.told, one.tray.waits('main')], [isSecret ? ['file-1'] : [], isTaken ? null : 'secret'], 'a plain one was never kept back');
+    }
+});
+test('what was under way as a file with a secret landed doesn’t end the question: no run is told of it yet', async () => {
+    const one = app({ call: { takes: chatId => chatId === 'main', current: () => ({ kind: 'on', phase: 'listening', muted: false, unsent: null }) }, isHeld: isWord });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'spoken-1', author: 'user', text: 'as I was saying' });
+    await flush();
+    assert.deepEqual([one.tray.asker('main'), one.tray.stops('main', true)], ['call', 'secret']);
+    one.tray.anyway();
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.tray.stops('main', true)], ['telling', 'telling'], 'silent till the broker answered');
+    one.go();
+    await flush();
+    assert.deepEqual([one.tray.stage('main'), one.tray.stops('main', true), one.told], [null, null, ['file-1']]);
+    one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'spoken-2', author: 'user', text: 'read it' });
+    await flush();
+    assert.deepEqual([one.inbox.untold('main'), one.tray.waits('main')], [[], null]);
+});
+test('while the broker is told of what a call or the outbox waited for, a message can be sent', async () => {
+    const one = app({ call: { takes: chatId => chatId === 'main', current: () => ({ kind: 'on', phase: 'listening', muted: false, unsent: null }) }, isHeld: isWord });
+    await flush();
+    one.tray.add('main', [file('secret.txt')]);
+    one.send('');
+    await flush();
+    one.tray.anyway();
+    await flush();
+    assert.equal(one.tray.stage('main'), 'telling');
+    assert.equal(one.send('Hello'), false, 'it’s the outbox’s');
+    one.delivery.enqueue('main', 'Hello', []);
+    await flush();
+    assert.deepEqual([one.order.at(-1), one.toasts], ['placed secret.txt', []]);
+    one.go();
+    await flush();
+    assert.equal(one.order.at(-1), 'message Hello');
+});
+test('a message in another chat doesn’t drop one that waits for the broker to be told', async () => {
+    const one = await asked({ isHeld: isWord });
+    one.inbox.takes = () => true;
+    one.tray.anyway();
+    one.tray.add('other', [file('b.txt')]);
+    assert.equal(one.tray.send('other', 'Two'), true);
+    assert.deepEqual([one.tray.stop('other'), one.tray.stage('main')], ['blocked', 'telling']);
+});
+test('a word lost with its connection is said again on the next one, never over and over on this one', async () => {
+    const one = await asked();
+    let said = 0;
+    one.inbox.tell = () => {
+        said += 1;
+        assert.ok(said < 5, 'said without end');
+        return Promise.resolve('lost');
+    };
+    one.tray.anyway();
+    await flush();
+    one.tray.step();
+    await flush();
+    assert.deepEqual([said, one.tray.stage('main')], [1, 'telling']);
+    one.drop();
+    one.reconnect();
+    await flush();
+    assert.equal(said, 2);
 });
