@@ -272,7 +272,7 @@ impl<'r> RoomSession<'r> {
                 let run = RoomRun {
                     job: job.clone(),
                     argv: argv.clone(),
-                    dir: dir.clone(),
+                    dir: dir.as_deref().map(placed),
                     stdin: stdin.clone().unwrap_or_default().into_bytes(),
                     limit_secs: *limit_secs,
                     wait_secs: wait(*wait_secs),
@@ -639,8 +639,8 @@ fn refused(reason: &str) -> RoomResult {
     }
 }
 
-/// The file a session names, as the Room is asked for it: a path that
-/// isn't absolute is under the workspace.
+/// The file or folder a session names, as the Room is asked for it: a path
+/// that isn't absolute is under the workspace.
 pub(crate) fn placed(path: &str) -> String {
     if path.starts_with('/') {
         return path.to_owned();

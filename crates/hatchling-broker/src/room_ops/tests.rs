@@ -223,6 +223,33 @@ const fn ended(code: u8, stdout: Captured, stderr: Captured) -> RoomJobState {
     }
 }
 
+/// A folder that isn't named from the root is the workspace's, as a file is
+/// (#1404); without one, the command starts where the Room says.
+#[test]
+fn a_command_starts_in_the_folder_the_session_means() {
+    for (named, asked) in [
+        (Some("bench"), Some("/workspace/bench")),
+        (Some("a/b"), Some("/workspace/a/b")),
+        (Some("/session"), Some("/session")),
+        (None, None),
+    ] {
+        let fake = Fake::default();
+        fake.answers_run(Ok(ended(0, kept(0, 0, 0), kept(0, 0, 0))));
+        session(&fake).handle(&RoomOp::Run {
+            argv: vec![String::from("ls")],
+            dir: named.map(str::to_owned),
+            stdin: None,
+            wait_secs: None,
+            limit_secs: None,
+        });
+        let runs = fake.asked();
+        let Some(Asked::Run(run)) = runs.first() else {
+            unreachable!("{named:?} ran nothing: {runs:?}")
+        };
+        assert_eq!(run.dir.as_deref(), asked, "{named:?}");
+    }
+}
+
 /// A command that ends is told as it ended: its exit, what it wrote, and
 /// where all of that is. It is asked of the Room as the session gave it,
 /// under a name the broker made, waiting the ordinary wait.
@@ -623,12 +650,12 @@ fn what_may_not_be_asked_is_never_asked() {
         (
             RoomOp::Run {
                 argv: vec![String::from("true")],
-                dir: Some(String::from("relative")),
+                dir: Some(String::from("a\0")),
                 stdin: None,
                 wait_secs: None,
                 limit_secs: None,
             },
-            "a relative directory",
+            "no path at all",
         ),
         (
             RoomOp::Run {
