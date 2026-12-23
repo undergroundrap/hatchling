@@ -63,6 +63,8 @@ export interface TrayNeeds {
     queued(chatId: string): boolean;
     /** Where the chat's open conversation starts: another answer, another conversation. */
     conversation(chatId: string): string;
+    /** Where the conversation the owner has asked to leave starts: null when there's none. */
+    left(chatId: string): string | null;
     /** Whether a choice of a model is on its way. */
     choosing(): boolean;
     /** Sends the message, and empties its box: whether it could. `isForChoice`, one sent for a choice of a model that's still on its way. */
@@ -85,6 +87,8 @@ interface Batch {
     readonly asker: TrayAsker;
     /** Where the conversation it's to go into starts: not known until what was missed is in, as an old one is told again with that. */
     conversation: string | null;
+    /** The one that was being left as it was sent: it's for the next. */
+    readonly left: string | null;
     ids: readonly string[];
     stage: TrayStage;
     /** The files the owner was asked about. */
@@ -266,7 +270,7 @@ export class FileTray {
             this.#stopped(chatId, this.#batch.stage === 'secret' ? 'asked' : 'blocked', text !== '');
             return true;
         }
-        this.#batch = { chatId, text, asker: 'message', conversation: null, ids: [], stage: 'connection', asked: [], isNow: false, isForChoice: this.#needs.choosing() };
+        this.#batch = { chatId, text, asker: 'message', conversation: null, left: this.#needs.left(chatId), ids: [], stage: 'connection', asked: [], isNow: false, isForChoice: this.#needs.choosing() };
         this.step();
         this.#needs.changed();
         return true;
@@ -297,8 +301,11 @@ export class FileTray {
         this.step();
         this.#needs.changed();
     }
-    /** The choice of a model that was on its way is settled. Not taken, a message sent for it isn't sent: it's still in its box, and its files that aren't in are beside it again. The chat it's in, then. */
-    choiceEnded(isTaken: boolean): string | null {
+    /** The choice of a model that was on its way is settled. Not taken, a message sent for it isn't sent: it's still in its box, and its files that aren't in are beside it again. That message, then. */
+    choiceEnded(isTaken: boolean): {
+        readonly chatId: string;
+        readonly text: string;
+    } | null {
         const batch = this.#batch;
         if (batch?.isForChoice !== true)
             return null;
@@ -307,7 +314,7 @@ export class FileTray {
         if (isTaken || batch.text === '')
             return null;
         this.hold();
-        return batch.chatId;
+        return batch;
     }
     /** A new conversation was asked for in the chat: a message still in its box doesn't go into it. */
     moved(chatId: string): void {
@@ -333,7 +340,7 @@ export class FileTray {
         const { chatId, text } = batch;
         if (this.#needs.caughtUp()) {
             const now = this.#needs.conversation(chatId);
-            if (batch.conversation !== null && batch.conversation !== now) {
+            if (batch.conversation !== null && batch.conversation !== now && batch.conversation !== batch.left) {
                 this.#end('conversation');
                 return;
             }
@@ -387,7 +394,7 @@ export class FileTray {
         return this.#needs.queued(chatId) || this.#needs.calling(chatId);
     }
     #question(chatId: string, asker: TrayAsker): void {
-        this.#batch = { chatId, text: '', asker, conversation: null, ids: [], stage: 'files', asked: [], isNow: false, isForChoice: false };
+        this.#batch = { chatId, text: '', asker, conversation: null, left: null, ids: [], stage: 'files', asked: [], isNow: false, isForChoice: false };
         this.#ask(this.#batch);
     }
     #stepOther(batch: Batch): void {

@@ -429,7 +429,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), turn: 'working' }) });
     const sent = [];
     ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
-    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', choosing: () => false, resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
+    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', choosing: () => false, left: () => null, resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
     const composer = () => {
         const form = PAGES.chat(ctx).querySelector('#composer');
         const part = name => elements(form).find(element => element.getAttribute('aria-label') === name);

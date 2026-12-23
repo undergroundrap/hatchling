@@ -216,7 +216,7 @@ test('a call asked for meanwhile waits too; one that\'s on keeps every word said
     adapter.call.end();
     assert.deepEqual(sent(), ['read_model', 'end_call']);
 });
-test('what comes back is each chat\'s own, words, files and why, and why is gone as another choice sets out', async (t) => {
+test('what comes back is each chat\'s own, words, files and why', async (t) => {
     const { pick, answer, back, ctx, ui, event, delivery, toasts } = await connected(t);
     await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
     pick('qwen3.5:9b');
@@ -231,11 +231,16 @@ test('what comes back is each chat\'s own, words, files and why, and why is gone
     // Read by the chat in view: each says its own, once.
     assert.match(whySentBack({ delivery, ui: { chatId: 'chat-1', draft: 'For the other', attachmentNames: [] } }), /change of model/u);
     assert.equal(whySentBack({ delivery, ui: { chatId: 'chat-2', draft: 'Another', attachmentNames: [] } }), null);
-    pick('qwen3.5:9b');
-    assert.equal(ui.draft, 'For main');
+    // Files alone say why while there are any.
+    Object.assign(ui, { draft: 'Something else', attachmentNames: [] });
     assert.equal(whySentBack(ctx), null);
+    pick('qwen3.5:9b');
+    assert.equal(delivery.enqueue('main', '', ['art-4']), true);
     await answer('read_model', REFUSED);
-    assert.equal(whySentBack(ctx), null, 'nothing was sent for that one');
+    ui.draft = 'Written since';
+    assert.match(whySentBack(ctx), /change of model/u);
+    ui.attachmentNames = [];
+    assert.equal(whySentBack(ctx), null);
     // Only one chat's message comes back: the other's box says nothing.
     pick('qwen3.5:9b');
     assert.equal(delivery.enqueue('chat-1', 'Once more', []), true);
@@ -248,7 +253,7 @@ test('a message that waits as a new conversation is asked for is back in its box
     const { pick, send, sent, answer, back, ctx, ui, adapter, delivery, toasts, event, started, accept } = await connected(t);
     await event({ kind: 'chat_message', chat_id: 'chat-1', message_id: 'other', author: 'agent', text: 'Hello.' });
     const stops = [];
-    ctx.tray = { moved: chatId => { stops.push(chatId); } };
+    ctx.tray = { moved: chatId => { stops.push(chatId); }, holdsBox: () => false };
     pick('qwen3.5:9b');
     await send('For the old one');
     assert.equal(delivery.enqueue('chat-1', 'Elsewhere', []), true);
@@ -290,4 +295,69 @@ test('nor when it\'s started from somewhere else; without a connection nothing s
     void conversationsFor(one.ctx, one.adapter.conversations).start('main');
     await settle();
     assert.deepEqual([one.back.length, one.delivery.count('main')], [1, 1]);
+});
+test('a message sent after a new conversation is asked for is for that one, though Hatchling hasn\'t said yet that it started', async (t) => {
+    const STARTED = { result: 'conversation_started', chat_id: 'local' };
+    for (const isToldLate of [false, true]) {
+        const one = await connected(t);
+        // One before it, so that where the open one starts is known.
+        await one.started();
+        one.pick('qwen3.5:9b');
+        await one.send('For the old one');
+        void conversationsFor(one.ctx, one.adapter.conversations).start('main');
+        await one.send('For the new one');
+        await one.answer('read_model', model());
+        if (!isToldLate)
+            await one.started();
+        await one.answer('new_conversation', STARTED);
+        // Taken, and it may still not be told in the chat.
+        await one.send('And this');
+        if (isToldLate)
+            await one.started();
+        await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+        assert.deepEqual([one.sent(), one.back.map(([, text]) => text)], [['For the new one'], ['For the old one']]);
+        await one.accept();
+        assert.deepEqual(one.sent(), ['And this']);
+        await one.accept();
+        assert.deepEqual(one.sent(), []);
+        // From then on it's the open one: started anew from somewhere else, a message for it comes back.
+        one.pick('qwen3.5:9b');
+        await one.send('For this one');
+        await one.started();
+        await one.answer('read_model', model());
+        await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+        assert.deepEqual([one.sent(), one.back.length], [[], 2]);
+    }
+    // Not started, the open one goes on, and what's sent is for that.
+    const one = await connected(t);
+    one.pick('qwen3.5:9b');
+    void conversationsFor(one.ctx, one.adapter.conversations).start('main');
+    await settle();
+    await one.answer('read_model', model());
+    await one.answer('new_conversation', { result: 'refused', reason: 'unavailable' });
+    await one.send('Still for this one');
+    await one.started();
+    await one.answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+    assert.deepEqual([one.sent(), one.back.length], [[], 1]);
+});
+test('why a message is back stays until its words are changed or sent, whatever becomes of the choice', async (t) => {
+    const { pick, send, answer, ctx, ui, adapter, toasts } = await connected(t);
+    pick('qwen3.5:9b');
+    await send('For the old one');
+    void conversationsFor(ctx, adapter.conversations).start('main');
+    await settle();
+    await answer('read_model', model());
+    assert.deepEqual([whySentBack(ctx), toasts.length], [MOVED, 0], 'as the choice goes from checked to sent');
+    await answer('new_conversation', { result: 'conversation_started', chat_id: 'local' });
+    await answer('set_model', model({ chosen: 'qwen3.5:9b' }));
+    assert.equal(whySentBack(ctx), MOVED, 'and is taken');
+    pick('High');
+    assert.equal(whySentBack(ctx), MOVED, 'and another sets out');
+    await answer('read_model', REFUSED);
+    ui.draft = 'For the old one, and more';
+    assert.equal(whySentBack(ctx), MOVED, 'what\'s written beside them changes nothing');
+    ui.draft = 'For the new one';
+    assert.equal(whySentBack(ctx), null);
+    ui.draft = 'For the old one';
+    assert.equal(whySentBack(ctx), null, 'once gone, it stays gone');
 });

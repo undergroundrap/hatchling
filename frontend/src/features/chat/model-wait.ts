@@ -20,20 +20,30 @@ export function modelWords(name: string, level: Reasoning): string {
 export function changingTo({ to, thinks }: ModelAsked): string {
     return `Changing to ${thinks === null ? to : modelWords(to, thinks)}…`;
 }
-/** Why a chat's words are back in its message box, while they're there. */
-const sentBack = new WeakMap<ChatDelivery, Map<string, string>>();
-/** Why what was sent in the chat in view is in its message box again: nothing once the box is empty, or another choice sets out. */
-export function whySentBack(ctx: Pick<AppContext, 'delivery' | 'ui'>): string | null {
+/** What's back in a chat's message box, and why. */
+interface Returned {
+    readonly text: string;
+    readonly why: string;
+}
+const sentBack = new WeakMap<ChatDelivery, Map<string, Returned>>();
+/** Why what was sent in the chat in view is in its message box again: for as long as it's there as it was, and not sent again. */
+export function whySentBack(ctx: Pick<AppContext, 'delivery' | 'ui' | 'tray'>): string | null {
     const { chatId, draft, attachmentNames } = ctx.ui;
-    if (draft.trim() === '' && attachmentNames.length === 0)
-        sentBack.get(ctx.delivery)?.delete(chatId);
-    return sentBack.get(ctx.delivery)?.get(chatId) ?? null;
+    const returned = sentBack.get(ctx.delivery)?.get(chatId);
+    if (returned === undefined)
+        return null;
+    // What's written beside it since changes nothing.
+    const isThere = returned.text === '' ? attachmentNames.length > 0 : draft.includes(returned.text);
+    if (isThere && ctx.tray?.holdsBox(chatId) !== true)
+        return returned.why;
+    sentBack.get(ctx.delivery)?.delete(chatId);
+    return null;
 }
 type Box = Pick<AppContext, 'delivery' | 'ui' | 'recoverComposer' | 'toast'>;
 /** Says in the chat's box why its message is there again, and elsewhere that it is. */
-function sayBack({ delivery, toast }: Pick<Box, 'delivery' | 'toast'>, chatId: string, why: string, isTold: boolean): void {
-    const notes = sentBack.get(delivery) ?? new Map<string, string>();
-    sentBack.set(delivery, notes.set(chatId, `Your message is back here, unsent: ${why}`));
+function sayBack({ delivery, toast }: Pick<Box, 'delivery' | 'toast'>, { chatId, text }: Pick<SentBack, 'chatId' | 'text'>, why: string, isTold: boolean): void {
+    const notes = sentBack.get(delivery) ?? new Map<string, Returned>();
+    sentBack.set(delivery, notes.set(chatId, { text, why: `Your message is back here, unsent: ${why}` }));
     if (!isTold)
         toast('Your message wasn’t sent. It’s in its message box, with why.', true);
 }
@@ -41,18 +51,21 @@ function sayBack({ delivery, toast }: Pick<Box, 'delivery' | 'toast'>, chatId: s
 function giveBack(app: Box, back: readonly SentBack[], why: (one: SentBack) => string): void {
     for (const one of back) {
         // Of another chat than the one that's open, the box says so itself.
-        sayBack(app, one.chatId, why(one), app.ui.route === 'chat' || app.ui.chatId !== one.chatId);
+        sayBack(app, one, why(one), app.ui.route === 'chat' || app.ui.chatId !== one.chatId);
         app.recoverComposer(one.chatId, one.text, one.files);
     }
 }
 const MOVED = 'a new conversation was asked for before it went.';
-/** `port`, for the owner's own press: a message still waiting was written in the conversation that ends, and doesn't go into the new one. */
+/** `port`, for the owner's own press: a message still waiting was written in the conversation that ends, and doesn't go into the new one. What's sent after it is for the new one. */
 export function conversationsFor(app: Box & Pick<AppContext, 'tray'>, port: ConversationPort): ConversationPort {
     return {
-        start: (chatId, idea) => {
+        start: async (chatId, idea) => {
             app.tray?.moved(chatId);
             giveBack(app, app.delivery.moved(chatId), () => MOVED);
-            return port.start(chatId, idea);
+            const started = await port.start(chatId, idea);
+            if (!started.ok)
+                app.delivery.stayed(chatId);
+            return started;
         },
     };
 }
@@ -68,16 +81,13 @@ export function waitForModel(app: Box & Pick<AppContext, 'model'>, said: {
         // The same words put there again would be said again.
         if (said.textContent !== words)
             said.textContent = words;
-        if (ended === null)
-            // What came back is about the last one.
-            sentBack.delete(delivery);
-        else {
+        if (ended !== null) {
             const why = `your change of model wasn’t confirmed. ${ended.said}`;
             // First: words put above one that holds its box would change it.
             const boxed = delivery.boxEnded(ended.isTaken);
             const back = delivery.choiceEnded(ended.isTaken);
             if (boxed !== null)
-                sayBack(app, boxed, why, back.some(one => one.chatId === boxed) || (app.ui.route === 'chat' && app.ui.chatId === boxed));
+                sayBack(app, boxed, why, back.some(one => one.chatId === boxed.chatId) || (app.ui.route === 'chat' && app.ui.chatId === boxed.chatId));
             giveBack(app, back, one => one.why === 'choice' ? why : MOVED);
         }
         draw();

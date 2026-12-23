@@ -163,6 +163,7 @@ export function trayFor(app: Pick<AppContext, 'state' | 'ui' | 'delivery' | 'cal
         taken: chatId => app.delivery.entries(chatId).filter(item => item.phase === 'accepted').length,
         queued: chatId => !app.delivery.restoredQueue && app.delivery.entries(chatId).some(item => item.phase === 'queued'),
         conversation: chatId => conversationOf(app.state.messages, chatId),
+        left: chatId => app.delivery.left(chatId),
         choosing: () => app.delivery.choosing(),
         deliver: (chatId, text, isForChoice) => {
             if (!app.delivery.enqueue(chatId, text, [], undefined, isForChoice))

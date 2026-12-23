@@ -16,7 +16,7 @@ const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
 const { trayFor, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
-const { waitForModel, whySentBack } = await import('../../dist/app/features/chat/model-wait.js');
+const { conversationsFor, waitForModel, whySentBack } = await import('../../dist/app/features/chat/model-wait.js');
 const { askForModel } = await import('../../dist/app/features/settings/model-asking.js');
 const flush = async () => {
     for (let turn = 0; turn < 60; turn++)
@@ -1282,6 +1282,30 @@ test('one in the outbox and one with a file come back together, in order, and th
         await flush();
         await one.choose(false);
         assert.deepEqual([one.toasts.length, one.toasts.includes('Your message wasn’t sent. It’s in its message box, with why.')], [told, route !== 'chat']);
+        one.stop();
+    }
+});
+test('a message with a file sent after a new conversation is asked for goes into it, and says no more why it was back', async () => {
+    const notice = (one, id) => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }); return flush(); };
+    for (const isElsewhere of [false, true]) {
+        const one = await choosing({ holds: action => action.action === 'begin_file_in' });
+        one.context.tray = one.tray;
+        await one.pick();
+        one.delivery.enqueue('main', 'Look at it', []);
+        void conversationsFor(one.context, { start: () => Promise.resolve({ ok: true, message: '' }) }).start('main');
+        assert.match(one.why(), /new conversation/u);
+        one.tray.add('main', [file('a.txt')]);
+        one.send('Look at it');
+        await flush();
+        assert.deepEqual([one.stage(), one.why()], ['files', null], 'on its way, it isn\'t back');
+        await notice(one, 'new-1');
+        assert.equal(one.stage(), 'files');
+        // Another one, not asked for here, is none it was sent for.
+        if (isElsewhere)
+            await notice(one, 'new-2');
+        one.letGo(action => action.action !== 'set_model');
+        await one.choose(true);
+        assert.deepEqual([messages(one), one.ui.draft, one.tray.stop('main')], isElsewhere ? [[], 'Look at it', 'conversation'] : [['message Look at it'], '', null]);
         one.stop();
     }
 });

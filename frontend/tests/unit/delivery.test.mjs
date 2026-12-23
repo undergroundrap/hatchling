@@ -394,6 +394,7 @@ test('a message that waits for a model is for the conversation it was sent in, a
         if (isRestored) {
             // Kept from before a reload, it waits for the owner: a new conversation takes nothing out.
             assert.deepEqual(h.delivery.moved('main'), []);
+            h.delivery.stayed('main');
             h.delivery.resumeRecovered();
         }
         else
