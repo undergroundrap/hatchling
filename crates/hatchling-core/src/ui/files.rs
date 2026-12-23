@@ -32,7 +32,8 @@ pub enum FileInRefusal {
     Busy,
     /// The agent's computer isn't on: no Room disk is open.
     NoRoom,
-    /// No file of that id is on its way in on this connection.
+    /// No file of that id is on its way in on this connection, or none
+    /// waits for the owner's word.
     UnknownUpload,
     /// A part out of order, larger than a part, not base64, or past the
     /// size first said; or an end before the whole file. Nothing is put,

@@ -749,6 +749,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "type": "string"
             },
             {
+                "const": "tell_of_file",
+                "type": "string"
+            },
+            {
                 "const": "start_call",
                 "type": "string"
             },
@@ -8771,6 +8775,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             {
                 "properties": {
                     "action": {
+                        "const": "tell_of_file",
+                        "type": "string"
+                    },
+                    "upload_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "action",
+                    "upload_id"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "action": {
                         "const": "start_call",
                         "type": "string"
                     },
@@ -9856,6 +9876,22 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "result",
                     "upload_id",
                     "file"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "told_of_file",
+                        "type": "string"
+                    },
+                    "upload_id": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "upload_id"
                 ],
                 "type": "object"
             },

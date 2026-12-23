@@ -124,6 +124,12 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (memory(KeptOp::List { after: None }), false),
         (memory(KeptOp::Mode), false),
         (goals(GoalOp::List), false),
+        (
+            UiAction::TellOfFile {
+                upload_id: String::from("file-1"),
+            },
+            true,
+        ),
         (UiAction::ReadSetup {}, false),
         (UiAction::ReadModel {}, false),
         (UiAction::ReadUsage {}, false),
