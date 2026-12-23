@@ -570,6 +570,7 @@ fn a_runs_own_configuration_reads_the_owners_mode_and_review_page() {
         space: None,
         feed: None,
         chat: true,
+        side: None,
         keeps_running: false,
         history: Vec::new(),
         earlier: Vec::new(),

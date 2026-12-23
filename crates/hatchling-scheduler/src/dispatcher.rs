@@ -131,6 +131,10 @@ pub struct RunRequest {
     /// Whether it answers the user's message on the local channel: its
     /// agent then speaks with the chat prompt, not the worker's.
     pub chat: bool,
+    /// For a chat run, the side chat whose message it answers (WO-078):
+    /// none for the main chat's, and for every other run. Its answer still
+    /// goes to `channel`, the local one.
+    pub side: Option<String>,
     /// Whether it's a fire of a schedule the owner marked to keep running
     /// while they're away (WO-070): Hatchling's pausing for their being
     /// away spares it, and their own pause doesn't.
@@ -1456,6 +1460,7 @@ impl<R: Run> Dispatcher<R> {
             space: start.space.map(str::to_owned),
             feed: start.feed.cloned(),
             chat: false,
+            side: None,
             keeps_running: start.keeps_running,
             history: Vec::new(),
             earlier: Vec::new(),

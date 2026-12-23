@@ -1375,6 +1375,7 @@ fn a_hook_fires_on_its_event_and_delivers_to_its_channel() {
             space: None,
             feed: None,
             chat: false,
+            side: None,
             keeps_running: false,
             history: Vec::new(),
             earlier: Vec::new(),

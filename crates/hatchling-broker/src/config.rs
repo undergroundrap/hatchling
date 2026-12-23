@@ -205,6 +205,10 @@ pub struct SchedulerConfig {
     /// child's scoped configuration sets it, and a session at
     /// [`hatchling_core::subagent::MAX_DEPTH`] spawns nothing.
     pub subagent_depth: u8,
+    /// For a run's own session only: the side chat whose message it answers
+    /// (WO-078), none for the main chat's and any other run. Never parsed
+    /// from the environment: only `scoped_config` sets it.
+    pub side_chat: Option<String>,
     /// Where the chat keeps the owner's conversation
     /// (`HATCHLING_CONVERSATION_DIR`, a sealed store, WO-026); empty, and
     /// it is kept in the broker's memory alone, so a restart starts a new
@@ -308,6 +312,7 @@ impl SchedulerConfig {
             agent_bin: None,
             followup: None,
             subagent_depth: 0,
+            side_chat: None,
             conversation: PathBuf::new(),
             library: PathBuf::new(),
             usage: PathBuf::new(),
@@ -1524,6 +1529,7 @@ fn parse_scheduler(
         agent_bin: None,
         followup: None,
         subagent_depth: 0,
+        side_chat: None,
         conversation: PathBuf::new(),
         library: PathBuf::new(),
         usage,

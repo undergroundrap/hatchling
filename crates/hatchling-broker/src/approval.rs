@@ -34,7 +34,7 @@ pub const MAX_PENDING_APPROVALS: usize = 64;
 /// Every token starts with this, versioning the format.
 pub const TOKEN_PREFIX: &str = "rail-v1-";
 /// Random bytes behind the prefix.
-const TOKEN_BYTES: usize = 32;
+pub(crate) const TOKEN_BYTES: usize = 32;
 
 /// A broker-minted approval, as handed to whoever approved the message.
 /// It's what spends the approval, so its `Debug` doesn't show it.

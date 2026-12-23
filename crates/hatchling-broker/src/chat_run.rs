@@ -50,7 +50,8 @@ use hatchling_channel::{ChannelId, LocalHub, Message};
 use hatchling_core::ScheduleGrant;
 use hatchling_scheduler::{Delivery, Launcher, Run, RunRequest, Timestamp};
 
-use crate::conversation_store::{self, ConversationStore, Resumed, SealedConversation};
+use crate::conversation_store::side::{Side, SideChats};
+use crate::conversation_store::{self, AtStart, ConversationStore, Resumed, SealedConversation};
 
 /// How often an idle chat looks for a message, and a running one for its
 /// answer.
@@ -482,6 +483,8 @@ pub struct Chat<R, K = ()> {
     /// something withheld ([`RunRecord::withheld`]), and a run told which of
     /// its own words held a secret could try others.
     withheld: bool,
+    /// The side chat it is (WO-078): none for the main one.
+    side: Option<String>,
 }
 
 /// A chat run that ended with an answer.
@@ -560,7 +563,22 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             offer: None,
             carried: Vec::new(),
             withheld: false,
+            side: None,
         }
+    }
+
+    /// The chat, being the side chat `side`, or the main one: its runs are
+    /// told which (WO-078).
+    #[must_use]
+    pub fn of_side(mut self, side: Option<String>) -> Self {
+        self.side = side;
+        self
+    }
+
+    /// Whether a run of its is in flight.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        self.running.is_some()
     }
 
     /// The conversation in which a run answered the owner, was shown,
@@ -1173,6 +1191,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             space: None,
             feed: None,
             chat: true,
+            side: self.side.clone(),
             keeps_running: false,
             history,
             earlier,
@@ -1347,46 +1366,39 @@ fn goes_on_with<'a>(open: u64, kept: impl FnOnce() -> Option<&'a Resumed>) -> Co
     }
 }
 
-/// The chat loop: forever, with the real launcher and the hub's own
-/// delivery, resting [`CHAT_POLL`] whenever there is nothing to do.
-pub fn chat_forever<'scope, 'env>(
-    scope: &'scope std::thread::Scope<'scope, 'env>,
-    config: &'env crate::Config,
-    key: &'env dyn hatchling_vault::OpensStores,
-    hub: &'env LocalHub,
-    env: crate::RunEnv,
+/// One of the owner's chats, as the loop answers it (WO-078).
+struct Served<R, K> {
+    /// The side chat it is: none for the main one.
+    side: Option<String>,
+    hub: LocalHub,
+    chat: Chat<R, K>,
+}
+
+/// The chat whose messages wait in `hub`, the side chat `side` or the main
+/// one, going on with what `start` says was kept of it, unless the owner had
+/// left that conversation: the one `open` is numbered 0 then.
+fn served<'k, R: Run>(
+    (config, key): (&'k crate::Config, &'k dyn hatchling_vault::OpensStores),
+    side: Option<&str>,
+    hub: &LocalHub,
+    open: u64,
+    start: Option<&AtStart>,
     grants: Vec<ScheduleGrant>,
-) -> ! {
-    let launcher = crate::CellLauncher::new(scope, config, key, env);
-    let delivery = crate::schedule_ops::HubDelivery::new(Some(hub));
-    let store = ConversationStore::of(config, key);
-    // Read before what's kept is: one started since isn't given it. What was
-    // kept at the start may have been read already, before a new one.
-    let open = hub.conversation();
-    let kept = goes_on_with(open, || {
-        let store = store.as_ref()?;
-        Some(conversation_store::at_start(store, config))
-    });
-    let tainted = conversation_store::resumes_tainted(store.as_ref());
-    // The skill descriptions the broker held before it stopped (WO-069):
-    // unreadable, none is, and every run told of a skill is tainted.
-    crate::conversation_taint::hold_described(store.as_ref().map_or_else(
-        || Some(Vec::new()),
-        |store| {
-            store
-                .described()
-                .inspect_err(|reason| {
-                    tracing::warn!(%reason, "the skill descriptions held can't be read: a run told of a skill reads from outside");
-                })
-                .ok()
-        },
-    ));
+) -> Served<R, Option<SealedConversation<'k>>> {
+    let side = side.map(str::to_owned);
+    let store = ConversationStore::of(config, key).map(|store| store.in_chat(side.clone()));
+    let kept = goes_on_with(open, || start.map(|start| &start.resumed));
+    let tainted = start.map_or_else(
+        || conversation_store::resumes_tainted(store.as_ref()),
+        |start| start.tainted(store.as_ref()),
+    );
     // A conversation going on may hold answers that reword a description
     // held, or one that couldn't be read (WO-069).
     let skills_told = resumes_told(crate::conversation_taint::held_described().as_deref());
     let carried = carried_at_start(store.as_ref());
     let keeps = store.map(|store| SealedConversation::new(store, hub));
     let mut chat = Chat::resuming(grants, open, kept, keeps)
+        .of_side(side.clone())
         .tainted(tainted)
         .skills_told(skills_told)
         .with_model(config.scheduler.model_name.clone())
@@ -1406,18 +1418,75 @@ pub fn chat_forever<'scope, 'env>(
     // the next run is given what it did, as a continuation is.
     // One whose conversation the owner had left is shown, and given to no
     // run.
-    if let Some(record) = given_after_restart(conversation_store::interrupted_at_start(), open) {
-        chat.after_interrupted(record, conversation_store::stopped_now());
+    if let Some(start) = start {
+        if let Some(record) = given_after_restart(start.interrupted.as_ref(), open) {
+            chat.after_interrupted(record, start.stopped_now);
+        }
     }
+    Served {
+        side,
+        hub: hub.clone(),
+        chat,
+    }
+}
+
+/// The chat loop: forever, with the real launcher and each hub's own
+/// delivery, resting [`CHAT_POLL`] whenever there is nothing to do.
+///
+/// It answers the main chat, whose messages wait in `hub`, and the side
+/// chats in `sides` (WO-078).
+pub fn chat_forever<'scope, 'env>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    config: &'env crate::Config,
+    key: &'env dyn hatchling_vault::OpensStores,
+    (hub, sides): (&'env LocalHub, &'env SideChats<'env>),
+    env: crate::RunEnv,
+    grants: &[ScheduleGrant],
+) -> ! {
+    let launcher = crate::CellLauncher::new(scope, config, key, env);
+    let store = ConversationStore::of(config, key);
+    // Read before what's kept is: one started since isn't given it. What was
+    // kept at the start may have been read already, before a new one.
+    let open = hub.conversation();
+    let start = store
+        .as_ref()
+        .filter(|_| open == 0)
+        .map(|store| conversation_store::main_at_start(store, config));
+    // The skill descriptions the broker held before it stopped (WO-069):
+    // unreadable, none is, and every run told of a skill is tainted.
+    crate::conversation_taint::hold_described(store.as_ref().map_or_else(
+        || Some(Vec::new()),
+        |store| {
+            store
+                .described()
+                .inspect_err(|reason| {
+                    tracing::warn!(%reason, "the skill descriptions held can't be read: a run told of a skill reads from outside");
+                })
+                .ok()
+        },
+    ));
+    let mut chats = vec![served(
+        (config, key),
+        None,
+        hub,
+        open,
+        start,
+        grants.to_vec(),
+    )];
     loop {
-        let step = chat_turn(
-            &mut chat,
-            config,
-            hub,
-            &launcher,
-            &delivery,
-            Timestamp::now(),
-        );
+        follow(&mut chats, sides, |side| {
+            let open = side.hub.conversation();
+            let start = (open == 0).then_some(&*side.start);
+            served(
+                (config, key),
+                Some(&side.id),
+                &side.hub,
+                open,
+                start,
+                grants.to_vec(),
+            )
+        });
+        let step = turn_all(&mut chats, config, &launcher, Timestamp::now());
         match step {
             Step::Idle | Step::Running => std::thread::sleep(CHAT_POLL),
             Step::Started => {}
@@ -1434,10 +1503,86 @@ pub fn chat_forever<'scope, 'env>(
     }
 }
 
-/// One turn of the owner's chat, with what `hub` holds: a step, and
-/// then, when a run just answered them with steps to spare, the idea
-/// its conversation was started for is answered
-/// ([`crate::suggestions::conversation_answered`]).
+/// Brings `chats` in line with the side chats there are: one opened since is
+/// served, made by `make`, and one being removed is let go, its entries and
+/// all, once it has no run in flight. A run it has is stopped, though it may
+/// have started after the owner removed the chat.
+fn follow<R: Run, K: Keeps>(
+    chats: &mut Vec<Served<R, K>>,
+    sides: &SideChats<'_>,
+    make: impl Fn(&Side) -> Served<R, K>,
+) {
+    for side in sides.all() {
+        let at = chats
+            .iter()
+            .position(|served| served.side.as_deref() == Some(side.id.as_str()));
+        match (side.is_going(), at) {
+            (false, None) => chats.push(make(&side)),
+            (false, Some(_)) => {}
+            (true, Some(at)) if chats.get(at).is_some_and(|it| it.chat.is_running()) => {
+                let _ = crate::follow_ups::stop(&side.hub);
+            }
+            (true, at) => {
+                // Let go first: nothing of it is kept after it's removed.
+                if let Some(at) = at {
+                    drop(chats.remove(at));
+                }
+                sides.finish(&side.id);
+            }
+        }
+    }
+}
+
+/// One turn over all of the owner's chats, which have one run at a time
+/// between them (WO-078). With one in flight, it's polled, and its answer
+/// goes to its own chat; with none, the message that was sent first starts
+/// one, whichever chat it's in. What came of it: the others only wait.
+fn turn_all<R, K, L>(
+    chats: &mut [Served<R, K>],
+    config: &crate::Config,
+    launcher: &L,
+    now: Timestamp,
+) -> Step
+where
+    R: Run,
+    K: Keeps,
+    L: Launcher<Run = R>,
+{
+    let next = if chats.iter().any(|served| served.chat.is_running()) {
+        None
+    } else {
+        chats
+            .iter()
+            .enumerate()
+            .filter_map(|(at, served)| served.hub.oldest().map(|sent| (sent, at)))
+            .min()
+            .map(|(_, at)| at)
+    };
+    let mut came = Step::Idle;
+    for (at, served) in chats.iter_mut().enumerate() {
+        let hub = &served.hub;
+        let step = chat_turn_of(
+            &mut served.chat,
+            || {
+                (next == Some(at))
+                    .then(|| hub.take_in_conversation())
+                    .flatten()
+            },
+            config,
+            hub,
+            launcher,
+            &crate::schedule_ops::HubDelivery::new(Some(hub)),
+            now,
+        );
+        if step != Step::Idle {
+            came = step;
+        }
+    }
+    came
+}
+
+/// [`chat_turn_of`], with the oldest message that waits in `hub`.
+#[cfg(test)]
 fn chat_turn<R, K, L, D>(
     chat: &mut Chat<R, K>,
     config: &crate::Config,
@@ -1452,14 +1597,37 @@ where
     L: Launcher<Run = R>,
     D: Delivery,
 {
-    let step = chat.step_noted(
+    chat_turn_of(
+        chat,
         || hub.take_in_conversation(),
+        config,
         hub,
-        hub.conversation(),
         launcher,
         delivery,
         now,
-    );
+    )
+}
+
+/// One turn of the owner's chat whose messages wait in `hub`: a step, given
+/// the message `next` gives if it's to start a run. Then, when a run just
+/// answered them with steps to spare, the idea its conversation was started
+/// for is answered ([`crate::suggestions::conversation_answered`]).
+fn chat_turn_of<R, K, L, D>(
+    chat: &mut Chat<R, K>,
+    next: impl FnOnce() -> Option<(Message, u64)>,
+    config: &crate::Config,
+    hub: &LocalHub,
+    launcher: &L,
+    delivery: &D,
+    now: Timestamp,
+) -> Step
+where
+    R: Run,
+    K: Keeps,
+    L: Launcher<Run = R>,
+    D: Delivery,
+{
+    let step = chat.step_noted(next, hub, hub.conversation(), launcher, delivery, now);
     // No run goes on: it ended, however it did, or none was started. The
     // app is told once it has what was said of it (#1414).
     if !matches!(step, Step::Started | Step::Running) {
@@ -1483,6 +1651,10 @@ where
     chat.keeps.kept_waiting();
     step
 }
+
+#[cfg(test)]
+#[path = "chat_run_sides_tests.rs"]
+mod sides_tests;
 
 #[cfg(test)]
 mod tests {

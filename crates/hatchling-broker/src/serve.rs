@@ -472,6 +472,11 @@ fn serve_agents(
     // discipline holds — every session borrows the broker's one set of keys.
     // The scope never exits: the accept loop diverges.
     let slots = crate::connections::ConnectionSlots::new(config.max_connections);
+    let hub = ingress.map(crate::ingress::Ingress::hub);
+    // The owner's side chats (WO-078): there's no way to open one yet.
+    let sides =
+        hub.map(|hub| crate::conversation_store::side::SideChats::at_start(config, key, hub));
+    let sides = sides.as_ref();
     std::thread::scope(|scope| {
         // The trust-roots watcher: rotation without a restart (see
         // `crate::trust_roots`). It returns at once when skills are off.
@@ -484,7 +489,6 @@ fn serve_agents(
         if let Some(devices) = devices {
             scope.spawn(|| devices.serve(config, key));
         }
-        let hub = ingress.map(crate::ingress::Ingress::hub);
         // Scheduled runs (-2): the dispatcher ticks each minute
         // with the real cell launcher, when scheduling is on and an agent
         // binary is configured.
@@ -494,10 +498,10 @@ fn serve_agents(
             let chat = crate::api_auth::ApiConfig::from_env(config)
                 .ok()
                 .and_then(|api| crate::chat_run::chat_grants(&api.grants));
-            if let (Some(hub), Some(grants)) = (hub, chat) {
+            if let (Some(hub), Some(sides), Some(grants)) = (hub, sides, chat) {
                 let runs = runs.clone();
                 scope.spawn(move || {
-                    crate::chat_run::chat_forever(scope, config, key, hub, runs, grants)
+                    crate::chat_run::chat_forever(scope, config, key, (hub, sides), runs, &grants)
                 });
             }
             scope.spawn(move || {
@@ -884,12 +888,9 @@ fn read_hello(stream: &UnixStream, timeout: Duration) -> Result<Vec<u8>, Error> 
 /// The chat a chat run answers, as `config` names it; `None` for any other
 /// run. What its memory proposals and its summary say it was in.
 fn chat_of(config: &Config, chat_run: bool) -> Option<String> {
-    config
-        .scheduler
-        .followup
-        .as_ref()
-        .filter(|_| chat_run)
-        .map(|scope| scope.channel.clone())
+    let scope = config.scheduler.followup.as_ref().filter(|_| chat_run)?;
+    let side = config.scheduler.side_chat.as_ref();
+    Some(side.unwrap_or(&scope.channel).clone())
 }
 
 /// Runs the post-handshake session: one op per frame until EOF.
@@ -1098,7 +1099,8 @@ fn serve_session(
     };
     let mut noting = journal.noted_in().map(|root| {
         crate::in_flight::Noting::new(
-            crate::conversation_store::ConversationStore::at(root, key),
+            crate::conversation_store::ConversationStore::at(root, key)
+                .in_chat(config.scheduler.side_chat.clone()),
             journal.run(),
         )
     });
@@ -5787,6 +5789,13 @@ mod run_record_tests {
         }
     }
 
+    /// Whether a run is noted in the main chat of `config`'s store.
+    fn notes_in_main(config: &Config, key: &MasterKey) -> bool {
+        let at = &config.scheduler.conversation;
+        let main = crate::conversation_store::ConversationStore::at(at, key);
+        main.in_flight().unwrap().is_some()
+    }
+
     /// A chat run's session keeps the run's note as it goes (WO-044): a
     /// command asked of the Room is answered for, and what the run did is
     /// noted, checked against the vault. Another run's session keeps none.
@@ -5795,13 +5804,18 @@ mod run_record_tests {
         let dir = crate::api_auth::tests::scratch("in-flight-session");
         let key = MasterKey::generate().unwrap();
         let skills = Skills::default();
-        for chat in [true, false] {
-            let root = dir.0.join(if chat { "chat" } else { "scheduled" });
+        for (place, chat, side) in [
+            ("chat", true, None),
+            ("side", true, Some(String::from("chat-1"))),
+            ("scheduled", false, None),
+        ] {
+            let root = dir.0.join(place);
             std::fs::create_dir_all(&root).unwrap();
             let mut config = crate::api_auth::tests::owner_config(None);
             config.vault.root = root.join("vault");
             config.web.credentials = root.join("sign-ins");
             config.scheduler.conversation = root.join("conversation");
+            config.scheduler.side_chat.clone_from(&side);
             config.web.attended = chat;
             config.scheduler.followup = Some(crate::FollowupScope {
                 root: root.join("schedules"),
@@ -5869,6 +5883,8 @@ mod run_record_tests {
                 assert_eq!(note, None, "another run's session keeps none");
                 continue;
             }
+            // In its own chat, and nothing in the main one (WO-078).
+            assert_eq!(notes_in_main(&config, &key), side.is_none());
             let note = note.expect("the chat run's session kept its note");
             assert_eq!(note.run, run);
             assert_eq!(note.starting, None, "the command was answered for");
@@ -5886,6 +5902,27 @@ mod run_record_tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// What a chat run proposes, and its trace, say the chat it answers: the
+    /// side chat, when it is one's (WO-078); no other run says one.
+    #[test]
+    fn a_run_says_which_chat_it_answers() {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.scheduler.side_chat = Some(String::from("chat-1"));
+        assert_eq!(chat_of(&config, true), None, "no run at all");
+        config.scheduler.followup = Some(crate::FollowupScope {
+            root: std::path::PathBuf::new(),
+            run: String::from("run-1"),
+            grants: Vec::new(),
+            channel: String::from("local"),
+            depth: 0,
+            ask: String::new(),
+        });
+        assert_eq!(chat_of(&config, true).as_deref(), Some("chat-1"));
+        assert_eq!(chat_of(&config, false), None);
+        config.scheduler.side_chat = None;
+        assert_eq!(chat_of(&config, true).as_deref(), Some("local"));
     }
 
     /// A chat run asking after a command an earlier reply ran is told how

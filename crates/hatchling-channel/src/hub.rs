@@ -30,6 +30,7 @@
 //! settled.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -125,6 +126,10 @@ pub struct SinkId(u64);
 struct HubState {
     /// Each queued message, with the conversation it was sent in.
     inbound: VecDeque<(Message, u64)>,
+    /// When each was queued, as [`Beside::turn`] counts it, in their order.
+    turns: VecDeque<u64>,
+    /// Whether the chat is gone ([`LocalHub::close`]).
+    closed: bool,
     /// What was taken off the queue to answer and isn't yet settled, the
     /// oldest first: still waiting, as far as a copy kept can tell.
     in_hand: VecDeque<String>,
@@ -217,10 +222,38 @@ impl HubState {
     }
 }
 
+/// What the hubs of one broker's chats share (WO-078).
+#[derive(Default)]
+struct Beside {
+    /// How many messages wait, in all of them.
+    waiting: AtomicUsize,
+    /// The turn the next message queued takes, in any of them.
+    turn: AtomicU64,
+}
+
+impl Beside {
+    /// Room for one more message among those waiting: its turn, unless as
+    /// many wait as may.
+    fn enter(&self) -> Option<u64> {
+        self.waiting
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |waiting| {
+                (waiting < MAX_QUEUED_MESSAGES).then_some(waiting + 1)
+            })
+            .ok()
+            .map(|_| self.turn.fetch_add(1, Ordering::SeqCst))
+    }
+
+    /// `gone` messages no longer wait.
+    fn leave(&self, gone: usize) {
+        self.waiting.fetch_sub(gone, Ordering::SeqCst);
+    }
+}
+
 /// The hub's state and the gate every reply passes.
 struct Shared {
     state: Mutex<HubState>,
-    gate: OutputGate,
+    beside: Arc<Beside>,
+    gate: Arc<OutputGate>,
     /// Held from judging a reply to showing it: one delivery at a time.
     /// Taken before `state`, never while it's held.
     delivering: Mutex<()>,
@@ -254,12 +287,69 @@ impl LocalHub {
     /// `gate`.
     #[must_use]
     pub fn new(gate: OutputGate) -> Self {
+        Self::sharing(Arc::default(), Arc::new(gate))
+    }
+
+    /// A hub for another chat of the same broker's (WO-078): with a queue,
+    /// a conversation and a client of its own, none yet, whose replies pass
+    /// the same gate. The bound on messages that wait is one for both.
+    #[must_use]
+    pub fn beside(&self) -> Self {
+        Self::sharing(Arc::clone(&self.0.beside), Arc::clone(&self.0.gate))
+    }
+
+    fn sharing(beside: Arc<Beside>, gate: Arc<OutputGate>) -> Self {
         Self(Arc::new(Shared {
             state: Mutex::default(),
+            beside,
             gate,
             delivering: Mutex::default(),
             reached: Mutex::default(),
         }))
+    }
+
+    /// Whether `other` is this hub, or another chat's of the same broker's.
+    #[must_use]
+    pub fn is_beside(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0.beside, &other.0.beside)
+    }
+
+    /// When the oldest message that waits was queued, among those in every
+    /// hub [`beside`](Self::beside) this one: a lower one came first. None
+    /// when none waits.
+    #[must_use]
+    pub fn oldest(&self) -> Option<u64> {
+        self.state().turns.front().copied()
+    }
+
+    /// The chat is gone (WO-078): what waits is let go, nothing is queued
+    /// from now on, and no reply reaches a client.
+    pub fn close(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        self.0.beside.leave(state.inbound.len());
+        state.inbound.clear();
+        state.turns.clear();
+        state.notes.clear();
+        state.sink = None;
+        state.fallback = None;
+        state.changes = state.changes.wrapping_add(1);
+        state.tell();
+    }
+
+    /// Whether the chat is gone ([`close`](Self::close)).
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+
+    /// The oldest message in `state`'s queue, taken off it, with the
+    /// conversation it was sent in.
+    fn pop(&self, state: &mut HubState) -> Option<(Message, u64)> {
+        let taken = state.inbound.pop_front()?;
+        state.turns.pop_front();
+        self.0.beside.leave(1);
+        Some(taken)
     }
 
     /// The state, even if a holder panicked: the queue and the sink stay
@@ -274,11 +364,11 @@ impl LocalHub {
         &self.0.gate
     }
 
-    /// Queues an injected message, or refuses it when the queue is full
+    /// Queues an injected message, or refuses it when as many wait as may
     /// or the text is over [`MAX_INGRESS_TEXT_BYTES`].
     #[must_use]
     pub fn inject(&self, msg: Message) -> IngressEvent {
-        Self::queue(&mut self.state(), msg)
+        self.queue(&mut self.state(), msg)
     }
 
     /// As [`inject`](Self::inject), the message having the conversation open
@@ -291,7 +381,7 @@ impl LocalHub {
         if state.continuing != Some(state.conversation) {
             return None;
         }
-        let queued = Self::queue(&mut state, msg);
+        let queued = self.queue(&mut state, msg);
         if queued == IngressEvent::Queued {
             state.continuing = None;
         }
@@ -300,11 +390,15 @@ impl LocalHub {
     }
 
     /// Queues `msg` in `state`, unless it's too long or too many wait.
-    fn queue(state: &mut HubState, msg: Message) -> IngressEvent {
-        if msg.text.len() > MAX_INGRESS_TEXT_BYTES || state.inbound.len() >= MAX_QUEUED_MESSAGES {
+    fn queue(&self, state: &mut HubState, msg: Message) -> IngressEvent {
+        if msg.text.len() > MAX_INGRESS_TEXT_BYTES || state.closed {
             return IngressEvent::Refused;
         }
+        let Some(turn) = self.0.beside.enter() else {
+            return IngressEvent::Refused;
+        };
         let conversation = state.conversation;
+        state.turns.push_back(turn);
         state.inbound.push_back((msg, conversation));
         state.arrivals = state.arrivals.saturating_add(1);
         state.changes = state.changes.wrapping_add(1);
@@ -346,7 +440,7 @@ impl LocalHub {
     #[must_use]
     pub fn take(&self) -> Option<Message> {
         let mut state = self.state();
-        let (msg, _) = state.inbound.pop_front()?;
+        let (msg, _) = self.pop(&mut state)?;
         state.changes = state.changes.wrapping_add(1);
         state.tell();
         drop(state);
@@ -360,7 +454,7 @@ impl LocalHub {
     #[must_use]
     pub fn take_in_conversation(&self) -> Option<(Message, u64)> {
         let mut state = self.state();
-        let taken = state.inbound.pop_front()?;
+        let taken = self.pop(&mut state)?;
         state.hold(&taken.0.text);
         state.answering = Some(taken.0.text.clone());
         state.tell();
@@ -379,7 +473,7 @@ impl LocalHub {
         if !wanted(message, *sent_in) {
             return None;
         }
-        let (message, _) = state.inbound.pop_front()?;
+        let (message, _) = self.pop(&mut state)?;
         state.hold(&message.text);
         drop(state);
         Some(message)
@@ -1569,5 +1663,94 @@ mod tests {
             Some(String::from("second"))
         );
         assert_eq!(hub.queued(), 0);
+    }
+
+    /// Hubs of the same broker's chats (WO-078): each has its own queue,
+    /// conversation and client, and says when its oldest message was sent
+    /// among all of theirs, whichever way messages were taken before.
+    #[test]
+    fn hubs_beside_each_other_share_the_order_and_nothing_else() {
+        let main = LocalHub::new(OutputGate::disabled());
+        let side = main.beside();
+        assert!(side.is_beside(&main) && main.is_beside(&side) && main.is_beside(&main));
+        assert!(!main.is_beside(&LocalHub::new(OutputGate::disabled())));
+        assert_eq!((main.oldest(), side.oldest()), (None, None));
+        for (hub, text) in [(&side, "a"), (&main, "b"), (&main, "c"), (&side, "d")] {
+            assert_eq!(hub.inject(msg(text)), IngressEvent::Queued);
+        }
+        assert!(side.oldest() < main.oldest());
+        assert_eq!(side.take().unwrap().text, "a");
+        assert!(main.oldest() < side.oldest());
+        assert_eq!(main.take_in_conversation().unwrap().0.text, "b");
+        assert!(main.oldest() < side.oldest());
+        assert_eq!(main.take_if(|_, _| true).unwrap().text, "c");
+        assert_eq!(main.oldest(), None);
+        assert_eq!(side.take().unwrap().text, "d");
+        side.new_conversation();
+        assert_eq!((main.conversation(), side.conversation()), (0, 1));
+        let (sink, replies) = recorder();
+        let _ = side.attach(sink);
+        assert!(main.deliver(&msg("to main"), "s").is_err());
+        side.deliver(&msg("beside"), "s").unwrap();
+        assert_eq!(replies.lock().unwrap().len(), 1);
+    }
+
+    /// Their replies pass the one gate the first was made with.
+    #[test]
+    fn a_hub_beside_another_passes_the_same_gate() {
+        let main = LocalHub::new(OutputGate::disabled());
+        assert!(Arc::ptr_eq(&main.0.gate, &main.beside().0.gate));
+    }
+
+    /// As many messages wait as may, in all the chats together: past that
+    /// each refuses, and one taken in any chat makes room in every.
+    #[test]
+    fn the_bound_on_waiting_messages_is_one_for_all_chats() {
+        let main = LocalHub::new(OutputGate::disabled());
+        let sides = [main.beside(), main.beside()];
+        for n in 0..MAX_QUEUED_MESSAGES {
+            let hub = sides.get(n % 3).unwrap_or(&main);
+            assert_eq!(hub.inject(msg("x")), IngressEvent::Queued);
+        }
+        for hub in sides.iter().chain([&main]) {
+            assert_eq!(hub.inject(msg("x")), IngressEvent::Refused);
+        }
+        let [one, two] = &sides;
+        assert!(one.take().is_some());
+        assert_eq!(two.inject(msg("x")), IngressEvent::Queued);
+        assert_eq!(one.inject(msg("x")), IngressEvent::Refused);
+        // What waited in a chat that's gone makes room too, once.
+        let waited = two.queued();
+        two.close();
+        two.close();
+        for _ in 0..waited {
+            assert_eq!(main.inject(msg("x")), IngressEvent::Queued);
+        }
+        assert_eq!(main.inject(msg("x")), IngressEvent::Refused);
+    }
+
+    /// A chat that's gone queues nothing, holds nothing, says it answers
+    /// nothing that waited, and shows no reply; the one beside it goes on.
+    #[test]
+    fn a_closed_hub_takes_and_shows_nothing() {
+        let (hub, told) = watched();
+        let answers = hub.answers();
+        let (sink, replies) = recorder();
+        let _ = hub.attach(sink);
+        hub.set_fallback(Box::new(|_| Ok(())));
+        let beside = hub.beside();
+        let _ = hub.inject(msg("waits"));
+        hub.tell_queued();
+        assert_eq!(heard(&told), [Some(String::from("waits"))]);
+        assert!(!hub.is_closed());
+        hub.close();
+        assert!(hub.is_closed() && !beside.is_closed());
+        assert_eq!(heard(&told), [None]);
+        assert_eq!((hub.queued(), hub.oldest()), (0, None));
+        assert_eq!(hub.inject(msg("late")), IngressEvent::Refused);
+        assert!(hub.deliver(&msg("reply"), "s").is_err());
+        assert_eq!(replies.lock().unwrap().len(), 0);
+        assert_eq!(beside.inject(msg("goes on")), IngressEvent::Queued);
+        drop(answers);
     }
 }
