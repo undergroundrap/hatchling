@@ -759,7 +759,7 @@ export type BrowserAction = {
 /**
  * Why a command wasn't done.
  */
-export type BrowserFailure = 'no_page' | 'unknown_element' | 'not_possible' | 'timeout' | 'load_failed' | 'browser_gone' | 'bad_command' | 'other_origin';
+export type BrowserFailure = 'no_page' | 'unknown_element' | 'not_possible' | 'timeout' | 'load_failed' | 'browser_gone' | 'bad_command' | 'other_origin' | 'out_of_memory';
 /**
  * A snapshot of the page.
  */
@@ -2186,8 +2186,8 @@ export type HeardWords = 'sent' | 'spoken_over' | 'not_taken';
  * A schedule's fire held for the owner, until they resolve or retry it.
  *
  * It's of unknown outcome, claimed or running when a broker stopped
- * (WO-025), or held because a run was stopped for trying to send a secret
- * Hatchling keeps.
+ * (WO-025), or held because a run was stopped: see
+ * [`stopped`](Self::stopped).
  */
 export type HeldFire = {
     /**
@@ -2199,11 +2199,29 @@ export type HeldFire = {
      */
     readonly started: boolean;
     /**
-     * Whether it's held because a run was stopped for a secret: its own,
-     * or, for a follow-up that never started, the run that asked for it.
-     * `false` for a fire of unknown outcome.
+     * Whether it's held because a run was stopped. That's any stop, not
+     * only one for a secret: a follow-up that never started is held when
+     * the run that asked for it was stopped by the owner, by their pause
+     * or for a secret. A fire whose own run was `started` is held for a
+     * secret alone. `false` for a fire of unknown outcome.
      */
     readonly stopped?: boolean;
+};
+/**
+ * A hook on hold: a run it started was stopped for trying to send a secret
+ * Hatchling keeps, and it starts nothing until the owner resolves it (v50).
+ *
+ * Its task isn't shown, as an agent may have written it.
+ */
+export type HeldHook = {
+    /**
+     * Its id, for `Resolve`.
+     */
+    readonly id: string;
+    /**
+     * The event it starts on.
+     */
+    readonly source: HookSource;
 };
 /**
  * The broker's reply to one [`HookOp`].
@@ -4197,7 +4215,7 @@ export type ScheduleOp = {
     readonly when: ScheduleSpec;
 } | {
     /**
-     * The schedule id.
+     * The schedule id, or the hook's.
      */
     readonly id: string;
     readonly op: 'cancel';
@@ -4249,6 +4267,12 @@ export type ScheduleOp = {
      */
     readonly after?: string | null;
     readonly op: 'list-parked';
+} | {
+    /**
+     * Resume after this hook id: a previous page's `next`.
+     */
+    readonly after?: string | null;
+    readonly op: 'list-held-hooks';
 } | {
     /**
      * The parked result's id, as `ListParked` gave it.
@@ -4327,6 +4351,16 @@ export type ScheduleResult = {
     readonly parked: readonly (ParkedSummary)[];
     readonly result: 'parked';
 } | {
+    /**
+     * The hooks, in id order.
+     */
+    readonly hooks: readonly (HeldHook)[];
+    /**
+     * The `after` that resumes the list; absent on its last page.
+     */
+    readonly next?: string | null;
+    readonly result: 'held-hooks';
+} | {
     readonly result: 'dismissed';
 } | {
     /**
@@ -4395,9 +4429,15 @@ export type ScheduleSummary = {
      */
     readonly grants: readonly (ScheduleGrant)[];
     /**
+     * How many more grants it has that aren't in `grants`, as the caller
+     * doesn't hold them (v50). Only the owner's app is shown such a
+     * schedule, and only while it's on hold.
+     */
+    readonly grants_not_shown?: number;
+    /**
      * Its fire held for the owner, when it has one: of unknown outcome
-     * (WO-025), or held for a run stopped for a secret. The schedule is
-     * held until the owner resolves or retries it.
+     * (WO-025), or held for a run that was stopped. The schedule is held
+     * until the owner resolves or retries it.
      */
     readonly held?: HeldFire | null;
     /**
@@ -4851,7 +4891,7 @@ export type SessionRequest = {
     readonly when: ScheduleSpec;
 } | {
     /**
-     * The schedule id.
+     * The schedule id, or the hook's.
      */
     readonly id: string;
     readonly op: 'cancel';
@@ -4903,6 +4943,12 @@ export type SessionRequest = {
      */
     readonly after?: string | null;
     readonly op: 'list-parked';
+} | {
+    /**
+     * Resume after this hook id: a previous page's `next`.
+     */
+    readonly after?: string | null;
+    readonly op: 'list-held-hooks';
 } | {
     /**
      * The parked result's id, as `ListParked` gave it.

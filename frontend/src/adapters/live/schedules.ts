@@ -7,10 +7,10 @@
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
 import type { AttentionAction, AttentionItem, AttentionPort } from '../../session/attention.js';
-import { HIDDEN_TASK } from '../../session/attention.js';
+import { HIDDEN_HOOK, HIDDEN_TASK } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
-import type { HeldFire, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
+import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
 const GONE = 'This schedule was already gone.';
@@ -21,6 +21,8 @@ const NOT_THE_OWNERS = 'Only you can choose what keeps running while you’re aw
 const OFF = 'Hatchling has no scheduler: the operator has not turned scheduled work on.';
 const FAILED = "Hatchling couldn't change its schedules, so nothing changed. `hatchling-broker doctor`, run as root, checks the install.";
 const UNCONFIRMED = 'Hatchling answered with something else, so the change is not confirmed. Check the list again.';
+/** A schedule request this connection hasn't the grants for. */
+const NOT_GRANTED = 'This connection may not change schedules.';
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 /** Why the broker refused a schedule, in words. */
@@ -166,6 +168,20 @@ export function grantsInWords(grants: readonly ScheduleGrant[]): string {
     }
     return `May ${phrases.map(phrase => (typeof phrase === 'string' ? phrase : phrase())).join(', ')}`;
 }
+/** How many of a schedule's permissions this app isn't shown, as a sentence after another: the owner took them out of the settings since, so a run won't have them. Nothing when it's shown them all. */
+function takenOut(summary: ScheduleSummary): string {
+    const count = summary.grants_not_shown ?? 0;
+    if (count === 0)
+        return '';
+    return count === 1
+        ? ' 1 of its permissions was taken out of Hatchling’s settings, so a run won’t have it.'
+        : ` ${count} of its permissions were taken out of Hatchling’s settings, so a run won’t have them.`;
+}
+/** What a run of `summary` may do, in words, and how much of it was taken out since. */
+function limitOf(summary: ScheduleSummary): string {
+    const taken = takenOut(summary);
+    return taken === '' ? grantsInWords(summary.grants) : `${grantsInWords(summary.grants)}.${taken}`;
+}
 /** What each memory action does, as a verb. */
 const MEMORY_VERBS: Readonly<Record<string, string>> = { write: 'remember', recall: 'recall', remove: 'forget', 'context-append': 'note', 'context-read': 'read notes of' };
 /** `items` as an English list: a, b and c. */
@@ -188,6 +204,20 @@ function heldDetail(held: HeldFire): string {
         ? 'A run was cut short when Hatchling stopped: what it did isn’t known. Look, then mark it resolved, or run it again.'
         : 'A run was due when Hatchling stopped, and didn’t start. Run it now, or mark it resolved to skip it.';
 }
+/** Why work that starts on an event waits for the owner: only a run stopped for a secret holds it. `title` is the name of the schedule `id`; `unlisted` says that it starts after one that isn't listed. */
+function hookDetail(hook: HeldHook, title: (id: string) => string, unlisted: boolean): string {
+    const stopped = 'Hatchling stopped a run of this: it tried to send a saved secret.';
+    if (unlisted)
+        return `${stopped} It starts after a schedule that isn’t in your list. If it’s gone, this won’t start again. Mark it resolved to clear it.`;
+    const event = hook.source.source === 'channel-message'
+        ? hook.source.channel === 'local' ? 'a message in this chat' : `a message on ${hook.source.channel}`
+        : `the end of a run of “${title(hook.source.schedule_id)}”`;
+    return `${stopped} It starts on ${event}, and won’t start again until you look. Mark it resolved to let it start again.`;
+}
+/** What's shown when Hatchling can't read some of what's scheduled: nothing to do about it here. */
+const unread = (id: string, title: string, detail: string): AttentionItem => ({ id, title, detail: `${detail} \`hatchling-broker doctor\`, run as root, says what to do.`, when: '', result: null, actions: [] });
+const SCHEDULES_UNREAD = unread('unread:schedules', 'Your schedules', 'Hatchling can’t read its schedules, so none of them runs, and nothing that starts on an event does.');
+const HOOKS_UNREAD = unread('unread:hooks', 'Work that starts on an event', 'Hatchling can’t read what’s set to start on an event, so none of it runs.');
 /** The same, on the schedule's card. */
 function heldBriefly(held: HeldFire): string {
     if (held.stopped !== true)
@@ -204,7 +234,7 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         kind: 'time',
         schedule: describeWhen(summary.when),
         recurring: summary.when.every === 'cron',
-        limit: grantsInWords(summary.grants),
+        limit: limitOf(summary),
         source: '',
         event: '',
         goalId: null,
@@ -235,6 +265,9 @@ export class LiveSchedules implements AttentionPort {
     #jobs: readonly ScheduledJob[] = [];
     #summaries: readonly ScheduleSummary[] = [];
     #parked: readonly ParkedSummary[] = [];
+    #hooks: readonly HeldHook[] = [];
+    /** Whether the broker said it can't read its schedules, and what starts on an event. */
+    #unread = { schedules: false, hooks: false };
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -252,12 +285,19 @@ export class LiveSchedules implements AttentionPort {
     summaries(): readonly ScheduleSummary[] {
         return this.#summaries;
     }
-    /** Ask the broker for every page of the list, and of what it kept for the owner. */
+    /** Ask the broker for every page of the list, of what it kept for the owner, and of what's on hold that starts on an event. One it can't read hides neither of the others. */
     async refresh(): Promise<void> {
-        const summaries: ScheduleSummary[] = [];
+        let summaries: ScheduleSummary[] = [];
+        const cannot = { schedules: false, hooks: false };
         let after: string | null = null;
         for (;;) {
             const outcome = await this.#ask(after === null ? { op: 'list' } : { op: 'list', after });
+            if (outcome?.result === 'schedule-error') {
+                // What was shown stays, and is said to be unread.
+                summaries = [...this.#summaries];
+                cannot.schedules = true;
+                break;
+            }
             if (outcome?.result !== 'listed')
                 return;
             summaries.push(...outcome.schedules);
@@ -278,33 +318,66 @@ export class LiveSchedules implements AttentionPort {
                 break;
             after = outcome.next;
         }
+        let hooks: HeldHook[] = [];
+        after = null;
+        for (;;) {
+            const outcome = await this.#change(after === null ? { op: 'list-held-hooks' } : { op: 'list-held-hooks', after });
+            if (typeof outcome === 'string') {
+                // A connection that may not list them isn't told of them. No
+                // answer says nothing of them: what was shown stays.
+                if (outcome !== NOT_GRANTED)
+                    [hooks, cannot.hooks] = [[...this.#hooks], this.#unread.hooks];
+                break;
+            }
+            // The last page of some that can be read may end this way too.
+            if (outcome.result !== 'held-hooks') {
+                cannot.hooks = outcome.result === 'schedule-error';
+                break;
+            }
+            hooks.push(...outcome.hooks);
+            if (typeof outcome.next !== 'string')
+                break;
+            after = outcome.next;
+        }
         this.#summaries = summaries;
         this.#jobs = summaries.map(jobOf);
         this.#parked = parked;
+        this.#hooks = hooks;
+        this.#unread = cannot;
         this.#changed();
     }
-    /** Runs held for the owner, cut short by a stop or stopped for a secret, then results kept: each with what the owner can do. */
+    /** Whether `hook` starts after a schedule that isn't listed: removed, or one this connection isn't shown. Not said while the schedules can't be read. */
+    #unlisted(hook: HeldHook | undefined): boolean {
+        const source = hook?.source;
+        return source?.source === 'schedule-run-finished' && !this.#unread.schedules && !this.#summaries.some(summary => summary.id === source.schedule_id);
+    }
+    /** What can't be read, then runs held for the owner, cut short by a stop or stopped for a secret, then what's on hold that starts on an event, then results kept: each with what the owner can do. */
     items(): readonly AttentionItem[] {
         const title = (scheduleId: string): string => this.#jobs.find(job => job.id === scheduleId)?.title ?? 'Scheduled work';
         const held = this.#summaries.flatMap(summary => summary.held
-            ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: heldDetail(summary.held), when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
+            ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${takenOut(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
             : []);
+        const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title, this.#unlisted(hook)), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));
-        return [...held, ...kept];
+        return [...(this.#unread.schedules ? [SCHEDULES_UNREAD] : []), ...(this.#unread.hooks ? [HOOKS_UNREAD] : []), ...held, ...hooks, ...kept];
     }
-    /** Do `action` about the item `id`: run a held fire again, resolve it, or dismiss a kept result. */
+    /** Do `action` about the item `id`: run a held fire again, resolve it or what starts on an event, or dismiss a kept result. */
     async act(id: string, action: AttentionAction): Promise<CommandResult> {
         const [kind, target] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
         const op: ScheduleOp | undefined = kind === 'held' && action === 'retry' ? { op: 'retry', id: target }
-            : kind === 'held' && action === 'resolve' ? { op: 'resolve', id: target }
+            : (kind === 'held' || kind === 'hook') && action === 'resolve' ? { op: 'resolve', id: target }
                 : kind === 'parked' && action === 'dismiss' ? { op: 'dismiss', id: target }
                     : undefined;
         if (op === undefined)
             return { ok: false, message: 'That can’t be done to this item.' };
+        const goesOn = kind !== 'hook' ? this.#unread.schedules ? 'No schedule runs until Hatchling can read them all.' : 'Its schedule goes on as planned.'
+            : this.#unread.schedules || this.#unread.hooks ? 'It won’t start until Hatchling can read everything that’s scheduled.'
+                : this.#unlisted(this.#hooks.find(hook => hook.id === target)) ? 'If the schedule it starts after is gone, it won’t start again.'
+                    : 'It starts again on its next event.';
         const outcome = await this.#change(op);
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
-        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: 'Running it again now.', resolved: 'Marked resolved. Its schedule goes on as planned.', dismissed: 'Dismissed.' };
+        const done: Partial<Record<ScheduleResult['result'], string>> = { retried: this.#unread.schedules ? 'It runs again once Hatchling can read all its schedules.' : 'Running it again now.', resolved: `Marked resolved. ${goesOn}`, dismissed: 'Dismissed.' };
         const message = done[outcome.result];
         if (message !== undefined || outcome.result === 'not-found') {
             await this.refresh();
@@ -393,7 +466,7 @@ export class LiveSchedules implements AttentionPort {
         if (reply.kind !== 'answered')
             return reply.detail;
         if (reply.result.result === 'refused')
-            return 'This connection may not change schedules.';
+            return reply.result.reason === 'not_granted' ? NOT_GRANTED : 'Hatchling couldn’t answer that. Check the list again.';
         return reply.result.result === 'schedule' ? reply.result.outcome : UNCONFIRMED;
     }
     async #ask(op: ScheduleOp): Promise<ScheduleResult | undefined> {
