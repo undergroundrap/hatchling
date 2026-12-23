@@ -105,7 +105,7 @@ form[aria-busy="true"] .form-field { opacity: .6; }
 .markdown p, .markdown blockquote { white-space: pre-wrap; }
 .markdown ul, .markdown ol { padding-left: 23px; }
 .markdown li { margin: 6px 0; }
-.markdown code:not(pre code) { font-size: .86em; background: var(--surface-control); padding: 1px 4px; border-radius: 3px; }
+.markdown code:not(pre code), .command-said code { font-size: .86em; background: var(--surface-control); padding: 1px 4px; border-radius: 3px; }
 /* The four-region shell */
 #app { height: 100%; }
 .app-shell { display: flex; width: 100%; height: 100dvh; overflow: hidden; }
@@ -598,6 +598,11 @@ meter::-moz-meter-bar, progress::-moz-progress-bar { background: var(--primary);
 .job-dates { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; border-top: 1px solid var(--border); padding-top: 15px; margin-top: 17px; }
 .job-dates > div:only-child { grid-column: 1 / -1; }
 .job-dates p { font-size: calc(12px * var(--ui-scale, 1)); margin-top: 5px; }
+/* How long until the next run, and how far along that is. */
+.next-run .next-run-words { margin-top: 2px; color: var(--muted); font-size: calc(12px * var(--ui-scale, 1)); }
+.next-run-line { max-width: 220px; height: 2px; margin-top: 8px; border-radius: 1px; overflow: hidden; background: var(--surface-control); }
+.next-run-line span { display: block; height: 100%; background: var(--muted); transform-origin: left; }
+@media (forced-colors: active) { .next-run-line span { background: Highlight; } }
 .schedule-page > .notice { margin-top: 30px; margin-bottom: 20px; }
 .digest-card { padding: 25px; background: var(--surface); border-radius: 19px; margin: 19px 0; }
 .digest-card header { display: flex; align-items: center; gap: 13px; margin-bottom: 15px; }

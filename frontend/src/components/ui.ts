@@ -32,8 +32,8 @@ export function field(label: string, name: string, value = '', options: {
 } = {}): HTMLElement {
     return h('label', { class: 'form-field' }, h('span', {}, label), h('input', { name, id: `field-${name}`, type: options.type ?? 'text', value, placeholder: options.placeholder, required: options.required ?? false, min: options.min, max: options.max, autofocus: options.autofocus }));
 }
-export function textareaField(label: string, name: string, value: string, rows = 4, required = false): HTMLElement {
-    const input = h('textarea', { name, id: `field-${name}`, rows, required });
+export function textareaField(label: string, name: string, value: string, rows = 4, required = false, autofocus = false): HTMLElement {
+    const input = h('textarea', { name, id: `field-${name}`, rows, required, autofocus });
     input.value = value;
     return h('label', { class: 'form-field' }, h('span', {}, label), input);
 }

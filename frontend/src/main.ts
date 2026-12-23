@@ -16,11 +16,21 @@ const live = liveFromPlace(location, address => { history.replaceState(null, '',
 const adapter = live ?? createBrowserAdapter();
 const app = new App(adapter, root, dialogs, toasts);
 const disposeAgentControl = installAgentControl(app);
-window.addEventListener('pagehide', () => { disposeAgentControl(); app.dispose(); }, { once: true });
-// A real install opened with no key: say so, rather than show the demo.
+const end = (): void => { disposeAgentControl(); app.dispose(); };
+window.addEventListener('pagehide', end, { once: true });
+// A real install opened with no key: say so, rather than show the demo. The
+// demo ends first, or it would draw itself over the notice again.
 if (live === undefined) {
     void askTheHost().then((state) => {
-        if (state !== 'no-host')
-            root.replaceChildren(addressNotice(state === 'locked'));
+        if (state === 'no-host')
+            return;
+        window.removeEventListener('pagehide', end);
+        end();
+        const notice = addressNotice(state === 'locked');
+        root.replaceChildren(notice);
+        toasts.replaceChildren();
+        document.title = `${notice.querySelector('h1')?.textContent ?? ''} — hatchling`;
+        // The keyboard was in what went.
+        notice.focus();
     });
 }

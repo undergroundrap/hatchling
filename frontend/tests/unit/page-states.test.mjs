@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 class FakeNode {
     childNodes = [];
     append(...nodes) { this.childNodes.push(...nodes.map(node => typeof node === 'string' ? new FakeText(node) : node)); }
+    prepend(...nodes) { this.childNodes.unshift(...nodes); }
     replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
 }
 class FakeText extends FakeNode {
@@ -32,6 +33,7 @@ const { renderFeed } = await import('../../dist/app/features/feed/feed.js');
 const { renderIdeas } = await import('../../dist/app/features/ideas/ideas.js');
 const { renderGoals } = await import('../../dist/app/features/goals/goals.js');
 const { renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
+const { historyPlaceholder } = await import('../../dist/app/features/chat/reliability-ui.js');
 const { renderContextSchedules, openJobDetail } = await import('../../dist/app/features/context/schedules.js');
 const { renderBrowser } = await import('../../dist/app/features/browser/browser.js');
 const { renderHistory } = await import('../../dist/app/features/context/panel.js');
@@ -78,6 +80,21 @@ const PAGES = {
     goals: (listed, asked) => renderGoals(context({ goals: { listed: () => listed, opened: () => { asked.push('goals'); return Promise.resolve(); } } })),
     schedules: (listed, asked) => renderSchedule(context({ attention: { items: () => [], listed: () => listed, retry: () => { asked.push('schedules'); return Promise.resolve(true); } } })),
 };
+test('a chat with nothing in it is called empty only once its messages were read', () => {
+    const says = standing => historyPlaceholder(context({ delivery: { connection: { kind: 'ready', detail: '' }, standing: () => standing } }, {}, { chatId: 'main' }));
+    assert.match(text(says('read')), /A little space for a new thought/u);
+    for (const [standing, words] of [['loading', /Loading your conversation/u], ['away', /Your messages aren’t here yet.*once Hatchling’s connected/u], ['failed', /This conversation couldn’t load/u]]) {
+        assert.match(text(says(standing)), words);
+        assert.doesNotMatch(text(says(standing)), /new thought/u);
+    }
+    assert.deepEqual(['read', 'loading', 'away', 'failed'].map(standing => loading(says(standing))), [false, true, false, false], 'nothing looks to be loading without a connection');
+    assert.deepEqual(['away', 'failed'].map(standing => named(says(standing), 'Retry loading chat') !== undefined), [false, true]);
+});
+test('what asks for ideas stands as far from the first as they do from each other', () => {
+    const css = readFileSync(new URL('../../src/styles/surfaces.css', import.meta.url), 'utf8');
+    const between = /^\.ideas-page \.idea-row \{[^}]*margin: 0 0 (\d+px);/mu.exec(css)?.[1];
+    assert.equal(/^\.ideas-page > \.action-row \{ margin-bottom: (\d+px); \}/mu.exec(css)?.[1], between);
+});
 test('a list that isn\'t read yet, or couldn\'t be, is never said to be empty, and one that couldn\'t be can be asked for again', async () => {
     for (const [name, page] of Object.entries(PAGES)) {
         const asked = [];

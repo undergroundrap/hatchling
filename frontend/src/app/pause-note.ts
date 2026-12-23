@@ -8,6 +8,7 @@ import { button, toggle } from '../components/ui.js';
 import { AWAY_CHOICES, awaySaid, missedNote, pausedNote } from '../session/setup.js';
 import type { AwayAfterView, PauseOutcome, PauseView, SetupPort } from '../session/setup.js';
 import { HIDDEN_TASK } from '../session/attention.js';
+import { withCommands } from '../components/commands.js';
 /** What pausing holds back, as Settings says it. */
 const SWITCH_HOLDS = 'Schedules, follow-ups and background work wait, and any of them running stops. Your chat still answers.';
 /** What the away pause holds back, as Settings says it, and how the owner's own pause takes its place. */
@@ -43,7 +44,7 @@ async function once(port: SetupPort, ask: (port: SetupPort) => Promise<PauseOutc
 }
 /** What's said when no answer came: it may have been done. */
 function unconfirmed(ctx: AppContext, detail: string, more: string): void {
-    ctx.dialogs.open('Not confirmed', h('p', {}, `${detail} ${more}`), 'confirm-dialog');
+    ctx.dialogs.open('Not confirmed', h('p', {}, ...withCommands(`${detail} ${more}`)), 'confirm-dialog');
 }
 /** Pauses Hatchling, and says so only when it couldn't, or can't say. */
 export async function pauseHatchling(ctx: AppContext): Promise<void> {
@@ -54,7 +55,7 @@ export async function pauseHatchling(ctx: AppContext): Promise<void> {
     if (outcome === null)
         return;
     if (outcome.kind === 'failed')
-        ctx.dialogs.open('Hatchling isn’t paused', h('p', {}, outcome.detail), 'confirm-dialog');
+        ctx.dialogs.open('Hatchling isn’t paused', h('p', {}, ...withCommands(outcome.detail)), 'confirm-dialog');
     else if (outcome.kind === 'uncertain')
         unconfirmed(ctx, outcome.detail, 'Whether Hatchling is paused shows here once it’s read again.');
     ctx.render();
@@ -70,7 +71,7 @@ export async function resumeHatchling(ctx: AppContext): Promise<void> {
     if (outcome === null)
         return;
     if (outcome.kind === 'failed')
-        ctx.dialogs.open('Hatchling is still paused', h('p', {}, outcome.detail), 'confirm-dialog');
+        ctx.dialogs.open('Hatchling is still paused', h('p', {}, ...withCommands(outcome.detail)), 'confirm-dialog');
     else if (outcome.kind === 'uncertain')
         unconfirmed(ctx, outcome.detail, 'Whether Hatchling is still paused shows here once it’s read again. If it resumed, what it missed came only in its answer, and none of it ran.');
     else if (outcome.kind === 'resumed')
@@ -84,7 +85,7 @@ export async function setAway(ctx: AppContext, after: AwayAfterView): Promise<vo
         return;
     const outcome = await port.setAway(after);
     if (outcome.kind === 'failed')
-        ctx.dialogs.open('The setting didn’t change', h('p', {}, outcome.detail), 'confirm-dialog');
+        ctx.dialogs.open('The setting didn’t change', h('p', {}, ...withCommands(outcome.detail)), 'confirm-dialog');
     else if (outcome.kind === 'uncertain')
         unconfirmed(ctx, outcome.detail, 'Settings shows the setting as Hatchling has it now.');
     ctx.render();
@@ -130,7 +131,7 @@ export function pauseSwitch(ctx: AppContext, refresh: () => void): HTMLElement {
         control = toggle('Pause everything that runs without you', pauseOf(ctx) !== null, (on) => { void (on ? pauseHatchling(ctx) : resumeHatchling(ctx)).then(refresh); }, SWITCH_HOLDS);
     else if (setup?.kind === 'failed')
         // Pausing and resuming don't need what couldn't be read: both stay the owner's.
-        control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Hatchling couldn’t say whether it’s paused'), h('p', { class: 'data-description' }, `${setup.detail} ${SWITCH_HOLDS}`)), button('Pause', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
+        control = h('div', { class: 'data-row' }, h('div', {}, h('strong', {}, 'Hatchling couldn’t say whether it’s paused'), h('p', { class: 'data-description' }, ...withCommands(`${setup.detail} ${SWITCH_HOLDS}`))), button('Pause', () => { void pauseHatchling(ctx).then(refresh); }, { variant: 'ghost' }), button('Resume', () => { void resumeHatchling(ctx).then(refresh); }, { variant: 'ghost' }));
     else
         control = h('p', {}, 'Reading whether Hatchling is paused…');
     const away = setup?.kind === 'read' && setup.setup.away !== null ? awayChoice(ctx, setup.setup.away, refresh) : null;

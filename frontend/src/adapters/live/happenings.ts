@@ -67,6 +67,8 @@ export interface HappeningSources {
     named(): ScheduleNames;
     /** Which of the lists were read since the app connected, and whether all the events the broker kept came: any other says what was so before. */
     fresh(): Readonly<Record<Source, boolean>>;
+    /** Whether all those events did come, and aren't only waited for no more. */
+    hasKept(): boolean;
 }
 /** A schedule, as it was last listed. */
 interface Known {
@@ -199,7 +201,8 @@ export class LiveHappenings implements HappeningsPort {
     }
     shown(): void {
         // Until all of a kind is in, something older that comes with the rest would be taken for seen.
-        const isIn: Readonly<Record<Source, boolean>> = { ...this.#sources.fresh(), said: this.read() };
+        // The first time, nothing older than what's here counts as new: so none of it may still be on its way, waited for or not.
+        const isIn: Readonly<Record<Source, boolean>> = { ...this.#sources.fresh(), said: this.read() && (this.#shown.said !== null || this.#sources.hasKept()) };
         // Another tab may have shown them something newer: the time never goes back.
         const [kept, newest] = [remembered(), this.#newest()];
         this.#shown = each(source => later(later(this.#shown[source], kept[source]), isIn[source] ? newest[source] : null));

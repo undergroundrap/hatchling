@@ -54,6 +54,8 @@ export interface ChatRecovery {
 export type ReliabilityScenario = 'history-loading' | 'history-error' | 'history-stale' | 'slow-send' | 'send-failed' | 'send-unknown' | 'vm-restarting' | 'offline' | 'service-unavailable' | 'session-expired' | 'attachment-failed' | 'ready';
 export interface ChatSessionPort {
     getSnapshot(): ChatSessionSnapshot;
+    /** Whether the messages kept were all sent once, as far as that shows: till then a chat with none may have some. */
+    caughtUp?(): boolean;
     subscribe(listener: () => void): () => void;
     send(request: SendRequest): Promise<DeliveryOutcome>;
     checkDelivery(requestId: string): Promise<DeliveryOutcome>;

@@ -11,6 +11,7 @@ import { connectionNote, listStanding } from '../connection/standing.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 import { ADD_ID, addNote, correctNote, entryId, forgetting, isOpening, opening } from './note.js';
+import { withCommands } from '../../components/commands.js';
 const filters: readonly {
     id: UiState['memoryFilter'];
     label: string;
@@ -233,7 +234,7 @@ function appendReview(ctx: AppContext, page: HTMLElement): void {
         return;
     // What it last said still waits, though it couldn't be read again.
     if (list.kind === 'failed')
-        page.append(h('p', { class: 'notice' }, list.detail));
+        page.append(h('p', { class: 'notice' }, ...withCommands(list.detail)));
     const said = (result: CommandResult): void => { ctx.toast(result.message, !result.ok); ctx.render(); };
     const waiting = waitingIn(list);
     const decided = list.entries.filter((entry) => entry.state !== 'waiting');
