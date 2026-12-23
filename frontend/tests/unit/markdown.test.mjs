@@ -78,6 +78,9 @@ test('code that is not set in under its item ends where it is closed, or the ite
         ['1. a\n   - b:\n     ```\n- c\n     ```', '<ol><li>a</></><p>   - b:</><pre text></><ul><li>c<pre text></></></>'],
         ['1. a\n   - ```\n- c\n     ```', '<ol><li>a</></><ul><li><pre text></></></><ul><li>c<pre text></></></>'],
         ['- a\n  1. b\n     ```\n- c\n     ```', '<ul><li>a</></><p>  1. b</><pre text></><ul><li>c<pre text></></></>'],
+        ['- Add:\n  ```sh\n- b\n  ```', '<ul><li>Add:<pre sh></></><li>b<pre text></></></>'],
+        ['1. a\n   - b2\n     ```sh\n- c\n     ```', '<ol><li>a</></><p>   - b2</><pre sh></><ul><li>c<pre text></></></>'],
+        ['1. a\n   - ```sh\n- c\n     ```', '<ol><li>a</></><ul><li><pre sh></></></><ul><li>c<pre text></></></>'],
         ['1) ```\n   x\n   ```\n   ```sh\n- y\n   ```', '<ol><li><pre text>x</></></><pre sh>- y</>'],
         // Less than its item, and all the same: that's no part of the code.
         ['1. a\n   ```\n b\n\n  c\n   ```', '<ol><li>a<pre text>b\n\n c</></></>'],
@@ -235,7 +238,7 @@ test('code comes out byte for byte, wherever its fence is', () => {
 test('a long text is read in one go, whatever it is made of', () => {
     for (const [name, text] of Object.entries({
         ticks: '`'.repeat(100000), tildes: `${'~'.repeat(99999)}x`, trailing: `\`\`\`\n${`\`\`\`${' '.repeat(50000)}x\n`.repeat(20)}`, 'set in': `${' '.repeat(5000)}x\n`.repeat(200), open: '```aaaaaaaaa\n'.repeat(20000), brackets: '['.repeat(20000),
-        'open, set in': '- ```\n'.repeat(20000), 'open, set in a little': ' ```a\n'.repeat(80000), 'set in far': `-${' '.repeat(50000)}\`\`\`\n${`${' '.repeat(50001)}a\n`.repeat(3)}`, attributes: `\`\`\`a${' {a} b=c'.repeat(20000)} d`, 'values in braces': `~~~x ${'a={}{} '.repeat(9000)}!`, 'a wide cell': `|a${' '.repeat(65000)}b|\n|-|`, 'long language': `\`\`\`${'a'.repeat(100000)} b`, 'never closed': Array.from({ length: 300 }, (_, at) => ` ${'`'.repeat(3 + at)}\n`).join('') + 'a\n'.repeat(50000), 'open tildes': '~~~ a\n'.repeat(20000), marks: `${'- '.repeat(20000)}\`\`\``, 'every width': Array.from({ length: 3000 }, (_, at) => `- ${'`'.repeat(3 + at % 60)}${' '.repeat(at % 7)}a`).join('\n'), 'not set in': '- ```\na\n'.repeat(50000), 'not set in, far apart': `${'- ```\n'.repeat(20000)}${'\n'.repeat(100000)}a`, small: '- ```\n  a\n  ```\n'.repeat(60000), numbers: '1. '.repeat(20000),
+        'open, set in': '- ```\n'.repeat(20000), 'open, set in a little': ' ```a\n'.repeat(80000), 'set in far': `-${' '.repeat(50000)}\`\`\`\n${`${' '.repeat(50001)}a\n`.repeat(3)}`, attributes: `\`\`\`a${' {a} b=c'.repeat(20000)} d`, 'a few values in braces': `~~~x ${'a={}{} '.repeat(26)}!`, 'values in braces': `~~~x ${'a={}{} '.repeat(9000)}!`, 'a wide cell': `|a${' '.repeat(65000)}b|\n|-|`, 'long language': `\`\`\`${'a'.repeat(100000)} b`, 'never closed': Array.from({ length: 300 }, (_, at) => ` ${'`'.repeat(3 + at)}\n`).join('') + 'a\n'.repeat(50000), 'open tildes': '~~~ a\n'.repeat(20000), marks: `${'- '.repeat(20000)}\`\`\``, 'every width': Array.from({ length: 3000 }, (_, at) => `- ${'`'.repeat(3 + at % 60)}${' '.repeat(at % 7)}a`).join('\n'), 'not set in': '- ```\na\n'.repeat(50000), 'not set in, far apart': `${'- ```\n'.repeat(20000)}${'\n'.repeat(100000)}a`, small: '- ```\n  a\n  ```\n'.repeat(60000), numbers: '1. '.repeat(20000),
     })) {
         // Its own time: another program that keeps the machine busy isn't its fault.
         const start = process.cpuUsage();
