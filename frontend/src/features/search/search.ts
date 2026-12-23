@@ -39,6 +39,12 @@ export function openSearch(ctx: AppContext): void {
         switch (item.kind) {
             case 'chat':
                 ctx.navigate('chat', item.id);
+                // To the words that were found, however far up they are.
+                if (item.message !== undefined) {
+                    const row = ctx.showMessage(item.message);
+                    row?.scrollIntoView({ block: 'center', behavior: 'instant' });
+                    row?.focus({ preventScroll: true });
+                }
                 break;
             case 'artifact':
                 ctx.openArtifact(item.id);

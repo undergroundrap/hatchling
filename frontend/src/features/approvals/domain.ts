@@ -16,7 +16,7 @@ function reviewPurchase(ctx: AppContext, purchase: DeepReadonly<Purchase>): void
     ctx.ui.contextOpen = innerWidth > 1100 && ctx.ui.contextOpen;
     ctx.navigate('chat', chatId);
     const message = ctx.state.messages.find(item => item.kind === 'purchase' && item.purchaseId === purchase.id);
-    const row = [...document.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.dataset['messageId'] === message?.id);
+    const row = message ? ctx.showMessage(message.id) : null;
     row?.scrollIntoView({ block: 'center', behavior: 'instant' });
     const card = row?.querySelector<HTMLElement>('.purchase-card');
     if (card) {

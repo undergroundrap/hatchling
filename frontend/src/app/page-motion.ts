@@ -34,6 +34,8 @@ export interface Seen {
     }>;
     /** Each by its name, and whether it waited to be sent. */
     readonly messages: ReadonlyMap<string, boolean>;
+    /** Whether the chat was drawn to its end: if not, those that come below were said before. */
+    readonly isToEnd: boolean;
 }
 /** Where a row stands: by its top. A waiting card grows and shrinks upwards, so it goes by the foot of what's in sight of it: its answers are there, and those don't move for it. */
 function place(element: Element): Place {
@@ -79,7 +81,7 @@ export class PageMotion {
             // One that's still coming in is only partly seen.
             return [key, { ...place(row), seen: this.#running.has(`row ${key}`) ? Number(getComputedStyle(row).opacity) : 1 }];
         }));
-        return { page: this.#page()?.dataset['scroll'], mark: this.#markNow(), rows, messages: new Map(this.#messages().map(row => [messageKey(row), row.dataset['outboxId'] !== undefined])) };
+        return { page: this.#page()?.dataset['scroll'], mark: this.#markNow(), rows, messages: new Map(this.#messages().map(row => [messageKey(row), row.dataset['outboxId'] !== undefined])), isToEnd: this.root.querySelector('#chat-later') === null };
     }
     /** Moves what changed since `seen`. */
     move(seen: Seen): void {
@@ -163,7 +165,7 @@ export class PageMotion {
         const sent = [...seen.messages].filter(([key, waited]) => waited && !there.has(key)).map(([key]) => key);
         for (const [at, row] of rows.entries()) {
             const key = `message ${keys[at] ?? ''}`;
-            const isNew = at > last && !seen.messages.has(keys[at] ?? '');
+            const isNew = seen.isToEnd && at > last && !seen.messages.has(keys[at] ?? '');
             const waited = isNew && row.classList.contains('user') ? sent.shift() : undefined;
             const rising = this.#running.get(`message ${waited ?? ''}`);
             if (waited !== undefined && rising !== undefined)

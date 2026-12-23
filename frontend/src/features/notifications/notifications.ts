@@ -120,10 +120,9 @@ function openPlace(ctx: AppContext, { opens }: Happening): void {
             return;
         case 'chat': {
             ctx.navigate('chat', 'main');
-            const message = opens.item === '' ? undefined : [...document.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset['messageId'] === opens.item);
-            if (message === undefined)
+            const message = opens.item === '' ? null : ctx.showMessage(opens.item);
+            if (message === null)
                 return;
-            message.tabIndex = -1;
             message.scrollIntoView({ block: 'center', behavior: 'instant' });
             message.focus({ preventScroll: true });
             return;
