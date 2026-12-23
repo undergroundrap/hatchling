@@ -216,6 +216,17 @@ test('the Library is read when the connection opens, and said as the broker answ
     again.deliver({ type: 'event', seq: 1, ts: '2026-11-16T00:00:00Z', body: { kind: 'agent_status', state: 'idle', detail: '' } });
     assert.equal(reads(), before, 'read again without the connection opening again');
 });
+test('asked for again, the Library is read once for all who ask, and whether it could be is told', async () => {
+    let isRefused = true;
+    const { transport, files } = library(action => isRefused ? { result: 'refused', reason: 'unavailable' } : keeping([])(action));
+    await settle();
+    const before = transport.actions('list_library').length;
+    assert.deepEqual(await Promise.all([files.retry(), files.retry()]), [false, false]);
+    assert.equal(transport.actions('list_library').length - before, 1);
+    isRefused = false;
+    assert.equal(await files.retry(), true);
+    assert.equal(files.current().kind, 'read');
+});
 test('the Library is as this connection has it only once it’s read on it', async () => {
     const { transport, client, files } = library(keeping([{ file: wire(bytesOf(3)), bytes: bytesOf(3) }]));
     assert.equal(files.fresh(), false);
@@ -229,6 +240,16 @@ test('the Library is as this connection has it only once it’s read on it', asy
     assert.deepEqual([files.current().kind, files.fresh()], ['read', false], 'not before it answers');
     await settle();
     assert.equal(files.fresh(), true);
+    const answers = transport.respond;
+    transport.respond = () => ({ result: 'refused', reason: 'unavailable' });
+    await files.refresh();
+    assert.deepEqual([files.current().kind, typeof files.current().unread], ['read', 'string']);
+    transport.respond = answers;
+    transport.drop();
+    client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual([files.current().kind, files.current().unread, files.fresh()], ['read', undefined, false], 'that it failed was of the connection before');
 });
 test('a file is removed by its id, and a message that showed it says so', async () => {
     const bytes = bytesOf(3);
@@ -445,7 +466,7 @@ test('a message that showed a file removed says so, even when the list can\'t be
     await settle();
     listing = false;
     assert.equal((await files.remove('f1')).ok, true);
-    assert.equal(files.current().kind, 'failed');
+    assert.deepEqual([files.current().kind, files.current().unread, files.current().files], ['read', 'Hatchling couldn’t read its Library.', []]);
     assert.equal(files.offered('file-a').removed, true);
 });
 test('every file downloads as one .zip, each checked as a download is, and saved once', async () => {
@@ -1226,7 +1247,7 @@ test('a download is held to the hash each item had as it was asked for, though t
             await settle();
             listing = false;
             await library_.refresh();
-            assert.equal(library_.current().kind, then === 'failed' ? 'failed' : 'read');
+            assert.equal(library_.current().unread !== undefined, then === 'failed');
             for (let at = 0; at < wrong; at++) {
                 hold.held[at].go();
                 await settle();
@@ -1308,17 +1329,30 @@ test('a list that can\'t be read says nothing of what\'s kept: the cards and the
     const folder = folderWire([{ path: 'a.md', bytes: words('a') }]);
     let answers = 'read';
     let respond = keeping([one, two]);
-    const { files } = library(action => action.action !== 'list_library' ? respond(action) : answers === 'read' ? { ...respond(action), folders: [folder], removed: [gone] } : { result: 'refused', reason: 'unavailable' }, { runs: chatRuns([['m1', runId(1)]]) });
+    const { files, transport, client } = library(action => action.action !== 'list_library' ? respond(action) : answers === 'read' ? { ...respond(action), folders: [folder], removed: [gone] } : { result: 'refused', reason: 'unavailable' }, { runs: chatRuns([['m1', runId(1)]]) });
     files.observe({ kind: 'file_offered', chat_id: 'local', message_id: 'file-3', file: note('f3', 'three', { reply: runId(1) }).file });
     await settle();
     await files.openLook('f1', 'chat');
     const page = () => ({ under: files.givenIn('m1'), said: files.offered('file-3'), look: files.look('f1', 'chat') });
     const before = page();
     assert.deepEqual([before.under.map(card => card.kind), before.said.removed, before.look.text], [['folder', 'file', 'file', 'removed'], true, 'one']);
+    const was = files.current();
     answers = 'refused';
     await files.refresh();
-    assert.equal(files.current().kind, 'failed', 'the Library page says it could not be read');
+    // The Library page says it couldn't be read, over what it had.
+    const { unread, ...had } = files.current();
+    assert.deepEqual([had, unread], [was, 'Hatchling couldn’t read its Library.']);
+    assert.equal(await files.retry(), false);
     assert.deepEqual(page(), before);
+    // A drop leaves it too, and the next connection reads it anew.
+    transport.drop();
+    assert.equal(files.current().unread, unread);
+    client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual(files.current(), was);
+    await settle();
+    assert.equal(files.current().unread, unread);
     await files.openLook('f2', 'chat');
     assert.equal(files.look('f2', 'chat').text, 'two');
     // Come back, it's as it was; and what it then says is gone, is.
@@ -1338,7 +1372,7 @@ test('an item removed while the list can\'t be read is shown as removed under it
     listing = false;
     for (const id of ['f1', folder.id, 'f3', 'f4'])
         await files.remove(id);
-    assert.equal(files.current().kind, 'failed');
+    assert.equal(typeof files.current().unread, 'string');
     assert.deepEqual(files.givenIn('m1').map(card => card.kind === 'removed' ? card.removed : card.file.id), ['f2', { id: 'f1', name: 'f1.md', folder: false, files: 1, bytes: 3, reply: runId(1) }, { id: folder.id, name: 'site', folder: true, files: 1, bytes: 1, reply: runId(1) }]);
     // Another conversation's is only gone, as the list has it.
     assert.deepEqual(files.givenElsewhere(), []);
@@ -1372,7 +1406,7 @@ test('a list asked for before a file was removed doesn\'t bring it back, though 
     assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
     deliver(1, { result: 'refused', reason: 'unavailable' });
     await removing;
-    assert.equal(files.current().kind, 'failed');
+    assert.equal(typeof files.current().unread, 'string');
     assert.deepEqual(page(), [['f2', 'f1 removed'], undefined]);
     // A list asked for since says what there is.
     const newer = files.refresh();

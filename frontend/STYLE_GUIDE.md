@@ -14,6 +14,9 @@ Preserve these product decisions:
 
 - Side chats and **Connector chats** are separate. Connector chats remain at the bottom with independent collapse, unread and connection states.
 - A pending task approval sits **above the composer**, in the layout, not over the input. Request identity and outcomes match Activity and Approvals history.
+- That approval takes only the room the chat's notices and its message box leave. Its words scroll; its answers stay at its foot, in sight, and **More to read** stands over them until the words' end is reached. Never cut the words short, and never let the answers scroll away, but in a window so short that under 80px would be left for the words: there the answers follow them, and only **More to read** stays in sight. At the end its room stays, empty, in both: pressing it on to there never ends on an answer. The count of requests and its arrows are part of the foot, under the answers. The answers stand at the same place whether the card fits or not: the foot always reaches the card's edge, and a scroll bar takes its room from beside the words.
+- The request on the screen stays there until it's answered, closed or run out, or the owner goes to another; one that arrives only changes the count. Another revision opens at its top, and an item it adds to a batch isn't ticked, also after a reload or on another device: it says **New on this card. Tick it to keep it.** On a card the page first meets at a later revision, nothing is ticked, as it can't be known what was added: **This card changed before it got to this page. Tick it to keep it.**
+- Wherever the owner says yes to something the agent asked, the row of answers goes through `onlyWhenMeant` (`components/settled.ts`), with what they answer, to the revision. A press counts only when it could have pressed that button right there for the half second before, whatever moved it or put it there, or lay over it: a new card, another revision, a resize, a scroll, a growing draft, a zoomed page that's panned, a menu, a dialog, a notice that goes by itself. Nor does it count within 8 px of where a press on something else was in that half second: it's the other half of that one. By the keyboard it counts when the button was there for that long, and behind no dialog. A press that doesn't count does nothing, nothing is said of it, and the buttons aren't drawn off for it. A key held down gives one answer. A dialog that is itself the yes is opened with `isAnswer`. What holds such a row keeps it where it is as it grows or shrinks: a row that grows upwards goes by its foot in `page-motion.ts`, as the waiting card does.
 - Drafts, outbox items, file preparation, scroll position and approvals remain attached to the owning chat. A late response does not navigate the user away or overwrite their next draft.
 - “Permission allowed” does not mean “action completed.” Missing delivery, payment or approval evidence must never be dressed up as success.
 - Do not remount an active editor or the persistent profile for unrelated updates. Keep focus, selection, independent scrolling, and reduced-motion cancellation.
@@ -35,6 +38,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Shared loading / media states | `src/styles/loading.css` |
 | Files the agent gave, the look inside one, blocks of code in a live answer, files the owner gives | `src/styles/file-cards.css` |
 | A call that's on: its card, the phone's picture, the ring and the round buttons | `src/styles/call.css` |
+| Notifications of a live install: its lines and pills, and the count in the rail | `src/styles/notifications.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
 | Native buttons, menus, dialogs, SVGs | `src/components/ui.ts`, `dialog.ts`, `floating.ts`, `icons.ts` |
@@ -88,7 +92,7 @@ New spacing follows the existing four-pixel rhythm: `--space-1/2/3/4/6/8/12` = 4
 
 New radius defaults: `--radius-xs/sm/md/lg/xl` = 6/10/14/18/24px; `--radius-pill` for true pills and circles. Existing approved components retain their current radii (for example a 20px approval card). This is not an instruction to restyle them all.
 
-At the current desktop touch-up baseline, reading width uses `--chat-width` (712 × spacing scale), assistant bubbles 556 × scale, user bubbles 482 × scale, compact cards 296 × scale. The touch-up rail is 64 × scale, context panel 334 × scale; sidebar width is also user-resizable. These are maxima in available space, not fixed widths that may overflow.
+At the current desktop touch-up baseline, reading width uses `--chat-width` (712 × spacing scale), assistant bubbles 556 × scale, user bubbles 482 × scale, compact cards 296 × scale. The rail is one column: the space above its destinations gives way first in a short window, then the destinations scroll, so no button is ever over another and the bell stays in sight. A focus ring in the rail is drawn inside its button, or the edge of what scrolls would cut it. The touch-up rail is 64 × scale, context panel 334 × scale; sidebar width is also user-resizable. These are maxima in available space, not fixed widths that may overflow.
 
 Long file names truncate in lists but remain available on open; permission scopes, errors and important instructions wrap. A file the agent gave you is the exception: its name is shown whole and wraps, never truncated, since the extension at its end says what opening it does. Never clip consent text just to match a card height.
 
@@ -98,7 +102,7 @@ Use `button()`, `iconButton()`, `menu()`, the existing dialog manager and artifa
 
 A control's `aria-label` starts from the words seen on it, and what else is seen on it goes in its `aria-description`. A picture's words, such as a document's in its preview, are `aria-hidden`. A `span` or `div` with an `aria-label` needs a role: `img` for a mark, `group` for a set of controls.
 
-A control keeps the keyboard when the page is drawn anew: by its `id`, or by its place and name. One that goes away as it's used names those to go on from in `data-focus-next`, and never a button or a message box with words in it: the same key pressed once more would use that. A card that waits for the owner is said by `features/approvals/waiting.ts`, outside what's drawn anew; don't add another live region for it.
+A control keeps the keyboard when the page is drawn anew: by its `id`, or by its place and name. One that goes away as it's used names those to go on from in `data-focus-next`, by `id`, or by `data-focus-name` for one that has another `id` or none, and never a button or a message box with words in it: the same key pressed once more would use that. On a touch screen the keyboard is never handed on to a text box, unless it came from one: that would open the phone's keyboard. A card that waits for the owner is said by `features/approvals/waiting.ts`, outside what's drawn anew; don't add another live region for it.
 
 Icons are existing SVGs, centered with flex or grid. The reaction plus is **a 16 × 16 SVG inside a 32 × 32 circle**, not a text glyph with a font-baseline adjustment. Keep the circle geometrically centered. Touch hit areas may be larger than the glyph; new touch actions should use the `--control-touch` 44px minimum. The existing compact reaction row is a documented exception, not a model for every new action.
 
@@ -158,7 +162,7 @@ A skeleton reserves the shape of content that is **actually unavailable**. It is
 | Slow read | Say it is taking longer; keep the workspace usable; do not invent percentages or success |
 | Retry | Preserve scope, metadata, drafts and selections; do not reset the whole workspace |
 
-Use `skeletonContent('ideas' | 'feed' | 'library' | 'document' | 'chat')` for decorative shapes, or `loadingRegion(label, kind)` for a named busy region. Library shapes support both grid and list. Every bar uses the same neutral `--skeleton-base`, stable dimensions and rounded treatment. Width variation is deterministic; no random layout shifts on re-render.
+Use `skeletonContent('ideas' | 'feed' | 'library' | 'document' | 'chat')` for decorative shapes, or `loadingRegion(label, kind)` for a named busy region. Library shapes support both grid and list. On a live install, `listStanding(ctx, ...)` (`features/connection/standing.ts`) says where a page's list stands, above any rows it still has: **Loading your goals…** in sight, and after ten seconds that it's slow; that it couldn't be read, with **Try again**; or, without a connection, the connection's own words and its way back, with **What you see here is what was last read.** when something is. None of these is ever shown as an empty list, and nothing is counted or offered that isn't known. A page with more than one list says the connection once, with `connectionNote(ctx, ...)`. **Try again** (`tryAgain` in `components/content-state.ts`) says **Trying…** and does nothing more while it reads, says after ten seconds that it's slow, keeps the keyboard, and says when it failed again, until its button leaves the page; the port's `retry()` shares one read among all who ask. Every bar uses the same neutral `--skeleton-base`, stable dimensions and rounded treatment. Width variation is deterministic; no random layout shifts on re-render.
 
 The low-key pulse is 1800ms, enabled **only** when reduced motion is not requested. Reduced motion keeps a static shape. Status labels stay opaque and readable. Do not add a second shimmer animation per page.
 
@@ -167,6 +171,12 @@ The image component uses actual image `load` / `error` events, handles cache hit
 Image watchdogs start when an eager image is requested or a lazy image reaches the viewport. After 20 seconds without a result the UI offers recovery rather than pulsing forever. Retrying reloads only that image and keeps its original URL (no cache-busting signed URLs). Detached pending images clean up their listeners, observers and timers. A timed-out image is a failed preview, not evidence that the artifact was deleted.
 
 Fast operations are never forced to wait for a skeleton. Non-demo content-operation notices use a 120ms reveal threshold; successful operations settle immediately. Image pulse reveal also has a short delay. No minimum skeleton hold time is imposed.
+
+### A long chat
+
+Only a part of a chat is drawn (#1407): its last 40 messages as it opens, and 40 more each time the owner nears either end of what's drawn. Those are added to the chat that's there (`growChat`), so what's being read, selected, dragged or has the keyboard stays the same element; never draw the page anew because the owner scrolled. What's far away goes the next time the page is drawn anew for another reason: then at most 160 messages stay, or as many as a very tall window needs. `src/app/chat-part.ts` owns which, `src/app/chat-place.ts` what stays in sight.
+
+So nothing may look a message up in the page alone: `ctx.showMessage(id)` draws the part it's in and returns its row, and the chat's messages are in `ctx.state`, all of them. "Show earlier messages" and "Show later messages" are for the keyboard and a screen reader, and take the keyboard to the first message they add; scrolling does the same without a press. Messages added this way aren't news: the log is quiet while they come. The end of what's drawn isn't the chat's end while later messages are left out: the way to the latest stays, and new words don't pull the owner down.
 
 ### The chat's working line
 

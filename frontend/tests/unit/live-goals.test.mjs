@@ -96,7 +96,7 @@ test('a list that can’t be read leaves the goals last read, and one is this co
     const says = () => [live.listed(), live.fresh(), ...live.goals().map(goal => goal.id)];
     // Not connected: connecting reads them.
     await live.opened();
-    assert.deepEqual([client.sent.length, ...says()], [0, 'unread', false]);
+    assert.deepEqual([client.sent.length, ...says()], [0, 'failed', false], 'asked for while it can’t be, that’s said');
     client.set('ready');
     assert.equal(live.fresh(), false);
     await flush();

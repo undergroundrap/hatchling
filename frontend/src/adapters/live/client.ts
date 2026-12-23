@@ -9,6 +9,7 @@ import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
 import { wholeAnswer } from './protocol/parts.js';
+import type { Standing } from './protocol/reconcile.js';
 import { hello, readHandshake } from './protocol/version.js';
 import { STARTS, silence } from './starts.js';
 /** What the transport reports. A connection ends with exactly one `closed`. */
@@ -63,6 +64,12 @@ const CONNECTING: ConnectionState = { kind: 'reconnecting', detail: 'Connecting 
  * waits for the app's hello.
  */
 export const GREETING_MS = 15000;
+/**
+ * How long after its welcome what Hatchling kept is taken to be all in, in
+ * milliseconds, though the newest it named hasn't come: one it let go of just
+ * then never does.
+ */
+export const LATE_MS = 8000;
 /** Tried again, saying which step didn't come: the connection opening, or Hatchling's answer. */
 const NOT_OPENED: ConnectionState = { kind: 'reconnecting', detail: 'The connection to Hatchling didn’t open, so the app is trying again.' };
 const NOT_ANSWERED: ConnectionState = { kind: 'reconnecting', detail: 'Hatchling didn’t answer the app, so it’s trying again.' };
@@ -126,6 +133,12 @@ export class LiveClient {
     #connection: ConnectionState = CONNECTING;
     /** Told what the broker says of this connection's call: none of it is an event. */
     #calls: (frame: CallFrame) => void = () => undefined;
+    /** How far the newest event's time was ahead of this page's own count of time as it came, in milliseconds. */
+    #ahead = Number.NEGATIVE_INFINITY;
+    /** Whether what the broker kept is all in, on this connection. */
+    #isCaughtUp = false;
+    /** Stops the bound on the wait for it. */
+    #late: () => void = () => undefined;
     /** Why the agent may not be started now, or given what's said in a call (`isSound`): empty when it may. */
     #guard: (chatId: string | null, isSound: boolean) => string = () => '';
     /** What this connection holds, as the broker's welcome named it. */
@@ -159,7 +172,7 @@ export class LiveClient {
     }
     /** Whether the app has every event the broker's stream still kept for it when it was last welcomed: not before its first welcome. */
     hasKept(): boolean {
-        return (this.#ledger.afterSeq() ?? 0) >= this.#keptTo;
+        return (this.#ledger.afterSeq() ?? -1) >= this.#keptTo;
     }
     subscribe(listener: () => void): () => void {
         this.#listeners.add(listener);
@@ -212,7 +225,31 @@ export class LiveClient {
     /** Ask again for every event after the last one applied. Never resends an action. */
     resync(): void {
         if (this.#phase === 'open')
-            this.#transport.send(encodeRequest({ type: 'subscribe', after_seq: this.#ledger.afterSeq() }));
+            this.#follow(this.#ledger.afterSeq());
+    }
+    #follow(after: number | null): void {
+        this.#transport.send(encodeRequest({ type: 'subscribe', after_seq: after }));
+    }
+    /** What's known of a request that waits: without a connection, no more than that it was held. */
+    standing(confirmationId: string): Standing | undefined {
+        const standing = this.#ledger.standing(confirmationId);
+        return standing === 'held' && this.#phase !== 'open' ? 'unsure' : standing;
+    }
+    /** Whether this connection has said all that the broker kept: the newest it named as it welcomed the app has come, or is waited for no more. */
+    caughtUp(): boolean {
+        return this.#isCaughtUp;
+    }
+    /**
+     * The time by the newest event's clock and the time since it came, in
+     * milliseconds. That event may be wrong, so nothing that may still wait is
+     * taken off the page by this alone. It goes on while the connection is lost.
+     */
+    clock(): number {
+        return performance.now() + this.#ahead;
+    }
+    /** Runs `run` after `ms`, unless what's returned is called first. */
+    wait(run: () => void, ms: number): () => void {
+        return this.#transport.wait(run, ms);
     }
     /** The decision the broker recorded for a confirmation, if it has. */
     decision(confirmationId: string): Decision | undefined {
@@ -281,23 +318,37 @@ export class LiveClient {
             this.#phase = 'open';
             this.#grants = handshake.grants;
             this.#ledger.welcomed(handshake.keptTo);
-            this.#keptTo = handshake.keptTo ?? 0;
+            this.#keptTo = handshake.keptTo ?? -1;
+            this.#late = this.#transport.wait(() => {
+                this.#allIn();
+                this.#notify();
+            }, LATE_MS);
+            const after = this.#ledger.reconnected();
             // What was missed is asked for first: who hears that it's open asks after that.
-            this.resync();
+            this.#follow(after);
+            this.#reached(after ?? -1);
             this.#update(READY);
             return;
         }
         switch (response.type) {
             case 'event': {
+                const isOther = this.#ledger.heard(response);
                 const mark = this.#ledger.afterSeq();
-                if (mark !== null && response.seq <= mark)
+                if (mark !== null && response.seq <= mark) {
+                    if (this.#reached(response.seq) || isOther)
+                        this.#notify();
                     return;
+                }
+                const at = Date.parse(response.ts);
+                if (!Number.isNaN(at))
+                    this.#ahead = at - performance.now();
                 const broken = this.#sink(response);
                 if (broken !== undefined) {
                     this.#fail(broken);
                     return;
                 }
                 this.#ledger.apply(response);
+                this.#reached(response.seq);
                 this.#notify();
                 return;
             }
@@ -323,6 +374,18 @@ export class LiveClient {
                 return;
         }
     }
+    /** This connection has said everything up to `seq`. Returns whether that's all that was kept, only now. */
+    #reached(seq: number): boolean {
+        if (this.#isCaughtUp || seq < this.#keptTo)
+            return false;
+        this.#allIn();
+        return true;
+    }
+    #allIn(): void {
+        this.#late();
+        this.#isCaughtUp = true;
+        this.#ledger.settled();
+    }
     /** End the connection from this side, saying why. */
     #fail(detail: string): void {
         this.#lost({ kind: 'unavailable', detail }, 'idle');
@@ -337,6 +400,8 @@ export class LiveClient {
     #lost(connection: ConnectionState, phase: 'idle' | 'ended'): void {
         this.#generation++;
         this.#greeting();
+        this.#late();
+        this.#isCaughtUp = false;
         this.#phase = phase;
         for (const requestId of [...this.#settlers.keys()])
             this.#settle(requestId, { kind: 'unknown', detail: UNANSWERED });

@@ -1,9 +1,11 @@
 import type { AppContext } from '../../app/context.js';
 import type { BrowserKey, BrowserTask, DeepReadonly } from '../../protocol/models.js';
 import { h, replacePreservingFocus } from '../../components/dom.js';
+import { onlyWhenMeant } from '../../components/settled.js';
 import { icon } from '../../components/icons.js';
 import { button, iconButton } from '../../components/ui.js';
 import { resizeHandle } from '../../components/resize.js';
+import { isConnected } from '../connection/standing.js';
 type Task = DeepReadonly<BrowserTask>;
 export function browserLabel(task: Task): string {
     if (task.state === 'completed')
@@ -129,14 +131,18 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
             ref.close();
             return;
         }
-        const next = JSON.stringify(task);
+        // Nothing done here would reach a browser the connection to is down.
+        const connected = isConnected(ctx);
+        const next = JSON.stringify([task, connected]);
         if (next === signature)
             return;
         signature = next;
         const stopped = terminal(task);
         const status = h('div', { class: 'browser-session-title' }, h('h2', { id: 'artifact-dock-title' }, 'Browser session'), h('p', { role: 'status' }, `${browserLabel(task)} · ${task.site}`), ...whyFailed(task));
         const actions = h('div', { class: 'browser-session-actions' });
-        if (!stopped) {
+        if (!connected)
+            actions.append(h('span', { class: 'muted text-small' }, 'Not connected: this is what it last showed.'));
+        else if (!stopped) {
             if (ctx.state.mode === 'live' && (task.state === 'queued' || task.state === 'assigned'))
                 actions.append(h('span', { class: 'muted text-small' }, 'Waiting to start'));
             else if (task.state === 'queued' || task.state === 'assigned')
@@ -167,7 +173,7 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
             }
             viewport.append(tools);
         }
-        if (!stopped && task.controller === 'user' && ctx.state.mode !== 'scripted') {
+        if (!stopped && connected && task.controller === 'user' && ctx.state.mode !== 'scripted') {
             const picture = viewport.querySelector<HTMLImageElement>('.recorded-browser-frame');
             if (picture) {
                 picture.classList.add('is-drivable');
@@ -181,7 +187,7 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
         }
         // A code the page asks for: typed here, sent straight to Hatchling, never kept by the app.
         const port = ctx.codes;
-        if (!stopped && task.codeRequest && port) {
+        if (!stopped && connected && task.codeRequest && port) {
             const code = h('input', { name: 'one-time-code', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 64, 'aria-label': 'One-time code' });
             const form = h('form', { class: 'local-takeover-controls browser-code-request', 'aria-label': 'The page asks for a one-time code' }, h('strong', {}, `${task.codeRequest.origin} asks for a one-time code`), code, h('button', { type: 'submit', class: 'button primary' }, 'Give code'), button('Decline', () => { void ctx.run({ type: 'browser.decline-code', id }); }, { variant: 'ghost' }));
             form.addEventListener('submit', event => {
@@ -193,8 +199,9 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
             viewport.append(form);
         }
         const controls = h('div', { class: 'browser-session-footer' }, h('span', {}, ctx.state.mode !== 'scripted' ? (!stopped && task.controller === 'user' ? 'You have control. Click the picture to click the page; what you type goes where the page’s focus is. Hatchling waits until you hand it back.' : 'Live picture of the agent’s browser. Take control to use the page yourself.') : stopped ? 'Last recorded preview · read-only' : task.controller === 'user' ? 'The agent is paused while you control the sample.' : 'Watching the local sample session. No external browser is connected.'));
-        if (task.challenge === 'waiting' && task.controller === 'agent' && !stopped)
+        if (task.challenge === 'waiting' && task.controller === 'agent' && !stopped && connected)
             controls.append(button('Allow this challenge once', () => { void ctx.run({ type: 'browser.grant', id }, true); }, { variant: 'link' }));
+        onlyWhenMeant(controls, `challenge ${id} ${task.site} ${task.step} in session`);
         replacePreservingFocus(content, tabs, viewport, controls);
     };
     draw();

@@ -21,7 +21,7 @@ export function iconButton(name: IconName, label: string, handler: () => void, c
 }
 export function pill(text: string, kind = ''): HTMLElement { return h('span', { class: `pill ${kind}` }, text); }
 export function sectionTitle(title: string, suffix?: string): HTMLElement { return h('div', { class: 'section-heading' }, h('h2', {}, title), suffix ? h('span', { class: 'muted text-small' }, suffix) : null); }
-export function emptyState(name: IconName, title: string, body?: string): HTMLElement { return h('div', { class: 'empty-state' }, icon(name, 34), h('p', {}, title), body ? h('span', { class: 'muted text-small' }, body) : null); }
+export function emptyState(name: IconName, title: string, body?: string): HTMLElement { return h('div', { class: 'empty-state', 'data-motion': `empty-${title}` }, icon(name, 34), h('p', {}, title), body ? h('span', { class: 'muted text-small' }, body) : null); }
 export function field(label: string, name: string, value = '', options: {
     type?: string;
     placeholder?: string;

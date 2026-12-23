@@ -157,6 +157,8 @@ def main():
         card = review(page, proposal)
         screenshot(page, "approval-1-asked.png")
         request = card.get_attribute("data-task-approval")
+        # An answer counts once it has stood where it is for half a second.
+        page.wait_for_timeout(600)
         page.locator(f"#approval-once-{request}").click()
         expect(page.locator(".task-approval-card")).to_have_count(0, timeout=STEP_TIMEOUT_MS)
         # The broker ran it and says what became of it, though the owner

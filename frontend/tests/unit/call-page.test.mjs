@@ -38,7 +38,7 @@ globalThis.HTMLTextAreaElement = class {
 };
 globalThis.innerWidth = 390;
 globalThis.matchMedia = () => ({ matches: true, addEventListener() { }, removeEventListener() { } });
-globalThis.document = { activeElement: null, hidden: false, body: { classList: { contains: () => false } }, addEventListener() { }, removeEventListener() { }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => root.all.find(node => node.id === id) ?? null };
+globalThis.document = { activeElement: null, hidden: false, body: { classList: { contains: () => false } }, addEventListener() { }, removeEventListener() { }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), getElementById: id => root.all.find(node => node.id === id) ?? null, querySelector: () => null };
 /** What the page asked of the browser's audio. */
 let audio;
 class FakeTrack {

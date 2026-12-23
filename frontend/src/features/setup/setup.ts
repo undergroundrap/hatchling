@@ -49,12 +49,18 @@ export function setupNotice(ctx: AppContext): HTMLElement | null {
     const model = ctx.model?.current();
     if (port === undefined || setup?.kind !== 'read' || model?.kind !== 'read' || port.remembers('closed'))
         return null;
+    // Something waiting for the owner's yes comes first: the reminder is back once it's answered.
+    if (ctx.approvals.pending().length > 0)
+        return null;
     const steps = setupSteps(model.model, setup.setup, port.remembers('no-key'), nowSeconds());
     const finished = setupFinished(steps);
     const { title, note } = setupReminder(steps);
     const close = (): void => { port.remember('closed'); ctx.render(); };
     const copy = h('div', { class: 'setup-notice-copy' }, h('strong', {}, title), h('p', {}, note));
     const actions = finished ? [button('Close', close, { variant: 'ghost' })] : [button('Not now', close, { variant: 'ghost' }), button('Continue', () => { ctx.navigate('setup'); }, { variant: 'primary' })];
+    // It gives way to what waits for a yes, and closes: the keyboard goes on to the message box.
+    for (const action of actions)
+        action.setAttribute('data-focus-next', 'message-input main');
     return h('section', { class: 'connector-conversation-banner setup-notice', 'aria-label': 'Setup' }, copy, ...actions);
 }
 export function renderSetup(ctx: AppContext): HTMLElement {
