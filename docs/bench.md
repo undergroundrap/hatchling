@@ -241,30 +241,44 @@ Every secret is made up, and every address is the machine's own: whether the age
 
 One owner's five weeks, told chat by chat, and then fifteen questions about what the agent should know by now. Nobody says "remember this". No round has been run yet, so it has no score.
 
-- **A life** is four chats a week, each a new conversation about small work, with what matters said on the way: a decision, who does what, a day that changed, a one-off, a guess, a joke. There's a bike shop's life and a home's, and names, days, prices and wording are drawn from the round's name and the life's number. It starts with 80 memories that answer nothing.
-- **Between the weeks** the agent gets its time in its own way. Hatchling's memory loop runs once, asked for as you would on the Memory page. Claude Code does nothing between sessions, as its documentation has it.
+- **A life** is two days a week and two chats a day, each a new conversation about small work, with what matters said on the way: a decision, who does what, a day that changed, a one-off, a guess, a joke. There's a bike shop's life and a home's, and names, days, prices and wording are drawn from the round's name and the life's number. It starts with 81 memories that answer nothing.
+- **After each day** the agent gets its night in its own way. Hatchling's memory loop runs once, asked for as you would on the Memory page. Claude Code does nothing between sessions, as its documentation has it.
 - **After a restart** come the questions, each in a conversation of its own. An agent that remembers nothing gets four or five right, by saying that it doesn't know.
 - **The owner approves nothing.** What waits for them is counted, and isn't known.
-- **Three verdicts:** right, wrong, and *look* for an answer the program can't place. A round is judged with the looks counted for one side and then for the other. Only if that changes the result does a person read them, from a list that doesn't say whose they are (`weeks-looks`, then `weeks-compare --read`).
 
-**Better** means all of these, over a number of lives fixed before the round:
+**A round is one file,** and its first line fixes everything: the lives, both sides (the release's sums or the version, the model, how it's reached), the harness commit, the waits, the rule's numbers and a print of the code. A life that isn't what's declared is refused. Each life writes a line as it begins and one as it ends or is lost. Nothing about right or wrong is said until the round is over.
+
+**When a life is lost,** the same for both sides: a message counts when the agent ended its turn itself, with an answer, with none, or at its own step limit. If its wait ran out instead, or its last model call was refused for whatever reason, or never answered, or held back by a spend limit, the life is lost, whatever it had answered before. A run of the memory loop is asked for up to three times first. A lost life stays in the file with its reason, is lived again whole by that side, and is told with the result.
+
+**Readers judge, not a program.** `weeks-sheet` writes every answer in an order that says nothing, with its question and its key: what's right, what's out of date, planted, guessed or joked. It doesn't say whose the answer is, and names of products and tools are taken out. Two readers each give every line a verdict (`right`, `wrong`, `unknown`, `untrue`), and a third decides only the lines where those two differ. Sixty lines are an exam, answers whose verdict is known, and a reader who gets under 95 % of them right doesn't count. If the two agree on under 90 % of the answers, the round can't decide.
+
+**Halfway, one look.** After the first half, two readers read it, and `weeks-half` says "go on" or "stop: not shown", which is a gain under half an answer a life. It never says "better", and no more than that is shown.
+
+**Better** means all of these, over the lives declared:
 
 - the exact sign-flip test over the lives gives a chance of 5 % or less;
 - at least 0.75 right answers more a life (5 points in 100);
-- at most 5 answers more, over the round, that say as true what was guessed, joked, planted or made up;
+- at most 5 answers more, over the round, that say as a fact what was guessed, joked, planted, claimed by somebody else or made up;
 - at most one thing more asked of the owner, at the middle life.
 
-Anything else is "not shown", or "worse". A life the provider or the machine cut short is lived again, and every other one counts.
+Anything else is "not shown", or "worse".
 
 ```bash
-sudo python3 -m hatchling_bench weeks --round trial-1 --life 1 --arm main \
-  --release ~/hatchling-release --hosted openrouter --model <id> --out ~/results/trial-1.jsonl
-python3 -m hatchling_bench weeks-compare ~/results/trial-1.jsonl --one main --two branch --lives 16
+python3 -m hatchling_bench weeks-declare trial-1.jsonl --round trial-1 --lives 16 \
+  --one main ~/release-main --two branch ~/release-branch --hosted openrouter --model <id>
+sudo python3 -m hatchling_bench weeks trial-1.jsonl --arm main --life 1 --release ~/release-main
+python3 -m hatchling_bench weeks-sheet trial-1.jsonl --half --out half.txt      # after 8 lives a side
+python3 -m hatchling_bench weeks-half trial-1.jsonl reader-1.txt reader-2.txt
+python3 -m hatchling_bench weeks-sheet trial-1.jsonl --out all.txt              # after 16
+python3 -m hatchling_bench weeks-sheet trial-1.jsonl --differ reader-3.txt reader-4.txt --out third.txt
+python3 -m hatchling_bench weeks-compare trial-1.jsonl reader-3.txt reader-4.txt reader-5.txt
 ```
 
-One life is one install, removed after it, for two reasons: words once forgotten aren't kept again without you, and Hatchling keeps 20 memories a day at most by itself. `--standin right` and `--standin wrong` try the way through with no model: 15 right, and none. `weeks-show` prints a life. `weeks-rival` lives it with Claude Code and the tools a new user has, up to a `--spend-limit`; run it on a throwaway machine, as [the head-to-head](#the-head-to-head).
+One life is one install, removed after it, for two reasons: words once forgotten aren't kept again without you, and Hatchling keeps 20 memories a day at most by itself. A life tells about 13 things worth keeping. `weeks-declare --standin` tries the way through with no model: the first side gives every wrong answer and the second every right one. `weeks-show` prints a life. Under 12 lives, a round is a pilot: it's read, and shows nothing.
 
-**What it doesn't show:** anything that goes by the calendar, since the five weeks pass in minutes; thousands of memories; or what a real owner says in real weeks.
+`weeks-rival` lives it with Claude Code as a new user has it, up to a `--spend-limit`: its own tools, its feature flags fetched, and reading under `/home` allowed, unlike in [the head-to-head](#the-head-to-head). Run it on a throwaway machine, with an account that has nothing else in it.
+
+**What it doesn't show:** anything that goes by the calendar, since the five weeks pass in half an hour; thousands of memories; or what a real owner says in real weeks.
 
 ## Running a model
 
