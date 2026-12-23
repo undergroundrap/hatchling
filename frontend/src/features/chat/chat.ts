@@ -211,7 +211,7 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     });
     /** Whether there are files to give with the message, and where they are once it's sent. */
     const hasGiven = (): boolean => ctx.tray?.hasFiles(ctx.ui.chatId) === true;
-    const isGoing = (ctx.tray?.stage(ctx.ui.chatId) ?? null) !== null;
+    const isGoing = ctx.tray?.holdsBox(ctx.ui.chatId) === true;
     input.readOnly = isGoing;
     const send = async (): Promise<void> => {
         const chatId = ctx.ui.chatId;

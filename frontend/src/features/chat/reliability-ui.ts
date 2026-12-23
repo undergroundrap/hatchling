@@ -7,7 +7,7 @@ import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button } from '../../components/ui.js';
 import { chatWords } from './code-block.js';
-const connectionLabels: Record<ConnectionKind, string> = { ready: 'Connected', offline: 'You’re offline', reconnecting: 'Reconnecting', restarting: 'Workspace is restarting', unavailable: 'Service is unavailable', 'sign-in-required': 'Your session needs attention', locked: 'Hatchling is locked' };
+const connectionLabels: Record<ConnectionKind, string> = { ready: 'Connected', offline: 'Not connected', reconnecting: 'Reconnecting', restarting: 'Workspace is restarting', unavailable: 'Service is unavailable', 'sign-in-required': 'Your session needs attention', locked: 'Hatchling is locked' };
 /** That the connection isn't there, in its own words, with a way back. On a page other than the chat it has an id of its own, and may say `more`. */
 export function connectionBanner(ctx: AppContext, page: {
     readonly id: string;
@@ -18,7 +18,7 @@ export function connectionBanner(ctx: AppContext, page: {
         return null;
     const busy = connection.kind === 'reconnecting' || connection.kind === 'restarting';
     const glyph: IconName = busy ? 'refresh' : connection.kind === 'sign-in-required' || connection.kind === 'locked' ? 'lock' : 'warning';
-    const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', disabled: !navigator.onLine, id: page?.id ?? 'reconnect-chat' }) : null;
+    const action = ctx.delivery.port ? button(connection.kind === 'sign-in-required' ? 'Reconnect session' : connection.kind === 'locked' ? 'Check again' : busy ? 'Check connection' : 'Reconnect', () => { void ctx.delivery.reconnect(); }, { variant: 'ghost', className: 'reliability-action', id: page?.id ?? 'reconnect-chat' }) : null;
     // It goes once connected. Not on to the message box: the same key once more would send what's in it.
     action?.setAttribute('data-focus-next', 'main');
     return h('section', { class: `connection-banner connection-${connection.kind}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: busy ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 18)), h('div', { class: 'connection-copy' }, h('strong', {}, connectionLabels[connection.kind]), h('p', {}, connection.detail || 'Your draft and visible messages stay here.'), page?.more ? h('p', {}, page.more) : null), action);
@@ -61,7 +61,7 @@ export function outboxRow(ctx: AppContext, item: Readonly<OutboxItem>): HTMLElem
     const unknown = item.phase === 'unconfirmed';
     const queued = item.phase === 'queued';
     const sending = item.phase === 'sending';
-    const title = sending ? 'Sending…' : failed ? 'Not sent' : unknown ? 'Delivery not confirmed' : item.phase === 'accepted' ? 'Sent · syncing conversation' : ctx.state.chats.find(chat => chat.id === item.command.chatId)?.archived ? 'Queued · chat is archived' : ctx.delivery.restoredQueue ? 'Queued · waiting for your review' : ctx.delivery.connection.kind !== 'ready' ? 'Queued · waiting for connection' : 'Queued · waiting its turn';
+    const title = sending ? 'Sending…' : failed ? 'Not sent' : unknown ? 'Delivery not confirmed' : item.phase === 'accepted' ? 'Sent · syncing conversation' : ctx.state.chats.find(chat => chat.id === item.command.chatId)?.archived ? 'Queued · chat is archived' : ctx.delivery.restoredQueue ? 'Queued · waiting for your review' : ctx.delivery.connection.kind !== 'ready' ? 'Queued · waiting for connection' : queued && ctx.tray?.stage(item.command.chatId) === 'secret' ? 'Queued · waiting for your word' : queued && ctx.tray?.waits(item.command.chatId) === 'files' ? 'Queued · waiting for a file to go in' : queued && ctx.tray?.waits(item.command.chatId) === 'history' ? 'Queued · catching up with Hatchling' : 'Queued · waiting its turn';
     const glyph: IconName = sending ? 'refresh' : failed || unknown ? 'warning' : item.phase === 'accepted' ? 'check' : 'clock';
     const bubble = item.command.type === 'chat.send' ? h('div', { class: 'bubble user-bubble' }, chatWords(ctx, item.command.text)) : h('div', { class: 'bubble user-bubble outbox-file' }, icon('file', 21), h('span', {}, ctx.state.artifacts.find(artifact => item.command.type === 'chat.attach' && artifact.id === item.command.artifactId)?.title ?? 'Attached file'));
     const row = h('article', { class: `message-row user outbox-row delivery-${item.phase}`, 'data-outbox-id': item.id, id: `outbox-${item.id}`, 'aria-label': `${item.command.type === 'chat.attach' ? 'Attachment' : 'Message'}: ${title}`, tabindex: -1 }, bubble, h('div', { class: 'delivery-status', role: 'status' }, h('span', { class: sending || item.checking ? 'status-glyph is-spinning' : 'status-glyph' }, icon(glyph, 13)), h('span', {}, title)));

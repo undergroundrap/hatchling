@@ -140,6 +140,7 @@ export class LiveAdapter implements ProtocolAdapter {
     readonly #agentFiles: LiveAgentFiles;
     readonly #listeners = new Set<() => void>();
     #settings: Settings = { ...SETTINGS, ...rememberedPreferences() };
+    #isOpen = false;
     #clock = '';
     #revision = 0;
     #serial = 0;
@@ -180,6 +181,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.review = this.#review;
         this.runs = new LiveRuns(this.#client, threadId => this.#activity.cellOf(threadId), () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.#inbox = new LiveInbox(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#inbox.mayWork = () => this.#surfaces.mayWork();
         this.inbox = this.#inbox;
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
@@ -187,7 +189,13 @@ export class LiveAdapter implements ProtocolAdapter {
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
         this.#snapshot = this.#build();
         // Registered first, so the snapshot is current before any view hears of a change.
-        this.#client.subscribe(() => this.#publish());
+        this.#client.subscribe(() => {
+            const isOpen = this.#client.connection().kind === 'ready';
+            if (isOpen && !this.#isOpen)
+                this.#surfaces.reopened();
+            this.#isOpen = isOpen;
+            this.#publish();
+        });
         this.#client.connect();
     }
     getSnapshot(): DeepReadonly<AppState> {
@@ -438,6 +446,8 @@ export class LiveAdapter implements ProtocolAdapter {
                 return undefined;
             case 'chat_message':
                 this.#chats.apply(body, event.ts);
+                if (body.author === 'user')
+                    this.#inbox.told(body.chat_id, this.#surfaces.mayWork());
                 this.#activity.chat(body, event.ts);
                 this.#memory.observe(event);
                 this.#usage.observe(body);

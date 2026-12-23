@@ -92,7 +92,16 @@ export class App implements AppContext {
         return this.adapter.codes;
     }
     get conversations(): ConversationPort | undefined {
-        return this.adapter.conversations;
+        const port = this.adapter.conversations;
+        if (port === undefined)
+            return undefined;
+        return {
+            start: (chatId, idea) => {
+                // A message still waiting for its files was written in the one that ends.
+                this.tray?.moved(chatId);
+                return port.start(chatId, idea);
+            },
+        };
     }
     get usage(): UsagePort | undefined {
         return this.adapter.usage;
@@ -192,8 +201,6 @@ export class App implements AppContext {
                 stop();
         };
         window.addEventListener('beforeunload', this.beforeUnload);
-        window.addEventListener('online', this.networkChanged);
-        window.addEventListener('offline', this.networkChanged);
         window.addEventListener('hashchange', this.readLocation);
         window.addEventListener('popstate', this.readLocation);
         window.addEventListener('resize', this.onResize);
@@ -214,8 +221,6 @@ export class App implements AppContext {
         this.readLocation();
         this.placed = true;
         this.startFocus();
-        if (!navigator.onLine)
-            this.networkChanged();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopSeeing: () => void;
@@ -775,7 +780,6 @@ export class App implements AppContext {
         if (generated)
             window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
-    private networkChanged = (): void => { this.delivery.setBrowserOffline(!navigator.onLine); };
     private beforeUnload = (event: BeforeUnloadEvent): void => {
         if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || hasUnsavedNotes(this)) {
             event.preventDefault();
@@ -793,8 +797,6 @@ export class App implements AppContext {
         window.removeEventListener('pointerup', this.frame.release, true);
         window.removeEventListener('pointercancel', this.frame.release, true);
         window.removeEventListener('beforeunload', this.beforeUnload);
-        window.removeEventListener('online', this.networkChanged);
-        window.removeEventListener('offline', this.networkChanged);
         this.chatSize?.disconnect();
         this.callSize?.disconnect();
         endRing(this);

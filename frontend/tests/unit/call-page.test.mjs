@@ -456,6 +456,10 @@ test('while the microphone is open every page says so, with the way to mute and 
     assert.match(text(callNote(page(on({ muted: true })))), /muted/u);
     assert.match(text(callNote(page(on({ phase: 'working', muted: true })))), /Working on it. You’re muted/u);
     assert.match(text(callNote(page(on({ phase: 'getting_ready', muted: true })))), /ready/u);
+    const held = page(on({ phase: 'listening' }));
+    held.tray = { waits: () => 'secret' };
+    assert.match(text(callNote(held)), /hears only silence for now: a file that may hold a secret waits for your word/u);
+    assert.doesNotMatch(text(callNote(held)), /Listening/u);
     assert.match(text(callNote(page(on({ unsent: 'delete it' })))), /Not sent.*delete it/u);
     assert.match(text(callNote(page(on({ unsent: '' })))), /couldn’t be made out/u);
     assert.doesNotMatch(text(callNote(page(on({})))), /say it again/u);
