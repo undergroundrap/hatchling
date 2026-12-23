@@ -10,10 +10,11 @@
 import type { AppContext } from '../../app/context.js';
 import type { AgentFile, AgentFilesPort, AgentFilesStanding, AgentFolder, AgentUnnamed, ConversationGroup, LibraryItem } from '../../session/agent-files.js';
 import type { Look } from '../../session/file-look.js';
+import type { SearchResult } from '../search/search-model.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState } from '../../components/ui.js';
-import { caution, isGivenName, itemId, leftOutWords, libraryGroups, runs } from '../../session/agent-files.js';
+import { caution, isGivenName, itemId, itemName, leftOutWords, libraryGroups, runs } from '../../session/agent-files.js';
 import { lookable } from '../../session/file-look.js';
 import { sizeWords } from '../../session/inbox.js';
 import { lookOpen, lookParts, namedWords, tooBigWords } from '../chat/file-look.js';
@@ -180,6 +181,28 @@ function openDetails(ctx: AppContext, port: AgentFilesPort, item: LibraryItem, l
         if (look && !lookOpen(port.look(id, 'library')))
             inside.press();
     }
+}
+/** What the search looks through of the agent's files and folders: none until they're listed. */
+export function givenResults(port: AgentFilesPort | undefined): SearchResult[] {
+    return port === undefined ? [] : shownItems(port).map(item => ({
+        id: itemId(item), kind: 'given', title: itemName(item), time: 'Library',
+        preview: `The agent gave you this ${item.kind}, ${sizeWords(item.kind === 'file' ? item.file.bytes : item.folder.bytes)}`, icon: item.kind,
+    }));
+}
+/** Takes the owner to the item `id` on the Library page, with what Hatchling knows of it open. */
+export function showGivenItem(ctx: AppContext, id: string): void {
+    const port = ctx.agentFiles;
+    const item = port === undefined ? undefined : shownItems(port).find(each => itemId(each) === id);
+    ctx.navigate('library');
+    if (port === undefined || item === undefined) {
+        ctx.toast('It isn’t in Hatchling’s Library any more.', true);
+        return;
+    }
+    // Closed, the dialog gives the keyboard back to the item's card.
+    const card = document.getElementById(`given-open-${id}`);
+    card?.scrollIntoView({ block: 'center' });
+    card?.focus({ preventScroll: true });
+    openDetails(ctx, port, item);
 }
 /** One item's card, as the demo draws an artifact's. */
 function itemCard(ctx: AppContext, port: AgentFilesPort, item: LibraryItem): HTMLElement {

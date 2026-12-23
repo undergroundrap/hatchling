@@ -12,7 +12,7 @@ import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
 import type { RunsPort } from '../session/runs.js';
-import type { MemoryDetailsPort } from '../session/memory.js';
+import type { MemoryDetailsPort, MemoryKind } from '../session/memory.js';
 import type { GoalsPort } from '../session/goals.js';
 import type { ApprovalReview } from '../features/approvals/review.js';
 import type { ChatDelivery } from '../features/chat/delivery.js';
@@ -59,7 +59,7 @@ export interface UiState {
     ideaFilter: 'suggested' | 'active' | 'dismissed';
     memoryFilter: 'profile' | 'people' | 'memory' | 'preferences' | 'logs';
     /** Connected to Hatchling, which kept memories the Memory page shows (WO-057). */
-    keptFilter: 'all' | 'automatic';
+    keptFilter: 'all' | MemoryKind | 'none' | 'automatic';
     scheduleFilter: 'all' | 'time' | 'hook';
     showArchived: boolean;
     attachmentNames: string[];

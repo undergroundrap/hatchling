@@ -32,6 +32,7 @@ class FakeTransport {
     wait() { return () => undefined; }
     deliver(frame) { this.handlers.at(-1).received(JSON.stringify(frame)); }
     open() { this.handlers.at(-1).opened(); }
+    drop() { this.handlers.at(-1).closed('The network went away.'); }
     actions(name) { return this.sent.filter(frame => frame.type === 'action' && frame.action.action === name).map(frame => frame.action); }
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -214,6 +215,20 @@ test('the Library is read when the connection opens, and said as the broker answ
     const before = reads();
     again.deliver({ type: 'event', seq: 1, ts: '2026-11-16T00:00:00Z', body: { kind: 'agent_status', state: 'idle', detail: '' } });
     assert.equal(reads(), before, 'read again without the connection opening again');
+});
+test('the Library is as this connection has it only once it’s read on it', async () => {
+    const { transport, client, files } = library(keeping([{ file: wire(bytesOf(3)), bytes: bytesOf(3) }]));
+    assert.equal(files.fresh(), false);
+    await settle();
+    assert.equal(files.fresh(), true);
+    transport.drop();
+    assert.deepEqual([files.current().kind, files.fresh()], ['read', false]);
+    client.connect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    assert.deepEqual([files.current().kind, files.fresh()], ['read', false], 'not before it answers');
+    await settle();
+    assert.equal(files.fresh(), true);
 });
 test('a file is removed by its id, and a message that showed it says so', async () => {
     const bytes = bytesOf(3);

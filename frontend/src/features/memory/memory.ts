@@ -3,7 +3,8 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, markdown, menu, pill, tabs, textareaField, toggle } from '../../components/ui.js';
 import type { CommandResult } from '../../protocol/models.js';
-import type { MemoryModeView } from '../../session/memory.js';
+import type { MemoryDetail, MemoryModeView } from '../../session/memory.js';
+import { MEMORY_KINDS } from '../../session/memory.js';
 import type { ReviewEntry, ReviewPort } from '../../session/review.js';
 import { reviewFields, revealedText, revealedValue } from '../approvals/fields.js';
 const filters: readonly {
@@ -27,7 +28,16 @@ export function renderMemory(ctx: AppContext): HTMLElement {
 const keptFilters: readonly {
     id: UiState['keptFilter'];
     label: string;
-}[] = [{ id: 'all', label: 'All' }, { id: 'automatic', label: 'Kept automatically' }];
+}[] = [{ id: 'all', label: 'All' }, ...MEMORY_KINDS, { id: 'none', label: 'No kind' }, { id: 'automatic', label: 'Kept automatically' }];
+/** Whether the page lists a memory, of which it knows `detail`, under `filter`. One whose kind Hatchling didn't say has none. */
+function isIn(detail: MemoryDetail | undefined, filter: UiState['keptFilter']): boolean {
+    switch (filter) {
+        case 'all': return true;
+        case 'automatic': return detail?.automatic === true;
+        case 'none': return (detail?.kind ?? null) === null;
+        default: return detail?.kind === MEMORY_KINDS.find(({ id }) => id === filter)?.label;
+    }
+}
 /**
  * The owner's choice (WO-057): whether what the agent asks to remember is
  * kept at once, from a conversation that read nothing from outside, or
@@ -85,11 +95,16 @@ function liveMemory(ctx: AppContext): HTMLElement {
         page.append(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.'), retry());
     else if (!kept)
         page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
-    const shown = ctx.state.memory.filter((entry) => ctx.ui.keptFilter === 'all' || ctx.memoryDetails?.of(entry.id)?.automatic === true);
-    if (ctx.state.memory.length)
-        page.append(tabs(keptFilters, ctx.ui.keptFilter, (id) => { ctx.ui.keptFilter = id; ctx.render(); }));
-    if (ctx.state.memory.length && !shown.length)
-        page.append(emptyState('memory', 'Nothing kept automatically.', 'What the agent kept at once, from what you said, is listed here.'));
+    const filter = ctx.ui.keptFilter;
+    const shown = ctx.state.memory.filter((entry) => isIn(port?.of(entry.id), filter));
+    if (kept) {
+        const some = keptFilters.filter(({ id }) => id !== 'none' || filter === 'none' || ctx.state.memory.some((entry) => isIn(port?.of(entry.id), 'none')));
+        page.append(tabs(some, filter, (id) => { ctx.ui.keptFilter = id; ctx.render(); }));
+    }
+    if (kept && !shown.length)
+        page.append(filter === 'automatic'
+            ? emptyState('memory', 'Nothing kept automatically.', 'What the agent kept at once, from what you said, is listed here.')
+            : emptyState('memory', 'Nothing of this kind.', 'All lists everything that’s kept.'));
     for (const entry of shown)
         page.append(h('article', { class: 'memory-entry' }, h('header', {}, h('div', {}, h('p', {}, revealedValue(entry.body)), h('time', { class: 'tiny muted' }, entry.date)), button('Forget', () => ctx.dialogs.confirm('Forget this?', 'The agent isn’t given it from the next chat on. This can’t be undone.', () => { void ctx.run({ type: 'memory.delete', id: entry.id }); }, { label: 'Forget', danger: true }), { variant: 'ghost' })), ...memoryDetails(ctx, entry.id)));
     appendForgotten(ctx, page);
