@@ -81,3 +81,5 @@
   .content-state-copy { flex-basis: 100%; }
   .skeleton-content-ideas, .skeleton-content-feed { gap: var(--space-6); }
 }
+/* What waits may be more than was read: room under the way to ask again, before the list that follows. */
+.attention-unread { margin-bottom: var(--space-4); }

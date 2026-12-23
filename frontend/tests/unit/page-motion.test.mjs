@@ -37,15 +37,15 @@ class El {
     }
 }
 /** A page of rows and messages, each [name, top], [name, top, left] or [name, top, left, height]. */
-function drawn({ page = 'goals ', rows = [], messages = [], chat, mark = 100, turning = [] }) {
+function drawn({ page = 'goals ', rows = [], messages = [], later = false, chat, mark = 100, turning = [] }) {
     const main = new El({ scroll: page });
     main.lastElementChild = new El();
-    return { main, body: main.lastElementChild, mark: new El({}, mark), rows: rows.map(([name, top, left, height]) => new El({ motion: name }, top, left, false, height)), messages: messages.map(([name, user = false]) => new El(name.startsWith('out') ? { outboxId: name } : { messageId: name }, 0, 0, user)), chat: chat === undefined ? null : new El({ chatId: chat }), turning };
+    return { main, body: main.lastElementChild, mark: new El({}, mark), rows: rows.map(([name, top, left, height]) => new El({ motion: name }, top, left, false, height)), messages: messages.map(([name, user = false]) => new El(name.startsWith('out') ? { outboxId: name } : { messageId: name }, 0, 0, user)), chat: chat === undefined ? null : new El({ chatId: chat }), later: later ? new El() : null, turning };
 }
 function app(first) {
     let at = first;
     const root = {
-        querySelector: what => ({ '.main-region': at?.main, '.rail-primary > .active': at?.mark, '.conversation-toolbar': at?.chat })[what] ?? null,
+        querySelector: what => ({ '.main-region': at?.main, '.rail-primary > .active': at?.mark, '.conversation-toolbar': at?.chat, '#chat-later': at?.later })[what] ?? null,
         querySelectorAll: what => (what === '.message-row' ? at?.messages : at?.rows) ?? [],
         getAnimations: () => at.turning,
     };
@@ -149,6 +149,7 @@ test('a new message at the end rises; older ones, another chat’s and one that 
     assert.deepEqual(counts(start(chat([['m1']]))(chat([['n1'], ['n2']], 'side'))), [0, 0]);
     assert.deepEqual(counts(start(chat([]))(chat([['m1'], ['m2']]))), [0, 0], 'a chat that was read in');
     assert.deepEqual(counts(start(chat([['m1']]))(chat([['n1'], ['n2']]))), [0, 0], 'none it knew');
+    assert.deepEqual(counts(start({ ...chat([['m1']]), later: true })(chat([['m1'], ['m2'], ['m3']]))), [0, 0, 0], 'said long ago, and drawn as the owner goes down');
 });
 test('a message goes on rising through a redraw, and through its being sent', () => {
     const chat = messages => ({ page: 'chat ', messages });

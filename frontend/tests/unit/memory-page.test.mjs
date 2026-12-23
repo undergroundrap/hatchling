@@ -543,3 +543,13 @@ test('Forget, and a tidy’s, takes what was being written of that memory with i
         assert.equal(hasUnsavedNotes(tidy.ctx), left, String(place));
     }
 });
+test('proposals that can’t be read again are still there to decide, beside why', () => {
+    const waiting = { id: 'r1', kind: 'Something to remember about you', change: 'They like tea.', why: '', date: '', state: 'waiting', outcome: '', atOnce: true, candidates: [], fields: [] };
+    const review = list => ({ current: () => list, decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened() { } });
+    const failed = page({ review: review({ kind: 'failed', detail: 'No answer came.', entries: [waiting] }) }).root;
+    assert.match(text(failed), /No answer came\.Waiting for you/u);
+    assert.ok(buttonNamed(failed, 'Approve'));
+    const unread = page({ review: review({ kind: 'unread', entries: [waiting] }) }).root;
+    assert.ok(buttonNamed(unread, 'Approve'));
+    assert.doesNotMatch(text(page({ review: review({ kind: 'unread', entries: [] }) }).root), /Waiting for you/u);
+});

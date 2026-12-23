@@ -46,9 +46,11 @@ export function renderHistory(ctx: AppContext): HTMLElement {
     const approvals = approvalActivitySummary(ctx);
     if (approvals)
         root.append(approvals);
+    // Live, nothing goes on from where it was interrupted: it isn't said to be paused.
+    const isLive = ctx.state.mode === 'live';
     for (const thread of ctx.state.threads) {
-        const glyph: IconName = thread.state === 'running' ? 'run' : thread.state === 'interrupted' ? 'pause' : thread.state === 'failed' ? 'close' : thread.evidenceArtifactId ? 'file' : 'check';
-        const row = h('button', { class: 'activity-entry', type: 'button', 'data-state': thread.state, 'aria-label': `Open evidence: ${thread.name}`, 'aria-description': `${thread.state}. ${unmarked(thread.subtitle)}. ${thread.time}` }, h('span', { class: `activity-icon ${thread.state === 'running' ? 'is-running' : ''}` }, icon(glyph, 18)), h('span', { class: 'activity-copy' }, h('strong', {}, thread.name), h('span', {}, unmarked(thread.subtitle)), h('time', {}, thread.time)));
+        const glyph: IconName = thread.state === 'running' ? 'run' : thread.state === 'interrupted' ? isLive ? 'stop' : 'pause' : thread.state === 'failed' ? 'close' : thread.evidenceArtifactId ? 'file' : 'check';
+        const row = h('button', { class: 'activity-entry', type: 'button', 'data-state': thread.state, 'aria-label': `Open evidence: ${thread.name}`, 'aria-description': `${isLive && thread.state === 'interrupted' ? thread.statusTitle : thread.state}. ${unmarked(thread.subtitle)}. ${thread.time}` }, h('span', { class: `activity-icon ${thread.state === 'running' ? 'is-running' : ''}` }, icon(glyph, 18)), h('span', { class: 'activity-copy' }, h('strong', {}, thread.name), h('span', {}, unmarked(thread.subtitle)), h('time', {}, thread.time)));
         row.addEventListener('click', () => ctx.openThread(thread.id));
         root.append(row);
     }

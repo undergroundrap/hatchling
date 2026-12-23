@@ -227,6 +227,7 @@ test('the note under the cards says where the files and the message are, and wha
     given.set('file-0', { ...given.get('file-0'), removed: true });
     assert.match(said(), /b\.txt holds a secret/u);
     assert.deepEqual(drawn(ctx).presses, ['Remove the file', 'Send anyway', 'Don’t send yet']);
+    assert.equal(drawn(ctx).note.attributes.get('tabindex'), '-1', 'the Notifications page leads to it, and not on to an answer');
     assert.equal(buttonNamed(drawn(ctx).note, 'Send anyway').dataset.focusNext, 'composer main');
     buttonNamed(drawn(ctx).note, 'Send anyway').fire('click');
     assert.match(said(), /^Your file is in\. Your message waits until Hatchling has finished.*Sent now, it isn’t told until the message after\.$/u);

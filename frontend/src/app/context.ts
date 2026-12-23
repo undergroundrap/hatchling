@@ -14,10 +14,12 @@ import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
 import type { RunsPort } from '../session/runs.js';
+import type { HappeningsPort } from '../session/happenings.js';
 import type { MemoryDetailsPort, MemoryKind } from '../session/memory.js';
 import type { GoalsPort } from '../session/goals.js';
 import type { ApprovalReview } from '../features/approvals/review.js';
 import type { ChatDelivery } from '../features/chat/delivery.js';
+import type { ChatParts } from './chat-part.js';
 import type { AppState, ArtifactFormat, Command, CommandResult, DeepReadonly, ProtocolAdapter } from '../protocol/models.js';
 import type { ArtifactDock } from '../components/dock.js';
 import type { DialogManager } from '../components/dialog.js';
@@ -25,6 +27,8 @@ export type Route = 'chat' | 'search' | 'feed' | 'ideas' | 'goals' | 'library' |
 export type LibraryFilter = 'all' | 'documents' | 'web' | 'images' | 'videos' | 'audio' | 'system' | 'trash' | 'inbox';
 export type ContextTab = 'activity' | 'approvals' | 'schedule' | 'identity';
 export interface UiState {
+    /** The message the owner was taken to: it can take the keyboard. */
+    shownMessage?: string;
     sideChatsOpen: boolean;
     connectorChatsOpen: boolean;
     fileImports: Map<string, {
@@ -103,6 +107,8 @@ export interface AppContext {
     readonly memoryDetails: MemoryDetailsPort | undefined;
     /** Scheduled work that needs the owner, when the app is connected to Hatchling. */
     readonly attention: AttentionPort | undefined;
+    /** What happened while the owner was away, when the app is connected to Hatchling. */
+    readonly happenings: HappeningsPort | undefined;
     /** How the lists Settings shows were read, when the app is connected to Hatchling. */
     readonly keptLists: KeptListsPort | undefined;
     readonly delivery: ChatDelivery;
@@ -120,6 +126,14 @@ export interface AppContext {
     stayInChat(look: string): void;
     /** The owner says something in the chat in sight: it goes on at its end, whatever held it. */
     endOfChat(): void;
+    /** Which part of each chat is drawn. */
+    readonly chatParts: ChatParts;
+    /** The row of the message `id` in the chat in sight, which can take the keyboard: drawn if it wasn't, none when the chat doesn't have it. */
+    showMessage(id: string): HTMLElement | null;
+    /** Draws more of the chat in sight, further up or down, and takes the keyboard to the first of it. */
+    showMore(way: 'earlier' | 'later'): void;
+    /** Goes to the first message of the chat in sight, or to its latest, neither of which is drawn. */
+    showEnd(way: 'earlier' | 'later'): void;
     openSettings(tab?: string): void;
     openArtifact(id: string): void;
     openMemoryDocument(id: string): void;

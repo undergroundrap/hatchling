@@ -33,6 +33,7 @@ import type { FeedPort } from '../../session/feed.js';
 import type { IdeasPort } from '../../session/ideas.js';
 import type { ReviewPort } from '../../session/review.js';
 import type { RunsPort } from '../../session/runs.js';
+import type { HappeningsPort } from '../../session/happenings.js';
 import type { MemoryDetailsPort } from '../../session/memory.js';
 import { LiveChatSession } from './session.js';
 import { LiveSchedules } from './schedules.js';
@@ -44,6 +45,7 @@ import { LiveInbox } from './inbox.js';
 import { LiveAgentFiles } from './agent-files.js';
 import { LiveGoals } from './goals.js';
 import { LiveFeed } from './feed.js';
+import { LiveHappenings } from './happenings.js';
 import { LiveIdeas } from './ideas.js';
 import { LiveMemory } from './memory.js';
 import { LiveReview } from './review.js';
@@ -128,6 +130,9 @@ export class LiveAdapter implements ProtocolAdapter {
     /** The owner's Ideas page: what the agent suggested, and asking for more. */
     readonly ideas: IdeasPort;
     readonly #ideas: LiveIdeas;
+    /** What happened while the owner was away: read only, never a Command. */
+    readonly happenings: HappeningsPort;
+    readonly #happenings: LiveHappenings;
     /** Scheduled work that needs the owner: straight to the broker, never as a Command. */
     readonly attention: AttentionPort;
     readonly keptLists: KeptListsPort;
@@ -186,6 +191,8 @@ export class LiveAdapter implements ProtocolAdapter {
         this.call = new LiveCall(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, sound);
         this.#agentFiles = new LiveAgentFiles(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`, { runs: { of: id => this.#chats.runOf(id), shown: () => this.#chats.runsShown() } });
         this.agentFiles = this.#agentFiles;
+        this.#happenings = new LiveHappenings({ files: () => this.#agentFiles.current(), feed: () => this.#feed.current(), posts: () => this.#feed.kept(), summaries: () => this.#schedules.summaries(), named: () => this.#schedules.named(), fresh: () => ({ said: this.#client.caughtUp(), files: this.#agentFiles.fresh(), feed: this.#feed.fresh() }) });
+        this.happenings = this.#happenings;
         this.chatSession = new LiveChatSession(this.#client, this.#chats, artifactId => this.#surfaces.shelf.latest(artifactId));
         this.#snapshot = this.#build();
         // Registered first, so the snapshot is current before any view hears of a change.
@@ -443,6 +450,7 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#chats.trail(body.event);
                 this.#usage.observeRun(body.event);
                 this.#ideas.observeRun(body.event);
+                this.#happenings.activity(body.event);
                 return undefined;
             case 'chat_message':
                 this.#chats.apply(body, event.ts);
@@ -451,12 +459,14 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#activity.chat(body, event.ts);
                 this.#memory.observe(event);
                 this.#usage.observe(body);
+                this.#happenings.chat(body, event.ts);
                 // Hatchling's own word follows what it did for the owner, a
                 // schedule they approved among it: read the list again.
-                // So may a memory that now waits on the Memory page (#776).
+                // So may a memory that now waits on the Memory page (#776). A
+                // read under way may have begun before it.
                 if (body.author === 'system') {
                     void this.#schedules.refresh();
-                    this.#review.opened();
+                    void this.#review.refresh();
                 }
                 return undefined;
             case 'attachment':
@@ -470,6 +480,7 @@ export class LiveAdapter implements ProtocolAdapter {
                 this.#memory.observe(event);
                 return undefined;
             case 'schedule':
+                this.#happenings.scheduled(body, event.ts, event.seq);
                 // A run ended: the lists and the Feed page may have changed.
                 if (body.outcome !== 'fired')
                     void this.#schedules.refresh().then(() => {
@@ -502,8 +513,11 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'library_changed':
                 void this.#agentFiles.refresh();
                 return undefined;
-            case 'artifact':
             case 'agent_status':
+                this.#activity.status(body.state, body.detail, event.ts);
+                this.#usage.observeStatus(body.state, body.detail);
+                return undefined;
+            case 'artifact':
             case 'artifact_listed':
             case 'browser_session':
             case 'browser_frame':

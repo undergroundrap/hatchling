@@ -22,8 +22,8 @@ export type FeedState = {
     readonly detail: string;
 } | {
     readonly kind: 'read';
-    /** Whether the schedules were read, and with them the owner's prompt. If not, that there's no `setup` says nothing. */
-    readonly schedules: ScheduleListView;
+    /** Whether the schedules were read, and with them the owner's prompt; `off` where Hatchling runs none. If not read, that there's no `setup` says nothing. */
+    readonly schedules: ScheduleListView | 'off';
     /** The daily post's schedule, if there is one. */
     readonly setup: FeedSetup | null;
     /** Whether a post asked for now is still being written. */
@@ -33,6 +33,8 @@ export interface FeedPort {
     current(): FeedState;
     /** Read the page, and the prompt when it isn't known, again: whether they could be. */
     retry(): Promise<boolean>;
+    /** The owner opened a page that shows what was written: read it again. */
+    opened(): void;
     /** Write a post from `prompt` every day at `time` (`HH:MM`), in place of any earlier. */
     save(prompt: string, time: string): Promise<CommandResult>;
     /** Write one post now, from the saved prompt. */

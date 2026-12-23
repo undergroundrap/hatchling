@@ -3,7 +3,7 @@ import { callForm, callNote, reachWords } from '../features/chat/call.js';
 import { endRing } from '../features/chat/call-ring.js';
 import { writeRouteHash } from './route-location.js';
 import { ContentLoading } from './content-loading.js';
-import { whenBackInView } from './back-in-view.js';
+import { keepRead, readOnOpen } from './keep-read.js';
 import { leaveLibrary, openLibrary } from './library-place.js';
 import { FrameDraw } from './frame-draw.js';
 import { leave, PageMotion } from './page-motion.js';
@@ -26,9 +26,11 @@ import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
 import type { RunsPort } from '../session/runs.js';
+import type { HappeningsPort } from '../session/happenings.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
 import { ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
+import { ChatParts } from './chat-part.js';
 import { ChatPlaces } from './chat-place.js';
 import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
@@ -45,14 +47,14 @@ import { openMemoryViewer } from '../features/library/memory-viewer.js';
 import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
-import type { ArtifactFormat, Command, CommandResult, DownloadPayload, ProtocolAdapter } from '../protocol/models.js';
+import type { ArtifactFormat, Command, CommandResult, DeepReadonly, DownloadPayload, Message, ProtocolAdapter } from '../protocol/models.js';
 import { h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { WaitingCards } from '../features/approvals/waiting.js';
 import { button, emptyState, iconButton, markdown } from '../components/ui.js';
 import { renderRail, renderSidebar, primaryAreas } from './navigation.js';
 import { openScenarios } from './scenarios.js';
-import { fitComposer, renderChat, writeOn } from '../features/chat/chat.js';
+import { fitComposer, growChat, renderChat, writeOn } from '../features/chat/chat.js';
 import { openActivity } from '../features/activity/activity.js';
 import { renderContextPanel } from '../features/context/panel.js';
 import { renderLibrary, createArtifactDialog } from '../features/library/library.js';
@@ -133,6 +135,9 @@ export class App implements AppContext {
     get attention(): AttentionPort | undefined {
         return this.adapter.attention;
     }
+    get happenings(): HappeningsPort | undefined {
+        return this.adapter.happenings;
+    }
     get keptLists(): KeptListsPort | undefined {
         return this.adapter.keptLists;
     }
@@ -143,6 +148,10 @@ export class App implements AppContext {
     private dockNavigation: boolean | null = null;
     private readonly unsubscribe: () => void;
     private readonly chatPlaces = new ChatPlaces();
+    /** The chat in sight is about to go to an end of it that isn't drawn: where it is now isn't looked at. */
+    private isLeaving = false;
+    private quietTimer = 0;
+    readonly chatParts = new ChatParts(chatId => this.chatPlaces.sight(`chat-${chatId}`));
     /** Tells when the chat in sight is given another size: a document beside it, a notice, another window. */
     private readonly chatSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { this.lookAtChat(); }) : null;
     private readonly drafts = new ComposerDrafts();
@@ -176,6 +185,7 @@ export class App implements AppContext {
         readonly runs?: RunsPort;
         readonly memoryDetails?: MemoryDetailsPort;
         readonly attention?: AttentionPort;
+        readonly happenings?: HappeningsPort;
         readonly keptLists?: KeptListsPort;
     }, private readonly root: HTMLElement, dialogRoot: HTMLElement, private readonly toastRoot: HTMLElement) {
         this.dialogs = new DialogManager(dialogRoot, () => { this.acknowledgeVisible(); this.waiting.say(this); });
@@ -216,14 +226,13 @@ export class App implements AppContext {
         this.colorScheme.addEventListener('change', this.render);
         document.addEventListener('visibilitychange', this.acknowledgeVisible);
         window.addEventListener('focus', this.acknowledgeVisible);
-        // The inbox may have changed, or be readable again, without the app being told (#526).
-        this.stopSeeing = whenBackInView(() => { void this.adapter.inbox?.opened(); });
+        this.stopReading = keepRead(this);
         this.readLocation();
         this.placed = true;
         this.startFocus();
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
-    private readonly stopSeeing: () => void;
+    private readonly stopReading: () => void;
     private pressTimer = 0;
     /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
     private readonly pressed = (): void => {
@@ -241,6 +250,8 @@ export class App implements AppContext {
         this.frame.cancel();
         this.saveComposer();
         this.delivery.sync();
+        // Which messages are drawn depends on where the owner is.
+        this.placeChat();
         if (this.ui.route === 'chat' && !this.state.chats.some(chat => chat.id === this.ui.chatId)) {
             const available = resolveChatId(this.state.chats, this.ui.chatId);
             if (available) {
@@ -340,8 +351,10 @@ export class App implements AppContext {
             backdrop.addEventListener('click', () => { this.ui.pageNavOpen = false; setChatNavigationOpen(this, false, true); });
             shell.append(backdrop);
         }
-        // Moved by the owner since it was last looked at, perhaps.
-        this.lookAtChat();
+        // Moved by the owner since it was last looked at, perhaps. This one is about to go: it needs no more messages.
+        this.placeChat();
+        const wasInChat = active instanceof HTMLElement && active.closest('.chat-scroll') !== null;
+        const wasAt = active instanceof HTMLElement ? active.closest<HTMLElement>('[data-message-id]')?.dataset['messageId'] : undefined;
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
@@ -382,10 +395,22 @@ export class App implements AppContext {
         if (stream && streamKey) {
             // Given its height first: the chat's own depends on it.
             fitComposer(this.root);
-            this.showChatPlace(this.chatPlaces.draw(streamKey, chatBox(stream), this.said()));
+            const box = chatBox(stream);
+            this.showChatPlace(this.chatPlaces.draw(streamKey, box, this.said()));
+            this.fillChat(stream, streamKey, true);
+            // What had the keyboard is far from what's read, and isn't drawn any more: it goes on from there.
+            if (wasInChat && document.activeElement === document.body)
+                // On the message it was on, or, where that's gone, on what's in sight.
+                this.focusRow([wasAt, this.chatPlaces.sight(streamKey).top, this.messagesInSight().at(-1)?.id].find(id => this.messageRow(id ?? undefined)) ?? undefined);
             stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
-            this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => { this.chatPlaces.go(streamKey); }, { capture: true });
+            this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => {
+                // The chat's end isn't drawn: there's no way to scroll there from here.
+                if (chatBox(stream).hasLater)
+                    this.showEnd('later');
+                else
+                    this.chatPlaces.go(streamKey);
+            }, { capture: true });
             this.chatSize?.disconnect();
             this.chatSize?.observe(stream);
         }
@@ -422,7 +447,7 @@ export class App implements AppContext {
         }
         if (route === 'published')
             this.ui.publicationId = detail ?? '';
-        this.readOnOpen(route);
+        readOnOpen(this, route, 'press');
         if (window.innerWidth <= 800)
             this.ui.navOpen = false;
         else if (route === 'library' || route === 'chat')
@@ -548,7 +573,7 @@ export class App implements AppContext {
             if (this.delivery.history(this.ui.chatId).phase !== 'ready' || this.delivery.connection.kind !== 'ready' || document.visibilityState !== 'visible' || this.root.inert || this.dock.coversConversation || this.ui.route !== 'chat' || document.querySelector('dialog:modal'))
                 return;
             const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
-            if (!stream || stream.scrollHeight - stream.scrollTop - stream.clientHeight > 60)
+            if (!stream || chatBox(stream).hasLater || stream.scrollHeight - stream.scrollTop - stream.clientHeight > 60)
                 return;
             if (this.state.chats.find((chat) => chat.id === this.ui.chatId)?.unread)
                 void this.run({ type: 'chat.read', id: this.ui.chatId }, true);
@@ -569,20 +594,6 @@ export class App implements AppContext {
         this.ui.attachmentNames = [...saved.attachments];
     }
     createArtifact = (format?: ArtifactFormat): void => { createArtifactDialog(this, format); };
-    /**
-     * Pages Hatchling changes without the app being told, read as the owner
-     * opens one, however they got there: a click, a link, back or forward, or
-     * a reload. The Ideas page; and the Memory page's waiting changes, its
-     * mode and what the memory loop did (WO-058).
-     */
-    private readOnOpen(route: Route): void {
-        if (route === 'ideas')
-            this.ideas?.opened();
-        if (route === 'memory') {
-            this.review?.opened();
-            void this.memoryDetails?.opened();
-        }
-    }
     /** Whether the page the app opened on is drawn: only a move from it takes the keyboard along. */
     private placed = false;
     private readLocation = (): void => {
@@ -620,7 +631,7 @@ export class App implements AppContext {
             if (segment === 'published')
                 this.ui.publicationId = detail;
             if (segment !== previousRoute)
-                this.readOnOpen(segment);
+                readOnOpen(this, segment, 'address');
         }
         this.render();
         if (this.placed && this.ui.route === 'chat' && previousChat !== this.ui.chatId)
@@ -653,7 +664,99 @@ export class App implements AppContext {
         const key = this.root.querySelector<HTMLElement>('.chat-scroll')?.dataset['scroll'];
         if (key)
             this.chatPlaces.end(key);
+        this.chatParts.latest(this.ui.chatId);
     };
+    showMessage = (id: string): HTMLElement | null => {
+        this.ui.shownMessage = id;
+        this.chatParts.reach(this.ui.chatId, this.messagesInSight(), id);
+        this.render();
+        return this.messageRow(id) ?? null;
+    };
+    showMore = (way: 'earlier' | 'later'): void => {
+        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const key = stream?.dataset['scroll'];
+        if (!stream || !key)
+            return;
+        this.placeChat();
+        const [first] = this.growChat(stream, key, way);
+        this.focusRow(first?.dataset['messageId'])?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    };
+    showEnd = (way: 'earlier' | 'later'): void => {
+        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const wasInChat = stream?.contains(document.activeElement) === true;
+        const all = this.messagesInSight();
+        const [end, key] = [way === 'earlier' ? all[0] : all.at(-1), stream?.dataset['scroll']];
+        if (!end || !key)
+            return;
+        if (way === 'later')
+            this.endOfChat();
+        else {
+            this.placeChat();
+            this.chatParts.reach(this.ui.chatId, all, end.id);
+            this.chatPlaces.start(key);
+        }
+        // Drawn with what the render below looks at: where the chat is now is no place to keep.
+        this.isLeaving = true;
+        try {
+            this.render();
+        }
+        finally {
+            this.isLeaving = false;
+        }
+        if (wasInChat)
+            this.focusRow(end.id);
+    };
+    private messageRow(id: string | undefined): HTMLElement | undefined {
+        return [...this.root.querySelectorAll<HTMLElement>('[data-message-id]')].find(item => item.dataset['messageId'] === id);
+    }
+    /** Takes the keyboard to the message `id`, where a page drawn anew leaves it, and moves nothing. */
+    private focusRow(id: string | undefined): HTMLElement | undefined {
+        const row = this.messageRow(id);
+        if (row && id !== undefined) {
+            this.ui.shownMessage = id;
+            row.tabIndex = -1;
+            row.focus({ preventScroll: true });
+        }
+        return row;
+    }
+    private messagesInSight(): DeepReadonly<Message>[] {
+        return this.state.messages.filter(message => message.chatId === this.ui.chatId);
+    }
+    /**
+     * Near either end of what's drawn, or with less of it than fills the window twice, more messages are drawn before
+     * the owner is there. Not past a button that has the keyboard: it would go out of sight.
+     */
+    private fillChat(stream: HTMLElement, key: string, isNew = false): void {
+        const box = chatBox(stream);
+        const view = box.clientHeight;
+        if (view === 0)
+            return;
+        const isFree = (way: 'earlier' | 'later'): boolean => document.activeElement?.id !== `chat-${way}`;
+        const next = (): 'earlier' | 'later' | null => {
+            if (box.hasEarlier && isFree('earlier') && (this.chatPlaces.sight(key).isAtEnd ? box.scrollHeight < 2 * view : box.scrollTop <= view))
+                return 'earlier';
+            return box.hasLater && isFree('later') && box.scrollHeight - box.scrollTop - view <= view ? 'later' : null;
+        };
+        // Each time there's less left to draw, so it ends.
+        let way = next();
+        while (way !== null && this.growChat(stream, key, way, isNew).length > 0)
+            way = next();
+    }
+    /** Adds messages to the chat that's there: what the owner sees, selects or has the keyboard on stays as it is. */
+    private growChat(stream: HTMLElement, key: string, way: 'earlier' | 'later', isNew = false): HTMLElement[] {
+        const column = stream.querySelector<HTMLElement>('.chat-column');
+        if (!column)
+            return [];
+        // They aren't news, so a screen reader doesn't read them out. In a page just drawn nothing is, and it's to say what comes next.
+        if (!isNew) {
+            stream.setAttribute('aria-live', 'off');
+            window.clearTimeout(this.quietTimer);
+            this.quietTimer = window.setTimeout(() => stream.setAttribute('aria-live', 'polite'), 1000);
+        }
+        const rows = growChat(this, column, way);
+        this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
+        return rows;
+    }
     /** Lays a call that's on out for the width its page has, unless it's over what covers that. */
     private layCall(): void {
         const main = this.root.querySelector<HTMLElement>('.main-region');
@@ -667,14 +770,22 @@ export class App implements AppContext {
     }
     /** The chat in sight was scrolled, or given another size: at once for a draft, since two in one frame can come out even. */
     private readonly lookAtChat = (): void => {
-        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const stream = this.placeChat();
         const key = stream?.dataset['scroll'];
         if (stream && key)
-            this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
+            this.fillChat(stream, key);
     };
+    /** Keeps where the owner is in the chat in sight. */
+    private placeChat(): HTMLElement | null {
+        const stream = this.root.querySelector<HTMLElement>('.chat-scroll');
+        const key = stream?.dataset['scroll'];
+        if (stream && key && !this.isLeaving)
+            this.showChatPlace(this.chatPlaces.look(key, chatBox(stream)));
+        return stream;
+    }
     /** Tells the words of the chat in sight from any it had before. */
     private said(): string {
-        const all = this.state.messages.filter(message => message.chatId === this.ui.chatId);
+        const all = this.messagesInSight();
         const last = all.at(-1);
         return `${all.length} ${last?.id ?? ''} ${last && 'text' in last ? last.text.length : 0}`;
     }
@@ -791,6 +902,7 @@ export class App implements AppContext {
         this.delivery.dispose();
         this.approvals.dispose();
         this.frame.cancel();
+        window.clearTimeout(this.quietTimer);
         window.clearTimeout(this.pressTimer);
         window.removeEventListener('focus', this.onFocus);
         window.removeEventListener('pointerdown', this.pressed, true);
@@ -807,7 +919,7 @@ export class App implements AppContext {
         this.colorScheme.removeEventListener('change', this.render);
         document.removeEventListener('visibilitychange', this.acknowledgeVisible);
         window.removeEventListener('focus', this.acknowledgeVisible);
-        this.stopSeeing();
+        this.stopReading();
         this.unsubscribe();
         this.adapter.dispose();
         window.removeEventListener('hashchange', this.readLocation);

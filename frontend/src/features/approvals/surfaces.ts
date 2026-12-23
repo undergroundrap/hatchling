@@ -6,9 +6,10 @@ import { h, opensKeyboard } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { button, iconButton } from '../../components/ui.js';
+import { clock, dayWords } from '../../presentation/format.js';
 import { avatarSource } from '../context/presence.js';
 import { reviewFields, reviewItems } from './fields.js';
-const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled' };
+const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled', decided: 'Already decided' };
 const selected = new WeakMap<AppContext, Map<string, string>>();
 /** The request each chat shows of those that wait in it, by the chat. */
 function selectedIn(ctx: AppContext): Map<string, string> {
@@ -86,9 +87,16 @@ function dismissButton(ctx: AppContext, id: string): HTMLElement {
     node.dataset['focusNext'] = 'message-input main';
     return node;
 }
-/** An answer that reached a closed request: what it was, that nothing was decided, and where the record is. */
+/** An answer that reached a closed request: what it was, that nothing was decided or that it isn't known, and where the record is. */
 function unansweredNotices(ctx: AppContext): HTMLElement[] {
-    return ctx.approvals.notices(ctx.ui.chatId).map(notice => h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, 'Answer not taken. '), notice.detail, ' Nothing will be done for it.')), h('p', { class: 'task-approval-notice-request' }, notice.title), h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id))));
+    return ctx.approvals.notices(ctx.ui.chatId).map(notice => {
+        const actions = h('div', { class: 'task-approval-notice-actions' }, button('Approvals history', () => openHistory(ctx), { variant: 'link' }), dismissButton(ctx, notice.id));
+        onlyWhenMeant(actions, `notice ${notice.id} ${notice.detail}`);
+        // Something may have been done for the decision before it: never said that nothing will be.
+        const [lead, after] = notice.isDecided ? ['Already decided. ', notice.known === undefined ? ' How isn’t known here: look at what was done before you ask again.' : ` What counts is: ${labels[notice.known]}.`]
+            : notice.isUnconfirmed ? ['Answer not confirmed. ', ''] : ['Answer not taken. ', ' Nothing will be done for it.'];
+        return h('section', { class: 'task-approval-notice', 'data-task-approval-notice': notice.id, role: 'status', 'aria-live': 'polite' }, h('p', { class: 'task-approval-feedback error' }, icon('warning', 14), h('span', {}, h('strong', {}, lead), notice.detail, after)), h('p', { class: 'task-approval-notice-request' }, notice.title), actions);
+    });
 }
 /** The least room worth having for the words over the answers, and that of "More to read", which leaves as much of them in sight from one press to the next: a line, and the shade over it. */
 const ROOM = 80, MORE = 32;
@@ -184,10 +192,13 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
             },
         }));
     }
-    const details = h('details', { class: 'task-approval-details', id: `approval-details-${request.id}` }, h('summary', { id: `approval-scope-${request.id}` }, 'Review scope', icon('chevron', 12)), h('p', { class: 'task-approval-resource' }, request.resource), h('p', {}, request.detail));
+    const details = h('details', { class: 'task-approval-details', id: `approval-details-${request.id}` }, h('summary', { id: `approval-scope-${request.id}` }, 'Review scope', icon('chevron', 12)), h('p', { class: 'task-approval-resource' }, waits(request)), h('p', {}, request.detail));
     const previousDetails = document.getElementById(details.id);
     details.open = previousDetails instanceof HTMLDetailsElement && previousDetails.open;
     card.append(details);
+    const doubt = feedback?.isUnrecorded ? null : doubts(request);
+    if (doubt !== null)
+        card.append(h('p', { class: 'task-approval-feedback', role: 'status' }, icon('warning', 14), doubt));
     if (feedback)
         card.append(h('p', { class: `task-approval-feedback ${feedback.phase}`, role: 'status', 'aria-live': 'polite' }, icon(feedback.phase === 'submitting' || feedback.phase === 'checking' ? 'refresh' : 'warning', 14), feedback.detail));
     if (ctx.delivery.connection.kind !== 'ready')
@@ -219,22 +230,37 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
     keepAnswersInSight(dock, card, foot);
     return dock;
 }
+/** Why `request` may not wait any more, though it's still here: nothing, for one that does as far as anybody knows. */
+export function doubts(request: TaskApproval): string | null {
+    if (request.status !== 'pending' || request.doubt === undefined)
+        return null;
+    return request.doubt === 'late'
+        ? 'Its time seems to have run out, so Hatchling may have closed it.'
+        : 'Hatchling may no longer have this request. If so, your answer changes nothing.';
+}
+/** How long `request` waits, in the words of the day `now`: one asked yesterday isn't still said to wait until tomorrow. */
+export function waits(request: TaskApproval, now = new Date()): string {
+    const until = new Date(request.waitsUntil ?? '');
+    return Number.isNaN(until.getTime()) ? request.resource : `This request ${request.doubt === 'late' || until <= now ? 'waited' : 'waits'} for your answer until ${dayWords(until, now)} at ${clock(until)}.`;
+}
+/** Takes the owner to the card of `request` in its chat, which is where it's answered: that one, whichever of several was up. */
+export function reviewInChat(ctx: AppContext, request: TaskApproval): void {
+    selectedIn(ctx).set(request.chatId, request.id);
+    ctx.navigate('chat', request.chatId);
+    if (innerWidth <= 1100) {
+        ctx.ui.contextOpen = false;
+        ctx.render();
+    }
+    document.getElementById(`approval-scope-${request.id}`)?.focus({ preventScroll: true });
+}
 export function taskApprovalRecord(ctx: AppContext, request: TaskApproval): HTMLElement {
     const feedback = ctx.approvals.state(request.id);
     const meta = request.status === 'pending' && feedback ? feedback.phase === 'submitting' ? 'Saving decision…' : feedback.phase === 'checking' ? 'Checking status…' : feedback.phase === 'unknown' ? 'Decision not confirmed' : 'Decision not saved' : labels[request.status];
     const details = h('details', { class: 'approval-record task-approval-record', 'data-approval': request.id, 'data-motion': `answered-${request.id}`, 'data-outcome': request.status, id: `approval-record-${request.id}` });
     details.append(h('summary', {}, h('span', { class: 'approval-icon' }, icon(glyph(request), 17)), h('span', { class: 'approval-copy' }, h('strong', {}, request.title), h('span', { class: 'approval-description' }, request.description), h('span', { class: 'approval-meta' }, `${meta} · ${request.time}`)), icon('chevron', 12)));
-    const report = h('div', { class: 'approval-report' }, request.fields?.length ? reviewFields(request.fields) : null, request.items?.length ? reviewItems(request.items) : null, h('p', { class: 'task-approval-resource' }, request.resource), h('p', {}, request.detail), h('p', {}, request.report));
+    const report = h('div', { class: 'approval-report' }, request.fields?.length ? reviewFields(request.fields) : null, request.items?.length ? reviewItems(request.items) : null, h('p', { class: 'task-approval-resource' }, waits(request)), h('p', {}, request.detail), h('p', {}, request.report));
     if (request.status === 'pending')
-        report.append(button('Review in chat', () => {
-            selectedIn(ctx).set(request.chatId, request.id);
-            ctx.navigate('chat', request.chatId);
-            if (innerWidth <= 1100) {
-                ctx.ui.contextOpen = false;
-                ctx.render();
-            }
-            document.getElementById(`approval-scope-${request.id}`)?.focus({ preventScroll: true });
-        }, { icon: 'chat', id: `review-approval-${request.id}` }));
+        report.append(button('Review in chat', () => reviewInChat(ctx, request), { icon: 'chat', id: `review-approval-${request.id}` }));
     if (ctx.state.threads.some(thread => thread.id === request.threadId))
         report.append(button('View task activity', () => ctx.openThread(request.threadId), { variant: 'link', icon: 'list' }));
     if (ctx.state.mode === 'scripted')

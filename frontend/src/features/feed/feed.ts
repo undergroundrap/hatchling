@@ -7,6 +7,7 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { pictogram } from '../../components/pictograms.js';
 import { button, emptyState, field, iconButton, inlineText, markdown, menu, textareaField } from '../../components/ui.js';
+import { SCHEDULER_OFF } from '../../session/attention.js';
 import type { FeedPort, FeedSetup } from '../../session/feed.js';
 import { discussPost } from './discuss.js';
 import { revealedText } from '../approvals/fields.js';
@@ -63,9 +64,9 @@ function renderLiveFeed(ctx: AppContext, port: FeedPort): HTMLElement {
         return page;
     const isWriting = state.kind === 'read' && state.writing;
     // Without the schedules the prompt isn't known. A form would look like there's none, and saving it could make a second post a day.
-    const prompt = state.kind === 'read' && state.schedules !== 'read' && isConnected(ctx)
-        ? listStanding(ctx, { name: 'feed prompt', listed: state.schedules, shown: false, kind: 'feed', again: () => port.retry(), id: 'retry-prompt', title: 'Hatchling couldn’t read your feed prompt', detail: 'You can see it and change it here once it’s read. If you set up a daily post, it’s still set up.' })
-        : null;
+    const prompt = state.kind !== 'read' || state.schedules === 'read' || !isConnected(ctx) ? null
+        : state.schedules === 'off' ? h('p', { class: 'notice muted', 'data-motion': 'scheduler-off' }, `${SCHEDULER_OFF} That’s how a daily post is written.`)
+            : listStanding(ctx, { name: 'feed prompt', listed: state.schedules, shown: false, kind: 'feed', again: () => port.retry(), id: 'retry-prompt', title: 'Hatchling couldn’t read your feed prompt', detail: 'You can see it and change it here once it’s read. If you set up a daily post, it’s still set up.' });
     if (prompt !== null)
         stream.append(prompt);
     else if (state.kind === 'read' && state.schedules === 'read' && setup === null)
@@ -135,6 +136,8 @@ function referenceBody(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLEleme
     body.append(paragraph);
     return body;
 }
+/** The id of the post `id` on the page, for a page that leads to it. */
+export const postId = (id: string): string => `feed-post-${id}`;
 function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
     const live = ctx.state.mode === 'live';
     const reacted = iconButton('heart', post.reacted ? 'Remove reaction' : 'React to post', () => { void ctx.run({ type: 'feed.react', id: post.id }, true); }, post.reacted ? 'reacted' : '');
@@ -166,7 +169,7 @@ function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
     }, { icon: 'chat', variant: 'ghost', id: `discuss-${post.id}` });
     discuss.setAttribute('aria-label', `Discuss ${revealedText(post.title)}`);
     content.append(h('div', { class: 'post-actions' }, live ? null : reacted, discuss));
-    return h('article', { class: 'feed-post', 'data-post': post.id, 'data-motion': `post-${post.id}` }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
+    return h('article', { class: 'feed-post', id: postId(post.id), tabindex: -1, 'data-post': post.id, 'data-motion': `post-${post.id}` }, h('span', { class: 'feed-post-icon' }, post.icon === 'shield' ? pictogram('shield') : icon(post.icon, 38)), content, options);
 }
 function sharePost(ctx: AppContext, post: DeepReadonly<FeedPost>): void {
     const text = `${post.title}\n\n${post.body}${post.reference ? '\n\nSynthetic editorial example, not news.' : ''}`;

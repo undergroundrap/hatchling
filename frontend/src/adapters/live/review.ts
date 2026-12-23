@@ -89,7 +89,10 @@ export class LiveReview implements ReviewPort {
     readonly #client: LiveClient;
     readonly #changed: () => void;
     readonly #nextId: () => string;
-    #list: ReviewList = { kind: 'unread' };
+    #list: ReviewList = { kind: 'unread', entries: [] };
+    #reading: Promise<void> | null = null;
+    /** Reads begun: the last one says what's so, and one it overtook nothing. */
+    #reads = 0;
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -100,27 +103,42 @@ export class LiveReview implements ReviewPort {
     current(): ReviewList {
         return this.#list;
     }
+    /** Read it again, unless it's being read. */
     opened(): void {
-        if (this.#ready)
+        if (this.#ready && this.#reading === null)
             void this.refresh();
     }
-    async refresh(): Promise<void> {
+    refresh(): Promise<void> {
+        const reading = this.#read().finally(() => {
+            if (this.#reading === reading)
+                this.#reading = null;
+        });
+        this.#reading = reading;
+        return reading;
+    }
+    async #read(): Promise<void> {
+        const read = ++this.#reads;
         const outcome = await this.#ask({ op: 'list' });
+        if (read !== this.#reads)
+            return;
+        // What it said before still counts while it can't be read again.
+        const { entries } = this.#list;
         if (typeof outcome === 'string')
-            this.#list = { kind: 'failed', detail: outcome };
+            this.#list = { kind: 'failed', detail: outcome, entries };
         else if (outcome.result === 'listed')
             this.#list = { kind: 'read', entries: outcome.items.map(entryOf) };
         // With scheduled work off, nothing runs in the background to propose anything.
         else if (outcome.result === 'off')
             this.#list = { kind: 'read', entries: [] };
         else
-            this.#list = { kind: 'failed', detail: this.#says(outcome) };
+            this.#list = { kind: 'failed', detail: this.#says(outcome), entries };
         this.#changed();
     }
     async decide(id: string, approve: boolean): Promise<CommandResult> {
         const outcome = await this.#ask({ op: 'decide', item_id: id, approve });
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
+        this.#took(outcome);
         // Whatever the answer, the list may have moved on: read it again.
         if (outcome.result === 'decided' || outcome.result === 'not_waiting' || outcome.result === 'not_found')
             await this.refresh();
@@ -132,9 +150,17 @@ export class LiveReview implements ReviewPort {
         const outcome = await this.#ask({ op: 'tidy', item_id: id, forget: [...forget] });
         if (typeof outcome === 'string')
             return { ok: false, message: outcome };
+        this.#took(outcome);
         if (outcome.result === 'decided' || outcome.result === 'not_waiting' || outcome.result === 'not_found')
             await this.refresh();
         return outcome.result === 'decided' ? { ok: true, message: TIDIED } : { ok: false, message: this.#says(outcome) };
+    }
+    /** One that was decided doesn't wait any more, even if the list can't be read again. */
+    #took(outcome: ReviewResult): void {
+        if (outcome.result !== 'decided')
+            return;
+        const decided = entryOf(outcome.item);
+        this.#list = { ...this.#list, entries: this.#list.entries.map(entry => entry.id === decided.id ? decided : entry) };
     }
     #says(outcome: ReviewResult): string {
         switch (outcome.result) {
@@ -155,11 +181,13 @@ export class LiveReview implements ReviewPort {
             return REFUSED;
         return reply.result.result === 'review' ? reply.result.outcome : UNEXPECTED;
     }
-    /** Read it each time the connection opens. */
+    /** Read it each time the connection opens: what was read over an earlier one is what it last said, no more. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            this.#list = { kind: 'unread', entries: this.#list.entries };
             void this.refresh();
+        }
         this.#ready = ready;
     }
 }

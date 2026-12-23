@@ -38,6 +38,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Shared loading / media states | `src/styles/loading.css` |
 | Files the agent gave, the look inside one, blocks of code in a live answer, files the owner gives | `src/styles/file-cards.css` |
 | A call that's on: its card, the phone's picture, the ring and the round buttons | `src/styles/call.css` |
+| Notifications of a live install: its lines and pills, and the count in the rail | `src/styles/notifications.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
 | Native buttons, menus, dialogs, SVGs | `src/components/ui.ts`, `dialog.ts`, `floating.ts`, `icons.ts` |
@@ -91,7 +92,7 @@ New spacing follows the existing four-pixel rhythm: `--space-1/2/3/4/6/8/12` = 4
 
 New radius defaults: `--radius-xs/sm/md/lg/xl` = 6/10/14/18/24px; `--radius-pill` for true pills and circles. Existing approved components retain their current radii (for example a 20px approval card). This is not an instruction to restyle them all.
 
-At the current desktop touch-up baseline, reading width uses `--chat-width` (712 × spacing scale), assistant bubbles 556 × scale, user bubbles 482 × scale, compact cards 296 × scale. The touch-up rail is 64 × scale, context panel 334 × scale; sidebar width is also user-resizable. These are maxima in available space, not fixed widths that may overflow.
+At the current desktop touch-up baseline, reading width uses `--chat-width` (712 × spacing scale), assistant bubbles 556 × scale, user bubbles 482 × scale, compact cards 296 × scale. The rail is one column: the space above its destinations gives way first in a short window, then the destinations scroll, so no button is ever over another and the bell stays in sight. A focus ring in the rail is drawn inside its button, or the edge of what scrolls would cut it. The touch-up rail is 64 × scale, context panel 334 × scale; sidebar width is also user-resizable. These are maxima in available space, not fixed widths that may overflow.
 
 Long file names truncate in lists but remain available on open; permission scopes, errors and important instructions wrap. A file the agent gave you is the exception: its name is shown whole and wraps, never truncated, since the extension at its end says what opening it does. Never clip consent text just to match a card height.
 
@@ -170,6 +171,12 @@ The image component uses actual image `load` / `error` events, handles cache hit
 Image watchdogs start when an eager image is requested or a lazy image reaches the viewport. After 20 seconds without a result the UI offers recovery rather than pulsing forever. Retrying reloads only that image and keeps its original URL (no cache-busting signed URLs). Detached pending images clean up their listeners, observers and timers. A timed-out image is a failed preview, not evidence that the artifact was deleted.
 
 Fast operations are never forced to wait for a skeleton. Non-demo content-operation notices use a 120ms reveal threshold; successful operations settle immediately. Image pulse reveal also has a short delay. No minimum skeleton hold time is imposed.
+
+### A long chat
+
+Only a part of a chat is drawn (#1407): its last 40 messages as it opens, and 40 more each time the owner nears either end of what's drawn. Those are added to the chat that's there (`growChat`), so what's being read, selected, dragged or has the keyboard stays the same element; never draw the page anew because the owner scrolled. What's far away goes the next time the page is drawn anew for another reason: then at most 160 messages stay, or as many as a very tall window needs. `src/app/chat-part.ts` owns which, `src/app/chat-place.ts` what stays in sight.
+
+So nothing may look a message up in the page alone: `ctx.showMessage(id)` draws the part it's in and returns its row, and the chat's messages are in `ctx.state`, all of them. "Show earlier messages" and "Show later messages" are for the keyboard and a screen reader, and take the keyboard to the first message they add; scrolling does the same without a press. Messages added this way aren't news: the log is quiet while they come. The end of what's drawn isn't the chat's end while later messages are left out: the way to the latest stays, and new words don't pull the owner down.
 
 ### The chat's working line
 

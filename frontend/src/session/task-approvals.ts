@@ -3,7 +3,8 @@
  * revision and scope, deduplicate attempts, and persist decisions server-side.
  * Neither an optimistic click nor a lost response is an approval. */
 export type ApprovalDecision = 'once' | 'task' | 'day' | 'always' | 'deny';
-export type ApprovalStatus = 'pending' | 'allowed-once' | 'allowed-task' | 'allowed-day' | 'allowed-always' | 'denied' | 'expired' | 'cancelled';
+/** `decided`: it was, and how isn't known. */
+export type ApprovalStatus = 'pending' | 'allowed-once' | 'allowed-task' | 'allowed-day' | 'allowed-always' | 'denied' | 'expired' | 'cancelled' | 'decided';
 /** One field of what a request asks, and who stated it: the broker resolved it, or the agent wrote it. */
 export interface ReviewField {
     readonly label: string;
@@ -33,7 +34,17 @@ export interface TaskApproval {
     /** What approving it does, when its source says: the one approve button's words, for Allow once. */
     readonly approveLabel?: string;
     readonly status: ApprovalStatus;
+    /**
+     * Why one that's pending may not be any more, when its source can't tell:
+     * its time ran out with nobody there to close it, or the app missed a
+     * stretch of what was said.
+     */
+    readonly doubt?: 'late' | 'missed';
     readonly time: string;
+    /** When it was asked, as RFC 3339, when its source says: `time` has no day. */
+    readonly askedAt?: string;
+    /** Until when it waits for an answer, as RFC 3339, when it says: `resource` words it as on the day it was asked. */
+    readonly waitsUntil?: string;
     readonly report: string;
     /** The request's fields, when its source states them: shown whole, in review order. */
     readonly fields?: readonly ReviewField[];
@@ -53,14 +64,18 @@ export interface ApprovalAttempt {
 export interface ApprovalResult {
     readonly state: 'accepted' | 'rejected' | 'unknown';
     readonly detail: string;
+    /** This answer was rejected because the request was decided before it came: something may have been done for that decision. */
+    readonly isDecided?: true;
 }
 export type ApprovalScenario = 'network' | 'multiple' | 'batch' | 'expired' | 'failed' | 'unknown' | 'lapsed';
 export interface TaskApprovalPort {
     getSnapshot(): readonly TaskApproval[];
     subscribe(listener: () => void): () => void;
     respond(attempt: ApprovalAttempt): Promise<ApprovalResult>;
-    /** Reconcile only. Must never replay a decision or grant permission. */
-    refresh(requestId: string): Promise<void>;
+    /** Reconcile only. Must never replay a decision or grant permission. Says `unanswered` when it's sure that no decision was taken, so that one can be given. */
+    refresh(requestId: string): Promise<'unanswered' | undefined | void>;
+    /** Whether all that waits is known by now; it is, on a source that doesn't say. */
+    caughtUp?(): boolean;
     /** Scripted local demonstrations only; absent on a live implementation. */
     preview?(scenario: ApprovalScenario, chatId: string): void;
 }

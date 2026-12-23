@@ -2,6 +2,10 @@
 // Try again does, waits for the newest of them and starts no other.
 export class Reading {
     #newest: Promise<void> | null = null;
+    /** Whether one is under way. */
+    get isUnderWay(): boolean {
+        return this.#newest !== null;
+    }
     /** Takes `read`, which has just started, as the newest until it ends. */
     start(read: Promise<void>): Promise<void> {
         const reading: Promise<void> = read.finally(() => {

@@ -203,6 +203,7 @@ class ApprovalTests(unittest.TestCase):
         expect(self.page.locator('.task-approval-record')).to_contain_text('Timed out')
         self.capture('09b-lapsed-answer')
         self.assert_no_overflow()
+        self.settle()
         notice.get_by_role('button', name='Dismiss', exact=True).click()
         expect(self.page.locator('.task-approval-notice')).to_have_count(0)
 

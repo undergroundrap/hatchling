@@ -43,7 +43,13 @@ class FakeElement extends FakeNode {
     addEventListener(name, run) { this.listeners.set(name, [...this.listeners.get(name) ?? [], run]); }
     removeEventListener() { }
     replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
-    replaceWith() { }
+    replaceWith(...nodes) {
+        const around = this.parentElement;
+        if (!around)
+            return;
+        this.before(...nodes);
+        around.childNodes.splice(around.childNodes.indexOf(this), 1);
+    }
     insertBefore(node, before) {
         this.append(node);
         if (before !== null)
@@ -57,7 +63,15 @@ class FakeElement extends FakeNode {
         around.append(...nodes);
         around.childNodes.push(...after);
     }
-    after() { }
+    after(...nodes) {
+        const around = this.parentElement;
+        // As in a browser: what stands in nothing takes nothing beside it.
+        if (around === null)
+            return;
+        const rest = around.childNodes.splice(around.childNodes.indexOf(this) + 1);
+        around.append(...nodes);
+        around.childNodes.push(...rest);
+    }
     remove() { }
     select() { }
     setSelectionRange() { }
@@ -73,7 +87,8 @@ class FakeElement extends FakeNode {
     get firstElementChild() { return this.children[0] ?? null; }
     get lastElementChild() { return this.children.at(-1) ?? null; }
     querySelectorAll(selector) {
-        const wanted = selector.split(',').map(one => /^([a-z0-9]*)(?:#([\w-]+))?((?:\.[\w-]+)*)$/u.exec(one.trim()));
+        // A column's own children, by the last thing asked of them: nothing deeper looks like one.
+        const wanted = selector.replace(/^:scope > (?:\.[\w-]+ > )?/u, '').split(',').map(one => /^([a-z0-9]*)(?:#([\w-]+))?((?:\.[\w-]+)*)$/u.exec(one.trim()));
         return elements(this).filter(element => element !== this && wanted.some(one => one && (!one[1] || element.tagName === one[1]) && (!one[2] || element.getAttribute('id') === one[2])
             && one[3].split('.').filter(Boolean).every(name => ` ${element.getAttribute('class') ?? ''} `.includes(` ${name} `))));
     }
@@ -113,7 +128,9 @@ const { WIRE_DEFINITIONS } = await load('adapters/live/protocol/wire');
 const { isUiResponse } = await load('adapters/live/protocol/decode');
 const { LiveAdapter } = await load('adapters/live/adapter');
 const { SAMPLE_WELCOME } = await load('adapters/live/fixtures');
+const { ChatParts } = await import('../../dist/app/app/chat-part.js');
 const { ChatDelivery } = await load('features/chat/delivery');
+const { growChat } = await load('features/chat/chat');
 const { ApprovalReview } = await load('features/approvals/review');
 /** The words with a link in every form one is written, known by their number. */
 let serial = 0;
@@ -226,7 +243,7 @@ async function live() {
             event(body);
         }
     await settle();
-    return { adapter, refused };
+    return { adapter, refused, event };
 }
 const PAGES = {
     chat: ['features/chat/chat', 'renderChat'], library: ['features/library/library', 'renderLibrary'], goals: ['features/goals/goals', 'renderGoals'], ideas: ['features/ideas/ideas', 'renderIdeas'],
@@ -270,10 +287,12 @@ function contextOf(adapter) {
         toast: (message) => ctx.toasts.push(message),
         openArtifact: (id) => openViewer(ctx, id), openThread: (id) => openActivity(ctx, id), openBrowser: (id) => openBrowserSession(ctx, id), openSettings: (tab) => openSettings(ctx, tab), openMemoryDocument: (id) => openMemoryViewer(ctx, id), openSearch: () => openSearch(ctx),
     };
-    for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention'])
+    for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention', 'happenings'])
         ctx[port] = adapter[port];
-    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
+    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'showMore', 'showEnd', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
         ctx[nothing] = () => { };
+    ctx.chatParts = new ChatParts(() => ({ isAtEnd: true, top: null }));
+    ctx.showMessage = () => null;
     ctx.delivery = new ChatDelivery(adapter, () => { }, undefined, () => { });
     ctx.approvals = new ApprovalReview(adapter.taskApprovals, () => { }, undefined, () => { });
     ctx.contentLoading = new ContentLoading(() => { });
@@ -351,8 +370,47 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     for (const [name, root] of roots)
         assert.equal(pressable(root), 0, `${name}, once its controls were used: ${root.textContent.slice(0, 200)}`);
     // The words are there to be drawn: a page that shows none would prove nothing.
-    for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
+    for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'notifications', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
+});
+test('a long chat has its latest part drawn, and the rows of a redraw don\'t grow with it', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const said = [...adapter.getSnapshot().messages].find(message => message.kind === 'text' && message.role === 'agent');
+    let made = 0;
+    let messages = [];
+    Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), messages }) });
+    const receipt = ctx.delivery.receipt.bind(ctx.delivery);
+    ctx.delivery.receipt = id => { made += 1; return id.startsWith('own-') || receipt(id); };
+    const chat = count => {
+        messages = Array.from({ length: count }, (_, at) => ({ ...said, id: `${at % 2 ? 'said' : 'own'}-${at}`, role: at % 2 ? 'agent' : 'user', chatId: 'main', text: `Words ${at}` }));
+        made = 0;
+        const page = PAGES.chat(ctx);
+        const rows = elements(page).filter(element => element.hasAttribute('data-message-id'));
+        return { rows, made, sent: rows.filter(row => elements(row).some(element => element.getAttribute('aria-label') === 'Message sent')).map(row => row.getAttribute('data-message-id')), more: elements(page).some(element => element.getAttribute('id') === 'chat-earlier') };
+    };
+    const short = chat(39);
+    assert.deepEqual([short.rows.length, short.more], [39, false]);
+    // The last one is the owner's, and nothing was said since.
+    assert.deepEqual(short.sent, ['own-38']);
+    ctx.chatParts = new ChatParts(() => ({ isAtEnd: true, top: null }));
+    const long = chat(1500);
+    assert.deepEqual([long.rows.length, long.more, long.made <= 40, long.rows.at(-1).getAttribute('data-message-id')], [40, true, true, 'said-1499']);
+    assert.deepEqual(long.sent, []);
+});
+test('a task that’s over with nothing known of how isn’t called complete, nor shown with a check (#1415)', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const thread = { id: 'task-1', chatId: 'main', name: 'Sort the notes', subtitle: 'It’s over.', summary: 'It’s over.', finishMessage: '', statusTitle: 'Over', state: 'completed', verdict: null, time: '09:00', startedAt: null, endedAt: null, evidenceArtifactId: null, pendingSteps: [], lanes: [{ id: 'l1', name: 'Main agent', parentId: null, rows: [] }] };
+    const shown = (id, more) => {
+        Object.defineProperty(ctx, 'state', { configurable: true, get: () => ({ ...adapter.getSnapshot(), threads: [{ ...thread, id, ...more }] }) });
+        openActivity(ctx, id);
+        const [, root] = ctx.opened.at(-1);
+        const entry = root.querySelector('#timeline-summary');
+        return [/Complete/u.test(root.textContent), entry.textContent.startsWith('Over'), entry.getAttribute('data-status'), entry.getAttribute('aria-pressed')];
+    };
+    assert.deepEqual(shown('t1', {}), [true, false, 'success', 'true']);
+    assert.deepEqual(shown('t2', { state: 'interrupted' }), [false, true, 'interrupted', 'true']);
 });
 test('Send gives the files beside a message, which stays in its box, held, till they are in', async () => {
     const { adapter } = await live();
@@ -388,9 +446,97 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     assert.deepEqual(sent.map(([chatId, text]) => [chatId, text]), [['main', 'Read it']], 'with no file it goes as it did');
     // A file given is on the owner's side of the chat, not the agent's.
     const given = ctx.state.messages.find(message => message.kind === 'notice' && adapter.inbox.given(message.id) !== undefined);
+    ctx.chatParts.reach('main', ctx.state.messages.filter(message => message.chatId === 'main'), given.id);
     const row = elements(PAGES.chat(ctx)).find(element => element.getAttribute('data-message-id') === given.id);
     assert.match(row.getAttribute('class'), /^message-row user /u);
     assert.ok(row.querySelector('.given-in'));
+});
+/** A port as it is, for a test to change one of its answers. */
+const port = (real) => Object.fromEntries([...Object.getOwnPropertyNames(real), ...Object.getOwnPropertyNames(Object.getPrototypeOf(real))].filter(name => typeof real[name] === 'function' && name !== 'constructor').map(name => [name, real[name].bind(real)]));
+test('more of a long chat is added to what is there, and nothing that is there is touched', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const [one] = ctx.state.messages.filter(message => message.kind === 'text');
+    const messages = Array.from({ length: 100 }, (_, at) => ({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}` }));
+    Object.defineProperty(ctx, 'state', { value: { ...ctx.state, messages } });
+    let [waiting, asked] = [[], []];
+    ctx.delivery.visibleEntries = () => waiting;
+    ctx.showMore = way => asked.push(way);
+    ctx.showEnd = way => asked.push(`end ${way}`);
+    ctx.chatParts.reach('main', messages, 'long-50');
+    const page = PAGES.chat(ctx);
+    const column = page.querySelector('.chat-column'), stream = page.querySelector('.chat-scroll');
+    const ids = () => column.children.map(row => row.getAttribute('data-message-id') ?? row.querySelector('button')?.id ?? row.getAttribute('data-outbox-id') ?? row.getAttribute('data-chat-part'));
+    const named = (from, to) => messages.slice(from, to).map(message => message.id);
+    assert.deepEqual(ids(), ['chat-earlier', ...named(30, 70), 'chat-later']);
+    for (const way of ['earlier', 'later'])
+        await press(page.querySelector(`#chat-${way}`));
+    // A field in the chat, whose Home and End are its own.
+    const typed = new FakeElement('input');
+    typed.closest = () => typed;
+    // A preview or some code in it scrolls by itself; anything else in the chat doesn't.
+    const inBox = box => Object.assign(new FakeElement('div'), { closest: selector => selector === '[data-scroll]' ? box : null });
+    stream.closest = inBox(stream).closest;
+    const key = (name, more = {}) => {
+        let isTaken = false;
+        for (const run of stream.listeners.get('keydown'))
+            run({ key: name, target: stream, defaultPrevented: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() { isTaken = true; }, ...more });
+        return isTaken;
+    };
+    assert.deepEqual([key('Home'), key('End'), key('PageUp'), key('Home', { ctrlKey: true }), key('End', { shiftKey: true }), key('End', { defaultPrevented: true }), key('Home', { target: typed }), key('End', { target: inBox(new FakeElement('div')) })], [true, true, false, false, false, false, false, false]);
+    assert.ok(key('Home', { target: inBox(stream) }));
+    assert.deepEqual(asked, ['earlier', 'later', 'end earlier', 'end later', 'end earlier']);
+    const there = [...column.children];
+    // Where the keyboard goes on from: only the chat's own end, and with no way there drawn yet, nothing.
+    const lastNamed = () => column.children.filter(row => row.getAttribute('data-focus-name') === 'last-message').map(row => column.children.indexOf(row) - column.children.length);
+    assert.deepEqual(lastNamed(), []);
+    assert.deepEqual(growChat(ctx, column, 'earlier').map(row => row.getAttribute('data-message-id')), named(0, 30));
+    assert.deepEqual(ids().filter(id => id.startsWith('long-')), named(0, 70), 'no way further up is left');
+    assert.ok(!ids().includes('chat-earlier') && !key('Home'), 'the browser knows the chat\'s own top');
+    waiting = [{ id: 'unsent-1', batchId: 'unsent-1', command: { type: 'chat.send', chatId: 'main', text: 'Not sent yet' }, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0 }];
+    assert.deepEqual(growChat(ctx, column, 'later').map(row => row.getAttribute('data-message-id')), named(70, 100));
+    assert.deepEqual([ids().filter(id => id.startsWith('long-')), ids().includes('chat-later'), ids().at(-1)], [named(0, 100), false, waiting[0].id], 'what waits to be sent comes after the last');
+    assert.deepEqual(lastNamed(), [-1]);
+    assert.ok(there.slice(1, -1).every(row => column.childNodes.includes(row)), 'the rows are the same ones');
+    assert.deepEqual([growChat(ctx, column, 'later'), growChat(ctx, column, 'earlier')], [[], []]);
+    // With more still further up, the way there stays above what was added.
+    ctx.chatParts.reach('main', messages, 'long-90');
+    const end = PAGES.chat(ctx).querySelector('.chat-column');
+    growChat(ctx, end, 'earlier');
+    assert.deepEqual([end.children[0].querySelector('button').id, ...end.children.slice(1, 3).map(row => row.getAttribute('data-message-id'))], ['chat-earlier', 'long-30', 'long-31']);
+    // What a row says of what came after it is of the chat, not of the part.
+    const drawnTo = (id) => { ctx.chatParts.reach('main', messages, id); return PAGES.chat(ctx); };
+    ctx.delivery.receipt = id => id === 'long-40';
+    messages[41].kind = 'browser';
+    const old = drawnTo('long-21');
+    assert.deepEqual([old.querySelectorAll('.message-row').at(-1).getAttribute('data-message-id'), old.querySelectorAll('.browser-message-time').length], ['long-40', 1], 'the next one is known, though it is not drawn');
+    assert.equal(elements(old).filter(element => element.getAttribute('aria-label') === 'Message sent').length, 0, 'it was answered further down');
+    // What the chat gave outside its replies stands at the chat's own top only.
+    ctx.agentFiles = { ...port(ctx.agentFiles), givenElsewhere: () => [{ kind: 'removed', removed: { name: 'Plan', folder: false, files: 0 } }] };
+    const given = (id) => drawnTo(id).querySelectorAll('.stream-event').filter(element => element.getAttribute('data-chat-part') === 'given-elsewhere').length;
+    assert.deepEqual([given('long-50'), given('long-3')], [0, 1]);
+});
+test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
+    const { adapter, event } = await live();
+    event({ ...made(EVENTS.get('confirmation'), 'confirmation', 0), kind: 'confirmation', confirmation_id: 'waits', expires_at: '2026-12-20T10:00:00Z' });
+    const ctx = contextOf(adapter);
+    const having = (root, name, wanted) => elements(root).filter(element => wanted === undefined ? element.hasAttribute(name) : element.getAttribute(name) === wanted).length;
+    const places = {
+        approvals: ctx.approvals.pending().length,
+        codes: ctx.state.browserTasks.filter(task => task.codeRequest !== undefined).length,
+        schedule: having(PAGES.schedule(ctx), 'data-attention'),
+        memory: having(PAGES.memory(ctx), 'data-review-state', 'waiting'),
+    };
+    for (const place of ['approvals', 'schedule', 'memory'])
+        assert.ok(places[place] > 0, `something waits in ${place}: ${JSON.stringify(places)}`);
+    const wanted = Object.values(places).reduce((sum, count) => sum + count, 0);
+    const page = PAGES.notifications(ctx);
+    assert.equal(elements(page).filter(element => element.getAttribute('id')?.startsWith('need-')).length, wanted);
+    assert.equal(elements(page).find(element => element.getAttribute('class') === 'notification-count').textContent, String(wanted));
+    assert.equal(elements(PAGES.rail(ctx)).find(element => element.getAttribute('class') === 'rail-count').textContent, String(wanted));
+    // Each has an id of its own, for the keyboard to find it again.
+    const ids = elements(page).map(element => element.getAttribute('id')).filter(id => id !== null);
+    assert.equal(new Set(ids).size, ids.length, ids.join(' '));
 });
 test('a message in the outbox says it waits for the owner’s word on a file, and the next one can be written', async () => {
     const { adapter } = await live();

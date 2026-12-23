@@ -52,6 +52,8 @@ CLEAR = """([wide]) => {
     app.adapter.memoryDetails = undefined;
     app.adapter.inbox = undefined;
     app.adapter.agentFiles = undefined;
+    app.adapter.attention = undefined;
+    app.adapter.happenings = undefined;
     app.adapter.goals = undefined;
     if (window.__goals)
         [app.adapter.state.goals, window.__goals] = [window.__goals, undefined];
@@ -92,6 +94,13 @@ KEEPS = CONNECTED + """
         usage: () => ({ kind: 'read', items: keeps.items, size: '3.4 KB', sources: [], scopes: [], health: 'The agent can be shown all of it at once.', file: 'The MEMORY file is within its limits.' }),
         forgotten: () => ({ kind: 'read', entries: Array.from({ length: keeps.forgotten }, (_, place) => ({ id: `user/f${place}`, body: 'Their cat is Biscuit.', date: 'Forgotten Dec 20, 2026.' })) }),
         readDocument: async () => ({ kind: 'read', version: 'v1', text: '# Memory\\n\\n## About you\\n\\n- Lives in York. <!-- m:user/m1 -->\\n' }), saveDocument: async (text, version, confirm) => { keeps.asked.push([text, confirm]); const counts = { kept: text.split('\\n').filter(line => line.startsWith('- ')).length - 1, changed: 0, forgotten: 0 }; return confirm ? { kind: 'saved', ...counts, text, version: 'v2' } : { kind: 'would', ...counts }; } };
+"""
+# What waits for the owner, and what happened: a stand-in's, by the names the app gives them.
+WAITS = CONNECTED + """
+    const at = hours => new Date(Date.now() - hours * 3600000).toISOString();
+    app.adapter.attention = { items: () => [{ id: 'held:s1', title: 'Send the weekly summary', detail: 'It was due while Hatchling was off.', when: 'Mon 08:00', result: null, actions: ['retry', 'resolve'] }], view: () => 'read', opened() {}, act: async () => ({ ok: true, message: '' }) };
+    app.adapter.happenings = { missing: () => ['your feed'], read: () => true, opened() {}, shown() {}, shownElsewhere: () => false, waiting: () => true, isNew: item => item.id === 'h1',
+        items: () => [['ran', 'Scheduled work ran', 1], ['unfinished', 'Scheduled work didn\u2019t finish', 2], ['file', 'The agent gave you a file', 30], ['post', 'A new post in your feed', 31], ['stopped', 'An answer was cut short', 32]].map(([kind, title, hours], place) => ({ id: `h${place + 1}`, at: at(hours), kind, title, detail: 'Water the plants', opens: { page: 'schedule', item: '' } })) };
 """
 # A long import, seen before it's added: many memories, one of many paragraphs, one kept already.
 LONG_IMPORT = """
@@ -207,6 +216,12 @@ STATES = {
         ('payment methods', 'wallet', '.wallet-method button'), ('websites', 'permissions', '.reference-list button'))},
     **{f'connected, {page}': CONNECTED + f"app.navigate('{page}');" for page in ('chat', 'feed', 'ideas', 'goals', 'memory', 'library', 'schedule', 'notifications')},
     **{f'connected, settings, {section}': CONNECTED + f"app.openSettings('{section}');" for section in SECTIONS if section not in ('secure', 'channels', 'devices')},
+    'connected, notifications, with things that wait': WAITS + "app.navigate('notifications');",
+    'connected, notifications, with a title that goes on and on': WAITS + "const [held] = app.adapter.attention.items(); app.adapter.attention.items = () => [{ ...held, title: 'Look at the plan and say what is next. '.repeat(100) }, { ...held, id: 'held:s2' }]; app.navigate('notifications');",
+    'connected, notifications, not connected any more': WAITS + LOST + "app.navigate('notifications');",
+    'connected, a number in the rail': WAITS + "app.navigate('goals');",
+    'connected, a number in the rail that may be too low': WAITS + "app.adapter.attention.view = () => 'failed'; app.navigate('goals');",
+    'connected, a number in the rail beside the chat': WAITS + "app.navigate('chat', 'main');",
     'connected, not connected any more': CONNECTED + LOST + "app.adapter.goals = { listed: () => 'read', opened: async () => {}, fresh: () => false }; app.navigate('goals');",
     'connected, the settings not connected any more': CONNECTED + LOST + "app.openSettings('permissions');",
     'connected, the feed without its schedules': CONNECTED + "app.adapter.feed = { current: () => ({ kind: 'read', schedules: 'failed', setup: null, writing: false }), retry: async () => false }; app.navigate('feed');",
@@ -230,6 +245,38 @@ STATES = {
     'a message waiting': "app.adapter.chatSession.preview('offline', 'main'); app.navigate('chat', 'main'); app.delivery.enqueue('main', 'Words to send later', []); app.render();",
 }
 # The answer to a card is held, as a broker's is on its way, until the test gives it.
+# The rail's buttons that share a part of the page with another, and those not whole in sight and to be pressed once they're gone to.
+# The pages scroll for that, in the rail, and nothing it's in: a mouse or a finger can't move the page behind it. The
+# bell is whole in sight before anything is gone to and wherever the pages are, and nothing cuts the ring of what has
+# the keyboard.
+RAIL = """() => {
+    const pages = document.querySelector('.rail-primary'), rail = document.querySelector('.icon-rail'), bell = document.querySelector('#rail-notifications');
+    pages.scrollTop = rail.scrollTop = 0;
+    const buttons = [...document.querySelectorAll('.icon-rail > button, .rail-primary > button, .rail-bottom > button, .rail-bottom > .rail-more > summary')];
+    const place = node => node.getBoundingClientRect();
+    const shown = node => { const [a, b] = [place(node), node.parentElement === pages ? place(pages) : { top: 0, bottom: innerHeight }]; return { left: a.left, right: a.right, top: Math.max(a.top, b.top), bottom: Math.min(a.bottom, b.bottom) }; };
+    const isWhole = node => { const { left, top, right, bottom } = place(node); return top >= 0 && bottom <= innerHeight && [[left + right, top * 2 + 4], [left + right, top + bottom], [left + right, bottom * 2 - 4]].every(([x, y]) => node.contains(document.elementFromPoint(x / 2, y / 2))); };
+    const isCut = node => {
+        const { outlineStyle, outlineWidth, outlineOffset } = getComputedStyle(node), by = parseFloat(outlineWidth) + parseFloat(outlineOffset);
+        const { left, top, right, bottom } = place(node), box = node.parentElement === pages ? pages : rail, edge = place(box), from = edge.left + box.clientLeft;
+        return outlineStyle === 'none' || left - by < from || right + by > from + box.clientWidth || top - by < edge.top || bottom + by > edge.bottom;
+    };
+    let isBell = isWhole(bell);
+    const name = node => node.ariaLabel ?? node.id;
+    const over = buttons.flatMap((one, at) => buttons.slice(at + 1).filter(other => { const [a, b] = [shown(one), shown(other)]; return a.left < b.right && b.left < a.right && Math.max(a.top, b.top) < Math.min(a.bottom, b.bottom); }).map(other => `${name(one)} and ${name(other)}`));
+    const away = [], cut = [];
+    for (const node of buttons) {
+        node.focus();
+        isBell &&= isWhole(bell);
+        if (document.activeElement !== node || !isWhole(node))
+            away.push(name(node));
+        if (isCut(node))
+            cut.push(name(node));
+    }
+    return { buttons: buttons.length, stays: place(rail).top === 0 && rail.scrollTop === 0, bell: isBell, over, away, cut };
+}"""
+# How many lines high each title on the Notifications page is.
+TITLES = """() => [...document.querySelectorAll('.notification-words > strong')].map(node => Math.round(node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)))"""
 HELD = """() => {
     const port = window.__app.approvals.port, respond = port.respond.bind(port);
     port.respond = attempt => new Promise(done => { window.__answer = () => done(respond(attempt)); });
@@ -489,6 +536,169 @@ class AccessibilityTests(unittest.TestCase):
     def settle(self):
         """An answer counts once it has stood where it is for half a second."""
         self.page.wait_for_timeout(600)
+
+    def long_chat(self, times=[8 + at % 40 for at in range(600)]):
+        # Said before the chat is opened: one that grew as it was open is drawn whole for longer.
+        self.open()
+        self.page.evaluate("""times => {
+            const app = window.__app, all = app.adapter.state.messages, one = all.find(message => message.kind === 'text');
+            times.forEach((many, at) => all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(many) }));
+            app.navigate('chat', 'main');
+        }""", times)
+        return self.page.locator('[data-message-id]'), self.page.locator('.chat-scroll')
+
+    def test_183_a_long_chat_draws_only_what_is_near_and_holds_its_place(self):
+        # A redraw made every message anew: 3.3 seconds for 1,500 of them (#1407).
+        rows, stream = self.long_chat()
+        expect(rows).to_have_count(40)
+        self.assertLess(stream.evaluate('box => box.scrollHeight - box.scrollTop - box.clientHeight'), 2)
+        # An old one, reached: up from there and down to the end, what's in sight moves by what was scrolled and by nothing else.
+        self.assertTrue(self.page.evaluate("() => { const row = window.__app.showMessage('long-300'); row?.scrollIntoView({ block: 'center', behavior: 'instant' }); return row !== null; }"))
+        expect(self.page.locator('.jump-to-latest')).to_be_visible()
+        walked = self.page.evaluate("""async () => {
+            const box = () => document.querySelector('.chat-scroll'), all = () => [...document.querySelectorAll('[data-message-id]')];
+            const drawn = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(done))));
+            let worst = 0;
+            const same = box();
+            const walk = async (way, until) => {
+                for (let step = 0; step < 400 && document.querySelector(until); step += 1) {
+                    const before = box().scrollTop, top = box().getBoundingClientRect().top, row = all().find(item => item.getBoundingClientRect().bottom > top + 200), was = row.getBoundingClientRect().top;
+                    box().scrollTop += way * 700;
+                    const went = box().scrollTop - before;
+                    await drawn();
+                    const now = all().find(item => item.dataset.messageId === row.dataset.messageId);
+                    worst = Math.max(worst, now ? Math.abs(now.getBoundingClientRect().top - was + went) : Infinity);
+                }
+            };
+            await drawn();
+            await walk(-1, '#chat-earlier');
+            const first = all()[0].dataset.messageId;
+            await walk(1, '#chat-later');
+            // Drawn anew, what's far from here goes, and what's here stays.
+            const isSame = same === box(), was = all().at(-1).getBoundingClientRect().top;
+            window.__app.render();
+            return { isSame, most: all().length, moved: Math.abs(all().at(-1).getBoundingClientRect().top - was), worst, first, isFirst: first === window.__app.state.messages.find(message => message.chatId === 'main').id, last: all().at(-1).dataset.messageId };
+        }""")
+        self.assertLessEqual(walked['most'], 160)
+        self.assertLess(walked['worst'], 2)
+        self.assertLess(walked['moved'], 2)
+        self.assertTrue(walked['isSame'], 'more is added to the chat that is there')
+        self.assertEqual((walked['isFirst'], walked['last']), (True, 'long-599'))
+        # From far up, the way to the latest draws them.
+        self.page.evaluate("() => window.__app.showMessage('long-10').scrollIntoView({ block: 'center', behavior: 'instant' })")
+        self.page.locator('.jump-to-latest').click()
+        self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.scrollHeight - box.scrollTop - box.clientHeight < 2 && !document.querySelector('#chat-later'); }")
+        expect(rows).to_have_count(40)
+        # Without scrolling: a button, which stays in sight while it has the keyboard, and takes it to the first of what comes.
+        more = self.page.locator('#chat-earlier')
+        more.focus()
+        self.page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        expect(rows).to_have_count(40)
+        expect(more).to_be_in_viewport()
+        self.page.keyboard.press('Enter')
+        first = self.page.locator('[data-message-id="long-520"]')
+        expect(first).to_be_focused()
+        expect(first).to_be_in_viewport()
+        # And the keys for either end of the chat, not of what's drawn of it.
+        self.page.keyboard.press('Home')
+        self.assertEqual(stream.evaluate('box => box.scrollTop'), 0)
+        expect(rows.first).to_be_focused()
+        expect(self.page.locator('#chat-earlier')).to_have_count(0)
+        self.page.keyboard.press('End')
+        expect(self.page.locator('[data-message-id="long-599"]')).to_be_focused()
+        expect(self.page.locator('.jump-to-latest')).to_be_hidden()
+
+    def test_184_what_the_owner_does_in_a_long_chat_outlasts_more_of_it(self):
+        rows, stream = self.long_chat()
+        # Words selected stay selected as more is added above them.
+        self.page.evaluate("() => getSelection().selectAllChildren([...document.querySelectorAll('.bubble')].at(-2))")
+        said = self.page.evaluate('() => getSelection().toString()')
+        self.assertTrue(said.startswith('Message 59'))
+        stream.hover()
+        while rows.count() < 120:
+            self.page.mouse.wheel(0, -900)
+            self.page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        self.assertEqual(self.page.evaluate('() => getSelection().toString()'), said)
+        # Left a little above its end, it doesn't grow with all that's said, nor is anything moved.
+        self.page.locator('.jump-to-latest').click()
+        self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.scrollHeight - box.scrollTop - box.clientHeight < 2; }")
+        kept = self.page.evaluate("""() => {
+            const app = window.__app, all = app.adapter.state.messages, box = () => document.querySelector('.chat-scroll');
+            box().scrollTop -= 300;
+            app.render();
+            const seen = [...document.querySelectorAll('[data-message-id]')].find(row => row.getBoundingClientRect().bottom > box().getBoundingClientRect().top + 100), was = seen.getBoundingClientRect().top;
+            for (let at = 600; at < 1200; at += 1)
+                all.push({ ...all.at(-1), id: `long-${at}` });
+            app.render();
+            app.render();
+            const now = document.querySelector(`[data-message-id="${seen.dataset.messageId}"]`);
+            return [document.querySelectorAll('[data-message-id]').length, Math.abs(now.getBoundingClientRect().top - was)];
+        }""")
+        self.assertLessEqual(kept[0], 160)
+        self.assertLess(kept[1], 2)
+        # What Search finds far up is shown, and has the keyboard.
+        self.page.evaluate("() => { window.__app.adapter.state.messages.find(message => message.id === 'long-77').text = 'The zanzibar one'; window.__app.openSearch(); }")
+        self.page.locator('#workspace-search').fill('zanzibar')
+        self.page.locator('.search-results [role="option"]').first.click()
+        found = self.page.locator('[data-message-id="long-77"]')
+        expect(found).to_be_focused()
+        expect(found).to_be_in_viewport()
+        self.page.evaluate('() => window.__app.render()')
+        expect(found).to_be_focused()
+        expect(found).to_be_in_viewport()
+
+    def test_185_a_very_tall_window_is_filled_and_settles(self):
+        # Each redraw cut one end to draw the other, for ever.
+        self.long_chat([1] * 600)
+        self.page.set_viewport_size({'width': 1280, 'height': 4700})
+        self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.clientHeight > 3500 && box.scrollHeight >= 1.9 * box.clientHeight; }")
+        drawn = self.page.evaluate("""async () => {
+            window.__app.showMessage('long-300').scrollIntoView({ block: 'center', behavior: 'instant' });
+            const counts = [];
+            for (let frame = 0; frame < 20; frame += 1) {
+                await new Promise(done => requestAnimationFrame(done));
+                counts.push(document.querySelectorAll('[data-message-id]').length);
+            }
+            return counts;
+        }""")
+        self.assertEqual(len(set(drawn[10:])), 1, drawn)
+        expect(self.page.locator('[data-message-id="long-300"]')).to_be_in_viewport()
+
+    def test_186_home_goes_to_the_very_top_of_a_chat_that_is_only_a_little_long(self):
+        rows, stream = self.long_chat([8] * 45)
+        # Its first words in sight are drawn at the top too, and don't hold it there.
+        more = self.page.locator('#chat-earlier')
+        more.focus()
+        expect(more).to_be_in_viewport()
+        self.page.keyboard.press('Home')
+        expect(more).to_have_count(0)
+        expect(rows.first).to_be_focused()
+        self.assertEqual(stream.evaluate('box => box.scrollTop'), 0)
+
+    def test_187_a_message_opened_from_the_very_top_draws_only_what_is_around_it(self):
+        # Nothing held the place at the top, so all there was between was drawn: ten seconds for 1,500 messages.
+        rows, stream = self.long_chat()
+        stream.focus()
+        self.page.keyboard.press('Home')
+        expect(rows.first).to_be_focused()
+        self.page.evaluate("() => window.__app.navigate('goals')")
+        self.page.evaluate("() => { window.__app.navigate('chat', 'main'); window.__app.showMessage('long-500').scrollIntoView({ block: 'center', behavior: 'instant' }); }")
+        expect(self.page.locator('[data-message-id="long-500"]')).to_be_in_viewport()
+        self.assertLess(rows.count(), 160)
+
+    def test_188_who_was_just_above_the_end_comes_back_to_the_end(self):
+        rows, stream = self.long_chat()
+        stream.evaluate('box => { box.scrollTop -= 30; }')
+        self.page.wait_for_function("() => window.__app.chatPlaces.sight('chat-main').top !== null")
+        self.page.evaluate("""() => {
+            const app = window.__app, all = app.adapter.state.messages, one = all.at(-1);
+            app.navigate('goals');
+            for (let at = 0; at < 300; at++)
+                all.push({ ...one, id: `after-${at}` });
+            app.navigate('chat', 'main');
+        }""")
+        expect(rows.last).to_have_attribute('data-message-id', 'after-299')
+        self.assertLess(stream.evaluate('box => box.scrollHeight - box.scrollTop - box.clientHeight'), 2)
 
     def test_a_chat_is_answered(self):
         self.open()
@@ -904,6 +1114,10 @@ class AccessibilityTests(unittest.TestCase):
         self.tab_to('[id^=approval-once-]')
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('[data-task-approval-notice]') !== null")
+        # It stands where the answers were: a second press meant for them doesn't take it away.
+        self.page.keyboard.press('Enter')
+        self.settle()
+        self.assertEqual(self.page.locator('[data-task-approval-notice]').count(), 1)
         self.tab_to('.task-approval-notice-actions > :last-child', back=True)
         self.page.keyboard.press('Enter')
         self.page.wait_for_function("() => document.querySelector('[data-task-approval-notice]') === null")
@@ -963,6 +1177,45 @@ class AccessibilityTests(unittest.TestCase):
             if went:
                 lost[state] = went
         self.assertEqual(lost, {}, json.dumps(lost, indent=1))
+
+    def test_no_two_buttons_of_the_rail_overlap_and_each_can_be_gone_to(self):
+        self.open()
+        for width, height in ((1366, 650), (1366, 625), (1366, 560), (1000, 500), (640, 400), (844, 390), (640, 360)):
+            self.page.set_viewport_size({'width': width, 'height': height})
+            for state, buttons in (('connected, a number in the rail', 10), ('connected, a number in the rail beside the chat', 9)):
+                with self.subTest(state=state, width=width, height=height):
+                    self.reach(state, width > 800)
+                    self.assertEqual(self.page.evaluate(RAIL), {'buttons': buttons, 'stays': True, 'bell': True, 'over': [], 'away': [], 'cut': []})
+                    # As the keyboard gets there, in its own way.
+                    self.tab_to('#rail-notifications')
+
+    def test_the_bell_opens_its_page_at_the_top_and_only_back_goes_to_the_line_again(self):
+        self.open(1000, 420)
+        self.reach('connected, notifications, with things that wait')
+        at = "() => [document.querySelector('main').scrollTop, document.activeElement.id]"
+        self.page.evaluate("() => document.querySelector('#happened-h5').focus()")
+        there = self.page.evaluate(at)
+        self.assertGreater(there[0], 0, 'the page is no longer than its window')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#happened-h5') === null")
+        self.tab_to('#rail-notifications')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#happened-h5') !== null")
+        self.page.wait_for_timeout(200)
+        self.assertEqual(self.page.evaluate(at), [0, 'rail-notifications'])
+        self.page.evaluate("() => document.querySelector('#happened-h5').focus()")
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('#happened-h5') === null")
+        self.page.evaluate('() => history.back()')
+        self.page.wait_for_function("() => document.activeElement.id === 'happened-h5'")
+        self.assertGreater(self.page.evaluate(at)[0], 0)
+
+    def test_a_title_that_goes_on_and_on_leaves_the_next_in_sight(self):
+        for width, height in ((1280, 844), (390, 844)):
+            with self.subTest(width=width):
+                self.open(width, height)
+                self.reach('connected, notifications, with a title that goes on and on', width > 800)
+                self.assertEqual(self.page.evaluate(TITLES)[:2], [2, 1])
 
     def test_a_control_that_is_gone_gives_the_keyboard_to_no_other_like_it(self):
         self.open()

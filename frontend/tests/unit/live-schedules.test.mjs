@@ -137,12 +137,140 @@ test('whether the schedules were read is known: not before the first answer, not
     await schedules.refresh();
     assert.deepEqual([schedules.listed(), changes()], ['failed', 3]);
 });
+test('whether all that waits was read is known, so that none isn\'t taken for nothing', async () => {
+    const offline = { kind: 'unsent', detail: 'offline' };
+    const refused = reason => ({ kind: 'answered', result: { result: 'refused', reason } });
+    for (const [answers, view] of [
+        [[listed([]), kept([]), heldHooks()], 'read'],
+        [[offline], 'failed'],
+        [[refused('unavailable')], 'failed'],
+        [[schedule({ result: 'denied' })], 'read'],
+        [[listed([]), offline, heldHooks()], 'failed'],
+        [[listed([]), kept([]), offline], 'failed'],
+        [[listed([]), kept([]), refused('not_granted')], 'read'],
+        // What can't be read is among the items: it's said there.
+        [[schedule({ result: 'schedule-error' }), kept([]), heldHooks()], 'read'],
+    ]) {
+        const { schedules, changes } = surface(answers);
+        assert.equal(schedules.view(), 'unread');
+        await schedules.refresh();
+        assert.deepEqual([schedules.view(), changes()], [view, 1], JSON.stringify(answers));
+    }
+});
+test('a list that can’t be read again keeps what it last gave, and is named', async () => {
+    const offline = { kind: 'unsent', detail: 'offline' };
+    const page = (parked, next) => schedule({ result: 'parked', parked, next });
+    const parked = id => ({ id, schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run failed', text: '' });
+    const hook = { id: 'hk-1', source: { source: 'schedule-run-finished', schedule_id: 'sch-1' } };
+    const ids = schedules => schedules.items().map(({ id }) => id);
+    const { client, schedules } = surface([
+        listed([summary('sch-1')]), kept([parked('a'), parked('b')]), heldHooks([hook]),
+        listed([summary('sch-1')]), offline, offline,
+        listed([summary('sch-1')]), page([parked('a'), parked('c')], 'more'), offline, schedule({ result: 'schedule-error' }),
+        offline,
+        listed([summary('sch-1')]), kept([parked('b')]), heldHooks(),
+    ]);
+    client.open();
+    await flush();
+    assert.deepEqual([ids(schedules), schedules.missing(), schedules.named()], [['hook:hk-1', 'parked:a', 'parked:b'], [], 'read']);
+    await schedules.refresh();
+    assert.deepEqual([ids(schedules), schedules.view(), schedules.missing(), schedules.named()], [['hook:hk-1', 'parked:a', 'parked:b'], 'failed', ['the results kept for you', 'what starts on an event'], 'read']);
+    await schedules.refresh();
+    assert.deepEqual([ids(schedules), schedules.missing()], [['unread:hooks', 'hook:hk-1', 'parked:a', 'parked:c', 'parked:b'], ['the results kept for you']], 'the page that came, and the rest as it was');
+    await schedules.refresh();
+    assert.deepEqual([ids(schedules).length, schedules.view(), schedules.missing(), schedules.named()], [5, 'failed', ['your scheduled work'], 'failed']);
+    // Over a new connection nothing is read yet; what it last said stays until it is.
+    client.drop();
+    client.open();
+    assert.deepEqual([ids(schedules).length, schedules.view(), schedules.missing(), schedules.named()], [5, 'unread', [], 'unread']);
+    // A page that asks meanwhile joins the read under way.
+    schedules.opened();
+    await flush();
+    assert.deepEqual([ids(schedules), schedules.view()], [['parked:b'], 'read']);
+});
+test('how the lists stand is told whenever it’s other than before, though the schedules couldn’t be read either time', async () => {
+    const error = schedule({ result: 'schedule-error' }), offline = { kind: 'unsent', detail: 'offline' };
+    const { schedules, changes } = surface([error, kept([]), heldHooks(), schedule({ result: 'denied' }), schedule({ result: 'denied' }), offline, offline, error, offline, heldHooks(), offline]);
+    const stands = async () => {
+        const before = changes();
+        await schedules.refresh();
+        return [schedules.listed(), schedules.view(), schedules.missing(), schedules.named(), schedules.items().length, changes() - before];
+    };
+    assert.deepEqual(await stands(), ['failed', 'read', [], 'failed', 1, 1]);
+    assert.deepEqual(await stands(), ['failed', 'read', [], 'off', 0, 1], 'with no scheduler there’s nothing to wait');
+    assert.deepEqual(await stands(), ['failed', 'read', [], 'off', 0, 0]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 0, 1]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 0, 0]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['the results kept for you'], 'failed', 1, 1]);
+    assert.deepEqual(await stands(), ['failed', 'failed', ['your scheduled work'], 'failed', 1, 1], 'other lists than before');
+});
+test('asked for again, it’s whole only when each of the lists was given', async () => {
+    const offline = { kind: 'unsent', detail: 'offline' };
+    const { schedules } = surface([listed([]), offline, heldHooks(), listed([]), kept([]), offline, listed([]), kept([]), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, schedule({ result: 'denied' })]);
+    assert.deepEqual([await schedules.retry(), schedules.missing()], [false, ['the results kept for you']]);
+    assert.deepEqual([await schedules.retry(), schedules.missing()], [false, ['what starts on an event']]);
+    assert.deepEqual([await schedules.retry(), schedules.isOff()], [true, false], 'one this app may not ask for isn’t missing');
+    assert.deepEqual([await schedules.retry(), schedules.isOff()], [false, true]);
+});
+test('a read overtaken by a later one says nothing, failed or whole', async () => {
+    const { client, schedules, changes } = surface();
+    const settle = [];
+    client.request = () => new Promise(resolve => { settle.push(resolve); });
+    for (const late of [{ kind: 'unsent', detail: 'offline' }, listed([])]) {
+        settle.length = 0;
+        const [first, second] = [schedules.refresh(), schedules.refresh()];
+        const [slow, quick] = settle;
+        quick(listed([summary('sch-1')]));
+        await flush();
+        settle[2](kept([]));
+        await flush();
+        settle[3](heldHooks());
+        await second;
+        const before = changes();
+        slow(late);
+        await flush();
+        settle[4]?.(kept([]));
+        await flush();
+        settle[5]?.(heldHooks());
+        await first;
+        assert.deepEqual([schedules.view(), schedules.jobs().length, changes()], ['read', 1, before]);
+    }
+});
+test('what was dealt with doesn’t wait any more, though the lists can’t be read after; nor does anything with no scheduler', async () => {
+    const offline = { kind: 'unsent', detail: 'offline' };
+    const parked = { id: 'p', schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run failed', text: '' };
+    const hook = { id: 'hk', source: { source: 'schedule-run-finished', schedule_id: 'sch-1' } };
+    const held = id => summary(id, { held: { due: 1790000000, started: true } });
+    const lists = [listed([held('one'), held('two')]), kept([parked]), heldHooks([hook])];
+    const { schedules } = surface([...lists, schedule({ result: 'resolved' }), offline, schedule({ result: 'resolved' }), offline, schedule({ result: 'dismissed' }), offline, ...lists, schedule({ result: 'denied' })]);
+    const ids = () => schedules.items().map(({ id }) => id);
+    await schedules.refresh();
+    for (const [id, action, left] of [['held:one', 'resolve', ['held:two', 'hook:hk', 'parked:p']], ['hook:hk', 'resolve', ['held:two', 'parked:p']], ['parked:p', 'dismiss', ['held:two']]]) {
+        assert.equal((await schedules.act(id, action)).ok, true);
+        assert.deepEqual([ids(), schedules.view()], [left, 'failed']);
+    }
+    await schedules.refresh();
+    assert.equal(ids().length, 4);
+    await schedules.refresh();
+    assert.deepEqual([ids(), schedules.view(), schedules.missing(), schedules.named()], [[], 'read', [], 'off']);
+});
+test('a page that shows what waits has it read again, over a connection alone', async () => {
+    const { client, schedules } = surface([listed([]), kept([]), heldHooks(), listed([summary('sch-1')]), kept([]), heldHooks()]);
+    schedules.opened();
+    assert.equal(client.sent.length, 0);
+    client.open();
+    await flush();
+    schedules.opened();
+    await flush();
+    assert.deepEqual(schedules.jobs().map(job => job.id), ['sch-1']);
+});
 test('schedules Hatchling can\'t read are known not to be read, and asked for again once for all who ask', async () => {
     const error = schedule({ result: 'schedule-error' });
     const { client, schedules, changes } = surface([error, kept([]), heldHooks(), error, kept([]), heldHooks(), listed([]), kept([]), error, listed([]), kept([]), heldHooks()]);
     await schedules.refresh();
     assert.deepEqual([schedules.listed(), schedules.items().map(item => item.id), changes()], ['failed', [SCHEDULES_UNREAD_ID], 1]);
     assert.equal(await schedules.retry(), false);
+    assert.equal(schedules.isOff(), false);
     // What starts on an event couldn't be: the schedules were.
     assert.deepEqual([await schedules.retry(), schedules.listed()], [false, 'read']);
     const before = client.sent.length;

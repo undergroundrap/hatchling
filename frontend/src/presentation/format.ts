@@ -22,3 +22,15 @@ export function channelAction(channel: DeepReadonly<Channel>): ChannelAction {
         case 'linked': return channel.id === 'whatsapp' ? { label: 'Open chat', action: 'open' } : { label: 'View conversation', action: 'view' };
     }
 }
+const NEAR = new Map([[-1, 'Tomorrow'], [0, 'Today'], [1, 'Yesterday']]);
+/** The day `at` is, on the owner's calendar on the day `now`. */
+export function dayOf(at: Date, now: Date): string {
+    const midnight = (of: Date): number => new Date(of.getFullYear(), of.getMonth(), of.getDate()).getTime();
+    return NEAR.get(Math.round((midnight(now) - midnight(at)) / 86400000)) ?? at.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+}
+/** The same inside a sentence: today, or a date as it's written. */
+export function dayWords(at: Date, now: Date): string {
+    const day = dayOf(at, now);
+    return [...NEAR.values()].includes(day) ? day.toLowerCase() : day;
+}
+export const clock = (at: Date): string => at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
