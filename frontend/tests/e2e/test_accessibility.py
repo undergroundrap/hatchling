@@ -1178,6 +1178,45 @@ class AccessibilityTests(unittest.TestCase):
                 lost[state] = went
         self.assertEqual(lost, {}, json.dumps(lost, indent=1))
 
+    def test_the_message_the_owner_is_brought_to_keeps_its_mark_and_the_keyboard(self):
+        self.open()
+        # The way "Open result" goes to an answer, with the live app's own ideas standing in.
+        ids = self.page.evaluate("""() => {
+            const app = window.__app, said = app.state.messages.filter(message => message.chatId === 'reference' && message.role === 'agent').map(message => message.id);
+            const [id, other] = [said[0], said.at(-1)];
+            app.adapter.state.mode = 'live';
+            app.adapter.state.ideas = [id, other].map((_, at) => ({ id: `idea-${at}`, section: 'Health', title: `Idea ${at}`, summary: '', domain: 'Health', icon: 'run', rationale: '', signal: '', items: [], state: 'suggested', outcome: 'Answered.', artifactId: null }));
+            app.adapter.ideas = { current: () => ({ kind: 'read', suggesting: false }), opened: async () => {}, refresh: async () => {}, answer: idea => ({ message: { id: idea === 'idea-0' ? id : other, chatId: 'reference' }, record: null, loading: false }) };
+            app.navigate('ideas');
+            return [id, other];
+        }""")
+        self.assertNotEqual(*ids)
+        state = """() => {
+            const active = document.activeElement, marked = [...document.querySelectorAll('.message-row.is-result')];
+            return { marked: marked.map(row => row.dataset.messageId), ring: marked.map(row => getComputedStyle(row.querySelector('.bubble') ?? row).boxShadow !== 'none'), focused: active.dataset.messageId ?? active.localName, tab: active.getAttribute('tabindex') };
+        }"""
+        def opened(at):
+            self.page.evaluate("at => { const app = window.__app; app.navigate('ideas'); [...document.querySelectorAll('.idea-row')].find(row => row.textContent.includes(`Idea ${at}`)).querySelector('.row-title-button').click(); }", at)
+            self.page.get_by_role('dialog').get_by_role('button', name='Open result', exact=True).click()
+        opened(0)
+        shown = {'marked': [ids[0]], 'ring': [True], 'focused': ids[0], 'tab': '-1'}
+        self.assertEqual(self.page.evaluate(state), shown)
+        # An event of the agent's draws the chat anew, more than once.
+        for word in ('one', 'two'):
+            self.page.evaluate("""word => {
+                const app = window.__app, last = app.adapter.state.messages.findLast(message => message.chatId === 'reference');
+                app.adapter.state.messages = [...app.adapter.state.messages, { ...last, kind: 'text', role: 'agent', id: `came-${word}`, text: `A word: ${word}.` }];
+                app.render();
+            }""", word)
+            self.assertEqual(self.page.evaluate(state), shown, word)
+        self.assertEqual(self.page.locator('[data-message-id="came-two"]').count(), 1)
+        # Another opened takes the mark from the first, and what the owner says takes it from both.
+        opened(1)
+        self.assertEqual(self.page.evaluate(state), {**shown, 'marked': [ids[1]], 'focused': ids[1]})
+        self.page.locator('#message-input').fill('Thanks.')
+        self.page.keyboard.press('Enter')
+        self.page.wait_for_function("() => document.querySelector('.is-result') === null")
+
     def test_no_two_buttons_of_the_rail_overlap_and_each_can_be_gone_to(self):
         self.open()
         for width, height in ((1366, 650), (1366, 625), (1366, 560), (1000, 500), (640, 400), (844, 390), (640, 360)):
@@ -1254,7 +1293,7 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_a_dialog_gives_the_keyboard_back_on_a_page_drawn_anew(self):
         named = 'name => [...document.querySelectorAll("#main button")].findLast(node => node.textContent === name)'
-        for mode, row, answers in (('live', 'New goal', ('Run a 10k', 'Under an hour')), ('scripted', 'Career', ('A new job', 'One I like', ''))):
+        for mode, row, answers in (('live', 'Health', ('Run a 10k', 'Under an hour')), ('scripted', 'Career', ('A new job', 'One I like', ''))):
             self.open()
             self.page.evaluate("mode => { window.__app.adapter.state.mode = mode; window.__app.navigate('goals'); }", mode)
             for close in ('Escape', 'Create'):

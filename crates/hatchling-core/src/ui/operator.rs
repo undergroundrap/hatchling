@@ -259,6 +259,7 @@ pub fn operator_negotiate(frontend: u16) -> OperatorResponse {
         UiResponse::Welcome { .. }
         | UiResponse::Call { .. }
         | UiResponse::Event(_)
+        | UiResponse::ActionPart { .. }
         | UiResponse::ActionResult { .. } => OperatorResponse::Welcome {
             schema_version: UI_SCHEMA_VERSION,
         },

@@ -495,20 +495,34 @@ test('a send says which message its file came as, and one whose end isn\'t asked
     lost.transport.deliver(fileIn({ message_id: 'file-1' }));
     assert.equal(lost.inbox.placed(id), 'file-1');
 });
-test('what was missed is in once the list asked for on this connection is answered, and not by one asked for before', async () => {
-    const { transport, inbox } = connected(() => undefined);
-    const answer = frame => transport.deliver({ type: 'action_result', request_id: frame.request_id, result: { result: 'inbox', files: [] } });
-    const asked = () => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'list_inbox');
-    assert.equal(inbox.caughtUp(), false);
-    answer(asked()[0]);
-    await settle();
+test('what was missed is in once the app has all the welcome names, and not by the list alone', async () => {
+    const { transport, adapter, inbox } = connected(() => undefined);
+    const again = async (kept_to) => {
+        transport.drop();
+        assert.equal(inbox.caughtUp(), false, 'the connection is lost');
+        void adapter.chatSession.reconnect();
+        transport.open();
+        assert.equal(inbox.caughtUp(), false, 'the broker hasn’t said how far it goes');
+        transport.deliver({ ...SAMPLE_WELCOME, ...kept_to === undefined ? {} : { kept_to } });
+        const asked = transport.sent.findLast(frame => frame.type === 'action' && frame.action.action === 'list_inbox');
+        transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'inbox', files: [] } });
+        await settle();
+        return inbox.caughtUp();
+    };
+    assert.equal(inbox.caughtUp(), true, 'nothing was kept');
+    // All that was kept is one line: it's waited for, and it's enough.
+    assert.equal(await again(1), false);
+    transport.deliver(sampleEvent(1, 30, { kind: 'chat_message', chat_id: 'local', message_id: 'm1', author: 'agent', text: 'Words' }));
     assert.equal(inbox.caughtUp(), true);
-    // Asked again by the page as the connection goes and comes back at once.
-    void inbox.refresh();
-    transport.drop();
-    assert.equal(inbox.caughtUp(), false);
-    await settle();
-    assert.equal(inbox.caughtUp(), false);
+    // Nothing came meanwhile. The mark the app has covers it.
+    assert.equal(await again(1), true);
+    assert.equal(await again(3), false);
+    transport.deliver(sampleEvent(2, 31, { kind: 'chat_message', chat_id: 'local', message_id: 'm2', author: 'agent', text: 'Words' }));
+    assert.equal(inbox.caughtUp(), false, 'one is still to come');
+    transport.deliver(sampleEvent(4, 32, { kind: 'chat_message', chat_id: 'local', message_id: 'm4', author: 'agent', text: 'Words' }));
+    assert.equal(inbox.caughtUp(), true, 'one that went since isn’t waited for');
+    // The broker keeps nothing now.
+    assert.equal(await again(), true);
 });
 test('a file is untold until a run starts with something the owner says', async () => {
     const { transport, inbox } = connected();
@@ -530,7 +544,7 @@ const stuck = (name = 'stuck.txt') => Object.assign(fileOf('abc', name), { slice
 const reads = [];
 afterEach(() => reads.splice(0).forEach(fail => fail(new Error('let go of'))));
 /** An inbox over a client of its own, which waits `waits`; what its clock is asked for is kept. */
-function timed(waits, respond = taking()) {
+function timed(waits, respond = taking(), kept = undefined) {
     const transport = new FakeTransport(), clock = [];
     transport.respond = respond;
     transport.wait = (run, ms) => {
@@ -541,12 +555,12 @@ function timed(waits, respond = taking()) {
     const client = new LiveClient(transport, 'test-ui', () => undefined);
     let serial = 0, changes = 0;
     const inbox = new LiveInbox(client, () => { changes++; }, () => `request-${++serial}`, waits);
-    const open = () => {
+    const open = (kept_to) => {
         client.connect();
         transport.open();
-        transport.deliver(SAMPLE_WELCOME);
+        transport.deliver({ ...SAMPLE_WELCOME, ...kept_to === undefined ? {} : { kept_to } });
     };
-    open();
+    open(kept);
     return { transport, inbox, open, clock: () => clock.filter(one => one.ms === waits.list), changes: () => changes };
 }
 test('a file that can’t be read in time isn’t put, and what waits behind it goes', async () => {
@@ -617,28 +631,30 @@ test('a file being read as the connection is lost isn’t put, and can be sent a
     await settle();
     assert.deepEqual([inbox.sends('main'), transport.actions('end_file_in').length], [[], 1]);
 });
-test('the list isn’t waited for for good: then something may have been missed, until it’s answered', async () => {
-    const made = timed({ step: 5, end: 5, list: 10000 }, () => undefined);
+test('what was missed isn’t waited for for good: then something may have been, until it’s in', async () => {
+    const made = timed({ step: 5, end: 5, list: 10000 }, () => undefined, 1);
     const { inbox, transport } = made;
+    const said = seq => transport.deliver(sampleEvent(seq, 30, { kind: 'chat_message', chat_id: 'local', message_id: `m${seq}`, author: 'agent', text: 'Words' }));
     assert.deepEqual([inbox.caughtUp(), inbox.missed(), made.clock().length], [false, null, 1]);
     const before = made.changes();
     made.clock()[0].run();
     const first = inbox.missed();
     assert.deepEqual([inbox.caughtUp(), typeof first, made.changes()], [true, 'string', before + 1]);
-    const asked = transport.sent.find(frame => frame.type === 'action' && frame.action.action === 'list_inbox');
-    transport.deliver({ type: 'action_result', request_id: asked.request_id, result: { result: 'inbox', files: [] } });
-    await settle();
+    said(1);
     assert.deepEqual([inbox.caughtUp(), inbox.missed(), made.clock()[0].isOff], [true, null, true]);
     // Each connection is waited for anew, and a lost one isn't waited for.
     transport.drop();
-    made.open();
+    made.open(2);
     transport.drop();
     assert.deepEqual([inbox.caughtUp(), made.clock().map(one => one.isOff)], [false, [true, true]]);
-    made.open();
+    made.open(2);
     made.clock()[2].run();
     assert.notEqual(inbox.missed(), first, 'what was said of the last isn’t said of this');
     transport.drop();
     assert.deepEqual([inbox.caughtUp(), inbox.missed()], [false, null]);
+    // With nothing missed, there's nothing to wait for.
+    made.open(1);
+    assert.deepEqual([inbox.caughtUp(), made.clock().at(-1).isOff], [true, true]);
 });
 test('a file told of again, as after a restart, isn’t untold again', async () => {
     const { transport, inbox } = connected();

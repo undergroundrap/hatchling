@@ -1,0 +1,1 @@
+- **An answer from before you started an idea again no longer counts for it** (Part of [#612](https://github.com/undergroundrap/hatchling/issues/612)). If you pressed Let's do this on an idea while its earlier conversation was still going, that conversation's answer could mark the idea answered again. Only the conversation you start next can now.

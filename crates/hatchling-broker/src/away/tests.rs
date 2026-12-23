@@ -1,5 +1,5 @@
-use hatchling_core::ScheduleOp;
-use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp};
+use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SchedulePlan};
+use hatchling_core::{ScheduleOp, ScheduleSpec};
 use hatchling_vault::MasterKey;
 
 use super::*;
@@ -88,6 +88,14 @@ fn only_what_the_owner_does_counts_as_being_there() {
         after: AwayAfter::Never,
     };
     let schedule = |op| UiAction::ManageSchedule { op };
+    let plan = || SchedulePlan {
+        when: ScheduleSpec::Cron {
+            expr: String::from("0 8 * * *"),
+            tz: String::from("UTC"),
+        },
+        task: String::from("t"),
+        channel: String::from("local"),
+    };
     let memory = |op| UiAction::ManageMemory { op };
     let goals = |op| UiAction::ManageGoals { op };
     for (action, there) in [
@@ -95,6 +103,14 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (UiAction::Pause {}, true),
         (UiAction::Resume {}, true),
         (set_away, true),
+        (
+            UiAction::ChangeSchedule {
+                id: String::from("s"),
+                was: Box::new(plan()),
+                to: Box::new(plan()),
+            },
+            true,
+        ),
         (
             schedule(ScheduleOp::KeepRunning {
                 id: String::from("s"),

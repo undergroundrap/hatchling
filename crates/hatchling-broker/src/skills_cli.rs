@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use hatchling_core::cli::EX_USAGE;
 use hatchling_core::framing::{read_frame, write_frame};
+use hatchling_core::ui::parts::Parts;
 use hatchling_core::ui::{
     SkillListing, SkillState, SkillsOp, SkillsResult, UI_SCHEMA_VERSION, UiAction, UiActionResult,
     UiRequest, UiResponse,
@@ -101,7 +102,10 @@ pub fn ask(stream: &UnixStream, op: SkillsOp) -> Result<SkillsResult, String> {
     match receive()? {
         UiResponse::Welcome { .. } => {}
         UiResponse::Incompatible { message, .. } => return Err(message),
-        UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
+        UiResponse::Event(_)
+        | UiResponse::ActionPart { .. }
+        | UiResponse::ActionResult { .. }
+        | UiResponse::Call { .. } => {
             return Err(String::from("the broker didn't say hello"));
         }
     }
@@ -110,19 +114,11 @@ pub fn ask(stream: &UnixStream, op: SkillsOp) -> Result<SkillsResult, String> {
         request_id: request_id.clone(),
         action: UiAction::ManageSkills { op },
     })?;
+    let mut parts = Parts::default();
+    // Nothing is subscribed to, but whatever else arrives isn't the answer.
     loop {
-        match receive()? {
-            UiResponse::ActionResult {
-                request_id: answered,
-                result,
-            } if answered == request_id => return outcome_of(result),
-            // Nothing is subscribed to, but whatever else arrives isn't
-            // the answer.
-            UiResponse::Welcome { .. }
-            | UiResponse::Incompatible { .. }
-            | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. }
-            | UiResponse::Call { .. } => {}
+        if let Some(result) = parts.take(&request_id, receive()?) {
+            return outcome_of(result);
         }
     }
 }

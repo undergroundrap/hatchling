@@ -289,7 +289,7 @@ function contextOf(adapter) {
     };
     for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention', 'happenings'])
         ctx[port] = adapter[port];
-    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'showMore', 'showEnd', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
+    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'showMessage', 'prefillComposer', 'showMore', 'showEnd', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
         ctx[nothing] = () => { };
     ctx.chatParts = new ChatParts(() => ({ isAtEnd: true, top: null }));
     ctx.showMessage = () => null;
@@ -372,6 +372,16 @@ test('nothing the agent writes is a link or an artifact’s button, on any page 
     // The words are there to be drawn: a page that shows none would prove nothing.
     for (const name of ['chat', 'library', 'goals', 'ideas', 'feed', 'browser', 'memory', 'schedule', 'notifications', 'setup', 'approvals', 'schedules', 'panel activity', 'panel approvals', 'panel schedule', 'library documents', 'search', 'Activity', 'an artifact', 'a goal', 'a browser task', 'MEMORY', 'MEMORY as it is now', 'settings', 'behind a control'])
         assert.ok(shown.has(name), `${name} shows what the agent wrote`);
+});
+test('the message the owner is brought to is marked, and the one the keyboard rests on only can have it', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const said = [...adapter.getSnapshot().messages].find(message => message.kind === 'text' && message.role === 'agent');
+    const messages = ['brought', 'resting', 'other'].map(id => ({ ...said, id, chatId: 'main' }));
+    Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), messages }) });
+    Object.assign(ctx.ui, { shownMessage: 'brought', keyboardMessage: 'resting' });
+    const rows = elements(PAGES.chat(ctx)).filter(element => element.hasAttribute('data-message-id'));
+    assert.deepEqual(rows.map(row => [row.getAttribute('data-message-id'), /is-result/u.test(row.getAttribute('class')), row.getAttribute('tabindex')]), [['brought', true, '-1'], ['resting', false, '-1'], ['other', false, '-1']]);
 });
 test('a long chat has its latest part drawn, and the rows of a redraw don\'t grow with it', async () => {
     const { adapter } = await live();

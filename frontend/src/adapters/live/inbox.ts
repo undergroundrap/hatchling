@@ -149,10 +149,9 @@ export class LiveInbox implements InboxPort {
     readonly #given = new Map<string, Kept>();
     #state: InboxState = { kind: 'unread' };
     #ready = false;
-    /** Times the connection opened, and whether the list asked for since the last was answered. */
+    /** Times the connection opened. */
     #opened = 0;
-    #caughtUp = false;
-    /** The app has waited long enough for that answer, or is waiting: how to stop. */
+    /** The app has waited long enough for what it missed, or is waiting: how to stop. */
     #hasWaited = false;
     #stopWaiting: () => void = () => undefined;
     /** The files put that no run is told of yet, by the message that says each was, and its chat. */
@@ -236,13 +235,11 @@ export class LiveInbox implements InboxPort {
         return this.#fresh;
     }
     /**
-     * Whether what was missed while the connection was down is in. The app asks
-     * for that, then for the list, and the broker takes them in order: but it
-     * writes the first beside its answer to the second, so this is likely, and
-     * not certain, until its welcome says how far the stream had come.
+     * Whether what was missed while the connection was down is in: the
+     * broker's welcome says how far that goes. Waited for only so long.
      */
     caughtUp(): boolean {
-        return this.#caughtUp || this.#hasWaited;
+        return this.#ready && this.#client.hasKept() || this.#hasWaited;
     }
     missed(): string | null {
         return this.#hasWaited ? `missed-${this.#opened}` : null;
@@ -331,13 +328,7 @@ export class LiveInbox implements InboxPort {
     }
     async #read(): Promise<void> {
         const read = ++this.#reads;
-        const opened = this.#opened;
         const reply = await this.#client.request(this.#nextId(), { action: 'list_inbox' });
-        if (reply.kind === 'answered' && opened === this.#opened) {
-            this.#caughtUp = true;
-            this.#hasWaited = false;
-            this.#stopWaiting();
-        }
         if (reply.kind !== 'answered')
             this.#state = { kind: 'failed', detail: reply.detail };
         else if (reply.result.result === 'inbox') {
@@ -493,7 +484,11 @@ export class LiveInbox implements InboxPort {
             void this.refresh();
         }
         if (!ready) {
-            this.#fresh = this.#caughtUp = this.#hasWaited = false;
+            this.#fresh = this.#hasWaited = false;
+            this.#stopWaiting();
+        }
+        else if (this.#client.hasKept()) {
+            this.#hasWaited = false;
             this.#stopWaiting();
         }
         const isLost = this.#ready && !ready;

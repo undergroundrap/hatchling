@@ -2,7 +2,7 @@
 // from the generated types; incoming text is parsed and checked against the
 // wire table before anything reads it.
 import { conforms } from './conform.js';
-import type { UiRequest, UiResponse } from './generated.js';
+import type { UiActionResult, UiRequest, UiResponse } from './generated.js';
 import { WIRE_DEFINITIONS } from './wire.js';
 /** Whether a parsed value is a frame the UI sends. */
 export function isUiRequest(value: unknown): value is UiRequest {
@@ -11,6 +11,10 @@ export function isUiRequest(value: unknown): value is UiRequest {
 /** Whether a parsed value is a frame the UI receives. */
 export function isUiResponse(value: unknown): value is UiResponse {
     return conforms(value, { $ref: '#/$defs/UiResponse' }, WIRE_DEFINITIONS);
+}
+/** Whether a value is what an action is answered with. */
+export function isUiActionResult(value: unknown): value is UiActionResult {
+    return conforms(value, { $ref: '#/$defs/UiActionResult' }, WIRE_DEFINITIONS);
 }
 /** One received text frame, or `undefined` if it is not JSON or not a frame this build understands. */
 export function decodeResponse(text: string): UiResponse | undefined {

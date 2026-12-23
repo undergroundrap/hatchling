@@ -403,6 +403,21 @@ export type AgentMessage = {
  */
 export type AgentState = 'idle' | 'working' | 'awaiting_approval' | 'paused' | 'stalled';
 /**
+ * Where an idea was answered: the broker's record, never the agent's
+ * words.
+ */
+export type AnsweredIn = {
+    /**
+     * The chat the answer was shown in.
+     */
+    readonly chat_id: string;
+    /**
+     * The run whose answer it was, as its chat message
+     * ([`ChatMessage::run`]) and the owner's Activity name it.
+     */
+    readonly run: string;
+};
+/**
  * How the API answered one call.
  */
 export type ApiOutcome = 'served' | 'refused';
@@ -1977,12 +1992,21 @@ export type ForgottenMemory = {
     readonly until: number;
 };
 /**
+ * What part of their life the owner put a goal under, on their own page.
+ * The agent is never told it.
+ */
+export type GoalCategory = 'health' | 'relationships' | 'money' | 'career' | 'interests' | 'productivity' | 'other';
+/**
  * An operation on the owner's goals, from their app: the same goals the
  * agent reads in a chat and a feed.
  */
 export type GoalOp = {
     readonly op: 'list';
 } | {
+    /**
+     * v50: what the owner put it under. None: they didn't say.
+     */
+    readonly category?: GoalCategory | null;
     /**
      * What reaching it looks like; may be empty.
      */
@@ -1993,6 +2017,10 @@ export type GoalOp = {
      */
     readonly title: string;
 } | {
+    /**
+     * v50: a new category.
+     */
+    readonly category?: GoalCategory | null;
     /**
      * A new detail.
      */
@@ -2053,6 +2081,11 @@ export type GoalState = 'open' | 'achieved' | 'abandoned';
  * One of the owner's goals.
  */
 export type GoalView = {
+    /**
+     * v50: what the owner put it under. None for one they never chose
+     * it for, or one the agent set.
+     */
+    readonly category?: GoalCategory | null;
     /**
      * When it was set, Unix seconds.
      */
@@ -4087,6 +4120,43 @@ export type RunsResult = {
     readonly result: 'failed';
 };
 /**
+ * What became of a change to a schedule (v50, WO-076). Whatever isn't
+ * `changed` changed nothing, but for `failed`. The same change is safe to
+ * ask for again.
+ */
+export type ScheduleChange = {
+    /**
+     * Whether a run that was due when its time changed is still to
+     * come: it runs now, once, and the new times follow.
+     */
+    readonly owed: boolean;
+    readonly result: 'changed';
+} | {
+    readonly result: 'stale';
+} | {
+    readonly result: 'not_found';
+} | {
+    readonly result: 'running';
+} | {
+    readonly result: 'answer_waits';
+} | {
+    readonly result: 'due_while_paused';
+} | {
+    readonly result: 'held';
+} | {
+    readonly result: 'not_changeable';
+} | {
+    /**
+     * Why.
+     */
+    readonly reason: ScheduleRefusal;
+    readonly result: 'refused';
+} | {
+    readonly result: 'off';
+} | {
+    readonly result: 'failed';
+};
+/**
  * One capability a scheduled run may hold. The vocabulary mirrors the
  * broker's own grants, so "subset of the creator's" is an exact set
  * comparison.
@@ -4297,6 +4367,24 @@ export type ScheduleOp = {
      * The timing's value.
      */
     readonly value: string;
+};
+/**
+ * What the owner may change of a schedule (v50, WO-076): all three of
+ * them, always, so a change is one step and says what it was made from.
+ */
+export type SchedulePlan = {
+    /**
+     * The place its answers go, a channel by name.
+     */
+    readonly channel: string;
+    /**
+     * What a run of it is asked.
+     */
+    readonly task: string;
+    /**
+     * When it runs.
+     */
+    readonly when: ScheduleSpec;
 };
 /**
  * Why a create was refused. Each names a fault in the request itself,
@@ -6288,9 +6376,17 @@ export type SuggestedFrom = {
 };
 /**
  * A suggestion on the owner's Ideas page: the agent's words, all but
- * where it came from and which run suggested it, which are the broker's.
+ * where it came from, which run suggested it and where it was answered,
+ * which are the broker's.
  */
 export type Suggestion = {
+    /**
+     * v50: where it was answered, of a card that is
+     * ([`SuggestionState::Answered`]), and still of one the owner set aside
+     * since. Starting it again or bringing it back takes it away. None for
+     * one never answered, or answered before this was kept.
+     */
+    readonly answered_in?: AnsweredIn | null;
     /**
      * Where it would help.
      */
@@ -6686,6 +6782,20 @@ export type UiAction = {
      * The schedule operation, as the session protocol defines it.
      */
     readonly op: ScheduleOp;
+} | {
+    readonly action: 'change_schedule';
+    /**
+     * The schedule.
+     */
+    readonly id: string;
+    /**
+     * The plan as the owner wants it.
+     */
+    readonly to: SchedulePlan;
+    /**
+     * The plan as the app showed it: one changed since is `stale`.
+     */
+    readonly was: SchedulePlan;
 } | {
     readonly action: 'invoke_skill';
     /**
@@ -7087,6 +7197,12 @@ export type UiActionResult = {
      */
     readonly outcome: ScheduleResult;
     readonly result: 'schedule';
+} | {
+    /**
+     * The result.
+     */
+    readonly outcome: ScheduleChange;
+    readonly result: 'schedule_change';
 } | {
     /**
      * The result.
@@ -7808,6 +7924,18 @@ export type UiResponse = {
      */
     readonly grants?: readonly (ScheduleGrant)[];
     /**
+     * The newest event the stream held for this connection when it
+     * opened (v50): once the UI has it, or a later one, it has all
+     * that the stream still kept for it. That isn't all that ever
+     * happened: the stream keeps a bounded number of events. Nor does
+     * it say anything of the answers to actions, which aren't ordered
+     * against events. None when the stream held none. Lower than the
+     * last event the UI has, or none when it has one, the numbers
+     * began anew or that event is gone, and the UI can't go by its
+     * mark ("Replay" in the module docs).
+     */
+    readonly kept_to?: number | null;
+    /**
      * The backend's [`UI_SCHEMA_VERSION`].
      */
     readonly schema_version: number;
@@ -7833,6 +7961,16 @@ export type UiResponse = {
     readonly type: 'incompatible';
 } | UiEvent & {
     readonly type: 'event';
+} | {
+    /**
+     * The `request_id` of the action answered.
+     */
+    readonly request_id: string;
+    /**
+     * This part of what happened.
+     */
+    readonly result: UiActionResult;
+    readonly type: 'action_part';
 } | {
     /**
      * The `request_id` of the action answered.

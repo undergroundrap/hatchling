@@ -447,6 +447,26 @@ class Fakes(unittest.TestCase):
         self.assertEqual((out["answer"], out["run"], out["summary"]["cell_id"]), ("new answer", "run-b", "run-b"))
         self.assertIn("run-b", api.ended)
 
+    def test_an_answer_in_parts_is_one_again(self):
+        from hatchling_bench.api import Api
+        def listed(kind, *items):
+            return {"type": kind, "request_id": "bench-1", "result": {
+                "result": "review", "seen": len(items), "outcome": {"result": "listed", "items": list(items)}}}
+        stray = {**listed("action_part", "x"), "request_id": "other"}
+        over = {"type": "action_result", "request_id": "bench-1", "result": {"result": "refused", "reason": "too_big"}}
+        for frames, items in (([listed("action_part", 1, 2), stray, listed("action_part", 3), listed("action_result", 4)], [1, 2, 3, 4]),
+                              ([listed("action_result", 5)], [5]),
+                              ([listed("action_part", 6), over], None)):
+            api = Api.__new__(Api)
+            api._seq, api.events, frames = 0, collections.deque(), iter(frames)
+            api.send, api.receive = lambda frame: None, lambda timeout, frames=frames: next(frames, None)
+            result = api.ask({"action": "manage_review", "op": {"op": "list"}})
+            self.assertEqual((result.get("outcome") or {}).get("items"), items)
+            if items:
+                self.assertEqual(result["seen"], 1)
+            else:
+                self.assertEqual(result["reason"], "too_big")
+
     def test_a_schedules_answer_isnt_the_chats(self):
         # Its run's summary came a minute before its answer.
         over = {"type": "event", "body": {"kind": "activity", "event": {

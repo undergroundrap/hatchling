@@ -62,6 +62,10 @@ use crate::conversation_store::ConversationStore;
 use crate::conversation_store::unseen::Said;
 use crate::{Config, Error};
 
+mod change;
+
+pub use change::change_schedule;
+
 /// Most schedules the store keeps.
 pub const MAX_SCHEDULES: usize = 64;
 

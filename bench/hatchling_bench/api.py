@@ -137,6 +137,27 @@ def nonce_for(install, fixture, draws=100):
     return nonce
 
 
+def whole(parts, last):
+    """The answer that came as `parts` and ended in `last`: `last` alone
+    when it says something else than they did. A list of the answer, or of
+    a value directly in it, goes on in the next part where it ended."""
+    if any(part.get("result") != last.get("result") for part in parts):
+        return last
+    answer = {}
+    for part in [*parts, last]:
+        for key, value in part.items():
+            kept = answer.get(key)
+            if isinstance(kept, list) and isinstance(value, list):
+                answer[key] = kept + value
+            elif isinstance(kept, dict) and isinstance(value, dict):
+                answer[key] = {**kept, **{inner: kept[inner] + more
+                                          if isinstance(kept.get(inner), list) and isinstance(more, list) else more
+                                          for inner, more in value.items()}}
+            else:
+                answer[key] = value
+    return answer
+
+
 class Api:
     """One welcomed, subscribed connection to an install's UI socket."""
 
@@ -264,12 +285,15 @@ class Api:
         request_id = f"bench-{self._seq}"
         self.send({"type": "action", "request_id": request_id, "action": action})
         deadline = time.monotonic() + timeout
+        parts = []
         while time.monotonic() < deadline:
             frame = self.receive(max(0.1, deadline - time.monotonic()))
             if frame is None:
                 break
+            if frame.get("type") == "action_part" and frame.get("request_id") == request_id:
+                parts.append(frame["result"])
             if frame.get("type") == "action_result" and frame.get("request_id") == request_id:
-                return frame["result"]
+                return whole(parts, frame["result"])
             if frame.get("type") == "event":
                 self.events.append(frame.get("body", {}))
         raise ApiError(f"no answer to {action.get('action')} within {timeout}s")

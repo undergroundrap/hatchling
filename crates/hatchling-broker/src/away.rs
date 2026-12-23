@@ -151,6 +151,7 @@ pub const fn counts(action: &UiAction) -> bool {
         | UiAction::BrowserInput { .. }
         | UiAction::KeepSignedIn { .. }
         | UiAction::SetUsageLimits { .. }
+        | UiAction::ChangeSchedule { .. }
         | UiAction::Pause {}
         | UiAction::Resume {}
         | UiAction::SetAway { .. }

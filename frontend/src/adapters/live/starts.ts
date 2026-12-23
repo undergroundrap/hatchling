@@ -22,6 +22,7 @@ export const STARTS: Readonly<Record<UiAction['action'], 'starts' | 'sound' | 'n
     decide: 'no',
     manage_grants: 'no',
     manage_schedule: 'no',
+    change_schedule: 'no',
     invoke_skill: 'no',
     open_artifact: 'no',
     share_artifact: 'no',

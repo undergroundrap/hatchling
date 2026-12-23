@@ -2,10 +2,30 @@
 // in a chat and a feed. Loaded when the connection opens and after each change,
 // set and changed from the Goals page, and closed as reached or set aside. The
 // list is the broker's, never this app's guess: until it answers it is empty.
-import type { CommandResult, Goal } from '../../protocol/models.js';
+import type { CommandResult, Goal, GoalCategory } from '../../protocol/models.js';
 import type { GoalListView, GoalsPort } from '../../session/goals.js';
 import type { LiveClient } from './client.js';
 import type { GoalOp, GoalResult, GoalView } from './protocol/generated.js';
+type WireCategory = NonNullable<GoalView['category']>;
+/** Each part of life, as Hatchling keeps it and as the page names it. */
+const CATEGORIES: Readonly<Record<WireCategory, GoalCategory>> = {
+    health: 'Health & fitness',
+    relationships: 'Relationships',
+    money: 'Money',
+    career: 'Career',
+    interests: 'Interests',
+    productivity: 'Productivity',
+    other: 'Something else',
+};
+const WIRE: Readonly<Record<GoalCategory, WireCategory>> = {
+    'Health & fitness': 'health',
+    'Relationships': 'relationships',
+    'Money': 'money',
+    'Career': 'career',
+    'Interests': 'interests',
+    'Productivity': 'productivity',
+    'Something else': 'other',
+};
 /** What each answer to a change says. */
 const SAID: Readonly<Record<Exclude<GoalResult['result'], 'listed' | 'saved'>, string>> = {
     not_found: 'That goal is no longer there.',
@@ -34,7 +54,8 @@ export function goalOf(goal: GoalView): Goal {
         kind: 'user',
         title: goal.title,
         description: goal.detail,
-        category: 'Something else',
+        // One set in a chat, or before this was asked, is for none in particular.
+        category: goal.category ? CATEGORIES[goal.category] : 'Something else',
         status: goal.state === 'open' ? 'open' : 'closed',
         pulse: ended === null ? goal.detail || `Set ${day(goal.created_at)}` : `${ended} ${day(goal.updated_at)}`,
         pulseKind: ended === null ? 'monitoring' : 'milestone',
@@ -104,11 +125,12 @@ export class LiveGoals implements GoalsPort {
         this.#goals = outcome.goals.map(goalOf);
         this.#changed();
     }
-    create(title: string, detail: string): Promise<CommandResult> {
-        return this.#change({ op: 'create', title: title.trim(), detail: detail.trim() }, 'Goal set.');
+    create(title: string, detail: string, category: GoalCategory): Promise<CommandResult> {
+        return this.#change({ op: 'create', title: title.trim(), detail: detail.trim(), category: WIRE[category] }, 'Goal set.');
     }
-    update(id: string, title: string, detail: string): Promise<CommandResult> {
-        return this.#change({ op: 'update', id, title: title.trim(), detail: detail.trim() }, 'Saved.');
+    /** Without a `category`, the goal keeps the one it has. */
+    update(id: string, title: string, detail: string, category?: GoalCategory): Promise<CommandResult> {
+        return this.#change({ op: 'update', id, title: title.trim(), detail: detail.trim(), ...(category === undefined ? {} : { category: WIRE[category] }) }, 'Saved.');
     }
     close(id: string, achieved: boolean): Promise<CommandResult> {
         return this.#change({ op: 'close', id, achieved }, achieved ? 'Marked reached. It stays in Closed goals.' : 'Set aside. It stays in Closed goals.');

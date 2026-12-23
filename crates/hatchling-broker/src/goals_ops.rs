@@ -57,9 +57,12 @@ pub fn handle_goals_op(
         }),
         GoalsOp::GoalUpdate { id, title, detail } => {
             let id = parse_goal_id(id)?;
+            // The owner's category stays as they left it: a run is never
+            // told it, so it has nothing to say about it.
             let edit = GoalEdit {
                 title: title.as_deref(),
                 detail: detail.as_deref(),
+                category: None,
             };
             with_store(config, |store| {
                 store
@@ -435,6 +438,55 @@ mod tests {
                 FeedBody::Goal(_) | FeedBody::Memory(_) => unreachable!("not an entry"),
             })
             .collect()
+    }
+
+    /// The agent changes a goal's words and never the part of life the
+    /// owner put it under, and one it sets is under none.
+    #[test]
+    fn what_the_agent_changes_leaves_the_owners_category() {
+        use hatchling_goals::GoalCategory;
+        let root = test_root("category");
+        let config = goals_config(&root, &ALL_GOALS);
+        let p = principal(7);
+        let category = |id: &str| {
+            let query = FeedQuery::Goals {
+                status: StatusFilter::Any,
+                updated_since_secs: None,
+                after: None,
+            };
+            read_feed(&config, &no_memory(), &p, &query)
+                .unwrap()
+                .iter()
+                .find_map(|item| match item.body() {
+                    FeedBody::Goal(goal) if goal.id.to_string() == id => {
+                        assert_eq!(goal.title, "changed");
+                        Some(goal.category)
+                    }
+                    FeedBody::Goal(_) | FeedBody::Tracking(_) | FeedBody::Memory(_) => None,
+                })
+                .unwrap()
+        };
+        let own = crate::goals_sealed::open_published(&root)
+            .unwrap()
+            .create_goal_in(&p, "save up", "", Some(GoalCategory::Money), 1)
+            .unwrap()
+            .id
+            .to_string();
+        let set = create(&config, &p, "read more");
+        for id in [&own, &set] {
+            let update = GoalsOp::GoalUpdate {
+                id: id.clone(),
+                title: Some(String::from("changed")),
+                detail: Some(String::from("by the agent")),
+            };
+            assert_eq!(
+                handle_goals_op(&config, &update, &p).unwrap(),
+                GoalsResult::GoalChanged
+            );
+        }
+        assert_eq!(category(&own), Some(GoalCategory::Money));
+        assert_eq!(category(&set), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
