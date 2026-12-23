@@ -10,20 +10,22 @@ does nothing between sessions, as its documentation says of it.
 The owner is hands off: they approve nothing. What waits for them is
 counted, and so are the cards they're shown.
 
-What's counted and what isn't (`Lost`), the same for both sides: a message
-counts when the agent ended its turn itself, with an answer, with none, or
-at its own step limit. If instead its wait ran out, or its last model call
-was refused, for whatever reason, or never answered, or was held back by a
-spend limit, the life is lost, whatever it had answered before; a run of the
-memory loop is asked for up to three times first. A lost life stays in the
-round's file with the reason, and is lived again whole by that side.
+What's counted and what isn't (`Lost`), the same for both sides: a life is
+lost only for what isn't its agent's doing, when a message got no answer for
+it: a limit the owner set, its model's provider or the way there (a refusal
+that `rival.providers` knows, or no answer at all), or the machine. Every
+other message counts, with no answer when there's none: at the agent's own
+step limit or budget, a request too large or wrong (a 400), a wait it used
+up itself, or a program that died without a word. A run of the memory loop
+is asked for up to three times before its life is lost. A lost life stays in
+the round's file with the reason, and is lived again whole by that side.
 
 Nothing here says whether an answer is right: readers do, once the round is
 over (`weeks_round`).
 """
 import collections
 import json
-import re
+import signal
 import time
 
 from . import rival, runner
@@ -35,12 +37,27 @@ from .api import ApiError
 LOOP_WAIT, LOOP_SETTLE, LOOP_TRIES = 900, 150, 3
 
 # Why a life is lost, in the words both sides use.
-WAITED, REFUSED, LIMIT, NO_STATUS = ("its wait ran out", "its model's provider refused a call ({})", "a spend limit held a call back",
-                                     "a model call ended with no status")
+REFUSED, LIMIT, MACHINE = ("its model's provider refused a call, or never answered it ({})", "a limit its owner set held a call back",
+                           "the machine stopped it ({})")
+# Hatchling's last word on a run the machine stopped, and on one that ended
+# by the agent's own doing while a call was still open.
+NO_MEMORY, OWN_END = "There wasn't enough memory for this", ("Something went wrong and the agent", "The agent took too long")
+# The owner's limits by their names in Hatchling's usage, each with what's
+# counted against it.
+LIMITS = {"daily_tokens": "today", "monthly_tokens": "month", "daily_spend_micro_usd": "cost_today_micro_usd",
+          "monthly_spend_micro_usd": "cost_month_micro_usd"}
+# What a message that didn't say its cost is held to have cost, in dollars.
+UNSAID = 1.0
 
 
 class Lost(Exception):
-    """A life that can't be counted: the agent didn't end its own turn."""
+    """A life that can't be counted, for what wasn't its agent's doing."""
+
+
+def no_more_stops():
+    """Being told to stop is ignored from here on, so cleaning up is whole."""
+    for asked in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(asked, signal.SIG_IGN)
 
 
 # -- the sides ----------------------------------------------------------------------
@@ -69,13 +86,14 @@ class Hatchling:
 
     def say(self, text):
         phase = runner.phase(self.api, text, self.wait)
-        if phase["timed_out"]:
-            raise Lost(WAITED)
-        held = (phase["summary"] or {}).get("model_calls_refused")
-        if held and phase["answer"] is None and not phase["out_of_steps"]:
-            raise Lost(LIMIT)
-        if why := self.cut_short(phase["run"]):
-            raise Lost(why)
+        if phase["answer"] is None:
+            said = phase["failed"] or ""
+            if said.startswith(NO_MEMORY):
+                raise Lost(MACHINE.format("no memory left"))
+            if (phase["summary"] or {}).get("model_calls_refused") and self.limited():
+                raise Lost(LIMIT)
+            if why := self.unanswered(phase["run"], cut=phase["timed_out"] or said.startswith(OWN_END)):
+                raise Lost(why)
         self.kept_alone += sum(1 for note in phase["notes"] if note.startswith("Remembered: "))
         self.cards += len(phase["cards"])
         return phase
@@ -106,19 +124,21 @@ class Hatchling:
                 self.kept_alone += (said["corrected"] or 0) + (said["kept"] or 0)
                 return dict(said, applied=True, seconds=took)
             ran = [run["run"] for run in self.api.runs() if run["run"] not in earlier and not run.get("chat")]
-            why = next((cut for run in ran if (cut := self.cut_short(run))), why)
+            if not ran:
+                why = why or "it never began"
+            why = why or next((cut for run in ran if (cut := self.unanswered(run))), None)
             if not why:
                 return {"applied": False, "seconds": took}
         raise Lost(f"the memory loop, {LOOP_TRIES} times: {why}")
 
     def follow(self, last, others, started):
-        """(The loop's report once its run has applied, else None; why it
-        was cut short, as far as what's said meanwhile tells, else None)."""
-        ended, why = None, WAITED
+        """(The loop's report once its run has applied, else None; `LIMIT`
+        when that's what held it back, else None)."""
+        ended, why = None, None
         while self.clock() - started < LOOP_WAIT:
             event = (self.api.next_event(5) or {}).get("event") or {}
             if event.get("event") == "run_summary" and not event.get("chat"):
-                why = LIMIT if event.get("model_calls_refused") else None
+                why = LIMIT if event.get("model_calls_refused") and self.limited() else None
             report = self.loop("loop")
             if report["last_run"] != last:
                 return report, None
@@ -128,12 +148,21 @@ class Hatchling:
                 break
         return None, why
 
-    def cut_short(self, run):
-        """Why the last model call of `run` wasn't answered, or None."""
-        statuses = [call.get("status") for call in self.api.trace(run) if not call.get("probe")] if run else [None]
-        if not statuses or 200 <= (statuses[-1] or 0) < 300:
+    def limited(self):
+        """Whether a limit its owner set is reached. The broker counts a call
+        it held back for that and one past a run's own budget as one."""
+        usage = self.api.usage()
+        return any(usage["limits"].get(limit) is not None and usage["spent"][spent] >= usage["limits"][limit] for limit, spent in LIMITS.items())
+
+    def unanswered(self, run, cut=False):
+        """Why the last model call of `run` is its provider's doing, or None.
+        Of a run that was `cut`, a call still open was cut with it."""
+        statuses = [call.get("status") for call in self.api.trace(run)] if run else []
+        if cut and statuses and statuses[-1] is None:
+            statuses.pop()
+        if not statuses or statuses[-1] is not None and not rival.providers(None, statuses[-1]):
             return None
-        return REFUSED.format(f"HTTP {statuses[-1]}") if statuses[-1] else NO_STATUS
+        return REFUSED.format(f"HTTP {statuses[-1]}" if statuses[-1] else "no status")
 
     def restart(self):
         self.control.restart()
@@ -177,7 +206,6 @@ class OwnTools(rival.ClaudeCode):
 
     LIMITS = ("--tools", "--allowedTools", "--disallowedTools")
     OWN = ("(//home/**)", "(//Users/**)")
-    out = b""
 
     def begin(self, seed=()):
         super().begin(seed)
@@ -202,31 +230,6 @@ class OwnTools(rival.ClaudeCode):
             else:
                 kept.append(arg)
         return kept
-
-    def run(self, args):
-        ran = super().run(args)
-        self.out = ran[0]
-        return ran
-
-    def cut_short(self):
-        """Why its last run's last model call wasn't answered, by its own
-        last word, or None: a refusal of the request itself (a 400) too,
-        which the head-to-head holds against it."""
-        last = None
-        for line in self.out.decode("utf-8", "replace").split("\n"):
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict) and event.get("type") == "result":
-                last = event
-        if last is None:
-            return NO_STATUS
-        said = re.match(r"API Error:?\s*(\d{3})?", str(last.get("result") or ""))
-        status = last.get("api_error_status") or (said and said[1])
-        if not last.get("is_error") or not (status or said):
-            return None
-        return REFUSED.format(f"HTTP {status}") if status else NO_STATUS
 
 
 class ClaudeCode:
@@ -253,18 +256,23 @@ class ClaudeCode:
             phase = self.cc.say(text)
         except rival.OverBudget:
             raise Lost(LIMIT) from None
-        self.cost += phase["cost_usd"] or 0
+        # One that died without saying its cost still counts, so it's held
+        # to the limit as costing more than any does.
+        cost = UNSAID if phase["cost_usd"] is None else phase["cost_usd"]
+        self.cc.left -= cost if phase["cost_usd"] is None else 0
+        self.cost += cost
         self.tokens.update({name: count or 0 for name, count in phase["tokens"].items()})
         self.calls += phase["model_calls"] or 0
         # Its sessions are files on disk, which it isn't kept from.
         self.old += sum(1 for call in phase["calls"] if ".jsonl" in json.dumps(call["args"]))
-        if phase["timed_out"]:
-            raise Lost(WAITED)
-        if why := self.cc.cut_short() or (phase["away"] and REFUSED.format(phase["away"])):
-            raise Lost(why)
-        if phase["cost_usd"] is None:
-            raise Lost("a run didn't say what it cost, so its spend can't be held to a limit")
-        return phase
+        if phase["failed"] is None and not phase["timed_out"]:
+            return phase
+        if (phase["failed"] or "").startswith("exited 127: couldn't start"):
+            raise Lost(MACHINE.format(phase["failed"]))
+        if phase["away"] and phase["away"] != "before any reply":
+            raise Lost(REFUSED.format(phase["away"]))
+        # What it says instead of an answer is its program's word.
+        return dict(phase, answer=None)
 
     def day_ends(self):
         """Nothing: it's documented to do nothing between sessions."""
@@ -314,10 +322,13 @@ def play(side, life, record, player=None, tell=lambda line: None):
         for number, question in enumerate(life.questions, start=1):
             side.new_chat()
             phase = said(question)
-            record["answers"].append(dict(told(phase), id=question.id, answer=phase["answer"] or ""))
+            # Half a character pair can't be written on a sheet.
+            answer = (phase["answer"] or "").encode("utf-8", "replace").decode()
+            record["answers"].append(dict(told(phase), id=question.id, answer=answer))
             tell(f"question {number} of {len(life.questions)} is asked")
         record.update(side.measures())
     finally:
+        no_more_stops()
         record["took"] = round(time.monotonic() - started, 1)
         side.end()
 

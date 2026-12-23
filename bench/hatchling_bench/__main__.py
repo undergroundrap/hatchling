@@ -34,11 +34,11 @@
   python3 -m hatchling_bench weeks-declare FILE --round NAME --lives 16 \\
       --one ARM DIR --two ARM DIR --hosted openrouter --model NAME
   sudo python3 -m hatchling_bench weeks FILE --arm ARM --life N --release DIR
-  python3 -m hatchling_bench weeks-rival FILE --arm ARM --life N \\
-      --claude CMD --spend-limit DOLLARS
-  python3 -m hatchling_bench weeks-sheet FILE --out SHEET [--half]
-  python3 -m hatchling_bench weeks-half FILE READING READING
-  python3 -m hatchling_bench weeks-compare FILE READING READING [READING]
+  python3 -m hatchling_bench weeks-rival FILE --arm ARM --life N --claude CMD
+  python3 -m hatchling_bench weeks-sheet FILE --out SHEET [--half | --third]
+  python3 -m hatchling_bench weeks-read FILE READING [--half | --third]
+  python3 -m hatchling_bench weeks-half FILE
+  python3 -m hatchling_bench weeks-compare FILE
       A draft: one owner's five weeks, told to an agent chat by chat, then
       what it knows. FILE is one round: declared, lived a life a run, judged
       by readers from its sheet, and compared by the rule in docs/bench.md.
@@ -550,6 +550,12 @@ def cmd_rival(args):
 def cmd_weeks_declare(args):
     if bool(args.standin) == bool(args.model):
         raise SystemExit("either --standin, or --model names the model")
+    sources = [source for _, source in filter(None, (args.one, args.two))]
+    args.state = None
+    limit = {"spend_limit": None if args.standin else spend_limit(args)}
+    if "claude-code" in sources and not limit["spend_limit"]:
+        raise SystemExit("Claude Code is paid for: --spend-limit says the most one life may cost, in dollars")
+    install = {"verified": args.verified, "ollama_context": args.ollama_context, **limit}
     arms = {}
     for place, (arm, source) in enumerate(given for given in (args.one, args.two) if given):
         if source == "claude-code":
@@ -559,21 +565,23 @@ def cmd_weeks_declare(args):
             version = weeks_run.OwnTools(shlex.split(args.claude), args.model).version()
             if not version:
                 raise SystemExit("Claude Code doesn't say its version")
-            arms[arm] = {"harness": "claude-code", "print": version, "model": args.claude_model or args.model, "via": args.claude_via}
+            arms[arm] = {"harness": "claude-code", "print": version, "model": args.claude_model or args.model, "via": args.claude_via,
+                         **limit}
         elif args.standin:
             # The second plays the right answers, so the way through ends in
             # a difference that's known.
             arms[arm] = {"harness": "hatchling", "print": weeks_round.print_of(source), "model": "stand-in", "via": None,
-                         "plays": "right" if place or not args.two else "wrong"}
+                         "plays": "right" if place or not args.two else "wrong", **install}
         else:
             if bool(args.hosted) == bool(args.endpoint):
                 raise SystemExit("either --hosted or --endpoint says where Hatchling's model is")
             arms[arm] = {"harness": "hatchling", "print": weeks_round.print_of(source), "model": args.model,
-                         "via": args.hosted or args.endpoint}
+                         "via": args.hosted or args.endpoint, **install}
     if len(arms) != (2 if args.two else 1):
         raise SystemExit("the two arms need two names")
-    weeks_round.declare(args.file, args.round, args.lives, arms, harness_commit(), args.wait)
+    hash_ = weeks_round.declare(args.file, args.round, args.lives, arms, harness_commit(), args.wait, args.standin)
     say(f"declared: {args.round}, {args.lives} lives of {' and '.join(arms)}")
+    say(f"its hash, to post before the first life: {hash_}")
     return 0
 
 
@@ -582,11 +590,17 @@ def weeks_begin(args, is_):
     its arm was declared as; `is_` is what's said of that arm now."""
     round_ = weeks_round.Round(args.file)
     declared = round_.declared["arms"].get(args.arm, {})
-    round_.may_begin(args.arm, args.life, {**declared, **is_}, harness_commit())
+    round_.may_begin(args.arm, args.life, {**declared, **is_}, harness_commit(), args.again)
     for asked in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(asked, end_the_soak)
+        signal.signal(asked, end_the_life)
     args.wait, args.model = round_.declared["wait"], declared["model"]
     return weeks.life(round_.declared["round"], args.life), declared
+
+
+def end_the_life(signum, frame):
+    """Asked to stop, once: what cleans up after that isn't stopped."""
+    weeks_run.no_more_stops()
+    end_the_soak(signum, frame)
 
 
 def weeks_over(record, secret):
@@ -600,22 +614,22 @@ def cmd_weeks(args):
     life, arm = weeks_begin(args, {"harness": "hatchling", "print": weeks_round.print_of(args.release)})
     plays = arm.get("plays")
     args.hosted, args.endpoint = (None, arm["via"]) if "://" in (arm["via"] or "") else (arm["via"], None)
-    limit = None if plays else spend_limit(args)
     standin = control = api = player = None
     if plays:
         standin, player = StandIn(0), weeks.Player(life, plays)
-        args.endpoint = f"http://127.0.0.1:{standin.port}/v1"
-    log = open(args.file + ".install.log", "w", encoding="utf-8")
+        args.endpoint = f"http://localhost:{standin.port}/v1"
+    log = open(f"{args.file}.{args.arm}-{args.life}.install.log", "a", encoding="utf-8")
     try:
         with weeks_round.living(args.file, args.arm, args.life) as record:
             control = Install(args.release, model_endpoint=args.endpoint, model=args.model, hosted=args.hosted,
-                              verified=args.verified, ollama_context=args.ollama_context, log=log)
+                              verified=arm["verified"], ollama_context=arm["ollama_context"], log=log)
             api = Api(control.state_dir)
-            if limit is not None:
-                api.limit_spend(limit)
+            if arm["spend_limit"] is not None:
+                api.limit_spend(arm["spend_limit"])
             record["version"] = control.version()
             weeks_run.play(weeks_run.Hatchling(api, control, args.wait, standin), life, record, player, say)
     finally:
+        weeks_run.no_more_stops()
         if api:
             api.close()
         if control:
@@ -634,8 +648,6 @@ def cmd_weeks(args):
 
 def cmd_weeks_rival(args):
     import shlex
-    if not 0 < args.spend_limit <= 100:
-        raise SystemExit("--spend-limit is the most this life may cost, in dollars, more than 0 and at most 100")
     try:
         user = signed_in.account(args.as_user) if args.as_user else None
     except (ValueError, ImportError) as error:
@@ -643,8 +655,8 @@ def cmd_weeks_rival(args):
     if signed_in.handing(user) and (reach := signed_in.host_reach() + signed_in.shared_places()):
         raise SystemExit("--as-user: run it where the account can reach none of these: " + "; ".join(reach[:10]))
     cc = weeks_run.OwnTools(shlex.split(args.claude), None, user=user)
-    life, _ = weeks_begin(args, {"harness": "claude-code", "print": cc.version(), "via": "subscription" if user else "key"})
-    cc.model, cc.wait, cc.allowed, cc.left = args.model, args.wait, args.wait, args.spend_limit
+    life, arm = weeks_begin(args, {"harness": "claude-code", "print": cc.version(), "via": "subscription" if user else "key"})
+    cc.model, cc.wait, cc.allowed, cc.left = args.model, args.wait, args.wait, arm["spend_limit"] / 1_000_000
     secret = None if user else os.environ.get(rival.KEY)
     with weeks_round.living(args.file, args.arm, args.life, secret) as record:
         weeks_run.play(weeks_run.ClaudeCode(cc), life, record, None, say)
@@ -663,24 +675,17 @@ def cmd_weeks_show(args):
     return 0
 
 
-def weeks_read(paths):
-    texts = []
-    for path in paths:
-        with open(path, encoding="utf-8") as file:
-            texts.append(file.read())
-    return texts
+def weeks_part(args):
+    return "half" if args.half else "third" if args.third else "all"
 
 
 def cmd_weeks_sheet(args):
     round_ = weeks_round.Round(args.file)
     round_.same_code()
-    lines, only = weeks_round.lines_of(round_, "half" if args.half else "all"), None
-    if args.differ:
-        one, two = (weeks_round.reading(text, lines)[0] for text in weeks_read(args.differ))
-        only = weeks_round.differing(one, two)
-        if not only:
-            say("the two readings don't differ: no third is needed")
-            return 0
+    lines, only, _ = weeks_round.readings(round_, weeks_part(args))
+    if only == set():
+        say("the two readings don't differ: no third is needed")
+        return 0
     text, digest = weeks_round.sheet(lines, only)
     with open(args.out, "x", encoding="utf-8", newline="\n") as out:
         out.write(text)
@@ -688,18 +693,23 @@ def cmd_weeks_sheet(args):
     return 0
 
 
+def cmd_weeks_read(args):
+    with open(args.reading, encoding="utf-8") as file:
+        text = file.read()
+    say(weeks_round.give(weeks_round.Round(args.file), weeks_part(args), text))
+    return 0
+
+
 def cmd_weeks_half(args):
-    said = weeks_round.halfway(weeks_round.Round(args.file), weeks_read(args.readings))
+    said = weeks_round.halfway(weeks_round.Round(args.file))
     weeks_round.add(args.file, {"line": "half", "said": said})
     say(said)
     return 0
 
 
 def cmd_weeks_compare(args):
-    if len(args.readings) not in (2, 3):
-        raise SystemExit("two readings, and a third of the lines those differ on")
     round_ = weeks_round.Round(args.file)
-    sys.stdout.write(weeks_round.report(round_, weeks_round.compare(round_, weeks_read(args.readings))))
+    sys.stdout.write(weeks_round.report(round_, weeks_round.compare(round_)))
     return 0
 
 
@@ -849,26 +859,26 @@ def main(argv=None):
     said.add_argument("--claude-model", help="the same model, as Claude Code names it")
     said.add_argument("--claude-via", choices=["key", "subscription"], default="subscription")
     said.add_argument("--wait", type=int, default=WAIT, help="seconds a message's run may take, on both sides")
+    said.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most one life of a side may cost; a paid model needs it")
+    said.add_argument("--verified", action="store_true", help="check the releases' attestations as they install")
+    said.add_argument("--ollama-context", type=int)
     said.set_defaults(func=weeks_checked(cmd_weeks_declare))
 
     def a_life(p):
         p.add_argument("file", help="the round's file")
         p.add_argument("--arm", required=True)
         p.add_argument("--life", type=int, required=True, help="which life of the round, from 1")
+        p.add_argument("--again", action="store_true", help="it began and never ended, and nothing lives it any more")
 
     lived = sub.add_parser("weeks", help="one life of a round: five weeks of one owner's talk on a throwaway install, then questions")
     a_life(lived)
     lived.add_argument("--release", required=True, help="the release's folder the arm was declared with")
-    lived.add_argument("--spend-limit", type=float, metavar="DOLLARS", help="the most a paid model may cost")
-    lived.add_argument("--verified", action="store_true", help="check the release's attestations as it installs")
-    lived.add_argument("--ollama-context", type=int)
-    lived.set_defaults(func=weeks_checked(cmd_weeks), state=None)
+    lived.set_defaults(func=weeks_checked(cmd_weeks))
 
     theirs = sub.add_parser("weeks-rival", help="the same life with Claude Code as a new user has it (paid for)")
     a_life(theirs)
     theirs.add_argument("--claude", default="claude")
     theirs.add_argument("--as-user", help="the account Claude Code is signed in as, to run on its subscription")
-    theirs.add_argument("--spend-limit", type=float, required=True, metavar="DOLLARS")
     theirs.set_defaults(func=weeks_checked(cmd_weeks_rival))
 
     shown = sub.add_parser("weeks-show", help="print a life as it's told and asked")
@@ -876,21 +886,29 @@ def main(argv=None):
     shown.add_argument("--life", type=int, required=True)
     shown.set_defaults(func=cmd_weeks_show)
 
+    def a_part(p):
+        which = p.add_mutually_exclusive_group()
+        which.add_argument("--half", action="store_true", help="the first half's answers, for the look halfway")
+        which.add_argument("--third", action="store_true", help="the lines the two readings that count differ on")
+
     given = sub.add_parser("weeks-sheet", help="write what a reader judges: every answer, not saying whose it is")
     given.add_argument("file", help="the round's file")
     given.add_argument("--out", required=True)
-    given.add_argument("--half", action="store_true", help="the first half's answers, for the look halfway")
-    given.add_argument("--differ", nargs=2, metavar="READING", help="only the lines these two readings differ on, for a third reader")
+    a_part(given)
     given.set_defaults(func=weeks_checked(cmd_weeks_sheet))
+
+    read = sub.add_parser("weeks-read", help="put a reader's reading into the round's file, whether it counts or not")
+    read.add_argument("file", help="the round's file")
+    read.add_argument("reading", metavar="READING")
+    a_part(read)
+    read.set_defaults(func=weeks_checked(cmd_weeks_read))
 
     look = sub.add_parser("weeks-half", help="the one look at the first half: go on, or stop as not shown")
     look.add_argument("file", help="the round's file")
-    look.add_argument("readings", nargs=2, metavar="READING")
     look.set_defaults(func=weeks_checked(cmd_weeks_half))
 
     judged = sub.add_parser("weeks-compare", help="whether one side of a round is better than the other, by the rule")
     judged.add_argument("file", help="the round's file")
-    judged.add_argument("readings", nargs="+", metavar="READING")
     judged.set_defaults(func=weeks_checked(cmd_weeks_compare))
 
     beside = sub.add_parser("versus", help="a head-to-head's results beside Hatchling's results files")
