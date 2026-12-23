@@ -358,6 +358,111 @@ mod tests {
         assert_eq!(LOCAL_HOST, "localhost");
     }
 
+    /// What `packaging/local-model-address.sh` writes down for `given`, the
+    /// address and its `host:port`: none when it refuses it.
+    fn installed(given: &str) -> Option<(String, String)> {
+        let script = include_str!("../../../packaging/local-model-address.sh");
+        let run = format!(
+            "set -eu\nfail() {{ exit 1; }}\nsay() {{ :; }}\n{script}\nENDPOINT=$1\nlocal_model_address\nprintf '%s %s' \"$ENDPOINT\" \"$HOSTPORT\""
+        );
+        let answer = std::process::Command::new("sh")
+            .args(["-c", &run, "sh", given])
+            .output()
+            .unwrap();
+        let written = String::from_utf8(answer.stdout).unwrap();
+        let (endpoint, hostport) = written.split_once(' ')?;
+        answer
+            .status
+            .success()
+            .then(|| (endpoint.to_owned(), hostport.to_owned()))
+    }
+
+    /// What it says of an address it writes by another name is left to the
+    /// installer, which says it only where it writes the address: not over a
+    /// configuration it keeps.
+    #[test]
+    fn the_installer_is_told_of_another_name_and_nothing_is_said() {
+        let script = include_str!("../../../packaging/local-model-address.sh");
+        let run = format!(
+            "set -eu\nfail() {{ exit 1; }}\nsay() {{ echo said; }}\n{script}\nENDPOINT=$1\nlocal_model_address\nprintf '%s' \"$RENAMED\""
+        );
+        let left = |given: &str| {
+            let answer = std::process::Command::new("sh")
+                .args(["-c", &run, "sh", given])
+                .output()
+                .unwrap();
+            assert!(answer.status.success(), "{given}");
+            String::from_utf8(answer.stdout).unwrap()
+        };
+        assert_eq!(left("http://localhost:11434/v1"), "");
+        assert_eq!(
+            left("http://127.0.0.1:11434/v1"),
+            "http://127.0.0.1:11434/v1 is taken as http://localhost:11434/v1: the same server, by the name Hatchling uses for this machine"
+        );
+    }
+
+    /// The installer writes down only an address a run can use (#1422): one
+    /// this parser takes as local, at the `host:port` egress is given.
+    #[test]
+    fn the_installer_writes_down_only_an_address_a_run_takes() {
+        for (given, endpoint, hostport) in [
+            (
+                "http://localhost:11434/v1",
+                "http://localhost:11434/v1",
+                "localhost:11434",
+            ),
+            (
+                "http://127.0.0.1:11434/v1",
+                "http://localhost:11434/v1",
+                "localhost:11434",
+            ),
+            (
+                "http://127.0.0.1:65535",
+                "http://localhost:65535",
+                "localhost:65535",
+            ),
+            (
+                "http://127.0.0.1:1/127.0.0.1:2/v1",
+                "http://localhost:1/127.0.0.1:2/v1",
+                "localhost:1",
+            ),
+        ] {
+            let written = installed(given).unwrap();
+            assert_eq!(
+                (written.0.as_str(), written.1.as_str()),
+                (endpoint, hostport)
+            );
+            let taken = Endpoint::parse(endpoint).unwrap();
+            assert!(taken.is_local(), "{given}");
+            assert_eq!(taken.destination(), hostport, "{given}");
+        }
+        for given in [
+            "",
+            "localhost:11434/v1",
+            "https://localhost:11434/v1",
+            "http://localhost/v1",
+            "http://localhost:/v1",
+            "http://localhost:0/v1",
+            "http://localhost:011434/v1",
+            "http://localhost:65536/v1",
+            "http://localhost:99999999999999999999/v1",
+            "http://localhost:1x/v1",
+            "http://localhost:1:2/v1",
+            "http://localhost:11434?x=1",
+            "http://localhost:11434/v1?x=1",
+            "http://localhost:11434/v1#x",
+            "http://localhost:11434/v 1",
+            "http://localhost:11434@models.example.com/v1",
+            "http://localhost.example.com:11434/v1",
+            "http://127.0.0.1.example.com:11434/v1",
+            "http://127.0.0.2:11434/v1",
+            "http://[::1]:11434/v1",
+            "http://models.example.com/v1",
+        ] {
+            assert_eq!(installed(given), None, "{given}");
+        }
+    }
+
     #[test]
     fn plain_http_anywhere_but_localhost_is_refused() {
         for input in [

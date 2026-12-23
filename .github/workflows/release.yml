@@ -49,6 +49,7 @@ on:
       - installer/windows/**
       - packaging/install-room-image.sh
       - scripts/install.sh
+      - packaging/local-model-address.sh
       - scripts/ci-apt-update.sh
       - scripts/release-*
       - scripts/in-build-root.sh

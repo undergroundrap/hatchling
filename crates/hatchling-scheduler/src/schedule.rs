@@ -623,20 +623,60 @@ pub fn validate_space_task(
     Ok(schedule)
 }
 
+/// The grants something was stored with, as they're named now.
+///
+/// Settings from before #1422 could name a server on this machine as
+/// `127.0.0.1`, and what was stored then kept the name; they've been
+/// written as `localhost` since. So an egress grant for `127.0.0.1` reads
+/// as the one for `localhost`, at the same port, when that's the one in
+/// `held`: the same server, which the same owner granted. A grant that's
+/// held as it was stored, or neither way, stays as it is.
+///
+/// Every reader of stored grants reads them through this. A request made
+/// now never does: what it names is checked as it's written.
+#[must_use]
+pub fn stored_grants(
+    stored: &[ScheduleGrant],
+    held: &BTreeSet<ScheduleGrant>,
+) -> Vec<ScheduleGrant> {
+    let mut read: Vec<ScheduleGrant> = Vec::with_capacity(stored.len());
+    for grant in stored {
+        let named = on_this_machine(grant)
+            .filter(|named| held.contains(named) && !held.contains(grant))
+            .unwrap_or_else(|| grant.clone());
+        // Stored by both names, it's one grant.
+        if named == *grant || !(stored.contains(&named) || read.contains(&named)) {
+            read.push(named);
+        }
+    }
+    read
+}
+
+/// The grant for `localhost` that `grant`, one for `127.0.0.1`, is now:
+/// none for any other.
+fn on_this_machine(grant: &ScheduleGrant) -> Option<ScheduleGrant> {
+    let ScheduleGrant::Egress { destination } = grant else {
+        return None;
+    };
+    let port = destination.strip_prefix("127.0.0.1:")?;
+    Some(ScheduleGrant::Egress {
+        destination: format!("localhost:{port}"),
+    })
+}
+
 /// A run's grants at fire time: the schedule's grants the creator still
 /// holds, and the ones since revoked.
 ///
 /// This is the fire-time half of subset-closure. A grant revoked after
 /// the schedule was created is not the run's to use, however the
-/// schedule was stored.
+/// schedule was stored. They're read as [`stored_grants`] says.
 #[must_use]
 pub fn effective_grants(
     grants: &[ScheduleGrant],
     held: &BTreeSet<ScheduleGrant>,
 ) -> (Vec<ScheduleGrant>, Vec<ScheduleGrant>) {
-    grants
-        .iter()
-        .cloned()
+    stored_grants(grants, held)
+        .into_iter()
         .partition(|grant| held.contains(grant))
 }
 
@@ -1027,6 +1067,79 @@ mod tests {
         let (kept, revoked) = effective_grants(&grants, &after_revocation);
         assert_eq!(kept, [send("local")]);
         assert_eq!(revoked, [egress("api.example.com:443")]);
+    }
+
+    /// A grant stored while the settings named this machine as `127.0.0.1`
+    /// is the one for `localhost` they name since (#1422), once, and only
+    /// when that's held.
+    #[test]
+    fn a_grant_stored_by_number_is_the_one_held_by_name() {
+        let (number, name) = (egress("127.0.0.1:8080"), egress("localhost:8080"));
+        let held = BTreeSet::from([send("local"), name.clone()]);
+        let stored = [send("local"), number.clone()];
+        let read = stored_grants(&stored, &held);
+        assert_eq!(read, [send("local"), name.clone()]);
+        assert_eq!(effective_grants(&stored, &held), (read, Vec::new()));
+        for both in [
+            [number.clone(), name.clone()],
+            [name.clone(), number.clone()],
+            [number.clone(), number.clone()],
+        ] {
+            assert_eq!(
+                stored_grants(&both, &held),
+                std::slice::from_ref(&name),
+                "{both:?}"
+            );
+        }
+        // Settings not written again yet hold it by number: it stays so.
+        let before = BTreeSet::from([number.clone()]);
+        assert_eq!(
+            stored_grants(&stored, &before),
+            [send("local"), number.clone()]
+        );
+        assert_eq!(
+            effective_grants(std::slice::from_ref(&name), &before).1,
+            [name],
+            "never the other way"
+        );
+        // Neither way held, or another port or host: withheld, as it was.
+        for other in [
+            number,
+            egress("127.0.0.1:80801"),
+            egress("127.0.0.11:8080"),
+            egress("a.127.0.0.1:8080"),
+        ] {
+            let held = BTreeSet::from([egress("localhost:80")]);
+            let stored = [other];
+            assert_eq!(stored_grants(&stored, &held), stored);
+            assert_eq!(
+                effective_grants(&stored, &held),
+                (Vec::new(), stored.to_vec())
+            );
+        }
+    }
+
+    /// Asked for now, `127.0.0.1` is a server nobody holds a grant for: only
+    /// a stored grant is read as `localhost`.
+    #[test]
+    fn a_grant_asked_for_now_by_number_is_refused() {
+        let held = BTreeSet::from([send("local"), egress("localhost:8080")]);
+        let ask = |destination: &str| {
+            validate(
+                String::from("sch-1"),
+                cron("0 9 * * *", Some("UTC")),
+                String::from("t"),
+                vec![send("local"), egress(destination)],
+                String::from("local"),
+                &held,
+                now(),
+            )
+        };
+        assert_eq!(
+            ask("127.0.0.1:8080").err(),
+            Some(ScheduleRefusal::ExceedsGrants)
+        );
+        assert!(ask("localhost:8080").is_ok());
     }
 
     fn followup(

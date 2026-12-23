@@ -51,7 +51,7 @@ use hatchling_core::{
     SpaceRefusal, SpaceResult, SyncChange, SyncItem,
 };
 use hatchling_memory::SessionId;
-use hatchling_scheduler::Timestamp;
+use hatchling_scheduler::{Timestamp, stored_grants};
 use hatchling_space::{
     Admissions, DeviceRecord, PAGE_BYTES, PeerPin, Principal, SessionPin, SpaceRecord, SpaceTask,
     check_key, check_push, check_value, overwritten, page, served_headers,
@@ -657,10 +657,14 @@ impl Spaces<'_> {
         })
     }
 
-    /// The space `id`, if the session's principal may use it.
+    /// The space `id`, if the session's principal may use it, its grants
+    /// read as [`stored_grants`] says.
     fn member_space(&self, id: &str) -> Result<SpaceRecord, SpaceResult> {
         match self.store.get(id) {
-            Ok(Some(record)) if record.admits(&self.session.principal) => Ok(record),
+            Ok(Some(mut record)) if record.admits(&self.session.principal) => {
+                record.grants = stored_grants(&record.grants, &held_grants(self.config));
+                Ok(record)
+            }
             Ok(_) => Err(refused(SpaceRefusal::NoSuchSpace)),
             Err(error) => Err(store_failed(&error, "reading a space")),
         }
@@ -799,11 +803,12 @@ impl Spaces<'_> {
         if !record.has_task(task) {
             return Err(refused(SpaceRefusal::NoSuchTask));
         }
-        let task = match self.store.get_task(task) {
+        let mut task = match self.store.get_task(task) {
             Ok(Some(task)) => task,
             Ok(None) => return Err(refused(SpaceRefusal::NoSuchTask)),
             Err(error) => return Err(store_failed(&error, "reading a task")),
         };
+        task.grants = stored_grants(&task.grants, &record.grant_set());
         let schedule = record
             .schedule_task(&task, Self::mint(SCHEDULE_ID_PREFIX)?, self.now)
             .map_err(refused)?;
@@ -1000,6 +1005,85 @@ mod tests {
             ),
             (64, "spc-", "adm-", "tsk-", "space-index")
         );
+    }
+
+    /// A member of a space is let in, and anyone else is told it doesn't
+    /// exist: another uid, a run of another space's task, a device never
+    /// paired into it. So is one asking for a space that isn't there.
+    #[test]
+    fn only_a_member_is_let_into_a_space() {
+        let base = std::env::temp_dir().join(format!(
+            "hatchling-test-space-members-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let config = Config::parse(|name: &str| {
+            let at = |of: &str| Some(base.join(of).display().to_string());
+            match name {
+                "HATCHLING_BROKER_SOCKET" => at("sock/broker.sock"),
+                "HATCHLING_AGENT_UID" => Some(String::from("1000")),
+                "HATCHLING_VAULT_DIR" => at("vault"),
+                "HATCHLING_SPACE_DIR" => at("spaces"),
+                _ => None,
+            }
+        })
+        .unwrap();
+        let key = MasterKey::generate().unwrap();
+        let ask = |principal: &Principal, op: SpaceOp| {
+            let session = SpaceSession {
+                principal: principal.clone(),
+                pin: SessionPin {
+                    session: String::from("members"),
+                    peer: PeerPin { uid: 1000, pid: 7 },
+                },
+            };
+            handle_space_op(&config, &key, &session, &op, Timestamp::now())
+        };
+        let owner = Principal::Agent { uid: 1000 };
+        let made = |name: &str| {
+            let create = SpaceOp::Create {
+                name: String::from(name),
+                grants: Vec::new(),
+            };
+            let SpaceResult::Created { space } = ask(&owner, create) else {
+                unreachable!("the space wasn't made");
+            };
+            space
+        };
+        let (space, other) = (made("this"), made("other"));
+        let join = |principal: &Principal, space: &str| {
+            let space = String::from(space);
+            ask(principal, SpaceOp::Join { space })
+        };
+        let run_of = |space: &str| Principal::TaskRun {
+            space: String::from(space),
+        };
+        let let_in = |asks: &Principal| {
+            let done = join(asks, &space);
+            matches!(done, SpaceResult::Admitted { .. })
+        };
+        assert!(let_in(&owner), "the owner isn't let in");
+        assert!(let_in(&run_of(&space)), "its own run isn't let in");
+        let not_told =
+            |asks: &Principal, space: &str| join(asks, space) == refused(SpaceRefusal::NoSuchSpace);
+        let another = Principal::Agent { uid: 1001 };
+        assert!(not_told(&another, &space), "another user is told of it");
+        let theirs = run_of(&other);
+        assert!(
+            not_told(&theirs, &space),
+            "another space's run is told of it"
+        );
+        let device = Principal::Device {
+            id: String::from("dev-1"),
+        };
+        assert!(
+            not_told(&device, &space),
+            "a device never paired in is told"
+        );
+        let nowhere = "spc-0123456789abcdef0123456789abcdef";
+        assert!(not_told(&owner, nowhere), "a space that isn't there is");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
