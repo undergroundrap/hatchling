@@ -48,6 +48,26 @@ LEFT = """async () => {
     corner.remove();
     return left;
 }"""
+# Asks `change` of the page, draws it again if `again`, and holds the slide that starts, for the test to move it on by hand: how
+# many widths it's seen at isn't left to how fast the page is.
+HOLD = """async ([change, again]) => {
+    (0, eval)(`(${change})`)();
+    if (again)
+        window.__app.render();
+    const app = document.querySelector('#app');
+    for (const until = performance.now() + 5000; performance.now() < until; await new Promise(requestAnimationFrame)) {
+        window.__slide = app.getAnimations().find(one => one.transitionProperty === 'width');
+        if (window.__slide)
+            return window.__slide.pause();
+    }
+    throw new Error('nothing slides');
+}"""
+# A part of that slide, and how far the chat is from its end in the very frame it's painted so.
+SLIDE = f"""part => {{
+    const {{ __slide: slide }} = window;
+    part < 1 ? slide.currentTime = part * slide.effect.getTiming().duration : slide.finish();
+    return ({LEFT})();
+}}"""
 # Asks `change` of a page that's behind: after each frame it's busy for as long as two, and then laid out before the next. Says
 # how far the chat was from its end at most, in the frames that were painted and as read between them, and how wide it was.
 BEHIND = """async change => {
@@ -579,18 +599,22 @@ class CallTests(unittest.TestCase):
             # The note takes some of the chat's room, and a document some of its width: neither is the owner scrolling up.
             wide = None if not slides else self.page.locator('.chat-scroll').evaluate('node => node.clientWidth')
             for change in ([] if slides else [note]) + [DOCUMENT.replace('true', 'false'), '() => window.__app.dock.close()']:
-                self.page.evaluate(change, *(['on'] if change == note else []))
-                if drawn_again:
-                    self.page.evaluate('() => window.__app.render()')
+                if slides:
+                    self.page.evaluate(HOLD, [change, drawn_again])
+                else:
+                    self.page.evaluate(change, *(['on'] if change == note else []))
+                    if drawn_again:
+                        self.page.evaluate('() => window.__app.render()')
                 # The chat is wrapped anew at once, or a little at a time.
                 widths = set()
-                for _ in range(9 if slides else 1):
-                    self.page.wait_for_timeout(50)
+                for step in range(9 if slides else 1):
+                    if not slides:
+                        self.page.wait_for_timeout(50)
+                    self.assertLessEqual(self.page.evaluate(SLIDE, step / 8) if slides else self.page.evaluate(LEFT), 1, (width, change))
                     widths.add(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'))
-                    self.assertLessEqual(self.page.evaluate(LEFT), 1, (width, change))
                 wide = wide or max(widths)
                 if slides:
-                    self.assertGreater(len(widths), 2, 'nothing slid')
+                    self.assertGreater(len(widths), 6, 'nothing slid')
             self.assertEqual(self.page.locator('.chat-scroll').evaluate('node => node.clientWidth'), wide)
             self.page.evaluate(SAY, 'And the answer.')
             self.assertLessEqual(self.page.evaluate(LEFT), 1, width)
