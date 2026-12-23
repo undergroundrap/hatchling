@@ -117,7 +117,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [073](workorder-073-what-changed-after-the-last-run.md) | An answer's line says what changed after the last command | yes | IN-PROGRESS |
 | [074](workorder-074-tests-that-can-fail.md) | The agent sees its tests fail before it trusts them | no | IN-PROGRESS |
 | [075](workorder-075-name-and-soul.md) | The agent's name and SOUL, given to every run | yes | QUEUED |
-| [076](workorder-076-change-a-schedule.md) | Change a schedule, in place, from the app | yes | IN-PROGRESS |
+| [076](workorder-076-change-a-schedule.md) | Change a schedule, in place, from the app | yes | CLOSED |
 
 ## Candidates
 
