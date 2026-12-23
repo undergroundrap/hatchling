@@ -5807,7 +5807,7 @@ mod tests {
     /// A page of a blocked site is never given, by the site the page itself
     /// is on, whatever the visit is and however the browser got it. One whose
     /// site can't be read isn't, once a site the browser was ever allowed is
-    /// blocked.
+    /// blocked, nor is a page elsewhere that a visit to a blocked site led to.
     #[test]
     fn a_page_of_a_blocked_site_isnt_given_by_its_own_site() {
         let scratch = crate::api_auth::tests::scratch("browser-block-address");
@@ -5851,6 +5851,13 @@ mod tests {
         for says in ["null", "http://a.example", "https://10.0.0.1", ""] {
             given("https://a.example/x", Some(says), false);
         }
+        browser.visit = Some(String::from("news.example:443"));
+        showing(&fake, "https://a.example/x", "where the visit led");
+        *fake.says_on.lock().unwrap() = None;
+        let page = browser.command(&BrowserCommand::Snapshot);
+        assert!(shows_a_page(&page), "{page:?}");
+        let given = browser.unless_let_go(&config, &keys, page);
+        assert_eq!(given, blocked_answer(), "the visit's site is blocked");
     }
 
     /// Blocked as its page opens, the page isn't given, and the browser on it
@@ -6464,6 +6471,47 @@ mod tests {
         let answer = owner_approves(&config, &keys, &web, ask);
         assert_eq!(answer, Some(blocked_answer()), "nor asked now");
         assert!(!state("t-act", State::Pending));
+    }
+
+    /// A yes that stands as its site is blocked isn't used: the block is
+    /// written before it takes the unused ones back, and one can be given, or
+    /// be on its way to the session, in between. The agent hears of the block.
+    #[test]
+    fn a_yes_that_comes_with_a_block_isnt_used() {
+        let (mut config, scratch, keys, _) = profiled("block-late-yes", &["a.example:443"], vec![]);
+        config.web.grants = scratch.0.join("sites");
+        let fake = Fake::default();
+        page_with(&fake, "https://a.example/", &[(1, "button", "Buy")]);
+        let (mut web, mut browser) = session_under(&config, "t", &fake);
+        let goes = open("https://a.example/");
+        as_owner_allows(&config, &keys, &mut web, &mut browser, &goes);
+        let buy = || browser.act_ask("p", 1, &PageAction::Click).unwrap();
+        let board = crate::approval_board::board(&config);
+        let says_yes = || {
+            let now = hatchling_scheduler::Timestamp::now().as_second();
+            let card = board.propose_signed(buy(), "t", now).unwrap();
+            board
+                .decide(
+                    &card.id,
+                    card.revision,
+                    &card.digest,
+                    Decision::Approve,
+                    now,
+                )
+                .unwrap();
+            card.id
+        };
+        let state = |id: &str| board.approvals().get(id).map(|request| request.state);
+        let used = says_yes();
+        assert_eq!(owner_approves(&config, &keys, &web, buy()), None);
+        assert_eq!(state(&used), Some(State::Succeeded));
+        crate::site_blocks::tests::blocks(&config, &keys, "https://a.example");
+        let late = says_yes();
+        assert_eq!(
+            owner_approves(&config, &keys, &web, buy()),
+            Some(blocked_answer())
+        );
+        assert_eq!(state(&late), Some(State::Approved), "not used");
     }
 
     fn allow(site: &str) -> BrowserOp {
