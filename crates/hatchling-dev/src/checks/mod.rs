@@ -14,6 +14,7 @@ pub mod driver;
 pub mod mutant_cache;
 pub mod mutants;
 pub mod pins;
+pub mod ports;
 pub mod preflight;
 pub mod protocol_schema;
 pub mod retries;
@@ -134,6 +135,7 @@ mod tests {
             ("space_surface", space_surface::run(&root).unwrap()),
             ("workflows", workflows::run(&root).unwrap()),
             ("retries", retries::run(&root).unwrap()),
+            ("ports", ports::run(&root).unwrap()),
             ("security_page", security_page::run(&root, false).unwrap()),
         ] {
             assert!(

@@ -327,6 +327,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::MAX_RESPONSE_BYTES;
+    use crate::local::tests::held_dead;
 
     /// A forward no cut comes for.
     fn forward(
@@ -966,10 +967,7 @@ pub(crate) mod tests {
         let (addr, head) = serve(&pki, b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), Ending::Notify);
         // The destination names the live server, but its pin is a port
         // nothing listens on: the proxy never looks the name up again.
-        let closed = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let (_held, closed) = held_dead();
         let destination = format!("localhost:{}", addr.port());
         assert!(matches!(
             forward(&trusting(&pki), &[closed], &get(&destination), None),
@@ -991,10 +989,7 @@ pub(crate) mod tests {
     #[test]
     fn a_destination_that_names_no_server_is_refused_before_connecting() {
         let client = TlsClient::bundled().unwrap();
-        let nowhere = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        let (_held, nowhere) = held_dead();
         for destination in ["no-port", "[::1]:443"] {
             assert!(
                 matches!(

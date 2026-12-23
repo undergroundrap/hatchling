@@ -71,7 +71,7 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a connection with a call on may send nothing. A page in a call
 /// sends sound about ten times a second.
-const CALL_SILENT: Duration = Duration::from_secs(10);
+pub(crate) const CALL_SILENT: Duration = Duration::from_secs(10);
 
 /// How long a write may block on a slow caller before the connection
 /// ends.
@@ -487,7 +487,7 @@ fn answer<'a>(
         if on_call != replies.calling.is_on() {
             on_call = !on_call;
             stream
-                .set_read_timeout(on_call.then_some(CALL_SILENT))
+                .set_read_timeout(on_call.then_some(ops.call_silent()))
                 .map_err(|source| Error::SessionIo { source })?;
         }
         let Some(frame) = next_frame(stream)? else {
@@ -1063,14 +1063,19 @@ mod tests {
         let calls = crate::call_ops::Calls::that_start();
         let ops =
             Ops::new(&config, &key, &skills, Some(&hub), Arc::clone(api.bus())).calling_on(calls);
+        assert_eq!(ops.call_silent(), Duration::from_secs(10));
+        // The same wait, made short: a second is ample between two frames here.
+        let silent = Duration::from_secs(1);
+        let ops = ops.calls_silent_for(silent);
         let start = || UiAction::StartCall {
             chat_id: String::from("local"),
             voice: None,
         };
         session(&api, &ops, |client| {
-            client.set_read_timeout(Some(CALL_SILENT * 3)).unwrap();
+            client.set_read_timeout(Some(PATIENCE)).unwrap();
             write(client, &hello(None));
             read(client);
+            let began = Instant::now();
             write(client, &action("start", start()));
             assert!(matches!(
                 read(client),
@@ -1079,9 +1084,8 @@ mod tests {
                     ..
                 }
             ));
-            let began = Instant::now();
             assert!(matches!(read_frame_or_eof(client), Ok(None)));
-            assert!(began.elapsed() >= CALL_SILENT / 2, "{:?}", began.elapsed());
+            assert!(began.elapsed() >= silent / 2, "{:?}", began.elapsed());
         });
         let written = std::fs::read_to_string(&log).unwrap();
         assert_eq!(written.matches("\"called\"").count(), 1, "{written}");
@@ -1100,7 +1104,7 @@ mod tests {
             read(client);
             read(client);
             // Longer than a call may be silent.
-            std::thread::sleep(CALL_SILENT + Duration::from_secs(2));
+            std::thread::sleep(silent + Duration::from_millis(500));
             write(client, &action("more", UiAction::ListInbox {}));
             assert!(matches!(read(client), UiResponse::ActionResult { .. }));
         });
