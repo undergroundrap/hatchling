@@ -691,6 +691,12 @@ impl Parts {
         }
     }
 
+    /// The word at `at`, unless it's a method's or a field's name: `or` of
+    /// `a or b`, and not that of `a.or(b)`.
+    fn operator(&self, at: usize) -> Option<&str> {
+        self.word(at).filter(|_| !self.after(at, '.'))
+    }
+
     fn sign(&self, at: usize, sign: char) -> bool {
         self.0.get(at) == Some(&Part::Sign(sign))
     }
@@ -744,14 +750,12 @@ impl Parts {
     /// call's `(` is next. A comparison has none.
     fn types_end(&self, at: usize) -> Option<usize> {
         let mut depth = 0_usize;
-        for place in at..at + TYPES {
+        for place in (at..).take(TYPES) {
             match self.0.get(place)? {
                 Part::Sign('<') => depth += 1,
                 // Not the one of `=>`.
                 Part::Sign('>') if !self.after(place, '=') => depth -= 1,
-                Part::Sign('&' | '|') if self.0.get(place) == self.0.get(place + 1) => {
-                    return None;
-                }
+                Part::Sign(sign @ ('&' | '|')) if self.after(place, *sign) => return None,
                 Part::Sign('!' | '+' | '-' | '*' | '/' | '%' | '#' | '@') => return None,
                 Part::Word(_) | Part::Value(_) | Part::Sign(_) | Part::End => {}
             }
@@ -847,7 +851,7 @@ impl Parts {
         match language {
             Language::Rust => {
                 while self.sign(start, '#') && self.sign(start + 1, '[') {
-                    start = self.closes(start + 1).unwrap_or(start + 2);
+                    start = self.closes(start + 1).unwrap_or(self.0.len());
                 }
             }
             Language::Python if matches!(self.before(at), None | Some(Part::End)) => {
@@ -872,7 +876,7 @@ impl Parts {
         match language {
             Language::Rust => {
                 if self.word(at) == Some("mod") && self.sign(at + 2, '{') {
-                    return Some((self.text(at + 1..at + 2), self.closes(at + 2)?, false));
+                    return Some((self.text(at..at + 2), self.closes(at + 2)?, false));
                 }
                 while self.word(start) != Some("fn") {
                     // `pub(crate) async`, after its attributes.
@@ -1014,7 +1018,6 @@ impl Parts {
             }
             (Language::Python, Some("parametrize")) if self.sign(at + 1, '(') => {
                 let end = self.closes(at + 1)?;
-                let end = end - usize::from(self.after(end, ')'));
                 let table = self.comma(at + 1, end)?;
                 let end = self.comma(table, end).unwrap_or(end);
                 Some(self.table(self.unnamed(table + 1)..end))
@@ -1462,7 +1465,7 @@ impl Parts {
             if depth == own {
                 // One inside a closure or a `!(…)` pins nothing down.
                 equal |= self.equals(at);
-                either |= self.word(at) == Some("or");
+                either |= self.operator(at) == Some("or");
                 either |= self.sign(at, '|') && self.after(at, '|');
             }
             match self.0.get(at) {
@@ -1482,7 +1485,7 @@ impl Parts {
                 }
                 Some(Part::Word(word)) => match word.as_str() {
                     "len" | "length" => sized = true,
-                    "is" if depth == own => {
+                    "is" if depth == own && !self.after(at, '.') => {
                         let other = self.word(at + 1) == Some("not") || self.plain_value(at + 1);
                         equal |= !other;
                     }
@@ -1565,14 +1568,13 @@ fn is_exact(name: &str) -> bool {
 /// Splits code into its parts, without its comments.
 fn split(language: Language, code: &str) -> Vec<Part> {
     let mut parts = Vec::new();
-    // Where the line ends that a mark has no second one on: the next marks
-    // like it on that line have none either.
-    let mut lone = BTreeMap::new();
+    // The signs in this line so far. A mark that has no second one on it is
+    // one of them, and the next marks like it have none either.
+    let mut lone = BTreeSet::new();
     let mut rest = code;
     while let Some(first) = rest.chars().next() {
         let mut length = first.len_utf8();
-        let here = code.len() - rest.len();
-        let known = lone.get(&first).is_some_and(|end| *end > here);
+        let known = lone.contains(&first);
         if let Some(comment) = comment(language, rest) {
             length = comment;
         } else if let Some(end) = (!known).then(|| quoted(language, rest)).flatten() {
@@ -1601,11 +1603,16 @@ fn split(language: Language, code: &str) -> Vec<Part> {
             parts.push(Part::End);
         } else if !first.is_whitespace() {
             parts.push(Part::Sign(first));
-            if matches!(first, '"' | '\'') && language != Language::Rust && !known {
-                lone.insert(first, here + rest.find('\n').unwrap_or(rest.len()));
+            // The mark of Rust's `'a` says nothing of a `'b'` after it.
+            if language != Language::Rust {
+                lone.insert(first);
             }
         }
-        rest = rest.get(length..).unwrap_or_default();
+        let (read, after) = rest.split_at_checked(length).unwrap_or((rest, ""));
+        if read.contains('\n') {
+            lone.clear();
+        }
+        rest = after;
     }
     parts
 }
