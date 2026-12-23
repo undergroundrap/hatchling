@@ -1512,6 +1512,9 @@ fn a_room_is_launched_for_a_job_in_line() {
     let (rig, mut kept) = new_rig(limits());
     let before = ["a", "b", "c", "d"].map(|name| ask_run(&rig.door, name));
     let (_broker, _waiting) = ask_run(&rig.door, "waits");
+    assert_eq!(kept.intake(), Ok(()));
+    assert_eq!(kept.taken(), 4);
+    assert_eq!(in_line(&kept), ["waits"]);
     for (broker, _) in &before {
         gone(broker);
     }
