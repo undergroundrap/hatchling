@@ -197,6 +197,19 @@ mod tests {
         Value::Array(vec![entry.clone(); count])
     }
 
+    /// Only the lists that are cut go on: one that stands deeper is in every
+    /// part whole, so it's kept as it is, once.
+    #[test]
+    fn a_list_that_isnt_cut_isnt_told_twice() {
+        let part = json!({"cut": [1], "within": {"cut": [2], "deeper": {"whole": [3]}}});
+        let mut whole = part.as_object().unwrap().clone();
+        go_on(&mut whole, part.as_object().unwrap().clone(), true);
+        assert_eq!(
+            Value::Object(whole),
+            json!({"cut": [1, 1], "within": {"cut": [2, 2], "deeper": {"whole": [3]}}})
+        );
+    }
+
     /// What one frame just holds is sent whole; one byte more, and an
     /// answer with two entries goes in two parts, while one with a single
     /// entry can't go at all.
