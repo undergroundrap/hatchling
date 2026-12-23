@@ -1770,9 +1770,14 @@ pub fn dispatch_forever<'scope, 'env>(
 /// Waits for `wait`, calling `look` every `every` of it, and as it ends.
 fn between_ticks(wait: Duration, every: Duration, mut look: impl FnMut()) {
     let from = Instant::now();
-    while let Some(left) = wait.checked_sub(from.elapsed()) {
+    loop {
+        // Looked at once more though the last look went past the end.
+        let left = wait.saturating_sub(from.elapsed());
         std::thread::sleep(left.min(every));
         look();
+        if left <= every {
+            return;
+        }
     }
 }
 
@@ -2821,7 +2826,14 @@ mod tests {
         assert!(looks.last().is_some_and(|last| *last >= wait), "{looks:?}");
         let mut none = 0;
         between_ticks(Duration::ZERO, wait, || none += 1);
-        assert!(none < 2);
+        assert_eq!(none, 1);
+        // One that goes past the end isn't the last.
+        let (short, from, mut last) = (Duration::from_millis(20), Instant::now(), Duration::ZERO);
+        between_ticks(short, Duration::from_millis(5), || {
+            last = from.elapsed();
+            std::thread::sleep(Duration::from_millis(30));
+        });
+        assert!(last >= short, "{last:?}");
     }
 
     #[test]

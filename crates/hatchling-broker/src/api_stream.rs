@@ -24,9 +24,24 @@ use hatchling_channel::LocalHub;
 use hatchling_core::subagent::ActivityEvent;
 use hatchling_core::ui::{UiEvent, UiEventBody, activity_state};
 
-/// Most events the bus retains. Past it the oldest are dropped: a client
-/// resuming from before them starts at the oldest still held.
+/// Most events the bus retains. Past it what an app can best do without is
+/// dropped first ([`Kind`]): a client resuming from before what's held
+/// starts at the oldest still held.
 pub const MAX_RETAINED: usize = 4096;
+
+/// Above this many, what has passed goes before anything else (#1409).
+///
+/// A working agent tells two or three steps for each tool it uses, and a
+/// browser its state and a picture for each command. The next one makes the
+/// last one old: with them as good as the rest, some thousand tool calls
+/// pushed the whole chat off the bus.
+pub const PASSING_LEAST: usize = 64;
+
+/// Above this many, activity goes before what was said (#1409).
+///
+/// Each of the app's own requests is a line of the activity log, and the
+/// whole log is read onto the bus when the broker starts.
+pub const ACTIVITY_LEAST: usize = 1024;
 
 /// How often the follower looks for new activity.
 pub const FOLLOW_POLL: Duration = Duration::from_millis(250);
@@ -35,10 +50,125 @@ pub const FOLLOW_POLL: Duration = Duration::from_millis(250);
 #[derive(Debug)]
 struct Retained {
     next: u64,
-    events: VecDeque<UiEvent>,
+    /// Each event, and what it's worth to an app that opens later.
+    events: VecDeque<(Kind, UiEvent)>,
     /// The events that stand for a message held until a client was sent it
     /// (#1354): each one's number here, and what it's held under.
     held: BTreeMap<u64, u64>,
+    /// How many of the events are activity.
+    activity: usize,
+    /// How many of the events have passed.
+    passing: usize,
+    /// The events that say how something is now, by their numbers: the next
+    /// one that says so takes the place, and this one has passed.
+    now: BTreeMap<Now, u64>,
+}
+
+/// What an event is to an app that opens later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// What was so for a moment, and is old: the agent's steps, and how
+    /// something was before a newer event said how it is.
+    Passing,
+    /// A line of the activity log, or of a browser's.
+    Activity,
+    /// What was said, given, asked or decided, and how things are now.
+    Said,
+}
+
+/// What an event says the present state of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Now {
+    /// What the agent is doing.
+    Agent,
+    /// That there's a browser: the first event held of it. An app passes
+    /// over whatever else it's told of a browser it doesn't know.
+    Browser(String),
+    /// How a browser is, once it has been told again.
+    BrowserState(String),
+    /// A browser's page.
+    BrowserPage(String),
+}
+
+impl Retained {
+    /// Holds `event` as the newest.
+    fn hold(&mut self, event: UiEvent) {
+        let now = if matches!(event.body, UiEventBody::AgentStatus { .. }) {
+            Some(Now::Agent)
+        } else if let UiEventBody::BrowserFrame(frame) = &event.body {
+            Some(Now::BrowserPage(frame.session_id.clone()))
+        } else if let UiEventBody::BrowserSession(session) = &event.body {
+            let first = Now::Browser(session.session_id.clone());
+            Some(if self.now.contains_key(&first) {
+                Now::BrowserState(session.session_id.clone())
+            } else {
+                first
+            })
+        } else {
+            None
+        };
+        if let Some(before) = now.and_then(|now| self.now.insert(now, event.seq)) {
+            self.pass(before);
+        }
+        let kind = if matches!(event.body, UiEventBody::AgentStep { .. }) {
+            Kind::Passing
+        } else if matches!(
+            event.body,
+            UiEventBody::Activity { .. } | UiEventBody::BrowserAction(_)
+        ) {
+            Kind::Activity
+        } else {
+            Kind::Said
+        };
+        self.count(kind, usize::saturating_add);
+        self.events.push_back((kind, event));
+    }
+
+    /// The event numbered `seq` is old from now on.
+    fn pass(&mut self, seq: u64) {
+        let at = self.events.partition_point(|(_, event)| event.seq < seq);
+        if let Some((kind, _)) = self.events.get_mut(at) {
+            *kind = Kind::Passing;
+            self.count(Kind::Passing, usize::saturating_add);
+        }
+    }
+
+    /// Counts one more or one fewer of `kind`.
+    fn count(&mut self, kind: Kind, by: fn(usize, usize) -> usize) {
+        match kind {
+            Kind::Passing => self.passing = by(self.passing, 1),
+            Kind::Activity => self.activity = by(self.activity, 1),
+            Kind::Said => {}
+        }
+    }
+
+    /// Lets go of the event at `at`.
+    fn let_go(&mut self, at: usize) {
+        let Some((kind, gone)) = self.events.remove(at) else {
+            return;
+        };
+        self.held.remove(&gone.seq);
+        self.now.retain(|_, seq| *seq != gone.seq);
+        self.count(kind, usize::saturating_sub);
+    }
+
+    /// Drops one event to stay within the bound: the oldest that has passed,
+    /// or the oldest activity, while there's more of it than its least, or
+    /// else the oldest of all. One that stands for a held message goes only
+    /// when there's nothing else.
+    fn drop_one(&mut self) {
+        let first = if self.passing > PASSING_LEAST {
+            Some(Kind::Passing)
+        } else if self.activity > ACTIVITY_LEAST {
+            Some(Kind::Activity)
+        } else {
+            None
+        };
+        let oldest = self.events.iter().position(|(kind, event)| {
+            !self.held.contains_key(&event.seq) && first.is_none_or(|first| *kind == first)
+        });
+        self.let_go(oldest.unwrap_or(0));
+    }
 }
 
 /// The API's event stream.
@@ -59,6 +189,9 @@ impl Bus {
                 next: first,
                 events: VecDeque::new(),
                 held: BTreeMap::new(),
+                activity: 0,
+                passing: 0,
+                now: BTreeMap::new(),
             }),
             arrived: Condvar::new(),
             hub: OnceLock::new(),
@@ -111,31 +244,26 @@ impl Bus {
 
     /// [`Self::push`], the event standing for the message held as `held`, if
     /// it does. One no client was sent yet isn't pushed out by newer events:
-    /// the oldest that stands for none goes instead.
+    /// one that stands for none goes instead.
     pub fn push_kept(&self, ts: String, body: UiEventBody, held: Option<u64>) -> u64 {
         let mut state = self.state();
         if is_estimate(&body)
             && state
                 .events
                 .back()
-                .is_some_and(|last| is_estimate(&last.body))
+                .is_some_and(|(_, last)| is_estimate(&last.body))
         {
-            state.events.pop_back();
+            let last = state.events.len().saturating_sub(1);
+            state.let_go(last);
         }
         let seq = state.next;
         state.next = seq.saturating_add(1);
-        state.events.push_back(UiEvent { seq, ts, body });
+        state.hold(UiEvent { seq, ts, body });
         if let Some(held) = held {
             state.held.insert(seq, held);
         }
         if state.events.len() > MAX_RETAINED {
-            let oldest = state
-                .events
-                .iter()
-                .position(|event| !state.held.contains_key(&event.seq));
-            if let Some(gone) = state.events.remove(oldest.unwrap_or(0)) {
-                state.held.remove(&gone.seq);
-            }
+            state.drop_one();
         }
         drop(state);
         self.arrived.notify_all();
@@ -154,6 +282,7 @@ impl Bus {
         self.state()
             .events
             .iter()
+            .map(|(_, event)| event)
             .filter(|event| seq.is_none_or(|seq| event.seq > seq))
             .cloned()
             .collect()
@@ -165,7 +294,7 @@ impl Bus {
     pub fn wait_after(&self, seq: Option<u64>, wait: Duration) -> Vec<UiEvent> {
         // Waits while nothing is held after the mark.
         let waiting = |state: &mut Retained| match seq {
-            Some(seq) => state.events.back().is_none_or(|last| last.seq <= seq),
+            Some(seq) => state.events.back().is_none_or(|(_, last)| last.seq <= seq),
             None => state.events.is_empty(),
         };
         drop(self.arrived.wait_timeout_while(self.state(), wait, waiting));
@@ -352,7 +481,10 @@ mod tests {
     use std::io::Write as _;
 
     use hatchling_core::subagent::SubagentEvent;
-    use hatchling_core::ui::{ActivityState, ApiOutcome, ApiRequest, ChatAuthor, ChatMessage};
+    use hatchling_core::ui::{
+        ActivityState, Actor, ApiOutcome, ApiRequest, BrowserAction, BrowserFrame, BrowserSession,
+        BrowserState, ChatAuthor, ChatMessage,
+    };
 
     use super::*;
 
@@ -424,18 +556,215 @@ mod tests {
         assert_eq!(held.first().map(|event| event.seq), Some(2));
     }
 
+    /// How many of the events held are of `of`.
+    fn count(bus: &Bus, of: Kind) -> usize {
+        bus.state()
+            .events
+            .iter()
+            .filter(|(kind, _)| *kind == of)
+            .count()
+    }
+
+    const fn step(tokens: Option<u64>, estimated: bool) -> UiEventBody {
+        UiEventBody::AgentStep {
+            tool: None,
+            tokens,
+            loading: None,
+            busy: false,
+            estimated,
+        }
+    }
+
+    fn many(bus: &Bus, count: usize, body: impl Fn() -> UiEventBody) {
+        for _ in 0..count {
+            bus.push(String::new(), body());
+        }
+    }
+
+    fn calls(bus: &Bus, count: usize) {
+        for _ in 0..count {
+            bus.push_activity(call("e"));
+        }
+    }
+
+    /// What was said stays, however long the activity log that's read onto
+    /// the bus after it (#1409): only older activity makes room.
+    #[test]
+    fn activity_doesnt_push_the_chat_off_the_bus() {
+        let bus = Bus::starting_at(1);
+        many(&bus, 100, || chat("said"));
+        calls(&bus, 10_000);
+        let kept = seqs(&bus.after(None));
+        assert_eq!(kept.len(), MAX_RETAINED);
+        assert!(kept.iter().take(100).copied().eq(1..=100), "chat was lost");
+        let first = 10_100 - u64::try_from(MAX_RETAINED).unwrap() + 100;
+        assert_eq!(kept.get(100), Some(&(first + 1)), "the newest stay");
+        assert_eq!(kept.last(), Some(&10_100));
+    }
+
+    /// Nor do ten thousand tool calls, two steps and a line of activity
+    /// each: the steps go first, and what the agent is doing now is held
+    /// though all of them came after it.
+    #[test]
+    fn tool_calls_dont_push_the_chat_off_the_bus() {
+        let bus = Bus::starting_at(1);
+        many(&bus, 100, || chat("said"));
+        let working = || UiEventBody::AgentStatus {
+            state: hatchling_core::ui::AgentState::Working,
+            detail: String::new(),
+        };
+        many(&bus, 2, working);
+        for _ in 0..10_000 {
+            many(&bus, 2, || step(None, false));
+            calls(&bus, 1);
+        }
+        let kept = seqs(&bus.after(None));
+        assert_eq!(kept.len(), MAX_RETAINED);
+        assert!(kept.iter().take(100).copied().eq(1..=100), "chat was lost");
+        assert_eq!(kept.get(100), Some(&102), "what it does now, not before");
+        assert_eq!(count(&bus, Kind::Passing), PASSING_LEAST);
+        assert_eq!(kept.last(), Some(&30_102));
+    }
+
+    /// What one command in the browser `id` tells an app: what was done, how
+    /// the browser is, and its page.
+    fn command(bus: &Bus, id: &str, number: u64) {
+        let (session_id, words) = (id.to_owned(), format!("{number}"));
+        let done = BrowserAction {
+            session_id: session_id.clone(),
+            by: Actor::Agent,
+            narration: words.clone(),
+        };
+        let state = BrowserSession {
+            session_id: session_id.clone(),
+            chat_id: None,
+            title: String::new(),
+            site: String::new(),
+            state: BrowserState::Running,
+            step: words.clone(),
+            last_confirmed: String::new(),
+        };
+        let page = BrowserFrame {
+            session_id,
+            sequence: number,
+            captured_at: String::new(),
+            title: words,
+            image: None,
+        };
+        bus.push(String::new(), UiEventBody::BrowserSession(state));
+        bus.push(String::new(), UiEventBody::BrowserFrame(page));
+        bus.push(String::new(), UiEventBody::BrowserAction(done));
+    }
+
+    /// Nor does long work in a browser (#1413). An app that opens then is
+    /// told of each browser first that there's one, and last how it is and
+    /// its page as it is, however long ago that was.
+    #[test]
+    fn browser_work_doesnt_push_the_chat_off_the_bus() {
+        let bus = Bus::starting_at(1);
+        many(&bus, 100, || chat("said"));
+        (1..=3).for_each(|number| command(&bus, "idle", number));
+        calls(&bus, 5_000);
+        for number in 1..=2_000 {
+            many(&bus, 3, || step(None, false));
+            command(&bus, "busy", number);
+        }
+        let kept = bus.after(None);
+        assert_eq!(kept.len(), MAX_RETAINED);
+        assert!(
+            seqs(&kept).iter().take(100).copied().eq(1..=100),
+            "chat was lost"
+        );
+        let told = |id: &str| {
+            let (mut states, mut pages, mut first) = (Vec::new(), Vec::new(), None);
+            for event in &kept {
+                let of = if let UiEventBody::BrowserSession(session) = &event.body {
+                    states.push(session.step.clone());
+                    &session.session_id
+                } else if let UiEventBody::BrowserFrame(frame) = &event.body {
+                    pages.push(frame.sequence);
+                    &frame.session_id
+                } else if let UiEventBody::BrowserAction(done) = &event.body {
+                    &done.session_id
+                } else {
+                    continue;
+                };
+                if of == id && first.is_none() {
+                    first = Some(matches!(event.body, UiEventBody::BrowserSession(_)));
+                }
+            }
+            (states, pages, first)
+        };
+        let (states, pages, first) = told("idle");
+        assert_eq!(first, Some(true), "an app has to know of it first");
+        // Both browsers' are listed: the idle one's first and last, then the
+        // busy one's first, and the newest few of what has passed.
+        assert_eq!(
+            states.get(..3),
+            Some(&["1", "3", "1"].map(String::from)[..])
+        );
+        assert_eq!(states.last().map(String::as_str), Some("2000"));
+        assert_eq!((pages.first(), pages.last()), (Some(&3), Some(&2_000)));
+        assert_eq!(told("busy").2, Some(true));
+        assert_eq!(count(&bus, Kind::Passing), PASSING_LEAST);
+        assert_eq!(
+            count(&bus, Kind::Activity),
+            MAX_RETAINED - 100 - PASSING_LEAST - 6
+        );
+    }
+
+    /// Down to its least, activity goes no sooner than anything else as old.
+    /// A message held until a client is sent it stays, whatever goes.
+    #[test]
+    fn activity_goes_first_only_above_its_least() {
+        let bus = Bus::starting_at(1);
+        bus.push_kept(String::new(), chat("held"), Some(7));
+        calls(&bus, 2_000);
+        many(&bus, MAX_RETAINED - ACTIVITY_LEAST - 1, || chat("said"));
+        assert_eq!(bus.after(None).len(), MAX_RETAINED);
+        assert_eq!(count(&bus, Kind::Activity), ACTIVITY_LEAST);
+        assert_eq!(seqs(&bus.after(None)).get(..2), Some(&[1, 978][..]));
+        bus.push(String::new(), chat("said"));
+        assert_eq!(count(&bus, Kind::Activity), ACTIVITY_LEAST - 1);
+        assert_eq!(seqs(&bus.after(None)).get(..2), Some(&[1, 979][..]));
+        // A bus full of what was said still takes new activity in.
+        let bus = Bus::starting_at(1);
+        many(&bus, MAX_RETAINED, || chat("said"));
+        calls(&bus, ACTIVITY_LEAST + 1);
+        assert_eq!(count(&bus, Kind::Activity), ACTIVITY_LEAST);
+        assert_eq!(bus.after(None).len(), MAX_RETAINED);
+    }
+
+    /// What went is counted no more: after thousands have come and gone, new
+    /// ones have their least again.
+    #[test]
+    fn what_went_leaves_its_room() {
+        let bus = Bus::starting_at(1);
+        calls(&bus, 6_000);
+        many(&bus, 5_000, || chat("said"));
+        assert_eq!(count(&bus, Kind::Said), MAX_RETAINED);
+        calls(&bus, 500);
+        assert_eq!(count(&bus, Kind::Activity), 500);
+        let bus = Bus::starting_at(1);
+        many(&bus, 5_000, || step(None, false));
+        many(&bus, 5_000, || chat("said"));
+        assert_eq!(count(&bus, Kind::Said), MAX_RETAINED);
+        many(&bus, 100, || step(None, false));
+        assert_eq!(count(&bus, Kind::Passing), PASSING_LEAST);
+        // An estimate that took another's place is one, not two.
+        let bus = Bus::starting_at(1);
+        many(&bus, MAX_RETAINED, || chat("said"));
+        many(&bus, 200, || step(Some(9), true));
+        many(&bus, 10, || step(None, false));
+        assert_eq!(count(&bus, Kind::Passing), 11);
+    }
+
     /// A streamed reply's estimates keep one place on the bus: each takes
     /// the place of the one just before it, never another event's
     /// (WO-064). So a long stream pushes nothing older out.
     #[test]
     fn an_estimate_takes_the_place_of_the_one_before_it() {
-        let step = |tokens, estimated| UiEventBody::AgentStep {
-            tool: None,
-            tokens: Some(tokens),
-            loading: None,
-            busy: false,
-            estimated,
-        };
+        let step = |tokens, estimated| step(Some(tokens), estimated);
         let bus = Bus::starting_at(1);
         bus.push(String::new(), chat("asked"));
         for tokens in 0..=u64::try_from(MAX_RETAINED).unwrap() {

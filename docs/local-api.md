@@ -37,7 +37,7 @@ The README's quickstart sets these, along with the broker's own required variabl
 - **Framing:** every frame is a 4-byte big-endian length, then that many bytes of UTF-8 JSON, at most 64 KiB. An answer too long for one is `refused` as `too_big` instead (v37, #863), and the connection goes on: what was asked may have been done.
 - **Handshake:** send `hello` first. The broker answers `welcome` with its versions, or `incompatible` with a sentence saying which side to update.
 - **After the handshake:**
-  - `subscribe` starts the event stream (once per connection);
+  - `subscribe` starts the event stream (once per connection). It begins with what the broker still keeps, at most 4,096 events (#1409). As more come, the oldest of what has passed goes first, while there's more than 64 of it: each `agent_step`, and each `agent_status`, `browser_session` and `browser_frame` that a newer one has replaced. Then goes the oldest of `activity` and `browser_action`, while there's more than 1,024 of them, and then the oldest of everything. The first `browser_session` held of a browser isn't replaced by the next. Messages no app was sent yet go last;
   - each `action` is answered by an `action_result` with the same `request_id`.
 
 ## The UI socket
