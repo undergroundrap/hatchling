@@ -137,9 +137,23 @@ test('an answer from the agent or Hatchling reads it again; the owner\'s own mes
     live.observe(message('user'));
     assert.equal(client.sent.length, 0);
     assert.equal(live.written('main'), 9, 'a message from the owner ends no run');
+    // Either may be a schedule's, while the run answering the owner goes on (#1415).
     live.observe(message('agent'));
-    assert.equal(live.written('main'), null, 'its answer ends the run');
     live.observe(message('system'));
+    assert.equal(live.written('main'), 9, 'a reply ends no run by itself');
+    live.observeStatus('idle', '');
+    assert.equal(live.written('main'), null, 'also when it wasn’t heard to begin');
+    live.observeStatus('working', 'One');
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 9 });
+    // Waiting for the owner, and going on, it's the same run.
+    live.observeStatus('awaiting_approval', '');
+    live.observeStatus('working', 'One');
+    assert.equal(live.written('main'), 9);
+    live.observeStatus('working', 'Two');
+    assert.equal(live.written('main'), null, 'the next message is another run’s');
+    live.observeStep({ kind: 'agent_step', tool: null, tokens: 5 });
+    live.observeStatus('idle', '');
+    assert.equal(live.written('main'), null, 'the broker says when it’s over');
     await flush();
     assert.equal(client.sent.length, 2);
 });
@@ -373,7 +387,9 @@ test("a run waits on its model from the broker's time of the model's step, not w
     live.observe({ author: 'user', chat_id: 'local', message_id: 'm2', text: 'more' });
     assert.equal(live.waitingSince('main'), '2026-11-30T18:01:00Z', "the owner's message ends no wait");
     live.observe({ author: 'agent', chat_id: 'local', message_id: 'm3', text: 'done' });
-    assert.equal(live.waitingSince('main'), null, 'its answer ends it');
+    assert.equal(live.waitingSince('main'), '2026-11-30T18:01:00Z', 'nor does a reply, which may be a schedule’s (#1415)');
+    live.observeStatus('working', 'more');
+    assert.equal(live.waitingSince('main'), null, 'the broker’s word that the run is over does');
     live.observeStep({ kind: 'agent_step', tool: null });
     assert.equal(live.waitingSince('main'), null, 'a step with no time starts none');
     await flush();

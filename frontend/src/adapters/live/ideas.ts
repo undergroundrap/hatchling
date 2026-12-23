@@ -30,6 +30,7 @@ const REFUSED = 'This connection may not read the Ideas page.';
 const UNEXPECTED = 'Hatchling answered with something else.';
 const OFF = 'Hatchling keeps no Ideas page here: scheduled work is off.';
 const FAILED = 'Hatchling couldn’t read or change the Ideas page. `hatchling-broker doctor`, run as root, checks the install.';
+const NOT_CONNECTED = 'The app isn’t connected to Hatchling, so your ideas weren’t read.';
 const GONE = 'This idea is gone.';
 const STILL_GONE = 'Its goal is still closed, so it stays here.';
 const KEPT = 'Kept on your Ideas page. Start it from there when you’re ready.';
@@ -109,7 +110,7 @@ export class LiveIdeas implements IdeasPort {
     #failed: string | null = null;
     #read = false;
     #ready = false;
-    #reading = false;
+    #reading: Promise<void> | null = null;
     #stale = false;
     /** `zone` and `now` are the browser's, unless a test says. */
     constructor(client: LiveClient, schedules: FeedSchedules, changed: () => void, nextId: () => string, chats: Answers, zone: () => string = browserTimeZone, now: () => Date = () => new Date()) {
@@ -159,12 +160,17 @@ export class LiveIdeas implements IdeasPort {
     /** A run's record: one that suggested an idea put it on the page, a chat's run too. */
     observeRun(event: ActivityEvent): void {
         if (event.event === 'run_summary' && event.tools.some(use => use.tool === 'idea_suggest' && use.done > 0))
-            this.#again();
+            void this.#again();
     }
-    /** The owner opened the page: read it again when there is a connection to read it over. */
-    opened(): void {
+    /** The owner opened the page: read it again, or, never read and with no connection to read it over, say that it couldn't be. */
+    opened(): Promise<void> {
         if (this.#ready)
-            this.#again();
+            return this.#again();
+        if (!this.#read && this.#failed === null) {
+            this.#failed = NOT_CONNECTED;
+            this.#changed();
+        }
+        return Promise.resolve();
     }
     /** Start, set aside or bring back the idea `id`. */
     async act(id: string, action: IdeaAction): Promise<CommandResult> {
@@ -201,19 +207,19 @@ export class LiveIdeas implements IdeasPort {
         return { ok: true, message: SUGGESTING };
     }
     /** Read the page again: now, or once more after the read under way, however many asked meanwhile. */
-    #again(): void {
-        if (this.#reading) {
+    #again(): Promise<void> {
+        if (this.#reading !== null) {
             this.#stale = true;
-            return;
+            return this.#reading;
         }
-        this.#reading = true;
-        void this.refresh().then(() => {
-            this.#reading = false;
-            if (this.#stale) {
-                this.#stale = false;
-                this.#again();
-            }
+        this.#reading = this.refresh().then(() => {
+            this.#reading = null;
+            if (!this.#stale)
+                return;
+            this.#stale = false;
+            return this.#again();
         });
+        return this.#reading;
     }
     #says(outcome: SuggestionResult): string {
         switch (outcome.result) {
@@ -234,8 +240,11 @@ export class LiveIdeas implements IdeasPort {
     /** Read it each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            this.#failed = null;
             void this.refresh();
+        }
         this.#ready = ready;
     }
 }

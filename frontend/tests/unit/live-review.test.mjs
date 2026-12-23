@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LiveReview, entryOf, tidyOf } from '../../dist/app/adapters/live/review.js';
+import { waitingIn } from '../../dist/app/session/review.js';
 process.env.TZ = 'UTC';
 /** A client that answers each request from a script, and records it. */
 class FakeClient {
@@ -67,7 +68,7 @@ test('a proposal reads as the page shows it, each kind and state in the page\'s 
 });
 test('the list is read once each time the connection opens, and again as the Memory page opens', async () => {
     const { client, live, changes } = surface([listed(item('b'), item('a', 'approved')), listed()]);
-    assert.deepEqual(live.current(), { kind: 'unread' });
+    assert.deepEqual(live.current(), { kind: 'unread', entries: [] });
     // Not connected, opening the page reads nothing.
     live.opened();
     assert.equal(client.sent.length, 0);
@@ -83,6 +84,50 @@ test('the list is read once each time the connection opens, and again as the Mem
     await flush();
     assert.equal(client.sent.length, 2);
     assert.deepEqual(live.current(), { kind: 'read', entries: [] });
+});
+test('one that can’t be read again still says what waits, and so does a new connection until it’s read', async () => {
+    const off = { kind: 'unknown', detail: 'No answer came.' };
+    const waiting = live => waitingIn(live.current()).map(entry => entry.id);
+    const { client, live } = surface([listed(item('a'), item('b'), item('c', 'approved')), off, review({ result: 'failed' }), listed(item('b')), review({ result: 'decided', item: item('b', 'approved') }), off, review({ result: 'decided', item: item('t', 'approved') }), off]);
+    client.set('ready');
+    await flush();
+    for (const says of [/No answer came/, /hatchling-broker doctor/]) {
+        await live.refresh();
+        assert.deepEqual([live.current().kind, waiting(live)], ['failed', ['a', 'b']]);
+        assert.match(live.current().detail, says);
+    }
+    client.set('offline');
+    assert.deepEqual([live.current().kind, waiting(live)], ['failed', ['a', 'b']]);
+    client.set('ready');
+    assert.deepEqual([live.current().kind, waiting(live)], ['unread', ['a', 'b']], 'nothing is read before it’s read over this connection');
+    await flush();
+    assert.deepEqual([live.current().kind, waiting(live)], ['read', ['b']]);
+    // What the owner decided doesn't wait any more, though the list can't be read after.
+    assert.equal((await live.decide('b', true)).ok, true);
+    assert.deepEqual([live.current().kind, waiting(live)], ['failed', []]);
+    assert.equal((await live.tidy('t', [])).ok, true);
+});
+test('a read under way is joined by a page that asks for one', async () => {
+    const { client, live } = surface([listed(), listed()]);
+    client.set('ready');
+    live.opened();
+    live.opened();
+    await flush();
+    assert.equal(client.sent.length, 1);
+    live.opened();
+    await flush();
+    assert.equal(client.sent.length, 2);
+});
+test('a read overtaken by a later one says nothing', async () => {
+    const { client, live, changes } = surface();
+    const settle = [];
+    client.request = () => new Promise(resolve => { settle.push(resolve); });
+    const [first, second] = [live.refresh(), live.refresh()];
+    settle[1](listed(item('b')));
+    await second;
+    settle[0]({ kind: 'unknown', detail: 'No answer came.' });
+    await first;
+    assert.deepEqual([live.current().kind, live.current().entries.map(({ id }) => id), changes()], ['read', ['b'], 1]);
 });
 test('with scheduled work off nothing waits; any other answer is said instead of a list', async () => {
     const { live } = surface([review({ result: 'off' })]);

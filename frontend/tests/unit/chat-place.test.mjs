@@ -52,9 +52,19 @@ test('one just drawn is, too, before anybody has looked at it', () => {
     assert.equal(places.look('one', box), true);
     assert.equal(box.left, 0);
 });
+test('who is shown its end by a taller window is taken along, and is at it from then on', () => {
+    const { places, box, look } = left(100);
+    box.size({ clientHeight: 500 });
+    look();
+    assert.equal(places.sight('one').isAtEnd, false);
+    assert.equal(drawn(places, box, { scrollHeight: 1200 }, 'more said').box.left, 0);
+    assert.equal(places.sight('one').isAtEnd, true);
+});
 test('up to 60 above its end new words take it along, and from there on they do not', () => {
     for (const [up, taken] of [[1, true], [59, true], [60, false], [300, false]]) {
         const { places, box } = left(up);
+        // Taken along, they are at its end, however much is said while they're elsewhere: it's drawn from there.
+        assert.equal(places.sight('one').isAtEnd, taken);
         const after = drawn(places, box, { scrollHeight: 1200 });
         assert.equal(after.box.left, taken ? 0 : up + 200);
         assert.equal(after.near, taken);
@@ -186,6 +196,8 @@ test('a look that shows text doesn\'t take the owner to the end, however it grow
         places.stay('one', box, 'a');
         const reading = drawnWith(places, box, { a: 'reading' }, { scrollHeight: 1020 });
         assert.equal(reading.box.scrollTop, box.scrollTop);
+        // Near its end or not, what they read in it is in sight, and stays drawn.
+        assert.equal(places.sight('one').isAtEnd, false);
         const open = drawnWith(places, reading.box, { a: 'shown' }, { scrollHeight: 1300 });
         assert.deepEqual([open.box.scrollTop, open.near], [box.scrollTop, false]);
         // Looked at with nothing moved, and with words that come meanwhile, it stays.

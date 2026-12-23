@@ -1,8 +1,10 @@
 import type { AppContext } from '../../app/context.js';
+import { isConnected, listStanding } from '../connection/standing.js';
 import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, toggle } from '../../components/ui.js';
-import { attentionSection } from '../context/schedules.js';
+import { attentionSection, attentionUnread, healthPill, isUnreadSaid, schedulerOff } from '../context/schedules.js';
+import { liveNotifications } from '../notifications/notifications.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
 const KEEPS_RUNNING_SAID = 'Keeps running while Hatchling is paused for your being away.';
 /** The card menu's item to mark a schedule to keep running while the owner is away, or unmark it: none for one that can't be marked. */
@@ -24,17 +26,35 @@ export function keepsRunningNote(ctx: AppContext, id: string): HTMLElement | nul
     return ctx.attention?.keepsRunning?.(id) === true ? h('p', { class: 'text-small muted' }, KEEPS_RUNNING_SAID) : null;
 }
 export function renderSchedule(ctx: AppContext): HTMLElement {
-    const page = h('div', { class: 'page schedule-page reading-wide', 'data-scroll': 'schedule' }, h('header', { class: 'page-header' }, h('h1', {}, 'Scheduled work'), button('New schedule', () => createJob(ctx), { icon: 'plus', variant: 'primary' })), h('p', { class: 'page-intro muted' }, 'A clear time, a useful result, and a stopping point.'), ctx.state.mode === 'live' ? null : tabs([{ id: 'all', label: 'All work' }, { id: 'time', label: 'Time-based' }, { id: 'hook', label: 'Event hooks' }], ctx.ui.scheduleFilter, (id) => { ctx.ui.scheduleFilter = id; ctx.render(); }));
-    const attention = attentionSection(ctx);
+    // Said of now: without a connection the page says that instead.
+    const off = isConnected(ctx) ? schedulerOff(ctx) : null;
+    const page = h('div', { class: 'page schedule-page reading-wide', 'data-scroll': 'schedule' }, h('header', { class: 'page-header' }, h('h1', {}, 'Scheduled work'), off === null ? button('New schedule', () => createJob(ctx), { icon: 'plus', variant: 'primary' }) : null), h('p', { class: 'page-intro muted' }, 'A clear time, a useful result, and a stopping point.'), ctx.state.mode === 'live' ? null : tabs([{ id: 'all', label: 'All work' }, { id: 'time', label: 'Time-based' }, { id: 'hook', label: 'Event hooks' }], ctx.ui.scheduleFilter, (id) => { ctx.ui.scheduleFilter = id; ctx.render(); }));
+    const attention = attentionSection(ctx, 'page');
+    const jobs = ctx.state.jobs.filter((job) => ctx.ui.scheduleFilter === 'all' || job.kind === ctx.ui.scheduleFilter);
+    const port = ctx.attention;
+    const listed = port?.listed?.() ?? 'read';
+    // One the broker says it can't read is said among what needs the owner, with why: not twice.
+    const standing = off ?? (port === undefined ? null : listStanding(ctx, { name: 'schedules', listed: isUnreadSaid(ctx) ? 'read' : listed, shown: jobs.length > 0, kind: 'ideas', again: () => port.retry?.() ?? Promise.resolve(false), detail: jobs.length ? 'These are the ones it last read.' : 'What’s scheduled isn’t shown until it can be read.' }));
+    if (standing)
+        page.append(standing);
     if (attention)
         page.append(attention);
-    const jobs = ctx.state.jobs.filter((job) => ctx.ui.scheduleFilter === 'all' || job.kind === ctx.ui.scheduleFilter);
+    const unread = attentionUnread(ctx, 'page');
+    if (unread)
+        page.append(unread);
     for (const job of jobs)
-        page.append(h('article', { class: 'job-card', 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), pill(job.health, job.health === 'ok' ? 'success' : job.health === 'errored' ? 'failed' : ''), menu(`Manage ${job.title}`, [...(ctx.state.mode === 'live' ? [] : [{ label: 'Edit schedule', icon: 'edit' as const, action: () => createJob(ctx, job.id) }, { label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, h('div', {}, h('span', { class: 'eyebrow' }, 'Last occurrence'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
+        page.append(h('article', { class: 'job-card', 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), healthPill(job), menu(`Manage ${job.title}`, [...(ctx.state.mode === 'live' ? [] : [{ label: 'Edit schedule', icon: 'edit' as const, action: () => createJob(ctx, job.id) }, { label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
     // Beside something that needs the owner, it isn't said that there's none.
-    if (!jobs.length && !attention)
+    const isNone = listed === 'read' && !jobs.length && !attention;
+    if (isNone && ctx.ui.scheduleFilter !== 'all')
         page.append(emptyState('clock', 'No scheduled work in this view.'));
-    page.append(h('div', { class: 'notice muted' }, icon('clock', 20), ctx.state.mode === 'live' ? 'Hatchling runs these whether or not this page is open. Results arrive in your chat.' : 'Schedules are local fixtures. This frontend does not execute background work when the page is closed.'), ...(ctx.state.mode === 'live' ? [] : [button('Notification preferences', () => notificationPreferences(ctx), { icon: 'bell' })]));
+    else if (isNone) {
+        const empty = emptyState('clock', 'Nothing’s scheduled yet.', 'Ask for something at a set time: a reminder, a check, a short report. Once, or every day.');
+        empty.append(button('Schedule something', () => createJob(ctx), { id: 'schedule-first' }));
+        page.append(empty);
+    }
+    if (off === null)
+        page.append(h('div', { class: 'notice muted' }, icon('clock', 20), ctx.state.mode === 'live' ? 'Hatchling runs these whether or not this page is open. Results arrive in your chat.' : 'Schedules are local fixtures. This frontend does not execute background work when the page is closed.'), ...(ctx.state.mode === 'live' ? [] : [button('Notification preferences', () => notificationPreferences(ctx), { icon: 'bell' })]));
     return page;
 }
 /** How often time-based work repeats, as the form offers it. */
@@ -160,7 +180,7 @@ export function createJob(ctx: AppContext, id?: string): void {
 }
 export function renderNotifications(ctx: AppContext): HTMLElement {
     if (ctx.state.mode === 'live')
-        return h('div', { class: 'page notifications-page reading-wide', 'data-scroll': 'notifications' }, h('header', { class: 'page-header' }, h('h1', {}, 'Notifications')), emptyState('bell', 'Nothing here yet.', 'Hatchling tells you things in your chat and your feed.'));
+        return liveNotifications(ctx);
     const page = h('div', { class: 'page notifications-page reading-wide', 'data-scroll': 'notifications' }, h('header', { class: 'page-header' }, h('h1', {}, 'Your daily digest'), button('Preferences', () => notificationPreferences(ctx), { icon: 'settings' })), h('p', { class: 'page-intro muted' }, `One edition around ${ctx.state.settings.digestTime}. Urgent items arrive on their own.`));
     const delivered = ctx.state.notifications.filter((item) => item.stage === 'delivered');
     page.append(h('h2', { class: 'feed-date' }, 'Wednesday, September 23'));

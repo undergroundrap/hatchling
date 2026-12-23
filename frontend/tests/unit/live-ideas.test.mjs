@@ -123,11 +123,16 @@ test('where an idea was answered is as the page was last read', async () => {
     assert.equal(live.answer('a'), null, 'started again, its answer is no longer it');
 });
 test('opening the page reads it again, while there is a connection to read it over', async () => {
-    const { client, live } = surface([listed([kept('idea-1', 'health', { state: 'started' })]), listed([kept('idea-1', 'health', { state: 'answered' })])]);
-    live.opened();
-    await flush();
+    const { client, live, changes } = surface([listed([kept('idea-1', 'health', { state: 'started' })]), listed([kept('idea-1', 'health', { state: 'answered' })])]);
+    assert.deepEqual(live.current(), { kind: 'unread' });
+    await live.opened();
+    await live.opened();
     assert.deepEqual(client.sent, [], 'not before the connection opens: its opening reads the page');
+    // Asked for, that it couldn't be read is said, once, until there's a connection to read it over.
+    assert.deepEqual([live.current().kind, changes()], ['failed', 1]);
+    assert.match(live.current().detail, /connected/u);
     client.set('ready');
+    assert.deepEqual(live.current(), { kind: 'unread' });
     await flush();
     assert.deepEqual([live.ideas()[0].state, live.ideas()[0].outcome], ['activated', '']);
     // Hatchling answered in the idea's conversation meanwhile, and the app wasn't told: opening the page finds it.
@@ -139,6 +144,7 @@ test('opening the page reads it again, while there is a connection to read it ov
     live.opened();
     await flush();
     assert.equal(client.sent.length, 2, 'nor once it has closed');
+    assert.equal(live.current().kind, 'read', 'and what was read stays');
 });
 test('a run that ends reads the page again; one that only started does not', async () => {
     const { client, live } = surface([listed([]), listed([])]);

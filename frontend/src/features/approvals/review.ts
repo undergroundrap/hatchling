@@ -3,14 +3,24 @@ export interface ApprovalFeedback {
     readonly phase: 'submitting' | 'checking' | 'unknown' | 'error';
     readonly detail: string;
     readonly revision: number;
+    /** Hatchling has no record of the answer, which is said in place of any doubt that it has the request. */
+    readonly isUnrecorded?: true;
 }
-/** An answer that reached a request too late: nothing was decided, and the person is told so. */
+/** An answer that reached a request too late, so that nothing was decided; or whose request closed before it was known what came of it. The person is told which. */
 export interface ApprovalNotice {
     readonly id: string;
     readonly chatId: string;
     readonly title: string;
     readonly detail: string;
+    /** Whether the answer was taken isn't known. */
+    readonly isUnconfirmed?: true;
+    /** It wasn't, as the request was decided before: `known` is how, once the request shows it. */
+    readonly isDecided?: true;
+    readonly known?: TaskApproval['status'];
 }
+const UNCONFIRMED = 'This request closed, and Hatchling didn’t say whether your answer reached it. It may have: look at what was done before you ask again.';
+const UNANSWERED = 'Hatchling has no record of your answer. If you answer again, only one counts.';
+const isDecided = (request: TaskApproval): boolean => request.status === 'denied' || request.status.startsWith('allowed-');
 /** UI-only in-flight state. Authoritative permission decisions stay in the adapter. */
 export class ApprovalReview {
     private readonly feedback = new Map<string, ApprovalFeedback>();
@@ -29,8 +39,15 @@ export class ApprovalReview {
     get requests(): readonly TaskApproval[] { return this.port?.getSnapshot() ?? []; }
     state(id: string): ApprovalFeedback | undefined { return this.feedback.get(id); }
     pending(chatId?: string): readonly TaskApproval[] { return this.requests.filter(item => item.status === 'pending' && (!chatId || item.chatId === chatId)); }
-    /** The answers that reached a closed request, oldest first: each says nothing was decided. */
-    notices(chatId?: string): readonly ApprovalNotice[] { return [...this.unanswered.values()].filter(item => !chatId || item.chatId === chatId); }
+    /** Whether something that waits may still be on its way. */
+    get isComing(): boolean { return this.port?.caughtUp?.() === false; }
+    /** The answers that reached a closed request, oldest first: each says nothing was decided, or that it isn't known. */
+    notices(chatId?: string): readonly ApprovalNotice[] {
+        return [...this.unanswered.values()].filter(item => !chatId || item.chatId === chatId).map(notice => {
+            const known = notice.isDecided && this.requests.find(item => item.id === notice.id && isDecided(item));
+            return known ? { ...notice, known: known.status } : notice;
+        });
+    }
     dismiss(id: string): void {
         if (this.unanswered.delete(id))
             this.changed();
@@ -41,8 +58,19 @@ export class ApprovalReview {
             if (!request || request.status !== 'pending' || request.revision !== feedback.revision) {
                 this.feedback.delete(id);
                 this.attempts.delete(id);
+                if (request && (feedback.phase === 'unknown' || feedback.phase === 'checking'))
+                    this.unconfirmed(request);
             }
         }
+        // What the broker kept of it says what came of the answer after all.
+        for (const [id, notice] of this.unanswered)
+            if (notice.isUnconfirmed && this.requests.some(item => item.id === id && isDecided(item)))
+                this.unanswered.delete(id);
+    }
+    /** The request closed with an answer to it whose end isn't known: that's said, unless the request itself shows it. */
+    private unconfirmed(request: TaskApproval): void {
+        if (request.status !== 'pending' && !isDecided(request))
+            this.unanswered.set(request.id, { id: request.id, chatId: request.chatId, title: request.description, detail: UNCONFIRMED, isUnconfirmed: true });
     }
     /** Answer `request`; for a batch, `keep` names the items kept by place (WO-055), and none named keeps them all. */
     async respond(request: TaskApproval, decision: ApprovalDecision, keep?: readonly number[]): Promise<void> {
@@ -73,7 +101,12 @@ export class ApprovalReview {
             // The request closed under the answer, so it has left the queue as
             // a decided one does. The person is told nothing was decided,
             // never left to think their answer took.
-            this.unanswered.set(request.id, { id: request.id, chatId: request.chatId, title: request.description, detail: result.detail });
+            this.unanswered.set(request.id, { id: request.id, chatId: request.chatId, title: request.description, detail: result.detail, ...(result.isDecided ? { isDecided: true } : {}) });
+        }
+        else if (result.state === 'unknown') {
+            const closed = this.requests.find(item => item.id === request.id);
+            if (closed)
+                this.unconfirmed(closed);
         }
         this.changed();
     }
@@ -84,12 +117,12 @@ export class ApprovalReview {
             return;
         this.feedback.set(id, { phase: 'checking', detail: 'Checking the decision status…', revision: request.revision });
         this.changed();
-        const result = await this.watch(Promise.resolve().then(() => this.port?.refresh(id)).then((): ApprovalResult => ({ state: 'accepted', detail: '' })));
+        const result = await this.watch(Promise.resolve().then(() => this.port?.refresh(id)).then((said): ApprovalResult => said === 'unanswered' ? { state: 'rejected', detail: UNANSWERED } : { state: 'accepted', detail: '' }));
         if (this.disposed)
             return;
         this.sync();
         if (this.requests.some(item => item.id === id && item.status === 'pending' && item.revision === request.revision))
-            this.feedback.set(id, { phase: 'unknown', revision: request.revision, detail: result.state === 'unknown' ? result.detail : 'The decision is still not confirmed. No decision was resent. Check again shortly.' });
+            this.feedback.set(id, { ...(result.detail === UNANSWERED ? { isUnrecorded: true } : {}), phase: result.state === 'rejected' ? 'error' : 'unknown', revision: request.revision, detail: result.state !== 'accepted' ? result.detail : 'The decision is still not confirmed. No decision was resent. Check again shortly.' });
         this.changed();
     }
     private watch(operation: Promise<ApprovalResult>): Promise<ApprovalResult> {

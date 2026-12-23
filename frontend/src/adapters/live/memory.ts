@@ -543,8 +543,12 @@ export class LiveMemory implements MemoryDetailsPort {
     /** Load the list, then whether memory is automatic, each time the connection opens; and how much there is, once a page has asked. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#listed === 'failed')
+                this.#listed = 'unread';
             void this.retry().then(() => this.#shown ? this.measure() : undefined);
+        }
         if (!ready)
             this.#fresh = false;
         this.#ready = ready;

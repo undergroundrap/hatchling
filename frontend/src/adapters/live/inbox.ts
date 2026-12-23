@@ -450,6 +450,9 @@ export class LiveInbox implements InboxPort {
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
         if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#state.kind === 'failed')
+                this.#state = { kind: 'unread' };
             this.#opened++;
             this.#stopWaiting = this.#client.after(() => {
                 this.#hasWaited = true;

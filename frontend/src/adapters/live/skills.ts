@@ -4,6 +4,7 @@
 // since is refused, not enabled. The list is the broker's, never this app's
 // guess: until the broker answers it is empty.
 import type { CommandResult, Skill } from '../../protocol/models.js';
+import type { ListView } from '../../session/kept-lists.js';
 import type { LiveClient, Reply } from './client.js';
 import type { SkillListing, SkillsOp, SkillsResult } from './protocol/generated.js';
 const ENABLED = 'Enabled. The agent can use it from its next step, with what it declares and nothing more.';
@@ -34,6 +35,7 @@ export class LiveSkills {
     readonly #changed: () => void;
     readonly #nextId: () => string;
     #skills: readonly Skill[] = [];
+    #listed: ListView = 'unread';
     #ready = false;
     constructor(client: LiveClient, changed: () => void, nextId: () => string) {
         this.#client = client;
@@ -45,12 +47,19 @@ export class LiveSkills {
     skills(): readonly Skill[] {
         return this.#skills;
     }
+    listed(): ListView {
+        return this.#listed;
+    }
     /** Ask the broker for the list: it reads the skills as they are now. */
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
-        if (outcome?.result !== 'listed')
+        if (outcome?.result !== 'listed' && outcome?.result !== 'off') {
+            this.#listed = 'failed';
+            this.#changed();
             return;
-        this.#skills = outcome.skills.map(shown);
+        }
+        this.#listed = outcome.result === 'off' ? 'off' : 'read';
+        this.#skills = outcome.result === 'off' ? [] : outcome.skills.map(shown);
         this.#changed();
     }
     /** Enable `name` as the owner was shown it, at `digest`. */
@@ -93,8 +102,12 @@ export class LiveSkills {
     /** Load the list each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            // What the last connection couldn't, this one may.
+            if (this.#listed === 'failed')
+                this.#listed = 'unread';
             void this.refresh();
+        }
         this.#ready = ready;
     }
     async #ask(op: SkillsOp): Promise<SkillsResult | undefined> {
