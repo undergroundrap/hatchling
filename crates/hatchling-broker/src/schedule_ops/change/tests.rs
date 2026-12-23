@@ -328,8 +328,8 @@ impl Launcher for Asked {
     }
 }
 
-/// The words of each run started by a tick at `second`.
-fn tick(kept: &Kept, dispatcher: &mut Dispatcher<Over>, second: i64) -> Vec<String> {
+/// The words of each run started by a tick at `second`, and where it answers.
+fn tick(kept: &Kept, dispatcher: &mut Dispatcher<Over>, second: i64) -> Vec<(String, String)> {
     let asked = Asked::default();
     let _ = dispatch_once(
         dispatcher,
@@ -340,27 +340,24 @@ fn tick(kept: &Kept, dispatcher: &mut Dispatcher<Over>, second: i64) -> Vec<Stri
         at(second),
     )
     .unwrap();
-    asked
-        .0
-        .into_inner()
-        .into_iter()
-        .map(|(task, _)| task)
-        .collect()
+    asked.0.into_inner()
 }
 
 /// A run that was due when the time changed happens once, with the new
-/// words, and the new times follow. A tick that read the schedule before
-/// the change can't start the old words.
+/// words and answering at the new place, and the new times follow. A tick
+/// that read the schedule before the change can't start the old words.
 #[test]
 fn a_due_run_happens_once_with_the_new_words_then_at_the_new_times() {
     let kept = Kept::new("due");
     let read = kept.stored();
-    let both = |to: &mut SchedulePlan| {
+    let all = |to: &mut SchedulePlan| {
         words(to);
         time(to);
+        place(to);
     };
+    let new = [(String::from("second words"), String::from("signal"))];
     assert_eq!(
-        kept.edit(HOUR + 5, both),
+        kept.edit(HOUR + 5, all),
         ScheduleChange::Changed { owed: true }
     );
     assert_eq!(
@@ -377,12 +374,12 @@ fn a_due_run_happens_once_with_the_new_words_then_at_the_new_times() {
         "a tick that read the old one"
     );
     let mut dispatcher = Dispatcher::default();
-    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 10), ["second words"]);
+    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 10), new);
     for quiet in [HOUR + 20, HOUR + 1799] {
-        assert_eq!(tick(&kept, &mut dispatcher, quiet), Vec::<String>::new());
+        assert_eq!(tick(&kept, &mut dispatcher, quiet), []);
     }
     assert_eq!(kept.stored().next_due, HOUR + 1800);
-    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 1800), ["second words"]);
+    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 1800), new);
 }
 
 /// Paused with a run due, a new time is refused and nothing changes, while
@@ -406,10 +403,7 @@ fn paused_with_a_run_due_only_its_time_waits_for_the_resume() {
         }
         assert_eq!(kept.stored().next_due, HOUR, "still due");
         let mut dispatcher = Dispatcher::default();
-        assert_eq!(
-            tick(&kept, &mut dispatcher, HOUR + 10),
-            Vec::<String>::new()
-        );
+        assert_eq!(tick(&kept, &mut dispatcher, HOUR + 10), []);
         // 15:00, 16:00 and 17:00 went by.
         let missed = resume(scheduler, &kept.key, at(HOUR + 7200 + 60)).unwrap();
         assert_eq!(
@@ -423,10 +417,78 @@ fn paused_with_a_run_due_only_its_time_waits_for_the_resume() {
         assert_eq!(kept.stored().next_due, HOUR + 3 * 3600);
         assert_eq!(
             tick(&kept, &mut dispatcher, HOUR + 7200 + 70),
-            Vec::<String>::new(),
+            [],
             "none of them runs"
         );
     }
+}
+
+/// Paused past its one time, a schedule given another keeps its one run:
+/// nothing starts now, nothing is missed, and it runs then. Left alone, the
+/// resume would have ended it.
+#[test]
+fn paused_past_its_one_time_another_is_taken_and_kept_by_the_resume() {
+    let single = |time: &str| ScheduleSpec::Once {
+        at: format!("2026-09-21T{time}"),
+        tz: String::from("UTC"),
+    };
+    let kept = Kept::new("paused-once");
+    let scheduler = &kept.config.scheduler;
+    kept.put(|it| it.when = single("15:00"));
+    pause(scheduler, &kept.key, at(NOW), PausedBy::Owner).unwrap();
+    assert_eq!(kept.edit(HOUR + 5, |to| to.when = single("18:00")), DONE);
+    let mut dispatcher = Dispatcher::default();
+    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 10), []);
+    assert_eq!(resume(scheduler, &kept.key, at(HOUR + 60)).unwrap(), []);
+    assert_eq!(kept.stored().next_due, HOUR + 3 * 3600);
+    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 70), []);
+    assert_eq!(tick(&kept, &mut dispatcher, HOUR + 3 * 3600).len(), 1);
+}
+
+/// How long a change is given to go on past a lock it should wait for: many
+/// times what one takes, and short, as it's waited out each time.
+const PAST: std::time::Duration = std::time::Duration::from_millis(60);
+
+/// A change waits while a pause begins or is lifted, and goes on once it
+/// has: a run that's due is never settled by both.
+#[test]
+fn a_change_waits_for_the_pause() {
+    let kept = Kept::new("waits-pause");
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        crate::pause_ops::while_it_holds(&kept.config.scheduler, &kept.key, |_| {
+            threads.spawn(|| done.send(kept.edit(NOW, words)).unwrap());
+            assert!(answered.recv_timeout(PAST).is_err(), "it went on");
+        });
+        assert_eq!(answered.recv().unwrap(), DONE);
+    });
+}
+
+/// A change waits for whatever else writes a schedule, as the clock does
+/// when it claims a run, and is decided from what that left.
+#[test]
+fn a_change_waits_for_the_store_and_reads_what_it_was_left() {
+    let kept = Kept::new("waits-store");
+    let mut theirs = kept.stored();
+    let was = plan(&theirs);
+    let mut to = was.clone();
+    words(&mut to);
+    let (done, answered) = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        let serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        threads.spawn(|| done.send(kept.change(&was, &to, NOW)).unwrap());
+        assert!(answered.recv_timeout(PAST).is_err(), "it went on");
+        theirs.task = String::from("their words");
+        write_json(
+            &kept.store().vault().unwrap(),
+            &entry_name("sch-1"),
+            &theirs,
+        )
+        .unwrap();
+        drop(serial);
+        assert_eq!(answered.recv().unwrap(), ScheduleChange::Stale);
+    });
+    assert_eq!(kept.stored().task, "their words");
 }
 
 /// Paused with none due, a new time is taken, and what's missed after it is

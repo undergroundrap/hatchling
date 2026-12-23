@@ -453,13 +453,24 @@ fn a_pause_refuses_only_a_new_time_while_a_run_is_due() {
             assert_eq!((after.next_due, owed), (HOUR, false));
         }
     }
-    // One single time isn't moved past the pause either.
+    // One single time for another moves its one run, and starts nothing. Made
+    // to repeat, it would owe that run, which can't happen now.
     let single = made(once("2026-09-21T15:00"), vec![send("local")]);
-    assert_eq!(
-        edited(&single, Pause::On, HOUR, |to| to.when =
-            once("2026-09-21T16:00")),
-        Err(ScheduleChange::DueWhilePaused)
-    );
+    let mut asked_again = made(once("2026-09-21T15:00"), vec![send("local")]);
+    asked_again.ledger.retried = true;
+    for paused in [Pause::On, Pause::Away] {
+        for stored in [&single, &asked_again] {
+            let to_once = |to: &mut SchedulePlan| to.when = once("2026-09-21T16:00");
+            let (moved, owed) = edited(stored, paused, HOUR + 5, to_once).unwrap().unwrap();
+            assert_eq!((moved.next_due, owed), (HOUR + 3600, false));
+            assert!(!moved.ledger.retried);
+            let due = Err(ScheduleChange::DueWhilePaused);
+            assert_eq!(edited(stored, paused, HOUR + 5, retime), due);
+        }
+        let to_once = |to: &mut SchedulePlan| to.when = once("2026-09-21T16:00");
+        let due = Err(ScheduleChange::DueWhilePaused);
+        assert_eq!(edited(&plain, paused, HOUR + 5, to_once), due);
+    }
 }
 
 /// Only what the owner wrote, or approved, and is shown: one condition at a

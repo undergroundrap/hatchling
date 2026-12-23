@@ -6,7 +6,7 @@
 import type { CommandResult } from '../../protocol/models.js';
 import type { ScheduleEditing, ScheduleEditPort, SchedulePlan as FormPlan } from '../../session/schedule-edit.js';
 import type { LiveClient } from './client.js';
-import type { ScheduleChange, SchedulePlan, ScheduleSummary } from './protocol/generated.js';
+import type { ScheduleChange, SchedulePlan, ScheduleRefusal, ScheduleSummary } from './protocol/generated.js';
 import { FEED_PAGE } from './feed.js';
 import { IDEAS_PAGE } from './ideas.js';
 import type { LiveSchedules } from './schedules.js';
@@ -15,6 +15,8 @@ const CHANGED = 'Changed.';
 /** A run that was due when the time changed is still to come. */
 const OWED = 'Changed. A run of it was due, so that one happens now, with what you changed. The new times follow.';
 const NOTHING_TO_CHANGE = 'You changed nothing, so it stays as it was.';
+/** Paused, its one run was due: resuming would count that as missed and let it go, so it isn't told to wait for that. */
+const ONE_RUN_DUE = 'Hatchling is paused and the one run of this was due, so it can’t be made to repeat. Give it a new date and time instead, or make a new schedule. Nothing was changed.';
 const NOTHING_CHANGED = 'Nothing was changed.';
 const WAITS = 'A run of this waits for you. Run it again or mark it resolved, then change it.';
 const GONE = `This schedule has run or was removed since you opened it. ${NOTHING_CHANGED}`;
@@ -41,6 +43,8 @@ const quoted = (task: string): string => task.length > 80 ? `“${task.slice(0, 
 function planOf(summary: ScheduleSummary | undefined): SchedulePlan | undefined {
     return typeof summary?.task === 'string' ? { when: summary.when, task: summary.task, channel: summary.channel } : undefined;
 }
+/** Whether both say the same. */
+const same = (one: SchedulePlan, other: SchedulePlan): boolean => one.task === other.task && one.channel === other.channel && describeWhen(one.when) === describeWhen(other.when);
 export class ScheduleEdits implements ScheduleEditPort {
     readonly #client: Pick<LiveClient, 'grants' | 'request'>;
     readonly #schedules: Pick<LiveSchedules, 'summaries' | 'refresh'>;
@@ -67,8 +71,8 @@ export class ScheduleEdits implements ScheduleEditPort {
         const form: FormPlan = { task: opened.task, when: whenText(opened.when), channel: opened.channel };
         // What the owner has last been told it says: a change is made from that.
         let was = opened;
-        // Once a change was sent, what the form opened with may be what it said before.
-        let sent = false;
+        // Whether it may say something else by now: a change of it failed, or wasn't answered.
+        let unsure = false;
         return {
             kind: 'form', ...form, zone: opened.when.tz, channels: places.map(channel => ({ id: channel, label: placeName(channel) })),
             save: async (change) => {
@@ -76,46 +80,67 @@ export class ScheduleEdits implements ScheduleEditPort {
                 const when = change.when === form.when ? opened.when : whenSpec(change.when, opened.when.tz);
                 if (typeof when === 'string')
                     return { ok: false, message: when };
-                if (!sent && change.when === form.when && change.task === form.task && change.channel === form.channel)
+                const to = { when, task: change.task, channel: change.channel };
+                const nothing = same(was, to);
+                if (nothing && !unsure)
                     return { ok: true, message: NOTHING_TO_CHANGE };
-                sent = true;
-                const saved = await this.#save(id, was, { when, task: change.task, channel: change.channel });
+                const saved = await this.#save(id, was, to);
                 was = saved.now ?? was;
-                return saved.said;
+                unsure = saved.unsure === true;
+                // It still says what it did: what may have changed it hadn't.
+                return nothing && saved.said.ok ? { ok: true, message: NOTHING_TO_CHANGE } : saved.said;
             },
         };
     }
-    /** Asks the broker to make `was` into `to`: what to say of it, and what the schedule says now when that isn't `was`. */
+    /** Asks the broker to make `was` into `to`: what to say of it, what the schedule says now when that isn't `was`, and whether it may say something else that isn't known. */
     async #save(id: string, was: SchedulePlan, to: SchedulePlan): Promise<{
         said: CommandResult;
         now?: SchedulePlan;
+        unsure?: true;
     }> {
         const no = (message: string): {
             said: CommandResult;
         } => ({ said: { ok: false, message } });
         const reply = await this.#client.request(this.#nextId(), { action: 'change_schedule', id, was, to });
         if (reply.kind !== 'answered')
-            return no(reply.kind === 'unsent' ? reply.detail : NOT_ANSWERED);
+            return reply.kind === 'unsent' ? no(reply.detail) : { ...no(NOT_ANSWERED), unsure: true };
+        if (reply.result.result === 'refused' && reply.result.reason === 'not_granted')
+            return no(NOT_GRANTED);
         if (reply.result.result !== 'schedule_change')
-            return no(reply.result.result === 'refused' && reply.result.reason === 'not_granted' ? NOT_GRANTED : UNCONFIRMED);
+            return { ...no(UNCONFIRMED), unsure: true };
         const { outcome } = reply.result;
         await this.#schedules.refresh();
         switch (outcome.result) {
             case 'changed':
                 return { said: { ok: true, message: outcome.owed ? OWED : CHANGED } };
             case 'refused':
-                return no(outcome.reason === 'channel-not-granted' ? `Hatchling may not post there. Pick another place. ${NOTHING_CHANGED}` : `${REFUSED[outcome.reason]} ${NOTHING_CHANGED}`);
+                return no(`${this.#refused(outcome.reason, to)} ${NOTHING_CHANGED}`);
             case 'stale': {
                 const now = planOf(this.#listed(id));
                 if (now === undefined)
-                    return no(GONE);
+                    return { ...no(GONE), unsure: true };
                 // The list as it was: it couldn't be read again.
-                if (now.task === was.task && now.channel === was.channel && describeWhen(now.when) === describeWhen(was.when))
-                    return no(UNREADABLE);
+                if (same(now, was))
+                    return { ...no(UNREADABLE), unsure: true };
                 return { ...no(`This schedule was changed since you opened it. It says ${quoted(now.task)} now. When: ${describeWhen(now.when)}. Where its results go: ${placeName(now.channel)}. What you typed stays here: save it again to put it in place of that.`), now };
             }
+            case 'due_while_paused':
+                return no(was.when.every === 'once' ? ONE_RUN_DUE : UNCHANGED.due_while_paused);
+            case 'failed':
+                return { ...no(UNCHANGED.failed), unsure: true };
             default:
                 return no(UNCHANGED[outcome.result]);
+        }
+    }
+    /** Why `to` was refused, in words: of the change, where a new schedule's wouldn't be true. */
+    #refused(reason: ScheduleRefusal, to: SchedulePlan): string {
+        switch (reason) {
+            case 'channel-not-granted':
+                return 'Hatchling may not post there. Pick another place.';
+            case 'unknown-timezone':
+                return `Hatchling doesn’t know the time zone this schedule was made in, ${to.when.tz}.`;
+            default:
+                return REFUSED[reason];
         }
     }
     #listed(id: string): ScheduleSummary | undefined {

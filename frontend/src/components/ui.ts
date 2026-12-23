@@ -32,8 +32,8 @@ export function field(label: string, name: string, value = '', options: {
 } = {}): HTMLElement {
     return h('label', { class: 'form-field' }, h('span', {}, label), h('input', { name, id: `field-${name}`, type: options.type ?? 'text', value, placeholder: options.placeholder, required: options.required ?? false, min: options.min, max: options.max, autofocus: options.autofocus }));
 }
-export function textareaField(label: string, name: string, value: string, rows = 4): HTMLElement {
-    const input = h('textarea', { name, id: `field-${name}`, rows });
+export function textareaField(label: string, name: string, value: string, rows = 4, required = false): HTMLElement {
+    const input = h('textarea', { name, id: `field-${name}`, rows, required });
     input.value = value;
     return h('label', { class: 'form-field' }, h('span', {}, label), input);
 }
@@ -53,6 +53,7 @@ export function infoRow(title: string, subtitle: string, leading: IconName, acti
     return h('div', { class: 'info-row' }, h('span', { class: 'row-icon' }, icon(leading, 20)), h('div', { class: 'row-copy' }, h('span', { class: 'row-title' }, title), subtitle ? h('span', { class: 'row-description muted text-small' }, subtitle) : null), action);
 }
 let nextMenuId = 0;
+/** `key` is the button's own id, which it's found by once the page is drawn again: its label may change with what it's of. */
 export function menu(label: string, actions: readonly {
     label: string;
     icon: IconName;
@@ -60,10 +61,10 @@ export function menu(label: string, actions: readonly {
     danger?: boolean;
     disabled?: boolean;
     separatorBefore?: boolean;
-}[]): HTMLElement {
+}[], key?: string): HTMLElement {
     const id = `action-menu-${++nextMenuId}`;
     const details = h('details', { class: 'menu' });
-    const summary = h('summary', { class: 'icon-button', 'aria-label': label, 'aria-expanded': 'false', 'aria-controls': id, 'data-tooltip': label, title: label }, icon('more'));
+    const summary = h('summary', { id: key, class: 'icon-button', 'aria-label': label, 'aria-expanded': 'false', 'aria-controls': id, 'data-tooltip': label, title: label }, icon('more'));
     const content = h('div', { class: 'menu-popover', id, role: 'group', 'aria-label': `${label} actions` });
     for (const [index, item] of actions.entries()) {
         if (index > 0 && item.separatorBefore)
@@ -76,7 +77,7 @@ export function menu(label: string, actions: readonly {
             // take it back from a dialog, input, viewer or explicit navigation target.
             requestAnimationFrame(() => {
                 if (document.activeElement === document.body && !summary.isConnected)
-                    [...document.querySelectorAll<HTMLElement>('details.menu > summary')].find(node => node.getAttribute('aria-label') === label)?.focus({ preventScroll: true });
+                    [...document.querySelectorAll<HTMLElement>('details.menu > summary')].find(node => key === undefined ? node.getAttribute('aria-label') === label : node.id === key)?.focus({ preventScroll: true });
             });
         }, { icon: item.icon, variant: item.danger ? 'danger' : 'ghost', disabled: item.disabled ?? false });
         control.append(h('span', { class: 'menu-item-label' }, item.label));

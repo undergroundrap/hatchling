@@ -26,15 +26,29 @@ class FakeElement extends FakeNode {
             await handler({ preventDefault() { }, stopPropagation() { } });
     }
     replaceChildren(...nodes) { this.childNodes = nodes; }
+    /** A dialog's own. */
+    showModal() { }
+    close() { }
+    remove() { this.gone = true; }
+    getBoundingClientRect() { return { left: 100, right: 300, top: 100, bottom: 300 }; }
     isConnected = true;
     scrollIntoView() { }
     /** A control's value: a select's is its chosen option's. */
     get value() { return this.typed ?? (this.tagName === 'select' ? this.childNodes.find(option => option.attributes.has('selected'))?.getAttribute('value') : this.getAttribute('value')) ?? ''; }
     set value(value) { this.typed = value; }
-    get elements() { return { namedItem: name => named(this, name) ?? null }; }
+    get elements() { return Object.assign(findAll(this, element => CONTROLS.some(control => element instanceof control) || element.tagName === 'button'), { namedItem: name => named(this, name) ?? null }); }
     get textContent() { return text(this); }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
 }
+class HTMLInputElement extends FakeElement {
+}
+class HTMLTextAreaElement extends FakeElement {
+}
+class HTMLSelectElement extends FakeElement {
+}
+const CONTROLS = [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement];
+Object.assign(globalThis, { HTMLElement: FakeElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement });
+const made = tag => new ({ input: HTMLInputElement, textarea: HTMLTextAreaElement, select: HTMLSelectElement }[tag] ?? FakeElement)(tag);
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const findAll = (node, predicate, out = []) => {
     if (node instanceof FakeElement && predicate(node))
@@ -51,14 +65,17 @@ globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.FormData = class {
     constructor(form) { this.form = form; }
-    get(name) { return named(this.form, name)?.value ?? null; }
+    /** A control that's off isn't sent, as in a browser. */
+    get(name) { const control = named(this.form, name); return control?.disabled === true ? null : control?.value ?? null; }
 };
 globalThis.document = {
-    createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null,
+    createElement: made, createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null,
     getElementById: id => findAll(drawn, element => element.getAttribute('id') === id)[0] ?? null,
 };
 const { composeWhen, createJob, readWhen, renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
-const { attentionSection, openJobDetail } = await import('../../dist/app/features/context/schedules.js');
+const { DialogManager } = await import('../../dist/app/components/dialog.js');
+const { ScheduleEdits } = await import('../../dist/app/adapters/live/schedule-edit.js');
+const { attentionSection, openJobDetail, renderContextSchedules } = await import('../../dist/app/features/context/schedules.js');
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const FORM = { kind: 'form', task: 'Check the disks', when: 'weekdays 08:00', zone: HERE, channel: 'local', channels: [{ id: 'local', label: 'This chat' }] };
 const JOB = { id: 'sch-1', title: 'Check the disks', kind: 'time', schedule: 'Weekdays at 08:00', recurring: true, limit: 'May post in this chat', source: '', event: '', goalId: null, health: 'ok', lastRun: '—', nextRun: 'Tomorrow' };
@@ -80,7 +97,7 @@ function app({ editing = FORM, edited = { ok: true, message: 'Changed.' }, items
     const shown = [];
     ctx.dialogs = {
         shown,
-        open: (title, content) => { const ref = { title, content, closed: false, close: () => { ref.closed = true; } }; shown.push(ref); drawn = content; return ref; },
+        open: (title, content) => { const ref = { title, content, closed: false, held: [], hold: on => { ref.held.push(on); }, close: () => { ref.closed = true; } }; shown.push(ref); drawn = content; return ref; },
         confirm: (title, description, action, options) => { ctx.confirms.push([title, description, options.label]); action(); },
     };
     return ctx;
@@ -171,25 +188,87 @@ test('one not changed, or not known to be, keeps the form and what was typed, an
     assert.equal(ref.closed, true);
     assert.deepEqual(ctx.toasts, [['Changed.', false]]);
 });
-test('closed before the answer came, the form can’t say it: the app does', async () => {
-    const ctx = app({ edited: { ok: false, message: 'It was not.' } });
-    const { ref, save } = edit(ctx);
-    ref.content.isConnected = false;
-    await save();
-    assert.deepEqual(ctx.toasts, [['It was not.', true]]);
-});
-test('while it’s being saved a second press sends nothing', async () => {
-    const ctx = app();
+test('while it’s being saved the form stays, as it was sent, and a second press sends nothing', async () => {
+    const ctx = app({ editing: { ...FORM, channels: [...FORM.channels, { id: 'signal', label: 'signal' }] } });
     let answer;
     ctx.save = () => new Promise(resolve => { answer = resolve; });
-    const { ref, save } = edit(ctx);
+    const { ref, control, save } = edit(ctx);
+    const form = findAll(ref.content, element => element.tagName === 'form')[0];
+    const fixed = () => [control('title').readOnly, control('time').readOnly, control('repeat').disabled, control('channel').disabled, form.getAttribute('aria-busy')];
     await save();
+    assert.deepEqual(ref.held, [true]);
+    assert.deepEqual(fixed(), [true, true, true, true, 'true'], 'what’s typed now would be lost');
     assert.ok(buttonNamed(ref.content, 'Saving…'));
     await save();
     assert.equal(ctx.changes.length, 1);
+    answer({ ok: false, message: 'A run of it is going now.' });
+    await flush();
+    assert.deepEqual(ref.held, [true, false]);
+    assert.deepEqual(fixed(), [false, false, false, false, 'false']);
+    assert.ok(buttonNamed(ref.content, 'Save and approve this recurrence'));
+    await save();
+    // What a second press found off is sent as it was.
+    assert.deepEqual(ctx.changes[1][1], ctx.changes[0][1]);
     answer({ ok: true, message: 'Changed.' });
     await flush();
     assert.equal(ref.closed, true);
+});
+test('closed by the owner while it’s being saved, the form is there with what was typed when the answer says so', async () => {
+    const ctx = app();
+    const root = new FakeElement('div');
+    root.querySelectorAll = () => root.childNodes.filter(dialog => !dialog.gone);
+    const summary = { id: 'sch-1', kind: 'task', when: { every: 'cron', expr: '0 8 * * 1-5', tz: HERE }, channel: 'local', grants: [], next_due: 1790000000, task: 'Check the disks' };
+    let answer;
+    ctx.scheduleEdits = new ScheduleEdits({ grants: () => [{ grant: 'channel-send', channel: 'local' }], request: () => new Promise(resolve => { answer = outcome => resolve({ kind: 'answered', result: { result: 'schedule_change', outcome } }); }) }, { summaries: () => [summary], refresh: () => Promise.resolve() }, () => 'r1');
+    ctx.dialogs = new DialogManager(root);
+    // The approval, over the form, is a dialog of its own.
+    const approve = () => buttonNamed(root, 'Approve recurrence').fire('click');
+    buttonNamed(renderSchedule(ctx), 'Edit schedule').fire('click');
+    const [dialog] = root.childNodes;
+    drawn = dialog;
+    const form = findAll(dialog, element => element.tagName === 'form')[0];
+    named(form, 'title').value = 'Check the backups';
+    await form.fire('submit');
+    await approve();
+    const leave = async () => {
+        await findAll(dialog, element => element.getAttribute('aria-label') === 'Close Edit schedule')[0].fire('click');
+        await dialog.fire('cancel');
+        ctx.dialogs.closeAll();
+    };
+    await leave();
+    assert.equal(dialog.gone, undefined);
+    answer({ result: 'running' });
+    await flush();
+    assert.equal(dialog.gone, undefined);
+    assert.match(text(dialog), /What you typed stays here: save it again/u);
+    assert.equal(named(form, 'title').value, 'Check the backups');
+    assert.deepEqual(ctx.toasts, []);
+    await leave();
+    assert.equal(dialog.gone, true, 'answered, it closes as any');
+});
+test('a task that says nothing is refused before the approval is asked, whatever lines it had', async () => {
+    for (const task of ['Check the disks', 'Check the disks\nthen the backups']) {
+        const ctx = app({ editing: { ...FORM, task } });
+        const { ref, control, type, save } = edit(ctx);
+        assert.equal(control('title').getAttribute('required'), '');
+        await type('title', ' \n ');
+        await save();
+        assert.deepEqual([ctx.confirms, ctx.changes], [[], []]);
+        assert.equal(text(findAll(ref.content, element => element.getAttribute('role') === 'alert')[0]), 'Write what should happen first.');
+        assert.equal(focused.at(-1), 'field-title');
+        await type('title', 'Check them');
+        await save();
+        assert.equal(ctx.changes.length, 1);
+        assert.equal(findAll(ref.content, element => element.getAttribute('role') === 'alert')[0].hidden, true);
+    }
+});
+test('a schedule’s menu and its row are known by the schedule, whatever it says', () => {
+    const ctx = app();
+    const summaries = () => findAll(renderSchedule(ctx), element => element.tagName === 'summary').map(element => element.getAttribute('id'));
+    assert.deepEqual(summaries(), ['schedule-menu-sch-1']);
+    ctx.state.jobs = [{ ...JOB, title: 'Check the backups' }];
+    assert.deepEqual(summaries(), ['schedule-menu-sch-1']);
+    assert.equal(findAll(renderContextSchedules(ctx), element => element.getAttribute('class')?.startsWith('context-job ') === true)[0].getAttribute('id'), 'schedule-row-sch-1');
 });
 test('one that can’t be changed offers no way to; one that waits says why; the Feed’s own is changed there', async () => {
     const none = app({ editing: undefined });

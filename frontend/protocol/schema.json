@@ -10018,7 +10018,7 @@
           "type": "object"
         },
         {
-          "description": "Hatchling is paused and a run of it is due, so its time can't be\nchanged until the owner resumes. Its words and its place can.",
+          "description": "Hatchling is paused and a run of it is due, so its time can't be\nchanged until the owner resumes, but for one single time for\nanother. Its words and its place can.",
           "properties": {
             "result": {
               "const": "due_while_paused",

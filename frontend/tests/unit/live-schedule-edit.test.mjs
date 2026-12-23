@@ -88,6 +88,7 @@ test('what isn’t changed says why, and that nothing was', async () => {
         [{ result: 'not_found' }, /has run or was removed.*Nothing was changed\.$/u],
         [{ result: 'not_changeable' }, /can’t be changed here\. Nothing was changed\.$/u],
         [{ result: 'refused', reason: 'not-in-future' }, /^That time has passed.*Nothing was changed\.$/u],
+        [{ result: 'refused', reason: 'unknown-timezone' }, /^Hatchling doesn’t know the time zone this schedule was made in, Europe\/Paris\. Nothing was changed\.$/u],
         [{ result: 'refused', reason: 'channel-not-granted' }, /^Hatchling may not post there\. Pick another place\. Nothing was changed\.$/u],
         [{ result: 'off' }, /no scheduler/u],
     ]) {
@@ -97,6 +98,30 @@ test('what isn’t changed says why, and that nothing was', async () => {
         assert.match(said.message, says);
         assert.equal(it.reads, 1);
     }
+});
+test('after one that wasn’t changed, the form as it opened is known to be what it says', async () => {
+    for (const outcome of [{ result: 'running' }, { kind: 'unsent', detail: 'Nothing was sent.' }]) {
+        const it = app({ outcomes: [outcome] });
+        const form = it.edits.editing('sch-old');
+        await form.save({ ...FORM, when: 'daily 09:30' });
+        assert.deepEqual(await form.save(FORM), { ok: true, message: 'You changed nothing, so it stays as it was.' });
+        assert.equal(it.sent.length, 1);
+    }
+});
+test('nothing is said to be changed when what may have changed it hadn’t', async () => {
+    for (const outcome of [{ result: 'failed' }, { kind: 'unknown', detail: 'Lost.' }, { kind: 'answered', result: { result: 'accepted' } }]) {
+        const it = app({ outcomes: [outcome, { result: 'changed', owed: false }] });
+        const form = it.edits.editing('sch-old');
+        await form.save({ ...FORM, when: 'daily 09:30' });
+        assert.deepEqual(await form.save(FORM), { ok: true, message: 'You changed nothing, so it stays as it was.' });
+        assert.equal(it.sent.length, 2, 'it’s asked, as it may have been');
+    }
+});
+test('paused, a single run that was due isn’t told to wait for the resume that ends it', async () => {
+    const said = await save(app({ list: [{ ...OLD, when: { every: 'once', at: '2026-11-04T08:00', tz: ZONE } }], outcomes: [{ result: 'due_while_paused' }] }), { when: 'daily 09:30' });
+    assert.equal(said.ok, false);
+    assert.match(said.message, /Give it a new date and time instead.*Nothing was changed\.$/u);
+    assert.doesNotMatch(said.message, /resume/u);
 });
 test('one that may have been changed doesn’t say that nothing was, and may be saved again', async () => {
     for (const outcome of [{ result: 'failed' }, { kind: 'unknown', detail: 'The connection was lost.' }]) {
@@ -141,6 +166,12 @@ test('one changed elsewhere since says what it says now, and a second save is ma
     assert.equal((await form.save({ ...FORM, when: 'daily 09:30' })).ok, true);
     assert.deepEqual(it.sent[1].action.was, { when: now.when, task: now.task, channel: 'signal' });
     assert.deepEqual(it.sent[1].action.to, it.sent[0].action.to);
+    // Typed as it says now, there's nothing to change.
+    const again = app({ outcomes: [{ result: 'stale' }], then: [{ ...now, task: 'Read the mail' }] });
+    const other = again.edits.editing('sch-old');
+    await other.save({ ...FORM, when: 'daily 09:30' });
+    assert.deepEqual(await other.save({ task: 'Read the mail', when: 'daily 07:00', channel: 'signal' }), { ok: true, message: 'You changed nothing, so it stays as it was.' });
+    assert.equal(again.sent.length, 1);
 });
 test('one changed elsewhere that is gone, or can’t be read, isn’t said to say anything', async () => {
     const gone = await save(app({ outcomes: [{ result: 'stale' }], then: [OTHER] }), { when: 'daily 09:30' });
@@ -149,4 +180,12 @@ test('one changed elsewhere that is gone, or can’t be read, isn’t said to sa
     assert.equal(unread.ok, false);
     assert.match(unread.message, /couldn’t be read/u);
     assert.doesNotMatch(unread.message, /It says/u);
+    // Either way what it says isn't known, so nothing changed since isn't said of it.
+    for (const then of [[OTHER], [OLD]]) {
+        const it = app({ outcomes: [{ result: 'stale' }, { result: 'stale' }], then });
+        const form = it.edits.editing('sch-old');
+        await form.save({ ...FORM, when: 'daily 09:30' });
+        assert.equal((await form.save(FORM)).ok, false);
+        assert.equal(it.sent.length, 2);
+    }
 });

@@ -53,7 +53,7 @@ export function renderSchedule(ctx: AppContext): HTMLElement {
         page.append(attention);
     const jobs = ctx.state.jobs.filter((job) => ctx.ui.scheduleFilter === 'all' || job.kind === ctx.ui.scheduleFilter);
     for (const job of jobs)
-        page.append(h('article', { class: 'job-card' }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), pill(job.health, job.health === 'ok' ? 'success' : job.health === 'errored' ? 'failed' : ''), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }])), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, h('div', {}, h('span', { class: 'eyebrow' }, 'Last occurrence'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
+        page.append(h('article', { class: 'job-card' }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), pill(job.health, job.health === 'ok' ? 'success' : job.health === 'errored' ? 'failed' : ''), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }], `schedule-menu-${job.id}`)), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, h('div', {}, h('span', { class: 'eyebrow' }, 'Last occurrence'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun)))));
     // Beside something that needs the owner, it isn't said that there's none.
     if (!jobs.length && !attention)
         page.append(emptyState('clock', 'No scheduled work in this view.'));
@@ -144,13 +144,19 @@ export function createJob(ctx: AppContext, id?: string, editing?: Extract<Schedu
     const draft = { title: editing?.task ?? existing?.title ?? '', schedule: existing?.schedule ?? '', source: existing?.source ?? 'GitHub', event: existing?.event ?? 'Pull request opened', date: tomorrow(), time: '09:00', minutes: '15', day: 'mon', cron: '', channel: editing?.channel ?? '', ...timed };
     const body = h('div', { class: 'stack' });
     const problem = h('p', { class: 'notice text-small', role: 'alert', hidden: true });
+    /** Says `message` under the form. */
+    const say = (message: string): void => {
+        problem.textContent = message;
+        problem.hidden = false;
+        problem.scrollIntoView({ block: 'nearest' });
+    };
     const ref = ctx.dialogs.open(existing ? 'Edit schedule' : 'Arrange a useful result', body);
     const render = (): void => {
         const repeats = (): boolean => kind === 'time' ? repeat !== 'once' : recurring;
         const approvalLabel = (): string => saving ? 'Saving…' : repeats() ? (existing ? 'Save and approve this recurrence' : 'Create and approve this recurrence') : (existing ? 'Save one run only' : 'Create one run only');
         const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), draft.title.includes('\n')
             // A line of its own can't keep the lines of a longer task.
-            ? textareaField('What should happen?', 'title', draft.title)
+            ? textareaField('What should happen?', 'title', draft.title, 4, true)
             : field('What should happen?', 'title', draft.title, { required: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
         const approval = h('button', { class: 'button primary', type: 'submit' }, approvalLabel());
         if (kind === 'time') {
@@ -194,37 +200,48 @@ export function createJob(ctx: AppContext, id?: string, editing?: Extract<Schedu
         form.addEventListener('change', remember);
         form.addEventListener('submit', (event) => {
             event.preventDefault();
+            if (saving)
+                return;
             remember();
+            if (draft.title.trim() === '') {
+                say('Write what should happen first.');
+                document.getElementById('field-title')?.focus();
+                return;
+            }
+            problem.hidden = true;
             const timing = kind === 'time' ? composeWhen(repeat, draft) : { when: draft.schedule, words: draft.schedule };
             const save = async (from: Extract<ScheduleEditing, {
                 kind: 'form';
             }>): Promise<void> => {
-                saving = true;
-                problem.hidden = true;
-                approval.textContent = approvalLabel();
+                // Until it's answered the form stays, as it was sent: what's typed is there to be saved again.
+                wait(true);
                 const saved = await from.save({ task: draft.title, when: timing.when, channel: draft.channel });
-                saving = false;
-                const again = body.querySelector('button[type="submit"]');
-                if (again)
-                    again.textContent = approvalLabel();
-                // Not made, or not known: the form stays, with what was typed, and says why, as it lies over the app's own notes.
-                if (!saved.ok && body.isConnected) {
-                    problem.textContent = saved.message;
-                    problem.hidden = false;
-                    problem.scrollIntoView({ block: 'nearest' });
+                wait(false);
+                // Not made, or not known: the form says why itself, as it lies over the app's own notes.
+                if (!saved.ok) {
+                    say(saved.message);
                     return;
                 }
-                if (saved.ok) {
-                    // Drawn first, so the closed form gives the keyboard to a card that stays.
-                    ctx.render();
-                    ref.close();
+                // Drawn first, so the closed form gives the keyboard to a card that stays.
+                ctx.render();
+                ref.close();
+                ctx.toast(saved.message);
+            };
+            const wait = (on: boolean): void => {
+                saving = on;
+                ref.hold(on);
+                form.setAttribute('aria-busy', String(on));
+                approval.textContent = approvalLabel();
+                for (const control of form.elements) {
+                    if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement)
+                        control.readOnly = on;
+                    else if (control instanceof HTMLSelectElement)
+                        control.disabled = on;
                 }
-                ctx.toast(saved.message, !saved.ok);
             };
             const submit = (): void => {
                 if (editing !== undefined) {
-                    if (!saving)
-                        void save(editing);
+                    void save(editing);
                     return;
                 }
                 const fields = { title: draft.title, kind, schedule: timing.when, recurring: repeats(), source: kind === 'hook' ? draft.source : '', event: kind === 'hook' ? draft.event : '' };

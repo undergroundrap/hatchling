@@ -797,6 +797,6 @@ export class App implements AppContext {
         this.callRoot.remove();
         this.waiting.root.remove();
         document.removeEventListener('click', this.closeMenus);
-        this.dialogs.closeAll();
+        this.dialogs.closeAll(true);
     }
 }

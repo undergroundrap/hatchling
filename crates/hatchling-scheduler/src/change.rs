@@ -60,8 +60,13 @@ pub fn change(
     }
     let retimed = stored.when != to.when;
     let due = stored.ledger.retried || stored.next_due <= now.at.as_second();
+    // One time changed for another moves its one run, which starts nothing:
+    // paused too, and there a resume would count that run as missed and let
+    // the schedule go.
+    let once = matches!(stored.when, ScheduleSpec::Once { .. })
+        && matches!(to.when, ScheduleSpec::Once { .. });
     settled(stored)?;
-    if retimed && due && held_back(stored, now.paused) {
+    if retimed && due && !once && held_back(stored, now.paused) {
         return Err(ScheduleChange::DueWhilePaused);
     }
     let refused = |reason| ScheduleChange::Refused { reason };
@@ -76,10 +81,7 @@ pub fn change(
         let first = Timing::parse(&to.when)
             .and_then(|timing| timing.first(now.at))
             .map_err(refused)?;
-        // One time changed for another moves its one run. Any other run
-        // that's due happens, and the new times follow it.
-        let once = matches!(stored.when, ScheduleSpec::Once { .. })
-            && matches!(to.when, ScheduleSpec::Once { .. });
+        // Any other run that's due happens, and the new times follow it.
         owed = due && !once;
         if !owed {
             changed.next_due = first.as_second();

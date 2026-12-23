@@ -65,7 +65,7 @@ export function renderContextSchedules(ctx: AppContext): HTMLElement {
         const section = h('section', { class: 'schedule-section' }, h('div', { class: 'context-section-heading' }, h('h3', {}, group), first ? iconButton('plus', 'Add scheduled work', () => createJob(ctx), 'context-heading-action') : null));
         first = false;
         for (const job of jobs) {
-            const row = h('button', { type: 'button', class: `context-job ${job.health}`, 'aria-label': `Open schedule: ${job.title}`, 'aria-description': scheduleLabel(job) }, scheduleIcon(job), h('span', { class: 'context-job-copy' }, h('strong', {}, job.title), h('span', {}, scheduleLabel(job))));
+            const row = h('button', { type: 'button', id: `schedule-row-${job.id}`, class: `context-job ${job.health}`, 'aria-label': `Open schedule: ${job.title}`, 'aria-description': scheduleLabel(job) }, scheduleIcon(job), h('span', { class: 'context-job-copy' }, h('strong', {}, job.title), h('span', {}, scheduleLabel(job))));
             row.addEventListener('click', () => openJobDetail(ctx, job.id));
             section.append(row);
         }

@@ -2692,7 +2692,8 @@ pub enum ScheduleChange {
     /// waits while Hatchling is paused, say.
     AnswerWaits,
     /// Hatchling is paused and a run of it is due, so its time can't be
-    /// changed until the owner resumes. Its words and its place can.
+    /// changed until the owner resumes, but for one single time for
+    /// another. Its words and its place can.
     DueWhilePaused,
     /// It's on hold: the owner retries or resolves that first.
     Held,

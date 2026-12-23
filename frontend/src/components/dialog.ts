@@ -4,9 +4,13 @@ export interface DialogRef {
     element: HTMLDialogElement;
     body: HTMLElement;
     close(): void;
+    /** While `on`, only `close()` closes it: not Escape, its button, a press beside it or another page. */
+    hold(on: boolean): void;
 }
 let nextDialogId = 0;
 export class DialogManager {
+    /** Those that stay until what they wait for is answered. */
+    private readonly held = new Set<HTMLElement>();
     constructor(private readonly root: HTMLElement, private readonly afterClose?: () => void) { }
     open(title: string, content: HTMLElement, className = ''): DialogRef {
         nextDialogId++;
@@ -20,6 +24,7 @@ export class DialogManager {
             if (closed)
                 return;
             closed = true;
+            this.held.delete(dialog);
             dialog.close();
             dialog.remove();
             // The browser gives the keyboard back to what opened it, unless the page was drawn anew meanwhile.
@@ -27,10 +32,29 @@ export class DialogManager {
                 (find() ?? document.getElementById('main'))?.focus({ preventScroll: true });
             this.afterClose?.();
         };
-        const header = h('header', { class: 'dialog-header' }, h('h2', { id: label }, title), iconButton('close', `Close ${title}`, close));
+        /** Closes it for the owner, unless it's held. */
+        const leave = (): void => {
+            if (!this.held.has(dialog))
+                close();
+        };
+        const leaving = iconButton('close', `Close ${title}`, leave);
+        const hold = (on: boolean): void => {
+            if (on)
+                this.held.add(dialog);
+            else
+                this.held.delete(dialog);
+            // Not `disabled`: it keeps the keyboard, were it there.
+            leaving.setAttribute('aria-disabled', String(on));
+        };
+        const header = h('header', { class: 'dialog-header' }, h('h2', { id: label }, title), leaving);
         dialog.append(header, body);
         this.root.append(dialog);
-        dialog.addEventListener('cancel', (event) => { event.preventDefault(); close(); });
+        dialog.addEventListener('cancel', (event) => { event.preventDefault(); leave(); });
+        // A browser may close it all the same, on a second Escape or a phone's Back: held, it's shown again.
+        dialog.addEventListener('close', () => {
+            if (this.held.has(dialog))
+                dialog.showModal();
+        });
         const isOutside = (event: MouseEvent): boolean => {
             const bounds = dialog.getBoundingClientRect();
             return event.target === dialog && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom);
@@ -40,9 +64,11 @@ export class DialogManager {
         dialog.addEventListener('pointerdown', (event) => { pressedOutside = isOutside(event); });
         dialog.addEventListener('click', (event) => {
             if (pressedOutside && isOutside(event))
-                close();
+                leave();
         });
         dialog.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && this.held.has(dialog))
+                event.preventDefault();
             if (event.key !== 'Tab')
                 return;
             const focusable = [...dialog.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],summary,[tabindex="0"]')].filter((element) => element.getClientRects().length > 0 && element.tabIndex >= 0);
@@ -60,7 +86,7 @@ export class DialogManager {
             }
         });
         dialog.showModal();
-        return { element: dialog, body, close };
+        return { element: dialog, body, close, hold };
     }
     confirm(title: string, description: string, action: () => void, options: {
         label?: string;
@@ -81,8 +107,12 @@ export class DialogManager {
             });
         content.append(h('div', { class: 'dialog-actions' }, button('Cancel', ref.close), button(options.label ?? 'Confirm', () => { acted = true; ref.close(); action(); }, { variant: options.danger ? 'danger' : 'primary' })));
     }
-    closeAll(): void {
+    /** Closes each, but one that's held: that one goes only with the app itself, `whole`. */
+    closeAll(whole = false): void {
         for (const dialog of this.root.querySelectorAll<HTMLDialogElement>('dialog.dialog')) {
+            if (this.held.has(dialog) && !whole)
+                continue;
+            this.held.delete(dialog);
             dialog.close();
             dialog.remove();
         }
