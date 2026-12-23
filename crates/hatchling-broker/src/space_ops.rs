@@ -1059,28 +1059,30 @@ mod tests {
         let run_of = |space: &str| Principal::TaskRun {
             space: String::from(space),
         };
-        // Each case is said in words: who asks is nothing to print.
-        for (case, asks) in [("the owner", &owner), ("its own run", &run_of(&space))] {
-            let is_in = matches!(join(asks, &space), SpaceResult::Admitted { .. });
-            assert!(is_in, "{case} isn't let in");
-        }
+        let let_in = |asks: &Principal| {
+            let done = join(asks, &space);
+            matches!(done, SpaceResult::Admitted { .. })
+        };
+        assert!(let_in(&owner), "the owner isn't let in");
+        assert!(let_in(&run_of(&space)), "its own run isn't let in");
+        let not_told =
+            |asks: &Principal, space: &str| join(asks, space) == refused(SpaceRefusal::NoSuchSpace);
+        let another = Principal::Agent { uid: 1001 };
+        assert!(not_told(&another, &space), "another user is told of it");
+        let theirs = run_of(&other);
+        assert!(
+            not_told(&theirs, &space),
+            "another space's run is told of it"
+        );
         let device = Principal::Device {
             id: String::from("dev-1"),
         };
-        let another = Principal::Agent { uid: 1001 };
-        for (case, asks, space) in [
-            ("another user", &another, space.as_str()),
-            ("another space's run", &run_of(&other), &space),
-            ("a device never paired in", &device, &space),
-            (
-                "the owner, of no space",
-                &owner,
-                "spc-0123456789abcdef0123456789abcdef",
-            ),
-        ] {
-            let is_out = join(asks, space) == refused(SpaceRefusal::NoSuchSpace);
-            assert!(is_out, "{case} is told of it");
-        }
+        assert!(
+            not_told(&device, &space),
+            "a device never paired in is told"
+        );
+        let nowhere = "spc-0123456789abcdef0123456789abcdef";
+        assert!(not_told(&owner, nowhere), "a space that isn't there is");
         let _ = std::fs::remove_dir_all(&base);
     }
 
