@@ -212,14 +212,10 @@ impl Parts {
 
     /// Without the line ends around it.
     fn trimmed(&self, mut range: Range<usize>) -> Range<usize> {
-        let end = |at: usize| self.0.get(at) == Some(&Part::End);
-        while !range.is_empty() && end(range.start) {
-            range.start += 1;
-        }
-        while !range.is_empty() && end(range.end - 1) {
-            range.end -= 1;
-        }
-        range
+        let said = |at: &usize| self.0.get(*at) != Some(&Part::End);
+        let start = range.clone().find(said).unwrap_or(range.end);
+        let end = range.rfind(said).map_or(start, |last| last + 1);
+        start..end
     }
 
     /// The arguments of the call that opens at `open`, whose last ends at
@@ -358,11 +354,11 @@ impl Parts {
     /// b else c`, `a ? b : c`.
     fn is_mixed(&self, range: &Range<usize>) -> bool {
         self.top(range).any(|at| {
-            let twice = |sign| self.sign(at, sign) && self.sign(at + 1, sign);
+            let twice = |sign| self.after(at, sign) && self.sign(at, sign);
             twice('&')
                 || twice('|')
                 || self.sign(at, '?')
-                || matches!(self.word(at), Some("and" | "or" | "if" | "lambda"))
+                || matches!(self.operator(at), Some("and" | "or" | "if" | "lambda"))
         })
     }
 
@@ -385,7 +381,8 @@ impl Parts {
         let mut found = None;
         let mut past = range.start;
         for at in self.top(range) {
-            if at < past {
+            // `a.is(b)` compares nothing.
+            if at < past || self.after(at, '.') {
                 continue;
             }
             let equals = |at| self.sign(at, '=');
@@ -415,7 +412,8 @@ impl Parts {
             past = at + length;
             found = Some((range.start..at, how, turned, past..range.end));
         }
-        found.filter(|(of, _, _, with)| !of.is_empty() && !with.is_empty())
+        // One with nothing after it is in an edit that stops there.
+        found.filter(|(of, _, _, _)| !of.is_empty())
     }
 
     /// What it says that the condition in `range` holds.
@@ -430,7 +428,7 @@ impl Parts {
             let whole = self.sign(range.start, '(')
                 && self.closes(range.start) == Some(range.end)
                 && self.after(range.end, ')')
-                && self.comma(range.start, range.end - 1).is_none();
+                && self.comma(range.start, range.end).is_none();
             let compared = self.compared(&range);
             let not = match language {
                 Language::Python => self.word(range.start) == Some("not"),
@@ -507,11 +505,11 @@ impl Parts {
         for at in self.top(range) {
             open = self.sign(at, '(').then_some(at);
         }
-        let open = open.filter(|open| *open > range.start && self.after(range.end, ')'))?;
-        let name = self.word(open - 1)?;
+        let open = open.filter(|_| self.after(range.end, ')'))?;
         let of = range.start..open.checked_sub(2)?;
+        let name = self.word(open - 1)?;
         let method = self.after(open - 1, '.') && !of.is_empty();
-        let one = self.comma(open, range.end - 1).is_none();
+        let one = self.comma(open, range.end).is_none();
         (method && one).then_some((of, name, open + 1..range.end - 1))
     }
 
