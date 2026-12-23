@@ -463,10 +463,9 @@ pub struct Chat<R, K = ()> {
     /// The run started for the last message taken, if its note couldn't
     /// be kept: the message still waits, so a stop shows it (#1193).
     unnoted: Option<String>,
-    /// The conversation in which the last run to answer the owner did
-    /// so with steps to spare, until it is taken
-    /// ([`Chat::take_answered`]).
-    answered: Option<u64>,
+    /// Where the last run to answer the owner did so with steps to
+    /// spare, until it is taken ([`Chat::take_answered`]).
+    answered: Option<Answered>,
     /// What the owner asked in the last run whose answer they were
     /// shown and which ran out of steps, until it is taken
     /// ([`Chat::take_offer`]).
@@ -497,6 +496,15 @@ struct Ended {
     server: Option<String>,
     /// Whether it ran out of steps as it answered.
     spent: bool,
+}
+
+/// Where a run answered the owner with steps to spare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answered {
+    /// The conversation it was in.
+    pub conversation: u64,
+    /// The run, by its cell id: none for one that had no cell.
+    pub run: Option<String>,
 }
 
 /// What the owner may keep for later from a run that ran out of steps.
@@ -561,21 +569,24 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         }
     }
 
-    /// The conversation in which a run answered the owner, was shown,
-    /// and had steps to spare, since this was last asked: an answer
+    /// The run that answered the owner, was shown, and had steps to
+    /// spare, and its conversation, since this was last asked: an answer
     /// given as the steps ran out isn't one, since it may leave work
     /// undone, and neither is one the owner wasn't shown.
-    pub const fn take_answered(&mut self) -> Option<u64> {
+    pub const fn take_answered(&mut self) -> Option<Answered> {
         self.answered.take()
     }
 
     /// Notes how a run that answered the owner, shown to them in the
     /// conversation `sent_in` while it was open, ended: with steps to
-    /// spare that conversation was answered; out of steps, what they
-    /// said, `user`, is offered to keep, from the run in `cell`, with its
-    /// `answer`.
+    /// spare that conversation was answered, by the run in `cell`; out of
+    /// steps, what they said, `user`, is offered to keep, from that run,
+    /// with its `answer`.
     fn ended(&mut self, spent: bool, cell: Option<String>, user: &str, answer: &str, sent_in: u64) {
-        self.answered = (!spent).then_some(sent_in);
+        self.answered = (!spent).then(|| Answered {
+            conversation: sent_in,
+            run: cell.clone(),
+        });
         self.offer = cell.filter(|_| spent).map(|run| Offer {
             run,
             said: user.to_owned(),
@@ -1458,8 +1469,13 @@ where
         delivery,
         now,
     );
-    if let Some(conversation) = chat.take_answered() {
-        crate::suggestions::conversation_answered(config, hub, conversation);
+    if let Some(answered) = chat.take_answered() {
+        crate::suggestions::conversation_answered(
+            config,
+            hub,
+            answered.conversation,
+            answered.run.as_deref(),
+        );
     }
     // What the owner asked may be unfinished: theirs to keep for later,
     // with where the run said it stopped.
@@ -2337,6 +2353,14 @@ mod tests {
         }
     }
 
+    /// Where a run answered, as the chat says it.
+    fn answered_in(conversation: u64, run: Option<&str>) -> Answered {
+        Answered {
+            conversation,
+            run: run.map(str::to_owned),
+        }
+    }
+
     /// A run that failed.
     fn failed_run() -> EndedAs {
         EndedAs {
@@ -2376,7 +2400,7 @@ mod tests {
             ask(&mut chat, answered_as(None), &shown, 3, 3),
             Step::Answered
         );
-        assert_eq!(chat.take_answered(), Some(3));
+        assert_eq!(chat.take_answered(), Some(answered_in(3, None)));
         assert_eq!(chat.take_answered(), None, "said once");
         // Given as its steps ran out, an answer may leave work undone.
         let spent = Ending::Exited(ANSWERED_OUT_OF_STEPS.into());
@@ -2392,7 +2416,7 @@ mod tests {
             ask(&mut chat, answered_as(Some(other)), &shown, 3, 3),
             Step::Answered
         );
-        assert_eq!(chat.take_answered(), Some(3));
+        assert_eq!(chat.take_answered(), Some(answered_in(3, None)));
         // A run that failed answered nothing.
         assert_eq!(
             ask(&mut chat, failed_run(), &shown, 3, 3),
@@ -2428,7 +2452,7 @@ mod tests {
             ask(&mut chat, answered_as(None), &shown, 4, 4),
             Step::Answered
         );
-        assert_eq!(chat.take_answered(), Some(4));
+        assert_eq!(chat.take_answered(), Some(answered_in(4, None)));
     }
 
     /// v29: an idea the owner started a conversation for is answered
@@ -2442,7 +2466,8 @@ mod tests {
         use hatchling_scheduler::Ending;
         let dir = crate::suggestions::tests::scratch("chat-answered");
         let config = crate::suggestions::tests::config(&dir, None);
-        let state = |id: &str| match crate::suggestions::handle(&config, &SuggestionOp::List) {
+        let state = |id: &str| match crate::suggestions::handle(&config, None, &SuggestionOp::List)
+        {
             SuggestionResult::Listed { suggestions } => suggestions
                 .iter()
                 .find(|kept| kept.suggestion_id == id)
@@ -2491,7 +2516,8 @@ mod tests {
         // An idea the owner set aside while its run worked stays so.
         let list = crate::suggestions::tests::started(&dir, "A reading list");
         hub.new_conversation_for(list.clone());
-        let _ = crate::suggestions::handle(&config, &SuggestionOp::Dismiss { id: list.clone() });
+        let _ =
+            crate::suggestions::handle(&config, None, &SuggestionOp::Dismiss { id: list.clone() });
         ask(answered_as(None));
         assert_eq!(state(&list), Some(SuggestionState::Dismissed));
         assert_eq!(state(&plan), Some(SuggestionState::Answered));
@@ -2502,6 +2528,50 @@ mod tests {
         hub.new_conversation();
         ask(answered_as(None));
         assert_eq!(state(&trip), Some(SuggestionState::Started));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v50: the card names the run that answered, as the chat's own turn
+    /// finds it: the one with steps to spare, not the one before it that
+    /// ran out, and not a later one in the same conversation.
+    #[test]
+    fn an_answered_idea_names_the_run_that_answered_it() {
+        use hatchling_core::ui::{SuggestionOp, SuggestionResult};
+        const RAN_OUT: &str = "run-0000000000000000000000d1";
+        const ANSWERED: &str = "run-0000000000000000000000d2";
+        const LATER: &str = "run-0000000000000000000000d3";
+        let dir = crate::suggestions::tests::scratch("chat-answered-in");
+        let config = crate::suggestions::tests::config(&dir, None);
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let answers = Answers::default();
+        let now = Timestamp::now();
+        let mut chat = Chat::new(vec![send_local()]);
+        let plan = crate::suggestions::tests::started(&dir, "A run plan");
+        hub.new_conversation_for(plan);
+        for (run, named) in [
+            (spent(Some(ran_out()), RAN_OUT), None),
+            (spent(None, ANSWERED), Some(ANSWERED)),
+            (spent(None, LATER), Some(ANSWERED)),
+        ] {
+            let launches = SpentRuns(RefCell::new(vec![run]));
+            let _ = hub.inject(message("go"));
+            for expected in [Step::Started, Step::Answered] {
+                assert_eq!(
+                    chat_turn(&mut chat, &config, &hub, &launches, &answers, now),
+                    expected
+                );
+            }
+            let SuggestionResult::Listed { suggestions } =
+                crate::suggestions::handle(&config, None, &SuggestionOp::List)
+            else {
+                unreachable!("the page is listed");
+            };
+            let kept = suggestions.first().unwrap();
+            assert_eq!(
+                kept.answered_in.as_ref().map(|answer| answer.run.as_str()),
+                named
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3449,7 +3519,7 @@ mod tests {
             Step::Answered
         );
         assert_eq!(chat.take_offer(), None);
-        assert_eq!(chat.take_answered(), Some(2));
+        assert_eq!(chat.take_answered(), Some(answered_in(2, Some("run-2"))));
         // A run that failed answered nothing.
         let failed = Spent {
             outcome: Err(String::from("the run exited 1")),

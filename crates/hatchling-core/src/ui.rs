@@ -194,7 +194,8 @@ pub use surfaces::{
 /// hold is listed for the owner though it has grants the connection lacks,
 /// with how many, `grants_not_shown`; `manage_schedule`'s `list-held-hooks`,
 /// answered `held-hooks` (#1293); and the browser failure `out_of_memory`
-/// (#1352).
+/// (#1352). A goal's `category`, on it, when it's set and when it's changed
+/// (#1383); and where an idea was answered, `answered_in` (#612).
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -780,8 +781,32 @@ pub enum SuggestionSource {
     Chat,
 }
 
+/// Where an idea was answered: the broker's record, never the agent's
+/// words.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AnsweredIn {
+    /// The run whose answer it was, as its chat message
+    /// ([`ChatMessage::run`]) and the owner's Activity name it.
+    pub run: String,
+    /// The chat the answer was shown in.
+    pub chat_id: String,
+}
+
+/// Where an idea was answered as it was kept, or none for anything that
+/// isn't one: a card that couldn't be read would take the owner's whole
+/// page with it.
+fn answered_in_or_none<'de, D>(deserializer: D) -> Result<Option<AnsweredIn>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let kept = serde_json::Value::deserialize(deserializer)?;
+    Ok(AnsweredIn::deserialize(kept).ok())
+}
+
 /// A suggestion on the owner's Ideas page: the agent's words, all but
-/// where it came from and which run suggested it, which are the broker's.
+/// where it came from, which run suggested it and where it was answered,
+/// which are the broker's.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Suggestion {
@@ -818,6 +843,16 @@ pub struct Suggestion {
     /// card. None for any other card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_said: Option<String>,
+    /// v50: where it was answered, of a card that is
+    /// ([`SuggestionState::Answered`]), and still of one the owner set aside
+    /// since. Starting it again or bringing it back takes it away. None for
+    /// one never answered, or answered before this was kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "answered_in_or_none"
+    )]
+    pub answered_in: Option<AnsweredIn>,
 }
 
 /// An operation on the owner's Ideas page, from their app.
@@ -1721,6 +1756,28 @@ pub struct UsageModel {
     pub unlisted: bool,
 }
 
+/// What part of their life the owner put a goal under, on their own page.
+/// The agent is never told it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum GoalCategory {
+    /// Health and fitness.
+    Health,
+    /// The people in their life.
+    Relationships,
+    /// Money.
+    Money,
+    /// Their work.
+    Career,
+    /// What they like to do.
+    Interests,
+    /// Getting things done.
+    Productivity,
+    /// None of the others.
+    Other,
+}
+
 /// An operation on the owner's goals, from their app: the same goals the
 /// agent reads in a chat and a feed.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1735,8 +1792,12 @@ pub enum GoalOp {
         title: String,
         /// What reaching it looks like; may be empty.
         detail: String,
+        /// v50: what the owner put it under. None: they didn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<GoalCategory>,
     },
-    /// Change an open goal's title or detail.
+    /// Change an open goal's title, detail or category: what isn't named
+    /// stays as it is.
     Update {
         /// The goal.
         id: String,
@@ -1746,6 +1807,9 @@ pub enum GoalOp {
         /// A new detail.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        /// v50: a new category.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<GoalCategory>,
     },
     /// Close an open goal: it's kept, and can't be reopened.
     Close {
@@ -1785,6 +1849,10 @@ pub struct GoalView {
     pub created_at: u64,
     /// When it last changed, Unix seconds: its close, once closed.
     pub updated_at: u64,
+    /// v50: what the owner put it under. None for one they never chose
+    /// it for, or one the agent set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<GoalCategory>,
 }
 
 /// The result of a [`GoalOp`].
@@ -5514,6 +5582,7 @@ mod tests {
                         source: None,
                         run: String::new(),
                         run_said: None,
+                        answered_in: None,
                     }],
                 },
             },
@@ -5850,6 +5919,7 @@ mod tests {
                 op: GoalOp::Create {
                     title: s("Run a 10k"),
                     detail: s("Under an hour"),
+                    category: None,
                 },
             },
             &json!({"action": "manage_goals", "op": {"op": "create", "title": "Run a 10k", "detail": "Under an hour"}}),
@@ -5860,6 +5930,7 @@ mod tests {
                     id: s("g1"),
                     title: None,
                     detail: Some(s("Under 55 minutes")),
+                    category: None,
                 },
             },
             &json!({"action": "manage_goals", "op": {"op": "update", "id": "g1", "detail": "Under 55 minutes"}}),
@@ -5880,6 +5951,7 @@ mod tests {
             state: GoalState::Achieved,
             created_at: 10,
             updated_at: 20,
+            category: None,
         };
         pinned(
             &UiActionResult::Goals {
@@ -5903,6 +5975,54 @@ mod tests {
             let wire = serde_json::to_value(UiActionResult::Goals { outcome }).unwrap();
             assert_eq!(wire.pointer("/outcome/result"), Some(&json!(tag)), "{wire}");
         }
+    }
+
+    /// v50: a goal's category, its own word of a closed list; an op or a
+    /// goal without one is written as before.
+    #[test]
+    fn a_goals_category_travels_with_it() {
+        for (category, word) in [
+            (GoalCategory::Health, "health"),
+            (GoalCategory::Relationships, "relationships"),
+            (GoalCategory::Money, "money"),
+            (GoalCategory::Career, "career"),
+            (GoalCategory::Interests, "interests"),
+            (GoalCategory::Productivity, "productivity"),
+            (GoalCategory::Other, "other"),
+        ] {
+            pinned(&category, &json!(word));
+        }
+        pinned(
+            &GoalOp::Create {
+                title: s("Run a 10k"),
+                detail: String::new(),
+                category: Some(GoalCategory::Health),
+            },
+            &json!({"op": "create", "title": "Run a 10k", "detail": "", "category": "health"}),
+        );
+        pinned(
+            &GoalOp::Update {
+                id: s("g1"),
+                title: None,
+                detail: None,
+                category: Some(GoalCategory::Interests),
+            },
+            &json!({"op": "update", "id": "g1", "category": "interests"}),
+        );
+        pinned(
+            &GoalView {
+                id: s("g1"),
+                title: s("Run a 10k"),
+                detail: String::new(),
+                state: GoalState::Open,
+                created_at: 10,
+                updated_at: 20,
+                category: Some(GoalCategory::Health),
+            },
+            &json!({"id": "g1", "title": "Run a 10k", "detail": "", "state": "open", "created_at": 10, "updated_at": 20, "category": "health"}),
+        );
+        // Words of the app's own aren't kept as one.
+        assert!(serde_json::from_value::<GoalCategory>(json!("Health & fitness")).is_err());
     }
 
     /// v37 (#863): what's too long for one answer.
@@ -6509,5 +6629,38 @@ mod tests {
         );
         assert_eq!(serde_json::from_str::<Suggestion>(&json).unwrap(), said);
         assert_eq!(PROTOCOL_VERSION, 46);
+    }
+
+    /// v50: an answered card says which run answered it and where; one
+    /// answered before that was kept is written as before, and a value
+    /// that isn't one is none, never a page that can't be read.
+    #[test]
+    fn an_answered_card_carries_where_it_was_answered() {
+        let old = r#"{"suggestion_id":"idea-1","title":"A run plan","summary":"A week of short runs.","why":"You set a goal to run 5k.","area":"health","suggested_at":"2026-11-04T08:30:00Z","state":"answered","run":"run-1"}"#;
+        let kept: Suggestion = serde_json::from_str(old).unwrap();
+        assert_eq!(kept.answered_in, None);
+        assert_eq!(serde_json::to_string(&kept).unwrap(), old);
+        let with =
+            |value: &str| format!(r#"{},"answered_in":{value}}}"#, old.trim_end_matches('}'));
+        let json = with(r#"{"run":"run-2","chat_id":"local"}"#);
+        let answered: Suggestion = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            answered.answered_in,
+            Some(AnsweredIn {
+                run: String::from("run-2"),
+                chat_id: String::from("local"),
+            })
+        );
+        assert_eq!(serde_json::to_string(&answered).unwrap(), json);
+        for wrong in [
+            "7",
+            r#""run-2""#,
+            r#"{"run":"run-2"}"#,
+            r#"{"run":7,"chat_id":"local"}"#,
+            "null",
+        ] {
+            let read: Suggestion = serde_json::from_str(&with(wrong)).unwrap();
+            assert_eq!(read, kept, "{wrong}");
+        }
     }
 }

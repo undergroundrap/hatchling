@@ -403,6 +403,21 @@ export type AgentMessage = {
  */
 export type AgentState = 'idle' | 'working' | 'awaiting_approval' | 'paused' | 'stalled';
 /**
+ * Where an idea was answered: the broker's record, never the agent's
+ * words.
+ */
+export type AnsweredIn = {
+    /**
+     * The chat the answer was shown in.
+     */
+    readonly chat_id: string;
+    /**
+     * The run whose answer it was, as its chat message
+     * ([`ChatMessage::run`]) and the owner's Activity name it.
+     */
+    readonly run: string;
+};
+/**
  * How the API answered one call.
  */
 export type ApiOutcome = 'served' | 'refused';
@@ -1977,12 +1992,21 @@ export type ForgottenMemory = {
     readonly until: number;
 };
 /**
+ * What part of their life the owner put a goal under, on their own page.
+ * The agent is never told it.
+ */
+export type GoalCategory = 'health' | 'relationships' | 'money' | 'career' | 'interests' | 'productivity' | 'other';
+/**
  * An operation on the owner's goals, from their app: the same goals the
  * agent reads in a chat and a feed.
  */
 export type GoalOp = {
     readonly op: 'list';
 } | {
+    /**
+     * v50: what the owner put it under. None: they didn't say.
+     */
+    readonly category?: GoalCategory | null;
     /**
      * What reaching it looks like; may be empty.
      */
@@ -1993,6 +2017,10 @@ export type GoalOp = {
      */
     readonly title: string;
 } | {
+    /**
+     * v50: a new category.
+     */
+    readonly category?: GoalCategory | null;
     /**
      * A new detail.
      */
@@ -2053,6 +2081,11 @@ export type GoalState = 'open' | 'achieved' | 'abandoned';
  * One of the owner's goals.
  */
 export type GoalView = {
+    /**
+     * v50: what the owner put it under. None for one they never chose
+     * it for, or one the agent set.
+     */
+    readonly category?: GoalCategory | null;
     /**
      * When it was set, Unix seconds.
      */
@@ -6288,9 +6321,17 @@ export type SuggestedFrom = {
 };
 /**
  * A suggestion on the owner's Ideas page: the agent's words, all but
- * where it came from and which run suggested it, which are the broker's.
+ * where it came from, which run suggested it and where it was answered,
+ * which are the broker's.
  */
 export type Suggestion = {
+    /**
+     * v50: where it was answered, of a card that is
+     * ([`SuggestionState::Answered`]), and still of one the owner set aside
+     * since. Starting it again or bringing it back takes it away. None for
+     * one never answered, or answered before this was kept.
+     */
+    readonly answered_in?: AnsweredIn | null;
     /**
      * Where it would help.
      */

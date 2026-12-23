@@ -15,8 +15,20 @@ export type IdeasState = {
     /** Whether ideas asked for now are still being thought of. */
     readonly suggesting: boolean;
 };
+/** Where an idea was answered, as far as the app still has it. */
+export interface IdeaAnswer {
+    /** The answer, while a chat has it. */
+    readonly message: {
+        readonly id: string;
+        readonly chatId: string;
+    } | null;
+    /** The record of the run that gave it, by its id in Activity. */
+    readonly record: string | null;
+}
 export interface IdeasPort {
     current(): IdeasState;
+    /** Where the idea `id` was answered; none for one that wasn't, or whose run Hatchling doesn't name. */
+    answer(id: string): IdeaAnswer | null;
     /** Ask for ideas now, from what Hatchling can read about the owner. */
     suggestNow(): Promise<CommandResult>;
     /** The owner opened the page: read it again, since Hatchling changes it without the app being told. */

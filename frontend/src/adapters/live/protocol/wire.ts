@@ -539,6 +539,21 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "AnsweredIn": {
+        "properties": {
+            "chat_id": {
+                "type": "string"
+            },
+            "run": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "run",
+            "chat_id"
+        ],
+        "type": "object"
+    },
     "ApiOutcome": {
         "oneOf": [
             {
@@ -2483,6 +2498,38 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "GoalCategory": {
+        "oneOf": [
+            {
+                "const": "health",
+                "type": "string"
+            },
+            {
+                "const": "relationships",
+                "type": "string"
+            },
+            {
+                "const": "money",
+                "type": "string"
+            },
+            {
+                "const": "career",
+                "type": "string"
+            },
+            {
+                "const": "interests",
+                "type": "string"
+            },
+            {
+                "const": "productivity",
+                "type": "string"
+            },
+            {
+                "const": "other",
+                "type": "string"
+            }
+        ]
+    },
     "GoalOp": {
         "oneOf": [
             {
@@ -2499,6 +2546,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "category": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/GoalCategory"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
                     "detail": {
                         "type": "string"
                     },
@@ -2519,6 +2576,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "category": {
+                        "anyOf": [
+                            {
+                                "$ref": "#/$defs/GoalCategory"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ]
+                    },
                     "detail": {
                         "type": [
                             "string",
@@ -2696,6 +2763,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "GoalView": {
         "properties": {
+            "category": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/GoalCategory"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
             "created_at": {
                 "minimum": 0,
                 "type": "integer"
@@ -6892,6 +6969,16 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
     },
     "Suggestion": {
         "properties": {
+            "answered_in": {
+                "anyOf": [
+                    {
+                        "$ref": "#/$defs/AnsweredIn"
+                    },
+                    {
+                        "type": "null"
+                    }
+                ]
+            },
             "area": {
                 "$ref": "#/$defs/SuggestionArea"
             },

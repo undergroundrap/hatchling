@@ -532,6 +532,7 @@ export class App implements AppContext {
         if (id === this.ui.chatId)
             return;
         this.saveComposer();
+        this.ui.shownMessage = '';
         this.ui.chatId = id;
         const saved = this.drafts.read(id);
         this.ui.draft = saved.text;
@@ -615,7 +616,13 @@ export class App implements AppContext {
         if (stream && key)
             this.chatPlaces.stay(key, chatBox(stream), look);
     };
+    showMessage = (id: string): HTMLElement | null => {
+        this.ui.shownMessage = id;
+        this.render();
+        return [...this.root.querySelectorAll<HTMLElement>('[data-message-id]')].find(row => row.dataset['messageId'] === id) ?? null;
+    };
     endOfChat = (): void => {
+        this.ui.shownMessage = '';
         const key = this.root.querySelector<HTMLElement>('.chat-scroll')?.dataset['scroll'];
         if (key)
             this.chatPlaces.end(key);

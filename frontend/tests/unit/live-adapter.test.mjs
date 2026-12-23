@@ -952,6 +952,36 @@ test('chat: typed events become messages; replays replace, never duplicate; ever
     assert.equal(first.messages[1].text, 'On it. I will ask four helpers.', 'an earlier snapshot keeps what it said');
     assert.deepEqual(new LiveAdapter(new FakeTransport()).getSnapshot().chats.map(item => [item.id, 'updatedAt' in item]), [['main', false]]);
 });
+test('an answered idea is found in the chat by the run the broker names, or in Activity, or nowhere', async () => {
+    const { transport, adapter } = connected();
+    const last = action => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === action).at(-1);
+    const card = (id, answered) => ({ suggestion_id: id, title: id, summary: 's', why: 'w', area: 'health', suggested_at: '2026-11-04T13:30:00Z', state: 'answered', run: 'run-z', ...(answered === undefined ? {} : { answered_in: answered }) });
+    const summary = (seq, cell) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'run_summary', event_id: `chat-${seq}:summary`, run_id: `chat-${seq}`, ts: sampleTime(seq), cell_id: cell, chat: true, tools: [], model_calls: 1, model_calls_refused: 0, peak_input_tokens: 1, output_tokens: 1 } });
+    replay(transport, [
+        sampleEvent(1, 1, { kind: 'chat_message', chat_id: 'local', message_id: 'm-1', author: 'agent', text: 'Suggested one.', run: 'run-z' }),
+        sampleEvent(2, 2, { kind: 'chat_message', chat_id: 'local', message_id: 'm-2', author: 'agent', text: 'Working on it.', run: 'run-a' }),
+        sampleEvent(3, 3, { kind: 'chat_message', chat_id: 'local', message_id: 'm-3', author: 'agent', text: 'The plan.', run: 'run-a' }),
+        summary(4, 'run-a'),
+        summary(5, 'run-b'),
+    ]);
+    answer(transport, last('manage_suggestions').request_id, { result: 'suggestions', outcome: { result: 'listed', suggestions: [
+                card('here', { run: 'run-a', chat_id: 'local' }),
+                card('elsewhere', { run: 'run-a', chat_id: 'side-1' }),
+                card('cleared', { run: 'run-b', chat_id: 'local' }),
+                card('gone', { run: 'run-c', chat_id: 'local' }),
+                card('before this was kept'),
+                card('none', null),
+            ] } });
+    await flush();
+    assert.deepEqual(adapter.ideas.answer('here'), { message: { id: 'm-3', chatId: 'main' }, record: 'chat-4:summary' }, 'the last that run said');
+    assert.deepEqual(adapter.ideas.answer('elsewhere'), { message: null, record: 'chat-4:summary' });
+    assert.deepEqual(adapter.ideas.answer('cleared'), { message: null, record: 'chat-5:summary' });
+    assert.deepEqual(adapter.ideas.answer('gone'), { message: null, record: null });
+    for (const id of ['before this was kept', 'none', 'no such idea'])
+        assert.equal(adapter.ideas.answer(id), null, id);
+    // Its record is one Activity shows.
+    assert.ok(adapter.getSnapshot().threads.some(thread => thread.id === 'chat-5:summary'));
+});
 test('an answer that ran out of steps offers to keep what was asked; the owner\'s press keeps it as their own card', async () => {
     const { transport, adapter } = connected();
     const last = action => transport.sent.filter(frame => frame.type === 'action' && frame.action.action === action).at(-1);
@@ -2005,7 +2035,7 @@ test('goals: listed into the snapshot, set and changed by the page\'s commands, 
     await list([goal]);
     assert.deepEqual(adapter.getSnapshot().goals.map(item => [item.id, item.title, item.status]), [['g1', 'Run a 10k', 'open']]);
     const creating = adapter.execute({ type: 'goal.create', title: 'Read more', description: 'Twelve books', category: 'Interests', due: '2027-01-01' });
-    assert.deepEqual(last('create').action, { action: 'manage_goals', op: { op: 'create', title: 'Read more', detail: 'Twelve books' } });
+    assert.deepEqual(last('create').action, { action: 'manage_goals', op: { op: 'create', title: 'Read more', detail: 'Twelve books', category: 'interests' } });
     answer(transport, last('create').request_id, { result: 'goals', outcome: { result: 'saved', goal: { ...goal, id: 'g2', title: 'Read more' } } });
     await flush();
     await list([goal, { ...goal, id: 'g2', title: 'Read more' }]);

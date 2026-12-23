@@ -65,7 +65,9 @@ export function answered(messages: readonly Pick<Message, 'id' | 'role'>[], id: 
 }
 function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLElement {
     const user = message.role === 'user';
-    const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}`, 'data-message-id': message.id });
+    // The one the owner was brought to keeps its mark, and the keyboard, as it's drawn again.
+    const isShown = ctx.ui.shownMessage === message.id;
+    const root = h('div', { class: `message-row ${user ? 'user' : 'agent'} kind-${message.kind}${isShown ? ' is-result' : ''}`, 'data-message-id': message.id, tabindex: isShown ? -1 : null });
     if (message.source)
         root.append(pill(message.source, 'source-pill'));
     const chatMessages = ctx.state.messages.filter(item => item.chatId === message.chatId);

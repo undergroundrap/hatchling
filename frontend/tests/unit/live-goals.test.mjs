@@ -55,6 +55,19 @@ test('a goal reads as the Goals page shows it', () => {
     const aside = goalOf(view('g4', { state: 'abandoned', updated_at: LATER }));
     assert.deepEqual([aside.status, aside.pulse], ['closed', 'Set aside Nov 5, 2026']);
 });
+test('each part of life is the page\'s and Hatchling\'s own word, both ways; a goal for none is for something else', async () => {
+    const words = { health: 'Health & fitness', relationships: 'Relationships', money: 'Money', career: 'Career', interests: 'Interests', productivity: 'Productivity', other: 'Something else' };
+    const saved = goals({ result: 'saved', goal: view('g1') });
+    for (const [wire, name] of Object.entries(words)) {
+        assert.equal(goalOf(view('g1', { category: wire })).category, name);
+        const { client, live } = surface([saved, listed(), saved, listed()]);
+        assert.equal((await live.create('A goal', '', name)).ok, true);
+        assert.equal((await live.update('g1', 'A goal', '', name)).ok, true);
+        assert.deepEqual(client.sent.map(action => action.op.category), [wire, undefined, wire, undefined]);
+    }
+    for (const none of [{}, { category: null }])
+        assert.equal(goalOf(view('g1', none)).category, 'Something else');
+});
 test('the goals are listed once each time the connection opens, and are empty until then', async () => {
     const { client, live, changes } = surface([listed(view('g1')), goals({ result: 'off' }), { kind: 'failed', detail: 'gone' }, { kind: 'failed', detail: 'gone' }]);
     assert.deepEqual(live.goals(), []);
@@ -118,8 +131,9 @@ test('opened while a read is under way, the list isn’t asked for twice', async
 test('setting, changing and closing a goal reads the list again', async () => {
     const saved = goals({ result: 'saved', goal: view('g1') });
     const { client, live } = surface([saved, listed(view('g1')), saved, listed(view('g1')), saved, listed(), saved, listed()]);
-    assert.deepEqual(await live.create('  Run a 10k ', ' Under an hour  '), { ok: true, message: 'Goal set.' });
-    assert.deepEqual(client.sent[0], { action: 'manage_goals', op: { op: 'create', title: 'Run a 10k', detail: 'Under an hour' } });
+    assert.deepEqual(await live.create('  Run a 10k ', ' Under an hour  ', 'Health & fitness'), { ok: true, message: 'Goal set.' });
+    assert.deepEqual(client.sent[0], { action: 'manage_goals', op: { op: 'create', title: 'Run a 10k', detail: 'Under an hour', category: 'health' } });
+    // No part of life said: the goal keeps its own.
     assert.deepEqual(await live.update('g1', 'Run a half', ''), { ok: true, message: 'Saved.' });
     assert.deepEqual(client.sent[2], { action: 'manage_goals', op: { op: 'update', id: 'g1', title: 'Run a half', detail: '' } });
     assert.deepEqual(await live.close('g1', true), { ok: true, message: 'Marked reached. It stays in Closed goals.' });

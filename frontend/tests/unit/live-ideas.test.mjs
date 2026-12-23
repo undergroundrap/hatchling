@@ -52,12 +52,14 @@ const kept = (id, area, extra = {}) => ({ suggestion_id: id, title: `Idea ${id}`
 const answered = outcome => ({ kind: 'answered', result: { result: 'suggestions', outcome } });
 const listed = suggestions => answered({ result: 'listed', suggestions });
 const flush = () => new Promise(resolve => setImmediate(resolve));
+/** The app's chats, which say back what they were asked for. */
+const CHATS = { answerIn: answered => ({ message: { id: answered.run, chatId: answered.chat_id }, record: null }) };
 const surface = (answers = []) => {
     const client = new FakeClient(answers);
     const schedules = new FakeSchedules();
     let changes = 0;
     let serial = 0;
-    const live = new LiveIdeas(client, schedules, () => { changes++; }, () => `r${++serial}`, () => ZONE, () => new Date('2026-11-04T13:00:00Z'));
+    const live = new LiveIdeas(client, schedules, () => { changes++; }, () => `r${++serial}`, CHATS, () => ZONE, () => new Date('2026-11-04T13:00:00Z'));
     return { client, schedules, live, changes: () => changes };
 };
 test('a suggestion reads as the agent\'s words, in its area\'s section, with its picture', () => {
@@ -107,6 +109,18 @@ test('the page is read each time the connection opens, and is unread until then'
     await flush();
     assert.equal(client.sent.length, 2, 'again after it reopens');
     assert.deepEqual(live.ideas(), []);
+});
+test('where an idea was answered is as the page was last read', async () => {
+    const at = run => ({ state: 'answered', answered_in: { run, chat_id: 'local' } });
+    const { live } = surface([listed([kept('a', 'health', at('run-1')), kept('b', 'career')]), { kind: 'unsent', detail: 'Not connected.' }, listed([kept('a', 'health', { state: 'started' })])]);
+    assert.equal(live.answer('a'), null, 'not read yet');
+    await live.refresh();
+    assert.deepEqual(live.answer('a').message, { id: 'run-1', chatId: 'local' });
+    assert.equal(live.answer('b'), null);
+    await live.refresh();
+    assert.notEqual(live.answer('a'), null, 'a read that fails takes nothing away');
+    await live.refresh();
+    assert.equal(live.answer('a'), null, 'started again, its answer is no longer it');
 });
 test('opening the page reads it again, while there is a connection to read it over', async () => {
     const { client, live } = surface([listed([kept('idea-1', 'health', { state: 'started' })]), listed([kept('idea-1', 'health', { state: 'answered' })])]);
@@ -240,7 +254,7 @@ test('asking for ideas now is a one-off run for the page, a few seconds out; it 
 });
 test('the browser\'s own zone and clock, unless a test says', async () => {
     const schedules = new FakeSchedules();
-    const live = new LiveIdeas(new FakeClient(), schedules, () => { }, () => 'r1');
+    const live = new LiveIdeas(new FakeClient(), schedules, () => { }, () => 'r1', CHATS);
     assert.equal((await live.suggestNow()).ok, true);
     assert.equal(schedules.made[0].when.tz, Intl.DateTimeFormat().resolvedOptions().timeZone);
     assert.match(schedules.made[0].when.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/);

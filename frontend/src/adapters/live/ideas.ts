@@ -7,14 +7,15 @@
 // is kept with why: those are the broker's findings, shown in the app's words,
 // among the ideas set aside, where Restore is. One whose conversation was
 // answered stays among those started, and says so: the broker knows an answer
-// was shown, not that the idea was carried out. The owner may keep what they
+// was shown, not that the idea was carried out. It names the run that gave it,
+// which the app finds among the messages it was sent. The owner may keep what they
 // asked in a chat that ran out of steps: that card is their own words. "Suggest ideas" is a one-off run for the page, a few
 // seconds out: it may reach the model, read their goals and recall their
 // memory, and suggest; nothing else.
 import type { CommandResult, IconName, Idea, IdeaDomain } from '../../protocol/models.js';
-import type { IdeasPort, IdeasState } from '../../session/ideas.js';
+import type { IdeaAnswer, IdeasPort, IdeasState } from '../../session/ideas.js';
 import type { LiveClient } from './client.js';
-import type { ActivityEvent, ScheduleNotice, ScheduleSummary, Suggestion, SuggestionArea, SuggestionOp, SuggestionResult } from './protocol/generated.js';
+import type { ActivityEvent, AnsweredIn, ScheduleNotice, ScheduleSummary, Suggestion, SuggestionArea, SuggestionOp, SuggestionResult } from './protocol/generated.js';
 import type { FeedSchedules } from './feed.js';
 import { feedGrants, localDateTime } from './feed.js';
 import { browserTimeZone } from './schedules.js';
@@ -90,25 +91,33 @@ export function ideaOf(suggestion: Suggestion): Idea {
 export function ordered(suggestions: readonly Suggestion[]): Suggestion[] {
     return [...suggestions].sort((a, b) => ORDER.indexOf(a.area) - ORDER.indexOf(b.area));
 }
+/** Where the answers a run gave are found: the app's chats. */
+export interface Answers {
+    answerIn(answered: AnsweredIn): IdeaAnswer;
+}
 export class LiveIdeas implements IdeasPort {
     readonly #client: LiveClient;
     readonly #schedules: FeedSchedules;
     readonly #changed: () => void;
     readonly #nextId: () => string;
+    readonly #chats: Answers;
     readonly #zone: () => string;
     readonly #now: () => Date;
     #ideas: readonly Idea[] = [];
+    /** Where each answered idea was, by its id. */
+    #answered: ReadonlyMap<string, AnsweredIn> = new Map();
     #failed: string | null = null;
     #read = false;
     #ready = false;
     #reading = false;
     #stale = false;
     /** `zone` and `now` are the browser's, unless a test says. */
-    constructor(client: LiveClient, schedules: FeedSchedules, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone, now: () => Date = () => new Date()) {
+    constructor(client: LiveClient, schedules: FeedSchedules, changed: () => void, nextId: () => string, chats: Answers, zone: () => string = browserTimeZone, now: () => Date = () => new Date()) {
         this.#client = client;
         this.#schedules = schedules;
         this.#changed = changed;
         this.#nextId = nextId;
+        this.#chats = chats;
         this.#zone = zone;
         this.#now = now;
         client.subscribe(() => this.#watch());
@@ -124,12 +133,17 @@ export class LiveIdeas implements IdeasPort {
             return { kind: 'unread' };
         return { kind: 'read', suggesting: this.#schedules.summaries().some((summary: ScheduleSummary) => summary.channel === IDEAS_PAGE && summary.when.every === 'once') };
     }
+    answer(id: string): IdeaAnswer | null {
+        const answered = this.#answered.get(id);
+        return answered === undefined ? null : this.#chats.answerIn(answered);
+    }
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });
         if (typeof outcome === 'string')
             this.#failed = outcome;
         else if (outcome.result === 'listed') {
             this.#ideas = ordered(outcome.suggestions).map(ideaOf);
+            this.#answered = new Map(outcome.suggestions.flatMap(({ suggestion_id: id, answered_in: answered }) => answered ? [[id, answered] as const] : []));
             this.#failed = null;
             this.#read = true;
         }

@@ -168,7 +168,7 @@ export class LiveAdapter implements ProtocolAdapter {
         this.goals = this.#goals;
         this.#feed = new LiveFeed(this.#client, this.#schedules, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.feed = this.#feed;
-        this.#ideas = new LiveIdeas(this.#client, this.#schedules, () => this.#publish(), () => `live-command-${++this.#serial}`);
+        this.#ideas = new LiveIdeas(this.#client, this.#schedules, () => this.#publish(), () => `live-command-${++this.#serial}`, this.#chats);
         this.ideas = this.#ideas;
         this.#memory = new LiveMemory(this.#client, () => this.#publish(), () => `live-command-${++this.#serial}`);
         this.memoryDetails = this.#memory;
@@ -263,7 +263,7 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'job.delete':
                 return this.#schedules.cancel(command.id);
             case 'goal.create':
-                return this.#goals.create(command.title, command.description);
+                return this.#goals.create(command.title, command.description, command.category);
             case 'goal.update':
                 return this.#goals.update(command.id, command.title, command.description);
             case 'goal.close':

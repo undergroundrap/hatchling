@@ -24,8 +24,8 @@ use crate::backing::{Files, GoalsBacking};
 use crate::name::{GoalId, SourceLabel};
 use crate::read;
 use crate::record::{
-    self, Goal, GoalOrigin, GoalOutcome, GoalStatus, MAX_GOALS_PER_USER, MAX_TRACKING_ENTRIES,
-    TrackingEntry,
+    self, Goal, GoalCategory, GoalOrigin, GoalOutcome, GoalStatus, MAX_GOALS_PER_USER,
+    MAX_TRACKING_ENTRIES, TrackingEntry,
 };
 
 /// The per-user bounds the store enforces. Split out so tests can
@@ -52,6 +52,8 @@ pub struct GoalEdit<'a> {
     pub title: Option<&'a str>,
     /// A new detail.
     pub detail: Option<&'a str>,
+    /// A new category.
+    pub category: Option<GoalCategory>,
 }
 
 /// What an update or close did.
@@ -120,8 +122,8 @@ impl GoalsStore {
     }
 
     /// Records a new open goal for the principal, broker-stamped, with
-    /// a store-minted id. The binding is the peer uid from kernel
-    /// credentials.
+    /// a store-minted id and no category. The binding is the peer uid
+    /// from kernel credentials.
     ///
     /// # Errors
     ///
@@ -134,6 +136,23 @@ impl GoalsStore {
         principal: &MemoryPrincipal,
         title: &str,
         detail: &str,
+        now_secs: u64,
+    ) -> Result<Goal, Error> {
+        self.create_goal_in(principal, title, detail, None, now_secs)
+    }
+
+    /// Records a new open goal under the category the user chose on their
+    /// own page, if they chose one. Otherwise as [`Self::create_goal`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::create_goal`].
+    pub fn create_goal_in(
+        &self,
+        principal: &MemoryPrincipal,
+        title: &str,
+        detail: &str,
+        category: Option<GoalCategory>,
         now_secs: u64,
     ) -> Result<Goal, Error> {
         record::check_title(title)?;
@@ -151,14 +170,15 @@ impl GoalsStore {
             origin: GoalOrigin::UserExplicit,
             created_at_secs: now_secs,
             updated_at_secs: now_secs,
+            category,
         };
         self.store_goal(principal, &goal)?;
         tracing::info!(goal_id = %goal.id, "created goal");
         Ok(goal)
     }
 
-    /// Changes the title and/or detail of one of the principal's open
-    /// goals.
+    /// Changes the title, detail and/or category of one of the
+    /// principal's open goals.
     ///
     /// # Errors
     ///
@@ -172,7 +192,7 @@ impl GoalsStore {
         edit: &GoalEdit<'_>,
         now_secs: u64,
     ) -> Result<GoalChange, Error> {
-        if edit.title.is_none() && edit.detail.is_none() {
+        if edit.title.is_none() && edit.detail.is_none() && edit.category.is_none() {
             return Err(Error::EmptyEdit);
         }
         if let Some(title) = edit.title {
@@ -192,6 +212,9 @@ impl GoalsStore {
         }
         if let Some(detail) = edit.detail {
             detail.clone_into(&mut goal.detail);
+        }
+        if edit.category.is_some() {
+            goal.category = edit.category;
         }
         goal.updated_at_secs = now_secs;
         self.store_goal(principal, &goal)?;
@@ -408,7 +431,7 @@ mod tests {
         let goal = store.create_goal(&p, "run a 5k", "by spring", 100).unwrap();
         let edit = GoalEdit {
             title: Some("run a 10k"),
-            detail: None,
+            ..GoalEdit::default()
         };
         let GoalChange::Changed(after) = store.update_goal(&p, &goal.id, &edit, 150).unwrap()
         else {
@@ -418,8 +441,8 @@ mod tests {
         assert_eq!(after.detail, "by spring");
         assert_eq!((after.created_at_secs, after.updated_at_secs), (100, 150));
         let edit = GoalEdit {
-            title: None,
             detail: Some("by summer"),
+            ..GoalEdit::default()
         };
         let GoalChange::Changed(after) = store.update_goal(&p, &goal.id, &edit, 160).unwrap()
         else {
@@ -430,6 +453,79 @@ mod tests {
             ("run a 10k", "by summer")
         );
         assert_eq!(goals_of(&store, 7), vec![after]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_category_is_set_changed_and_kept_through_a_close_and_a_restart() {
+        let root = test_root("category");
+        let p = principal(7);
+        let id = {
+            let store = GoalsStore::open(&root).unwrap();
+            let goal = store
+                .create_goal_in(&p, "run a 5k", "", Some(GoalCategory::Health), 100)
+                .unwrap();
+            assert_eq!(goal.category, Some(GoalCategory::Health));
+            let bare = store.create_goal(&p, "read more", "", 100).unwrap();
+            assert_eq!(bare.category, None);
+            goal.id
+        };
+        let store = GoalsStore::open(&root).unwrap();
+        // A change of its title, as an agent's is, leaves it.
+        let edit = GoalEdit {
+            title: Some("run a 10k"),
+            ..GoalEdit::default()
+        };
+        let GoalChange::Changed(after) = store.update_goal(&p, &id, &edit, 110).unwrap() else {
+            unreachable!("the goal exists and is open");
+        };
+        assert_eq!(after.category, Some(GoalCategory::Health));
+        // A category alone is a change.
+        let edit = GoalEdit {
+            category: Some(GoalCategory::Interests),
+            ..GoalEdit::default()
+        };
+        let GoalChange::Changed(after) = store.update_goal(&p, &id, &edit, 120).unwrap() else {
+            unreachable!("the goal exists and is open");
+        };
+        assert_eq!(
+            (after.title.as_str(), after.category, after.updated_at_secs),
+            ("run a 10k", Some(GoalCategory::Interests), 120)
+        );
+        store
+            .close_goal(&p, &id, GoalOutcome::Achieved, 130)
+            .unwrap();
+        drop(store);
+        let store = GoalsStore::open(&root).unwrap();
+        let kept = goals_of(&store, 7);
+        let closed = kept.iter().find(|goal| goal.id == id).unwrap();
+        assert!(!closed.is_open());
+        assert_eq!(closed.category, Some(GoalCategory::Interests));
+        // Closed, it can't be moved to another.
+        assert_eq!(
+            store.update_goal(&p, &id, &edit, 140).unwrap(),
+            GoalChange::AlreadyClosed
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_category_from_a_later_version_leaves_the_list_open() {
+        let root = test_root("category-later");
+        let store = GoalsStore::open(&root).unwrap();
+        let p = principal(7);
+        let goal = store
+            .create_goal_in(&p, "see Lisbon", "", Some(GoalCategory::Interests), 1)
+            .unwrap();
+        store.create_goal(&p, "read more", "", 2).unwrap();
+        let path = read::goal_path(&root.join(GOALS_DIR).join("7"), &goal.id);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""category":"interests""#), "{text}");
+        std::fs::write(&path, text.replace("interests", "travel")).unwrap();
+        let kept = goals_of(&store, 7);
+        assert_eq!(kept.len(), 2);
+        let read = kept.iter().find(|kept| kept.id == goal.id).unwrap();
+        assert_eq!((read.title.as_str(), read.category), ("see Lisbon", None));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -445,7 +541,7 @@ mod tests {
         ));
         let bad_title = GoalEdit {
             title: Some("two\nlines"),
-            detail: None,
+            ..GoalEdit::default()
         };
         assert!(matches!(
             store.update_goal(&p, &goal.id, &bad_title, 2),
@@ -453,8 +549,8 @@ mod tests {
         ));
         let long_detail = "d".repeat(record::MAX_DETAIL_BYTES + 1);
         let bad_detail = GoalEdit {
-            title: None,
             detail: Some(&long_detail),
+            ..GoalEdit::default()
         };
         assert!(matches!(
             store.update_goal(&p, &goal.id, &bad_detail, 2),
@@ -496,7 +592,7 @@ mod tests {
         );
         let edit = GoalEdit {
             title: Some("again"),
-            detail: None,
+            ..GoalEdit::default()
         };
         assert_eq!(
             store.update_goal(&p, &goal.id, &edit, 60).unwrap(),
@@ -515,7 +611,7 @@ mod tests {
         let goal = store.create_goal(&principal(7), "mine", "", 1).unwrap();
         let edit = GoalEdit {
             title: Some("stolen"),
-            detail: None,
+            ..GoalEdit::default()
         };
         assert_eq!(
             store
@@ -547,7 +643,7 @@ mod tests {
         .unwrap();
         let edit = GoalEdit {
             title: Some("x"),
-            detail: None,
+            ..GoalEdit::default()
         };
         assert!(matches!(
             store.update_goal(&p, &goal.id, &edit, 2),

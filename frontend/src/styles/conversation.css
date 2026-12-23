@@ -26,6 +26,14 @@
 .composer .send-button { width: 34px; height: 34px; }
 /* Actual file, browser and message controls, not suggested responses. */
 .message-row { position: relative; }
+/* The message the owner was brought to: under the chat's top, and ringed until they say something. The ring draws in once, as they come. */
+.message-row.is-result { scroll-margin-top: 72px; }
+.message-row.is-result > .bubble { box-shadow: 0 0 0 2px var(--focus); }
+.message-row.is-result:focus { outline-color: transparent; }
+.message-row.is-found > .bubble { animation: result-found .45s ease-out; }
+@keyframes result-found {
+  0% { box-shadow: 0 0 0 9px transparent; }
+}
 .native-file-card.attachment-card { display: flex; gap: 4px; width: 340px; max-width: 100%; padding: 8px 12px; min-height: 68px; border: 0; border-radius: 6px 25px 25px 6px; background: var(--surface); }
 .native-file-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 13px; padding: 4px; color: var(--text); background: none; text-align: left; }
 .native-file-open strong { display: block; font-size: calc(15px * var(--ui-scale, 1)); line-height: calc(20px * var(--ui-scale, 1)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -170,6 +178,7 @@ body.has-browser-session .floating-agent-toggle { top: 6px; }
 @media (prefers-reduced-motion: reduce) {
     .side-chat-accordion, .disclosure-arrow svg { transition: none; }
     .toast, .sample-caret, .browser-card-glyph.is-live svg { animation: none; }
+    .message-row.is-found > .bubble { animation: none; }
 }
 
 body.has-browser-session .message-row.user { max-width: 82%; margin-left: auto; }

@@ -36,6 +36,8 @@ export interface UiState {
     navigationWidth: number;
     route: Route;
     chatId: string;
+    /** The message the owner was brought to, until they say something or open another: drawn marked, and able to have the keyboard. */
+    shownMessage?: string;
     libraryFilter: LibraryFilter;
     search: string;
     navSearch: string;
@@ -112,6 +114,8 @@ export interface AppContext {
     toast(message: string, error?: boolean): void;
     /** The owner opens or closes the look `look` in the chat in sight, which changes its length: what they're looking at stays where it is. */
     stayInChat(look: string): void;
+    /** Marks the message `id` of the chat in sight as the one the owner is brought to, and gives its row; none when the chat hasn't it. */
+    showMessage(id: string): HTMLElement | null;
     /** The owner says something in the chat in sight: it goes on at its end, whatever held it. */
     endOfChat(): void;
     openSettings(tab?: string): void;

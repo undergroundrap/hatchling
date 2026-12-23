@@ -43,7 +43,11 @@
 //! ([`conversation_answered`]). Which conversation that is, the owner's
 //! app says as it starts one; the hub keeps it in memory alone, so
 //! after a restart a started suggestion stays started. The broker
-//! knows an answer was shown, not that the idea was carried out.
+//! knows an answer was shown, not that the idea was carried out. The
+//! card keeps which run it was, for the owner's app to open: the run is
+//! kept, never the conversation's number, which begins again with the
+//! hub. Started again or brought back, the card is no longer answered,
+//! and the run goes.
 //!
 //! The page is listed as it is kept, the newest first. Every idea kept
 //! now has a source and goes on top, so those with a source come before
@@ -64,8 +68,8 @@ use std::sync::{Mutex, PoisonError};
 
 use hatchling_core::run_tools::ToolGroup;
 use hatchling_core::ui::{
-    GoalOp, GoalResult, GoalState, Suggestion, SuggestionOp, SuggestionResult, SuggestionSource,
-    SuggestionState,
+    AnsweredIn, GoalOp, GoalResult, GoalState, Suggestion, SuggestionOp, SuggestionResult,
+    SuggestionSource, SuggestionState,
 };
 use hatchling_core::{SuggestOp, SuggestResult, SuggestedFrom};
 use hatchling_goals::{FeedBody, FeedQuery, GoalId, StatusFilter};
@@ -74,6 +78,7 @@ use hatchling_memory::MemoryPrincipal;
 pub use hatchling_core::ui::IDEAS_PAGE;
 
 use crate::Config;
+use crate::api_ops::LOCAL_CHAT;
 use crate::config::GoalsAction;
 use crate::idea_signals::Event;
 
@@ -460,6 +465,7 @@ fn suggest_from(config: &Config, ground: &Ground<'_>, op: &SuggestOp) -> Suggest
         source: Some(source),
         run: ground.run.to_owned(),
         run_said: None,
+        answered_in: None,
     };
     page.insert(0, suggested.clone());
     trim(&mut page);
@@ -489,12 +495,16 @@ fn trim(page: &mut Vec<Suggestion>) {
 }
 
 /// Does `op`, the owner's, on their Ideas page, retiring first what
-/// waits there and shouldn't.
+/// waits there and shouldn't. `hub` holds the chat, whose conversation is
+/// no longer one for an idea started again.
 #[must_use]
-pub fn handle(config: &Config, op: &SuggestionOp) -> SuggestionResult {
-    handle_at(config, op, hatchling_scheduler::Timestamp::now(), &|| {
-        open_goals(config)
-    })
+pub fn handle(
+    config: &Config,
+    hub: Option<&hatchling_channel::LocalHub>,
+    op: &SuggestionOp,
+) -> SuggestionResult {
+    let now = hatchling_scheduler::Timestamp::now();
+    handle_at(config, hub, op, now, &|| open_goals(config))
 }
 
 /// [`handle`] at `now`, with the owner's open goals as `open` reads
@@ -502,6 +512,7 @@ pub fn handle(config: &Config, op: &SuggestionOp) -> SuggestionResult {
 /// source was gone is brought back.
 pub(crate) fn handle_at(
     config: &Config,
+    hub: Option<&hatchling_channel::LocalHub>,
     op: &SuggestionOp,
     now: hatchling_scheduler::Timestamp,
     open: &dyn Fn() -> Option<BTreeSet<String>>,
@@ -550,10 +561,24 @@ pub(crate) fn handle_at(
         }
         kept.suggested_at = now.to_string();
     }
+    if state != SuggestionState::Dismissed {
+        // Its answer was to the last time it was started.
+        kept.answered_in = None;
+    }
     kept.state = state;
     let suggestion = kept.clone();
     match write(&path, &page) {
         Ok(()) => {
+            // Started again, it's answered in the conversation the owner
+            // starts for it next: not by a run still at work in this one.
+            // Forgotten here, before that conversation begins, though the
+            // app asks for it second and may not get it: the run could
+            // answer in between, the idea would then stand answered, and
+            // the new conversation wouldn't be for it. When none begins,
+            // the idea stays started, and the owner can start it again.
+            if let (SuggestionState::Started, Some(hub)) = (state, hub) {
+                hub.forget_started_for(id);
+            }
             crate::idea_signals::record(&path, &suggestion, event, now);
             SuggestionResult::Changed {
                 suggestion: Box::new(suggestion),
@@ -580,23 +605,34 @@ pub(crate) fn is_started(config: &Config, id: &str) -> bool {
     })
 }
 
+/// Whether `answered` names a run, and the one chat there is: what the
+/// broker writes, and all that's read back.
+fn names_an_answer(answered: &AnsweredIn) -> bool {
+    !answered.run.is_empty()
+        && crate::library::is_reply(&answered.run)
+        && answered.chat_id == LOCAL_CHAT
+}
+
 /// A run answered the owner in the local chat's `conversation`, was
 /// shown, and had steps to spare: the suggestion that conversation was
 /// started for, if it was for one and the owner left it started, is
-/// answered. Says whether one was.
+/// answered, and names the run, when it has a name. Says whether one was.
 pub(crate) fn conversation_answered(
     config: &Config,
     hub: &hatchling_channel::LocalHub,
     conversation: u64,
+    run: Option<&str>,
 ) -> bool {
-    let Some(id) = hub.started_for(conversation) else {
-        return false;
-    };
     if !config.scheduler.enabled() {
         return false;
     }
     let path = config.scheduler.ideas_log();
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    // Asked with the page held: an idea started again as this waited is
+    // no longer what the conversation was started for.
+    let Some(id) = hub.started_for(conversation) else {
+        return false;
+    };
     let Ok(mut page) = read(&path) else {
         return false;
     };
@@ -607,6 +643,12 @@ pub(crate) fn conversation_answered(
         return false;
     };
     kept.state = SuggestionState::Answered;
+    kept.answered_in = run
+        .map(|run| AnsweredIn {
+            run: run.to_owned(),
+            chat_id: String::from(LOCAL_CHAT),
+        })
+        .filter(names_an_answer);
     let answered = kept.clone();
     match write(&path, &page) {
         Ok(()) => {
@@ -713,6 +755,7 @@ fn keep_at(
         source: Some(SuggestionSource::Chat),
         run: run.to_owned(),
         run_said: Some(run_said).filter(|said| !said.is_empty()),
+        answered_in: None,
     };
     page.insert(0, suggestion.clone());
     trim(&mut page);
@@ -751,7 +794,8 @@ fn still_gone(kept: &Suggestion, open: Option<&BTreeSet<String>>) -> bool {
         .is_some_and(|id| !open.is_some_and(|open| open.contains(id)))
 }
 
-/// The page at `path`: none when there's no file yet, or it's empty.
+/// The page at `path`: none when there's no file yet, or it's empty. A
+/// card that names as its answer what isn't one names none.
 fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -766,7 +810,12 @@ fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
     if len == 0 {
         return Ok(Vec::new());
     }
-    serde_json::from_reader(std::io::BufReader::new(file)).map_err(std::io::Error::other)
+    let mut page: Vec<Suggestion> =
+        serde_json::from_reader(std::io::BufReader::new(file)).map_err(std::io::Error::other)?;
+    for kept in &mut page {
+        kept.answered_in = kept.answered_in.take().filter(names_an_answer);
+    }
+    Ok(page)
 }
 
 /// Writes `page` at `path`, whole, through a sibling `.next` file.
@@ -796,6 +845,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::config::FollowupScope;
     use hatchling_core::SuggestionArea;
+
+    /// A run that answered, as the broker names one.
+    const RUN: &str = "run-0123456789abcdef01234567";
 
     pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -900,7 +952,8 @@ pub(crate) mod tests {
     }
 
     fn listed(config: &Config) -> Vec<Suggestion> {
-        if let SuggestionResult::Listed { suggestions } = handle(config, &SuggestionOp::List) {
+        if let SuggestionResult::Listed { suggestions } = handle(config, None, &SuggestionOp::List)
+        {
             suggestions
         } else {
             Vec::new()
@@ -922,7 +975,11 @@ pub(crate) mod tests {
     /// id.
     pub(crate) fn started(dir: &Path, title: &str) -> String {
         let id = waiting(dir, title);
-        let _ = handle(&config(dir, None), &SuggestionOp::Start { id: id.clone() });
+        let _ = handle(
+            &config(dir, None),
+            None,
+            &SuggestionOp::Start { id: id.clone() },
+        );
         id
     }
 
@@ -986,7 +1043,10 @@ pub(crate) mod tests {
         assert!(listed(&config(&dir, None)).is_empty());
         let mut off = config(&dir, Some("local"));
         off.scheduler.root = std::path::PathBuf::new();
-        assert_eq!(handle(&off, &SuggestionOp::List), SuggestionResult::Off);
+        assert_eq!(
+            handle(&off, None, &SuggestionOp::List),
+            SuggestionResult::Off
+        );
         if let Some(run) = off.scheduler.followup.as_mut() {
             run.root = std::path::PathBuf::new();
         }
@@ -1045,7 +1105,7 @@ pub(crate) mod tests {
         // Set aside, it may be suggested again.
         let id = listed(&chat).first().unwrap().suggestion_id.clone();
         assert!(matches!(
-            handle(&chat, &SuggestionOp::Dismiss { id }),
+            handle(&chat, None, &SuggestionOp::Dismiss { id }),
             SuggestionResult::Changed { .. }
         ));
         assert_eq!(
@@ -1078,7 +1138,7 @@ pub(crate) mod tests {
                 SuggestionState::Suggested,
             ),
         ] {
-            let SuggestionResult::Changed { suggestion } = handle(&chat, &op) else {
+            let SuggestionResult::Changed { suggestion } = handle(&chat, None, &op) else {
                 return;
             };
             assert_eq!(
@@ -1090,6 +1150,7 @@ pub(crate) mod tests {
         assert_eq!(
             handle(
                 &chat,
+                None,
                 &SuggestionOp::Start {
                     id: String::from("idea-none")
                 }
@@ -1117,7 +1178,7 @@ pub(crate) mod tests {
                 .map(|kept| kept.state)
         };
         let act = |op: SuggestionOp| {
-            let _ = handle(&chat, &op);
+            let _ = handle(&chat, None, &op);
         };
         // Only a started suggestion may have a conversation of its own.
         assert!(!is_started(&chat, &plan), "it waits");
@@ -1126,17 +1187,17 @@ pub(crate) mod tests {
         assert!(is_started(&chat, &plan));
         assert!(!is_started(&chat, &list), "one started isn't another");
         // No conversation was started for it yet.
-        assert!(!conversation_answered(&chat, &hub, 0));
+        assert!(!conversation_answered(&chat, &hub, 0, Some(RUN)));
         // Another the owner started, later, isn't the one this
         // conversation is for.
         act(SuggestionOp::Start { id: trip.clone() });
         hub.new_conversation_for(plan.clone());
         assert!(
-            !conversation_answered(&chat, &hub, 0),
+            !conversation_answered(&chat, &hub, 0, Some(RUN)),
             "the conversation before it"
         );
         assert_eq!(state(&plan), Some(SuggestionState::Started));
-        assert!(conversation_answered(&chat, &hub, 1));
+        assert!(conversation_answered(&chat, &hub, 1, Some(RUN)));
         assert_eq!(
             (state(&plan), state(&list)),
             (
@@ -1146,15 +1207,18 @@ pub(crate) mod tests {
         );
         assert_eq!(state(&trip), Some(SuggestionState::Started));
         assert!(!is_started(&chat, &plan), "answered, it isn't started");
-        assert!(!conversation_answered(&chat, &hub, 1), "answered once");
+        assert!(
+            !conversation_answered(&chat, &hub, 1, Some(RUN)),
+            "answered once"
+        );
         // One the owner didn't start isn't answered, nor one they set
         // aside while its run worked.
         hub.new_conversation_for(list.clone());
-        assert!(!conversation_answered(&chat, &hub, 2));
+        assert!(!conversation_answered(&chat, &hub, 2, Some(RUN)));
         assert_eq!(state(&list), Some(SuggestionState::Suggested));
         act(SuggestionOp::Start { id: list.clone() });
         act(SuggestionOp::Dismiss { id: list.clone() });
-        assert!(!conversation_answered(&chat, &hub, 2));
+        assert!(!conversation_answered(&chat, &hub, 2, Some(RUN)));
         assert_eq!(state(&list), Some(SuggestionState::Dismissed));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1175,10 +1239,10 @@ pub(crate) mod tests {
                 .map(|kept| kept.state)
         };
         let act = |op: SuggestionOp| {
-            let _ = handle(&chat, &op);
+            let _ = handle(&chat, None, &op);
         };
         hub.new_conversation_for(plan.clone());
-        assert!(conversation_answered(&chat, &hub, 1));
+        assert!(conversation_answered(&chat, &hub, 1, Some(RUN)));
         assert_eq!(state(&plan), Some(SuggestionState::Answered));
         for (op, then) in [
             (
@@ -1206,17 +1270,162 @@ pub(crate) mod tests {
         let mut off = config(&dir, Some("local"));
         off.scheduler.root = std::path::PathBuf::new();
         assert!(!is_started(&off, &plan));
-        assert!(!conversation_answered(&off, &hub, 2));
+        assert!(!conversation_answered(&off, &hub, 2, Some(RUN)));
         // A page that can't be read answers nothing, and is left alone.
         let path = chat.scheduler.ideas_log();
         let kept = std::fs::read(&path).unwrap();
         std::fs::write(&path, "not a page").unwrap();
         assert!(!is_started(&chat, &plan));
-        assert!(!conversation_answered(&chat, &hub, 2));
+        assert!(!conversation_answered(&chat, &hub, 2, Some(RUN)));
         assert_eq!(std::fs::read(&path).unwrap(), b"not a page");
         std::fs::write(&path, kept).unwrap();
-        assert!(conversation_answered(&chat, &hub, 2));
+        assert!(conversation_answered(&chat, &hub, 2, Some(RUN)));
         assert_eq!(state(&plan), Some(SuggestionState::Answered));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start the page couldn't be written for changed nothing: the
+    /// conversation is still the idea's, and its answer still marks it.
+    #[test]
+    fn a_start_that_isnt_kept_leaves_the_conversation_the_ideas() {
+        let dir = scratch("start-unkept");
+        let chat = config(&dir, Some("local"));
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let plan = started(&dir, "A run plan");
+        hub.new_conversation_for(plan.clone());
+        // A directory where the page is written next: it can't be, by anyone.
+        let next = crate::kept_log::next_path(&chat.scheduler.ideas_log());
+        std::fs::create_dir(&next).unwrap();
+        let start = SuggestionOp::Start { id: plan.clone() };
+        assert_eq!(handle(&chat, Some(&hub), &start), SuggestionResult::Failed);
+        assert_eq!(hub.started_for(1), Some(plan));
+        std::fs::remove_dir(&next).unwrap();
+        assert!(conversation_answered(&chat, &hub, 1, Some(RUN)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An answer that comes while the owner starts the idea again waits for
+    /// that to be done, and only then asks what its conversation is for.
+    #[test]
+    fn an_answer_asks_what_its_conversation_is_for_once_the_page_is_its() {
+        let dir = scratch("answer-waits");
+        let chat = config(&dir, Some("local"));
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let plan = started(&dir, "A run plan");
+        hub.new_conversation_for(plan.clone());
+        let held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|scope| {
+            let (asking, asks) = std::sync::mpsc::channel();
+            let (chat, hub) = (&chat, &hub);
+            let answer = scope.spawn(move || {
+                asking.send(()).unwrap();
+                conversation_answered(chat, hub, 1, Some(RUN))
+            });
+            asks.recv().unwrap();
+            // Time enough to ask without the page, were it asked so.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            hub.forget_started_for(&plan);
+            drop(held);
+            assert!(!answer.join().unwrap());
+        });
+        assert!(is_started(&chat, &plan));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the card `id` was answered, as the page is read from its file.
+    fn answered_in(config: &Config, id: &str) -> Option<AnsweredIn> {
+        listed(config)
+            .into_iter()
+            .find(|kept| kept.suggestion_id == id)
+            .unwrap()
+            .answered_in
+    }
+
+    /// v50: an answered card names the run that answered it, from its
+    /// file, so after a restart too: not the run that suggested it, and
+    /// not once the owner starts it again or brings it back.
+    #[test]
+    fn an_answered_card_names_the_run_that_answered_it_until_it_is_started_again() {
+        let dir = scratch("answered-in");
+        let chat = config(&dir, Some("local"));
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let plan = started(&dir, "A run plan");
+        assert_eq!(answered_in(&chat, &plan), None, "not answered yet");
+        let named = Some(AnsweredIn {
+            run: String::from(RUN),
+            chat_id: String::from("local"),
+        });
+        let act = |op: SuggestionOp| {
+            let _ = handle(&chat, None, &op);
+        };
+        let mut conversation = 0;
+        let mut answer = || {
+            hub.new_conversation_for(plan.clone());
+            conversation += 1;
+            assert!(conversation_answered(&chat, &hub, conversation, Some(RUN)));
+            assert_eq!(answered_in(&chat, &plan), named);
+        };
+        answer();
+        // Set aside, its answer is still where it was,
+        act(SuggestionOp::Dismiss { id: plan.clone() });
+        assert_eq!(answered_in(&chat, &plan), named);
+        // but brought back to wait, it hasn't one,
+        act(SuggestionOp::Restore { id: plan.clone() });
+        assert_eq!(answered_in(&chat, &plan), None);
+        act(SuggestionOp::Start { id: plan.clone() });
+        answer();
+        // nor started again, whatever was said of it before.
+        act(SuggestionOp::Start { id: plan.clone() });
+        assert_eq!(answered_in(&chat, &plan), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v50: a run whose name is empty, or isn't a run's, still answers
+    /// the idea, and the card names none; and one read from the
+    /// file that isn't a run and its chat is none, with the rest of the
+    /// page as it was.
+    #[test]
+    fn a_card_names_only_a_run_as_its_answer() {
+        let dir = scratch("answered-in-form");
+        let chat = config(&dir, Some("local"));
+        let hub = hatchling_channel::LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let mut conversation = 0;
+        for run in [Some(""), Some("run-1")] {
+            let id = started(&dir, &format!("Idea {conversation}"));
+            hub.new_conversation_for(id.clone());
+            conversation += 1;
+            assert!(conversation_answered(&chat, &hub, conversation, run));
+            let page = listed(&chat);
+            let kept = page.iter().find(|kept| kept.suggestion_id == id).unwrap();
+            assert_eq!(
+                (kept.state, &kept.answered_in),
+                (SuggestionState::Answered, &None),
+                "{run:?}"
+            );
+        }
+        let id = started(&dir, "The last");
+        hub.new_conversation_for(id.clone());
+        assert!(conversation_answered(
+            &chat,
+            &hub,
+            conversation + 1,
+            Some(RUN)
+        ));
+        let path = chat.scheduler.ideas_log();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(answered_in(&chat, &id).is_some());
+        for (right, wrong) in [
+            (RUN, "run-1"),
+            (RUN, ""),
+            (r#""chat_id":"local""#, r#""chat_id":"other""#),
+            (r#""chat_id":"local""#, r#""chat":"local""#),
+        ] {
+            let damaged = text.replace(right, wrong);
+            assert_ne!(damaged, text);
+            std::fs::write(&path, damaged).unwrap();
+            assert_eq!(listed(&chat).len(), 3, "{wrong}");
+            assert_eq!(answered_in(&chat, &id), None, "{wrong}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1386,7 +1595,7 @@ pub(crate) mod tests {
             | SuggestionResult::Off
             | SuggestionResult::Failed => None,
         };
-        let none_open = handle_at(&chat, &SuggestionOp::List, now, &|| Some(ids(&[])));
+        let none_open = handle_at(&chat, None, &SuggestionOp::List, now, &|| Some(ids(&[])));
         assert_eq!(
             state(&none_open, &goal_card),
             Some(SuggestionState::SourceGone)
@@ -1399,6 +1608,7 @@ pub(crate) mod tests {
         assert_eq!(
             handle(
                 &chat,
+                None,
                 &SuggestionOp::Keep {
                     run: String::from("run-1")
                 }
@@ -1432,6 +1642,7 @@ pub(crate) mod tests {
                 source: None,
                 run: String::from("run-0"),
                 run_said: None,
+                answered_in: None,
             })
             .collect();
         write(&path, &full).unwrap();
@@ -1498,7 +1709,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .suggestion_id
                 .clone();
-            let _ = handle(&chat, &SuggestionOp::Dismiss { id });
+            let _ = handle(&chat, None, &SuggestionOp::Dismiss { id });
             assert_eq!(
                 suggest(&chat, &idea(&format!("More {round}"))),
                 SuggestResult::Suggested
@@ -1530,20 +1741,26 @@ pub(crate) mod tests {
         std::fs::write(&path, "").unwrap();
         assert!(listed(&chat).is_empty());
         assert_eq!(
-            handle(&chat, &SuggestionOp::List),
+            handle(&chat, None, &SuggestionOp::List),
             SuggestionResult::Listed {
-                suggestions: Vec::new()
+                suggestions: Vec::new(),
             }
         );
         assert_eq!(suggest(&chat, &idea("x")), SuggestResult::Suggested);
         std::fs::write(&path, "not a page").unwrap();
         assert!(reason(&suggest(&chat, &idea("x"))).contains("couldn't keep it"));
-        assert_eq!(handle(&chat, &SuggestionOp::List), SuggestionResult::Failed);
+        assert_eq!(
+            handle(&chat, None, &SuggestionOp::List),
+            SuggestionResult::Failed
+        );
         std::fs::File::create(&path)
             .unwrap()
             .set_len(MAX_FILE_BYTES + 1)
             .unwrap();
-        assert_eq!(handle(&chat, &SuggestionOp::List), SuggestionResult::Failed);
+        assert_eq!(
+            handle(&chat, None, &SuggestionOp::List),
+            SuggestionResult::Failed
+        );
         // A page whose directory can't be made can't be kept, or read.
         std::fs::write(dir.join("missing"), "").unwrap();
         let gone = config(&dir.join("missing"), Some("local"));
@@ -1551,6 +1768,7 @@ pub(crate) mod tests {
         assert_eq!(
             handle(
                 &gone,
+                None,
                 &SuggestionOp::Start {
                     id: String::from("idea-x")
                 }
@@ -1764,7 +1982,7 @@ pub(crate) mod tests {
         // Set aside by the owner, one of them still counts for its run.
         let id = listed(&chat).first().unwrap().suggestion_id.clone();
         assert!(matches!(
-            handle(&chat, &SuggestionOp::Dismiss { id }),
+            handle(&chat, None, &SuggestionOp::Dismiss { id }),
             SuggestionResult::Changed { .. }
         ));
         assert!(reason(&asked("run-a", "Four")).contains("three ideas"));
@@ -1844,12 +2062,14 @@ pub(crate) mod tests {
         // back stays where it was, behind the others.
         let _ = handle(
             &chat,
+            None,
             &SuggestionOp::Dismiss {
                 id: String::from("idea-a"),
             },
         );
         let _ = handle(
             &chat,
+            None,
             &SuggestionOp::Restore {
                 id: String::from("idea-a"),
             },
@@ -2074,7 +2294,7 @@ pub(crate) mod tests {
         open: &dyn Fn() -> Option<BTreeSet<String>>,
     ) -> Vec<(String, SuggestionState)> {
         if let SuggestionResult::Listed { suggestions } =
-            handle_at(config, &SuggestionOp::List, now, open)
+            handle_at(config, None, &SuggestionOp::List, now, open)
         {
             suggestions
                 .into_iter()
@@ -2109,6 +2329,7 @@ pub(crate) mod tests {
         };
         let _ = handle_at(
             &chat,
+            None,
             &SuggestionOp::Start {
                 id: id("Was started"),
             },
@@ -2117,6 +2338,7 @@ pub(crate) mod tests {
         );
         let _ = handle_at(
             &chat,
+            None,
             &SuggestionOp::Dismiss {
                 id: id("Set aside"),
             },
@@ -2255,7 +2477,7 @@ pub(crate) mod tests {
             None
         };
         let SuggestionResult::Changed { suggestion } =
-            handle_at(&chat, &restore, at(later), &unasked)
+            handle_at(&chat, None, &restore, at(later), &unasked)
         else {
             unreachable!("a stale idea wasn't brought back");
         };
@@ -2278,7 +2500,7 @@ pub(crate) mod tests {
         );
         for closed in [Some(ids(&[])), Some(ids(&["g-other"])), None] {
             let SuggestionResult::Changed { suggestion } =
-                handle_at(&chat, &restore, at(later + 6), &|| closed.clone())
+                handle_at(&chat, None, &restore, at(later + 6), &|| closed.clone())
             else {
                 unreachable!("the idea wasn't answered as it stands");
             };
@@ -2291,7 +2513,9 @@ pub(crate) mod tests {
         );
         // The goal is open again: it comes back, and waits from then.
         let SuggestionResult::Changed { suggestion } =
-            handle_at(&chat, &restore, at(later + 7), &|| Some(ids(&["g-open"])))
+            handle_at(&chat, None, &restore, at(later + 7), &|| {
+                Some(ids(&["g-open"]))
+            })
         else {
             unreachable!("the idea wasn't brought back");
         };
@@ -2300,7 +2524,7 @@ pub(crate) mod tests {
         // The owner may still start one that is gone, or set it aside.
         let _ = listed_at(&chat, at(later + 8), &|| Some(ids(&[])));
         assert!(matches!(
-            handle_at(&chat, &SuggestionOp::Start { id }, at(later + 9), &|| None),
+            handle_at(&chat, None, &SuggestionOp::Start { id }, at(later + 9), &|| None),
             SuggestionResult::Changed { suggestion } if suggestion.state == SuggestionState::Started
         ));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2410,7 +2634,8 @@ pub(crate) mod tests {
             );
             assert_eq!(kept, SuggestResult::Suggested);
         }
-        let SuggestionResult::Listed { suggestions } = handle(&chat, &SuggestionOp::List) else {
+        let SuggestionResult::Listed { suggestions } = handle(&chat, None, &SuggestionOp::List)
+        else {
             unreachable!("the page wasn't listed");
         };
         assert_eq!(
@@ -2469,7 +2694,8 @@ pub(crate) mod tests {
                 .unwrap()
                 .suggestion_id
         };
-        let act = |op: SuggestionOp, now| handle_at(&chat, &op, now, &|| Some(ids(&["g-open"])));
+        let act =
+            |op: SuggestionOp, now| handle_at(&chat, None, &op, now, &|| Some(ids(&["g-open"])));
         for (run, title) in [("r1", "Plan"), ("r2", "Waits")] {
             assert_eq!(
                 suggest_at(&chat, run, &all, at(0), &idea(title)),
@@ -2492,9 +2718,13 @@ pub(crate) mod tests {
         // brought back at 3, isn't; then its goal is closed.
         let _ = act(SuggestionOp::List, at(4));
         let _ = act(SuggestionOp::List, at(STALE_SECS + 1));
-        let _ = handle_at(&chat, &SuggestionOp::List, at(STALE_SECS + 2), &|| {
-            Some(ids(&[]))
-        });
+        let _ = handle_at(
+            &chat,
+            None,
+            &SuggestionOp::List,
+            at(STALE_SECS + 2),
+            &|| Some(ids(&[])),
+        );
         hub.offer(
             String::from("run-9"),
             String::from("finish the list"),
@@ -2507,7 +2737,7 @@ pub(crate) mod tests {
             at(STALE_SECS + 4),
         );
         hub.new_conversation_for(id(KEPT_TITLE));
-        assert!(conversation_answered(&chat, &hub, 1));
+        assert!(conversation_answered(&chat, &hub, 1, Some(RUN)));
         let mut kept = signals(&path);
         let answered = kept.pop().unwrap();
         assert_eq!((answered.0, answered.1.as_str()), (Answered, KEPT_TITLE));

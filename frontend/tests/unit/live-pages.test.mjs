@@ -267,7 +267,7 @@ function contextOf(adapter) {
     };
     for (const port of ['codes', 'call', 'inbox', 'agentFiles', 'conversations', 'usage', 'model', 'setup', 'goals', 'feed', 'ideas', 'review', 'runs', 'memoryDetails', 'attention'])
         ctx[port] = adapter[port];
-    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'prefillComposer', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
+    for (const nothing of ['render', 'navigate', 'stayInChat', 'endOfChat', 'showMessage', 'prefillComposer', 'saveComposer', 'completeQueuedDraft', 'stageAttachment', 'recoverComposer', 'openScenarios', 'createArtifact'])
         ctx[nothing] = () => { };
     ctx.delivery = new ChatDelivery(adapter, () => { }, undefined, () => { });
     ctx.approvals = new ApprovalReview(adapter.taskApprovals, () => { }, undefined, () => { });

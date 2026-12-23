@@ -527,7 +527,9 @@ impl<'a> Ops<'a> {
                     op @ (SuggestionOp::List
                     | SuggestionOp::Start { .. }
                     | SuggestionOp::Dismiss { .. }
-                    | SuggestionOp::Restore { .. }) => crate::suggestions::handle(self.config, op),
+                    | SuggestionOp::Restore { .. }) => {
+                        crate::suggestions::handle(self.config, self.hub, op)
+                    }
                 },
             },
             Owned::Review(op) => UiActionResult::Review {
@@ -5372,6 +5374,94 @@ mod tests {
         config.scheduler.conversation = dir.0.join("conversation");
         assert_eq!(start(&config, Some(&started)), (5, Some(started.clone())));
         assert_eq!(start(&config, Some(&waiting)), (6, None));
+    }
+
+    /// An idea started again isn't answered by the run it was started for
+    /// before, which is still at work: not while the owner's app asks for
+    /// its new conversation, nor when that one can't start. One started for
+    /// another idea is still that one's.
+    #[test]
+    fn an_idea_started_again_is_not_answered_by_the_run_before() {
+        use hatchling_core::ui::{SuggestionResult, SuggestionState};
+        const RUN: &str = "run-0123456789abcdef01234567";
+        let dir = scratch("api-idea-again");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.grants = Vec::new();
+        config.scheduler.conversation = dir.0.join("conversation");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = Arc::new(Bus::starting_at(1));
+        let owner = caller(&[local_send()]);
+        let ask = |config: &Config, action: UiAction| {
+            let ops = Ops::new(config, &key, &skills, Some(&hub), Arc::clone(&bus));
+            ops.handle(&owner, &action, &mut Replies::default())
+        };
+        let manage = |op| UiAction::ManageSuggestions { op };
+        let new = |idea: &str| UiAction::NewConversation {
+            chat_id: String::from(LOCAL_CHAT),
+            idea: Some(idea.to_owned()),
+        };
+        let states = || {
+            let UiActionResult::Suggestions {
+                outcome: SuggestionResult::Listed { suggestions },
+            } = ask(&config, manage(SuggestionOp::List)).0
+            else {
+                unreachable!("the ideas are listed");
+            };
+            suggestions
+                .into_iter()
+                .map(|kept| (kept.title, (kept.state, kept.answered_in.is_some())))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let stands = |title: &str| states().get(title).copied();
+        let plan = crate::suggestions::tests::started(&dir.0, "A run plan");
+        let list = crate::suggestions::tests::started(&dir.0, "A reading list");
+        assert_eq!(ask(&config, new(&plan)).1, ApiOutcome::Served);
+        // Another idea started doesn't take the conversation from this one.
+        let _ = ask(&config, manage(SuggestionOp::Start { id: list }));
+        assert_eq!(hub.started_for(1), Some(plan.clone()));
+        // The run works on; the owner starts the idea again.
+        let again = ask(&config, manage(SuggestionOp::Start { id: plan.clone() }));
+        assert_eq!(again.1, ApiOutcome::Served);
+        assert!(!crate::suggestions::conversation_answered(
+            &config,
+            &hub,
+            1,
+            Some(RUN)
+        ));
+        assert_eq!(
+            stands("A run plan"),
+            Some((SuggestionState::Started, false))
+        );
+        // Its new conversation can't start: the old one is still open.
+        std::fs::write(dir.0.join("file"), b"").unwrap();
+        let mut broken = config.clone();
+        broken.scheduler.conversation = dir.0.join("file").join("conversation");
+        assert_eq!(ask(&broken, new(&plan)).1, ApiOutcome::Refused);
+        assert_eq!(hub.conversation(), 1);
+        assert!(!crate::suggestions::conversation_answered(
+            &config,
+            &hub,
+            1,
+            Some(RUN)
+        ));
+        assert_eq!(
+            stands("A run plan"),
+            Some((SuggestionState::Started, false))
+        );
+        // Started, the new one answers it.
+        assert_eq!(ask(&config, new(&plan)).1, ApiOutcome::Served);
+        assert!(crate::suggestions::conversation_answered(
+            &config,
+            &hub,
+            2,
+            Some(RUN)
+        ));
+        assert_eq!(
+            stands("A run plan"),
+            Some((SuggestionState::Answered, true))
+        );
     }
 
     /// A message sent is kept sealed while it waits its turn (#1193): held
