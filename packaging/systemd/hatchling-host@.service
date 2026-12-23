@@ -12,7 +12,9 @@
 # It serves the app on 127.0.0.1:7340 and carries its channel to the
 # broker's UI socket, which answers the owner alone. The broker mints a new
 # UI token each start: the host carries what the browser sends, so it needs
-# no restart; `hatchling-host url` prints the address with the token now.
+# no restart; `hatchling-host url` prints the address with the token now, and
+# `hatchling-host url machine` the Machine view's. The host prints either only
+# to a terminal, so the journal says where it serves and holds neither.
 [Unit]
 Description=Hatchling's app for %i, on 127.0.0.1
 Documentation=https://github.com/undergroundrap/hatchling/blob/main/docs/install.md
