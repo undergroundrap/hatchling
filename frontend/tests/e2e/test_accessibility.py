@@ -389,12 +389,12 @@ class AccessibilityTests(unittest.TestCase):
         self.page.evaluate('([scenario, chat]) => { window.__app.approvals.port.preview(scenario, chat); window.__app.render(); }', [scenario, chat])
 
     def long_chat(self, times=[8 + at % 40 for at in range(600)]):
+        # Said before the chat is opened: one that grew as it was open is drawn whole for longer.
         self.open()
         self.page.evaluate("""times => {
             const app = window.__app, all = app.adapter.state.messages, one = all.find(message => message.kind === 'text');
-            app.navigate('chat', 'main');
             times.forEach((many, at) => all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(many) }));
-            app.render();
+            app.navigate('chat', 'main');
         }""", times)
         return self.page.locator('[data-message-id]'), self.page.locator('.chat-scroll')
 
@@ -516,7 +516,7 @@ class AccessibilityTests(unittest.TestCase):
         expect(self.page.locator('[data-message-id="long-300"]')).to_be_in_viewport()
 
     def test_186_home_goes_to_the_very_top_of_a_chat_that_is_only_a_little_long(self):
-        rows, stream = self.long_chat([8] * 38)
+        rows, stream = self.long_chat([8] * 45)
         # Its first words in sight are drawn at the top too, and don't hold it there.
         more = self.page.locator('#chat-earlier')
         more.focus()
