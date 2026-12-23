@@ -8,11 +8,11 @@
 .given-card > .native-file-card { max-width: 100%; }
 /* Its name is shown whole: the ending says what opening it does. */
 .given-card .native-file-open strong { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-.given-card .native-file-glyph { color: var(--paper); }
-.given-card .native-file-glyph svg { fill: var(--paper); stroke: var(--border-strong); }
+:is(.given-card, .file-tray-card) .native-file-glyph { color: var(--paper); }
+:is(.given-card, .file-tray-card) .native-file-glyph svg { fill: var(--paper); stroke: var(--border-strong); }
 .given-card .native-file-glyph.folder svg { fill: none; stroke: var(--muted); stroke-width: 1.5; }
-.given-card .native-file-glyph small { bottom: 7px; padding: 1px 2px; background: var(--paper); color: var(--ink); font-size: calc(8px * var(--ui-scale, 1)); font-weight: 600; line-height: 1; }
-.given-card .native-file-glyph small:empty { display: none; }
+:is(.given-card, .file-tray-card) .native-file-glyph small { bottom: 7px; padding: 1px 2px; background: var(--paper); color: var(--ink); font-size: calc(8px * var(--ui-scale, 1)); font-weight: 600; line-height: 1; }
+:is(.given-card, .file-tray-card) .native-file-glyph small:empty { display: none; }
 .given-card > .given-file-detail { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; }
 .given-card > .native-file-card { position: relative; }
 .given-presses { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
@@ -42,8 +42,39 @@
 .code-block-text:focus-visible, .file-look-text:focus-visible { outline-offset: -2px; }
 .markdown .code-block-text code { background: none; }
 .markdown .code-block-text pre { width: max-content; min-width: 100%; margin: 0; border: 0; border-radius: 0; background: none; color: var(--text); white-space: pre; overflow-wrap: normal; overflow: visible; }
+/* What the owner gives the agent (#612): a card for each file above the message
+   box, what's said of them under it, and its card in the chat once it's in. */
+.file-tray { display: flex; flex-wrap: wrap; gap: var(--space-2); max-height: calc(220px * var(--ui-scale, 1)); margin: 0 0 var(--space-2); padding: 0; overflow-y: auto; list-style: none; }
+.file-tray:focus-visible { outline-offset: -2px; }
+.file-tray-card { display: flex; flex: 0 1 calc(230px * var(--ui-scale, 1)); align-items: center; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-1) var(--space-2) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.file-tray-card.failed { flex-basis: 100%; border-color: var(--danger); }
+.file-tray-warning { display: grid; flex: 0 0 auto; place-items: center; width: 34px; color: var(--danger); }
+.file-tray-copy { display: grid; flex: 1; justify-items: start; gap: var(--space-1); min-width: 0; font-size: var(--text-sm); line-height: 1.35; }
+.file-tray-copy .given-file-name { display: -webkit-box; max-width: 100%; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.file-tray-detail { color: var(--muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.file-tray-card progress { width: 100%; height: 4px; accent-color: var(--primary); }
+.file-tray-copy .button { min-height: 28px; padding: 0; font-size: var(--text-xs); }
+.file-tray-card .icon-button { flex: 0 0 auto; align-self: flex-start; width: 28px; height: 28px; }
+.file-tray-note { margin: 0 2px var(--space-2); color: var(--muted); font-size: var(--text-xs); line-height: 1.5; overflow-wrap: anywhere; }
+.file-tray-note[hidden] { display: none; }
+.file-tray-note > p { margin: 0; }
+.file-tray-note.attention > p { color: var(--text); }
+.file-tray-presses { display: flex; flex-wrap: wrap; gap: 0 var(--space-4); }
+.file-tray-presses .button { min-height: 32px; padding: 0; font-size: var(--text-sm); }
+.composer textarea:read-only { color: var(--muted); }
+.composer:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.message-row.user > .given-in { justify-items: end; max-width: min(100%, var(--user-bubble-width)); }
+.given-in .native-file-open { cursor: default; }
+.given-in > .given-file-detail { text-align: right; }
+.given-in > .given-file-detail .button { padding: 0; font-size: inherit; }
+/* Files held over the chat: where they may be let go. */
+.chat-view.is-dropping::after { content: attr(data-drop); position: absolute; inset: var(--space-3); z-index: 6; display: grid; place-items: center; padding: var(--space-4); border: 2px dashed var(--focus); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--bg) 88%, transparent); color: var(--text); font-size: var(--text-title); text-align: center; pointer-events: none; }
 @media (pointer: coarse) {
-  .code-block-bar .button, .given-press { min-height: var(--control-touch); }
+  .code-block-bar .button, .given-press, .file-tray-presses .button, .file-tray-copy .button { min-height: var(--control-touch); }
+  .file-tray-card .icon-button { width: var(--control-touch); height: var(--control-touch); }
+}
+@media (max-width: 600px) {
+  .file-tray-card { flex: 1 1 100%; }
 }
 @media (prefers-reduced-motion: reduce) {
   .given-look svg { transition: none; }

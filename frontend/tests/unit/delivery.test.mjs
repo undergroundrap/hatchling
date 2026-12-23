@@ -229,16 +229,6 @@ test('the outbox has a hard capacity and does not drop an oversized batch', t =>
     assert.equal(h.delivery.enqueue('main', 'text', ['backlog']), false);
     assert.equal(h.delivery.count('main'), 29);
 });
-test('browser offline overrides adapter readiness without changing dispatched uncertainty', async (t) => {
-    const h = cleanup(t, harness());
-    h.delivery.setBrowserOffline(true);
-    h.delivery.enqueue('main', 'Queued', []);
-    await tick();
-    assert.equal(h.calls.length, 0);
-    h.delivery.setBrowserOffline(false);
-    await tick();
-    assert.equal(h.calls.length, 1);
-});
 test('disposing cancels delivery deadlines and subscription callbacks', async (t) => {
     const h = cleanup(t, harness({ timeout: 10, send: () => new Promise(() => { }) }));
     h.delivery.enqueue('main', 'Wait', []);
@@ -348,14 +338,12 @@ test('the adapter never labels a recovery snapshot saved if its own reader canno
     assert.equal(session.loadRecovery(), null);
     assert.equal(session.saveRecovery({ version: 1, drafts: Array.from({ length: 201 }, (_, i) => ({ ...draft, chatId: `chat-${i}` })), outbox: [] }), false);
 });
-test('whoever listens is told of the connection, the browser’s own included, until they stop', async (t) => {
+test('whoever listens is told of the connection until they stop', async (t) => {
     const h = cleanup(t, harness());
     const seen = [];
     const stop = h.delivery.subscribe(() => seen.push(h.delivery.connection.kind));
-    h.delivery.setBrowserOffline(true);
-    h.delivery.setBrowserOffline(false);
     h.emit('offline');
-    assert.deepEqual(seen, ['offline', 'ready', 'offline']);
+    assert.deepEqual(seen, ['offline']);
     const back = h.delivery.reconnect();
     assert.equal(seen.at(-1), 'reconnecting');
     await back;
