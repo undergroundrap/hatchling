@@ -7260,7 +7260,7 @@ pub(crate) mod tests {
             let command = json!({ "command": ["sh", "-c", "python3 -m unittest 2>&1 | tail"] });
             noted(RunTool::new(&agent, &running).execute(command))
         };
-        let hides = "Exit 0 is `tail`'s. The code doesn't say how `python3 -m unittest` ended: ";
+        let hides = "Exit 0 is `tail`'s. That exit code doesn't say how `python3 -m unittest` ended: ";
         let told = run();
         assert!(told.starts_with(hides), "{told}");
         assert_eq!(run(), STILL_RUNNING);
@@ -7274,7 +7274,7 @@ pub(crate) mod tests {
             let told = run();
             let words = says_more.unwrap();
             assert!(told.starts_with(words), "{told}");
-            assert!(!told.contains("The code doesn't say"), "{told}");
+            assert!(!told.contains("That exit code doesn't say"), "{told}");
         }
         assert_eq!(serve.join().unwrap().len(), 6);
     }

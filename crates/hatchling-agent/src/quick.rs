@@ -323,7 +323,7 @@ impl Quick {
                 ));
             } else if let (None, Tried::Hidden(name)) = (&last, &script.tried) {
                 last = Some(format!(
-                    "{name} ended with exit 0, but that line isn't known to show how the part that tried it ended: run that part alone."
+                    "{name} ended with exit 0, but that doesn't show how the part that tried it ended: run that part alone."
                 ));
             }
         }
@@ -1039,7 +1039,7 @@ mod tests {
     /// (#829).
     #[test]
     fn a_hidden_end_is_no_good_end() {
-        let hides = "exit 0, but that line isn't known to show how the part that tried it ended";
+        let hides = "exit 0, but that doesn't show how the part that tried it ended";
         for (line, well) in [
             ("python3 sim.py | tail -5", false),
             ("python3 sim.py; echo done", false),
@@ -1050,23 +1050,15 @@ mod tests {
             ("python3 sim.py; echo \"exit=$?\"", false),
             ("echo $(python3 sim.py); node b.js", false),
             ("find . -name sim.py -exec python3 {} \\;", false),
-            (
-                "python3 sim.py 2>&1 | tail -20; exit ${PIPESTATUS[0]}",
-                true,
-            ),
-            ("python3 sim.py > o; rc=$?; tail o; exit ${rc}", true),
-            ("python3 sim.py > o; rc=$?; echo rc=$rc; exit \"$rc\"", true),
-            ("python3 sim.py; rc=$?; ls; rc=$?; exit $rc", false),
+            ("python3 sim.py | tail; exit ${PIPESTATUS[0]}", false),
+            ("python3 sim.py > o; rc=$?; tail o; exit \"$rc\"", false),
+            ("bash -c \"python3 sim.py; exit $?\"", false),
             ("python3 sim.py &> o", true),
             ("python3 sim.py | tail; node b.js", false),
             ("(python3 sim.py; ls)", false),
             ("python3 sim.py || false || ls", false),
-            ("python3 sim.py; rc=0; exit $rc", false),
             ("set -e & python3 sim.py; echo done", false),
-            ("cat a | python3 sim.py; exit ${PIPESTATUS[0]}", false),
-            ("python3 sim.py | tail && ls; exit ${PIPESTATUS[0]}", false),
             ("python3 sim.py || exit 1; echo done", true),
-            ("python3 sim.py && exit 0 || exit 1", true),
             ("set -e; cd . && python3 sim.py; echo done", true),
             ("bash -o pipefail -c 'python3 sim.py | tail'", true),
             ("set -e; python3 sim.py; echo done", true),
