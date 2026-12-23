@@ -186,6 +186,8 @@ test('a look that shows text doesn\'t take the owner to the end, however it grow
         places.stay('one', box, 'a');
         const reading = drawnWith(places, box, { a: 'reading' }, { scrollHeight: 1020 });
         assert.equal(reading.box.scrollTop, box.scrollTop);
+        // Near its end or not, what they read in it is in sight, and stays drawn.
+        assert.equal(places.sight('one').isAtEnd, false);
         const open = drawnWith(places, reading.box, { a: 'shown' }, { scrollHeight: 1300 });
         assert.deepEqual([open.box.scrollTop, open.near], [box.scrollTop, false]);
         // Looked at with nothing moved, and with words that come meanwhile, it stays.

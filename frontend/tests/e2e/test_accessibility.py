@@ -388,16 +388,14 @@ class AccessibilityTests(unittest.TestCase):
     def ask(self, scenario, chat='reference'):
         self.page.evaluate('([scenario, chat]) => { window.__app.approvals.port.preview(scenario, chat); window.__app.render(); }', [scenario, chat])
 
-    def long_chat(self, repeat='8 + at % 40'):
+    def long_chat(self, times=[8 + at % 40 for at in range(600)]):
         self.open()
-        self.page.evaluate("""repeat => {
+        self.page.evaluate("""times => {
             const app = window.__app, all = app.adapter.state.messages, one = all.find(message => message.kind === 'text');
-            const times = Function('at', `return ${repeat}`);
             app.navigate('chat', 'main');
-            for (let at = 0; at < 600; at += 1)
-                all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(times(at)) });
+            times.forEach((many, at) => all.push({ ...one, id: `long-${at}`, chatId: 'main', role: at % 2 ? 'agent' : 'user', text: `Message ${at}. `.repeat(many) }));
             app.render();
-        }""", repeat)
+        }""", times)
         return self.page.locator('[data-message-id]'), self.page.locator('.chat-scroll')
 
     def test_183_a_long_chat_draws_only_what_is_near_and_holds_its_place(self):
@@ -502,9 +500,9 @@ class AccessibilityTests(unittest.TestCase):
 
     def test_185_a_very_tall_window_is_filled_and_settles(self):
         # Each redraw cut one end to draw the other, for ever.
+        self.long_chat([1] * 600)
         self.page.set_viewport_size({'width': 1280, 'height': 4700})
-        rows, stream = self.long_chat('1')
-        self.assertGreaterEqual(stream.evaluate('box => box.scrollHeight / box.clientHeight'), 1.9)
+        self.page.wait_for_function("() => { const box = document.querySelector('.chat-scroll'); return box.clientHeight > 3500 && box.scrollHeight >= 1.9 * box.clientHeight; }")
         drawn = self.page.evaluate("""async () => {
             window.__app.showMessage('long-300').scrollIntoView({ block: 'center', behavior: 'instant' });
             const counts = [];
@@ -516,6 +514,17 @@ class AccessibilityTests(unittest.TestCase):
         }""")
         self.assertEqual(len(set(drawn[10:])), 1, drawn)
         expect(self.page.locator('[data-message-id="long-300"]')).to_be_in_viewport()
+
+    def test_186_home_goes_to_the_very_top_of_a_chat_that_is_only_a_little_long(self):
+        rows, stream = self.long_chat([8] * 38)
+        # Its first words in sight are drawn at the top too, and don't hold it there.
+        more = self.page.locator('#chat-earlier')
+        more.focus()
+        expect(more).to_be_in_viewport()
+        self.page.keyboard.press('Home')
+        expect(more).to_have_count(0)
+        expect(rows.first).to_be_focused()
+        self.assertEqual(stream.evaluate('box => box.scrollTop'), 0)
 
     def test_a_chat_is_answered(self):
         self.open()

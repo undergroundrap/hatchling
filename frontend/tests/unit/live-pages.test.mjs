@@ -432,6 +432,8 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     assert.match(row.getAttribute('class'), /^message-row user /u);
     assert.ok(row.querySelector('.given-in'));
 });
+/** A port as it is, for a test to change one of its answers. */
+const port = (real) => Object.fromEntries([...Object.getOwnPropertyNames(real), ...Object.getOwnPropertyNames(Object.getPrototypeOf(real))].filter(name => typeof real[name] === 'function' && name !== 'constructor').map(name => [name, real[name].bind(real)]));
 test('more of a long chat is added to what is there, and nothing that is there is touched', async () => {
     const { adapter } = await live();
     const ctx = contextOf(adapter);
@@ -450,13 +452,16 @@ test('more of a long chat is added to what is there, and nothing that is there i
     assert.deepEqual(ids(), ['chat-earlier', ...named(30, 70), 'chat-later']);
     for (const way of ['earlier', 'later'])
         await press(page.querySelector(`#chat-${way}`));
+    // A field in the chat, whose Home and End are its own.
+    const typed = new FakeElement('input');
+    typed.closest = () => typed;
     const key = (name, more = {}) => {
         let isTaken = false;
         for (const run of stream.listeners.get('keydown'))
             run({ key: name, target: stream, defaultPrevented: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, preventDefault() { isTaken = true; }, ...more });
         return isTaken;
     };
-    assert.deepEqual([key('Home'), key('End'), key('PageUp'), key('Home', { ctrlKey: true }), key('End', { shiftKey: true }), key('End', { defaultPrevented: true })], [true, true, false, false, false, false]);
+    assert.deepEqual([key('Home'), key('End'), key('PageUp'), key('Home', { ctrlKey: true }), key('End', { shiftKey: true }), key('End', { defaultPrevented: true }), key('Home', { target: typed })], [true, true, false, false, false, false, false]);
     assert.deepEqual(asked, ['earlier', 'later', 'end earlier', 'end later']);
     const there = [...column.children];
     assert.deepEqual(growChat(ctx, column, 'earlier').map(row => row.getAttribute('data-message-id')), named(0, 30));
@@ -467,11 +472,22 @@ test('more of a long chat is added to what is there, and nothing that is there i
     assert.deepEqual([ids().filter(id => id.startsWith('long-')), ids().includes('chat-later'), ids().at(-1)], [named(0, 100), false, waiting[0].id], 'what waits to be sent comes after the last');
     assert.ok(there.slice(1, -1).every(row => column.childNodes.includes(row)), 'the rows are the same ones');
     assert.deepEqual([growChat(ctx, column, 'later'), growChat(ctx, column, 'earlier')], [[], []]);
+    // With more still further up, the way there stays above what was added.
+    ctx.chatParts.reach('main', messages, 'long-90');
+    const end = PAGES.chat(ctx).querySelector('.chat-column');
+    growChat(ctx, end, 'earlier');
+    assert.deepEqual([end.children[0].querySelector('button').id, ...end.children.slice(1, 3).map(row => row.getAttribute('data-message-id'))], ['chat-earlier', 'long-30', 'long-31']);
     // What a row says of what came after it is of the chat, not of the part.
-    const receipts = new Set(['long-98', 'long-38']);
-    ctx.delivery.receipt = id => receipts.has(id);
-    ctx.chatParts.reach('main', messages, 'long-20');
-    assert.equal(elements(PAGES.chat(ctx)).filter(element => element.getAttribute('aria-label') === 'Message sent').length, 0, 'the last answer is further down');
+    const drawnTo = (id) => { ctx.chatParts.reach('main', messages, id); return PAGES.chat(ctx); };
+    ctx.delivery.receipt = id => id === 'long-40';
+    messages[41].kind = 'browser';
+    const old = drawnTo('long-21');
+    assert.deepEqual([old.querySelectorAll('.message-row').at(-1).getAttribute('data-message-id'), old.querySelectorAll('.browser-message-time').length], ['long-40', 1], 'the next one is known, though it is not drawn');
+    assert.equal(elements(old).filter(element => element.getAttribute('aria-label') === 'Message sent').length, 0, 'it was answered further down');
+    // What the chat gave outside its replies stands at the chat's own top only.
+    ctx.agentFiles = { ...port(ctx.agentFiles), givenElsewhere: () => [{ kind: 'removed', removed: { name: 'Plan', folder: false, files: 0 } }] };
+    const given = (id) => drawnTo(id).querySelectorAll('.stream-event').filter(element => element.getAttribute('data-chat-part') === 'given-elsewhere').length;
+    assert.deepEqual([given('long-50'), given('long-3')], [0, 1]);
 });
 test('what needs the owner is the same number on the page, on the way to it, and in the places that keep it', async () => {
     const { adapter, event } = await live();
