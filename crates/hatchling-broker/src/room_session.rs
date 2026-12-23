@@ -1504,7 +1504,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// and still has a caller: one may have gone since it was last looked
     /// for.
     fn fill(&mut self, now: Instant) {
-        if self.line.is_empty() || self.taken() >= RUNNING_MAX {
+        if self.taken() >= RUNNING_MAX {
             return;
         }
         self.part(|waiter| !quiet(&waiter.requester));
