@@ -871,6 +871,7 @@ mod tests {
             ("cd ~; ./lib/sim.py", None),
             ("cd -; ./lib/sim.py", None),
             ("cd; ./lib/sim.py", None),
+            ("cd; cd workspace; ./lib/sim.py", None),
             // Nor whether it starts.
             ("[ -f a ] || python3 lib/sim.py", None),
             ("make || python3 lib/sim.py", None),
@@ -936,6 +937,9 @@ mod tests {
             ("cat > a.py <<EOF\nx\nEOF\npython3 a.py", true),
             ("cat > a.py <<EOF\npython3 sim.py", true),
             ("cat > a.md <<EOF\npython3 sim.py\nEOF", false),
+            ("cat > a.md <<-EOF\n\tpython3 sim.py\n\tEOF", false),
+            ("cat <<EOF; python3 sim.py\nx\nEOF", true),
+            ("cat <<< a\npython3 sim.py\n\nls", true),
             ("python3 -m py_compile sim.py", false),
             ("python3 -m pip install numpy", false),
             ("python3 sim.py --help", false),

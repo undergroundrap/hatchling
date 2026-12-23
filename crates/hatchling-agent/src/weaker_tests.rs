@@ -1933,7 +1933,7 @@ mod tests {
                 let began = std::time::Instant::now();
                 let _ = note(path, &code, "", 1);
                 let took = began.elapsed();
-                assert!(took.as_secs() < 30, "{path}: {unit}: {took:?}");
+                assert!(took.as_secs() < 8, "{path}: {unit}: {took:?}");
             }
         }
         // A name that goes on for this long is nobody's.
