@@ -496,6 +496,9 @@ class AccessibilityTests(unittest.TestCase):
         found = self.page.locator('[data-message-id="long-77"]')
         expect(found).to_be_focused()
         expect(found).to_be_in_viewport()
+        self.page.evaluate('() => window.__app.render()')
+        expect(found).to_be_focused()
+        expect(found).to_be_in_viewport()
 
     def test_185_a_very_tall_window_is_filled_and_settles(self):
         # Each redraw cut one end to draw the other, for ever.

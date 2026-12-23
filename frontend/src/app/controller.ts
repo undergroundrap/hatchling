@@ -353,6 +353,7 @@ export class App implements AppContext {
         // Moved by the owner since it was last looked at, perhaps. This one is about to go: it needs no more messages.
         this.placeChat();
         const wasInChat = active instanceof HTMLElement && active.closest('.chat-scroll') !== null;
+        const wasAt = active instanceof HTMLElement ? active.closest<HTMLElement>('[data-message-id]')?.dataset['messageId'] : undefined;
         disposeIconMotion(this.root);
         // The chat's open menu stays open, unless it's another chat's now.
         const reopenMenu = previousChat === this.ui.chatId ? keepOpenMenu(this.root) : (): void => undefined;
@@ -398,7 +399,8 @@ export class App implements AppContext {
             this.fillChat(stream, streamKey);
             // What had the keyboard is far from what's read, and isn't drawn any more: it goes on from there.
             if (wasInChat && document.activeElement === document.body)
-                this.focusRow(this.chatPlaces.sight(streamKey).top ?? this.messagesInSight().at(-1)?.id);
+                // On the message it was on, or, where that's gone, on what's in sight.
+                this.focusRow([wasAt, this.chatPlaces.sight(streamKey).top, this.messagesInSight().at(-1)?.id].find(id => this.messageRow(id ?? undefined)) ?? undefined);
             stream.addEventListener('scroll', this.lookAtChat, { passive: true });
             stream.addEventListener('scroll', this.acknowledgeVisible, { passive: true });
             this.root.querySelector('.jump-to-latest')?.addEventListener('click', () => {

@@ -53,6 +53,13 @@ test('at the chat\'s very top what\'s below goes, and under one that waits to be
         assert.deepEqual(drawn(part, chat(300)), wanted);
     }
 });
+test('at the end of an old part, the owner isn\'t taken to the end of the chat', () => {
+    const part = parts(), messages = chat(1500);
+    part.reach('one', messages, 'm300');
+    for (let times = 0; times < 3; times += 1)
+        part.more('one', messages, 'earlier');
+    assert.deepEqual(drawn(part, messages), [280 - 3 * PART, 4 * PART, `m${280 - 3 * PART}`, 1500 - 320]);
+});
 test('more is added at either end, next to what\'s there, to the first message and the last', () => {
     const part = parts(() => at('m300'));
     const messages = chat(1500);
