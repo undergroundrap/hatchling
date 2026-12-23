@@ -2,7 +2,7 @@
 
 Usage: python3 scripts/app_end_to_end.py <address> [machine address]
 
-The address is the one hatchling-host printed, with the UI token in its
+The address is the one `hatchling-host url` prints, with the UI token in its
 fragment; the Machine view's, when given, has the operator token in its. The broker behind it must answer with the stand-in model. Needs
 Playwright (frontend/tests/e2e/requirements.txt) and Chromium: CHROMIUM_PATH,
 else Playwright's own.

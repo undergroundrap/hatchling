@@ -56,8 +56,8 @@ python3 scripts/turns_model.py 18092 2> "$logs/model.log" &
 model=$!
 hatchling-broker migrate-vault > "$logs/migrate.log" 2>&1
 address=
-# Starts the broker and the app's host, as start number $1: the host prints
-# the app's address with the token the broker minted at this start.
+# Starts the broker and the app's host, as start number $1: `hatchling-host url`
+# prints the app's address with the token the broker minted at this start.
 start() {
   rm -f "$HATCHLING_UI_SOCKET"
   hatchling-broker > "$logs/broker-$1.log" 2>&1 &
@@ -68,11 +68,11 @@ start() {
   host=$!
   address=
   for _ in $(seq 100); do
-    address=$(grep -oE "http://127\.0\.0\.1:[0-9]+/#hatchling-ui=[0-9a-f]+" "$logs/host-$1.log" | head -1 || true)
-    [ -n "$address" ] && break
+    # Into a file the host says only that it serves: the command has the address.
+    grep -q "^Hatchling's UI is served on port " "$logs/host-$1.log" && address=$(hatchling-host url) && break
     sleep 0.1
   done
-  [ -n "$address" ] || { echo "the host printed no address"; cat "$logs/host-$1.log"; exit 1; }
+  [ -n "$address" ] || { echo "the host didn't start, or has no address"; cat "$logs/host-$1.log"; exit 1; }
 }
 # Stops the host and the broker, and waits until each is gone.
 stop() {

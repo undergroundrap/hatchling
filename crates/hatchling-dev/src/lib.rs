@@ -57,6 +57,7 @@ pub fn dispatch(
             all.extend(checks::skills::run(root)?);
             all.extend(checks::workflows::run(root)?);
             all.extend(checks::retries::run(root)?);
+            all.extend(checks::ports::run(root)?);
             all.extend(checks::security_page::run(root, false)?);
             Ok(all)
         }

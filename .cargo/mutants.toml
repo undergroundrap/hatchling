@@ -8,6 +8,12 @@
 # the kill floor fails loudly — the proof must be re-examined then.
 
 exclude_re = [
+    # `Quick::saw`: `start > script.good` -> `>=`. `good` is 0 or the number
+    # of a run that has ended. Every start is given a number of its own, from
+    # 1 on, and a run leaves the list when its end is seen, so no run that
+    # ends badly has the number of one that ended well: the two are never
+    # equal. `a_bad_end_seen_late_undoes_nothing` holds the order itself.
+    "hatchling-agent/src/quick\\.rs:.*replace > with >= in Quick::saw",
     # `RoomDisk::create`: `space.available < needed` -> `<=`. They differ
     # only when the file system's free space is exactly the image's size
     # plus the margin, to the byte: a figure that moves with every write on

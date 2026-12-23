@@ -5,8 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
-from readme_quickstart import (MACHINE_ADDRESS, SECTIONS, app_address, expected_answer, extract,
-                               require_answer, require_runner, script_for)
+from readme_quickstart import (APP_ADDRESS, MACHINE_ADDRESS, SECTIONS, app_address, expected_answer,
+                               extract, require_answer, require_runner, script_for, served_port)
 
 
 class QuickstartTests(unittest.TestCase):
@@ -115,22 +115,58 @@ exit 98
             with self.subTest(mode=mode, euid=euid, pid=pid), self.assertRaises(ValueError):
                 require_runner(mode, euid, pid)
 
-    def test_the_app_address_is_waited_for_and_must_be_loopback(self):
+    def test_the_host_is_waited_for_and_says_its_port_without_its_address(self):
+        said = "Hatchling's UI is served on port 7400. To print its address: hatchling-host url\n"
+        reads = iter([["", ""], ["", said]])
+        self.assertEqual(served_port(lambda: next(reads), wait=5), "7400")
+        for output in ("", "log: " + said, "Hatchling's UI is served on port x. ",
+                       said + "Hatchling's UI: open http://127.0.0.1:7400/#hatchling-ui=0a\n",
+                       said + "http://127.0.0.1:7400/machine.html#hatchling-operator=0a\n"):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                served_port(lambda: [output], wait=0)
+
+    def test_each_address_is_its_commands_and_must_be_loopback(self):
         token = "0123456789abcdef" * 4
         address = "http://127.0.0.1:7340/#hatchling-ui=" + token
-        reads = iter([["", ""], ["", "Hatchling's UI: open " + address + "\n"]])
-        self.assertEqual(app_address(lambda: next(reads), wait=5), address)
-        for output in ("Hatchling's UI: open http://0.0.0.0:7340/#hatchling-ui=" + token,
-                       "Hatchling's UI: open http://127.0.0.1:7340/",
-                       "log: Hatchling's UI: open " + address):
-            with self.subTest(output=output), self.assertRaises(ValueError):
-                app_address(lambda: [output], wait=0)
         machine = "http://127.0.0.1:7340/machine.html#hatchling-operator=" + token
-        printed = ["Hatchling's UI: open " + address + "\nHatchling's Machine view: open " + machine + "\n"]
-        self.assertEqual(app_address(lambda: printed, wait=0, pattern=MACHINE_ADDRESS), machine)
-        self.assertEqual(app_address(lambda: printed, wait=0), address)
-        with self.assertRaises(ValueError):
-            app_address(lambda: ["Hatchling's UI: open " + address], wait=0, pattern=MACHINE_ADDRESS)
+        asked = []
+
+        def printing(text):
+            def run(command, env, **_):
+                asked.append((command, env))
+                return subprocess.CompletedProcess(command, 0, stdout=text)
+            return run
+
+        settings = {"HATCHLING_HOST_PORT": "7340"}
+        self.assertEqual(app_address(APP_ADDRESS, settings, printing(address + "\n")), address)
+        self.assertEqual(app_address(MACHINE_ADDRESS, settings, printing(machine + "\n")), machine)
+        self.assertEqual(asked, [(["hatchling-host", "url"], settings),
+                                 (["hatchling-host", "url", "machine"], settings)])
+        for which, printed in ((APP_ADDRESS, machine), (MACHINE_ADDRESS, address), (APP_ADDRESS, ""),
+                               (APP_ADDRESS, address.replace("127.0.0.1", "0.0.0.0")),
+                               (APP_ADDRESS, "http://127.0.0.1:7340/"),
+                               (APP_ADDRESS, address + "\n" + address)):
+            with self.subTest(printed=printed), self.assertRaises(ValueError) as refused:
+                app_address(which, settings, printing(printed))
+            self.assertNotIn(token, str(refused.exception))
+
+    def test_the_sockets_the_readme_names_are_kept_for_the_address(self):
+        text = """## Quickstart
+```bash
+export HATCHLING_UI_SOCKET="/a b/ui.sock"
+```
+```bash
+export HATCHLING_OPERATOR_SOCKET=/run/operator.sock
+```
+"""
+        with tempfile.TemporaryDirectory() as task_temp:
+            sockets = Path(task_temp) / "the sockets"
+            script = script_for(extract(text), Path(task_temp), sockets)
+            subprocess.run(["bash", "-c", script], check=True)
+            self.assertEqual(sockets.read_text(), "/a b/ui.sock\n/run/operator.sock\n")
+            # A README that names one no more fails here, not in a browser.
+            script = script_for(extract(text.replace("OPERATOR", "OTHER")), Path(task_temp), sockets)
+            self.assertNotEqual(subprocess.run(["bash", "-c", script], stderr=subprocess.DEVNULL).returncode, 0)
 
     def test_refuses_missing_empty_and_unclosed_input(self):
         inputs = ["# Other\n", "## Quickstart\ntext only\n",
