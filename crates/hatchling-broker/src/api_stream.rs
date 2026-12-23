@@ -70,7 +70,8 @@ enum Kind {
     /// What was so for a moment, and is old: the agent's steps, and how
     /// something was before a newer event said how it is.
     Passing,
-    /// A line of the activity log, or of a browser's.
+    /// A line of the activity log or of a browser's, or a schedule's notice:
+    /// one that runs each quarter of an hour tells two hundred a day.
     Activity,
     /// What was said, given, asked or decided, and how things are now.
     Said,
@@ -114,7 +115,7 @@ impl Retained {
             Kind::Passing
         } else if matches!(
             event.body,
-            UiEventBody::Activity { .. } | UiEventBody::BrowserAction(_)
+            UiEventBody::Activity { .. } | UiEventBody::BrowserAction(_) | UiEventBody::Schedule(_)
         ) {
             Kind::Activity
         } else {
@@ -483,7 +484,7 @@ mod tests {
     use hatchling_core::subagent::SubagentEvent;
     use hatchling_core::ui::{
         ActivityState, Actor, ApiOutcome, ApiRequest, BrowserAction, BrowserFrame, BrowserSession,
-        BrowserState, ChatAuthor, ChatMessage,
+        BrowserState, ChatAuthor, ChatMessage, ScheduleNotice,
     };
 
     use super::*;
@@ -711,6 +712,20 @@ mod tests {
             count(&bus, Kind::Activity),
             MAX_RETAINED - 100 - PASSING_LEAST - 6
         );
+    }
+
+    /// Months of a schedule's comings and goings leave the chat where it is.
+    #[test]
+    fn a_schedule_doesnt_push_the_chat_off_the_bus() {
+        let bus = Bus::starting_at(1);
+        many(&bus, 100, || chat("said"));
+        many(&bus, 9_000, || {
+            UiEventBody::Schedule(ScheduleNotice::Completed {
+                schedule_id: String::from("s1"),
+            })
+        });
+        assert_eq!(count(&bus, Kind::Said), 100);
+        assert_eq!(bus.after(None).len(), MAX_RETAINED);
     }
 
     /// Down to its least, activity goes no sooner than anything else as old.
