@@ -393,6 +393,16 @@ mod tests {
         }));
     }
 
+    /// A line that shows a log after its tests may show an old pass, but tests
+    /// that fail there only ran: what others came out as before them counts.
+    #[test]
+    fn a_failure_among_other_tests_changes_nothing() {
+        let shown = line("python3 -m unittest test_b; cat old.log");
+        assert!(told_after(|flaky| {
+            assert_eq!(run(flaky, &shown, 0, FAIL), None);
+        }));
+    }
+
     /// Each of these may have changed a file, whatever it says of tests. Most
     /// were once told as having changed none.
     #[test]

@@ -598,9 +598,9 @@ fn without_inner(line: &str) -> Option<String> {
             loop {
                 match chars.next()? {
                     '`' if !opens => break,
-                    '(' if opens => deep += 1,
+                    '(' => deep += 1,
                     ')' if opens && deep == 1 => break,
-                    ')' if opens => deep -= 1,
+                    ')' => deep = deep.saturating_sub(1),
                     _ => {}
                 }
             }
@@ -1080,9 +1080,13 @@ mod tests {
             ("set -e; pytest && ls; echo done", echo),
             ("set -o pipefail; pytest | tail; echo done", echo),
             ("set -e; set +e; pytest; echo done", echo),
+            ("set -e; set +o errexit; pytest; echo done", echo),
+            ("cd a || exit; pytest; echo done", echo),
             ("pytest || true", or),
             ("pytest || :", or),
             ("pytest || exit 0", or),
+            ("pytest || true; echo $?", or),
+            ("cd a && pytest || true; ls", or),
             ("pytest | tail; exit $?", pipe),
             // `pipefail` of the outer shell is no help in another.
             ("timeout 60 bash -c \"pytest | tail\"", tail),
@@ -1124,6 +1128,8 @@ mod tests {
             ),
             ("pytest a; pytest b; ls", "ls", "`pytest`", "that alone"),
             ("bash run.py; ls", "ls", "`run.py`", "that alone"),
+            // A script is no line, whatever options stand before it.
+            ("bash -x run.py; ls", "ls", "`run.py`", "that alone"),
             (
                 "mypy a; ruff check; tsc; eslint a; ls",
                 "ls",
@@ -1174,6 +1180,7 @@ mod tests {
             ("pytest | tail -5; echo \"exit: $?\"", "tail"),
             ("cd a && pytest | tail && echo $?", "tail"),
             ("pytest; ls; echo $?", "ls"),
+            ("pytest; ls && echo $?", "ls"),
         ] {
             let run = if line.starts_with("cd ") {
                 "that last, with no pipe"
@@ -1212,6 +1219,7 @@ mod tests {
             "cd a; export N=1; mkdir -p b; pytest",
             "cat a.txt | pytest",
             "set -e; pytest; echo done",
+            "set -o errexit; pytest; echo done",
             "set -eu\ncd a && pytest\necho done",
             "set -eo pipefail; pytest | tail; ls",
             "set -o pipefail; pytest | tail",
@@ -1221,6 +1229,7 @@ mod tests {
             "pytest; exit",
             // It says how it ended.
             "pytest; echo $?",
+            "pytest || false; echo $?",
             "pytest; r=$?; tail log; exit $r",
             "pytest; r=$?; echo r=$r; exit $r",
             "pytest | tail; echo ${PIPESTATUS[0]}",
@@ -1240,6 +1249,7 @@ mod tests {
             "bash -c \"pytest | tail; echo $?\"",
             "ls && bash -c 'pytest; ls; echo $?'; date",
             "exit 1; pytest; ls",
+            "cd a || exit 0; pytest; ls",
             "set -e; ls && pytest; echo done",
             "set -e & wait; pytest; echo done",
             "set -o pipefail && pytest | tail",
@@ -1320,6 +1330,77 @@ mod tests {
         assert_eq!(inner("bash -c 'pytest && ls' || true"), two(false));
     }
 
+    /// Only a `$?` that comes after every check that's named tells whose code
+    /// it is: one before them, or between two, is of something else.
+    #[test]
+    fn a_code_read_before_a_check_is_not_told() {
+        for (line, starts) in [
+            ("ls; r=$?; pytest; date; echo $?", "`$?` here is `date`'s."),
+            ("mypy a; ls; r=$?; pytest; date", "Exit 0 is `date`'s."),
+        ] {
+            let told = said_of(line).unwrap();
+            assert!(told.starts_with(starts), "{line}: {told}");
+        }
+    }
+
+    /// A line of a few thousand letters, as one with many files, is followed.
+    #[test]
+    fn a_line_with_many_files_is_followed() {
+        let files = "tests/test_a.py ".repeat(400);
+        let told = said_of(&format!("pytest {files}| tail")).unwrap();
+        assert!(told.starts_with("Exit 0 is `tail`'s."), "{told}");
+    }
+
+    /// `set -e` passes over what fails before an `&&`, so a check after one
+    /// may never have run. A `cd` before it is no doubt.
+    #[test]
+    fn a_check_that_may_not_have_run_is_not_shown() {
+        for (line, shown) in [
+            ("set -e; ls && pytest; echo done", false),
+            ("set -e; cd a && pytest; echo done", true),
+        ] {
+            let parts = parts(&shell(line)).unwrap();
+            let check = parts.iter().find(|part| first(&part.words) == "pytest");
+            assert_eq!(check.map(Part::shown), Some(shown), "{line}");
+        }
+    }
+
+    /// What runs inside another command is taken out up to where it ends, and
+    /// stays where it's only text.
+    #[test]
+    fn what_runs_inside_another_command_is_taken_out() {
+        for (line, kept) in [
+            ("a $(b) c", Some("a $_ c")),
+            ("a `b` c", Some("a $_ c")),
+            ("a $(b (c) `d` e) f", Some("a $_ f")),
+            ("a `b (c) d` e", Some("a $_ e")),
+            ("a `b) $c` d", Some("a $_ d")),
+            ("\"it's $(a; b)\" c", Some("\"it's $_\" c")),
+            ("(a) '$(b)' c", Some("(a) '$(b)' c")),
+            ("a \\$(b) c", Some("a \\$(b) c")),
+            ("'a\\' $(b) c", Some("'a\\' $_ c")),
+            ("a $(b", None),
+            ("a `b", None),
+        ] {
+            assert_eq!(without_inner(line).as_deref(), kept, "{line}");
+        }
+    }
+
+    /// What stands after a file that is only written to is a command, and a
+    /// file alone is none.
+    #[test]
+    fn a_command_after_where_its_output_goes_counts() {
+        let words = |line: &str| {
+            let parts = parts(&shell(line)).unwrap();
+            parts
+                .iter()
+                .map(|part| part.words.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words("> log make; ls"), [3, 1]);
+        assert_eq!(words("> log; ls"), [1]);
+    }
+
     /// What checks or builds is known by its name, with what it's asked for.
     #[test]
     fn a_check_is_known_by_its_words() {
@@ -1347,6 +1428,7 @@ mod tests {
             ("cargo fmt", None),
             ("npx --yes tsc -p .", Some("tsc")),
             ("npx serve", None),
+            ("git commit -m pytest", None),
             ("uv run pytest a", Some("pytest")),
             ("make", Some("make")),
             ("make -j4 all", Some("make all")),

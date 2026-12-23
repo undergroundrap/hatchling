@@ -817,8 +817,13 @@ GOES = os.name
                 "breaks": [{ "path": "tests/a.js", "old": "a", "new": "b" }],
             }))
         };
-        for line in ["python3 t.py; echo done", "node --test || true"] {
-            let refused = format!("{:?}", run(json!(["sh", "-c", line])).unwrap_err());
+        for command in [
+            json!(["sh", "-c", "python3 t.py; echo done"]),
+            json!(["sh", "-c", "node --test || true"]),
+            // The script gives it to no shell behind another word.
+            json!(["timeout", "60", "bash", "-c", "node --test | tail"]),
+        ] {
+            let refused = format!("{:?}", run(command).unwrap_err());
             assert!(
                 refused.contains("every break would look missed"),
                 "{refused}"
