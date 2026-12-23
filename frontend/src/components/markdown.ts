@@ -45,8 +45,9 @@ const FENCE = /^([ \t]*(?:([-*+•]|\d{1,9}[.)])[ \t]+)?)(`{3,}(?=[^`]*$)|~{3,})
 /**
  * What may follow a ~~~: a language, and `,ignore`, `{1,3}` or `title="x"`. With any other word it's no fence: stricter
  * than CommonMark, as compilers underline with `~~~^~~~` and people write `~~~ Part 1 ~~~`.
+ * A value without quotes takes no brace: with two ways to read one, a short line of them takes for ever.
  */
-const AFTER_TILDES = /^[\p{L}\p{N}_+#.:/-]*(?:,[^\s{}`~^]*)?(?:[ \t]*\{[^{}`]*\}|[ \t]+[\w.:-]+=(?:"[^"`]*"|'[^'`]*'|[^\s"'`]+))*[ \t]*$/u;
+const AFTER_TILDES = /^[\p{L}\p{N}_+#.:/-]*(?:,[^\s{}`~^]*)?(?:[ \t]*\{[^{}`]*\}|[ \t]+[\w.:-]+=(?:"[^"`]*"|'[^'`]*'|[^\s"'`{}]+))*[ \t]*$/u;
 /** A line of a block, without as much of the space at its start as its fence is set in by. A tab that goes on past that, or where the fence has none, is the code's. */
 function setOut(line: string, { indent, hasTab }: Block): string {
     let at = 0;
@@ -120,11 +121,21 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
     let bullets = 0;
     /** The column of the words of the list item we're under: zero under none. */
     let item = 0;
+    /** Whether that item is a number at the start of a line. */
+    let numbered = false;
     // JavaScript's whitespace takes in U+FEFF, which draws as nothing: a line or cell of it isn't blank, so it can be shown.
     const blank = (line: string): boolean => !line.replace(/[^\S\uFEFF]+/gu, '');
+    const trimmed = (cell: string): string => {
+        let end = cell.length;
+        while (end > 0 && blank(cell[end - 1] ?? ''))
+            end--;
+        return cell.slice(0, end).replace(/^[^\S\uFEFF]+/u, '');
+    };
     /** The item we're under after `line`: its own, or as much of the one before as it's still set in by. */
     const itemAfter = (line: string): number => {
         const own = ITEM.exec(line);
+        if (own)
+            numbered = /^\d/u.test(line);
         return own ? columns(own[0]) : Math.min(item, indentOf(line));
     };
     /**
@@ -141,22 +152,35 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             return null;
         const block = { listMark, item: inside, indent, hasTab: start.includes('\t'), info };
         const closes = (line: number): boolean => (closing[line] ?? '').startsWith(fence) && indentOf(lines[line] ?? '') < inside + 4;
-        // Code that isn't set in as its item is ends at the next fence, if that closes it: models write it so.
-        let near = at + 1;
-        while (near < lines.length && blank(lines[near] ?? ''))
-            near++;
-        if (indentOf(lines[near] ?? '') < inside && !ITEM.test(lines[near] ?? '')) {
+        // Models write code that isn't set in as its item is, all of it or a line such as `EOF`. It ends at the next fence, if that closes it.
+        const nextFence = (from: number): number => {
+            let near = from;
             while (near < lines.length && !FENCE.test(lines[near] ?? ''))
                 near++;
+            return near;
+        };
+        const underNumber = listMark === '' ? numbered : /^\d/u.test(lines[at] ?? '');
+        /** Whether the list may go on at `line`: a bullet doesn't go on one of numbers. */
+        const nextItem = (line: string): boolean => ITEM.test(line) && indentOf(line) < inside && (!underNumber || /^[ \t]*\d/u.test(line));
+        let first = at + 1;
+        while (first < lines.length && blank(lines[first] ?? ''))
+            first++;
+        if (indentOf(lines[first] ?? '') < inside && !nextItem(lines[first] ?? '')) {
+            const near = nextFence(first);
+            // It's set in by what all its lines are: any more is the code's.
+            const shared = lines.slice(first, near).reduce((least, line) => blank(line) ? least : Math.min(least, indentOf(line)), indent);
             if (closes(near))
-                return { ...block, end: near, next: near + 1 };
+                return { ...block, indent: shared, end: near, next: near + 1 };
         }
         for (let line = at + 1; line < lines.length && !(inside === 0 && unclosed.has(fence)); line++) {
             const said = lines[line] ?? '';
             if (closes(line))
                 return { ...block, end: line, next: line + 1 };
-            if (inside > 0 && !blank(said) && indentOf(said) < inside)
-                return { ...block, end: line, next: line };
+            if (inside > 0 && !blank(said) && indentOf(said) < inside) {
+                const near = nextFence(line);
+                const codes = closes(near) && indentOf(lines[near] ?? '') >= inside && !lines.slice(line, near).some(nextItem);
+                return codes ? { ...block, end: near, next: near + 1 } : { ...block, end: line, next: line };
+            }
         }
         if (inside > 0 || (indent === 0 && fence.startsWith('`')))
             return { ...block, end: lines.length, next: lines.length };
@@ -168,6 +192,8 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
         const content = written.slice(index + 1, block.end).map(line => setOut(line, block)).join('\n');
         // The last line's end is the closing fence's.
         const code = block.end < lines.length ? content.replace(/\r$/u, '') : content;
+        if (block.listMark !== '')
+            numbered = /^\d/u.test(lines[index] ?? '');
         index = block.next;
         item = block.item;
         if (options.codeBlock)
@@ -213,7 +239,7 @@ export function markdown(text: string, allowHeadings = true, options: MarkdownOp
             continue;
         }
         if (/^\|.*\|$/u.test(line) && /^\|[\s:|-]+\|$/u.test(lines[index + 1] ?? '')) {
-            const cells = (value: string): string[] => value.replace(/^\||\|$/gu, '').split('|').map((cell) => cell.replace(/^[^\S\uFEFF]+|[^\S\uFEFF]+$/gu, ''));
+            const cells = (value: string): string[] => value.replace(/^\||\|$/gu, '').split('|').map(trimmed);
             // A cell at a time: a line can hold more of them than a call takes.
             const row = (value: string, scope: 'col' | null): HTMLElement => {
                 const drawn = h('tr');

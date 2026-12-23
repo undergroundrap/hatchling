@@ -64,14 +64,32 @@ test('a fence opens on a list item’s own line, and the list goes on after it',
 test('code that is not set in under its item ends where it is closed, or the item is all there is', () => {
     for (const [text, expected] of [
         ['1. Run:\n   ```bash\nrm x\n   ```\n2. Next', '<ol><li>Run:<pre bash>rm x</></><li>Next</></>'],
-        ['1. ```bash\n\nrm x\n\n  rm y\n```\n2. Next\n\nLast.', '<ol><li><pre bash>\nrm x\n\nrm y</></><li>Next</></><p>Last.</>'],
+        ['1. ```bash\n\nrm x\n\n  rm y\n```\n2. Next\n\nLast.', '<ol><li><pre bash>\nrm x\n\n  rm y</></><li>Next</></><p>Last.</>'],
         ['- a\n  - b\n    ```\n  x\n    ```\nLast.', '<ul><li>a</></><p>  - b</><pre text>x</><p>Last.</>'],
         // Never closed, or not before another opens, the next steps are no part of it.
         ['1. Run:\n   ```bash\nrm x\n2. Do NOT run it twice.', '<ol><li>Run:<pre bash></></></><p>rm x</><ol 2><li>Do NOT run it twice.</></>'],
         ['1. Run:\n   ```bash\nrm x\n2. Do NOT run it twice.\n\n```bash\nrm a\n```\nLast.', '<ol><li>Run:<pre bash></></></><p>rm x</><ol 2><li>Do NOT run it twice.</></><pre bash>rm a</><p>Last.</>'],
-        // The next item is no code of this one's, and neither is what follows code that is set in.
+        // What's before its lines is the code's own.
+        ['1. Save:\n   ```yaml\na:\n  b:\n    c: 1\n   ```', '<ol><li>Save:<pre yaml>a:\n  b:\n    c: 1</></></>'],
+        // A bullet doesn't go on a list of numbers, so it's the code's. It may go on one of bullets.
+        ['1. Add:\n   ```yaml\n- name: a\n  run: b\n   ```\n2. Commit.', '<ol><li>Add:<pre yaml>- name: a\n  run: b</></><li>Commit.</></>'],
+        ['1. ```diff\n- old\n+ new\n   ```\n2. b', '<ol><li><pre diff>- old\n+ new</></><li>b</></>'],
+        ['- Add:\n  ```\n- b\n  ```', '<ul><li>Add:<pre text></></><li>b<pre text></></></>'],
+        ['1. a\n   - b:\n     ```\n- c\n     ```', '<ol><li>a</></><p>   - b:</><pre text></><ul><li>c<pre text></></></>'],
+        ['1. a\n   - ```\n- c\n     ```', '<ol><li>a</></><ul><li><pre text></></></><ul><li>c<pre text></></></>'],
+        ['- a\n  1. b\n     ```\n- c\n     ```', '<ul><li>a</></><p>  1. b</><pre text></><ul><li>c<pre text></></></>'],
+        ['1) ```\n   x\n   ```\n   ```\n- y\n   ```', '<ol><li><pre text>x</></></><pre text>- y</>'],
+        // Less than its item, and all the same: that's no part of the code.
+        ['1. a\n   ```\n b\n\n  c\n   ```', '<ol><li>a<pre text>b\n\n c</></></>'],
+        // Some lines of it aren't set in, up to a closing fence that is.
+        ['1. a\n   ```\n   x\nb\n   1. y\n   ```', '<ol><li>a<pre text>x\nb\n1. y</></></>'],
+        ["1. Write:\n   ```bash\n   cat > a <<'EOF'\nhello\nEOF\n   ```\n2. Run.", "<ol><li>Write:<pre bash>cat > a <<'EOF'\nhello\nEOF</></><li>Run.</></>"],
+        ['1. ```\n   a\n- b\n   ```\n2. c', '<ol><li><pre text>a\n- b</></><li>c</></>'],
+        ['1. ```\n   a\nb\n2. c\n   ```', '<ol><li><pre text>a</></></><p>b</><ol 2><li>c<pre text></></></>'],
+        ['1. ```\n   a\nb\n```', '<ol><li><pre text>a</></></><p>b</><pre text></>'],
+        // The next item is no code of this one's.
         ['1. ```\n\n2. Next\n   ```', '<ol><li><pre text></></><li>Next<pre text></></></>'],
-        ['1. ```\n\n   a\nb\n   ```', '<ol><li><pre text>\na</></></><p>b\n   ```</>'],
+        ['1. ```\n\n   a\nb\n   ```', '<ol><li><pre text>\na\nb</></></>'],
         ['1. Run:\n   ```bash\n2. Do NOT run it.\n   ```\n   x\n   ```', '<ol><li>Run:<pre bash></></><li>Do NOT run it.<pre text>x</></></>'],
     ])
         assert.equal(drawn(text), expected, text);
@@ -162,6 +180,9 @@ const random = (seed) => () => {
     seed = seed + Math.imul(seed ^ seed >>> 7, seed | 61) ^ seed;
     return ((seed ^ seed >>> 14) >>> 0) / 4294967296;
 };
+test('a cell has no space round its words, and one with a hidden character is shown', () => {
+    assert.equal(drawn('| a |\tb c \t|\n|-|-|\n| \uFEFF |  |'), '<table><thead><tr><th>a</><th>b c</></></><tbody><tr><td>\uFEFF</><td></></></></>');
+});
 test('no word is ever missing from the page, whatever the lines are', () => {
     const next = random(521);
     const one = (from) => from[Math.floor(next() * from.length)];
@@ -210,7 +231,7 @@ test('code comes out byte for byte, wherever its fence is', () => {
 test('a long text is read in one go, whatever it is made of', () => {
     for (const [name, text] of Object.entries({
         ticks: '`'.repeat(100000), tildes: `${'~'.repeat(99999)}x`, trailing: `\`\`\`\n${`\`\`\`${' '.repeat(50000)}x\n`.repeat(20)}`, 'set in': `${' '.repeat(5000)}x\n`.repeat(200), open: '```aaaaaaaaa\n'.repeat(20000), brackets: '['.repeat(20000),
-        'open, set in': '- ```\n'.repeat(20000), 'open, set in a little': ' ```a\n'.repeat(80000), 'set in far': `-${' '.repeat(50000)}\`\`\`\n${`${' '.repeat(50001)}a\n`.repeat(3)}`, attributes: `\`\`\`a${' {a} b=c'.repeat(20000)} d`, 'long language': `\`\`\`${'a'.repeat(100000)} b`, 'never closed': Array.from({ length: 300 }, (_, at) => ` ${'`'.repeat(3 + at)}\n`).join('') + 'a\n'.repeat(50000), 'open tildes': '~~~ a\n'.repeat(20000), marks: `${'- '.repeat(20000)}\`\`\``, 'every width': Array.from({ length: 3000 }, (_, at) => `- ${'`'.repeat(3 + at % 60)}${' '.repeat(at % 7)}a`).join('\n'), 'not set in': '- ```\na\n'.repeat(50000), 'not set in, far apart': `${'- ```\n'.repeat(20000)}${'\n'.repeat(100000)}a`, small: '- ```\n  a\n  ```\n'.repeat(60000), numbers: '1. '.repeat(20000),
+        'open, set in': '- ```\n'.repeat(20000), 'open, set in a little': ' ```a\n'.repeat(80000), 'set in far': `-${' '.repeat(50000)}\`\`\`\n${`${' '.repeat(50001)}a\n`.repeat(3)}`, attributes: `\`\`\`a${' {a} b=c'.repeat(20000)} d`, 'values in braces': `~~~x ${'a={}{} '.repeat(9000)}!`, 'a wide cell': `|a${' '.repeat(65000)}b|\n|-|`, 'long language': `\`\`\`${'a'.repeat(100000)} b`, 'never closed': Array.from({ length: 300 }, (_, at) => ` ${'`'.repeat(3 + at)}\n`).join('') + 'a\n'.repeat(50000), 'open tildes': '~~~ a\n'.repeat(20000), marks: `${'- '.repeat(20000)}\`\`\``, 'every width': Array.from({ length: 3000 }, (_, at) => `- ${'`'.repeat(3 + at % 60)}${' '.repeat(at % 7)}a`).join('\n'), 'not set in': '- ```\na\n'.repeat(50000), 'not set in, far apart': `${'- ```\n'.repeat(20000)}${'\n'.repeat(100000)}a`, small: '- ```\n  a\n  ```\n'.repeat(60000), numbers: '1. '.repeat(20000),
     })) {
         // Its own time: another program that keeps the machine busy isn't its fault.
         const start = process.cpuUsage();
