@@ -29,6 +29,7 @@ LAST_STEP = ("This is your last step: you have no tool calls left in this reply,
 TOOLS = {
     "run": {"type": "object", "properties": {"command": {"type": "array"}, "dir": {"type": "string"},
                                              "stdin": {"type": "string"}, "wait_seconds": {"type": "integer"},
+                                             "takes_seconds": {"type": "integer"},
                                              "limit_seconds": {"type": "integer"}}, "required": ["command"]},
     "read": {"type": "object", "properties": {"path": {"type": "string"}, "from_line": {"type": "integer"},
                                               "lines": {"type": "integer"}}, "required": ["path"]},

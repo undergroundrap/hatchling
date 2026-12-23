@@ -1906,6 +1906,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             "more": {
                 "type": "boolean"
+            },
+            "unrun": {
+                "minimum": 0,
+                "type": "integer"
             }
         },
         "required": [

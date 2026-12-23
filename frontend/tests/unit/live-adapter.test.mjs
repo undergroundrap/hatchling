@@ -11,10 +11,11 @@ import { HOSTILE_TEXT, SAMPLE_EVENTS, SAMPLE_RUN, SAMPLE_WELCOME, sampleActivity
 import { conforms } from '../../dist/app/adapters/live/protocol/conform.js';
 import { decodeResponse, encodeRequest, isUiRequest, isUiResponse } from '../../dist/app/adapters/live/protocol/decode.js';
 import { UI_SCHEMA_VERSION } from '../../dist/app/adapters/live/protocol/generated.js';
-import { between, clockTime, count, inertLinks, quoted } from '../../dist/app/adapters/live/text.js';
+import { between, clockTime, count, quoted } from '../../dist/app/adapters/live/text.js';
 import { stepOutcome, timelineGroups } from '../../dist/app/features/activity/timeline.js';
 import { ApprovalReview } from '../../dist/app/features/approvals/review.js';
 import { markdown } from '../../dist/app/components/markdown.js';
+import { chatWords } from '../../dist/app/features/chat/code-block.js';
 import { validThreadCopy } from '../../dist/app/protocol/rules.js';
 import { SAID, WITHHELD } from '../../dist/app/adapters/live/chat.js';
 import { isLibraryName } from '../../dist/app/session/inbox.js';
@@ -1149,6 +1150,9 @@ test('an answer from a run is followed by what the run used, opening its record;
         [{ handed_over: 2 }, 'Did: gave you 2 items. Used: Read your goals'],
         [{ files: 64, commands: 80, commands_failed: 3, more: true }, 'Did: wrote at least 64 files and ran 80 commands (at least 3 failed) in its computer. Used: Read your goals'],
         [{ files: 0, commands: 5000, commands_failed: 0, more: true }, 'Did: ran 5000 commands (at least 0 failed) in its computer. Used: Read your goals'],
+        // WO-073: what changed after its last command.
+        [{ files: 3, commands: 2, unrun: 1, handed_over: 1 }, 'Did: wrote 3 files and ran 2 commands in its computer · changed 1 script, and after that ran no command there but git and simple ones like cat · gave you 1 item. Used: Read your goals'],
+        [{ files: 300, unrun: 256, more: true }, 'Did: wrote at least 300 files in its computer · changed at least 256 scripts, and after that ran no command there. Used: Read your goals'],
         [{}, 'Used: Read your goals'],
     ];
     cases.forEach(([counts, line], at) => {
@@ -1159,23 +1163,27 @@ test('an answer from a run is followed by what the run used, opening its record;
     assert.deepEqual(adapter.usage.context('main'), { tokens: 5000, window: 16384, onCpu: null, memoryLow: false, model: null, parts: null });
 });
 test('markup and script in tool output and agent text render as inert text (negative test)', () => {
-    // Control: without the adapter, the renderer makes these links real.
-    const raw = walk(markdown(HOSTILE_TEXT, false));
+    // Control: asked for links, the renderer makes these real.
+    const raw = walk(markdown(HOSTILE_TEXT, false, { links: true }));
     assert.ok(raw.tags.includes('a'), 'the hostile text would otherwise carry live links');
     const { transport, adapter } = connected();
     replay(transport);
     const message = adapter.getSnapshot().messages.find(item => item.id === 'message-3');
     const stopped = lane(adapter, 'child-b').rows[0];
     const opened = [];
-    const rendered = [walk(markdown(message.text, false)), walk(markdown(stopped.report, true, { openArtifact: id => opened.push(id) }))];
+    // A chat's words are kept as they were written, and drawn with no link: live-words.test.mjs has every way they're drawn.
+    assert.equal(message.text, HOSTILE_TEXT);
+    const rendered = [walk(chatWords({ state: adapter.getSnapshot() }, message.text)), walk(markdown(stopped.report, true, { openArtifact: id => opened.push(id) }))];
     for (const out of rendered) {
         for (const tag of out.tags)
             assert.ok(FORMATTING.has(tag), `only formatting is built, not <${tag}>`);
         assert.deepEqual(out.hrefs, [], 'no link at all from untrusted text');
         assert.ok(out.text.includes('<script>alert("x")</script>'), 'markup is shown as the text it is');
         assert.ok(out.text.includes('<img src=x onerror="alert(1)">'));
-        assert.ok(out.text.includes('[Approve] (https://example.invalid/approve)'), 'a link shows its real target as text');
-        assert.ok(out.text.includes('[Open the file] (artifact:sample-file)'));
+    }
+    for (const { text } of rendered) {
+        assert.ok(text.includes('[Approve](https://example.invalid/approve)'), 'a link shows its real target as text');
+        assert.ok(text.includes('[Open the file](artifact:sample-file)'));
     }
     assert.ok(rendered[0].tags.includes('strong') && rendered[0].tags.includes('code'), 'allowed formatting survives');
     // In a report, untrusted text is a quotation: no headings, tables or code blocks of its own.
@@ -1956,8 +1964,7 @@ test('the runtime check interprets each keyword exactly', () => {
     assert.equal(conforms({ a: 1, b: 'x' }, { properties: { a: { type: 'integer' } }, additionalProperties: { type: 'string' } }, none), true);
     assert.equal(conforms({ a: 1, b: 'x' }, { properties: { a: { type: 'integer' } } }, none), true, 'unknown fields are allowed, as serde allows them');
 });
-test('wording helpers: inert links, quotations, counts and times', () => {
-    assert.equal(inertLinks('[a](b) and [c](d)'), '[a] (b) and [c] (d)');
+test('wording helpers: quotations, counts and times', () => {
     assert.equal(quoted('one\r\ntwo\n'), '> one\n> two\n> ');
     assert.deepEqual([count(1, 'step', 'steps'), count(0, 'step', 'steps')], ['1 step', '0 steps']);
     // In the person's own time zone, not UTC.

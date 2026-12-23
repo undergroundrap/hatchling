@@ -17,13 +17,14 @@ import { bindIconMotion } from '../../components/motion.js';
 import { callButton } from './call.js';
 import { fileSendRows, giveFile, offersFiles } from './file-in.js';
 import { givenElsewhere, givenInReply } from './file-out.js';
+import { messageWords } from './code-block.js';
 import type { AppContext } from '../../app/context.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
 import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
 import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
-import { button, emptyState, iconButton, markdown, menu, pill } from '../../components/ui.js';
+import { button, emptyState, iconButton, menu, pill } from '../../components/ui.js';
 import { modelChip } from './model-chip.js';
 import { purchaseCard } from './purchase-card.js';
 export function renderChat(ctx: AppContext): HTMLElement {
@@ -45,7 +46,7 @@ export function renderChat(ctx: AppContext): HTMLElement {
     const view = h('section', { class: `chat-view${connection || stale || channel || setup ? ' has-chat-notice' : ''}` }, renderChatHeader(ctx, chat), h('div', { class: 'chat-notices' }, connection, stale, channel, setup), stream, renderComposer(ctx, chat.channelId !== null));
     if ((!ctx.ui.contextOpen && !ctx.dock.isOpen) || document.body.classList.contains('has-browser-session'))
         view.append(floatingAgent(ctx));
-    const jump = iconButton('arrow', 'Jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');
+    const jump = iconButton('arrow', 'See more: jump to latest', () => { stream.scrollTo({ top: stream.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }, 'jump-to-latest');
     jump.replaceChildren(h('span', {}, 'See more'), icon('chevron', 13));
     jump.removeAttribute('data-tooltip');
     jump.hidden = true;
@@ -72,9 +73,7 @@ function renderMessage(ctx: AppContext, message: DeepReadonly<Message>): HTMLEle
             root.append(browserMessageCard(ctx, task));
     }
     else if (message.kind === 'text') {
-        const bubbles = [message.text];
-        for (const text of bubbles)
-            root.append(h('div', { class: `bubble ${user ? 'user-bubble' : 'agent-bubble'}` }, markdown(text, false)));
+        root.append(h('div', { class: `bubble ${user ? 'user-bubble' : 'agent-bubble'}` }, messageWords(ctx, message)));
         // What the agent gave in this reply, from the Library (WO-043).
         const given = givenInReply(ctx, message);
         if (given !== null)
@@ -193,6 +192,8 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
                 return;
             }
             ctx.completeQueuedDraft(chatId, text, attachments);
+            if (ctx.ui.chatId === chatId)
+                ctx.endOfChat();
             ctx.render();
             if (ctx.ui.chatId === chatId) {
                 document.getElementById('message-input')?.focus({ preventScroll: true });

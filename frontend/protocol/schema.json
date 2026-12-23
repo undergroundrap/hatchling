@@ -3899,8 +3899,14 @@
           "type": "integer"
         },
         "more": {
-          "description": "Whether it did more than is told apart, 4,096 files or commands, so\nthat `files` and `commands_failed` are at least what's said.",
+          "description": "Whether it did more than is told apart, 4,096 files or commands or\n256 of `unrun`, so that those and `commands_failed` are at least\nwhat's said.",
           "type": "boolean"
+        },
+        "unrun": {
+          "description": "Scripts it wrote or edited since it last started a command other than\ngit and simple ones that look at files or move them (WO-073). One a\ncommand changed isn't known. None says nothing, and never that one\nwas tested.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

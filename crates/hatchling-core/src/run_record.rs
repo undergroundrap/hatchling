@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::RoomStopped;
 use crate::subagent::ToolUse;
+use crate::unrun::Unrun;
 
 /// The most entries a record keeps.
 pub const MAX_ENTRIES: usize = 64;
@@ -365,8 +366,15 @@ pub struct Did {
     pub commands_failed: u32,
     /// Files and folders it handed to the owner's Library.
     pub handed_over: u32,
-    /// Whether it did more than is told apart, 4,096 files or commands, so
-    /// that `files` and `commands_failed` are at least what's said.
+    /// Scripts it wrote or edited since it last started a command other than
+    /// git and simple ones that look at files or move them (WO-073). One a
+    /// command changed isn't known. None says nothing, and never that one
+    /// was tested.
+    #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+    pub unrun: u32,
+    /// Whether it did more than is told apart, 4,096 files or commands or
+    /// 256 of `unrun`, so that those and `commands_failed` are at least
+    /// what's said.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub more: bool,
 }
@@ -390,6 +398,7 @@ pub struct Tally {
     files: BTreeSet<u64>,
     /// Each command, and whether it's known to have failed.
     commands: BTreeMap<u64, bool>,
+    unrun: Unrun,
     did: Did,
 }
 
@@ -398,6 +407,7 @@ impl Tally {
     pub fn note(&mut self, effect: &Effect) {
         match effect {
             Effect::RoomWrote { path, .. } | Effect::RoomEdited { path, .. } => {
+                self.unrun.changed(path);
                 let file = self.hashes.hash_one(plain(path));
                 if self.files.len() < MAX_COUNTED {
                     self.files.insert(file);
@@ -424,6 +434,12 @@ impl Tally {
         }
     }
 
+    /// The command `argv`, its words as they were asked, was started: what
+    /// was changed before may have been run by it.
+    pub fn started(&mut self, argv: &[String]) {
+        self.unrun.started(argv);
+    }
+
     /// The command `job` is now `state`, if it's one of those counted.
     pub fn settle(&mut self, job: &str, state: &JobState) {
         if let Some(failed) = self.commands.get_mut(&self.hashes.hash_one(job)) {
@@ -438,6 +454,8 @@ impl Tally {
         Did {
             files: count(self.files.len()),
             commands_failed: count(self.commands.values().filter(|failed| **failed).count()),
+            unrun: count(self.unrun.files().len()),
+            more: self.did.more || self.unrun.more(),
             ..self.did
         }
     }
@@ -445,7 +463,7 @@ impl Tally {
 
 /// `path` without what names the same file another way: `.`, `..` and a
 /// doubled `/`. A link isn't followed: the broker can't see one.
-fn plain(path: &str) -> String {
+pub(crate) fn plain(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
         match part {
@@ -1035,9 +1053,42 @@ mod tests {
                 commands: 2,
                 commands_failed: 1,
                 handed_over: 2,
+                unrun: 0,
                 more: false,
             }
         );
+    }
+
+    /// WO-073: a script changed since the last command that could have used
+    /// it is counted, whatever the record had room for, and said on the wire
+    /// only when there's one.
+    #[test]
+    fn a_script_changed_since_the_last_command_is_counted() {
+        let words =
+            |line: &[&str]| -> Vec<String> { line.iter().map(|word| (*word).to_owned()).collect() };
+        let mut tally = Tally::default();
+        tally.note(&wrote("/w/a.py"));
+        tally.started(&words(&["python3", "a.py"]));
+        let ran = serde_json::to_value(tally.did()).unwrap();
+        assert!(ran.get("unrun").is_none(), "{ran}");
+        tally.note(&wrote("/w/./a.py"));
+        tally.note(&Effect::RoomEdited {
+            path: String::from("/w/b.sh"),
+            bytes: 1,
+            replaced: 1,
+        });
+        tally.started(&words(&["git", "diff"]));
+        let did = tally.did();
+        assert_eq!((did.unrun, did.more), (2, false));
+        let wire = serde_json::to_value(did).unwrap();
+        assert_eq!(wire.get("unrun"), Some(&serde_json::json!(2)));
+        assert_eq!(serde_json::from_value::<Did>(wire).unwrap(), did);
+        for n in 0..crate::unrun::MAX_SCRIPTS {
+            tally.note(&wrote(&format!("/w/{n}.py")));
+        }
+        assert_eq!((tally.did().unrun, tally.did().more), (256, true));
+        tally.started(&words(&["make"]));
+        assert_eq!((tally.did().unrun, tally.did().more), (0, false));
     }
 
     /// Two files whose paths part past what a record keeps of one are two,

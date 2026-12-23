@@ -63,7 +63,7 @@ function timing(startedAt: string | null | undefined, endedAt: string | null | u
 }
 function reportPane(ctx: AppContext, thread: ReadThread, selected: string): HTMLElement {
     const report = h('section', { class: 'activity-report-pane', id: 'activity-selected-report', 'data-selected': selected, 'aria-label': 'Selected activity report', tabindex: 0 });
-    const options = { openArtifact: (id: string): void => ctx.openArtifact(id) };
+    const options = { links: ctx.state.mode === 'scripted', openArtifact: (id: string): void => ctx.openArtifact(id) };
     const pending = thread.pendingSteps?.find(item => item.id === selected);
     if (pending) {
         report.append(h('h3', {}, pending.title), markdown(pending.report, true, options), h('p', { class: 'pending-report-status' }, thread.state === 'running' ? 'In progress — no result has been reported yet.' : 'Paused — this step has no recorded outcome.'), timing(pending.startedAt, null, null, thread.lanes.find(lane => lane.id === pending.laneId)?.name ?? 'Agent'));

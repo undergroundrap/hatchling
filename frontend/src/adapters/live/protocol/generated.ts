@@ -1615,10 +1615,18 @@ export type Did = {
      */
     readonly handed_over: number;
     /**
-     * Whether it did more than is told apart, 4,096 files or commands, so
-     * that `files` and `commands_failed` are at least what's said.
+     * Whether it did more than is told apart, 4,096 files or commands or
+     * 256 of `unrun`, so that those and `commands_failed` are at least
+     * what's said.
      */
     readonly more?: boolean;
+    /**
+     * Scripts it wrote or edited since it last started a command other than
+     * git and simple ones that look at files or move them (WO-073). One a
+     * command changed isn't known. None says nothing, and never that one
+     * was tested.
+     */
+    readonly unrun?: number;
 };
 /**
  * One egress decision: never the request's path, headers or body, nor
