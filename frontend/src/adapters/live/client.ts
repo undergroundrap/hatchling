@@ -8,6 +8,7 @@ import type { ConnectionState } from '../../session/chat-session.js';
 import { decodeResponse, encodeRequest } from './protocol/decode.js';
 import type { ActionRefusal, Decision, ScheduleGrant, UiAction, UiActionResult, UiEvent, UiResponse } from './protocol/generated.js';
 import { EventLedger } from './protocol/reconcile.js';
+import { wholeAnswer } from './protocol/parts.js';
 import { hello, readHandshake } from './protocol/version.js';
 /** What the transport reports. A connection ends with exactly one `closed`. */
 export interface TransportHandlers {
@@ -113,6 +114,8 @@ export class LiveClient {
     readonly #listeners = new Set<() => void>();
     readonly #replies = new Map<string, Promise<Reply>>();
     readonly #settlers = new Map<string, (reply: Reply) => void>();
+    /** What has come of each answer too long for one frame. */
+    readonly #parts = new Map<string, UiActionResult[]>();
     #phase: 'idle' | 'greeting' | 'open' | 'ended' = 'idle';
     #generation = 0;
     /** Stops the bound on a greeting: called once it's welcomed or ended. */
@@ -122,6 +125,8 @@ export class LiveClient {
     #calls: (frame: CallFrame) => void = () => undefined;
     /** What this connection holds, as the broker's welcome named it. */
     #grants: readonly ScheduleGrant[] = [];
+    /** The newest event the broker's stream still kept for this app as it was last welcomed; not welcomed yet, any there may be. */
+    #keptTo = Infinity;
     /**
      * `sink` receives each event once, in order, before listeners hear of it.
      * It returns a sentence, having changed nothing, when an event breaks the
@@ -146,6 +151,10 @@ export class LiveClient {
     /** The grants this connection holds: none until the broker welcomes it, or from a broker too old to say. */
     grants(): readonly ScheduleGrant[] {
         return this.#grants;
+    }
+    /** Whether the app has every event the broker's stream still kept for it when it was last welcomed: not before its first welcome. */
+    hasKept(): boolean {
+        return (this.#ledger.afterSeq() ?? 0) >= this.#keptTo;
     }
     subscribe(listener: () => void): () => void {
         this.#listeners.add(listener);
@@ -248,6 +257,8 @@ export class LiveClient {
             this.#greeting();
             this.#phase = 'open';
             this.#grants = handshake.grants;
+            this.#ledger.welcomed(handshake.keptTo);
+            this.#keptTo = handshake.keptTo ?? 0;
             this.#update(READY);
             this.resync();
             return;
@@ -266,9 +277,19 @@ export class LiveClient {
                 this.#notify();
                 return;
             }
-            case 'action_result':
-                this.#settle(response.request_id, reply(response.result));
+            case 'action_part':
+                // One of an answer nothing waits for is dropped, as the answer is.
+                if (this.#settlers.has(response.request_id))
+                    this.#parts.set(response.request_id, [...this.#parts.get(response.request_id) ?? [], response.result]);
                 return;
+            case 'action_result': {
+                const whole = wholeAnswer(this.#parts.get(response.request_id) ?? [], response.result);
+                if (whole === undefined)
+                    this.#fail(UNREADABLE);
+                else
+                    this.#settle(response.request_id, reply(whole));
+                return;
+            }
             case 'call':
                 this.#calls(response);
                 return;
@@ -301,6 +322,7 @@ export class LiveClient {
     #settle(requestId: string, reply: Reply): void {
         this.#settlers.get(requestId)?.(reply);
         this.#settlers.delete(requestId);
+        this.#parts.delete(requestId);
         this.#replies.delete(requestId);
     }
     #update(connection: ConnectionState): void {

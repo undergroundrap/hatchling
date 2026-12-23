@@ -10305,6 +10305,13 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         },
                         "type": "array"
                     },
+                    "kept_to": {
+                        "minimum": 0,
+                        "type": [
+                            "integer",
+                            "null"
+                        ]
+                    },
                     "schema_version": {
                         "maximum": 65535,
                         "minimum": 0,
@@ -10365,6 +10372,26 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 },
                 "required": [
                     "type"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "request_id": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "$ref": "#/$defs/UiActionResult"
+                    },
+                    "type": {
+                        "const": "action_part",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "type",
+                    "request_id",
+                    "result"
                 ],
                 "type": "object"
             },

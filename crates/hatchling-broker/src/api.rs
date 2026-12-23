@@ -14,7 +14,9 @@
 //! 2. `subscribe` replays the retained events after the caller's mark,
 //!    then follows new ones (see [`crate::api_stream`]), those the caller
 //!    is shown ([`crate::api_ops::Shown`]).
-//! 3. Each `action` gets one `action_result`, with the same request id.
+//! 3. Each `action` gets one `action_result`, with the same request id. An
+//!    answer too long for one frame begins with `action_part`s
+//!    ([`hatchling_core::ui::parts`]).
 //!
 //! This module is the adapter, and only transports. It holds no rule
 //! about who may do what: the provider names the caller,
@@ -38,13 +40,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use hatchling_channel::LocalHub;
-use hatchling_core::PeerUid;
 use hatchling_core::framing::{MAX_FRAME_BYTES, read_frame_or_eof, write_frame};
 use hatchling_core::ui::operator::SessionSocket;
+use hatchling_core::ui::parts::in_parts;
 use hatchling_core::ui::{
     ActionRefusal, ApiOutcome, ApiRequest, SignInOp, UiAction, UiActionResult, UiRequest,
     UiResponse, negotiate,
 };
+use hatchling_core::{PeerUid, fits_one_frame};
 use hatchling_vault::OpensStores;
 use zeroize::Zeroizing;
 
@@ -383,7 +386,12 @@ impl Api {
             return Ok(());
         };
         // The welcome tells the app what it holds, so a schedule it makes
-        // names grants it may give.
+        // names grants it may give; and how far what's kept for it goes, so
+        // it knows when it has all of it: not by an event it's never sent.
+        let shown = ops.shown(&caller);
+        let kept_to = self.bus.newest(|event| {
+            shown.sends(&event.body) && fits_one_frame(&UiResponse::Event(event.clone()))
+        });
         let answer = match answer {
             UiResponse::Welcome {
                 schema_version,
@@ -393,9 +401,11 @@ impl Api {
                 schema_version,
                 session_protocol,
                 grants: caller.grants().iter().cloned().collect(),
+                kept_to,
             },
             other @ (UiResponse::Incompatible { .. }
             | UiResponse::Event(_)
+            | UiResponse::ActionPart { .. }
             | UiResponse::ActionResult { .. }
             | UiResponse::Call { .. }) => other,
         };
@@ -409,7 +419,6 @@ impl Api {
         let (bus, out, done) = (self.bus.as_ref(), &writer, &ended);
         std::thread::scope(|scope| {
             let door = door.1;
-            let shown = ops.shown(&caller);
             let served = requests(stream, ops, audit, &caller, door, out, |after| {
                 scope.spawn(move || follow(bus, shown, out, done, after));
             });
@@ -595,24 +604,39 @@ fn decode(frame: &[u8]) -> Result<UiRequest, Error> {
     })
 }
 
-/// Answers the action `request_id` with `result`. A result too long for a
-/// frame is said to be, so one answer never ends the connection (#863).
+/// Answers the action `request_id` with `result`: in parts when it's too
+/// long for a frame, or saying so when it can't be, so one answer never
+/// ends the connection (#863).
 fn reply(
     writer: &Mutex<UnixStream>,
     request_id: String,
     result: UiActionResult,
 ) -> Result<(), Error> {
-    let whole = UiResponse::ActionResult {
-        request_id: request_id.clone(),
-        result,
-    };
-    if send(writer, &whole)? == Sent::TooBig {
-        let result = UiActionResult::Refused {
-            reason: ActionRefusal::TooBig,
-        };
-        send(writer, &UiResponse::ActionResult { request_id, result })?;
+    for frame in answer_frames(request_id, result) {
+        send(writer, &frame)?;
     }
     Ok(())
+}
+
+/// The frames that answer the action `request_id` with `result`, the last
+/// of them its `action_result`.
+pub(crate) fn answer_frames(request_id: String, result: UiActionResult) -> Vec<UiResponse> {
+    let mut parts = in_parts(&request_id, result).unwrap_or_else(|| {
+        tracing::error!("an answer to the app was too long to send, even in parts");
+        vec![UiActionResult::Refused {
+            reason: ActionRefusal::TooBig,
+        }]
+    });
+    let last = parts.pop();
+    let mut frames: Vec<UiResponse> = parts
+        .into_iter()
+        .map(|result| UiResponse::ActionPart {
+            request_id: request_id.clone(),
+            result,
+        })
+        .collect();
+    frames.extend(last.map(|result| UiResponse::ActionResult { request_id, result }));
+    frames
 }
 
 /// Whether a response was sent.
@@ -1244,7 +1268,8 @@ mod tests {
         let second = api.bus().push_activity(interrupted("two"));
         session(&api, &ops, |client| {
             write(client, &hello(None));
-            // The welcome names what this connection holds.
+            // The welcome names what this connection holds, and the newest
+            // event kept for it.
             let welcome = read(client);
             assert!(
                 matches!(
@@ -1252,8 +1277,9 @@ mod tests {
                     UiResponse::Welcome {
                         schema_version: UI_SCHEMA_VERSION,
                         grants,
+                        kept_to: Some(newest),
                         ..
-                    } if grants == &[goals()]
+                    } if grants == &[goals()] && *newest == second
                 ),
                 "{welcome:?}"
             );
@@ -2063,9 +2089,54 @@ mod tests {
         );
     }
 
-    /// #863: an answer longer than a frame is refused as too long, and the
-    /// connection answers what comes next. An event that long is passed
-    /// over, and the stream goes on.
+    /// An answer whose list is longer than a frame goes in parts, in order,
+    /// under its request's id, and the connection answers what comes next.
+    #[test]
+    fn a_list_too_long_for_a_frame_goes_in_parts() {
+        let (client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(PATIENCE)).unwrap();
+        let writer = Mutex::new(server);
+        let feed = |letters: &[&str]| UiActionResult::Feed {
+            posts: letters
+                .iter()
+                .map(|letter| hatchling_core::ui::FeedPost {
+                    post_id: (*letter).to_owned(),
+                    written_at: String::from("2026-12-01T08:00:00Z"),
+                    text: letter.repeat(MAX_FRAME_BYTES / 2 - 200),
+                })
+                .collect(),
+        };
+        let id = |id: &str| String::from(id);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                reply(&writer, id("a"), feed(&["1", "2", "3", "4", "5"])).unwrap();
+                reply(&writer, id("b"), feed(&[])).unwrap();
+            });
+            for letters in [["1", "2"], ["3", "4"]] {
+                assert_eq!(
+                    read(&client),
+                    UiResponse::ActionPart {
+                        request_id: id("a"),
+                        result: feed(&letters)
+                    }
+                );
+            }
+            for (request_id, letters) in [("a", vec!["5"]), ("b", vec![])] {
+                assert_eq!(
+                    read(&client),
+                    UiResponse::ActionResult {
+                        request_id: id(request_id),
+                        result: feed(&letters)
+                    }
+                );
+            }
+            worker.join().unwrap();
+        });
+    }
+
+    /// #863: an answer longer than a frame, with no list to cut, is refused
+    /// as too long, and the connection answers what comes next. An event
+    /// that long is passed over, and the stream goes on.
     #[test]
     fn what_is_too_long_to_send_never_ends_the_connection() {
         let (client, server) = UnixStream::pair().unwrap();
@@ -2119,6 +2190,43 @@ mod tests {
             ended.store(true, Ordering::Relaxed);
             worker.join().unwrap();
         });
+    }
+
+    /// The welcome names the newest event the connection is sent: not one
+    /// it isn't shown, nor one too long to send, which it would wait for
+    /// and never have. With none, it names none.
+    #[test]
+    fn the_welcome_names_the_newest_event_the_connection_is_sent() {
+        let dir = scratch("newest");
+        let config = config_in(&dir);
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let (api, _socket) = api_with(
+            Box::new(PeerProvider::new(real_uid(), BTreeSet::from([goals()]))),
+            config.scheduler.activity_log(),
+            "newest",
+        );
+        let ops = Ops::new(&config, &key, &skills, None, Arc::clone(api.bus()));
+        let kept_to = || {
+            let mut named = None;
+            session(&api, &ops, |client| {
+                write(client, &hello(None));
+                if let UiResponse::Welcome { kept_to, .. } = read(client) {
+                    named = Some(kept_to);
+                }
+            });
+            named
+        };
+        assert_eq!(kept_to(), Some(None));
+        let sent = api.bus().push_activity(interrupted("one"));
+        assert_eq!(kept_to(), Some(Some(sent)));
+        let mut long = interrupted("two");
+        long.event_id = "x".repeat(MAX_FRAME_BYTES);
+        api.bus().push_activity(long);
+        assert_eq!(kept_to(), Some(Some(sent)), "too long to send");
+        // This caller is shown the activity alone.
+        api.bus().push(String::from("t1"), chat("hidden"));
+        assert_eq!(kept_to(), Some(Some(sent)), "not shown");
     }
 
     /// A held message is told of once its whole frame was written to a

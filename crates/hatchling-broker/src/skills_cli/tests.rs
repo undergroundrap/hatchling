@@ -347,6 +347,7 @@ fn broker_answering(
                 schema_version: UI_SCHEMA_VERSION,
                 session_protocol: hatchling_core::PROTOCOL_VERSION,
                 grants: Vec::new(),
+                kept_to: None,
             },
         );
         let UiRequest::Action { request_id, action } = read(&server)? else {
@@ -361,7 +362,9 @@ fn broker_answering(
                 },
             },
         );
-        send(&server, &UiResponse::ActionResult { request_id, result });
+        for frame in crate::api::answer_frames(request_id, result) {
+            send(&server, &frame);
+        }
         Some(action)
     });
     (client, handle)
@@ -383,6 +386,16 @@ fn the_exchange_says_hello_asks_manage_skills_and_takes_its_own_answer() {
     });
     let refused = ask(&client, SkillsOp::List);
     assert!(refused.is_err_and(|why| why.contains("run this as Hatchling's owner")));
+    let _ = broker.join();
+
+    // A list longer than a frame, which comes in parts, is taken whole.
+    let long = SkillsResult::Listed {
+        skills: vec![listing("write-a-report", SkillState::Enabled); 500],
+    };
+    let (client, broker) = broker_answering(UiActionResult::Skills {
+        outcome: long.clone(),
+    });
+    assert_eq!(ask(&client, SkillsOp::List), Ok(long));
     let _ = broker.join();
 }
 

@@ -2259,6 +2259,7 @@ fn control_answer(
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
     use std::sync::Mutex;
 
     use hatchling_core::messages::{
@@ -4528,7 +4529,7 @@ mod tests {
             (
                 UiActionResult::Suggestions {
                     outcome: hatchling_core::ui::SuggestionResult::Listed {
-                        suggestions: Vec::new()
+                        suggestions: Vec::new(),
                     }
                 },
                 ApiOutcome::Served
@@ -5461,6 +5462,185 @@ mod tests {
         assert_eq!(
             stands("A run plan"),
             Some((SuggestionState::Answered, true))
+        );
+    }
+
+    /// `result` as it's sent, each part in a frame, and put back together:
+    /// how many parts there were.
+    fn sent_whole(result: &UiActionResult) -> usize {
+        use hatchling_core::ui::parts::Parts;
+        let frames = crate::api::answer_frames("r".repeat(64), result.clone());
+        let count = frames.len();
+        let mut got = Parts::default();
+        for frame in frames {
+            assert!(hatchling_core::fits_one_frame(&frame));
+            if let Some(whole) = got.take(&"r".repeat(64), frame) {
+                assert_eq!(&whole, result);
+                return count;
+            }
+        }
+        unreachable!("the answer has no end");
+    }
+
+    /// `records` kept at `path`, a line each, as the broker keeps them.
+    fn keep_lines<T: serde::Serialize>(path: &Path, records: impl Iterator<Item = T>) {
+        let mut text = String::new();
+        for record in records {
+            text.push_str(&serde_json::to_string(&record).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// An Ideas page at the most and longest that's kept, and more goals of
+    /// the longest than a frame holds, each come whole: every card, and
+    /// every goal, the closed ones too.
+    #[test]
+    fn the_longest_ideas_and_goals_are_sent_whole() {
+        use hatchling_core::ui::{GoalResult, GoalState, SuggestionResult};
+        let dir = scratch("api-long-lists");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.goals.root = dir.0.join("goals");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let owner = caller(&held);
+        let ask = |action: UiAction| ops.handle(&owner, &action, &mut Replies::default()).0;
+
+        let page = crate::suggestions::tests::full_page(&config, 2);
+        assert_eq!(page.len(), crate::suggestions::MAX_KEPT);
+        let ideas = ask(UiAction::ManageSuggestions {
+            op: SuggestionOp::List,
+        });
+        assert!(sent_whole(&ideas) > 1);
+        assert_eq!(
+            ideas,
+            UiActionResult::Suggestions {
+                outcome: SuggestionResult::Listed { suggestions: page }
+            }
+        );
+
+        let mut last = String::new();
+        for each in 0..20 {
+            let created = ask(UiAction::ManageGoals {
+                op: GoalOp::Create {
+                    title: "t".repeat(hatchling_goals::MAX_TITLE_BYTES),
+                    detail: "d".repeat(hatchling_goals::MAX_DETAIL_BYTES),
+                    category: None,
+                },
+            });
+            let UiActionResult::Goals {
+                outcome: GoalResult::Saved { goal },
+            } = created
+            else {
+                unreachable!("goal {each} is made");
+            };
+            last = goal.id;
+        }
+        let _ = ask(UiAction::ManageGoals {
+            op: GoalOp::Close {
+                id: last,
+                achieved: true,
+            },
+        });
+        let listed = ask(UiAction::ManageGoals { op: GoalOp::List });
+        assert!(sent_whole(&listed) > 1);
+        let UiActionResult::Goals {
+            outcome: GoalResult::Listed { goals },
+        } = listed
+        else {
+            unreachable!("the goals are listed");
+        };
+        assert_eq!(goals.len(), 20);
+        assert_eq!(
+            goals.last().map(|goal| goal.state),
+            Some(GoalState::Achieved)
+        );
+    }
+
+    /// The Feed, the decisions and the covered requests, at the most each
+    /// keeps and as long as a run writes, a log holds and an address is,
+    /// each come whole, the newest first.
+    #[test]
+    fn the_longest_logs_are_sent_whole() {
+        use hatchling_core::ui::{
+            ConfirmationField, CoveredRecord, CoveredVia, Decision, DecisionRecord, FeedPost,
+            FieldSource, GrantScope,
+        };
+        let dir = scratch("api-long-logs");
+        let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        config.web.grants = dir.0.join("sites");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let owner = caller(&held);
+        let ask = |action: UiAction| ops.handle(&owner, &action, &mut Replies::default()).0;
+        let at = String::from("2026-12-01T08:00:00Z");
+
+        let posts: Vec<FeedPost> = (0..crate::kept_log::MAX_KEPT)
+            .map(|each| FeedPost {
+                post_id: format!("post-{each:024}"),
+                written_at: at.clone(),
+                text: "\"".repeat(crate::run_launcher::MAX_RUN_OUTPUT_BYTES),
+            })
+            .collect();
+        keep_lines(&config.scheduler.feed_log(), posts.iter());
+        let feed = ask(UiAction::ReadFeed {});
+        assert!(sent_whole(&feed) > 1);
+        assert_eq!(
+            feed,
+            UiActionResult::Feed {
+                posts: posts.into_iter().rev().collect()
+            }
+        );
+
+        let decisions: Vec<DecisionRecord> = (0..crate::kept_log::MAX_KEPT)
+            .map(|each| DecisionRecord {
+                confirmation_id: format!("req-{each}"),
+                summary: String::from("Remember these about you?"),
+                fields: vec![
+                    ConfirmationField {
+                        label: String::from("What it would remember"),
+                        value: "v".repeat(8000),
+                        source: FieldSource::Agent,
+                    };
+                    crate::approval_board::MAX_BATCH
+                ],
+                decision: Decision::Approve,
+                decided_at: at.clone(),
+            })
+            .collect();
+        keep_lines(&config.scheduler.decisions_log(), decisions.iter());
+        let listed = ask(UiAction::ListDecisions {});
+        assert!(sent_whole(&listed) > 1);
+        assert_eq!(
+            listed,
+            UiActionResult::Decisions {
+                decisions: decisions.into_iter().rev().collect()
+            }
+        );
+
+        let covered: Vec<CoveredRecord> = (0..crate::covered::MAX_KEPT)
+            .map(|each| CoveredRecord {
+                key: String::from("web.visit:https://a.example"),
+                scope: GrantScope::Always,
+                url: Some("u".repeat(hatchling_egress::web::MAX_URL_BYTES)),
+                via: CoveredVia::Browser,
+                task: format!("run-{each:024}"),
+                count: 1,
+                at: at.clone(),
+            })
+            .collect();
+        keep_lines(&crate::covered::log_path(&config).unwrap(), covered.iter());
+        let listed = ask(UiAction::ListCovered {});
+        assert!(sent_whole(&listed) > 1);
+        assert_eq!(
+            listed,
+            UiActionResult::Covered {
+                covered: covered.into_iter().rev().collect()
+            }
         );
     }
 

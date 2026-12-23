@@ -18,12 +18,14 @@ class FakeClient {
     listeners = [];
     state = { kind: 'reconnecting', detail: '' };
     held = [MODEL, LOCAL, READ_GOALS, RECALL, PROPOSE];
+    kept = true;
     constructor(answers = []) {
         this.answers = answers;
     }
     subscribe(listener) { this.listeners.push(listener); return () => { }; }
     connection() { return this.state; }
     grants() { return this.held; }
+    hasKept() { return this.kept; }
     set(kind) {
         this.state = { kind, detail: '' };
         for (const listener of this.listeners)
@@ -112,10 +114,13 @@ test('the page is read each time the connection opens, and is unread until then'
 });
 test('where an idea was answered is as the page was last read', async () => {
     const at = run => ({ state: 'answered', answered_in: { run, chat_id: 'local' } });
-    const { live } = surface([listed([kept('a', 'health', at('run-1')), kept('b', 'career')]), { kind: 'unsent', detail: 'Not connected.' }, listed([kept('a', 'health', { state: 'started' })])]);
+    const { client, live } = surface([listed([kept('a', 'health', at('run-1')), kept('b', 'career')]), { kind: 'unsent', detail: 'Not connected.' }, listed([kept('a', 'health', { state: 'started' })])]);
     assert.equal(live.answer('a'), null, 'not read yet');
     await live.refresh();
     assert.deepEqual(live.answer('a').message, { id: 'run-1', chatId: 'local' });
+    assert.equal(live.answer('a').loading, false);
+    client.kept = false;
+    assert.equal(live.answer('a').loading, true);
     assert.equal(live.answer('b'), null);
     await live.refresh();
     assert.notEqual(live.answer('a'), null, 'a read that fails takes nothing away');

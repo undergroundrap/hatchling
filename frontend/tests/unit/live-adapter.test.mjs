@@ -662,7 +662,7 @@ test('replays apply once: a duplicate changes nothing, and a reconnect resumes a
     await adapter.chatSession.reconnect();
     assert.equal(transport.connects, 3, 'pressed again while it opens: tried afresh (#844)');
     transport.open();
-    transport.deliver(SAMPLE_WELCOME);
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: SAMPLE_EVENTS.length });
     assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: SAMPLE_EVENTS.length });
     replay(transport);
     assert.equal(adapter.getSnapshot().messages.length, before.messages.length);
@@ -973,14 +973,109 @@ test('an answered idea is found in the chat by the run the broker names, or in A
                 card('none', null),
             ] } });
     await flush();
-    assert.deepEqual(adapter.ideas.answer('here'), { message: { id: 'm-3', chatId: 'main' }, record: 'chat-4:summary' }, 'the last that run said');
-    assert.deepEqual(adapter.ideas.answer('elsewhere'), { message: null, record: 'chat-4:summary' });
-    assert.deepEqual(adapter.ideas.answer('cleared'), { message: null, record: 'chat-5:summary' });
-    assert.deepEqual(adapter.ideas.answer('gone'), { message: null, record: null });
+    assert.deepEqual(adapter.ideas.answer('here'), { message: { id: 'm-3', chatId: 'main' }, record: 'chat-4:summary', loading: false }, 'the last that run said');
+    assert.deepEqual(adapter.ideas.answer('elsewhere'), { message: null, record: 'chat-4:summary', loading: false });
+    assert.deepEqual(adapter.ideas.answer('cleared'), { message: null, record: 'chat-5:summary', loading: false });
+    assert.deepEqual(adapter.ideas.answer('gone'), { message: null, record: null, loading: false });
     for (const id of ['before this was kept', 'none', 'no such idea'])
         assert.equal(adapter.ideas.answer(id), null, id);
     // Its record is one Activity shows.
     assert.ok(adapter.getSnapshot().threads.some(thread => thread.id === 'chat-5:summary'));
+});
+test('before its first welcome the app doesn’t say it has what was kept for it', () => {
+    const transport = new FakeTransport();
+    const client = new LiveClient(transport, 'test-ui', () => undefined);
+    assert.equal(client.hasKept(), false);
+    client.connect();
+    transport.open();
+    assert.equal(client.hasKept(), false);
+    transport.deliver(SAMPLE_WELCOME);
+    assert.equal(client.hasKept(), true, 'nothing was');
+});
+test('until the app has all that was kept for it as it connected, an answer may still be on its way', async () => {
+    const transport = new FakeTransport();
+    const adapter = new LiveAdapter(transport, 'test-ui');
+    const card = { suggestion_id: 'one', title: 'one', summary: 's', why: 'w', area: 'health', suggested_at: '2026-11-04T13:30:00Z', state: 'answered', answered_in: { run: 'run-a', chat_id: 'local' } };
+    const said = (seq, run) => sampleEvent(seq, seq, { kind: 'chat_message', chat_id: 'local', message_id: `m-${seq}`, author: 'agent', text: 'A word.', run });
+    transport.open();
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: 7 });
+    const listed = transport.sent.filter(frame => frame.action?.action === 'manage_suggestions').at(-1).request_id;
+    answer(transport, listed, { result: 'suggestions', outcome: { result: 'listed', suggestions: [card] } });
+    await flush();
+    const loading = () => adapter.ideas.answer('one').loading;
+    assert.equal(loading(), true, 'nothing of it has come');
+    replay(transport, [said(2, 'run-0'), said(6, 'run-1')]);
+    assert.equal(loading(), true, 'one of it is still to come');
+    replay(transport, [said(7, 'run-a')]);
+    assert.deepEqual(adapter.ideas.answer('one'), { message: { id: 'm-7', chatId: 'main' }, record: null, loading: false });
+    // What comes from then on doesn't make it wait again.
+    replay(transport, [said(9, 'run-b')]);
+    assert.equal(loading(), false);
+});
+test('welcomed again, the app asks for what it hasn’t had, and for everything kept when its place means nothing any more', async () => {
+    const { transport, adapter } = connected();
+    const card = { suggestion_id: 'one', title: 'one', summary: 's', why: 'w', area: 'health', suggested_at: '2026-11-04T13:30:00Z', state: 'answered', answered_in: { run: 'run-a', chat_id: 'local' } };
+    const said = (seq, id, run) => sampleEvent(seq, seq, { kind: 'chat_message', chat_id: 'local', message_id: id, author: 'agent', text: 'A word.', run });
+    const again = async (kept_to) => {
+        transport.drop();
+        await adapter.chatSession.reconnect();
+        transport.open();
+        transport.deliver({ ...SAMPLE_WELCOME, ...kept_to === undefined ? {} : { kept_to } });
+        const listed = transport.sent.filter(frame => frame.action?.action === 'manage_suggestions').at(-1).request_id;
+        answer(transport, listed, { result: 'suggestions', outcome: { result: 'listed', suggestions: [card] } });
+        await flush();
+        return transport.sent.filter(frame => frame.type === 'subscribe').at(-1).after_seq;
+    };
+    const loading = () => adapter.ideas.answer('one').loading;
+    const shown = () => adapter.getSnapshot().messages.map(message => message.id);
+    replay(transport, [said(5, 'm-1'), said(7, 'm-2')]);
+    // More came while the app was away: it waits for that.
+    assert.equal(await again(9), 7);
+    assert.equal(loading(), true, 'what came meanwhile isn’t here yet');
+    replay(transport, [said(9, 'm-3', 'run-a')]);
+    assert.equal(loading(), false);
+    // Nothing came: it has it all.
+    assert.equal(await again(9), 9);
+    assert.equal(loading(), false);
+    // The numbers began anew: what’s kept is asked for from the start, and a message it has isn’t shown twice.
+    assert.equal(await again(4), null);
+    assert.equal(loading(), true);
+    replay(transport, [said(2, 'm-3', 'run-a'), said(4, 'm-4')]);
+    assert.equal(loading(), false);
+    assert.deepEqual(shown(), ['m-1', 'm-2', 'm-3', 'm-4']);
+    // Nothing is kept: there’s nothing to wait for, and whatever comes next is taken.
+    assert.equal(await again(), null);
+    assert.equal(loading(), false);
+    replay(transport, [said(1, 'm-5')]);
+    assert.equal(shown().at(-1), 'm-5');
+});
+test('an answer that came in parts is shown whole, and what isn’t its own is passed over', async () => {
+    const transport = new FakeTransport();
+    const adapter = new LiveAdapter(transport, 'test-ui');
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    const asked = () => transport.sent.filter(frame => frame.action?.action === 'read_feed').at(-1).request_id;
+    const posts = (...ids) => ({ result: 'feed', posts: ids.map(id => ({ post_id: id, written_at: '2026-12-01T08:00:00Z', text: `${id}\nWords.` })) });
+    const part = (request_id, result) => transport.deliver({ type: 'action_part', request_id, result });
+    const feed = () => JSON.stringify(adapter.getSnapshot().posts);
+    part(asked(), posts('p-1', 'p-2'));
+    part('another', posts('p-x'));
+    part(asked(), posts('p-3'));
+    await flush();
+    assert.doesNotMatch(feed(), /p-1/, 'not before all of it is here');
+    answer(transport, asked(), posts('p-4'));
+    await flush();
+    assert.deepEqual([...new Set(feed().match(/p-[\dx]/gu))], ['p-1', 'p-2', 'p-3', 'p-4']);
+    // Cut off partway, the parts go with the connection.
+    transport.drop();
+    await adapter.chatSession.reconnect();
+    transport.open();
+    transport.deliver(SAMPLE_WELCOME);
+    part(asked(), posts('p-5'));
+    answer(transport, asked(), { result: 'refused', reason: 'too_big' });
+    await flush();
+    assert.equal(adapter.chatSession.getSnapshot().connection.kind, 'ready');
+    assert.doesNotMatch(feed(), /p-5/);
 });
 test('an answer that ran out of steps offers to keep what was asked; the owner\'s press keeps it as their own card', async () => {
     const { transport, adapter } = connected();

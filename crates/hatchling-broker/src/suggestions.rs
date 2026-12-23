@@ -971,6 +971,39 @@ pub(crate) mod tests {
             .unwrap_or_default()
     }
 
+    /// A page kept for `config` as long as it may be, every card full: all
+    /// answered but the oldest `waiting`. The newest first.
+    pub(crate) fn full_page(config: &Config, waiting: usize) -> Vec<Suggestion> {
+        let page: Vec<Suggestion> = (0..MAX_KEPT)
+            .map(|each| {
+                let waits = each >= MAX_KEPT - waiting;
+                Suggestion {
+                    suggestion_id: format!("idea-{each:024}"),
+                    title: "t".repeat(MAX_TITLE_CHARS),
+                    summary: "s".repeat(MAX_TEXT_BYTES),
+                    why: "w".repeat(MAX_TEXT_BYTES),
+                    area: SuggestionArea::Relationships,
+                    suggested_at: hatchling_scheduler::Timestamp::now().to_string(),
+                    state: if waits {
+                        SuggestionState::Suggested
+                    } else {
+                        SuggestionState::Answered
+                    },
+                    needs: Vec::new(),
+                    source: None,
+                    run: String::from(RUN),
+                    run_said: None,
+                    answered_in: (!waits).then(|| AnsweredIn {
+                        run: String::from(RUN),
+                        chat_id: String::from(LOCAL_CHAT),
+                    }),
+                }
+            })
+            .collect();
+        write(&config.scheduler.ideas_log(), &page).unwrap();
+        page
+    }
+
     /// An idea on the page kept under `dir` that the owner started: its
     /// id.
     pub(crate) fn started(dir: &Path, title: &str) -> String {

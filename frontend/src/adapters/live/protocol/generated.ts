@@ -7837,6 +7837,18 @@ export type UiResponse = {
      */
     readonly grants?: readonly (ScheduleGrant)[];
     /**
+     * The newest event the stream held for this connection when it
+     * opened (v50): once the UI has it, or a later one, it has all
+     * that the stream still kept for it. That isn't all that ever
+     * happened: the stream keeps a bounded number of events. Nor does
+     * it say anything of the answers to actions, which aren't ordered
+     * against events. None when the stream held none. Lower than the
+     * last event the UI has, or none when it has one, the numbers
+     * began anew or that event is gone, and the UI can't go by its
+     * mark ("Replay" in the module docs).
+     */
+    readonly kept_to?: number | null;
+    /**
      * The backend's [`UI_SCHEMA_VERSION`].
      */
     readonly schema_version: number;
@@ -7862,6 +7874,16 @@ export type UiResponse = {
     readonly type: 'incompatible';
 } | UiEvent & {
     readonly type: 'event';
+} | {
+    /**
+     * The `request_id` of the action answered.
+     */
+    readonly request_id: string;
+    /**
+     * This part of what happened.
+     */
+    readonly result: UiActionResult;
+    readonly type: 'action_part';
 } | {
     /**
      * The `request_id` of the action answered.

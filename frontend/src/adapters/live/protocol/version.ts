@@ -8,6 +8,8 @@ export type Handshake = {
     readonly sessionProtocol: number;
     /** What the connection holds: none from a broker too old to say. */
     readonly grants: readonly ScheduleGrant[];
+    /** The newest event the broker's stream still kept for the connection as it opened: none when there was none. */
+    readonly keptTo: number | null;
 } | {
     readonly status: 'incompatible';
     readonly frontend: number;
@@ -41,11 +43,12 @@ export function readHandshake(response: UiResponse, frontend: number = UI_SCHEMA
     switch (response.type) {
         case 'welcome':
             if (response.schema_version === frontend)
-                return { status: 'open', sessionProtocol: response.session_protocol, grants: response.grants ?? [] };
+                return { status: 'open', sessionProtocol: response.session_protocol, grants: response.grants ?? [], keptTo: response.kept_to ?? null };
             return { status: 'incompatible', frontend, backend: response.schema_version, message: incompatibilityMessage(frontend, response.schema_version) };
         case 'incompatible':
             return { status: 'incompatible', frontend: response.frontend, backend: response.backend, message: response.message };
         case 'event':
+        case 'action_part':
         case 'action_result':
         case 'call':
             return { status: 'refused', message: `The backend sent "${response.type}" before the handshake, so it is not a Hatchling broker speaking frontend protocol v${frontend}.` };

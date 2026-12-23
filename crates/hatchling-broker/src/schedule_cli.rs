@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use hatchling_core::cli::EX_USAGE;
 use hatchling_core::framing::{read_frame, write_frame};
+use hatchling_core::ui::parts::Parts;
 use hatchling_core::ui::{
     ActionRefusal, UI_SCHEMA_VERSION, UiAction, UiActionResult, UiRequest, UiResponse,
 };
@@ -212,7 +213,10 @@ pub fn ask(
     let grants = match receive()? {
         UiResponse::Welcome { grants, .. } => grants,
         UiResponse::Incompatible { message, .. } => return Err(message),
-        UiResponse::Event(_) | UiResponse::ActionResult { .. } | UiResponse::Call { .. } => {
+        UiResponse::Event(_)
+        | UiResponse::ActionPart { .. }
+        | UiResponse::ActionResult { .. }
+        | UiResponse::Call { .. } => {
             return Err(String::from("the broker didn't say hello"));
         }
     };
@@ -221,32 +225,23 @@ pub fn ask(
         request_id: request_id.clone(),
         action: UiAction::ManageSchedule { op: op(&grants) },
     })?;
-    loop {
-        match receive()? {
-            UiResponse::ActionResult {
-                request_id: answered,
-                result,
-            } if answered == request_id => {
-                return if let UiActionResult::Schedule { outcome } = result {
-                    Ok(outcome)
-                } else if let UiActionResult::Refused { reason } = result {
-                    Err(String::from(if reason == ActionRefusal::NotGranted {
-                        NOT_GRANTED
-                    } else {
-                        "the broker couldn't answer that"
-                    }))
-                } else {
-                    Err(String::from("the broker answered with something else"))
-                };
-            }
-            // Nothing is subscribed to, but whatever else arrives isn't
-            // the answer.
-            UiResponse::Welcome { .. }
-            | UiResponse::Incompatible { .. }
-            | UiResponse::Event(_)
-            | UiResponse::ActionResult { .. }
-            | UiResponse::Call { .. } => {}
+    let mut parts = Parts::default();
+    // Nothing is subscribed to, but whatever else arrives isn't the answer.
+    let result = loop {
+        if let Some(result) = parts.take(&request_id, receive()?) {
+            break result;
         }
+    };
+    if let UiActionResult::Schedule { outcome } = result {
+        Ok(outcome)
+    } else if let UiActionResult::Refused { reason } = result {
+        Err(String::from(if reason == ActionRefusal::NotGranted {
+            NOT_GRANTED
+        } else {
+            "the broker couldn't answer that"
+        }))
+    } else {
+        Err(String::from("the broker answered with something else"))
     }
 }
 
@@ -1090,6 +1085,7 @@ mod tests {
                     schema_version: UI_SCHEMA_VERSION,
                     session_protocol: 0,
                     grants: Vec::new(),
+                    kept_to: None,
                 };
                 write_frame(&stream, &serde_json::to_vec(&welcome).unwrap()).unwrap();
                 let action = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();

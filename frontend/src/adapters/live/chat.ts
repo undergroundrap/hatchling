@@ -113,7 +113,7 @@ export class ChatBook {
         return this.#runs.get(id);
     }
     /** The answer `answered` names, while its chat has it, and its run's record: the messages the broker sent alone say so. */
-    answerIn(answered: AnsweredIn): IdeaAnswer {
+    answerIn(answered: AnsweredIn): Omit<IdeaAnswer, 'loading'> {
         const chatId = appChat(answered.chat_id);
         const id = [...this.#runs].filter(([message, run]) => run === answered.run && this.#messages.get(message)?.chatId === chatId).at(-1)?.[0];
         return { message: id === undefined ? null : { id, chatId }, record: this.#trails.get(answered.run)?.threadId ?? null };

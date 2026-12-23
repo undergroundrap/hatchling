@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { hello, incompatibilityMessage, readHandshake } from '../../dist/app/adapters/live/protocol/version.js';
+import { wholeAnswer } from '../../dist/app/adapters/live/protocol/parts.js';
 import { EventLedger } from '../../dist/app/adapters/live/protocol/reconcile.js';
 import { SESSION_PROTOCOL_VERSION, UI_SCHEMA_VERSION } from '../../dist/app/adapters/live/protocol/generated.js';
 import { OUTPUT_PATH, SCHEMA_PATH, WIRE_PATH, WIRE_ROOTS, format, generate, typeOf, wire } from '../../scripts/generate-protocol.mjs';
@@ -25,9 +26,10 @@ test('hello carries this build\'s protocol version', () => {
 });
 test('a matching welcome opens the connection', () => {
     // A broker too old to name the connection's grants is read as granting none.
-    assert.deepEqual(readHandshake({ type: 'welcome', schema_version: 4, session_protocol: 10 }, 4), { status: 'open', sessionProtocol: 10, grants: [] });
+    assert.deepEqual(readHandshake({ type: 'welcome', schema_version: 4, session_protocol: 10 }, 4), { status: 'open', sessionProtocol: 10, grants: [], keptTo: null });
     const grants = [{ grant: 'channel-send', channel: 'local' }];
-    assert.deepEqual(readHandshake({ type: 'welcome', schema_version: UI_SCHEMA_VERSION, session_protocol: 10, grants }), { status: 'open', sessionProtocol: 10, grants });
+    assert.deepEqual(readHandshake({ type: 'welcome', schema_version: UI_SCHEMA_VERSION, session_protocol: 10, grants }), { status: 'open', sessionProtocol: 10, grants, keptTo: null });
+    assert.equal(readHandshake({ type: 'welcome', schema_version: UI_SCHEMA_VERSION, session_protocol: 10, kept_to: 42 }).keptTo, 42);
 });
 test('version skew fails loudly with a human sentence, whichever side noticed', () => {
     // An older broker that welcomes anyway: the frontend explains it itself.
@@ -63,6 +65,38 @@ test('events apply once, in sequence, and the mark is where to resume', () => {
     assert.equal(fromZero.apply(chat(0)), 'applied', 'sequence zero is a real event');
     assert.equal(fromZero.afterSeq(), 0);
     assert.equal(fromZero.apply(chat(0)), 'duplicate');
+});
+test('a mark past what the broker keeps is dropped, and what was decided stays so', () => {
+    const ledger = new EventLedger();
+    ledger.welcomed(3);
+    assert.equal(ledger.afterSeq(), null);
+    ledger.apply(offer(5, 'k1'));
+    ledger.apply(decided(6, 'k1', 'deny'));
+    for (const kept of [6, 7]) {
+        ledger.welcomed(kept);
+        assert.equal(ledger.afterSeq(), 6, `${kept}`);
+    }
+    for (const kept of [5, null]) {
+        ledger.welcomed(kept);
+        assert.equal(ledger.afterSeq(), null, `${kept}`);
+        assert.equal(ledger.apply(offer(6, 'k1', 2)), 'applied');
+        assert.deepEqual(ledger.pending(), []);
+    }
+});
+test('parts of an answer are one again: its lists, and those of the values in it, no deeper', () => {
+    const asked = (...models) => ({ result: 'usage', usage: { counted: true, days: [], models: models.map(model => ({ model, calls: 1, input_tokens: 1, output_tokens: 1 })), limits: { daily_tokens: 5 }, spent: { today: 1, month: 1, month_of: '2026-12' } } });
+    const decision = id => ({ confirmation_id: id, summary: 's', fields: [{ label: 'l', value: id, source: 'agent' }], decision: 'approve', decided_at: '2026-12-01T08:00:00Z' });
+    const decisions = (...ids) => ({ result: 'decisions', decisions: ids.map(decision) });
+    const refused = { result: 'refused', reason: 'too_big' };
+    const first = asked('a', 'b');
+    assert.deepEqual(wholeAnswer([first, asked()], asked('c')), asked('a', 'b', 'c'));
+    assert.deepEqual(first, asked('a', 'b'), 'a part is left as it came');
+    assert.deepEqual(wholeAnswer([decisions('1')], decisions('2', '3')), decisions('1', '2', '3'));
+    assert.deepEqual(wholeAnswer([], refused), refused);
+    assert.deepEqual(wholeAnswer([decisions('1')], refused), refused);
+    // Parts that are no answer together aren't taken for one.
+    const goals = outcome => ({ result: 'goals', outcome });
+    assert.equal(wholeAnswer([goals({ result: 'off' })], goals({ result: 'listed' })), undefined);
 });
 test('a decided confirmation is never presented again, however it is replayed', () => {
     const ledger = new EventLedger();

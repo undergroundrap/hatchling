@@ -19294,6 +19294,15 @@
               },
               "type": "array"
             },
+            "kept_to": {
+              "description": "The newest event the stream held for this connection when it\nopened (v50): once the UI has it, or a later one, it has all\nthat the stream still kept for it. That isn't all that ever\nhappened: the stream keeps a bounded number of events. Nor does\nit say anything of the answers to actions, which aren't ordered\nagainst events. None when the stream held none. Lower than the\nlast event the UI has, or none when it has one, the numbers\nbegan anew or that event is gone, and the UI can't go by its\nmark (\"Replay\" in the module docs).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "schema_version": {
               "description": "The backend's [`UI_SCHEMA_VERSION`].",
               "format": "uint16",
@@ -19369,7 +19378,30 @@
           "type": "object"
         },
         {
-          "description": "The answer to one [`UiRequest::Action`].",
+          "description": "The first of an answer too long for one frame, or what goes on from\nit (v50): its lists go on in the next part, and end in the\n[`Self::ActionResult`] with the same `request_id` ([`parts`]).",
+          "properties": {
+            "request_id": {
+              "description": "The `request_id` of the action answered.",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/UiActionResult",
+              "description": "This part of what happened."
+            },
+            "type": {
+              "const": "action_part",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to one [`UiRequest::Action`], or the last part of it.",
           "properties": {
             "request_id": {
               "description": "The `request_id` of the action answered.",

@@ -24,6 +24,8 @@ export interface IdeaAnswer {
     } | null;
     /** The record of the run that gave it, by its id in Activity. */
     readonly record: string | null;
+    /** Whether the app is still being sent what its chats hold: what isn't here may come. */
+    readonly loading: boolean;
 }
 export interface IdeasPort {
     current(): IdeasState;

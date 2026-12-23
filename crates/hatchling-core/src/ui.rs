@@ -24,6 +24,9 @@
 //! applied and, on reconnect, resumes by sending
 //! [`UiRequest::Subscribe`] with that number as `after_seq`. Events are idempotent: an
 //! event at or below the client's mark is a duplicate and is dropped.
+//! A client whose mark is past the `kept_to` it is welcomed with, or that
+//! is welcomed with none, drops its mark and subscribes from the start:
+//! the numbers began anew, or what it had last isn't kept any more.
 //! A confirmation is decided at most once: once the client has seen
 //! [`UiEventBody::ConfirmationDecided`] for it, replaying its request
 //! never presents it again. One that stops waiting without a decision,
@@ -55,6 +58,7 @@ pub mod call;
 pub mod control;
 pub mod files;
 pub mod operator;
+pub mod parts;
 pub mod runs;
 pub mod surfaces;
 
@@ -195,7 +199,10 @@ pub use surfaces::{
 /// with how many, `grants_not_shown`; `manage_schedule`'s `list-held-hooks`,
 /// answered `held-hooks` (#1293); and the browser failure `out_of_memory`
 /// (#1352). A goal's `category`, on it, when it's set and when it's changed
-/// (#1383); and where an idea was answered, `answered_in` (#612).
+/// (#1383); where an idea was answered, `answered_in` (#612); the frame
+/// `action_part`, which begins an answer too long for one frame, where such
+/// an answer was refused as `too_big` before; and the newest event the
+/// stream keeps for a connection, the welcome's `kept_to`.
 pub const UI_SCHEMA_VERSION: u16 = 50;
 
 /// The incompatibility sentence when the frontend is newer than the
@@ -261,6 +268,17 @@ pub enum UiResponse {
         /// Empty from an older broker, and left off the wire when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         grants: Vec<crate::ScheduleGrant>,
+        /// The newest event the stream held for this connection when it
+        /// opened (v50): once the UI has it, or a later one, it has all
+        /// that the stream still kept for it. That isn't all that ever
+        /// happened: the stream keeps a bounded number of events. Nor does
+        /// it say anything of the answers to actions, which aren't ordered
+        /// against events. None when the stream held none. Lower than the
+        /// last event the UI has, or none when it has one, the numbers
+        /// began anew or that event is gone, and the UI can't go by its
+        /// mark ("Replay" in the module docs).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_to: Option<u64>,
     },
     /// The versions differ. The connection is refused, and `message`
     /// says what to do about it.
@@ -274,7 +292,16 @@ pub enum UiResponse {
     },
     /// One event on the stream.
     Event(UiEvent),
-    /// The answer to one [`UiRequest::Action`].
+    /// The first of an answer too long for one frame, or what goes on from
+    /// it (v50): its lists go on in the next part, and end in the
+    /// [`Self::ActionResult`] with the same `request_id` ([`parts`]).
+    ActionPart {
+        /// The `request_id` of the action answered.
+        request_id: String,
+        /// This part of what happened.
+        result: UiActionResult,
+    },
+    /// The answer to one [`UiRequest::Action`], or the last part of it.
     ActionResult {
         /// The `request_id` of the action answered.
         request_id: String,
@@ -3462,6 +3489,7 @@ fn negotiate_between(frontend: u16, backend: u16) -> UiResponse {
             schema_version: backend,
             session_protocol: PROTOCOL_VERSION,
             grants: Vec::new(),
+            kept_to: None,
         },
         |message| UiResponse::Incompatible {
             frontend,
@@ -4320,8 +4348,8 @@ mod tests {
             &negotiate(UI_SCHEMA_VERSION),
             &json!({"type": "welcome", "schema_version": UI_SCHEMA_VERSION, "session_protocol": PROTOCOL_VERSION}),
         );
-        // A welcome names the connection's grants; one without them, from
-        // an older broker, reads as holding none.
+        // A welcome names the connection's grants, and the newest event
+        // kept for it; one without them reads as holding none.
         pinned(
             &UiResponse::Welcome {
                 schema_version: UI_SCHEMA_VERSION,
@@ -4329,12 +4357,14 @@ mod tests {
                 grants: vec![crate::ScheduleGrant::ChannelSend {
                     channel: String::from("local"),
                 }],
+                kept_to: Some(42),
             },
             &json!({
                 "type": "welcome",
                 "schema_version": UI_SCHEMA_VERSION,
                 "session_protocol": PROTOCOL_VERSION,
                 "grants": [{"grant": "channel-send", "channel": "local"}],
+                "kept_to": 42,
             }),
         );
         let message = incompatibility_message(UI_SCHEMA_VERSION + 1, UI_SCHEMA_VERSION).unwrap();
@@ -4374,6 +4404,7 @@ mod tests {
                 schema_version: 4,
                 session_protocol: PROTOCOL_VERSION,
                 grants: Vec::new(),
+                kept_to: None,
             }
         );
         let older_backend = negotiate_between(5, 4);
@@ -5975,6 +6006,18 @@ mod tests {
             let wire = serde_json::to_value(UiActionResult::Goals { outcome }).unwrap();
             assert_eq!(wire.pointer("/outcome/result"), Some(&json!(tag)), "{wire}");
         }
+    }
+
+    /// v50: a part of an answer is told from the end of it.
+    #[test]
+    fn a_part_of_an_answer_says_that_more_comes() {
+        pinned(
+            &UiResponse::ActionPart {
+                request_id: s("r1"),
+                result: UiActionResult::Feed { posts: Vec::new() },
+            },
+            &json!({"type": "action_part", "request_id": "r1", "result": {"result": "feed", "posts": []}}),
+        );
     }
 
     /// v50: a goal's category, its own word of a closed list; an op or a

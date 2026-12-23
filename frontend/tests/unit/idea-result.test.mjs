@@ -33,7 +33,7 @@ let rows = [];
 globalThis.innerWidth = 1400;
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), querySelectorAll: () => [], activeElement: null, body: null };
-const { NOTHING_KEPT, ONLY_THE_RUN, hasResult, openResult } = await import('../../dist/app/features/ideas/result.js');
+const { NOTHING_KEPT, ONLY_THE_RUN, STILL_LOADING, hasResult, openResult } = await import('../../dist/app/features/ideas/result.js');
 const { renderIdeas } = await import('../../dist/app/features/ideas/ideas.js');
 const { ideaOf } = await import('../../dist/app/adapters/live/ideas.js');
 const { App } = await import('../../dist/app/app/controller.js');
@@ -47,7 +47,7 @@ function findAll(node, predicate, out = []) {
 }
 const buttons = node => findAll(node, element => element.tagName === 'button');
 const named = (node, label) => buttons(node).filter(element => text(element) === label);
-const HERE = { message: { id: 'm-2', chatId: 'main' }, record: 'rec-1' };
+const HERE = { message: { id: 'm-2', chatId: 'main' }, record: 'rec-1', loading: false };
 /** The app as opening a result uses it, whose idea `idea-1` was answered as `answer` says, with Activity's records `records`. */
 function app(answer, records = []) {
     const did = [];
@@ -106,22 +106,33 @@ test('a result opens where it is: the answer in its chat, at its start, with the
     }
     globalThis.innerWidth = 1400;
 });
+test('while the chat is still on its way, an answer that isn’t there yet isn’t said to be gone', () => {
+    // Its record may have come first: the answer may still come, so it isn't gone to instead.
+    for (const answer of [{ message: null, record: null, loading: true }, { message: null, record: 'rec-1', loading: true }]) {
+        const early = app(answer, ['rec-1']);
+        openResult(early, 'idea-1');
+        assert.deepEqual(early.did, [['toast', STILL_LOADING]]);
+    }
+    assert.match(STILL_LOADING, /still loading/);
+    // One that has come opens, whatever else is on its way.
+    const come = app({ ...HERE, loading: true });
+    openResult(come, 'idea-1');
+    assert.deepEqual(come.did, [['navigate', 'chat', 'main'], ['show', 'm-2']]);
+});
 test('an answer the chat no longer has opens its run in Activity, and says why; one the app has nothing of says that', () => {
-    const cleared = app({ message: null, record: 'rec-1' }, ['rec-0', 'rec-1']);
+    const cleared = app({ message: null, record: 'rec-1', loading: false }, ['rec-0', 'rec-1']);
     openResult(cleared, 'idea-1');
     assert.deepEqual(cleared.did, [['toast', ONLY_THE_RUN], ['thread', 'rec-1']]);
-    for (const [answer, records] of [[{ message: null, record: 'rec-1' }, ['rec-0']], [{ message: null, record: null }, ['rec-0']], [null, []]]) {
+    for (const [answer, records] of [[{ message: null, record: 'rec-1', loading: false }, ['rec-0']], [{ message: null, record: null, loading: false }, ['rec-0']], [null, []]]) {
         const gone = app(answer, records);
         openResult(gone, 'idea-1');
         assert.deepEqual(gone.did, [['toast', NOTHING_KEPT, true]]);
     }
-    // The chat may still be on its way: neither says that the answer is gone for good.
-    assert.doesNotMatch(ONLY_THE_RUN + NOTHING_KEPT, /any more/);
-    assert.match(NOTHING_KEPT, /still loading/);
+    assert.match(NOTHING_KEPT, /isn’t in the app any more/);
 });
 test('an idea has a result once Hatchling names the run that answered it, on its row and in its dialog', () => {
     assert.equal(hasResult(app(HERE), 'idea-1'), true);
-    assert.equal(hasResult(app({ message: null, record: null }), 'idea-1'), true, 'one that is gone is said to be');
+    assert.equal(hasResult(app({ message: null, record: null, loading: false }), 'idea-1'), true, 'one that is gone is said to be');
     assert.equal(hasResult(app(HERE), 'idea-2'), false);
     assert.equal(hasResult({ ideas: undefined }, 'idea-1'), false, 'a preview has none');
     const card = (id, state) => ideaOf({ suggestion_id: id, title: id, summary: 's', why: 'w', area: 'health', suggested_at: '2026-11-04T13:30:00Z', state });

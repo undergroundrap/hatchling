@@ -16,6 +16,17 @@ export class EventLedger {
     afterSeq(): number | null {
         return this.#mark ?? null;
     }
+    /**
+     * The newest event the broker keeps for the app as it's welcomed, or none.
+     * One before the mark says the numbers began anew (the clock was set back
+     * before a restart, or the log was replaced), or that what was last applied
+     * isn't kept any more: the mark then stands for nothing, and is dropped, so
+     * that everything kept is asked for again. What was decided stays decided.
+     */
+    welcomed(keptTo: number | null): void {
+        if (this.#mark !== undefined && (keptTo === null || keptTo < this.#mark))
+            this.#mark = undefined;
+    }
     /** Apply one event. An event at or below the mark is a duplicate and changes nothing. */
     apply(event: UiEvent): Applied {
         if (this.#mark !== undefined && event.seq <= this.#mark)

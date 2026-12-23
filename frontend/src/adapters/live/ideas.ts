@@ -93,7 +93,7 @@ export function ordered(suggestions: readonly Suggestion[]): Suggestion[] {
 }
 /** Where the answers a run gave are found: the app's chats. */
 export interface Answers {
-    answerIn(answered: AnsweredIn): IdeaAnswer;
+    answerIn(answered: AnsweredIn): Omit<IdeaAnswer, 'loading'>;
 }
 export class LiveIdeas implements IdeasPort {
     readonly #client: LiveClient;
@@ -135,7 +135,7 @@ export class LiveIdeas implements IdeasPort {
     }
     answer(id: string): IdeaAnswer | null {
         const answered = this.#answered.get(id);
-        return answered === undefined ? null : this.#chats.answerIn(answered);
+        return answered === undefined ? null : { ...this.#chats.answerIn(answered), loading: !this.#client.hasKept() };
     }
     async refresh(): Promise<void> {
         const outcome = await this.#ask({ op: 'list' });

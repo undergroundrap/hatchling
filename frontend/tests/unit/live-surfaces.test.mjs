@@ -473,7 +473,7 @@ test('a handoff the table does not allow ends the connection, and is not counted
     assert.equal(task(adapter).controller, 'agent', 'nothing changed');
     adapter.chatSession.reconnect();
     transport.open();
-    transport.deliver(SAMPLE_WELCOME);
+    transport.deliver({ ...SAMPLE_WELCOME, kept_to: SURFACE_EVENTS.length + 1 });
     assert.deepEqual(transport.last(), { type: 'subscribe', after_seq: SURFACE_EVENTS.length }, 'the refused event will be read again, not skipped');
     // A handoff for a session the app has not seen changes nothing.
     const other = connected();

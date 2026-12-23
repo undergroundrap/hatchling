@@ -512,7 +512,7 @@ class AccessibilityTests(unittest.TestCase):
             const [id, other] = [said[0], said.at(-1)];
             app.adapter.state.mode = 'live';
             app.adapter.state.ideas = [id, other].map((_, at) => ({ id: `idea-${at}`, section: 'Health', title: `Idea ${at}`, summary: '', domain: 'Health', icon: 'run', rationale: '', signal: '', items: [], state: 'suggested', outcome: 'Answered.', artifactId: null }));
-            app.adapter.ideas = { current: () => ({ kind: 'read', suggesting: false }), opened: async () => {}, refresh: async () => {}, answer: idea => ({ message: { id: idea === 'idea-0' ? id : other, chatId: 'reference' }, record: null }) };
+            app.adapter.ideas = { current: () => ({ kind: 'read', suggesting: false }), opened: async () => {}, refresh: async () => {}, answer: idea => ({ message: { id: idea === 'idea-0' ? id : other, chatId: 'reference' }, record: null, loading: false }) };
             app.navigate('ideas');
             return [id, other];
         }""")
