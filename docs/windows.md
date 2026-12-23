@@ -206,6 +206,7 @@ The rest of these docs show commands for Linux, with `sudo`. On Windows, type th
 |---|---|
 | `sudo hatchling-broker doctor` | `wsl -d hatchling-wsl -u root -- hatchling-broker doctor` |
 | `hatchling-host url` | `wsl -d hatchling-wsl -u owner -- hatchling-host url` |
+| `hatchling-host url machine` | `wsl -d hatchling-wsl -u owner -- hatchling-host url machine` |
 | `hatchling-broker sign-in add https://site name` | `wsl -d hatchling-wsl -u owner -- hatchling-broker sign-in add https://site name` |
 | `hatchling-broker skills list` | `wsl -d hatchling-wsl -u owner -- hatchling-broker skills list` |
 | `hatchling-broker limits` | `wsl -d hatchling-wsl -u owner -- hatchling-broker limits` |
