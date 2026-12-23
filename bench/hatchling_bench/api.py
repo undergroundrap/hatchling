@@ -319,7 +319,8 @@ class Api:
 
     def put_file(self, name, data):
         """Hands the agent a file, into its Room's inbox; the inbox's name
-        for it (`placed_as`)."""
+        for it (`placed_as`). One that holds a secret is allowed, as by an
+        owner who gives it on purpose: no run is told of it before."""
         begun = self.ask({"action": "begin_file_in", "chat_id": "local", "name": name, "bytes": len(data)})
         if begun.get("result") != "file_in_begun":
             raise ApiError(f"file refused: {begun}")
@@ -332,6 +333,10 @@ class Api:
         placed = self.ask({"action": "end_file_in", "upload_id": begun["upload_id"]})
         if placed.get("result") != "file_in_placed":
             raise ApiError(f"file not placed: {placed}")
+        if placed["file"]["holds_secret"]:
+            told = self.ask({"action": "tell_of_file", "upload_id": begun["upload_id"]})
+            if told.get("result") != "told_of_file":
+                raise ApiError(f"file not told of: {told}")
         return placed["file"]["placed_as"]
 
     def chat(self, text, wait):

@@ -36,6 +36,9 @@ BROKER = """(() => {
                 tell({ kind: 'file_in', ...file });
                 return { result: 'file_in_placed', upload_id: upload.id, file };
             }
+            case 'tell_of_file':
+                order.push(`tell of ${action.upload_id}`);
+                return { result: 'told_of_file', upload_id: action.upload_id };
             case 'send_message': {
                 const id = `msg-${order.push(`message ${action.text}`)}`;
                 chat(id, 'user', action.text);
@@ -179,7 +182,7 @@ class FileTests(unittest.TestCase):
         self.page.locator('#send-anyway').click()
         expect(note).to_have_count(0)
         expect(self.page.locator('.call-words')).to_contain_text('Listening')
-        self.assertEqual(self.order(), ['begin secret.txt', 'placed secret.txt'])
+        self.assertEqual(self.order(), ['begin secret.txt', 'placed secret.txt', 'tell of file-1'])
 
 
 if __name__ == '__main__':

@@ -425,7 +425,7 @@ export type ApiOutcome = 'served' | 'refused';
  * What one API call asked for: the request's kind, never its content
  * (a message's text, a file, a schedule's task).
  */
-export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
+export type ApiRequest = 'hello' | 'subscribe' | 'send_message' | 'new_conversation' | 'stop_run' | 'keep_going' | 'decide' | 'manage_schedule' | 'manage_grants' | 'invoke_skill' | 'open_artifact' | 'share_artifact' | 'attach_artifact' | 'save_file' | 'take_control' | 'return_control' | 'stop_browser' | 'browser_input' | 'keep_signed_in' | 'manage_profiles' | 'manage_sign_ins' | 'manage_goals' | 'manage_memory' | 'manage_skills' | 'list_decisions' | 'list_covered' | 'read_usage' | 'set_usage_limits' | 'read_model' | 'read_setup' | 'pause' | 'resume' | 'set_away' | 'set_model' | 'set_model_reasoning' | 'switch_model_server' | 'read_feed' | 'manage_suggestions' | 'manage_review' | 'manage_runs' | 'give_code' | 'decline_code' | 'begin_file_in' | 'file_in_part' | 'end_file_in' | 'tell_of_file' | 'start_call' | 'call_sound' | 'stop_speaking' | 'end_call' | 'list_inbox' | 'remove_inbox_file' | 'list_library' | 'begin_file_out' | 'file_out_part' | 'remove_library_file' | 'list_folder';
 /**
  * A bearer token, presented in `Hello` for a token provider.
  *
@@ -7059,6 +7059,12 @@ export type UiAction = {
      */
     readonly upload_id: string;
 } | {
+    readonly action: 'tell_of_file';
+    /**
+     * The file, as its beginning answered: never its name.
+     */
+    readonly upload_id: string;
+} | {
     readonly action: 'start_call';
     /**
      * The chat.
@@ -7513,6 +7519,12 @@ export type UiActionResult = {
      */
     readonly file: FileIn;
     readonly result: 'file_in_placed';
+    /**
+     * The file.
+     */
+    readonly upload_id: string;
+} | {
+    readonly result: 'told_of_file';
     /**
      * The file.
      */

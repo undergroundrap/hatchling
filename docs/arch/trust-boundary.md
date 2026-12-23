@@ -604,7 +604,11 @@ its place in the Room, its size, and that its name, made of the owner's
 in plain ASCII, and what it holds are untrusted data. Only the inbox's
 own refusals reach the owner word for word; anything else the spawner
 said goes to the broker's log. The keeper checks the file for
-a held secret; a hit warns the owner and the file is put all the same.
+a held secret; a hit, or a check that couldn't be made, warns the owner
+and the file is put all the same. No run is told of that one until the
+owner allows it, in their own session: the broker holds its line back.
+That keeps the broker from pointing a run at it, and isn't a wall: the
+file is in the inbox, and a run that lists the folder can read it.
 The owner lists the inbox and removes a file through the spawner too,
 under the same turn: the spawner takes a name of the inbox's own grammar,
 never a path. Activity keeps one line for each file, once it ended: the

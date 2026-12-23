@@ -430,6 +430,7 @@ impl<'a> Ops<'a> {
             UiAction::BeginFileIn { .. }
             | UiAction::FileInPart { .. }
             | UiAction::EndFileIn { .. }
+            | UiAction::TellOfFile { .. }
             | UiAction::ListInbox {}
             | UiAction::RemoveInboxFile { .. } => self.inbox(owns, action, replies),
             UiAction::StartCall { .. }
@@ -1543,6 +1544,15 @@ impl<'a> Ops<'a> {
                 Err(reason) => not(reason),
             };
         }
+        if let UiAction::TellOfFile { upload_id } = action {
+            // Named by the broker's own id for that one file: a name may be
+            // another file's later.
+            if self.hub.is_some_and(|hub| hub.allow_note(upload_id)) {
+                let upload_id = upload_id.clone();
+                return served(UiActionResult::ToldOfFile { upload_id });
+            }
+            return not(FileInRefusal::UnknownUpload);
+        }
         if let UiAction::RemoveInboxFile { name } = action {
             if !inbox.open() {
                 return not(FileInRefusal::NoRoom);
@@ -1807,7 +1817,14 @@ impl<'a> Ops<'a> {
                     holds_secret,
                 };
                 if let Some(hub) = self.hub {
-                    hub.note(placed_as.clone(), crate::file_in::note(&placed_as, bytes));
+                    let line = crate::file_in::note(&placed_as, bytes);
+                    // A message under way, or already queued, starts a run
+                    // before the owner can say a word of it (#612).
+                    if holds_secret {
+                        hub.hold_note(ready.upload_id.clone(), placed_as.clone(), line);
+                    } else {
+                        hub.note(placed_as.clone(), line);
+                    }
                 }
                 self.bus.push(
                     Timestamp::now().to_string(),
@@ -7155,6 +7172,12 @@ mod tests {
         }
     }
 
+    fn tell_of(upload_id: &str) -> UiAction {
+        UiAction::TellOfFile {
+            upload_id: upload_id.to_owned(),
+        }
+    }
+
     /// Sends `bytes` in, named `name`, through `inbox`, a part of `part`
     /// bytes at a time: what its end was answered.
     fn send_in(
@@ -7220,6 +7243,7 @@ mod tests {
             begin_file("notes.txt", 1),
             part_of("file-1", 0, b"x"),
             end_of("file-1"),
+            tell_of("file-1"),
             UiAction::ListInbox {},
             UiAction::RemoveInboxFile {
                 name: String::from("0001-notes.txt"),
@@ -7249,6 +7273,7 @@ mod tests {
             answers,
             [
                 refusal(FileInRefusal::NoRoom),
+                refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::UnknownUpload),
                 refusal(FileInRefusal::NoRoom),
@@ -7502,6 +7527,60 @@ mod tests {
             "{placed:?}"
         );
         assert_eq!(secret.names().len(), 1);
+    }
+
+    /// A file that holds a secret is told of once the owner allows that one
+    /// file, by the broker's id for it (#612): not by its name, not twice,
+    /// not once it's taken out, and not after a restart.
+    #[test]
+    fn a_file_with_a_secret_is_told_of_only_once_the_owner_allows_it() {
+        let config = owner_config(Some("/srv/hatchling/schedules"));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let bus = || Arc::new(Bus::starting_at(1));
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus());
+        let secret = Stand {
+            secret: true,
+            ..Stand::new()
+        };
+        let mut sending = Sending::default();
+        let mut put = || {
+            let placed = send_in(&ops, &mut sending, &secret, "key.txt", b"k", 1);
+            let UiActionResult::FileInPlaced { upload_id, file } = placed else {
+                return None;
+            };
+            Some((upload_id, file.placed_as))
+        };
+        let (first, first_name) = put().unwrap();
+        let (second, second_name) = put().unwrap();
+        let answer = |ops: &Ops<'_>, action: UiAction| {
+            ops.files(&action, &mut Sending::default(), &secret).0
+        };
+        let unknown = UiActionResult::FileInRefused {
+            reason: FileInRefusal::UnknownUpload,
+        };
+        assert!(hub.take_notes().is_empty(), "told before the owner's word");
+        assert_eq!(answer(&ops, tell_of(&first_name)), unknown);
+        assert_eq!(
+            answer(&ops, tell_of(&first)),
+            UiActionResult::ToldOfFile {
+                upload_id: first.clone()
+            }
+        );
+        let line = crate::file_in::note(&first_name, 1);
+        assert_eq!(hub.take_notes(), [(first_name, line)]);
+        assert_eq!(answer(&ops, tell_of(&first)), unknown, "allowed twice");
+        // Taken out, it can't be allowed any more.
+        let removed = answer(&ops, UiAction::RemoveInboxFile { name: second_name });
+        assert!(matches!(removed, UiActionResult::InboxFileRemoved { .. }));
+        assert_eq!(answer(&ops, tell_of(&second)), unknown);
+        // Nor after a restart, whose hub is new.
+        let (third, _) = put().unwrap();
+        let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+        let ops = Ops::new(&config, &key, &skills, Some(&hub), bus());
+        assert_eq!(answer(&ops, tell_of(&third)), unknown);
+        assert!(hub.take_notes().is_empty());
     }
 
     /// A name is the inbox's only when it is in its grammar and ends with

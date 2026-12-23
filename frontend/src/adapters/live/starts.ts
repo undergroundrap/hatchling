@@ -58,6 +58,8 @@ export const STARTS: Readonly<Record<UiAction['action'], 'starts' | 'sound' | 'n
     begin_file_in: 'no',
     file_in_part: 'no',
     end_file_in: 'no',
+    // It has a run told of a file, and starts none.
+    tell_of_file: 'no',
     stop_speaking: 'no',
     end_call: 'no',
     list_inbox: 'no',
