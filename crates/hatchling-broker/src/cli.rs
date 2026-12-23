@@ -149,7 +149,8 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
         // Root's too, and for the same reason: it writes that file, and asks
         // no server anything.
         Some(crate::model_mend::MEND_ADDRESS) => {
-            return crate::model_mend::mend_main(program);
+            let settings = Path::new(crate::doctor::SERVICE_SETTINGS);
+            return crate::model_mend::mend_main(program, settings, 0, hatchling_sys::euid());
         }
         Some(_) | None => {}
     }

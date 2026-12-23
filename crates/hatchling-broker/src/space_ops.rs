@@ -1007,6 +1007,82 @@ mod tests {
         );
     }
 
+    /// A member of a space is let in, and anyone else is told it doesn't
+    /// exist: another uid, a run of another space's task, a device never
+    /// paired into it. So is one asking for a space that isn't there.
+    #[test]
+    fn only_a_member_is_let_into_a_space() {
+        let base = std::env::temp_dir().join(format!(
+            "hatchling-test-space-members-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let config = Config::parse(|name: &str| {
+            let at = |of: &str| Some(base.join(of).display().to_string());
+            match name {
+                "HATCHLING_BROKER_SOCKET" => at("sock/broker.sock"),
+                "HATCHLING_AGENT_UID" => Some(String::from("1000")),
+                "HATCHLING_VAULT_DIR" => at("vault"),
+                "HATCHLING_SPACE_DIR" => at("spaces"),
+                _ => None,
+            }
+        })
+        .unwrap();
+        let key = MasterKey::generate().unwrap();
+        let ask = |principal: &Principal, op: SpaceOp| {
+            let session = SpaceSession {
+                principal: principal.clone(),
+                pin: SessionPin {
+                    session: String::from("members"),
+                    peer: PeerPin { uid: 1000, pid: 7 },
+                },
+            };
+            handle_space_op(&config, &key, &session, &op, Timestamp::now())
+        };
+        let owner = Principal::Agent { uid: 1000 };
+        let made = |name: &str| {
+            let create = SpaceOp::Create {
+                name: String::from(name),
+                grants: Vec::new(),
+            };
+            let SpaceResult::Created { space } = ask(&owner, create) else {
+                unreachable!("the space wasn't made");
+            };
+            space
+        };
+        let (space, other) = (made("this"), made("other"));
+        let join = |principal: &Principal, space: &str| {
+            let space = String::from(space);
+            ask(principal, SpaceOp::Join { space })
+        };
+        let run_of = |space: &str| Principal::TaskRun {
+            space: String::from(space),
+        };
+        for member in [&owner, &run_of(&space)] {
+            let answer = join(member, &space);
+            assert!(
+                matches!(answer, SpaceResult::Admitted { .. }),
+                "{member:?}: {answer:?}"
+            );
+        }
+        let device = Principal::Device {
+            id: String::from("dev-1"),
+        };
+        for stranger in [&Principal::Agent { uid: 1001 }, &run_of(&other), &device] {
+            assert_eq!(
+                join(stranger, &space),
+                refused(SpaceRefusal::NoSuchSpace),
+                "{stranger:?}"
+            );
+        }
+        assert_eq!(
+            join(&owner, "spc-0123456789abcdef0123456789abcdef"),
+            refused(SpaceRefusal::NoSuchSpace)
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn an_entry_over_the_vault_bound_is_refused() {
         let root = std::env::temp_dir().join(format!(

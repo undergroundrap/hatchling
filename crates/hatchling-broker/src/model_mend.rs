@@ -399,15 +399,12 @@ pub(crate) fn mend(path: &Path, owner: u32, out: &mut dyn std::io::Write) -> Res
     Ok(())
 }
 
-/// Runs `mend-address` on the service's settings, as root.
+/// Runs `mend-address` on the service's settings at `path`, which `owner`
+/// (root) owns: `me`, who runs this, has to be them.
 #[must_use]
-pub fn mend_main(program: &str) -> ExitCode {
-    let done = if hatchling_sys::euid() == 0 {
-        mend(
-            Path::new(crate::doctor::SERVICE_SETTINGS),
-            0,
-            &mut std::io::stdout().lock(),
-        )
+pub fn mend_main(program: &str, path: &Path, owner: u32, me: u32) -> ExitCode {
+    let done = if me == owner {
+        mend(path, owner, &mut std::io::stdout().lock())
     } else {
         Err(String::from(
             "it changes the service's settings: run it with sudo",

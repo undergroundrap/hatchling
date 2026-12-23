@@ -427,3 +427,29 @@ fn a_stop_part_way_is_finished_by_running_it_again() {
     assert!(mended.contains("http://localhost:1/v1"), "{mended}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The command mends the settings for the one who owns them, and says so in
+/// its exit code. Anyone else is refused, and nothing is touched.
+#[test]
+fn only_the_settings_owner_may_mend_them() {
+    let (dir, path) = service("command", BY_NUMBER);
+    let before = std::fs::read_to_string(&path).unwrap();
+    let held = files(&dir);
+    let me = hatchling_sys::euid();
+    assert_eq!(
+        mend_main("hatchling-broker", &path, me, me.wrapping_add(1)),
+        ExitCode::FAILURE
+    );
+    assert_eq!(files(&dir), held);
+    assert_eq!(
+        mend_main("hatchling-broker", &path, me, me),
+        ExitCode::SUCCESS
+    );
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("ENDPOINT=http://localhost:11434/v1"),
+        "{after}"
+    );
+    assert_eq!(backups(&files(&dir), "hatchling.env"), [before.as_str()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1274,8 +1274,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A folder that can't be synced loses no file that was written whole:
-    /// here it's moved away before its turn, so it isn't found.
+    /// Words that name no switch are refused as a wrong use, before any
+    /// setting is read.
+    #[test]
+    fn a_switch_to_nothing_is_a_wrong_use() {
+        for words in [&[USE_HOSTED][..], &[USE_LOCAL, "--model"], &[]] {
+            let args: Vec<String> = words.iter().map(|word| s(word)).collect();
+            assert_eq!(
+                switch_main("hatchling-broker", &args),
+                ExitCode::from(EX_USAGE),
+                "{words:?}"
+            );
+        }
+    }
+
+    /// A folder that can't be synced loses no file that was written whole,
+    /// and is said in the log: here it's moved away before its turn, so it
+    /// isn't found.
     #[test]
     fn a_folder_that_cant_be_synced_loses_nothing() {
         let dir = std::env::temp_dir().join(format!("hatchling-unsynced-{}", std::process::id()));
@@ -1284,11 +1299,15 @@ mod tests {
         std::fs::create_dir_all(&before).unwrap();
         let path = before.join("hatchling.env.before-now");
         let file = std::fs::File::create_new(&path).unwrap();
-        filled(&path, file, |file| {
-            file.write_all(b"A=1")?;
-            std::fs::rename(&before, &after)
-        })
-        .unwrap();
+        let logged = crate::test_log::captured(|| {
+            filled(&path, file, |file| {
+                file.write_all(b"A=1")?;
+                std::fs::rename(&before, &after)
+            })
+            .unwrap();
+        });
+        assert!(logged.contains("a folder couldn't be synced"), "{logged}");
+        assert!(logged.contains(path.to_str().unwrap()), "{logged}");
         let kept = after.join("hatchling.env.before-now");
         assert_eq!(std::fs::read_to_string(kept).unwrap(), "A=1");
         let _ = std::fs::remove_dir_all(&dir);
