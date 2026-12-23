@@ -20,6 +20,10 @@ function scheduleLabel(job: DeepReadonly<ScheduledJob>): string {
         return 'Needs attention';
     return /Every \d|Every hour/i.test(job.schedule) ? job.schedule : job.nextRun;
 }
+/** How a schedule stands, in words, here and on its page. */
+export function healthPill(job: DeepReadonly<ScheduledJob>): HTMLElement {
+    return job.health === 'disabled' ? pill('Paused') : job.health === 'errored' ? pill('Needs attention', 'failed') : pill('Scheduled', 'success');
+}
 function scheduleIcon(job: DeepReadonly<ScheduledJob>): HTMLElement {
     const heartbeat = job.title.toLowerCase() === 'heartbeat';
     const calendar = !/Every \d|Every hour/i.test(job.schedule);
@@ -67,8 +71,11 @@ export function renderContextSchedules(ctx: AppContext): HTMLElement {
         root.append(section);
     }
     // Beside something that needs the owner, it isn't said that there's none.
+    const listed = ctx.attention?.listed?.() ?? 'read';
+    if (listed === 'failed')
+        root.append(h('p', { class: 'muted' }, 'Hatchling couldn’t read your schedules just now.'));
     if (!ctx.state.jobs.length)
-        root.append(...(attention ? [] : [h('p', { class: 'muted' }, 'No scheduled work yet.')]), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
+        root.append(...(attention || listed === 'failed' ? [] : [h('p', { class: 'muted' }, listed === 'unread' ? 'Reading your schedules…' : 'No scheduled work yet. A reminder, a check or a short report can run at a time you pick.')]), button('Add scheduled work', () => createJob(ctx), { icon: 'plus' }));
     root.append(button('Manage all scheduled work', () => ctx.navigate('schedule'), { variant: 'ghost', className: 'context-manage-link', icon: 'clock' }));
     return root;
 }
@@ -76,7 +83,7 @@ export function openJobDetail(ctx: AppContext, id: string): void {
     const job = ctx.state.jobs.find((item) => item.id === id);
     if (!job)
         return;
-    const content = h('div', { class: 'stack' }, h('div', { class: 'split-row' }, h('strong', {}, job.schedule), pill(job.health === 'disabled' ? 'Paused' : job.health === 'errored' ? 'Needs attention' : 'Scheduled')), h('p', {}, job.limit), h('dl', { class: 'schedule-detail-dates' }, h('dt', {}, 'Last run'), h('dd', {}, job.lastRun), h('dt', {}, 'Next run'), h('dd', {}, job.nextRun)), h('p', { class: 'notice muted' }, ctx.state.mode === 'live' ? 'Hatchling runs this whether or not this page is open. Results arrive in your chat.' : 'Scripted schedule. No background job runs when this frontend is closed.'));
+    const content = h('div', { class: 'stack' }, h('div', { class: 'split-row' }, h('strong', {}, job.schedule), healthPill(job)), h('p', {}, job.limit), h('dl', { class: 'schedule-detail-dates' }, ...(job.lastRun === '' ? [] : [h('dt', {}, 'Last run'), h('dd', {}, job.lastRun)]), h('dt', {}, 'Next run'), h('dd', {}, job.nextRun)), h('p', { class: 'notice muted' }, ctx.state.mode === 'live' ? 'Hatchling runs this whether or not this page is open. Results arrive in your chat.' : 'Scripted schedule. No background job runs when this frontend is closed.'));
     const ref = ctx.dialogs.open(job.title, content, 'schedule-detail');
     content.append(h('div', { class: 'action-row' }, ...(ctx.state.mode === 'live' ? [] : [button('Edit schedule', () => { ref.close(); createJob(ctx, id); }, { icon: 'edit' }), button(job.health === 'disabled' ? 'Resume' : 'Pause', () => { void ctx.run({ type: 'job.toggle', id }); ref.close(); }, { icon: job.health === 'disabled' ? 'play' : 'pause' }), button('Run sample now', () => ctx.dialogs.confirm('Run this sample job?', 'Create one local demonstration result. This does not authorize a new recurrence.', () => { void ctx.run({ type: 'job.run', id }); ref.close(); }, { label: 'Run sample' }), { icon: 'play', disabled: job.health !== 'ok' })]), button('Remove schedule', () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future sample runs stop. Previously delivered results remain in the ledger.', () => { void ctx.run({ type: 'job.delete', id }); ref.close(); }, { danger: true, label: 'Remove schedule' }), { icon: 'trash', variant: 'danger' })));
 }

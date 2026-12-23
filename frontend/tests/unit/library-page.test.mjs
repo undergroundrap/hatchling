@@ -17,6 +17,7 @@ class FakeElement extends FakeNode {
     attributes = new Map();
     listeners = new Map();
     dataset = {};
+    classList = { add() { }, remove() { }, toggle() { }, contains: () => false };
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, value); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
@@ -86,7 +87,7 @@ function context(agentFiles, ui = {}) {
         shown,
         state: { mode: 'live' },
         agentFiles,
-        ui: { libraryLayout: 'grid', selectionMode: false, libraryFilter: 'documents', ...ui },
+        ui: { libraryLayout: 'grid', selectionMode: false, libraryFilter: 'documents', navSearch: '', ...ui },
         render: () => { shown.drawn++; },
         navigate: (route) => shown.went.push(route),
         toast: (message, error) => shown.toasts.push([message, error === true]),
@@ -134,7 +135,7 @@ test('cards are grouped by conversation, the open one first, and by reply, oldes
     const folders = [{ ...FOLDER, files: 2, bytes: 9, leftOut: { links: 0, mounts: 0, others: 3 }, keptAt: at(3), reply: 'run-a', conversation: 2 }];
     const port = stand({ current: () => read(files, folders, [], { conversation: 2 }) });
     const words = text(page(liveLibrary(context(port), port)));
-    const order = ['This conversation', '4 items', 'Given in one reply, 2026-11-18 02:00 UTC', 'first.txt', 'site', 'Left out when it was given: 3 special files.', 'Given in one reply, 2026-11-18 04:00 UTC', 'second.txt', 'Earlier, from before items were kept by reply', 'before.txt', 'Conversation 1', '1 item', 'old.txt'];
+    const order = ['This conversation', '4 items', 'Given in one reply, 2026-11-18 02:00 UTC', 'first.txt', 'site', 'Left out when it was given: 3 special files.', 'Given in one reply, 2026-11-18 04:00 UTC', 'second.txt', 'Given earlier', 'before.txt', 'Conversation 1', '1 item', 'old.txt'];
     let from = 0;
     for (const words_ of order) {
         const found = words.indexOf(words_, from);
@@ -296,10 +297,10 @@ test('while a .zip is made its progress is said in place, and nothing offers a s
     assert.deepEqual(liveLibraryActions(context(port), port), []);
 });
 test('the page says the Library as read: not yet, why not with a retry, nothing yet with the way to the chat, and what it can\'t name', async () => {
-    assert.match(text(page(liveLibrary(context(stand()), stand({ current: () => ({ kind: 'unread' }) })))), /^Reading Hatchling’s Library…$/u);
+    assert.match(text(page(liveLibrary(context(stand()), stand({ current: () => ({ kind: 'unread' }) })))), /^Loading Hatchling’s Library$/u);
     const failing = stand({ current: () => ({ kind: 'failed', detail: 'Hatchling couldn’t read its Library.' }) });
     const failed = page(liveLibrary(context(failing), failing));
-    assert.match(text(failed), /^Hatchling couldn’t read its Library\. Try again$/u);
+    assert.match(text(failed), /^Your Library couldn’t loadHatchling couldn’t read its Library\.Try again$/u);
     buttonNamed(failed, 'Try again').fire('click');
     assert.deepEqual(failing.asked, [['refresh']]);
     const empty = stand({ current: () => read([]) });
@@ -354,6 +355,53 @@ test('the page says when the Library is full, giving is off, the conversation ha
     assert.match(said({ files: 64 }), /The Library is full: remove something before the agent can give more\./u);
     assert.match(said({ bytes: 268435456 }), /The Library is full/u);
     assert.match(said({ filesInAll: 4096 }), /The Library is full/u);
+});
+test('the files come first, and how full the Library is after them, unless it keeps the agent from giving more', () => {
+    const words = (standing) => { const port = stand({ current: () => read([FILE], [], [], standing) }); return text(page(liveLibrary(context(port), port))); };
+    const usual = words({});
+    assert.ok(usual.indexOf('report.pdf') < usual.indexOf('of 64 items'));
+    assert.ok(usual.indexOf('of 64 items') < usual.indexOf('SHA-256'));
+    for (const standing of [{ off: true }, { given: 16 }, { read: 134217728 }, { files: 64 }, { bytes: 268435456 }, { filesInAll: 4096 }]) {
+        const stopped = words(standing);
+        assert.ok(stopped.indexOf('of 64 items') < stopped.indexOf('report.pdf'), JSON.stringify(standing));
+    }
+});
+test('the page\'s search finds the agent\'s files by name, and what it hides is neither counted, downloaded nor removed', () => {
+    const files = [FILE, { ...FILE, id: 'f2', name: 'photo.PNG' }];
+    const port = stand({ current: () => read(files), chosen: () => new Set(['f1', 'f2']) });
+    const ctx = context(port, { navSearch: ' PHOTO ', selectionMode: true, libraryFilter: 'all' });
+    const root = page(liveLibrary(ctx, port));
+    assert.match(text(root), /photo\.PNG/u);
+    assert.doesNotMatch(text(root), /report\.pdf/u);
+    assert.match(text(root), /1 item(?!s)/u);
+    assert.match(text(root), /1 chosen/u);
+    findAll(root, element => element.attributes.get('id') === 'given-chosen-download')[0].fire('click');
+    assert.deepEqual(port.asked.filter(([asked]) => asked.startsWith('download')), [['download', 'f2']]);
+    const none = page(liveLibrary(context(port, { navSearch: 'none such' }), port));
+    assert.match(text(none), /No file here matches your search\./u);
+    assert.doesNotMatch(text(none), /Nothing yet/u);
+    // One it can't name isn't found by a name.
+    const odd = stand({ current: () => read(files, [], [{ id: 'c'.repeat(64), bytes: 10, removable: true }]) });
+    assert.match(text(page(liveLibrary(context(odd), odd))), /can’t name/u);
+    assert.doesNotMatch(text(page(liveLibrary(context(odd, { navSearch: 'photo' }), odd))), /can’t name/u);
+    // One .zip of everything isn't offered beside only some of it.
+    const all = search => liveLibraryActions(context(port, { navSearch: search }), port).map(text);
+    assert.ok(all('').some(words => /Download all/u.test(words)));
+    assert.ok(!all('photo').some(words => /Download all/u.test(words)));
+});
+test('Images and Documents show what the agent gave, by the names it carries, and say when there\'s none', () => {
+    const files = [FILE, { ...FILE, id: 'f2', name: 'photo.PNG' }, { ...FILE, id: 'f3', name: 'setup.exe' }];
+    const shown = (filter, current = read(files), search = '') => { const port = stand({ current: () => current }); return renderLibrary({ ...context(port, { libraryFilter: filter, navSearch: search, librarySort: 'opened', selectedArtifacts: new Set() }), state: { mode: 'live', artifacts: [] }, contentLoading: { read: () => ({ phase: 'ready' }) } }); };
+    const cards = root => findAll(root, element => element.tagName === 'article').map(card => text(findAll(card, element => element.tagName === 'strong')[0]));
+    assert.deepEqual(cards(shown('images')), ['photo.PNG']);
+    assert.deepEqual(cards(shown('documents')), ['report.pdf']);
+    assert.match(text(shown('images', read([FILE]))), /No pictures here\.Pictures the agent gives you in the chat show here/u);
+    assert.match(text(shown('images', read(files), 'report')), /No file here matches your search\./u);
+    // A Library that isn't read isn't said to have none.
+    assert.match(text(shown('images', { kind: 'failed', detail: 'It said no.' })), /Your Library couldn’t loadIt said no\./u);
+    assert.doesNotMatch(text(shown('images', { kind: 'unread' })), /No pictures/u);
+    // Sorting is for what the builds made: with none, it isn't offered.
+    assert.deepEqual(findAll(shown('all'), element => element.getAttribute('aria-label') === 'Sort artifacts'), []);
 });
 test('Settings says the Library in a few words', () => {
     assert.equal(librarySummary(stand()), '1 of 64 items, 2 KB of 256 MB.');

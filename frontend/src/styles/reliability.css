@@ -137,6 +137,7 @@ body.has-browser-session .has-chat-notice .chat-scroll { padding-top: 20px; }
 .given-thumb > span { font-size: calc(11px * var(--ui-scale, 1)); font-weight: 600; letter-spacing: 0.04em; }
 .given-runs { display: inline-flex; align-items: center; gap: 4px; color: var(--danger); }
 .given-standing { margin: 4px 0 0; }
+.given-cards ~ .given-standing { margin-top: 32px; }
 .given-progress-count { font-variant-numeric: tabular-nums; }
 .given-selection-bar { flex-wrap: wrap; margin-top: 14px; }
 .given-details > .dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; }

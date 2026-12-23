@@ -192,6 +192,7 @@ export class App implements AppContext {
         // The inbox may have changed, or be readable again, without the app being told (#526).
         this.stopSeeing = whenBackInView(() => { void this.adapter.inbox?.opened(); });
         this.readLocation();
+        this.placed = true;
         this.startFocus();
         if (!navigator.onLine)
             this.networkChanged();
@@ -552,6 +553,8 @@ export class App implements AppContext {
             void this.memoryDetails?.opened();
         }
     }
+    /** Whether the page the app opened on is drawn: only a move from it takes the keyboard along. */
+    private placed = false;
     private readLocation = (): void => {
         const previousRoute = this.ui.route;
         const previousChat = this.ui.chatId;
@@ -589,7 +592,7 @@ export class App implements AppContext {
                 this.readOnOpen(segment);
         }
         this.render();
-        if (this.ui.route === 'chat' && previousChat !== this.ui.chatId)
+        if (this.placed && this.ui.route === 'chat' && previousChat !== this.ui.chatId)
             document.getElementById('chat-navigation-toggle')?.focus({ preventScroll: true });
     };
     /** The app opens ready to type in, but not where that would bring up a phone's keyboard. */

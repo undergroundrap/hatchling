@@ -30,7 +30,7 @@ export function historyPlaceholder(ctx: AppContext): HTMLElement {
     const history = ctx.delivery.history(ctx.ui.chatId);
     const loading = history.phase === 'loading';
     const empty = history.phase === 'ready';
-    const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(empty ? 'chat' : loading ? 'chat' : 'warning', 25)), h('h2', {}, empty ? 'A little space for a new thought' : loading ? 'Loading your conversation' : 'This conversation couldn’t load'), h('p', {}, empty ? 'Send a message to get started. This chat has its own context.' : loading ? 'Getting your messages. You can start writing below.' : 'We couldn’t retrieve the messages. Try again; your draft will stay right here.'));
+    const body = h('div', { class: `history-placeholder ${loading ? 'is-loading' : ''}`, role: 'status', 'aria-live': 'polite' }, h('span', { class: 'history-state-icon' }, icon(empty ? 'chat' : loading ? 'chat' : 'warning', 25)), h('h2', {}, empty ? 'A little space for a new thought' : loading ? 'Loading your conversation' : 'This conversation couldn’t load'), h('p', {}, empty ? 'Ask a question, or hand over a job. Send a message to get started.' : loading ? 'Getting your messages. You can start writing below.' : 'We couldn’t retrieve the messages. Try again; your draft will stay right here.'));
     if (loading)
         body.prepend(h('div', { class: 'history-skeleton', 'aria-busy': true, 'aria-hidden': true }, skeletonContent('chat')));
     if (!loading && !empty)

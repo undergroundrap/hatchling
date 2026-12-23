@@ -1,4 +1,4 @@
-import { appendContentState } from '../../components/content-state.js';
+import { appendContentState, listFailed, listUnread } from '../../components/content-state.js';
 import type { AppContext } from '../../app/context.js';
 import { h, valueOf } from '../../components/dom.js';
 import { pictogram } from '../../components/pictograms.js';
@@ -19,11 +19,11 @@ export function renderIdeas(ctx: AppContext): HTMLElement {
     if (port) {
         const state = port.current();
         if (state.kind === 'unread') {
-            page.append(h('p', { class: 'muted' }, 'Reading your ideas…'));
+            page.append(listUnread('your ideas', 'ideas'));
             return page;
         }
         if (state.kind === 'failed') {
-            page.append(h('p', { class: 'notice' }, state.detail));
+            page.append(listFailed('ideas', state.detail, () => port.opened()));
             return page;
         }
         page.append(h('div', { class: 'action-row' }, button(state.suggesting ? 'Thinking of ideas…' : 'Suggest ideas', () => { void port.suggestNow().then((result) => { ctx.toast(result.message, !result.ok); ctx.render(); }); }, { icon: 'spark', variant: 'primary', disabled: state.suggesting })));

@@ -4,7 +4,8 @@
 .reaction-menu .more-reactions > svg { display: block; flex: 0 0 16px; width: 16px; height: 16px; margin: 0; }
 .reaction-menu .menu-popover > .button > span { display: block; line-height: 1; }
 /* The permission request is part of the bottom layout, not a floating overlay. */
-.task-approval-dock { min-width: 0; max-height: min(48dvh, 400px); overflow: auto; overscroll-behavior: contain; margin-bottom: 10px; scrollbar-width: thin; }
+/* Tall enough that a request's answers are in sight with it; a longer one scrolls, its answers after its words. */
+.task-approval-dock { min-width: 0; max-height: min(60dvh, 540px); overflow: auto; overscroll-behavior: contain; margin-bottom: 10px; scrollbar-width: thin; }
 .task-approval-card { background: var(--surface); border: 1px solid var(--border); border-radius: 20px; padding: 14px 16px; font-size: calc(13px * var(--ui-scale)); line-height: 1.45; color: var(--text); }
 .task-approval-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .task-approval-heading > img { flex: 0 0 28px; object-fit: contain; border-radius: 50%; background: #fff; }

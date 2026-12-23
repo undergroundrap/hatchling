@@ -1,4 +1,4 @@
-import { appendContentState } from '../../components/content-state.js';
+import { appendContentState, listFailed, listUnread } from '../../components/content-state.js';
 import { loadingImage } from '../../components/loading-image.js';
 import type { AppContext } from '../../app/context.js';
 import type { DeepReadonly, FeedPost } from '../../protocol/models.js';
@@ -55,11 +55,11 @@ function renderLiveFeed(ctx: AppContext, port: FeedPort): HTMLElement {
     const stream = h('div', { class: 'feed-stream' });
     page.append(stream);
     if (state.kind === 'unread') {
-        stream.append(h('p', { class: 'muted' }, 'Reading your feed…'));
+        stream.append(listUnread('your feed', 'feed'));
         return page;
     }
     if (state.kind === 'failed') {
-        stream.append(h('p', { class: 'notice' }, state.detail));
+        stream.append(listFailed('feed', state.detail, () => { void port.refresh(); }));
         return page;
     }
     if (!setup)

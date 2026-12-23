@@ -85,15 +85,16 @@ function liveMemory(ctx: AppContext): HTMLElement {
     appendMap(ctx, page);
     appendReview(ctx, page);
     const retry = (): HTMLElement => button('Try again', () => { void port?.retry(); }, { variant: 'link', id: 'memory-retry' });
+    const withRetry = (state: HTMLElement): HTMLElement => { state.append(retry()); return state; };
     const kept = ctx.state.memory.length > 0;
     if (listed === 'off')
         page.append(emptyState('memory', 'Hatchling keeps no memory on this install.', 'Its configuration doesn’t give it a place (HATCHLING_MEMORY_DIR).'));
     else if (listed === 'failed' && kept)
         page.append(h('p', { class: 'notice' }, 'Hatchling couldn’t read your memory just now. This is what it last read. ', retry()));
     else if (listed === 'failed')
-        page.append(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.'), retry());
+        page.append(withRetry(emptyState('memory', 'Hatchling couldn’t read your memory.', 'What’s kept isn’t shown until it can be read.')));
     else if (listed === 'unread' && !kept)
-        page.append(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.'), retry());
+        page.append(withRetry(emptyState('memory', 'Hatchling hasn’t read your memory yet.', 'It reads it once it’s connected.')));
     else if (!kept)
         page.append(emptyState('memory', 'Nothing kept yet.', HOW_KEPT[mode]));
     const filter = ctx.ui.keptFilter;

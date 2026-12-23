@@ -12,9 +12,12 @@ class FakeText extends FakeNode {
 }
 class FakeElement extends FakeNode {
     dataset = {};
+    attributes = new Map();
+    listeners = new Map();
+    classList = { add() { }, remove() { }, toggle() { }, contains: () => false };
     constructor(tag) { super(); this.tagName = tag; }
-    setAttribute() { }
-    addEventListener() { }
+    setAttribute(name, value) { this.attributes.set(name, value); }
+    addEventListener(name, handler) { this.listeners.set(name, handler); }
     set textContent(value) { this.childNodes = [new FakeText(value)]; }
 }
 globalThis.Node = FakeNode;
@@ -41,7 +44,7 @@ test('a card on hold says when it was due, unless it starts on an event', () => 
 });
 test('that there is no scheduled work is said only when nothing needs the owner', () => {
     const live = items => ({ attention: { items: () => items }, state: { mode: 'live', jobs: [] }, ui: { scheduleFilter: 'all' } });
-    for (const [render, none] of [[renderContextSchedules, /No scheduled work yet/u], [renderSchedule, /No scheduled work in this view/u]]) {
+    for (const [render, none] of [[renderContextSchedules, /No scheduled work yet/u], [renderSchedule, /Nothing’s scheduled yet/u]]) {
         assert.match(text(render(live([]))), none);
         const held = text(render(live([item('hook:hk-1', '', ['resolve'])])));
         assert.match(held, /About hook:hk-1/u);

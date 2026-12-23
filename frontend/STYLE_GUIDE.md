@@ -145,7 +145,7 @@ A skeleton reserves the shape of content that is **actually unavailable**. It is
 | Slow read | Say it is taking longer; keep the workspace usable; do not invent percentages or success |
 | Retry | Preserve scope, metadata, drafts and selections; do not reset the whole workspace |
 
-Use `skeletonContent('ideas' | 'feed' | 'library' | 'document' | 'chat')` for decorative shapes, or `loadingRegion(label, kind)` for a named busy region. Library shapes support both grid and list. Every bar uses the same neutral `--skeleton-base`, stable dimensions and rounded treatment. Width variation is deterministic; no random layout shifts on re-render.
+Use `skeletonContent('ideas' | 'feed' | 'library' | 'document' | 'chat')` for decorative shapes, or `loadingRegion(label, kind)` for a named busy region. Library shapes support both grid and list. A live page whose list has a port says it isn't read yet with `listUnread(...)` and that it couldn't be with `listFailed(...)` (`components/content-state.ts`): neither is ever shown as an empty list. Every bar uses the same neutral `--skeleton-base`, stable dimensions and rounded treatment. Width variation is deterministic; no random layout shifts on re-render.
 
 The low-key pulse is 1800ms, enabled **only** when reduced motion is not requested. Reduced motion keeps a static shape. Status labels stay opaque and readable. Do not add a second shimmer animation per page.
 

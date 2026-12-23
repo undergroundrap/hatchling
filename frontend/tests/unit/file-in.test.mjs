@@ -16,6 +16,8 @@ const made = [];
 class FakeElement extends FakeNode {
     attributes = new Map();
     listeners = new Map();
+    dataset = {};
+    classList = { add() { }, remove() { }, toggle() { }, contains: () => false };
     files = null;
     clicked = 0;
     constructor(tag) { super(); this.tagName = tag; made.push(this); }
@@ -202,7 +204,7 @@ test('the Library lists the inbox\'s files newest first, by the inbox\'s names, 
     const { root, inbox, ctx } = view({ kind: 'read', files: FILES });
     assert.equal(text(find(root, element => element.tagName === 'h1')), 'Given to the agent');
     assert.match(text(root), /2 files, 2 KB\. Refresh/u, 'a name the inbox never gives is neither shown nor counted');
-    assert.match(text(root), /Hatchling reads these at \/workspace\/inbox and can’t change them/u);
+    assert.match(text(root), /The agent can read these, and can’t change them\./u);
     assert.deepEqual(cards(root).map(card => text(find(card, element => element.tagName === 'strong'))), ['0002-b.exe', '0001-a.txt']);
     assert.match(text(cards(root)[0]), /EXE · 2 KB/u);
     const remove = find(cards(root)[0], element => element.tagName === 'button' && text(element) === 'Remove');
@@ -223,7 +225,7 @@ test('the Library lists the inbox\'s files newest first, by the inbox\'s names, 
     assert.match(text(view({ kind: 'read', files: FILES }, { navSearch: 'none such' }).root), /No file here matches your search/u);
 });
 test('an inbox not read yet, not read, or empty says so, and offers what can be done', () => {
-    assert.match(text(view({ kind: 'unread' }).root), /Reading the agent’s inbox/u);
+    assert.match(text(view({ kind: 'unread' }).root), /Loading the files you gave the agent/u);
     const failed = view({ kind: 'failed', detail: 'The agent’s computer isn’t on, so its inbox can’t be read.' });
     assert.match(text(failed.root), /isn’t on/u);
     buttonNamed(failed.root, 'Try again').fire('click');

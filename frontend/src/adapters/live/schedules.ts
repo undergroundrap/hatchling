@@ -6,7 +6,7 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, ScheduleListView } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import type { LiveClient } from './client.js';
@@ -239,7 +239,8 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         event: '',
         goalId: null,
         health: summary.held ? 'errored' : 'ok',
-        lastRun: summary.held ? heldBriefly(summary.held) : '—',
+        // The broker doesn't say when one last ran: nothing is shown for it.
+        lastRun: summary.held ? heldBriefly(summary.held) : '',
         nextRun: summary.held ? 'Held' : localTime(summary.next_due),
     };
 }
@@ -268,6 +269,7 @@ export class LiveSchedules implements AttentionPort {
     #hooks: readonly HeldHook[] = [];
     /** Whether the broker said it can't read its schedules, and what starts on an event. */
     #unread = { schedules: false, hooks: false };
+    #listed: ScheduleListView = 'unread';
     #ready = false;
     /** `zone` is the time zone the form's times are in: the browser's, unless a test says. */
     constructor(client: LiveClient, changed: () => void, nextId: () => string, zone: () => string = browserTimeZone) {
@@ -280,6 +282,9 @@ export class LiveSchedules implements AttentionPort {
     /** The schedules this connection may see, in the broker's order. */
     jobs(): readonly ScheduledJob[] {
         return this.#jobs;
+    }
+    listed(): ScheduleListView {
+        return this.#listed;
     }
     /** The same, as the broker listed them. */
     summaries(): readonly ScheduleSummary[] {
@@ -298,8 +303,14 @@ export class LiveSchedules implements AttentionPort {
                 cannot.schedules = true;
                 break;
             }
-            if (outcome?.result !== 'listed')
+            if (outcome?.result !== 'listed') {
+                // What was shown stays: that it couldn't be read is said once.
+                if (this.#listed !== 'failed') {
+                    this.#listed = 'failed';
+                    this.#changed();
+                }
                 return;
+            }
             summaries.push(...outcome.schedules);
             if (typeof outcome.next !== 'string')
                 break;
@@ -344,6 +355,7 @@ export class LiveSchedules implements AttentionPort {
         this.#parked = parked;
         this.#hooks = hooks;
         this.#unread = cannot;
+        this.#listed = 'read';
         this.#changed();
     }
     /** Whether `hook` starts after a schedule that isn't listed: removed, or one this connection isn't shown. Not said while the schedules can't be read. */
