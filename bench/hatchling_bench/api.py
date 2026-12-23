@@ -118,6 +118,13 @@ def same_words(one, other):
     return bool(one and other) and (one <= other or other <= one)
 
 
+def fresh_nonce():
+    """A run's random name, without a digit: the folder `bench-af4b97` once
+    passed for the 97 files a stand-in had made (#1446). Without a vowel
+    it's no word either."""
+    return "".join(secrets.choice("bcdfghjklmnpqrstvwxz") for _ in range(6))
+
+
 def nonce_for(install, fixture, draws=100):
     """A new run's nonce on `install` (an `Api`).
 
@@ -132,7 +139,7 @@ def nonce_for(install, fixture, draws=100):
     another job had seeded (#1168). After `draws` tries it takes the last."""
     said = install.__dict__.setdefault("said", set())
     for _ in range(draws):
-        nonce = secrets.token_hex(3)
+        nonce = fresh_nonce()
         made = fixture.make(nonce)
         telling = told(made)
         if not any(same_words(new, old) for new in telling for old in said):
