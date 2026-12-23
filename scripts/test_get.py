@@ -15,6 +15,7 @@ systemd WSL distro.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import http.server
@@ -334,12 +335,15 @@ class GetTest(unittest.TestCase):
             pass_fds=[there],
             preexec_fn=own_terminal,
         )
-        os.set_blocking(here, False)
-        try:
-            self.prompted = os.read(here, 4096).decode()
-        except BlockingIOError:
-            self.prompted = ""
         os.close(there)
+        # In pieces, as a terminal gives it: its end, an error, comes after all of it.
+        prompted = b""
+        try:
+            while piece := os.read(here, 4096):
+                prompted += piece
+        except OSError as end:
+            self.assertEqual(end.errno, errno.EIO)
+        self.prompted = prompted.decode()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("WSL stops Hatchling", done.stdout)
         return done.stdout
