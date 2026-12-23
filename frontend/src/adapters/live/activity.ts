@@ -238,17 +238,21 @@ export function endings(tally: ToolTally): string {
  * What an answer's line says its run did, from the broker's record alone, so
  * it can be read against what the answer claims: `wrote 29 files and ran 2
  * commands (1 failed) in its computer · gave you 1 item`. Past what Hatchling
- * tells apart, the files and the failures are at least what's said. Empty when it did none.
+ * tells apart, the files and the failures are at least what's said. A script
+ * changed after its last command is said too (WO-073), and which commands
+ * that leaves out: git may run a hook. It never says that one was tested. Empty when it did none.
  */
 export function didWords(did: Did): string {
     const least = did.more === true ? 'at least ' : '';
     const failed = did.commands_failed === 0 && did.more !== true ? '' : ` (${least}${did.commands_failed} failed)`;
+    const unrun = did.unrun ?? 0;
     const inside = [
         ...(did.files === 0 ? [] : [`wrote ${least}${count(did.files, 'file', 'files')}`]),
         ...(did.commands === 0 ? [] : [`ran ${count(did.commands, 'command', 'commands')}${failed}`]),
     ].join(' and ');
     const said = [
         ...(inside === '' ? [] : [`${inside} in its computer`]),
+        ...(unrun === 0 ? [] : [`changed ${least}${count(unrun, 'script', 'scripts')}, and after that ran no command there${did.commands === 0 ? '' : ' but git and simple ones like cat'}`]),
         ...(did.handed_over === 0 ? [] : [`gave you ${count(did.handed_over, 'item', 'items')}`]),
     ];
     return said.join(' · ');

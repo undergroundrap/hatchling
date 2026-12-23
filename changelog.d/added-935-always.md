@@ -1,0 +1,1 @@
+- **The agent is told when its edit makes a check pass whatever value it's given** ([#935](https://github.com/undergroundrap/hatchling/issues/935)): `assert!(x || true)`, or `assert x or True`. Taking out the kind of error that an `assert.throws` or `assert.rejects` asks for counts as loosening it.

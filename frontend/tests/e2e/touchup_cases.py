@@ -20,7 +20,7 @@ class TouchupCases:
 
     def test_173_latest_pill_tracks_a_multiline_composer(self):
         self.page.locator('.chat-scroll').evaluate('el=>el.scrollTop=20')
-        jump = self.page.get_by_role('button', name='Jump to latest', exact=True)
+        jump = self.page.get_by_role('button', name='See more: jump to latest', exact=True)
         expect(jump).to_have_text('See more')
         for text in ['A draft', '\n'.join(['A multiline draft'] * 6)]:
             self.page.locator('#message-input').fill(text)

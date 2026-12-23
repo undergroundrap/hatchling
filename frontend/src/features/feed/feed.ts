@@ -114,15 +114,16 @@ function provenance(ctx: AppContext, post: DeepReadonly<FeedPost>): void {
 function referenceBody(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
     const body = h('div', { class: 'markdown' });
     const paragraph = h('p');
+    const options = { links: ctx.state.mode === 'scripted' };
     let remaining = post.body;
     for (const phrase of post.highlights ?? []) {
         const index = remaining.indexOf(phrase);
         if (index < 0)
             continue;
-        paragraph.append(inlineText(remaining.slice(0, index)), button(phrase, () => provenance(ctx, post), { variant: 'link', className: 'reference-source', title: 'Read sample note · not a news link' }));
+        paragraph.append(inlineText(remaining.slice(0, index), options), button(phrase, () => provenance(ctx, post), { variant: 'link', className: 'reference-source', title: 'Read sample note · not a news link' }));
         remaining = remaining.slice(index + phrase.length);
     }
-    paragraph.append(inlineText(remaining));
+    paragraph.append(inlineText(remaining, options));
     body.append(paragraph);
     return body;
 }
@@ -135,7 +136,7 @@ function postRow(ctx: AppContext, post: DeepReadonly<FeedPost>): HTMLElement {
         { label: 'Why did I see this?', icon: 'help', action: () => provenance(ctx, post) },
         { label: live ? 'Copy' : 'Share', icon: 'share', action: () => sharePost(ctx, post) },
     ]);
-    const content = h('div', { class: 'feed-post-body' }, h('h3', {}, post.title), post.reference ? referenceBody(ctx, post) : markdown(post.body));
+    const content = h('div', { class: 'feed-post-body' }, h('h3', {}, post.title), post.reference ? referenceBody(ctx, post) : markdown(post.body, true, { links: ctx.state.mode === 'scripted' }));
     const media = post.media;
     if (media) {
         const picture = h('button', { class: 'feed-media', type: 'button', 'aria-label': `Enlarge image: ${post.title}` }, loadingImage({ src: media.src, alt: media.alt, width: media.width, height: media.height, lazy: true }));

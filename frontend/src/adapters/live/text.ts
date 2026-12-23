@@ -1,21 +1,14 @@
 // Wording helpers for the live adapter . Strings from the agent, its
-// tools and the broker are untrusted: the views render them through the
-// markdown renderer, whose allowlist (emphasis, code, lists, quotes, tables,
-// links) is safe against markup but would still turn `[label](target)` into
-// a link or an artifact button. Untrusted text therefore never forms one: the
-// adapter separates `]` from `(`, so the renderer shows the label and the
-// target as the plain text they are.
-/** Untrusted text with every link form broken apart; nothing else changes. */
-export function inertLinks(text: string): string {
-    return text.replaceAll('](', '] (');
-}
+// tools and the broker are untrusted, and kept as they were written: the views
+// render them as text nodes or through the markdown renderer, which is safe
+// against markup and makes no link of `[label](target)` unless it's asked to.
 /**
  * Untrusted text as a quotation inside a report Hatchling writes: set apart
  * from Hatchling's own words, and read inline only (a quote holds no
  * headings, lists, tables or code blocks).
  */
 export function quoted(text: string): string {
-    return inertLinks(text).replaceAll('\r\n', '\n').split('\n').map(line => `> ${line}`).join('\n');
+    return text.replaceAll('\r\n', '\n').split('\n').map(line => `> ${line}`).join('\n');
 }
 /** `1 step`, `2 steps`. */
 export function count(value: number, one: string, many: string): string {

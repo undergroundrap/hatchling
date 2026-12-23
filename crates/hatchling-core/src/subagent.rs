@@ -277,7 +277,7 @@ pub struct ActivityEvent {
 
 /// Whether `count` is zero: a count serialized only when there is one.
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
-const fn is_zero(count: &u32) -> bool {
+pub(crate) const fn is_zero(count: &u32) -> bool {
     *count == 0
 }
 
@@ -769,6 +769,7 @@ mod tests {
             commands_failed: 1,
             handed_over: 3,
             more: false,
+            unrun: 0,
         };
         let wire = serde_json::to_value(summary(did)).unwrap();
         assert_eq!(
