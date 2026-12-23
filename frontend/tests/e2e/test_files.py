@@ -1,16 +1,16 @@
 """Files given with a message (#612), in a real browser: the live app over a stand-in for its
 connection to Hatchling, in the page. What's asked of it is kept in `window.__broker`."""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
 import os
 from pathlib import Path
 import shutil
+import threading
 import unittest
 from playwright.sync_api import sync_playwright, expect
 
 DIST = Path(__file__).resolve().parents[2] / 'dist'
-# A name of this computer's, so the page may use the microphone. Nothing is asked of the network.
-SITE = 'http://hatchling.localhost'
 TOKEN = '0123456789abcdef' * 2
 # The welcome is the one the unit tests use, so it's this version's.
 WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_WELCOME"
@@ -75,9 +75,29 @@ BROKER = """(() => {
 })()"""
 
 
+class Files(SimpleHTTPRequestHandler):
+    """The built app, by a server of its own on this computer: a page may use the microphone there, and what hears a call isn't asked for where Playwright could answer."""
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, '.js': 'text/javascript'}
+
+    def do_GET(self):
+        if self.path != '/empty':
+            super().do_GET()
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.end_headers()
+        self.wfile.write(b'<!doctype html><title>Empty</title>')
+
+    def log_message(self, *_):
+        pass
+
+
 class FileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Files, directory=str(DIST)))
+        cls.site = f'http://127.0.0.1:{cls.server.server_port}'
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
         cls.playwright = sync_playwright().start()
         executable = os.environ.get('CHROMIUM_PATH') or shutil.which('chromium') or shutil.which('chromium-browser')
         cls.browser = cls.playwright.chromium.launch(**({'executable_path': executable} if executable else {}), headless=True, args=['--no-sandbox', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
@@ -86,34 +106,23 @@ class FileTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.browser.close()
         cls.playwright.stop()
+        cls.server.shutdown()
+        cls.server.server_close()
 
     def setUp(self):
         self.context = self.browser.new_context(viewport={'width': 1280, 'height': 844}, reduced_motion='reduce')
-        self.context.route('**/*', self.served)
         self.page = self.context.new_page()
         self.page.set_default_timeout(6000)
         self.errors = []
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
-        self.page.goto(f'{SITE}/empty')
+        self.page.goto(f'{self.site}/empty')
         self.page.add_init_script(BROKER.replace('WELCOME_HERE', json.dumps(self.page.evaluate(WELCOME))))
-        self.page.goto(f'{SITE}/index.html#hatchling-ui={TOKEN}')
+        self.page.goto(f'{self.site}/index.html#hatchling-ui={TOKEN}')
         expect(self.page.locator('.give-file-button')).to_be_visible()
 
     def tearDown(self):
         self.context.close()
         self.assertEqual(self.errors, [])
-
-    def served(self, route):
-        path = route.request.url.removeprefix(SITE).split('?')[0].split('#')[0]
-        if path == '/empty':
-            route.fulfill(content_type='text/html', body='<!doctype html><title>Empty</title>')
-            return
-        file = (DIST / path.lstrip('/')).resolve()
-        if not file.is_relative_to(DIST.resolve()) or not file.is_file():
-            route.fulfill(status=404, body='')
-            return
-        kind = 'text/javascript' if file.suffix == '.js' else mimetypes.guess_type(file.name)[0] or 'application/octet-stream'
-        route.fulfill(content_type=kind, body=file.read_bytes())
 
     def give(self, name):
         with self.page.expect_file_chooser() as chosen:
