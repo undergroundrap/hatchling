@@ -21,6 +21,7 @@ class FakeElement extends FakeNode {
     replaceChildren() { }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
+    get children() { return this.childNodes.filter(node => node instanceof FakeElement); }
     querySelector(sought) { const name = /^\[name="(.*)"\]$/u.exec(sought)?.[1]; return name === undefined ? null : findAll(this, element => element.getAttribute('name') === name)[0] ?? null; }
     focus() { }
     fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }
@@ -67,7 +68,7 @@ function page({ mode = 'automatic', listed = 'read', memory = [], loop = { kind:
         confirm: () => Promise.resolve({ ok: true, message: '' }),
     };
     const ctx = {
-        state: { mode: 'live', memory },
+        delivery: { connection: { kind: 'ready', detail: '' } }, state: { mode: 'live', memory },
         ui: { keptFilter: filter, memoryFilter: 'memory' },
         memoryDetails: port,
         review,
@@ -95,31 +96,32 @@ test('a mode not yet said is described as neither', () => {
     assert.doesNotMatch(said, ASK_INTRO);
     assert.doesNotMatch(said, /it asks to remember it|the chat says so/);
 });
-test('a list it could not read is said to be, never "nothing kept", and can be read again', () => {
+test('a list it could not read is said to be, never "nothing kept", and can be read again', async () => {
     for (const mode of ['automatic', 'ask', 'unread']) {
         const { root, asked } = page({ mode, listed: 'failed' });
         const said = text(root);
-        assert.match(said, /Hatchling couldn’t read your memory\./, mode);
+        assert.match(said, /Your memory couldn’t load/, mode);
         assert.doesNotMatch(said, /Nothing kept yet/, mode);
         buttonNamed(root, 'Try again').fire('click');
         assert.deepEqual(asked, ['retry'], mode);
+        await new Promise(resolve => setImmediate(resolve));
     }
 });
-test('not read yet, it says so and can be read now', () => {
+test('not read yet, it says it’s being read', () => {
     const { root, asked } = page({ mode: 'unread', listed: 'unread' });
     const said = text(root);
-    assert.match(said, /Hatchling hasn’t read your memory yet\./);
+    assert.match(said, /Loading your memory…/);
     assert.doesNotMatch(said, /Nothing kept yet/);
     assert.doesNotMatch(said, AUTOMATIC_INTRO);
     assert.doesNotMatch(said, ASK_INTRO);
-    buttonNamed(root, 'Try again').fire('click');
-    assert.deepEqual(asked, ['retry']);
+    assert.equal(buttonNamed(root, 'Try again'), undefined);
+    assert.deepEqual(asked, []);
 });
 test('read once and not again, what was read stays, said as last read', () => {
     const { root, asked } = page({ listed: 'failed', memory: [ENTRY] });
     const said = text(root);
     assert.match(said, /Sam is vegetarian\./);
-    assert.match(said, /couldn’t read your memory just now\. This is what it last read\./);
+    assert.match(said, /Your memory couldn’t load/);
     buttonNamed(root, 'Try again').fire('click');
     assert.deepEqual(asked, ['retry']);
     // Read, the same list says nothing of reading.

@@ -29,6 +29,7 @@
 .content-state strong { display: block; color: var(--text); font-size: var(--text-sm); font-weight: 500; }
 .content-state p { margin: var(--space-1) 0 0; line-height: 1.5; }
 .content-state .button { font-size: var(--text-sm); min-height: var(--control-touch); }
+.list-failed { max-width: 684px; }
 .content-state-cached { padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .content-preview-caption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); flex-basis: 100%; border-top: 1px solid var(--border); padding-top: var(--space-2); font-size: var(--text-xs); color: var(--muted); }
 .content-preview-caption .button { font-size: var(--text-xs); padding: var(--space-1) var(--space-2); }
@@ -36,6 +37,16 @@
 .content-state-initial .content-preview-caption { flex-basis: auto; border: 0; padding: 0; margin-left: auto; }
 .skeleton-content-ideas .skeleton-row-copy { max-width: 684px; }
 .loading-region { min-width: 0; }
+.loading-said { margin: 0 0 var(--space-3); color: var(--muted); font-size: var(--text-sm); line-height: 1.5; }
+.tried-again { display: block; font-size: var(--text-sm); line-height: 1.5; }
+.tried-again:empty { display: none; }
+/* On a page of its own, as over the chat: above what was last read. */
+:is(.page, .feed-stream, .settings-stack) > .connection-banner { margin-block: var(--space-4); }
+.settings-stack > .connection-banner { margin-block: 0; }
+.library-search-note { display: flex; align-items: center; gap: var(--space-2); margin-block: var(--space-4); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); font-size: var(--text-sm); }
+.library-search-note > svg { flex: 0 0 auto; color: var(--muted); }
+.library-search-note > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.library-search-note > .button { flex: 0 0 auto; min-height: var(--control-touch); font-size: var(--text-sm); }
 .loading-specimen { padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); }
 .loading-specimen + .loading-specimen { margin-top: var(--space-4); }
 .loading-specimen h3 { margin-bottom: var(--space-4); }

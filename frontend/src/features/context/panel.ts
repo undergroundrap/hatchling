@@ -36,17 +36,24 @@ export function selectContextTab(ctx: AppContext, tab: ContextTab): void {
         ctx.render();
     }
 }
-function renderHistory(ctx: AppContext): HTMLElement {
+/** A line of an answer without the marks that would draw it bold or as code. */
+function unmarked(words: string): string {
+    // Marks come in pairs around words, or lose their second where the line was cut. Any other is what was said, as in 2**8.
+    return words.replace(/(?<![\w*])\*\*(?=[^\s*])(.+?)(?:(?<=[^\s*])\*\*(?![\w*])|(?=…$))/gu, '$1').replace(/`([^`]+)(?:`|(?=…$))/gu, '$1');
+}
+export function renderHistory(ctx: AppContext): HTMLElement {
     const root = h('div', { class: 'activity-history' }, h('div', { class: 'context-section-heading' }, h('h3', { id: 'today-heading' }, 'Today'), ctx.state.mode === 'scripted' ? menu('Activity options', [{ label: 'Preview active work', icon: 'play', action: () => { void ctx.run({ type: 'demo.scenario', scenario: 'bundle-files' }, true).then(() => ctx.openThread('live-bundle')); } }]) : null));
     const approvals = approvalActivitySummary(ctx);
     if (approvals)
         root.append(approvals);
     for (const thread of ctx.state.threads) {
         const glyph: IconName = thread.state === 'running' ? 'run' : thread.state === 'interrupted' ? 'pause' : thread.state === 'failed' ? 'close' : thread.evidenceArtifactId ? 'file' : 'check';
-        const row = h('button', { class: 'activity-entry', type: 'button', 'data-state': thread.state, 'aria-label': `Open evidence: ${thread.name}`, 'aria-description': `${thread.state}. ${thread.subtitle}. ${thread.time}` }, h('span', { class: `activity-icon ${thread.state === 'running' ? 'is-running' : ''}` }, icon(glyph, 18)), h('span', { class: 'activity-copy' }, h('strong', {}, thread.name), h('span', {}, thread.subtitle), h('time', {}, thread.time)));
+        const row = h('button', { class: 'activity-entry', type: 'button', 'data-state': thread.state, 'aria-label': `Open evidence: ${thread.name}`, 'aria-description': `${thread.state}. ${unmarked(thread.subtitle)}. ${thread.time}` }, h('span', { class: `activity-icon ${thread.state === 'running' ? 'is-running' : ''}` }, icon(glyph, 18)), h('span', { class: 'activity-copy' }, h('strong', {}, thread.name), h('span', {}, unmarked(thread.subtitle)), h('time', {}, thread.time)));
         row.addEventListener('click', () => ctx.openThread(thread.id));
         root.append(row);
     }
+    if (!approvals && !ctx.state.threads.length)
+        root.append(h('p', { class: 'muted text-small activity-empty' }, 'Nothing yet. What the agent does shows here as it works: its answers, the pages it opens and the tools it uses.'));
     return root;
 }
 /** Context tab selection is view state. It never navigates, grants permission, or starts a job. */

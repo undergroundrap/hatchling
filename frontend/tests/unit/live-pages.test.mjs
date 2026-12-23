@@ -93,7 +93,7 @@ Object.assign(globalThis, {
     Node: FakeNode, Element: FakeElement, HTMLElement: FakeElement, HTMLInputElement: FakeElement, HTMLTextAreaElement: FakeElement, HTMLButtonElement: FakeElement, HTMLDetailsElement: FakeElement, HTMLSelectElement: FakeElement, SVGElement: FakeElement,
     innerWidth: 1200, innerHeight: 900, localStorage: storage, sessionStorage: storage, location: { href: 'http://localhost/', hash: '', protocol: 'http:' },
     matchMedia: () => ({ matches: false, addEventListener() { } }), addEventListener() { }, removeEventListener() { }, requestAnimationFrame: () => 0, cancelAnimationFrame() { },
-    document: { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), addEventListener() { }, removeEventListener() { }, querySelectorAll: () => [], querySelector: () => null, getElementById: () => null, activeElement: null, body: new FakeElement('body'), documentElement: new FakeElement('html') },
+    document: { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), elementFromPoint: () => null, createDocumentFragment: () => new FakeElement('fragment'), addEventListener() { }, removeEventListener() { }, querySelectorAll: () => [], querySelector: () => null, getElementById: () => null, activeElement: null, body: new FakeElement('body'), documentElement: new FakeElement('html') },
 });
 globalThis.IntersectionObserver = globalThis.ResizeObserver = globalThis.MutationObserver = class {
     observe() { }
