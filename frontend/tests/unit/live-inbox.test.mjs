@@ -464,3 +464,33 @@ test('a file\'s bytes go as base64, a piece at a time', () => {
     assert.equal(isInboxName('0001-.a'), false);
     assert.deepEqual([sizeWords(1), sizeWords(2), sizeWords(2048), sizeWords(3 * 1048576)], ['1 byte', '2 bytes', '2 KB', '3 MB']);
 });
+test('a send says which message its file came as, and one that hasn\'t begun can be taken back', async () => {
+    let release;
+    const { transport, inbox } = connected((action) => {
+        if (action.action === 'begin_file_in' && release === undefined) {
+            release = true;
+            return undefined;
+        }
+        return taking()(action);
+    });
+    assert.equal(inbox.limit, FILE_IN_BYTES);
+    const [one, two] = [inbox.give('main', fileOf('one', 'one.txt')), inbox.give('main', fileOf('two', 'two.txt'))];
+    await settle();
+    assert.equal(inbox.takeBack(one), undefined, 'its beginning was sent: it may be put');
+    assert.equal((inbox.takeBack(two))?.name, 'two.txt');
+    assert.deepEqual([inbox.takeBack(two), inbox.takeBack('file-send-9')], [undefined, undefined]);
+    assert.deepEqual(inbox.sends('main').map(send => send.name), ['one.txt']);
+    assert.equal(inbox.placed(one), undefined);
+    const begin = transport.sent.filter(frame => frame.type === 'action' && frame.action.action === 'begin_file_in').at(-1);
+    transport.deliver({ type: 'action_result', request_id: begin.request_id, result: { result: 'file_in_begun', upload_id: 'file-1', part_bytes: 4 } });
+    await settle();
+    assert.equal(inbox.placed(one), 'file-1');
+    assert.deepEqual(transport.actions('begin_file_in').map(sent => sent.name), ['one.txt'], 'the one taken back was sent');
+    // The stream's word alone says it too, when the answer to its end is lost.
+    const lost = connected((action) => action.action === 'end_file_in' ? { result: 'file_in_refused', reason: { refusal: 'unknown' } } : taking()(action));
+    const id = lost.inbox.give('main', fileOf('abc'));
+    await settle();
+    assert.equal(lost.inbox.placed(id), undefined);
+    lost.transport.deliver(fileIn({ message_id: 'file-1' }));
+    assert.equal(lost.inbox.placed(id), 'file-1');
+});

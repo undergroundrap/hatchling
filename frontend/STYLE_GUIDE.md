@@ -33,7 +33,7 @@ The uploaded mobile views are **future design references**, not approval to repl
 | Delivery, history recovery and connector organization | `src/styles/reliability.css` |
 | Approval cards, approval history, reaction alignment | `src/styles/approvals.css` |
 | Shared loading / media states | `src/styles/loading.css` |
-| Files the agent gave, the look inside one, blocks of code in a live answer | `src/styles/file-cards.css` |
+| Files the agent gave, the look inside one, blocks of code in a live answer, files the owner gives | `src/styles/file-cards.css` |
 | A call that's on: its card, the phone's picture, the ring and the round buttons | `src/styles/call.css` |
 | All popup action-menu surfaces and rows | `src/styles/menus.css`, `--menu-*` tokens |
 | Embedded-preview-safe URL history | `src/app/route-location.ts` |
@@ -127,6 +127,16 @@ The menu ownership check applies even to historical stylesheets. Do not reintrod
 A block of code in a live answer (`features/chat/code-block.ts`) is framed and scrolls sideways, with Copy and Download. Its label is the language, when the fence's line names one in the list in `components/code-kind.ts` and nothing more; otherwise it is that whole line as the agent wrote it, in the monospace face, wrapped, through `revealedText`. Only the list picks the file's name. Elsewhere, where a block has no frame, the same words stand above the code. Where a fence begins and ends is decided in one place (`components/markdown.ts`), so nothing else reads fences by itself.
 
 **A live message's words are kept as the agent wrote them, and drawn with no links.** `chatWords` in `code-block.ts` is the only place the chat draws Markdown, and it turns links off outside the demo. A new place that shows a message's words uses it, or shows them as plain text; `tests/unit/live-words.test.mjs` holds each of them to that.
+
+### Files the owner gives the agent
+
+`features/chat/file-tray.ts` owns the files beside a message and their going with it; `file-in.ts` draws them, and `file-drop.ts` takes what's dropped or pasted, in the demo too.
+
+- **Nothing leaves the page before Send.** Then the files go one at a time, and the message once all are in: the broker tells a run of the files that were in when it started. The message stays in its box until it goes, and anything that stops the files stops it.
+- **A card a file, above the message box:** its picture with its ending, its name through `revealedValue` on at most two lines, its size, and how it goes. Taking it away is on the card until it's being sent. No picture or word of what's in the file is shown.
+- **One note under the cards** says where they are and what can be done: Don't send yet always; Send now while the message waits for the agent to finish; Remove the file and Send anyway when a file holds a secret. A message is never sent past a secret by itself.
+- **In the chat a file is a card on the owner's side**, where the broker put it. The broker doesn't say which message a file came with, so the app doesn't either: the order shows it.
+- **After a card or a note's button goes, the keyboard is on the list of files, or on the composer itself,** which no key uses; never on Send or the message box.
 
 **`markdown()` and `inlineText()` make no links unless they're asked to** (`links: true`). Only the demo's scripted words and Hatchling's own fixed texts ask. On a live install a page's words may be the agent's, so `[label](target)` is shown as it was written. `tests/unit/live-pages.test.mjs` draws every live page with hostile words in each field, and holds the list of files that ask: a new page goes in the first, a new caller that asks in the second.
 

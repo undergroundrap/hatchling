@@ -1,7 +1,7 @@
-// Giving the agent a file, as the chat and the Library show it (WO-041): the menu
-// item, each send's row and what it offers, the owner's name beside the
-// chat's notice (inert, isolated, hidden characters shown), Remove behind a
-// confirm, and the inbox's list on the Library page (#526). Over a minimal DOM that records
+// Giving the agent files, as the chat and the Library show it (WO-041, #612):
+// the picker, each file's card and what it offers, what's said while they and
+// the message go, a given file's card in the chat (its name inert, isolated,
+// hidden characters shown), Remove behind a confirm, and the inbox's list on the Library page (#526). Over a minimal DOM that records
 // listeners, so buttons can be pressed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,18 +18,23 @@ class FakeElement extends FakeNode {
     listeners = new Map();
     files = null;
     clicked = 0;
+    focused = 0;
+    dataset = {};
     constructor(tag) { super(); this.tagName = tag; made.push(this); }
     setAttribute(name, value) { this.attributes.set(name, value); }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     click() { this.clicked++; }
     fire(name) { this.listeners.get(name)?.({ preventDefault() { }, stopPropagation() { } }); }
     querySelector() { return null; }
-    focus() { }
+    focus() { this.focused++; }
 }
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
-globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
-const { fileSendRows, giveFile, givenFileDetail, offersFiles, takesFiles } = await import('../../dist/app/features/chat/file-in.js');
+globalThis.window = { innerWidth: 1280 };
+const messageBox = new FakeElement('textarea');
+globalThis.document = { getElementById: id => id === 'message-input' ? messageBox : null, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment') };
+const { FileTray } = await import('../../dist/app/features/chat/file-tray.js');
+const { addFiles, fileTray, givenFileCard, givenFileDetail, offersFiles, pickFiles, takesFiles, wordlessNote } = await import('../../dist/app/features/chat/file-in.js');
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const { streamEvent } = await import('../../dist/app/features/chat/stream-event.js');
 const text = (node) => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -51,7 +56,10 @@ function stand(overrides = {}) {
     return {
         asked,
         takes: chatId => chatId === 'main',
-        give: (chatId, file) => asked.push(['give', chatId, file.name]),
+        limit: 10,
+        give: (chatId, file) => { asked.push(['give', chatId, file.name]); return `send-${asked.length}`; },
+        takeBack: () => undefined,
+        placed: () => undefined,
         sends: () => [],
         retry: id => asked.push(['retry', id]),
         dismiss: id => asked.push(['dismiss', id]),
@@ -63,13 +71,14 @@ function stand(overrides = {}) {
     };
 }
 /** An app context with `inbox`, recording what it was asked to show. */
-function context(inbox, mode = 'live') {
+function context(inbox, mode = 'live', tray = undefined) {
     const shown = { toasts: [], confirms: [], went: [] };
     return {
         shown,
         state: { mode },
-        ui: { chatId: 'main' },
+        ui: { chatId: 'main', draft: '' },
         inbox,
+        tray,
         toast: (message, error) => shown.toasts.push([message, error === true]),
         navigate: (...to) => shown.went.push(to),
         render: () => undefined,
@@ -89,59 +98,157 @@ test('only a live install offers a file, and only in the main chat', () => {
     assert.equal(takesFiles(context(inbox, 'scripted'), 'main'), false);
     assert.equal(takesFiles(context(undefined), 'main'), false);
 });
-test('a picked file is given in the chat it was picked in, whatever chat is open by then', () => {
-    const inbox = stand();
-    const ctx = context(inbox);
-    giveFile(ctx);
+/** An app whose files go through a tray, over `inbox`: what the tray needs, as `needs` says, is changed as the test goes. */
+function trayed(inbox = stand(), needs = {}) {
+    const state = { connected: true, working: false, ...needs };
+    const tray = new FileTray({ inbox, connected: () => state.connected, working: () => state.working, draft: () => ctx.ui.draft.trim(), deliver: (chatId, words) => { inbox.asked.push(['message', chatId, words]); return true; }, changed() { }, stopped() { } });
+    const ctx = context(inbox, 'live', tray);
+    return { ctx, tray, inbox, state };
+}
+const all = (node, tag) => {
+    const found = [];
+    find(node, element => {
+        if (element.tagName === tag)
+            found.push(element);
+        return false;
+    });
+    return found;
+};
+const words = node => node === undefined ? '' : text(node).trim();
+/** The cards drawn, and the note under them. */
+const drawn = ctx => {
+    const parts = fileTray(ctx);
+    const list = parts.find(part => part.attributes.get('id') === 'composer-files');
+    const note = parts.find(part => part.attributes.get('id') === 'file-tray-note');
+    return { list, note, cards: list === undefined ? [] : all(list, 'li'), presses: note === undefined ? [] : all(note, 'button').map(text) };
+};
+test('picked files are put beside the message of the chat they were picked in, several at once, and none is sent', () => {
+    const { ctx, tray, inbox } = trayed();
+    pickFiles(ctx);
     const input = made.at(-1);
-    assert.equal(input.tagName, 'input');
-    assert.equal(input.attributes.get('type'), 'file');
+    assert.deepEqual([input.tagName, input.attributes.get('type'), input.attributes.has('multiple'), input.clicked], ['input', 'file', true, 1]);
     assert.equal(input.attributes.has('accept'), false, 'any kind of file');
-    assert.equal(input.clicked, 1);
     ctx.ui.chatId = 'chat-1';
     input.fire('change');
-    assert.deepEqual(inbox.asked, [], 'nothing picked, nothing given');
-    input.files = [new File(['x'], 'notes.txt')];
+    assert.deepEqual([tray.staged('main'), messageBox.focused], [[], 0], 'nothing picked, nothing done');
+    input.files = [new File(['x'], 'notes.txt'), new File(['y'], 'more.txt')];
     input.fire('change');
-    assert.deepEqual(inbox.asked, [['give', 'main', 'notes.txt']]);
-    const before = made.length;
-    giveFile(context(undefined));
-    assert.equal(made.length, before, 'no inbox, no picker');
+    assert.deepEqual([tray.staged('main').map(file => file.name), messageBox.focused], [['notes.txt', 'more.txt'], 1]);
+    // On a phone, the message box would bring its keyboard up over the page.
+    window.innerWidth = 390;
+    addFiles(ctx, 'main', [new File(['z'], 'third.txt')]);
+    window.innerWidth = 1280;
+    assert.deepEqual([tray.staged('main').length, messageBox.focused, inbox.asked, ctx.shown.toasts], [3, 1, [], []]);
+    assert.doesNotThrow(() => addFiles(context(undefined), 'main', [new File(['x'], 'a.txt')]));
 });
-test('each send\'s row says how it goes, shows the name inert, and offers only what can work', async () => {
-    const name = '‮gpj.exe';
+test('twenty files at a time, one too large said at once, and none added to a message on its way', () => {
+    const { ctx, tray } = trayed(stand({ sends: () => [] }), { connected: false });
+    addFiles(ctx, 'main', Array.from({ length: 21 }, (_, at) => new File(['x'], `${at}.txt`)));
+    assert.equal(tray.staged('main').length, 20);
+    assert.deepEqual(ctx.shown.toasts.splice(0), [['Choose up to 20 files at a time. Only the first 20 are here.', true]]);
+    addFiles(ctx, 'main', [new File(['12345678901'], 'big.txt')]);
+    assert.match(ctx.shown.toasts.splice(0)[0][0], /^A file is larger than Hatchling takes/u);
+    addFiles(ctx, 'main', [new File(['12345678901'], 'big.txt'), new File(['12345678901'], 'big2.txt')]);
+    assert.match(ctx.shown.toasts.splice(0)[0][0], /^2 files are larger/u);
+    tray.send('main', '');
+    addFiles(ctx, 'main', [new File(['x'], 'late.txt')]);
+    assert.deepEqual(ctx.shown.toasts, [['Your message is on its way. Add more files once it has gone.', true]]);
+});
+test('each file is a card: its name inert, its size, how it goes, and taking it away while that can be done', async () => {
     const sends = [
-        { id: 's1', chatId: 'main', name, bytes: 2048, state: 'waiting' },
+        { id: 's1', chatId: 'main', name: '‮gpj.exe', bytes: 2048, state: 'waiting' },
         { id: 's2', chatId: 'main', name: 'b.txt', bytes: 1, state: 'sending', sent: 3, parts: 12 },
         { id: 's3', chatId: 'main', name: 'c.txt', bytes: 5, state: 'refused', detail: 'It didn’t arrive whole. Nothing was put.', retry: true },
-        { id: 's4', chatId: 'main', name: 'd.txt', bytes: 5, state: 'refused', detail: 'This file is larger than Hatchling takes: 8 MB at most.', retry: false },
+        { id: 's4', chatId: 'main', name: 'd.txt', bytes: 5, state: 'sending', sent: 2, parts: 2 },
         { id: 's5', chatId: 'main', name: 'e.txt', bytes: 5, state: 'unknown', detail: 'Not confirmed.' },
-        { id: 's6', chatId: 'main', name: 'f.txt', bytes: 5, state: 'sending', sent: 2, parts: 2 },
     ];
-    const inbox = stand({ sends: () => sends });
-    const ctx = context(inbox);
-    const [waiting, sending, again, never, unknown, ending] = fileSendRows(ctx);
-    assert.match(text(ending), /Waiting for the agent’s computer to take it/u, 'every part in, the put may wait its turn');
-    assert.match(text(waiting), /Waiting its turn to go to Hatchling/u);
+    const { ctx, tray, inbox } = trayed(stand({ sends: () => sends }));
+    tray.add('main', [new File(['abc'], '<b>new.txt')]);
+    const { list, cards } = drawn(ctx);
+    assert.deepEqual([list.attributes.get('aria-label'), list.attributes.has('tabindex')], ['Files with your message', true], 'the keyboard can be put on it');
+    const [waiting, sending, again, ending, unknown, fresh] = cards;
     assert.ok(find(waiting, element => element.tagName === 'bdi'), 'the name is isolated');
-    assert.match(text(waiting), /⟨U\+202E⟩/u, 'a hidden character is shown');
-    assert.equal(buttonNamed(waiting, 'Dismiss'), undefined, 'a send at work isn\'t dismissed');
-    const count = find(sending, element => element.attributes.get('class') === 'given-file-count');
-    assert.deepEqual([text(count), count.attributes.get('aria-hidden')], ['3 of 12 parts', 'true']);
-    assert.match(text(sending), /Giving it to Hatchling/u);
-    assert.match(text(again), /Not given\. It didn’t arrive whole/u);
-    buttonNamed(again, 'Try again').fire('click');
-    buttonNamed(again, 'Dismiss').fire('click');
-    assert.equal(buttonNamed(never, 'Try again'), undefined, 'trying again can\'t work');
+    assert.match(text(waiting), /⟨U\+202E⟩gpj\.exe.*2 KB · Waiting its turn/u, 'a hidden character is shown');
+    const progress = find(sending, element => element.tagName === 'progress');
+    assert.deepEqual(['max', 'value', 'aria-label'].map(name => String(progress.attributes.get(name))), ['12', '3', 'b.txt, given so far']);
+    assert.match(text(again), /5 bytes · Not given\. It didn’t arrive whole/u);
+    assert.match(text(ending), /Waiting for the agent’s computer to take it/u, 'every part in, the put may wait its turn');
+    assert.match(text(fresh), /<b>new\.txt3 bytes$/u, 'the name is text, and nothing is said of it before it goes');
+    assert.deepEqual(cards.map(card => find(card, element => element.attributes.get('aria-label')?.startsWith('Take away')) !== undefined), [false, false, true, false, true, true]);
+    assert.deepEqual(cards.map(card => card.attributes.get('class').includes('failed')), [false, false, true, false, true, false]);
+    const remove = buttonNamed(fresh, 'Take away <b>new.txt');
+    assert.equal(remove.dataset.focusNext, 'composer-files composer main', 'the keyboard never lands on Send or in the message');
+    remove.fire('click');
+    assert.equal(tray.staged('main').length, 0);
+    buttonNamed(again, 'Take away c.txt').fire('click');
+    assert.deepEqual(inbox.asked.at(-1), ['dismiss', 's3']);
+    inbox.asked.length = 0;
     buttonNamed(unknown, 'Check status').fire('click');
-    assert.deepEqual(inbox.asked, [['retry', 's3'], ['dismiss', 's3'], ['refresh']]);
-    assert.deepEqual(ctx.shown.went, [], 'the list was shown before it was read again');
+    assert.deepEqual([inbox.asked, ctx.shown.went], [[['refresh']], []], 'the list was shown before it was read again');
     await flush();
     assert.deepEqual(ctx.shown.went, [['library', 'inbox']]);
-    assert.match(text(unknown), /Not confirmed\./u);
-    assert.deepEqual(fileSendRows(context(undefined)), []);
+    assert.deepEqual([fileTray(context(undefined)), drawn(trayed().ctx)], [[], { list: undefined, note: undefined, cards: [], presses: [] }]);
 });
-test('beside the chat\'s notice: the owner\'s name, inert, and Remove behind a confirm', async () => {
+test('the note under the cards says where the files and the message are, and what can be done', () => {
+    let sends = [];
+    const placed = new Map(), given = new Map();
+    const inbox = stand({ sends: () => sends, placed: id => placed.get(id), given: id => given.get(id), give: (chatId, file) => { sends = [...sends, { id: file.name, chatId, name: file.name, bytes: file.size, state: 'waiting' }]; return file.name; } });
+    const { ctx, tray, state } = trayed(inbox, { connected: false, working: true });
+    const said = () => words(find(drawn(ctx).note, element => element.tagName === 'p'));
+    tray.add('main', [new File(['a'], 'a.txt'), new File(['b'], 'b.txt')]);
+    assert.equal(drawn(ctx).note, undefined, 'nothing to say before Send');
+    ctx.ui.draft = 'Read these';
+    tray.send('main', 'Read these');
+    assert.equal(said(), 'Not connected. Your files and message go once the connection is back.');
+    state.connected = true;
+    tray.step();
+    assert.deepEqual([said(), drawn(ctx).presses], ['Giving Hatchling your files. Your message goes after.', ['Don’t send yet']]);
+    // Both in, each holding a secret.
+    sends = [];
+    for (const [at, name] of ['a.txt', 'b.txt'].entries()) {
+        placed.set(name, `file-${at}`);
+        given.set(`file-${at}`, { name: `\u202e${name}`, placedAs: `000${at + 1}-${name}`, bytes: 1, holdsSecret: true, removed: false });
+    }
+    tray.step();
+    assert.match(said(), /⟨U\+202E⟩a\.txt, ⟨U\+202E⟩b\.txt each hold a secret Hatchling keeps, or couldn’t be checked\. Your message hasn’t been sent/u);
+    assert.deepEqual(drawn(ctx).presses, ['Remove 0001-a.txt', 'Remove 0002-b.txt', 'Send anyway', 'Don’t send yet']);
+    buttonNamed(drawn(ctx).note, 'Remove 0001-a.txt').fire('click');
+    assert.equal(ctx.shown.confirms[0].title, 'Remove 0001-a.txt from the agent’s inbox?');
+    given.set('file-0', { ...given.get('file-0'), removed: true });
+    assert.match(said(), /b\.txt holds a secret/u);
+    assert.deepEqual(drawn(ctx).presses, ['Remove the file', 'Send anyway', 'Don’t send yet']);
+    assert.equal(buttonNamed(drawn(ctx).note, 'Send anyway').dataset.focusNext, 'composer main');
+    buttonNamed(drawn(ctx).note, 'Send anyway').fire('click');
+    assert.match(said(), /^Your files are in\. Your message waits until Hatchling has finished.*Sent now, it isn’t told until the message after\.$/u);
+    assert.deepEqual(drawn(ctx).presses, ['Send now', 'Don’t send yet']);
+    assert.ok(!inbox.asked.some(([what]) => what === 'message'));
+    buttonNamed(drawn(ctx).note, 'Send now').fire('click');
+    assert.deepEqual([inbox.asked.at(-1), drawn(ctx).note], [['message', 'main', 'Read these'], undefined]);
+});
+test('a message held back or stopped says why, and what Send does then', () => {
+    let sends = [];
+    const inbox = stand({ sends: () => sends, give: (chatId, file) => { sends = [{ id: 's1', chatId, name: file.name, bytes: 1, state: 'refused', detail: 'Full.', retry: true }]; return 's1'; } });
+    const { ctx, tray } = trayed(inbox);
+    const note = () => words(drawn(ctx).note);
+    ctx.ui.draft = 'Read it';
+    tray.add('main', [new File(['a'], 'a.txt')]);
+    tray.send('main', 'Read it');
+    assert.equal(note(), 'Your message hasn’t been sent. Send tries again, or take a file away to go on without it.');
+    ctx.ui.draft = '';
+    assert.equal(note(), 'Send tries again, or take a file away to go on without it.');
+    sends = [{ ...sends[0], retry: false }];
+    assert.equal(note(), '');
+    ctx.ui.draft = 'Read it';
+    assert.equal(note(), 'Your message hasn’t been sent. Send it to go on without what’s marked here.');
+    const other = trayed(stand(), { connected: false });
+    other.tray.add('main', [new File(['a'], 'a.txt')]);
+    other.tray.send('main', '');
+    assert.equal(words(find(drawn(other.ctx).note, element => element.tagName === 'p')), 'Not connected. Your file goes once the connection is back.');
+    buttonNamed(drawn(other.ctx).note, 'Don’t send yet').fire('click');
+    assert.deepEqual([drawn(other.ctx).note, drawn(other.ctx).cards.length], [undefined, 1]);
+    assert.deepEqual([1, 2].map(wordlessNote), ['Say what you’d like done with it. Without a message, Hatchling is told of the file with your next one.', 'Say what you’d like done with them. Without a message, Hatchling is told of the files with your next one.']);
+});
+test('a file given is a card in the chat: the owner\'s name, inert, and Remove behind a confirm', async () => {
     const files = {
         'file-1': { name: '‮txt.exe <b>', placedAs: '0003-txt.exe_b', bytes: 3, holdsSecret: true, removed: false },
         'file-2': { name: 'gone.txt', placedAs: '0004-gone.txt', bytes: 3, holdsSecret: false, removed: true },
@@ -149,11 +256,12 @@ test('beside the chat\'s notice: the owner\'s name, inert, and Remove behind a c
     };
     const inbox = stand({ given: id => files[id] });
     const ctx = context(inbox);
-    const notice = givenFileDetail(ctx, { id: 'file-1', kind: 'notice', text: 'You gave Hatchling a file.' });
-    assert.match(text(notice), /^Your name for it: /u);
-    assert.ok(find(notice, element => element.tagName === 'bdi'));
-    assert.match(text(notice), /⟨U\+202E⟩txt\.exe <b>/u, 'the name is text, its hidden character shown');
-    buttonNamed(notice, 'Remove').fire('click');
+    const card = givenFileCard(ctx, { id: 'file-1', kind: 'notice', text: 'You gave Hatchling a file.' });
+    assert.equal(card.attributes.get('aria-label'), 'You gave Hatchling ⟨U+202E⟩txt.exe <b>');
+    assert.ok(find(card, element => element.tagName === 'bdi'));
+    assert.match(text(card), /⟨U\+202E⟩txt\.exe <b>.*3 bytes.*In the agent’s inbox as 0003-txt\.exe_b/u, 'the name is text, its hidden character shown');
+    assert.equal(find(card, element => ['img', 'a'].includes(element.tagName)), undefined, 'no picture of what\'s in it, and no link');
+    buttonNamed(card, 'Remove').fire('click');
     const [asked] = ctx.shown.confirms;
     assert.equal(asked.title, 'Remove 0003-txt.exe_b from the agent’s inbox?');
     assert.match(asked.description, /already read or copied.*This can’t be undone\.$/u);
@@ -163,13 +271,15 @@ test('beside the chat\'s notice: the owner\'s name, inert, and Remove behind a c
     await flush();
     assert.deepEqual(inbox.asked, [['remove', '0003-txt.exe_b']]);
     assert.deepEqual(ctx.shown.toasts, [['Removed from the agent’s inbox.', false]]);
-    const warning = givenFileDetail(ctx, { id: 'file-1:secret', kind: 'error', text: 'This file holds a secret…' });
-    assert.ok(buttonNamed(warning, 'Remove it now'));
-    assert.doesNotMatch(text(warning), /Your name for it/u);
-    assert.equal(text(givenFileDetail(ctx, { id: 'file-2', kind: 'notice', text: '' })), 'Removed from the agent’s inbox since.');
+    const secret = { id: 'file-1:secret', kind: 'error', text: 'This file holds a secret…' };
+    assert.equal(text(givenFileDetail(ctx, secret)), 'Remove it now');
+    assert.equal(givenFileCard(ctx, secret), null, 'the warning stays a warning');
+    assert.match(text(givenFileCard(ctx, { id: 'file-2', kind: 'notice', text: '' })), /Removed from the agent’s inbox since\.$/u);
+    assert.equal(text(givenFileDetail(ctx, { id: 'file-2:secret', kind: 'error', text: '' })), 'Removed from the agent’s inbox since.');
     // A name the inbox never gives: the owner's name shown, nothing offered to remove.
-    const odd = givenFileDetail(ctx, { id: 'file-3', kind: 'notice', text: '' });
-    assert.equal(text(odd), 'Your name for it: odd.txt');
+    const odd = givenFileCard(ctx, { id: 'file-3', kind: 'notice', text: '' });
+    assert.match(text(odd), /odd\.txt/u);
+    assert.doesNotMatch(text(odd), /\.\.\/odd/u);
     assert.equal(buttonNamed(odd, 'Remove'), undefined);
     assert.equal(givenFileDetail(ctx, { id: 'file-3:secret', kind: 'error', text: '' }), null);
     for (const message of [
@@ -178,8 +288,9 @@ test('beside the chat\'s notice: the owner\'s name, inert, and Remove behind a c
         { id: 'file-1', kind: 'error', text: '' },
         { id: 'file-1', kind: 'text', role: 'agent', text: '' },
     ])
-        assert.equal(givenFileDetail(ctx, message), null, JSON.stringify(message));
-    assert.equal(givenFileDetail(context(undefined), { id: 'file-1', kind: 'notice', text: '' }), null);
+        assert.deepEqual([givenFileCard(ctx, message), givenFileDetail(ctx, message)], [null, null], JSON.stringify(message));
+    assert.equal(givenFileCard(context(undefined), { id: 'file-1', kind: 'notice', text: '' }), null);
+    assert.equal(givenFileDetail(context(undefined), secret), null);
 });
 const FILES = [{ name: '0001-a.txt', bytes: 3 }, { name: '../bad', bytes: 1 }, { name: '0002-b.exe', bytes: 2048 }];
 /** The Library's view of the inbox in `state`: its parts, what it was asked, and the app's context. */

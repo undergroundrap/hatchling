@@ -59,6 +59,9 @@ import { renderIdeas } from '../features/ideas/ideas.js';
 import { renderFeed } from '../features/feed/feed.js';
 import { renderMemory } from '../features/memory/memory.js';
 import { hasUnsavedNotes } from '../features/memory/note.js';
+import type { FileTray } from '../features/chat/file-tray.js';
+import { trayFor } from '../features/chat/file-in.js';
+import { guardDrops } from '../features/chat/file-drop.js';
 import { renderSchedule, renderNotifications } from '../features/schedule/schedule.js';
 import { renderBrowser } from '../features/browser/browser.js';
 import { openSearch } from '../features/search/search.js';
@@ -69,6 +72,7 @@ const routeTitles: Readonly<Record<Route, string>> = { chat: 'Chat', search: 'Se
 export class App implements AppContext {
     readonly ui: UiState = { sideChatsOpen: true, connectorChatsOpen: true, fileImports: new Map(), preparingChats: new Set(), navigationWidth: 240, route: 'chat', chatId: 'reference', libraryFilter: 'all', search: '', navSearch: '', draft: '', navOpen: window.innerWidth > 800, pageNavOpen: false, lastMotionRoute: null, contextOpen: window.innerWidth > 1100, contextTab: 'identity', contextScroll: new Map(), recentChatIds: ['reference', 'chat-0', 'main', 'chat-1', 'chat-2', 'chat-3'], libraryLayout: 'grid', librarySort: 'opened', selectionMode: false, selectedArtifacts: new Set<string>(), goalFilter: 'active', goalExamples: false, ideaExamples: false, feedPromptOpen: false, systemSort: 'asc', ideaFilter: 'suggested', memoryFilter: 'profile', keptFilter: 'all', scheduleFilter: 'all', showArchived: false, attachmentNames: [], systemFolder: '', systemExpanded: new Set<string>(), systemSelected: '', publicationId: '' };
     readonly delivery: ChatDelivery;
+    readonly tray: FileTray | undefined;
     readonly contentLoading: ContentLoading;
     readonly approvals: ApprovalReview;
     readonly dialogs: DialogManager;
@@ -163,6 +167,7 @@ export class App implements AppContext {
         this.contentLoading = new ContentLoading(this.render);
         this.delivery = new ChatDelivery(adapter, this.render, undefined, this.frame.soon);
         this.approvals = new ApprovalReview(adapter.taskApprovals, this.render, undefined, this.frame.soon);
+        this.tray = adapter.inbox === undefined ? undefined : trayFor(this, adapter.inbox, chatId => this.drafts.read(chatId).text, this.frame.soon);
         for (const draft of this.delivery.savedDrafts())
             this.drafts.save(draft.chatId, draft.text, draft.attachments);
         const recovered = this.drafts.read(this.ui.chatId);
@@ -170,7 +175,14 @@ export class App implements AppContext {
         this.ui.attachmentNames = [...recovered.attachments];
         this.disposeTooltips = installTooltips();
         this.disposeMenus = installFloatingMenus();
-        this.unsubscribe = adapter.subscribe(this.frame.soon);
+        const stopHearing = adapter.subscribe(this.frame.soon);
+        const step = (): void => this.tray?.step();
+        const stopSteps = [adapter.subscribe(step), this.delivery.subscribe(step), guardDrops(window)];
+        this.unsubscribe = () => {
+            stopHearing();
+            for (const stop of stopSteps)
+                stop();
+        };
         window.addEventListener('beforeunload', this.beforeUnload);
         window.addEventListener('online', this.networkChanged);
         window.addEventListener('offline', this.networkChanged);
@@ -745,7 +757,7 @@ export class App implements AppContext {
     }
     private networkChanged = (): void => { this.delivery.setBrowserOffline(!navigator.onLine); };
     private beforeUnload = (event: BeforeUnloadEvent): void => {
-        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || hasUnsavedNotes(this)) {
+        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || hasUnsavedNotes(this)) {
             event.preventDefault();
             event.returnValue = '';
         }
