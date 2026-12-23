@@ -395,10 +395,11 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     more.offsetHeight = 30;
     // With the room around them: what's among the words was left 2 px behind it, counted without.
     foot.offsetHeight = 100;
+    Object.assign(root, { offsetWidth: 552, clientWidth: 542 });
     const over = {};
     root.style.setProperty = (name, value) => { over[name] = value; };
     look();
-    assert.deepEqual([goes(), root.names.has('is-tight'), over], [[true, true, true], false, { '--approval-over': '100px' }]);
+    assert.deepEqual([goes(), root.names.has('is-tight'), over], [[true, true, true], false, { '--approval-over': '100px', '--approval-bar': '10px' }]);
     more.focus();
     press(more);
     assert.equal(root.scrollTop, 168, 'as much as can be seen above the answers, but a line');
@@ -431,7 +432,8 @@ test('an approval\'s answers are its last part, stuck to the dock\'s foot, which
     look();
     assert.deepEqual([goes(), root.names.has('is-tight')], [[false, false, false], false]);
     const css = readFileSync(new URL('../../src/styles/approvals.css', import.meta.url), 'utf8');
-    assert.match(css, /\.task-approval-foot \{[^}]*position: sticky; bottom: 0;/u);
+    assert.match(css, /\.task-approval-foot \{[^}]*position: sticky; bottom: 1px;[^}]*margin: 0 [^;]* calc\(-1 \* var\(--approval-pad\)\) [^;]*; padding: 0 [^;]* var\(--approval-pad\) /u, 'as far from the dock\'s end whether the card fits or not');
+    assert.doesNotMatch(css, /\.has-(?:room|more) \{[^}]*(?:margin|padding)/u);
     assert.match(css, /\.task-approval-foot:not\(\.has-more\) > \.task-approval-more \{ visibility: hidden; \}/u);
     assert.match(css, /\.is-tight \.task-approval-card::after \{ content: ''; display: block; height: calc\(32px/u);
     assert.match(css, /\.composer-area:has\(> \.task-approval-dock\) \{[^}]*flex-shrink: 1; min-height: 0;/u);

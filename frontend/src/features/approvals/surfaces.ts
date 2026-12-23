@@ -135,6 +135,8 @@ function keepAnswersInSight(dock: HTMLElement, card: HTMLElement, foot: HTMLElem
         dock.classList.toggle('is-tight', dock.scrollHeight > dock.clientHeight + 4 && dock.clientHeight - height() - MORE < ROOM);
         // What the keyboard goes to among the words isn't left behind it.
         dock.style.setProperty('--approval-over', `${over()}px`);
+        // A scroll bar that takes room takes it from beside the words, not from them: they'd be set anew, and the answers move.
+        dock.style.setProperty('--approval-bar', `${dock.offsetWidth - dock.clientWidth}px`);
     };
     dock.addEventListener('scroll', look, { passive: true });
     // What Tab goes to behind the answers comes out over them: a browser can take it for in sight, as it's in the dock.
