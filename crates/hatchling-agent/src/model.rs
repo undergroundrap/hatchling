@@ -235,7 +235,7 @@ impl Cell<Ready> {
         seat: (&crate::seat::Check, &serde_json::Value),
         provider: ProviderConfig,
         max_steps: u32,
-    ) -> Result<crate::seat::Ending, Error> {
+    ) -> Result<crate::seat::Ran, Error> {
         let snapshot = packet.snapshot().map_err(|error| Error::InvalidConfig {
             key: hatchling_core::seat::ENV_RECORDS,
             reason: error.to_string(),

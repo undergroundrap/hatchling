@@ -26,6 +26,7 @@
 //!   sources the broker can authenticate.
 //! - [`background`]: the clock that wakes Hatchling's own background
 //!   loops (WO-054): catch up once, chat first, the pause, and off.
+//! - [`spent`]: what was spent of a bound a day has (#798).
 //!
 //! Follow-ups are one-shot schedules a run asks for, bounded by
 //! [`MAX_FOLLOWUP_DEPTH`] and by the run's own grants
@@ -42,6 +43,7 @@ pub mod dispatcher;
 pub mod hook;
 pub mod schedule;
 pub mod short_memory;
+pub mod spent;
 
 pub use cron::{CronError, CronExpr};
 pub use dispatcher::{

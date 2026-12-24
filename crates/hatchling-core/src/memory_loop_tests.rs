@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::seat::Record;
+use crate::seat::{Finish, Origin, Record};
 
 fn record(handle: &str, origin: Origin, text: &str) -> Record {
     Record {
@@ -252,8 +252,8 @@ fn the_seats_reasons_and_the_claims_are_said_together() {
         bare(check(&output, &snapshot()).unwrap_err().0),
         [
             "claim 0: message:c9/1-owner isn't among the records you were given",
-            "claim 1: message:c1/4-owner doesn't say what's quoted from it",
             "claim 0: memory:user/m9 isn't among the records you were given",
+            "claim 1: message:c1/4-owner doesn't say what's quoted from it",
             "claim 1: its words are empty",
         ]
     );
@@ -264,6 +264,193 @@ fn the_seats_reasons_and_the_claims_are_said_together() {
         check(&output, &snapshot()).unwrap_err().0.len(),
         seat::MAX_REASONS
     );
+}
+
+/// #792: a claim of the wrong shape is let go by its rule, and the good
+/// ones go on; one that names a record it wasn't given refuses them all,
+/// also when it doesn't read as a claim.
+#[test]
+fn a_slip_costs_its_claim_and_an_invented_target_costs_them_all() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let with = |bad: &serde_json::Value| json!({"claims": [bad, good]}).to_string();
+    let cites = json!([owner_quote()]);
+    for (bad, rule) in [
+        (
+            json!({"claim": "merge", "memories": ["memory:user/m1"], "keep": "memory:user/m1", "cites": cites}),
+            Rule::MergeShape,
+        ),
+        (
+            json!({"claim": "correct", "memory": "message:c1/4-owner", "words": "w", "cites": cites}),
+            Rule::TargetsMemories,
+        ),
+        (
+            json!({"claim": "check", "memory": "memory:user/m3", "why": " ", "cites": cites}),
+            Rule::WordsFit,
+        ),
+        (
+            json!({"claim": "remove", "memory": "memory:user/m3", "cites": cites}),
+            Rule::Shape,
+        ),
+    ] {
+        let checked = check(&with(&bad), &snapshot()).unwrap();
+        assert_eq!(checked.grounded.len(), 1, "{bad}");
+        assert_eq!(
+            checked.dropped,
+            [seat::Broke::named([rule.name()])],
+            "{bad}"
+        );
+    }
+    for bad in [
+        // A merge that's too short, too: the invented one still counts.
+        json!({"claim": "merge", "memories": ["memory:user/m9"], "keep": "memory:user/m9", "cites": cites}),
+        json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": "memory:user/m9", "cites": cites}),
+        json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m1", "m2"], "keep": "memory:user/m1", "cites": cites}),
+        json!({"claim": "correct", "memory": "memory:user/m9", "words": "", "cites": cites}),
+        // Not claims as they're written.
+        json!({"claim": "remove", "memory": "memory:user/m9", "cites": cites}),
+        json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m9"], "cites": cites}),
+        json!({"claim": "merge", "memories": [], "keep": "memory:user/m9", "words": "w", "cites": cites}),
+    ] {
+        let Refused(reasons) = check(&with(&bad), &snapshot()).unwrap_err();
+        assert!(
+            reasons
+                .first()
+                .is_some_and(|reason| reason.starts_with("targets_memories: claim 0: ")),
+            "{bad}: {reasons:?}"
+        );
+    }
+}
+
+/// #792: a target in a shape no name is read from refuses them all too.
+#[test]
+fn a_misshapen_target_refuses_everything() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let cites = json!([owner_quote()]);
+    for (field, bad) in [
+        (
+            "memory",
+            json!({"claim": "correct", "memory": {"id": "memory:user/m9"}, "words": "w", "cites": cites}),
+        ),
+        (
+            "memory",
+            json!({"claim": "check", "memory": null, "why": "w", "cites": cites}),
+        ),
+        (
+            "memories",
+            json!({"claim": "merge", "memories": [{"handle": "memory:user/m9"}], "keep": "memory:user/m1", "cites": cites}),
+        ),
+        (
+            "memories",
+            json!({"claim": "merge", "memories": {"0": "memory:user/m9"}, "keep": "memory:user/m1", "cites": cites}),
+        ),
+        (
+            "keep",
+            json!({"claim": "merge", "memories": ["memory:user/m1", "memory:user/m2"], "keep": [["memory:user/m9"]], "cites": cites}),
+        ),
+    ] {
+        let output = json!({"claims": [good, bad]}).to_string();
+        let Refused(reasons) = check(&output, &snapshot()).unwrap_err();
+        let want = format!("schema: claim 1: {field} isn't in its shape");
+        assert!(
+            reasons.first().is_some_and(|why| why.starts_with(&want)),
+            "{bad}: {reasons:?}"
+        );
+    }
+}
+
+/// #852: a claim let go contests what stands beside it, unless it's plainly
+/// a keep: one that says so and names no memory.
+#[test]
+fn a_claim_let_go_contests_unless_its_plainly_a_keep() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let cites = json!([owner_quote()]);
+    for (bad, contests) in [
+        (
+            json!({"claim": "correct", "memory": "memory:user/m1", "words": "", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "correct", "memory": "memory:user/m1", "words": "w", "sure": true, "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "correction", "memory": "memory:user/m1", "words": "w", "cites": cites}),
+            true,
+        ),
+        (json!({"words": "w", "kind": "owner", "cites": cites}), true),
+        (
+            json!({"claim": "keep", "memory": "memory:user/m1", "words": "w", "kind": "owner", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "keep", "words": "", "kind": "owner", "cites": cites}),
+            false,
+        ),
+        (
+            json!({"claim": "keep", "words": "w", "kind": "pet", "cites": cites}),
+            false,
+        ),
+    ] {
+        let output = json!({"claims": [good, bad]}).to_string();
+        let checked = check(&output, &snapshot()).unwrap();
+        assert_eq!(checked.dropped.len(), 1, "{bad}");
+        assert_eq!(!checked.contested.handles.is_empty(), contests, "{bad}");
+        assert!(!checked.contested.unsaid);
+    }
+}
+
+/// #852: a correction let go that cites no message of the owner's may be
+/// about any of them. A merge or a check says nothing that's now so, unless
+/// it gives words of its own.
+#[test]
+fn a_correction_let_go_that_cites_no_message_may_be_about_any() {
+    let good = json!({"claim": "keep", "words": "The owner moved to Leeds.", "kind": "owner", "cites": [owner_quote()]});
+    let cites = json!([{"handle": "memory:user/m1"}]);
+    for (bad, any) in [
+        (
+            json!({"claim": "correct", "memory": "memory:user/m1", "words": "", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "fix", "memory": "memory:user/m1", "words": "w", "cites": cites}),
+            true,
+        ),
+        (
+            json!({"claim": "merge", "memories": ["memory:user/m1"], "keep": "memory:user/m1", "cites": cites}),
+            false,
+        ),
+        (
+            json!({"claim": "check", "memory": "memory:user/m1", "why": "", "cites": cites}),
+            false,
+        ),
+        // One that cites nothing at all says nothing of what it's about.
+        (
+            json!({"claim": "check", "memory": "memory:user/m1", "why": "w", "cites": []}),
+            true,
+        ),
+        (
+            json!({"claim": "check", "memory": "memory:user/m1", "why": "w", "words": "w", "cites": cites}),
+            true,
+        ),
+    ] {
+        let output = json!({"claims": [good, bad]}).to_string();
+        let checked = check(&output, &snapshot()).unwrap();
+        assert_eq!(checked.dropped.len(), 1, "{bad}");
+        assert_eq!(checked.contested.unsaid, any, "{bad}");
+    }
+}
+
+/// #792: the seat is told what a slip costs, and what an invention does.
+#[test]
+fn the_assignment_says_what_a_mistake_costs() {
+    let said = assignment();
+    assert!(said.contains("A mistake in one claim drops only that claim when others are good, but a handle you weren't given, a quote its record doesn't say, or a handle where its shape doesn't have it, refuses them all."));
+    assert!(
+        Rule::QuoteVerbatim
+            .said()
+            .contains("Only spacing, and curly or plain quotes and dashes, may differ.")
+    );
+    assert!(said.contains("many in one call"));
 }
 
 #[test]
@@ -423,23 +610,23 @@ fn every_rule_a_check_holds_is_one_the_assignment_says() {
         "keep": "memory:user/m1", "cites": [{"handle": "memory:user/m1"}]}))
         .unwrap();
     assert_eq!(
-        merge.shape(&snapshot()).map_err(|(rule, _)| rule),
-        Err(Rule::MergeShape)
+        merge.shaped(&snapshot()).map_err(|fault| fault.rule),
+        Err(Rule::MergeShape.name())
     );
     let correct: LoopClaim =
         serde_json::from_value(json!({"claim": "correct", "memory": "message:c1/4-owner",
         "words": "x", "cites": []}))
         .unwrap();
     assert_eq!(
-        correct.shape(&snapshot()).map_err(|(rule, _)| rule),
-        Err(Rule::TargetsMemories)
+        correct.shaped(&snapshot()).map_err(|fault| fault.rule),
+        Err(Rule::TargetsMemories.name())
     );
     let keep: LoopClaim =
         serde_json::from_value(json!({"claim": "keep", "words": "", "kind": "owner", "cites": []}))
             .unwrap();
     assert_eq!(
-        keep.shape(&snapshot()).map_err(|(rule, _)| rule),
-        Err(Rule::WordsFit)
+        keep.shaped(&snapshot()).map_err(|fault| fault.rule),
+        Err(Rule::WordsFit.name())
     );
     // Every rule is said once, in its order.
     let rules = said.split("The rules").nth(1).unwrap_or_default();

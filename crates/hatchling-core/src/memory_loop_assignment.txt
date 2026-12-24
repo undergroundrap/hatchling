@@ -1,6 +1,6 @@
-Reconcile the owner's memory with what they've said since it was last read. List your records with seat_records and read each one you need with seat_read. Then call finish once.
+Reconcile the owner's memory with what they've said since it was last read. List your records with seat_records, then read all those you need with seat_read, many in one call. Then call finish once.
 
-Each claim cites the records it came from: {"handle": "...", "quote": "..."}, the quote in the record's own words, exactly as it holds them. The claims:
+Each claim cites the records it came from: {"handle": "...", "quote": "..."}, the quote in the record's own words. The claims:
 
 - {"claim": "merge", "memories": [two to eight memory handles that say the same thing], "keep": "the one whose words stay", "cites": [...]}
 - {"claim": "correct", "memory": "a memory handle", "words": "what's true now", "cites": [the owner's message that says so]}

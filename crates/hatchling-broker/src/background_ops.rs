@@ -248,8 +248,8 @@ pub fn run_now(
 ) -> Result<State, Error> {
     SealedBackgroundStore::new(&scheduler.root, key).update(&mut |state| {
         let kept = state.loops.entry(name.to_owned()).or_default();
+        kept.active_at(now);
         kept.due = Some(now);
-        kept.activity = Some(now);
         kept.asked = true;
     })
 }
@@ -412,6 +412,67 @@ mod tests {
         assert_eq!(memory.due, Some(T0 + 3600));
         assert_eq!(early, [0, 0]);
         assert_eq!(*starts.0.lock().unwrap(), ["memory"]);
+    }
+
+    /// #798: what the clock counts of a backlog is kept, and an older
+    /// broker's state, without it, is read as it was.
+    #[test]
+    fn a_backlogs_runs_are_kept_and_an_older_state_is_read() {
+        let root = root("backlog");
+        let key = MasterKey::generate().unwrap();
+        let store = SealedBackgroundStore::new(&root, &key);
+        let older = serde_json::json!({
+            "off": false, "off_loops": [], "running": null, "seen": T0, "gaps": [],
+            "loops": {"memory": {"due": null, "started": T0, "ended": T0, "outcome": "done", "activity": T0}},
+        });
+        write_json(&store.vault().unwrap(), BACKGROUND, &older).unwrap();
+        let read = store.read().unwrap();
+        let written = store
+            .update(&mut |state| {
+                let kept = state.loops.entry(String::from("memory")).or_default();
+                kept.more = true;
+                kept.carried.spend(T0, 2);
+                kept.cut_off = 1;
+            })
+            .unwrap();
+        let after = store.read().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let kept = read.loops.get("memory").unwrap();
+        assert!(!kept.more && kept.carried.is_empty() && kept.cut_off == 0);
+        assert_eq!(serde_json::to_value(&read).unwrap(), older);
+        assert_eq!(after, written);
+        let kept = after.loops.get("memory").unwrap();
+        assert!(kept.more && kept.cut_off == 1);
+        assert_eq!(
+            serde_json::to_value(&kept.carried).unwrap(),
+            serde_json::json!([T0, T0])
+        );
+    }
+
+    /// #846, #798: the owner's asking is new activity, also when the clock
+    /// was set back to before the last start. Asked for and found nothing
+    /// new, the loop would forget they had asked.
+    #[test]
+    fn what_the_owner_asks_for_is_new_once_the_clock_is_set_back() {
+        let root = root("run-now-back");
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        let _ = SealedBackgroundStore::new(&root, &key)
+            .update(&mut |state| {
+                let kept = state.loops.entry(String::from("memory")).or_default();
+                kept.activity = Some(T0 - 60);
+                kept.started = Some(T0);
+            })
+            .unwrap();
+        let asked = run_now(&config, &key, "memory", T0 - 3600).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let kept = asked.loops.get("memory").unwrap();
+        assert!(kept.asked);
+        assert_eq!(
+            (kept.due, kept.activity),
+            (Some(T0 - 3600), Some(T0 - 3600))
+        );
+        assert!(kept.activity > kept.started);
     }
 
     /// With no schedule store, a chat tells no clock.

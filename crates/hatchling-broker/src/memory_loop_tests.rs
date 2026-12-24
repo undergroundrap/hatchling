@@ -142,6 +142,7 @@ fn facts(run: &Run) -> Facts<'_> {
         given: &run.given,
         tainted: false,
         keeps_left: 20,
+        checks_left: MAX_CHECKS_PER_DAY,
         now: NOW,
         holds_secret: &no_secret,
         refused: &not_refused,
@@ -275,9 +276,9 @@ fn a_fingerprint_changes_with_anything_the_owner_or_the_broker_changes() {
     assert_eq!(fingerprint(&stamped), print);
 }
 
-#[test]
-fn the_snapshot_keeps_the_newest_memories_and_the_oldest_exchanges() {
-    let many: Vec<(String, MemoryItem)> = (0..MAX_MEMORIES + 3)
+/// `count` memories, `n0` the oldest, each a second newer than the last.
+fn facts_kept(count: usize) -> Vec<(String, MemoryItem)> {
+    (0..count)
         .map(|n| {
             let (id, mut item) = item(
                 &format!("n{n}"),
@@ -288,7 +289,88 @@ fn the_snapshot_keeps_the_newest_memories_and_the_oldest_exchanges() {
             item.updated_at_secs = NOW - 1000 + u64::try_from(n).unwrap();
             (id, item)
         })
+        .collect()
+}
+
+/// #798: memories past the bound are shown in turn across runs, the oldest
+/// not yet looked at first, the newest always. When all fit, there's no
+/// turn, and none is left out.
+#[test]
+fn older_memories_are_shown_in_turn_across_runs() {
+    let shown_of = |many: &[(String, MemoryItem)], turn: Option<&Turn>| {
+        let (snapshot, given) = snapshot_within(many, turn, "c1", &[], MAX_SNAPSHOT_BYTES);
+        assert_eq!(snapshot.records().count(), given.memories.len());
+        given
+    };
+    let all = shown_of(&facts_kept(MAX_MEMORIES), None);
+    assert_eq!((all.memories.len(), all.looked_to), (MAX_MEMORIES, None));
+    let many = facts_kept(MAX_MEMORIES + 100);
+    let has = |given: &Given, n: usize| given.memories.contains_key(&handle(&memory_id(n)));
+    let mut turn = None;
+    let mut firsts = Vec::new();
+    for _ in 0..5 {
+        let given = shown_of(&many, turn.as_ref());
+        assert_eq!(given.memories.len(), MAX_MEMORIES);
+        // The newest 144, whatever the turn.
+        assert!((148..292).all(|n| has(&given, n)));
+        firsts.push((0..148).filter(|n| has(&given, *n)).collect::<Vec<_>>());
+        turn = given.looked_to;
+    }
+    let run = |from: usize, to: usize| (from..to).collect::<Vec<_>>();
+    // Those whose turn it is are among the newest at last, and the next
+    // newest have the places that leaves.
+    assert_eq!(
+        firsts,
+        [
+            run(0, 48),
+            run(48, 96),
+            run(96, 144),
+            run(100, 148),
+            run(100, 148)
+        ]
+    );
+}
+
+/// #798: an exchange that needs more than the half left it is read, the
+/// memories giving up the room, or no run would ever get past it.
+#[test]
+fn a_long_exchange_is_read_beside_a_full_memory() {
+    let budget = 8 * 1024;
+    let long = "w".repeat(MAX_RECORD_BYTES);
+    let exchange = |slot: u64, words: &str| {
+        (
+            slot,
+            ChatExchange {
+                user: words.to_owned(),
+                assistant: words.to_owned(),
+            },
+        )
+    };
+    let many: Vec<_> = (0..40)
+        .map(|at| item(&format!("m{at}"), &"x".repeat(400), None, true))
         .collect();
+    let (snapshot, given) = snapshot_within(&many, None, "c1", &[exchange(1, &long)], budget);
+    let spent: usize = snapshot.records().map(cost).sum();
+    assert_eq!(given.read_to, Some(1));
+    assert!(spent <= budget, "{spent}");
+    assert!(!given.memories.is_empty(), "what room it leaves is used");
+    // One that grows as it's written is cut to what it takes then, so it's
+    // read too, in the smallest snapshot there is.
+    for grows in ["\"", "\\", "\n", "\u{1}", "\u{8}", "\u{7f}", "\u{1f600}"] {
+        for budget in [MIN_SNAPSHOT_BYTES, budget, MAX_SNAPSHOT_BYTES] {
+            let long = grows.repeat(MAX_RECORD_BYTES);
+            let talk = [exchange(1, &long), exchange(2, "Noted.")];
+            let (snapshot, given) = snapshot_within(&many, None, "c1", &talk, budget);
+            let spent: usize = snapshot.records().map(cost).sum();
+            assert!(given.read_to.is_some(), "{grows:?} in {budget}");
+            assert!(spent <= budget, "{grows:?} in {budget}: {spent}");
+        }
+    }
+}
+
+#[test]
+fn the_snapshot_keeps_the_newest_memories_and_the_oldest_exchanges() {
+    let many = facts_kept(MAX_MEMORIES + 3);
     let talk: Vec<(u64, ChatExchange)> = (0..100)
         .map(|slot| {
             (
@@ -302,9 +384,14 @@ fn the_snapshot_keeps_the_newest_memories_and_the_oldest_exchanges() {
         .collect();
     let (snapshot, given) = snapshot(&many, "c1", &talk);
     assert_eq!(given.memories.len(), MAX_MEMORIES);
-    for oldest in 0..3 {
-        assert!(!given.memories.contains_key(&handle(&memory_id(oldest))));
+    // The newest 144 and the oldest 48: those between wait their turn.
+    for between in 48..51 {
+        assert!(!given.memories.contains_key(&handle(&memory_id(between))));
     }
+    assert_eq!(
+        given.looked_to,
+        Some((NOW - 1000 + 47, String::from("user/n47")))
+    );
     assert!(
         given
             .memories
@@ -422,7 +509,7 @@ fn a_small_budget_reads_a_few_exchanges_at_a_time() {
     let many: Vec<_> = (0..40)
         .map(|at| item(&format!("m{at}"), &"x".repeat(400), None, true))
         .collect();
-    let (snapshot, given) = snapshot_within(&many, "c1", &talk, budget);
+    let (snapshot, given) = snapshot_within(&many, None, "c1", &talk, budget);
     let spent: usize = snapshot.records().map(cost).sum();
     let memory_bytes: usize = snapshot
         .records()
@@ -439,8 +526,8 @@ fn a_small_budget_reads_a_few_exchanges_at_a_time() {
     let read = given.read_to.unwrap();
     assert!((1..6).contains(&read), "some read, the rest left: {read}");
     // A budget past the most is held to it.
-    let (_, wide) = snapshot_within(&[], "c1", &talk, MAX_SNAPSHOT_BYTES * 2);
-    let (_, most) = snapshot_within(&[], "c1", &talk, MAX_SNAPSHOT_BYTES);
+    let (_, wide) = snapshot_within(&[], None, "c1", &talk, MAX_SNAPSHOT_BYTES * 2);
+    let (_, most) = snapshot_within(&[], None, "c1", &talk, MAX_SNAPSHOT_BYTES);
     assert_eq!(wide.read_to, most.read_to);
 }
 
@@ -953,7 +1040,8 @@ fn a_snapshot_exactly_at_its_bounds_keeps_everything() {
 
 #[test]
 fn the_snapshot_keeps_within_its_bytes() {
-    // Memories take at most half: the newest that fit.
+    // Memories take at most half: the newest that fit in three quarters of
+    // it, and the oldest in the rest.
     let big = "m".repeat(10_000);
     let memories: Vec<(String, MemoryItem)> = (0..8)
         .map(|n| {
@@ -982,10 +1070,10 @@ fn the_snapshot_keeps_within_its_bytes() {
         .map(cost)
         .sum();
     assert!(memory_bytes <= MAX_SNAPSHOT_BYTES / 2, "{memory_bytes}");
-    // Four of 10 KB fit in half of 96 KiB, the newest.
+    // Four of 10 KB fit in half of 96 KiB: the three newest, and the oldest.
     assert_eq!(given.memories.len(), 4);
-    for newest in 4..8 {
-        assert!(given.memories.contains_key(&handle(&big_id(newest))));
+    for shown in [0, 5, 6, 7] {
+        assert!(given.memories.contains_key(&handle(&big_id(shown))));
     }
     // And the oldest exchanges in what's left: four of 12 KB.
     assert_eq!(given.read_to, Some(3));
@@ -1111,10 +1199,35 @@ fn one_run_merges_and_asks_only_so_many() {
                          "cites": [{"handle": format!("memory:user/{id}")}]})
         })
         .collect();
+    let checks = serde_json::Value::Array(checks);
     let mut want = vec![Verdict::Apply; MAX_CHECKS_PER_RUN];
     want.push(Verdict::Drop(Dropped::TooMany));
-    assert_eq!(verdicts(&serde_json::Value::Array(checks)), want);
+    assert_eq!(verdicts(&checks), want);
     assert_eq!((MAX_MERGES_PER_RUN, MAX_CHECKS_PER_RUN), (4, 3));
+    // #800: no more than the day has left, and the run's own bound still.
+    let run = run();
+    let today = |checks_left: usize| {
+        let facts = Facts {
+            checks_left,
+            ..facts(&run)
+        };
+        let judged = judged_with(&checks, &run, &facts);
+        judged.iter().map(|each| each.verdict).collect::<Vec<_>>()
+    };
+    let spent = Verdict::Drop(Dropped::AskedEnoughToday);
+    assert_eq!(
+        today(0),
+        [
+            spent,
+            spent,
+            spent,
+            Verdict::Drop(Dropped::AskedEnoughToday)
+        ]
+    );
+    assert_eq!(today(2), [Verdict::Apply, Verdict::Apply, spent, spent]);
+    assert_eq!(today(3), want);
+    assert_eq!(today(4), want);
+    assert_eq!(MAX_CHECKS_PER_DAY, 5);
 }
 
 /// What the owner said in WO-058's smoke test (#838).
@@ -1383,6 +1496,107 @@ fn a_keep_beside_a_dropped_correction_waits() {
             Verdict::Wait(Waits::Contested),
             Verdict::Apply
         ]
+    );
+}
+
+/// #852, #792: a correction let go for a mistake in it contests a keep of
+/// the same message, as one the rule drops does. One that doesn't say what
+/// it rests on contests them all, and one that's plainly a keep, none.
+#[test]
+fn a_keep_beside_a_correction_let_go_for_a_mistake_waits() {
+    let moved = "We moved to Leeds on 2026-11-02.";
+    let keep = json!({"claim": "keep", "words": "The owner moved to Leeds on 2026-11-02.",
+        "kind": "owner", "cites": quoted(moved)});
+    let waits = [Verdict::Wait(Waits::Contested)];
+    for slip in [
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "", "cites": quoted(moved)}),
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+            "sure": true, "cites": quoted(moved)}),
+        json!({"claim": "corrects", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+            "cites": quoted(moved)}),
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds."}),
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+            "cites": []}),
+        // Only the memory it corrects: which message it's about isn't said.
+        json!({"claim": "correct", "memory": "memory:user/m5", "words": "",
+            "cites": [{"handle": "memory:user/m5"}]}),
+    ] {
+        assert_eq!(verdicts(&json!([slip, keep])), waits, "{slip}");
+        assert_eq!(verdicts(&json!([keep, slip])), waits, "{slip}");
+    }
+    for beside in [
+        json!({"claim": "keep", "words": "", "kind": "owner", "cites": quoted(moved)}),
+        // A merge says nothing that's now so, and cites the memories it's of.
+        json!({"claim": "merge", "memories": ["memory:user/m5"], "keep": "memory:user/m5",
+            "cites": [{"handle": "memory:user/m5"}]}),
+    ] {
+        assert_eq!(
+            verdicts(&json!([beside, keep])),
+            [Verdict::Apply],
+            "{beside}"
+        );
+    }
+}
+
+/// #852: a well-formed correction the rule drops, citing no message of the
+/// owner's, holds every keep back too: citing only its memory, only the
+/// agent's answer, or only what's outside.
+#[test]
+fn a_dropped_correction_that_cites_no_message_holds_every_keep() {
+    let moved = "We moved to Leeds on 2026-11-02.";
+    let keep = json!({"claim": "keep", "words": "The owner moved to Leeds on 2026-11-02.",
+        "kind": "owner", "cites": quoted(moved)});
+    let correct = |handle: &str| {
+        json!({"claim": "correct", "memory": "memory:user/m5",
+            "words": "The owner lives in Leeds.", "cites": [{"handle": handle}]})
+    };
+    let contested = Verdict::Wait(Waits::Contested);
+    let dropped = Verdict::Drop(Dropped::NotTheOwners);
+    let run = run();
+    let agents = run
+        .snapshot
+        .records()
+        .find(|record| {
+            record.origin == Origin::Agent && matches!(record.handle, Handle::Message { .. })
+        })
+        .unwrap()
+        .handle
+        .to_string();
+    for handle in ["memory:user/m5", agents.as_str()] {
+        assert_eq!(
+            verdicts(&json!([keep, correct(handle)])),
+            [dropped, contested],
+            "{handle}"
+        );
+    }
+    // One of the owner's messages says which: a keep of another is kept.
+    let rook = json!({"claim": "correct", "memory": "memory:user/m5", "words": "The owner lives in Leeds.",
+        "cites": [{"handle": "memory:user/m5"}, {"handle": "message:c1/9-owner"}]});
+    let with = |origin: Origin| {
+        Snapshot::new(run.snapshot.records().cloned().chain([Record {
+            handle: handle("message:c1/9-owner"),
+            fingerprint: String::from("f"),
+            origin,
+            text: String::from("My dog is called Rook."),
+        }]))
+        .unwrap()
+    };
+    let judged = |claim: &serde_json::Value, snapshot: &Snapshot| -> Vec<Verdict> {
+        let output = json!({"claims": [keep, claim]}).to_string();
+        let checked = hatchling_core::memory_loop::check(&output, snapshot).unwrap();
+        judge(checked, snapshot, &facts(&run))
+            .into_iter()
+            .map(|judged| judged.verdict)
+            .collect()
+    };
+    assert_eq!(
+        judged(&rook, &with(Origin::Owner)),
+        [dropped, Verdict::Apply]
+    );
+    // Outside alone, it's dropped before it's judged.
+    assert_eq!(
+        judged(&correct("message:c1/9-owner"), &with(Origin::Outside)),
+        [contested, Verdict::Drop(Dropped::OutsideOnly)]
     );
 }
 
