@@ -50,6 +50,8 @@ mod proof {
     enum Ends {
         /// With exit status 0.
         Well,
+        /// With exit status 0, saying this.
+        Saying(&'static str),
         /// With this exit status, saying this. The Room answers a call it
         /// doesn't grant, and the tool says what it was refused.
         Refused(i32, &'static str),
@@ -327,6 +329,16 @@ mod proof {
             "python3 -m pytest -q -k none_has_this test_tried.py",
             Ends::Refused(5, "5 deselected"),
         ),
+        // The script the agent's tool sends (#1468), the first program of its
+        // own group, as each job's is. The tests leave a program going, so it
+        // looks for what to end.
+        (
+            "try_breaks",
+            "mkdir -p app && cp pay.py test_pay.py app/ \
+             && { cat try_breaks.py; echo 'main(\"/workspace/t/app\", [], 60, [\"pay.py\"])'; } > sent.py \
+             && exec python3 -I - try-breaks python3 -m unittest < sent.py",
+            Ends::Saying("2 of 3 caught, 1 not caught, 0 showing nothing"),
+        ),
         ("node --version", "node --version", Ends::Well),
         ("node, files and processes", "node files.js", Ends::Well),
         ("node, watching", "node watch.js", Ends::Well),
@@ -414,6 +426,12 @@ mod proof {
             "test_tried.py",
             include_str!("room_image_tools/test_tried.py"),
         ),
+        (
+            "try_breaks.py",
+            include_str!("../../hatchling-agent/src/try_breaks.py"),
+        ),
+        ("pay.py", include_str!("room_image_tools/pay.py")),
+        ("test_pay.py", include_str!("room_image_tools/test_pay.py")),
         ("files.js", include_str!("room_image_tools/files.js")),
         ("watch.js", include_str!("room_image_tools/watch.js")),
     ];
@@ -493,6 +511,7 @@ mod proof {
             let output = std::fs::read_to_string(&kept).unwrap_or_default();
             let as_it_must = match *ends {
                 Ends::Well => ended == Ended::Exit(0),
+                Ends::Saying(this) => ended == Ended::Exit(0) && output.contains(this),
                 Ends::Refused(status, saying) => {
                     ended == Ended::Exit(status) && output.contains(saying)
                 }

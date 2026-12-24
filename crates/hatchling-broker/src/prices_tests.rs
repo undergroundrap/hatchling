@@ -557,6 +557,8 @@ fn a_listed_model_writes_at_most_its_listed_most() {
         Provider::OpenRouter,
         "nvidia/nemotron-3.5-super-vl"
     ));
+    assert!(is_free(Provider::OpenRouter, "openrouter/free"));
+    assert!(!is_free(Provider::OpenRouter, "openrouter/auto"));
     assert!(!is_free(Provider::OpenAi, "gpt-6-luna:free"));
     assert!(!is_free(Provider::Anthropic, "claude-opus-5-5:free"));
 }

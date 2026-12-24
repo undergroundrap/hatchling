@@ -29,6 +29,11 @@
 //! the app asks the owner before a switch, saying where their words will
 //! go. A model chosen on one server is one of its own, so a switch
 //! forgets it.
+//!
+//! **A model that's charged for has a spend limit** (#1465). Going to one
+//! from a model that costs nothing sets the limit `use-hosted` sets, when
+//! the owner has none, before the choice is kept. When that can't be done
+//! the model stays as it was ([`NotSet::NoLimit`]).
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -43,6 +48,9 @@ use crate::config::{OtherModel, SchedulerConfig};
 
 /// The file in the owner directory that holds the choice.
 pub const MODEL_FILE: &str = "model.json";
+
+/// Where a switch sets the choice aside until it's done.
+const MODEL_ASIDE: &str = "model.json.aside";
 
 /// The file in the owner directory that says the owner switched to
 /// another server: its name and endpoint. None, and the operator's first
@@ -341,6 +349,46 @@ pub fn paid(endpoint: Option<&str>) -> bool {
         .is_some_and(|destination| crate::prices::provider_of(&destination).is_some())
 }
 
+/// Whether calls to `model` on the server at `endpoint` are charged for:
+/// the server charges ([`paid`]), and the model isn't one it gives for
+/// nothing. A model with no name counts as charged for.
+#[must_use]
+pub fn charged(endpoint: Option<&str>, model: Option<&str>) -> bool {
+    endpoint
+        .and_then(destination)
+        .and_then(|destination| crate::prices::provider_of(&destination))
+        .is_some_and(|provider| !model.is_some_and(|model| crate::prices::is_free(provider, model)))
+}
+
+/// Before the owner goes from the model in use to `model` at `endpoint`:
+/// whether the default spend limit was set, as one costs nothing, the
+/// other is charged for and no limit was there (#1465).
+///
+/// With no usage directory nothing is counted, and no limit would hold.
+///
+/// # Errors
+///
+/// [`NotSet::NoLimit`]: it couldn't be read or set.
+fn limited(
+    scheduler: &SchedulerConfig,
+    endpoint: Option<&str>,
+    model: Option<&str>,
+) -> Result<bool, NotSet> {
+    use crate::model_switch::Defaulted;
+    let now = server(scheduler);
+    if scheduler.usage.as_os_str().is_empty()
+        || charged(now.endpoint.as_deref(), now.name.as_deref())
+        || !charged(endpoint, model)
+    {
+        return Ok(false);
+    }
+    match crate::model_switch::default_spend_limit(&scheduler.usage) {
+        Defaulted::Set => Ok(true),
+        Defaulted::Kept => Ok(false),
+        Defaulted::Unreadable | Defaulted::NotWritten => Err(NotSet::NoLimit),
+    }
+}
+
 /// The endpoint of the server in use, found as [`named`] finds its model:
 /// the other's the owner switched to, of `others`, else `configured`.
 #[must_use]
@@ -412,8 +460,45 @@ pub enum NotSet {
     /// The server named isn't where the owner was told it answers: the
     /// operator moved it since.
     Moved,
+    /// It's charged for, the owner has no spend limit, and none could be
+    /// set (#1465).
+    NoLimit,
     /// It couldn't be written.
     Io(std::io::Error),
+    /// It couldn't be written, and the default spend limit had been set for
+    /// it by then (#1465): the limit stays, and the owner is told.
+    OnlyLimited(std::io::Error),
+}
+
+/// Why a choice whose file couldn't be put in place wasn't kept, once a
+/// spend limit was `limited` for it or not.
+const fn unkept(error: std::io::Error, limited: bool) -> NotSet {
+    if limited {
+        NotSet::OnlyLimited(error)
+    } else {
+        NotSet::Io(error)
+    }
+}
+
+/// Writes `kept` whole beside `file` in the owner directory `dir`: all
+/// that needs room on the disk, done before anything in use changes.
+fn beside(dir: &Path, file: &str, kept: &impl serde::Serialize) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(dir.join(format!("{file}.next")))?
+        .write_all(&serde_json::to_vec(kept)?)
+}
+
+/// `done`, with a file that wasn't there no failure.
+fn unless_missing(done: std::io::Result<()>) -> std::io::Result<()> {
+    match done {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// Keeps `name` as the owner's choice, or forgets it with `None`.
@@ -421,6 +506,7 @@ pub enum NotSet {
 /// With none, the operator's model is used again. A choice is written
 /// whole beside, then put in place. `available` is what the server lists,
 /// when it does: a name must be one of them, or one with `:latest` added.
+/// Says whether a spend limit was set first, as the module's docs say.
 ///
 /// # Errors
 ///
@@ -429,23 +515,28 @@ pub fn set(
     scheduler: &SchedulerConfig,
     name: Option<&str>,
     available: Option<&[String]>,
-) -> Result<(), NotSet> {
+) -> Result<bool, NotSet> {
     if !scheduler.enabled() {
         return Err(NotSet::Off);
     }
     let dir = scheduler.owner_dir();
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    let endpoint = server(scheduler).endpoint;
     let Some(name) = name else {
-        return match std::fs::remove_file(dir.join(MODEL_FILE)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(NotSet::Io(error)),
-            _ => Ok(()),
-        };
+        let operators = switched(&dir, &scheduler.other_models)
+            .map_or(scheduler.model_name.as_deref(), |other| {
+                Some(other.name.as_str())
+            });
+        let limited = limited(scheduler, endpoint.as_deref(), operators)?;
+        return unless_missing(std::fs::remove_file(dir.join(MODEL_FILE)))
+            .map(|()| limited)
+            .map_err(|error| unkept(error, limited));
     };
     if !valid_name(name) {
         return Err(NotSet::Invalid);
     }
     // One that runs elsewhere isn't on this machine's, listed or not.
-    if elsewhere(server(scheduler).endpoint.as_deref(), name) {
+    if elsewhere(endpoint.as_deref(), name) {
         return Err(NotSet::NotOnServer);
     }
     if let Some(available) = available {
@@ -454,21 +545,14 @@ pub fn set(
             return Err(NotSet::NotOnServer);
         }
     }
-    let write = || -> std::io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        let next = dir.join(format!("{MODEL_FILE}.next"));
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?
-            .write_all(&serde_json::to_vec(&Kept {
-                name: name.to_owned(),
-            })?)?;
-        std::fs::rename(&next, dir.join(MODEL_FILE))
+    let kept = Kept {
+        name: name.to_owned(),
     };
-    write().map_err(NotSet::Io)
+    beside(&dir, MODEL_FILE, &kept).map_err(NotSet::Io)?;
+    let limited = limited(scheduler, endpoint.as_deref(), Some(name))?;
+    std::fs::rename(dir.join(format!("{MODEL_FILE}.next")), dir.join(MODEL_FILE))
+        .map(|()| limited)
+        .map_err(|error| unkept(error, limited))
 }
 
 /// Keeps `reasoning` as how hard the model in use thinks, from the next
@@ -546,6 +630,7 @@ pub fn set_reasoning(
 ///
 /// Another is the one the owner switched to already, else the first of
 /// the others: the app switches between two until it names any of them.
+/// Says what [`switch_to`] does.
 ///
 /// # Errors
 ///
@@ -555,7 +640,7 @@ pub fn switch(
     scheduler: &SchedulerConfig,
     to_other: bool,
     granted: &dyn Fn(&str) -> bool,
-) -> Result<(), NotSet> {
+) -> Result<bool, NotSet> {
     if !scheduler.enabled() {
         return Err(NotSet::Off);
     }
@@ -580,7 +665,8 @@ pub fn switch(
 /// The model chosen on the old server is forgotten: it was one of its
 /// own. Switching to the server in use changes nothing. With `shown`, the
 /// endpoint the owner was told it answers at, a server now elsewhere is
-/// refused: the owner agreed to that one.
+/// refused: the owner agreed to that one. Says whether a spend limit was
+/// set first, as the module's docs say.
 ///
 /// # Errors
 ///
@@ -591,7 +677,7 @@ pub fn switch_to(
     label: Option<&str>,
     shown: Option<&str>,
     granted: &dyn Fn(&str) -> bool,
-) -> Result<(), NotSet> {
+) -> Result<bool, NotSet> {
     if !scheduler.enabled() {
         return Err(NotSet::Off);
     }
@@ -621,32 +707,45 @@ pub fn switch_to(
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let now = switched(&dir, &scheduler.other_models).map(|other| other.label.as_str());
     if now == target.map(|other| other.label.as_str()) {
-        return Ok(());
+        return Ok(false);
     }
-    let gone = |file: &str| match std::fs::remove_file(dir.join(file)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(NotSet::Io(error)),
-        _ => Ok(()),
+    let model = target.map_or(scheduler.model_name.as_deref(), |other| {
+        Some(other.name.as_str())
+    });
+    if let Some(target) = target {
+        let kept = KeptServer {
+            endpoint: target.endpoint.clone(),
+            label: Some(target.label.clone()),
+        };
+        beside(&dir, SERVER_FILE, &kept).map_err(NotSet::Io)?;
+    }
+    let limited = limited(scheduler, endpoint, model)?;
+    // From here on files are only renamed or removed. The choice is set
+    // aside, not removed: a switch that then fails puts it back, or the
+    // server in use would run its operator's model, which may be charged
+    // for when the owner's choice isn't.
+    let (choice, aside) = (dir.join(MODEL_FILE), dir.join(MODEL_ASIDE));
+    // One an earlier switch left behind isn't this one's to put back.
+    unless_missing(std::fs::remove_file(&aside))
+        .and_then(|()| unless_missing(std::fs::rename(&choice, &aside)))
+        .map_err(|error| unkept(error, limited))?;
+    let switched = if target.is_some() {
+        std::fs::rename(
+            dir.join(format!("{SERVER_FILE}.next")),
+            dir.join(SERVER_FILE),
+        )
+    } else {
+        unless_missing(std::fs::remove_file(dir.join(SERVER_FILE)))
     };
-    gone(MODEL_FILE)?;
-    let Some(target) = target else {
-        return gone(SERVER_FILE);
-    };
-    let write = || -> std::io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        let next = dir.join(format!("{SERVER_FILE}.next"));
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?
-            .write_all(&serde_json::to_vec(&KeptServer {
-                endpoint: target.endpoint.clone(),
-                label: Some(target.label.clone()),
-            })?)?;
-        std::fs::rename(&next, dir.join(SERVER_FILE))
-    };
-    write().map_err(NotSet::Io)
+    if let Err(error) = switched {
+        if let Err(error) = unless_missing(std::fs::rename(&aside, &choice)) {
+            tracing::error!(%error, "the chosen model couldn't be put back: the configured one is used");
+        }
+        return Err(unkept(error, limited));
+    }
+    // One left behind is read by nothing, and the next switch removes it.
+    let _ = std::fs::remove_file(&aside);
+    Ok(limited)
 }
 
 /// The models the server at the plain-HTTP `endpoint` lists, by id.
@@ -1284,6 +1383,203 @@ mod tests {
             configured,
             "no owner, no switch"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What's charged for: a provider's model that isn't one it gives for
+    /// nothing. One without a name counts as charged for.
+    #[test]
+    fn a_free_model_is_not_charged_for() {
+        let openrouter = Some("https://openrouter.ai/api/v1");
+        for (endpoint, model, is) in [
+            (openrouter, Some("nvidia/nemotron-3.5-super-vl:free"), false),
+            (openrouter, Some("deepseek/deepseek-v4.1-flash-1214"), true),
+            (openrouter, None, true),
+            (Some("https://api.openai.com/v1"), Some("x:free"), true),
+            (Some("http://localhost:11434/v1"), Some("gemma4:12b"), false),
+            (None, Some("gpt-6.2-astra"), false),
+        ] {
+            assert_eq!(charged(endpoint, model), is, "{endpoint:?} {model:?}");
+        }
+    }
+
+    /// Going from a model that costs nothing to one that's charged for sets
+    /// the default spend limit when the owner has none, and says so; no
+    /// other choice touches the limits (#1465).
+    #[test]
+    fn a_model_that_is_charged_for_has_a_spend_limit() {
+        use crate::model_switch::DEFAULT_SPEND_MICRO_USD;
+        let dir = scratch("limited");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.usage = dir.join("usage");
+        config.other_models = vec![local()];
+        let limits = || crate::usage::read_limits(&config.usage).unwrap();
+        let month = || limits().monthly_spend_micro_usd;
+        let forget = || std::fs::remove_file(config.usage.join(crate::usage::LIMITS_FILE)).unwrap();
+        let granted = |_: &str| true;
+
+        // Free to free, and free to this machine: nothing to spend.
+        assert!(!set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap());
+        assert!(!switch(&config, true, &granted).unwrap());
+        assert!(!switch(&config, false, &granted).unwrap());
+        assert_eq!(month(), None);
+        // Free to paid, on the same server.
+        assert!(set(&config, Some("deepseek/deepseek-v4.1-flash-1214"), None).unwrap());
+        assert_eq!(month(), Some(DEFAULT_SPEND_MICRO_USD));
+        // Taken away by the owner since: another paid one doesn't set it again.
+        forget();
+        assert!(!set(&config, Some("openai/gpt-6.2-sol"), None).unwrap());
+        assert_eq!(month(), None);
+        // This machine's to a paid one the operator set.
+        config.model_name = Some(String::from("openai/gpt-6.2-sol"));
+        switch(&config, true, &granted).unwrap();
+        assert!(switch(&config, false, &granted).unwrap());
+        assert_eq!(month(), Some(DEFAULT_SPEND_MICRO_USD));
+        // A free choice given up for the operator's paid one.
+        set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
+        forget();
+        assert!(set(&config, None, None).unwrap());
+        assert_eq!(month(), Some(DEFAULT_SPEND_MICRO_USD));
+        // The owner's own stays as it is, a day's too.
+        set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
+        let own = hatchling_core::ui::UsageLimits {
+            daily_spend_micro_usd: Some(5_000_000),
+            ..hatchling_core::ui::UsageLimits::default()
+        };
+        crate::usage::set_limits(&config.usage, &own).unwrap();
+        assert!(!set(&config, None, None).unwrap());
+        assert_eq!(limits(), own);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The operator's other server, chosen on, goes back to its own model:
+    /// that one's price is what counts, not the first server's.
+    #[test]
+    fn going_back_to_the_other_servers_paid_model_sets_a_limit() {
+        let dir = scratch("limited-other");
+        let mut config = scheduler(&dir);
+        // The first server's would cost nothing there.
+        config.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.usage = dir.join("usage");
+        config.other_models = vec![OtherModel {
+            endpoint: String::from("https://openrouter.ai/api/v1"),
+            name: String::from("deepseek/deepseek-v4.1-flash-1214"),
+            ..local()
+        }];
+        assert!(switch(&config, true, &|_: &str| true).unwrap());
+        set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
+        std::fs::remove_file(config.usage.join(crate::usage::LIMITS_FILE)).unwrap();
+        assert!(set(&config, None, None).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A choice that can't be put in place after its limit was set says so,
+    /// and one that can't even be written sets none.
+    #[test]
+    fn a_limit_set_for_a_choice_that_failed_is_said() {
+        let dir = scratch("limited-failed");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.usage = dir.join("usage");
+        let paid = Some("deepseek/deepseek-v4.1-flash-1214");
+        let month = || {
+            crate::usage::read_limits(&config.usage)
+                .unwrap()
+                .monthly_spend_micro_usd
+        };
+        // A folder stands where the file is written beside: nothing's done.
+        let next = config.owner_dir().join(format!("{MODEL_FILE}.next"));
+        std::fs::create_dir_all(&next).unwrap();
+        assert!(matches!(set(&config, paid, None), Err(NotSet::Io(_))));
+        assert_eq!(month(), None);
+        std::fs::remove_dir(&next).unwrap();
+        // One stands where it's put in place: the limit is set by then.
+        std::fs::create_dir_all(config.owner_dir().join(MODEL_FILE).join("in the way")).unwrap();
+        assert!(matches!(
+            set(&config, paid, None),
+            Err(NotSet::OnlyLimited(_))
+        ));
+        assert_eq!(month(), Some(crate::model_switch::DEFAULT_SPEND_MICRO_USD));
+        assert!(matches!(set(&config, paid, None), Err(NotSet::Io(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch that fails leaves the model the owner chose in use, never
+    /// the one the operator set on that server, which may be charged for;
+    /// one that's done forgets the choice.
+    #[test]
+    fn a_switch_that_fails_leaves_the_chosen_model() {
+        let dir = scratch("switch-failed");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.model_name = Some(String::from("deepseek/deepseek-v4.1-flash-1214"));
+        config.other_models = vec![local()];
+        set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
+        let before = server(&config);
+        let granted = |_: &str| true;
+        for in_the_way in [
+            format!("{SERVER_FILE}.next"),
+            String::from(SERVER_FILE),
+            String::from(MODEL_ASIDE),
+        ] {
+            let at = config.owner_dir().join(in_the_way);
+            std::fs::create_dir_all(at.join("in the way")).unwrap();
+            assert!(matches!(
+                switch(&config, true, &granted),
+                Err(NotSet::Io(_))
+            ));
+            assert_eq!(server(&config), before);
+            std::fs::remove_dir_all(&at).unwrap();
+        }
+        switch(&config, true, &granted).unwrap();
+        assert!(!config.owner_dir().join(MODEL_ASIDE).exists());
+        switch(&config, false, &granted).unwrap();
+        assert_eq!(server(&config).name, config.model_name);
+        // One left aside by a broker that stopped halfway is never put back.
+        let left = config.owner_dir().join(MODEL_ASIDE);
+        std::fs::write(&left, r#"{"name":"openai/gpt-6.2-sol"}"#).unwrap();
+        let at = config.owner_dir().join(SERVER_FILE);
+        std::fs::create_dir_all(at.join("in the way")).unwrap();
+        assert!(switch(&config, true, &granted).is_err());
+        assert_eq!(server(&config).name, config.model_name);
+        std::fs::remove_dir_all(&at).unwrap();
+        assert!(!config.owner_dir().join(MODEL_ASIDE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// When the limits can't be read, a model that's charged for isn't
+    /// chosen, and what was in use stays. With no usage directory nothing is
+    /// counted, and the choice is as it was.
+    #[test]
+    fn no_limit_no_model_that_is_charged_for() {
+        let dir = scratch("unlimited");
+        let mut config = scheduler(&dir);
+        let paid = "deepseek/deepseek-v4.1-flash-1214";
+        config.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.other_models = vec![OtherModel {
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            ..local()
+        }];
+        config.usage = dir.join("usage");
+        std::fs::create_dir_all(&config.usage).unwrap();
+        std::fs::write(config.usage.join(crate::usage::LIMITS_FILE), "not limits").unwrap();
+        let before = server(&config);
+        assert!(matches!(
+            set(&config, Some(paid), None),
+            Err(NotSet::NoLimit)
+        ));
+        assert!(matches!(
+            switch(&config, true, &|_: &str| true),
+            Err(NotSet::NoLimit)
+        ));
+        assert_eq!(server(&config), before);
+        config.usage = std::path::PathBuf::new();
+        assert!(!set(&config, Some(paid), None).unwrap());
+        assert_eq!(server(&config).name.as_deref(), Some(paid));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

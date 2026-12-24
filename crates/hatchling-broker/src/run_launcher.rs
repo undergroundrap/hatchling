@@ -2793,6 +2793,8 @@ pub(crate) mod tests {
             std::env::temp_dir().join(format!("hatchling-launch-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         config.scheduler.root = root.join("schedules");
+        // Going to a model that costs money sets a limit there.
+        config.scheduler.usage = root.join("schedules.usage");
         config.scheduler.model_endpoint = Some(String::from("http://localhost:11434/v1"));
         config.scheduler.model_name = Some(String::from("m"));
         config.scheduler.other_models = vec![crate::config::OtherModel {
