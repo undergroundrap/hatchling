@@ -37,6 +37,7 @@ use crate::environment as env;
 use crate::room_launch::RoomMissing;
 use crate::site_blocks::LastRead;
 
+mod ideas;
 mod stores;
 #[allow(
     clippy::redundant_pub_crate,
@@ -189,6 +190,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("decisions", decisions_said(&lookup)),
         ("schedules", check_held(&lookup)),
         ("blocked sites", check_blocked(&lookup)),
+        ("ideas", ideas::check(&lookup)),
         ("room disk", check_room_disk(&lookup)),
         ("the Room", check_room(cgroup.is_some())),
         ("windows seal", wsl_seal::check()),

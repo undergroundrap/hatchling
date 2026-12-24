@@ -4,6 +4,9 @@ use serde_json::json;
 
 use super::*;
 
+/// A run where the agent has no ideas.
+static NO_IDEAS: crate::idea_words::Ideas = crate::idea_words::Ideas::none();
+
 const fn no_secret(_: &str) -> bool {
     false
 }
@@ -33,7 +36,7 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
-        ideas: &[],
+        ideas: Some(&NO_IDEAS),
         before: Before::default(),
     }
 }

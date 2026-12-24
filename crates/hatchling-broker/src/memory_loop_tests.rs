@@ -5,6 +5,9 @@ use serde_json::json;
 
 use super::*;
 
+/// A run where the agent has no ideas.
+static NO_IDEAS: Ideas = Ideas::none();
+
 /// 2026-11-28T00:00:00Z.
 const NOW: u64 = 1_795_824_000;
 
@@ -148,7 +151,7 @@ fn facts(run: &Run) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
-        ideas: &[],
+        ideas: Some(&NO_IDEAS),
         before: Before::default(),
     }
 }

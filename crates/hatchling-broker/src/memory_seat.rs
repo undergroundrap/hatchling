@@ -444,12 +444,15 @@ impl MemoryRun<'_, '_> {
             || Ok(Vec::new()),
             crate::conversation_store::ConversationStore::described,
         );
-        // So with the ideas of the agent's an owner's message may hold
-        // (#1458).
-        let ideas = crate::suggestions::phrases(&self.config.scheduler);
-        let tainted = self.read_outside() || described.is_err() || ideas.is_err();
+        let tainted = self.read_outside() || described.is_err();
         let described = described.unwrap_or_default();
-        let ideas = ideas.unwrap_or_default();
+        // So with the ideas of the agent's an owner's message may hold
+        // (#1458): said, as nothing's kept until the owner mends it.
+        let ideas = crate::suggestions::ideas(&self.config.scheduler)
+            .inspect_err(|error| {
+                tracing::warn!(%error, "the agent's ideas can't be told from the owner's words: what the memory loop finds waits, and doctor says how to mend it");
+            })
+            .ok();
         let secrets = crate::artifact_ops::held_secrets(self.config, self.key);
         let holds_secret = |text: &str| {
             secrets
@@ -481,7 +484,7 @@ impl MemoryRun<'_, '_> {
             curated_before: curated,
             read_before: late,
             described: &described,
-            ideas: &ideas,
+            ideas: ideas.as_ref(),
             before,
         };
         judged(said, &self.reads.snapshot, &facts)

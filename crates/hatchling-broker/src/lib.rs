@@ -78,6 +78,7 @@ pub mod egress_path;
 pub mod goal_ops;
 pub mod grant_reach;
 pub mod idea_signals;
+pub mod idea_words;
 pub mod kept_log;
 pub mod suggestions;
 pub use custody::{AccountBook, HandleRejection};

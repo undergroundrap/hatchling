@@ -771,10 +771,13 @@ impl Writer<'_> {
         };
         // One citing words from before the owner's last curation, or
         // resting only on ones read late (#806), says so on its card (#868).
-        let heard = if judged.verdict == Verdict::Wait(Waits::BeforeCuration) {
-            crate::memory_keep::Heard::Earlier
-        } else {
-            crate::memory_keep::Heard::Outside
+        // So does one that waits because the agent's ideas can't be read.
+        let heard = match judged.verdict {
+            Verdict::Wait(Waits::BeforeCuration) => crate::memory_keep::Heard::Earlier,
+            Verdict::Wait(Waits::IdeasUnread) => crate::memory_keep::Heard::IdeasUnread,
+            Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
+                crate::memory_keep::Heard::Outside
+            }
         };
         match crate::memory_keep::wait_for_review(
             self.config,

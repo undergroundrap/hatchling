@@ -8,6 +8,9 @@ use crate::memory_keep::RECALL_TAG;
 use crate::memory_loop::{Facts, judge};
 use crate::memory_proposal::Asked;
 
+/// A run where the agent has no ideas.
+static NO_IDEAS: crate::idea_words::Ideas = crate::idea_words::Ideas::none();
+
 /// The loop's run, as apply records it.
 const RUN: &str = "run-loop";
 
@@ -145,7 +148,7 @@ fn judging_curated(
             curated_before,
             read_before: None,
             described: &[],
-            ideas: &[],
+            ideas: Some(&NO_IDEAS),
             before: crate::memory_loop::Before::default(),
         };
         judge(checked, &snapshot, &facts)

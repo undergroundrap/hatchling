@@ -37,6 +37,7 @@ use hatchling_core::seat::{
 use hatchling_memory::{MemoryItem, MemoryKind};
 use sha2::{Digest as _, Sha256};
 
+use crate::idea_words::{Ideas, plain};
 use crate::memory_proposal::{Asked, Replaced, Unfit};
 
 /// The loop's name, on the background clock and in the owner's settings.
@@ -332,9 +333,10 @@ pub struct Facts<'a> {
     /// words, which runs are told as they start, and their answers may
     /// repeat.
     pub described: &'a [String],
-    /// What a message the owner started one of the agent's ideas with holds
-    /// (#1458), as [`crate::suggestions::phrases`] gives it.
-    pub ideas: &'a [String],
+    /// The words of the agent's ideas, which the owner sends as their own by
+    /// starting one (#1458). None when they can't be read: then what's found
+    /// waits.
+    pub ideas: Option<&'a Ideas>,
     /// How many merges, and how many memories put to the owner, the runs
     /// this one follows came to (#1458): one night's are bounded together.
     pub before: Before,
@@ -354,11 +356,7 @@ pub struct Before {
 /// (#1458): started from the Ideas page, it's put in their chat box, and
 /// sent as they typed it.
 fn holds_idea(text: &str, facts: &Facts<'_>) -> bool {
-    if facts.ideas.is_empty() {
-        return false;
-    }
-    let text = crate::suggestions::plain(text);
-    facts.ideas.iter().any(|phrase| text.contains(phrase))
+    facts.ideas.is_some_and(|ideas| ideas.hold_in(text))
 }
 
 /// Whether `line` of a message quotes someone (#1458): replying to a message
@@ -376,7 +374,8 @@ fn holds_anothers(text: &str, facts: &Facts<'_>) -> bool {
 }
 
 /// Whether what `cites` quote as the owner's may be another's: out of a
-/// message that holds an idea of the agent's, or a line quoting someone.
+/// message that holds an idea of the agent's, what an idea says, however the
+/// owner changed it before they sent it, or a line quoting someone.
 fn cites_anothers(
     cites: &[hatchling_core::seat::Cited],
     snapshot: &Snapshot,
@@ -387,16 +386,21 @@ fn cites_anothers(
         let Some(record) = handle.and_then(|handle| snapshot.get(&handle)) else {
             return false;
         };
-        if !owners_message(record) || !holds_anothers(&record.text, facts) {
+        if !owners_message(record) {
+            return false;
+        }
+        let said = cited.quote.as_deref();
+        if holds_idea(&record.text, facts)
+            || said.is_some_and(|quote| facts.ideas.is_some_and(|ideas| ideas.say(quote)))
+        {
+            return true;
+        }
+        if !record.text.lines().any(quotes) {
             return false;
         }
         let own: Vec<_> = record.text.lines().filter(|line| !quotes(line)).collect();
-        let own = crate::suggestions::plain(&own.join("\n"));
-        holds_idea(&record.text, facts)
-            || cited
-                .quote
-                .as_deref()
-                .is_some_and(|quote| !own.contains(&crate::suggestions::plain(quote)))
+        let own = plain(&own.join("\n"));
+        said.is_some_and(|quote| !own.contains(&plain(quote)))
     })
 }
 
@@ -406,17 +410,11 @@ fn owners_message(record: &Record) -> bool {
 }
 
 /// Whether any of `words` is what a skill's description the broker holds
-/// says (WO-069), outside content as a paste's words are, or what an idea of
-/// the agent's does (#1458), however the owner changed it before they sent
-/// it.
+/// says (WO-069): outside content, as a paste's words are.
 fn described<'w>(facts: &Facts<'_>, words: impl IntoIterator<Item = &'w str>) -> bool {
-    words.into_iter().any(|words| {
-        facts
-            .described
-            .iter()
-            .chain(facts.ideas)
-            .any(|text| supports(text, words))
-    })
+    words
+        .into_iter()
+        .any(|words| facts.described.iter().any(|text| supports(text, words)))
 }
 
 /// Why a claim waits for the owner.
@@ -429,6 +427,9 @@ pub enum Waits {
     /// that may be another's words: a skill's description, an idea of the
     /// agent's, or a line quoting someone.
     ReadFromOutside,
+    /// The words of the agent's ideas can't be read, so it can't be told that
+    /// it's none of theirs (#1458).
+    IdeasUnread,
     /// The day's automatic keeps are spent.
     DayFull,
     /// It keeps the owner's words that a correction in the same run cited,
@@ -957,6 +958,8 @@ fn judge_correct(
         Verdict::Wait(Waits::OwnersOwn)
     } else if facts.tainted || described(facts, [words]) || cites_anothers(cites, snapshot, facts) {
         Verdict::Wait(Waits::ReadFromOutside)
+    } else if facts.ideas.is_none() {
+        Verdict::Wait(Waits::IdeasUnread)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)
     } else {
@@ -967,6 +970,17 @@ fn judge_correct(
     (verdict, Some(proposal))
 }
 
+/// Whether another's words were read beside the owner's: a paste, or a
+/// skill's description may have been (WO-069), or an idea of the agent's or a
+/// line quoting someone (#1458).
+fn read_beside(snapshot: &Snapshot, facts: &Facts<'_>) -> bool {
+    !facts.described.is_empty()
+        || snapshot.records().any(|record| {
+            record.origin == Origin::Outside
+                || (owners_message(record) && holds_anothers(&record.text, facts))
+        })
+}
+
 /// The rule for a keep of `asked`, citing `cites`: the owner's own words,
 /// from a clean conversation, inside the day's.
 fn judge_keep(
@@ -974,6 +988,7 @@ fn judge_keep(
     cites: &[hatchling_core::seat::Cited],
     snapshot: &Snapshot,
     facts: &Facts<'_>,
+    beside: &dyn Fn() -> bool,
     keeps_left: &mut usize,
 ) -> Ruling {
     if !quotes_the_owner(cites, snapshot) {
@@ -988,19 +1003,13 @@ fn judge_keep(
         Err(dropped) => return (Verdict::Drop(dropped), None),
     };
     // Why, and when it applies, are the loop's words, and a later run is
-    // given them too. Where a paste was read with the owner's, or a skill's
-    // description may have been (WO-069), or an idea of the agent's or a
-    // line quoting someone (#1458), they may be others' words reworded,
-    // unless the owner said them.
-    let reasons_pasted = (!facts.described.is_empty()
-        || snapshot.records().any(|record| {
-            record.origin == Origin::Outside
-                || (owners_message(record) && holds_anothers(&record.text, facts))
-        }))
-        && [&proposal.why, &proposal.how_to_apply]
-            .into_iter()
-            .flatten()
-            .any(|reason| !supports(&quoted, reason));
+    // given them too. Where another's words were read beside the owner's,
+    // they may be those reworded, unless the owner said them.
+    let reasons_pasted = [&proposal.why, &proposal.how_to_apply]
+        .into_iter()
+        .flatten()
+        .any(|reason| !supports(&quoted, reason))
+        && beside();
     // A memory that says it, word for word or in other words (#851).
     if facts.given.memories.values().any(|(_, item)| {
         item.content.trim() == proposal.content || says_already(&item.content, &proposal.content)
@@ -1008,7 +1017,7 @@ fn judge_keep(
         return (Verdict::Drop(Dropped::AlreadyKept), None);
     }
     // What a skill's description says, in its words or its reasons, is
-    // its signer's (WO-069), and what an idea does the agent's (#1458).
+    // its signer's (WO-069).
     let from_description = described(
         facts,
         [
@@ -1026,6 +1035,8 @@ fn judge_keep(
         || cites_anothers(cites, snapshot, facts)
     {
         Verdict::Wait(Waits::ReadFromOutside)
+    } else if facts.ideas.is_none() {
+        Verdict::Wait(Waits::IdeasUnread)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)
     } else {
@@ -1040,6 +1051,7 @@ fn judge_one(
     claim: &LoopClaim,
     snapshot: &Snapshot,
     facts: &Facts<'_>,
+    beside: &dyn Fn() -> bool,
     keeps_left: &mut usize,
 ) -> Ruling {
     match claim {
@@ -1072,7 +1084,7 @@ fn judge_one(
                 absence: false,
                 supersedes: None,
             };
-            judge_keep(&asked, cites, snapshot, facts, keeps_left)
+            judge_keep(&asked, cites, snapshot, facts, beside, keeps_left)
         }
     }
 }
@@ -1090,6 +1102,10 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     let mut grounded = checked.grounded;
     grounded.sort_by_key(order);
     let mut keeps_left = facts.keeps_left;
+    // The same for every claim, and every message is looked through for it:
+    // once, if any claim needs it.
+    let once = std::cell::OnceCell::new();
+    let beside = || *once.get_or_init(|| read_beside(snapshot, facts));
     let (mut merges, mut checks) = (facts.before.merged, facts.before.asked);
     // The owner's messages a dropped correction cited (#852). Corrections
     // are judged before keeps, so a keep of the same words is known.
@@ -1097,7 +1113,8 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     let mut judged: Vec<Judged> = grounded
         .into_iter()
         .map(|claim| {
-            let (mut verdict, proposal) = judge_one(&claim, snapshot, facts, &mut keeps_left);
+            let (mut verdict, proposal) =
+                judge_one(&claim, snapshot, facts, &beside, &mut keeps_left);
             match (&claim, verdict) {
                 (LoopClaim::Correct { cites, .. }, Verdict::Drop(_)) => {
                     contested.extend(messages(cites));

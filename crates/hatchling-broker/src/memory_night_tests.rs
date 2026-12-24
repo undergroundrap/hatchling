@@ -129,22 +129,28 @@ impl Owner {
         assert!(matches!(kept, Ok(crate::memory_keep::Keeping::Kept { .. })));
     }
 
-    /// Puts an idea on the owner's Ideas page.
-    fn idea(&self, title: &str, summary: &str, source: Option<SuggestionSource>) {
-        let page = [Suggestion {
-            suggestion_id: String::from("idea-1"),
-            title: title.to_owned(),
-            summary: summary.to_owned(),
+    /// Puts an idea on the owner's Ideas page, alone.
+    fn idea(&self, title: &str, summary: &str, source: Option<&SuggestionSource>) {
+        self.ideas(&[(title.to_owned(), summary.to_owned())], source);
+    }
+
+    /// Puts `ideas`, each a title and a summary, on the owner's Ideas page.
+    fn ideas(&self, ideas: &[(String, String)], source: Option<&SuggestionSource>) {
+        let card = |(at, (title, summary)): (usize, &(String, String))| Suggestion {
+            suggestion_id: format!("idea-{at}"),
+            title: title.clone(),
+            summary: summary.clone(),
             why: String::from("It helps."),
             area: hatchling_core::SuggestionArea::Health,
             suggested_at: String::from("2026-12-20T09:00:00Z"),
             state: SuggestionState::Started,
             needs: Vec::new(),
-            source,
+            source: source.cloned(),
             run: String::new(),
             run_said: None,
             answered_in: None,
-        }];
+        };
+        let page: Vec<Suggestion> = ideas.iter().enumerate().map(card).collect();
         let path = self.config.scheduler.ideas_log();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, serde_json::to_vec(&page).unwrap()).unwrap();
@@ -766,10 +772,6 @@ fn an_idea_of_the_agents_the_owner_sent_waits_for_them() {
     because(&mut reasoned, "Rook's bills go to account 4471.");
     assert_eq!(made_of(&owner, &reasoned), [WAITS]);
 
-    // A page that can't be read says nothing of any message.
-    std::fs::write(owner.config.scheduler.ideas_log(), "{").unwrap();
-    assert_eq!(made_of(&owner, &rook(1)), [WAITS]);
-
     // Changed before it was sent, one half still tells it, and all that was
     // sent with it waits.
     let rook_too = "My dog is called Rook.";
@@ -791,12 +793,12 @@ fn an_idea_of_the_agents_the_owner_sent_waits_for_them() {
     // What the owner themselves said, kept for later, is theirs, unless it
     // was cut short: then it may be a paste's beginning.
     let mut own = Owner::new("idea-own");
-    let chat = Some(SuggestionSource::Chat);
+    let chat = Some(&SuggestionSource::Chat);
     own.says("Pick up where a chat stopped: My dog is called Rook.");
     own.idea(
         crate::suggestions::KEPT_TITLE,
         "My dog is called Rook.",
-        chat.clone(),
+        chat,
     );
     assert_eq!(made_of(&own, &rook(0)), [APPLY]);
     own.says("My dog is called Rook. He came from\u{2026}");
@@ -809,33 +811,201 @@ fn an_idea_of_the_agents_the_owner_sent_waits_for_them() {
 }
 
 /// An idea the owner changed in both its halves tells no message, and what
-/// it says still does: a keep of it waits, by its words or its reasons, and
-/// so does a correction.
+/// they left of it still does: a keep or a correction that quotes four words
+/// of it in a row waits.
 #[test]
 fn what_an_idea_says_waits_however_it_was_changed() {
     let mut owner = Owner::new("idea-cut");
+    owner.has("The build runs on the sandbox.", "work");
     owner.says("Book this one. The owner's vet is Ivo Marsh.");
     owner.says("My dog is called Rook.");
     let words = "The owner's vet is Ivo Marsh.";
+    let made_of = |claim: &serde_json::Value| verdicts(&owner.run(), claim);
     let claim = keep(words, 0, words);
-    let made_of = |owner: &Owner, claim: &serde_json::Value| verdicts(&owner.run(), claim);
-    let mut reasoned = rook(1);
-    because(&mut reasoned, words);
-    for claim in [&claim, &reasoned] {
-        assert_eq!(made_of(&owner, claim), [APPLY], "no such idea");
+    let memory = owner.run().reads.given.memories.keys().next().cloned();
+    let correct = json!([{"claim": "correct", "memory": memory.unwrap().to_string(), "words": words,
+                          "cites": [{"handle": "message:chat/0-owner", "quote": words}]}]);
+    for claim in [&claim, &correct] {
+        assert_eq!(made_of(claim), [APPLY], "no such idea");
     }
-    owner.idea(
-        "Pay the vet",
-        "The owner's vet is Ivo Marsh. Send him what is due by Friday.",
-        None,
-    );
-    for claim in [&claim, &reasoned] {
-        assert_eq!(made_of(&owner, claim), [WAITS]);
+    let summary = "The owner's vet is Ivo Marsh. Send him what is due by Friday.";
+    owner.idea("Pay the vet", summary, None);
+    for claim in [&claim, &correct] {
+        assert_eq!(made_of(claim), [WAITS]);
     }
-    assert_eq!(made_of(&owner, &rook(1)), [APPLY], "the owner's own");
+    assert_eq!(made_of(&rook(1)), [APPLY], "the owner's own");
     // By its title and its summary together, when neither says it alone.
-    owner.idea("Ivo Marsh is the best", "He is a vet for dogs.", None);
-    assert_eq!(made_of(&owner, &claim), [WAITS]);
+    owner.idea("Ask for the vet", "Is Ivo Marsh open today?", None);
+    assert_eq!(made_of(&claim), [WAITS]);
+    // Its words, and not in a row.
+    owner.idea("Ivo Marsh is the best", "The owner has him as a vet.", None);
+    assert_eq!(made_of(&claim), [APPLY]);
+}
+
+/// A hundred ideas such as a page may hold, and a thousand it let go: each a
+/// title and a summary.
+fn a_year_of_ideas() -> Vec<(String, String)> {
+    const DOES: [(&str, &str); 10] = [
+        ("Plan", "I'd look at your calendar and draft a plan for"),
+        ("Compare", "I could find three good options for"),
+        (
+            "Remind you about",
+            "Every Friday I'd check what is left to do on",
+        ),
+        (
+            "Tidy",
+            "I'd go through your notes and sort what you wrote about",
+        ),
+        (
+            "Track",
+            "You'd tell me when it happens, and I'd keep a log of",
+        ),
+        ("Learn about", "I'd put together a short reading list on"),
+        ("Budget for", "I'd add up what you spent last month on"),
+        ("Book", "I'd look for a free slot that works for"),
+        ("Write up", "From what you told me, I'd draft a page on"),
+        (
+            "Improve",
+            "I'd ask you two questions, then suggest one change to",
+        ),
+    ];
+    const ABOUT: [&str; 11] = [
+        "the train to work, which you like better than the car",
+        "tea and coffee at home, so you like what is in the cupboard",
+        "your sister's birthday in October, and a present she likes",
+        "walking the dog before work, when the park is quiet",
+        "the build on CI, which is called slow in your notes",
+        "dinner with no nuts, since a friend who comes is allergic",
+        "your move to a new house, with the boxes and the van",
+        "running in the morning, when you have the time for it",
+        "the garden in spring, where the owner before you had roses",
+        "your notes in Markdown, kept in one folder and backed up",
+        "a weekend by the sea, with a room that takes a dog",
+    ];
+    const WHEN: [&str; 10] = [
+        "this week",
+        "next month",
+        "before the holidays",
+        "after the release",
+        "on a quiet Sunday",
+        "while prices are low",
+        "once the kitchen is done",
+        "for the whole family",
+        "in ten minutes a day",
+        "without spending more",
+    ];
+    let mut ideas = Vec::new();
+    for when in WHEN {
+        for about in ABOUT {
+            for (title, does) in DOES {
+                let subject = about.split(',').next().unwrap();
+                ideas.push((
+                    format!("{title} {subject}"),
+                    format!("{does} {about}. It could be done {when}."),
+                ));
+            }
+        }
+    }
+    ideas
+}
+
+/// What the owner says of an ordinary day is kept, however many ideas the
+/// agent has had: none says it, though most of its words are in one or
+/// another. The idea among them they changed and sent still waits.
+#[test]
+fn a_year_of_ideas_holds_back_none_of_what_the_owner_says() {
+    let said = [
+        ("I like tea.", "The owner likes tea."),
+        (
+            "I take the train to the office.",
+            "The owner takes the train to the office.",
+        ),
+        (
+            "My sister lives in Leeds.",
+            "The owner's sister lives in Leeds.",
+        ),
+        ("My dog is called Rook.", "The owner has a dog called Rook."),
+        ("The build runs on CI now.", "The build runs on CI."),
+        ("I'm allergic to nuts.", "The owner is allergic to nuts."),
+        (
+            "We moved house in October.",
+            "The owner moved house in October.",
+        ),
+        (
+            "I go running before work.",
+            "The owner goes running before work.",
+        ),
+        (
+            "I grow roses in the garden.",
+            "The owner grows roses in the garden.",
+        ),
+        (
+            "I keep my notes in Markdown.",
+            "The owner keeps notes in Markdown.",
+        ),
+    ];
+    let mut owner = Owner::new("idea-year");
+    for (quote, _) in said {
+        owner.says(quote);
+    }
+    owner.says("Do it: a present she likes, before the holidays.");
+    let ideas = a_year_of_ideas();
+    assert_eq!(ideas.len(), 1100);
+    let (page, gone) = ideas.split_at(100);
+    owner.ideas(page, None);
+    let gone: Vec<[String; 2]> = gone
+        .iter()
+        .map(|(title, summary)| [format!("{}:", title.to_lowercase()), summary.to_lowercase()])
+        .collect();
+    let beside = owner.config.scheduler.owner_dir().join("ideas-let-go");
+    std::fs::write(beside, serde_json::to_vec(&gone).unwrap()).unwrap();
+    let run = owner.run();
+    for (number, (quote, words)) in (0_u64..).zip(said) {
+        let made = verdicts(&run, &keep(words, number, quote));
+        assert_eq!(made, [APPLY], "{quote}");
+    }
+    let changed = keep(
+        "The owner's sister gets a present she likes.",
+        10,
+        "a present she likes, before the holidays",
+    );
+    assert_eq!(verdicts(&run, &changed), [WAITS]);
+}
+
+/// The agent's ideas can't be read: what's found waits for the owner, its
+/// card says why and how to mend it, and the log which file it is, without a
+/// word of it.
+#[test]
+fn ideas_that_cannot_be_read_are_said_and_hold_what_is_found() {
+    let mut owner = Owner::new("ideas-unread");
+    owner.says("My dog is called Rook.");
+    owner.idea("Pay the vet", "He is Ivo Marsh.", None);
+    let page = owner.config.scheduler.ideas_log();
+    let kept = std::fs::read(&page).unwrap();
+    let gone = page.with_file_name("ideas-let-go");
+    assert_eq!(verdicts(&owner.run(), &rook(0)), [APPLY]);
+    for damaged in [&page, &gone] {
+        std::fs::write(damaged, "\"my own words\"").unwrap();
+        let mut made = Vec::new();
+        let log = crate::test_log::captured(|| made = verdicts(&owner.run(), &rook(0)));
+        assert_eq!(made, [Verdict::Wait(Waits::IdeasUnread)]);
+        let name = format!("{}: damaged at line 1", damaged.display());
+        assert!(log.contains(&name), "{log}");
+        assert!(!log.contains("my own words"), "{log}");
+        std::fs::write(&page, &kept).unwrap();
+    }
+    let mut run = owner.run();
+    let (judged, _) = run.judge_said(&line(&rook(0)), NOW).unwrap();
+    run.done(&judged, false, "run-1");
+    let waiting = crate::review_queue::list(&owner.config.scheduler.owners(), &owner.key);
+    let whys: Vec<String> = waiting.unwrap().into_iter().map(|item| item.why).collect();
+    assert_eq!(whys.len(), 1);
+    let why = whys.concat();
+    assert!(
+        why.contains("can't read your Ideas page's records"),
+        "{why}"
+    );
+    assert!(why.contains("`hatchling-broker doctor`"), "{why}");
 }
 
 /// A card the owner kept from a chat holds what they had asked. Where that
@@ -855,7 +1025,7 @@ fn a_kept_card_that_quotes_someone_waits_for_them() {
         owner.idea(
             crate::suggestions::KEPT_TITLE,
             summary,
-            Some(SuggestionSource::Chat),
+            Some(&SuggestionSource::Chat),
         );
         assert_eq!(verdicts(&owner.run(), &claim), [WAITS], "{name}");
     }
