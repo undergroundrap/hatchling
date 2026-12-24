@@ -18,11 +18,11 @@ interface Went {
     readonly stayed?: readonly SaidKept[];
     readonly unread?: boolean;
 }
-/** That, in the page's words: those that say it went, for good, and those that say only some of it stayed. Empty when there are none. */
+/** That, in the page's words: those that say it went, for good, and those that mention it, or only a part of it, stayed. Empty when there are none. */
 export function wentSaid({ messages = 0, alike = 0, unread = false }: Went): string {
     return [
         messages === 0 ? '' : `${messages === 1 ? 'One message' : `${messages} messages`} of yours went too, for good.`,
-        alike === 0 ? '' : `${alike === 1 ? 'One other says some of it and is' : `${alike} others say some of it and are`} still kept: look under What you’ve said, on your Memory page.`,
+        alike === 0 ? '' : `${alike === 1 ? 'One other mentions it or a part of it and is' : `${alike} others mention it or a part of it and are`} still kept: look under What you’ve said, on your Memory page.`,
         unread ? 'Some of your messages couldn’t be read, so one that says it may still be there.' : '',
     ].filter(words => words !== '').join(' ');
 }
@@ -254,7 +254,7 @@ const RESTORED = 'Restored. The agent is given it again from the next chat.';
 const NOT_RESTORABLE = 'That can’t be restored any more: it was restored already, or 30 days have passed.';
 /** What the owner has said, beside their memories (WO-081). */
 export interface SaidBeside {
-    /** Told how many of their messages stayed as they forgot a memory, though they say some of it, and the newest of them. */
+    /** Told how many of their messages stayed as they forgot a memory, though they mention it or a part of it, and the newest of them. */
     stayed(alike: number, messages: readonly SaidKept[]): void;
     /** Whether any is kept. */
     isAny(): boolean;

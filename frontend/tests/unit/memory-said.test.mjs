@@ -281,11 +281,11 @@ test('the rest of the list is a press away, and a download says how it went', as
 });
 test('what stayed when a memory was forgotten is said, with those Hatchling named to look at', () => {
     const said = alike => { const note = all(page({ alike }).root, node => (node.getAttribute('class') ?? '').includes('said-alike'))[0]; return text(note.childNodes[0]); };
-    assert.equal(said({ count: 1, messages: [] }), '1 message that says some of what you just forgot is still kept. Search for it below.');
-    assert.equal(said({ count: 3, messages: [] }), '3 messages that say some of what you just forgot are still kept. Search for them below.');
-    assert.equal(said({ count: 1, messages: [message(1)] }), '1 message that says some of what you just forgot is still kept.');
-    assert.equal(said({ count: 2, messages: [message(1)] }), '2 messages that say some of what you just forgot are still kept. The newest one is here: search for the other below.');
-    assert.equal(said({ count: 12, messages: [message(2), message(1)] }), '12 messages that say some of what you just forgot are still kept. The newest 2 are here: search for the others below.');
+    assert.equal(said({ count: 1, messages: [] }), '1 message that mentions what you just forgot, or a part of it, is still kept. Search for it below.');
+    assert.equal(said({ count: 3, messages: [] }), '3 messages that mention what you just forgot, or a part of it, are still kept. Search for them below.');
+    assert.equal(said({ count: 1, messages: [message(1)] }), '1 message that mentions what you just forgot, or a part of it, is still kept.');
+    assert.equal(said({ count: 2, messages: [message(1)] }), '2 messages that mention what you just forgot, or a part of it, are still kept. The newest one is here: search for the other below.');
+    assert.equal(said({ count: 12, messages: [message(2), message(1)] }), '12 messages that mention what you just forgot, or a part of it, are still kept. The newest 2 are here: search for the others below.');
     // Each can be deleted right there, and has a name of its own beside the same one in the list.
     const made = page({ alike: { count: 2, messages: [message(2), message(1)] } });
     assert.equal(rows(made.root).length, 4);

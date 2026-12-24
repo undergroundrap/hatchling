@@ -259,7 +259,7 @@ export class LiveSaid implements SaidPort {
     isAny(): boolean {
         return (this.#keeping?.count ?? 0) > 0;
     }
-    /** The owner forgot a memory: `count` messages that say some of it stayed, `messages` the newest of them. */
+    /** The owner forgot a memory: `count` messages that mention it or a part of it stayed, `messages` the newest of them. */
     stayed(count: number, messages: readonly SaidKept[]): void {
         this.#alike = count === 0 ? null : { count, messages: messages.map(messageOf) };
         void this.#again();

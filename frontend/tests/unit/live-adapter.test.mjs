@@ -2785,7 +2785,7 @@ test('what the owner has said is read as its page opens and at Hatchling’s wor
         if (asked.action?.action === 'manage_memory' && asked.action.op.op === 'list')
             answer(transport, asked.request_id, { result: 'memory', outcome: { result: 'listed', kept: [] } });
     }
-    assert.match((await forgot).message, /One other says some of it and is still kept/u);
+    assert.match((await forgot).message, /One other mentions it or a part of it and is still kept/u);
     assert.deepEqual(adapter.whatYouSaid.alike().messages.map(({ words }) => words), ['m1']);
 });
 test('history retry asks for what came after the last event', async () => {

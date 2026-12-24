@@ -604,8 +604,8 @@ test('a memory forgotten says how many of the owner’s messages went with it, a
     for (const [went, words] of [
         [{}, ''],
         [{ messages: 1 }, ' One message of yours went too, for good.'],
-        [{ messages: 3, alike: 1, stayed: STAYED }, ' 3 messages of yours went too, for good. One other says some of it and is still kept: look under What you’ve said, on your Memory page.'],
-        [{ alike: 2 }, ' 2 others say some of it and are still kept: look under What you’ve said, on your Memory page.'],
+        [{ messages: 3, alike: 1, stayed: STAYED }, ' 3 messages of yours went too, for good. One other mentions it or a part of it and is still kept: look under What you’ve said, on your Memory page.'],
+        [{ alike: 2 }, ' 2 others mention it or a part of it and are still kept: look under What you’ve said, on your Memory page.'],
         [{ unread: true }, ' Some of your messages couldn’t be read, so one that says it may still be there.'],
     ]) {
         const { live, told } = beside([memory({ result: 'forgotten', ...went }), listed()]);

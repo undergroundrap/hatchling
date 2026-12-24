@@ -39,7 +39,7 @@ export interface SaidFound {
     /** Whether there are more to read. */
     readonly hasMore: boolean;
 }
-/** The messages that stayed when the owner forgot a memory, though they say some of it. */
+/** The messages that stayed when the owner forgot a memory, though they mention it or a part of it. */
 export interface SaidAlike {
     readonly count: number;
     /** Those Hatchling named, the newest first: none when it only counted them. */

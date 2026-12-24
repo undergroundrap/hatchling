@@ -73,11 +73,11 @@ export function keepingSaid(keeping: SaidKeeping, isHere = true): string {
 function foundSaid(found: SaidFound): string {
     return found.count === 0 ? 'None of your messages has these words.' : found.count === 1 ? '1 message has these words.' : `${found.count} messages have these words.`;
 }
-/** What stayed when the owner last forgot a memory, though it says some of it: how many, and those Hatchling named, to look at and delete. */
+/** What stayed when the owner last forgot a memory, though it mentions it or a part of it: how many, and those Hatchling named, to look at and delete. */
 function alikeNote(ctx: AppContext, port: SaidPort, { count, messages }: SaidAlike): HTMLElement {
     const rest = count - messages.length;
     const where = rest === 0 ? '' : messages.length === 0 ? ` Search for ${count === 1 ? 'it' : 'them'} below.` : ` The newest ${messages.length === 1 ? 'one is' : `${messages.length} are`} here: search for the ${rest === 1 ? 'other' : 'others'} below.`;
-    const words = `${messagesOf(count)} that ${count === 1 ? 'says' : 'say'} some of what you just forgot ${count === 1 ? 'is' : 'are'} still kept.${where}`;
+    const words = `${messagesOf(count)} that ${count === 1 ? 'mentions' : 'mention'} what you just forgot, or a part of it, ${count === 1 ? 'is' : 'are'} still kept.${where}`;
     return h('section', { class: 'settings-group said-alike', 'aria-label': 'Still kept', 'data-motion': 'said-alike' }, h('p', {}, words), messages.length === 0 ? null : h('ul', { class: 'said-list' }, ...messages.map((message, at) => row(ctx, port, message, '', messages[at + 1] ?? messages[at - 1], 'alike-'))));
 }
 /** One message: when, its words, and the way to delete it. The keyboard goes on to `next`'s button, or the heading when there's none. `where` tells its ids from those of the same message in the list. */
