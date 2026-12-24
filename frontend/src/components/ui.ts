@@ -37,11 +37,16 @@ export function textareaField(label: string, name: string, value: string, rows =
     input.value = value;
     return h('label', { class: 'form-field' }, h('span', {}, label), input);
 }
+/** What a closed list shows where its look is the app's (base-select): one line, cut at its end, however long the choice. Elsewhere it's passed over. */
+export function chosenLine(): HTMLElement {
+    return h('button', { type: 'button', class: 'chosen-line' }, document.createElement('selectedcontent'));
+}
+/** `line` is `chosenLine()` for a list in the app's own look. */
 export function selectField(label: string, name: string, options: readonly {
     value: string;
     label: string;
-}[], current: string): HTMLElement {
-    const select = h('select', { name, id: `field-${name}`, 'aria-label': label }, ...options.map((item) => h('option', { value: item.value, selected: item.value === current }, item.label)));
+}[], current: string, line: HTMLElement | null = null): HTMLElement {
+    const select = h('select', { name, id: `field-${name}`, 'aria-label': label }, line, ...options.map((item) => h('option', { value: item.value, selected: item.value === current }, item.label)));
     return h('label', { class: 'form-field' }, h('span', {}, label), select);
 }
 export function toggle(label: string, checked: boolean, handler: (value: boolean) => void, description?: string): HTMLElement {

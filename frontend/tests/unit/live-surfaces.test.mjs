@@ -356,7 +356,7 @@ test('the user keeps the sign-in of a browser they drive, and the signed-in list
     transport.deliver({ type: 'action_result', request_id: listing.request_id, result: { result: 'profiles', outcome: { result: 'listed', profiles: [profile] } } });
     const kept = await pending;
     assert.equal(kept.ok, true);
-    assert.match(kept.message, /opens a\.example:443, idp\.example:443 signed in from now on/);
+    assert.match(kept.message, /opens a\.example, idp\.example signed in from now on/);
     assert.deepEqual(adapter.getSnapshot().signedInSites.map(item => item.id), ['profile-1']);
     for (const [result, words] of [
         [{ result: 'profiles', outcome: { result: 'off' } }, /keeps no signed-in sites/],

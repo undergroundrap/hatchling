@@ -6,24 +6,48 @@ import { button, selectField } from '../../components/ui.js';
 import { pauseSwitch } from '../../app/pause-note.js';
 import { accents } from './appearance.js';
 import { editIdentity } from '../context/identity.js';
-import { liveUsage } from './usage.js';
+import { liveUsage, usageCard } from './usage.js';
 import { liveModel } from './model.js';
-import { liveSetup } from './live-data.js';
+import { modelPlace, placeRow } from './live-data.js';
+import { isWithoutModel } from '../../session/data-commands.js';
+import { generalStanding, NOT_READ } from './general-standing.js';
+import { VAULT_PLACE, vaultPlace, vaultRow } from './security.js';
+import type { SettingsNavigation } from './settings-navigation.js';
 import { memoryModeToggle } from '../memory/memory.js';
-import { isConnected } from '../connection/standing.js';
 /**
  * Connected to Hatchling: whether what the agent asks to remember is kept
- * at once (WO-057), as on the Memory page.
+ * at once (WO-057), as on the Memory page. `quiet` when the page already says
+ * why it isn't read.
  */
-export function liveMemoryMode(ctx: AppContext, refresh: () => void): HTMLElement {
+export function liveMemoryMode(ctx: AppContext, refresh: () => void, quiet = false): HTMLElement {
     const mode = ctx.memoryDetails?.mode();
     const choice = memoryModeToggle(ctx, refresh);
-    return h('section', { class: 'general-section' }, h('h3', {}, 'Memory'), choice ?? h('div', { class: 'settings-group' }, h('p', {}, mode === 'off' ? 'Hatchling keeps no memory on this install.' : ctx.memoryDetails?.listed() === 'failed' ? 'Hatchling couldn’t read your memory setting just now.' : isConnected(ctx) ? 'Reading your memory setting…' : 'Your memory setting shows here once Hatchling’s connected.')));
+    return h('section', { class: 'general-section' }, h('h3', { id: 'general-memory', tabindex: -1 }, 'Memory'), choice ?? h('div', { class: 'settings-group' }, h('p', { class: quiet ? 'muted' : undefined }, mode === 'off' ? 'Hatchling keeps no memory on this install.' : quiet ? NOT_READ : ctx.memoryDetails?.listed() === 'failed' ? 'Hatchling couldn’t read your memory setting just now.' : 'Reading your memory setting…')));
 }
 function usage(label: string, used: number, note: string, suffix = ''): HTMLElement {
     return h('div', { class: 'usage-meter' }, h('div', { class: 'split-row' }, h('span', {}, label), h('span', { class: 'quota-used' }, `${used}% used${suffix}`)), h('p', {}, note), h('meter', { min: 0, max: 100, value: used, 'aria-label': label, title: 'Synthetic sample quota. Not an actual account balance.' }));
 }
-export function generalTab(ctx: AppContext, refresh: () => void): HTMLElement {
+/** What a real install sets up once: a row each, under what changes day to day. */
+function setupRows(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
+    const checklist = (): void => { ctx.dialogs.closeAll(); ctx.navigate('setup'); };
+    // With no model, setting one up is open at the top of the page.
+    const model = isWithoutModel(ctx.model?.current()) ? null : placeRow('Add a model', 'More to switch between, hosted or on this machine.', 'open-add-model', () => nav.open('add-model'));
+    return h('section', { class: 'general-section' }, h('h3', {}, 'Setup'), h('div', { class: 'settings-group general-setup' }, placeRow('Setup checklist', 'What’s done, and what’s left.', 'open-checklist', checklist), model, vaultRow(ctx, nav)));
+}
+/** What a real install's owner changes day to day, and first what stops it: no connection, what couldn't be read, or no model at all. */
+function daily(ctx: AppContext, nav: SettingsNavigation): HTMLElement[] {
+    const { notes, quiet } = generalStanding(ctx);
+    const first = isWithoutModel(ctx.model?.current()) ? modelPlace(ctx, 'below') : [];
+    return [...notes, ...first, liveModel(ctx, nav.refresh, quiet.has('model'), nav.unapplied), liveMemoryMode(ctx, nav.refresh, quiet.has('memory')), pauseSwitch(ctx, nav.refresh, quiet.has('pause') ? NOT_READ : null, nav.unapplied), usageCard(ctx, nav, quiet.has('usage'))];
+}
+export function generalTab(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
+    const refresh = nav.refresh;
+    if (nav.detail === 'add-model')
+        return h('div', { class: 'settings-stack' }, ...modelPlace(ctx, 'in General, under Model'));
+    if (nav.detail === VAULT_PLACE)
+        return vaultPlace(ctx);
+    if (nav.detail === 'usage')
+        return h('div', { class: 'settings-stack general-stack' }, liveUsage(ctx, refresh, nav.unapplied));
     const root = h('div', { class: 'settings-stack general-stack' });
     const account = h('button', { class: 'settings-group account-card', type: 'button' }, icon('people', 22), h('span', { class: 'row-copy' }, h('span', {}, 'Hatchling account'), h('span', { class: 'text-small muted-on-card' }, 'Local profile and personal details')), icon('arrow', 15));
     account.addEventListener('click', () => editIdentity(ctx));
@@ -33,7 +57,7 @@ export function generalTab(ctx: AppContext, refresh: () => void): HTMLElement {
     }, { variant: 'link', className: 'upgrade-link' })));
     // Connected to Hatchling, what the model really used, as the broker counted
     // it: never a sample quota shown as though it were the owner's.
-    root.append(...(ctx.state.mode === 'live' ? [liveModel(ctx, refresh), liveMemoryMode(ctx, refresh), pauseSwitch(ctx, refresh), ...liveSetup(ctx), liveUsage(ctx, refresh)] : [account, sampleUsage()]));
+    root.append(...(ctx.state.mode === 'live' ? daily(ctx, nav) : [account, sampleUsage()]));
     const language = h('button', { class: 'settings-group general-language', type: 'button' }, h('span', {}, 'Language'), icon('chevron', 15));
     language.addEventListener('click', () => {
         const choices = selectField('Language', 'language', [{ value: 'English', label: 'English' }], 'English');
@@ -101,6 +125,9 @@ export function generalTab(ctx: AppContext, refresh: () => void): HTMLElement {
         sizeGroup.append(control);
     }
     root.append(h('section', { class: 'general-section interface-size-section' }, h('h3', {}, 'Interface size'), sizeGroup, h('p', { class: 'interface-size-description' }, 'Bigger text and controls without changing browser zoom. Compact keeps the earlier layout. Phone layouts remain fitted to the screen.')));
-    root.append(h('p', { class: 'settings-note' }, `${ctx.state.mode === 'live' ? '' : 'Local scripted account. Usage and reset dates are reference fixtures, not live entitlements. '}White is the default theme color; Match my avatar uses this agent’s supplied avatar palette.`));
+    if (ctx.state.mode === 'live')
+        root.append(setupRows(ctx, nav));
+    if (ctx.state.mode !== 'live')
+        root.append(h('p', { class: 'settings-note' }, 'Local scripted account. Usage and reset dates are reference fixtures, not live entitlements.'));
     return root;
 }

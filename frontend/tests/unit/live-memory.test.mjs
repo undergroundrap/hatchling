@@ -194,6 +194,15 @@ test('what the memory loop passes over is said, and the owner lets a server be g
     assert.equal(elsewhereSaid({}), null);
     assert.deepEqual(['a.example:443', 'a.example:8443'].map(serverNamed), ['a.example', 'a.example:8443']);
 });
+test('a read that was refused says which way, until one isn\'t', async () => {
+    const no = reason => ({ kind: 'answered', result: { result: 'refused', reason } });
+    const { live } = surface([no('not_granted'), no('unavailable'), { kind: 'failed', detail: 'Not connected.' }]);
+    assert.equal(live.refused(), null);
+    for (const [refused, listed] of [['may-not', 'failed'], ['could-not', 'failed'], [null, 'failed']]) {
+        await live.refresh();
+        assert.deepEqual([live.refused(), live.listed()], [refused, listed]);
+    }
+});
 test('the memory loop is run now only by the owner, and every answer is said (#846)', async () => {
     const { client, live, changes } = surface([looped({ on: true }), looped({ on: false }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
     assert.deepEqual(await live.runLoop(), { ok: true, message: 'The memory loop runs within a minute, once no chat is answering. Its report here says what it did.' });

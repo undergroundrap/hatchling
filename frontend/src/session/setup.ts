@@ -2,6 +2,7 @@
 // and what's left. Everything here is a step to take in a terminal the owner
 // opened: a PIN, a key or a backup code never passes through this app, so an
 // agent or a stolen app address can't reach one.
+import type { ReadRefusal } from './refusal.js';
 import { AUTHENTICATOR_COMMAND, MODEL_COMMANDS, BACKUP_COMMAND, onWindows, PROTECT_COMMAND } from './data-commands.js';
 import type { DataCommand } from './data-commands.js';
 import { whereShort } from './model.js';
@@ -87,6 +88,8 @@ export type SetupState = {
 } | {
     readonly kind: 'failed';
     readonly detail: string;
+    /** Set when Hatchling answered, and refused. */
+    readonly refused?: ReadRefusal;
 } | {
     readonly kind: 'read';
     readonly setup: SetupView;
@@ -135,12 +138,27 @@ function modelStep(model: ModelView): SetupStep {
         return { ...base, status: 'next', said: 'Hatchling needs a model to think with. Set up one, or both: with both, you switch between them in Settings.', commands: MODEL_COMMANDS };
     return { ...base, status: 'done', said: `Hatchling uses ${name}, ${whereShort(model.endpoint)}.`, commands: NONE };
 }
+/** The backup codes that are left, after what else opens the vault: never one that isn't there, or may be nowhere. */
+function codesLeft(setup: SetupView): string {
+    if (setup.codes === 0)
+        return ', and no backup codes are left';
+    return setup.codesUnconfirmed ? ', but your backup codes were never confirmed saved' : `, with ${plural(setup.codes, 'backup code', 'backup codes')} to fall back on`;
+}
+/** What opens the vault as it's set up, in a sentence or two. */
+export function vaultOpens(setup: SetupView): string {
+    switch (setup.tier) {
+        case 'hardware_key':
+            return `${plural(setup.keys, 'security key opens', 'security keys open')} your vault${codesLeft(setup)}.`;
+        case 'totp':
+            return `A code from your authenticator app opens your vault${codesLeft(setup)}. What makes the app’s codes is on the same disk, so a stolen disk still opens it.`;
+        case 'file':
+            return 'None protects your vault: its key is on the same disk, so a stolen disk opens it.';
+    }
+}
 function keyedVault(setup: SetupView): Pick<SetupStep, 'status' | 'said' | 'commands'> {
     const keys = plural(setup.keys, 'security key opens', 'security keys open');
-    if (setup.codesUnconfirmed)
-        return { status: 'next', said: `${keys} your vault, but your backup codes were never confirmed saved. Run setup again for a fresh set.`, commands: [PROTECT_COMMAND] };
-    if (setup.codes === 0)
-        return { status: 'next', said: `${keys} your vault, and no backup codes are left. Run setup again for a fresh set.`, commands: [PROTECT_COMMAND] };
+    if (setup.codesUnconfirmed || setup.codes === 0)
+        return { status: 'next', said: `${vaultOpens(setup)} Run setup again for a fresh set.`, commands: [PROTECT_COMMAND] };
     const codes = plural(setup.codes, 'backup code', 'backup codes');
     if (setup.keys === 1)
         return { status: 'done', said: `One security key opens your vault, with ${codes} to fall back on. Add a spare, so losing it is no trouble: setup carries on from here.`, commands: [PROTECT_COMMAND] };
@@ -151,7 +169,7 @@ function vaultStep(setup: SetupView, noKey: boolean): SetupStep {
     if (setup.tier === 'hardware_key')
         return { ...base, ...keyedVault(setup) };
     if (setup.tier === 'totp')
-        return { ...base, status: 'done', said: 'A code from your authenticator app opens your vault.', commands: NONE };
+        return { ...base, status: 'done', said: vaultOpens(setup), commands: NONE };
     return {
         ...base,
         status: noKey ? 'skipped' : 'next',

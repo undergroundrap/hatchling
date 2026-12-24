@@ -9,6 +9,7 @@ import { providerMark } from './connections.js';
 import { connectionNote, listStanding } from '../connection/standing.js';
 import { schedulerOff } from '../context/schedules.js';
 import type { KeptList } from '../../session/kept-lists.js';
+import { siteShown } from '../../session/site.js';
 function navigationRow(label: string, count: number | null, action: () => void): HTMLElement {
     const node = h('button', { type: 'button', class: 'reference-setting-row permission-navigation' }, h('span', { class: 'setting-row-copy' }, label), count === null ? null : h('span', { class: 'permission-count' }, String(count)), icon('chevron', 16));
     node.addEventListener('click', action);
@@ -135,8 +136,8 @@ function shortTime(at: string): string {
 function liveWebsites(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     const group = h('div', { class: 'settings-group reference-list website-permissions' });
     for (const item of ctx.state.websitePermissions) {
-        const revoke = button('Revoke', () => ctx.dialogs.confirm(`Revoke ${item.host}?`, 'The agent asks you again the next time it wants a page on this site, in every task, running ones included. A browser on one of its pages is closed.', () => { void ctx.run({ type: 'permission.website', host: item.host, policy: 'ask' }, true).then(nav.refresh); }, { label: 'Revoke site' }), { variant: 'ghost' });
-        group.append(h('div', { class: 'reference-setting-row website-permission' }, h('span', { class: 'website-icon' }, icon('globe', 18)), h('span', { class: 'setting-row-copy' }, item.host, item.grant ? h('span', { class: 'setting-description' }, grantWords(item.grant)) : null), revoke, blockRow(ctx, nav, item.host)));
+        const revoke = button('Revoke', () => ctx.dialogs.confirm(`Revoke ${siteShown(item.host)}?`, 'The agent asks you again the next time it wants a page on this site, in every task, running ones included. A browser on one of its pages is closed.', () => { void ctx.run({ type: 'permission.website', host: item.host, policy: 'ask' }, true).then(nav.refresh); }, { label: 'Revoke site' }), { variant: 'ghost' });
+        group.append(h('div', { class: 'reference-setting-row website-permission' }, h('span', { class: 'website-icon' }, icon('globe', 18)), h('span', { class: 'setting-row-copy' }, siteShown(item.host), item.grant ? h('span', { class: 'setting-description' }, grantWords(item.grant)) : null), revoke, blockRow(ctx, nav, item.host)));
     }
     const empty = h('p', { class: 'settings-note' }, 'No sites yet. When the agent asks to read a site, choose Allow for 24 hours or Allow always on its request to keep it here.');
     return h('div', { class: 'settings-stack' }, h('section', {}, h('h3', { class: 'settings-section-title' }, "Websites you've allowed"), keptStanding(ctx, 'sites', 'allowed sites', ctx.state.websitePermissions.length > 0), ctx.state.websitePermissions.length ? group : (ctx.keptLists?.listed('sites') ?? 'read') === 'read' ? empty : null), blockedSites(ctx, nav));
@@ -167,7 +168,7 @@ function dayOf(at: string): string {
 function signedIn(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
     const group = h('div', { class: 'settings-group reference-list signed-in-sites' });
     for (const item of ctx.state.signedInSites) {
-        const names = item.sites.join(', ');
+        const names = item.sites.map(siteShown).join(', ');
         // The one signed in on first: another may be the service that signs in to many.
         const site = `https://${item.sites[0] ?? ''}`;
         const host = blockable(ctx, site)?.host;
@@ -177,7 +178,7 @@ function signedIn(ctx: AppContext, nav: SettingsNavigation): HTMLElement {
         group.append(h('div', { class: 'reference-setting-row website-permission' }, h('span', { class: 'website-icon' }, icon('lock', 18)), h('span', { class: 'setting-row-copy' }, names, h('span', { class: 'setting-description' }, `${item.signedIn ? `Signed in · last used ${dayOf(item.lastUsed)}` : 'Signed out'}${blocked}`)), signOut, blockRow(ctx, nav, site), remove));
         for (const signIn of item.signIns) {
             const forget = button('Delete', () => ctx.dialogs.confirm(`Delete the sign-in ${signIn.label}?`, 'Hatchling drops its username and password. The agent can no longer sign in with it.', () => { void ctx.run({ type: 'sign-in.delete', id: signIn.id }).then(nav.refresh); }, { label: 'Delete sign-in', danger: true }), { variant: 'ghost' });
-            group.append(h('div', { class: 'reference-setting-row website-permission signed-in-sign-in' }, h('span', { class: 'website-icon' }, icon('key', 18)), h('span', { class: 'setting-row-copy' }, signIn.label, h('span', { class: 'setting-description' }, `Filled on ${signIn.origin}`)), forget));
+            group.append(h('div', { class: 'reference-setting-row website-permission signed-in-sign-in' }, h('span', { class: 'website-icon' }, icon('key', 18)), h('span', { class: 'setting-row-copy' }, signIn.label, h('span', { class: 'setting-description' }, `Filled on ${siteShown(signIn.origin)}`)), forget));
         }
     }
     const empty = h('p', { class: 'settings-note' }, 'No signed-in sites yet. Take control of the agent’s browser, sign in to a site, and choose Keep me signed in.');
