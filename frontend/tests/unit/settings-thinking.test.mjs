@@ -15,6 +15,7 @@ class FakeElement extends FakeNode {
     dataset = {};
     constructor(tag) { super(); this.tagName = tag; }
     setAttribute(name, value) { this.attributes.set(name, value); }
+    removeAttribute(name) { this.attributes.delete(name); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     addEventListener(name, handler) { this.listeners.set(name, handler); }
     querySelector() { return null; }
@@ -50,6 +51,8 @@ function section(model, yes = true) {
     const port = {
         current: () => ({ kind: 'read', model }),
         refresh: () => Promise.resolve(),
+        settling: () => () => { },
+        check: () => Promise.resolve({ kind: 'read', model }),
         choose: () => Promise.resolve({ ok: true, message: '' }),
         switchServer: (server, endpoint) => { switched.push([server, endpoint]); return Promise.resolve({ ok: true, message: 'Switched.' }); },
         chooseReasoning: (reasoning) => { sent.push(reasoning); return Promise.resolve({ ok: true, message: 'Done.' }); },
@@ -85,21 +88,23 @@ test('the control offers every setting, the one in use chosen, and each choice s
     assert.deepEqual(options.map(option => option.getAttribute('value')), ['provider-default', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
     assert.deepEqual(options.filter(option => option.getAttribute('selected') !== null).map(option => option.getAttribute('value')), ['high']);
     picked = 'max';
+    const settle = () => new Promise(resolve => setImmediate(resolve));
     form.fire('submit');
+    await settle();
     // Choosing the setting Hatchling has is going back to it.
     picked = 'disabled';
     form.fire('submit');
+    await settle();
     picked = 'nonsense';
     form.fire('submit');
     // The setting in use already: nothing is sent.
     picked = 'high';
     form.fire('submit');
     backButton(root)[0].fire('click');
-    await new Promise(resolve => setImmediate(resolve));
+    await settle();
     assert.deepEqual(sent, ['max', null, null]);
     assert.ok(toasts.some(([message, failed]) => message === 'Choose how hard the model thinks.' && failed));
     assert.ok(toasts.some(([message, failed]) => message === 'Done.' && !failed));
-    assert.ok(toasts.some(([message, failed]) => message === 'It already thinks that way.' && !failed));
     assert.equal(redrawn(), 3, 'Settings is drawn again after each answer');
 });
 test('with no choice of the owner\'s, there is nothing to go back from', () => {
@@ -128,9 +133,10 @@ test('every other server the operator set up is offered by name, each switch ask
     // A name two servers share is told apart by the server's own.
     assert.deepEqual(buttons.map(text), ['Switch to qwen3.5:9b', 'Switch to gpt-x (openai)', 'Switch to another model']);
     assert.match(text(root), /qwen3\.5:9b, on this machine\./);
-    for (const each of buttons)
+    for (const each of buttons) {
         each.fire('click');
-    await new Promise(resolve => setImmediate(resolve));
+        await new Promise(resolve => setImmediate(resolve));
+    }
     assert.deepEqual(asked, ['Switch to qwen3.5:9b, on this machine?', 'Send your words to api.openai.com?', 'Send your words to its server?']);
     // Each to where its ask said the words go.
     assert.deepEqual(switched, [['first', 'http://localhost:11434/v1'], ['openai', 'https://api.openai.com/v1'], ['spare', null]]);

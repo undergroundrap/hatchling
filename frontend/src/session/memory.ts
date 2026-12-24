@@ -3,6 +3,7 @@
 // whether it's known not to be so, what it replaced, when it was last
 // confirmed, and whether the owner is asked if it's still so. Confirming is
 // never a Command: only the owner's own click on the page does it.
+import type { ReadRefusal } from './refusal.js';
 import type { CommandResult } from '../protocol/models.js';
 /** A kind of memory Hatchling records. */
 export type MemoryKind = 'owner' | 'guidance' | 'work' | 'pointer';
@@ -286,6 +287,8 @@ export interface MemoryDetailsPort {
     setMode(automatic: boolean): Promise<CommandResult>;
     /** Whether what's kept was read. */
     listed(): MemoryListView;
+    /** Why what was last asked was refused: none when it wasn't. */
+    refused?(): ReadRefusal | null;
     /** Whether that list was read on this connection: not since it was lost, until it's read again. */
     fresh(): boolean;
     /**

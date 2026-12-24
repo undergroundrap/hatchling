@@ -12,6 +12,7 @@ import { ArtifactShelf, fileFormat, imageFromUrl } from './artifacts.js';
 import { BrowserDesk } from './browser.js';
 import type { Answer, LiveClient, Refusal, Reply } from './client.js';
 import { switching } from './control.js';
+import { siteShown } from '../../session/site.js';
 import { PROFILES_FAILED, PROFILES_OFF } from './profiles.js';
 import type { AgentState, ArtifactRefusal, BrowserFailure, CodeRefusal, ControlRefusal, DeliveryRefusal, FileContent, OwnerInput, UiAction, UiEventBody } from './protocol/generated.js';
 /** The avatar and the status line show exactly what the broker reported. */
@@ -278,7 +279,7 @@ export class Surfaces {
             return Promise.resolve(unready);
         return this.#ask({ action: 'keep_signed_in', session_id: sessionId }, result => {
             if (result.result === 'signed_in_kept' && result.session_id === sessionId)
-                return { ok: true, message: `Kept. The agent opens ${result.profile.sites.join(', ')} signed in from now on, in a browser of its own. Sign out in Settings, under Signed-in sites.` };
+                return { ok: true, message: `Kept. The agent opens ${result.profile.sites.map(siteShown).join(', ')} signed in from now on, in a browser of its own. Sign out in Settings, under Signed-in sites.` };
             if (result.result === 'profiles' && result.outcome.result === 'off')
                 return failed(PROFILES_OFF);
             if (result.result === 'profiles' && result.outcome.result === 'failed')

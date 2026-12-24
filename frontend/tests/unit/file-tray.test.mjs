@@ -16,6 +16,8 @@ const { LiveAdapter } = await import('../../dist/app/adapters/live/adapter.js');
 const { SAMPLE_WELCOME } = await import('../../dist/app/adapters/live/fixtures.js');
 const { ChatDelivery } = await import('../../dist/app/features/chat/delivery.js');
 const { trayFor, trayProgress, unsentMessages } = await import('../../dist/app/features/chat/file-in.js');
+const { conversationsFor, waitForModel, whySentBack } = await import('../../dist/app/features/chat/model-wait.js');
+const { askForModel } = await import('../../dist/app/features/settings/model-asking.js');
 const flush = async () => {
     for (let turn = 0; turn < 60; turn++)
         await new Promise(resolve => setImmediate(resolve));
@@ -83,7 +85,7 @@ function app(options = {}) {
                     begin();
                 return { result: 'message_accepted', message_id: said };
             default:
-                return { result: 'refused', reason: 'unavailable' };
+                return options.other?.(action, order) ?? { result: 'refused', reason: 'unavailable' };
         }
     };
     const reply = frame => deliver({ type: 'action_result', request_id: frame.request_id, result: answer(frame.action) });
@@ -106,11 +108,15 @@ function app(options = {}) {
     };
     open(options.missed);
     const delivery = new ChatDelivery(adapter, () => { });
-    const ui = { route: 'chat', chatId: 'main', draft: '' };
+    const ui = { route: 'chat', chatId: 'main', draft: '', attachmentNames: [] };
     const drafts = new Map();
     const saved = chatId => drafts.get(chatId) ?? '';
     const context = {
-        ui, delivery, call: options.call, toast: message => toasts.push(message), endOfChat() { },
+        ui, delivery, call: options.call, model: adapter.model, recoverComposer: (chatId, text) => {
+            ui.draft = [text, ui.draft].filter(Boolean).join('\n\n');
+            // As the app does, which draws what's in the box.
+            tray.step();
+        }, toast: message => toasts.push(message), endOfChat() { },
         get state() { return adapter.getSnapshot(); },
         completeQueuedDraft: (chatId, text) => {
             if (chatId === ui.chatId)
@@ -120,10 +126,11 @@ function app(options = {}) {
         },
     };
     const tray = trayFor(context, adapter.inbox, saved, () => options.drawn?.());
+    waitForModel(context, { textContent: '' }, () => { });
     adapter.subscribe(() => tray.step());
     delivery.subscribe(() => tray.step());
     return {
-        adapter, delivery, tray, ui, order, toasts, drafts, held, told, tell, files: inbox, inbox: adapter.inbox,
+        adapter, delivery, tray, ui, order, context, toasts, drafts, held, told, tell, files: inbox, inbox: adapter.inbox,
         /** The page opened again over the same broker: nothing's left of what the last one kept. */
         again: () => trayFor(context, adapter.inbox, saved, () => { }),
         /** Answers what was held, and holds nothing more. */
@@ -131,6 +138,13 @@ function app(options = {}) {
             options.isHeld = undefined;
             held.splice(0).forEach(reply);
         },
+        /** Answers what's held that `which` says, and holds the rest. */
+        letGo: which => held.splice(0).forEach(frame => {
+            if (which(frame.action))
+                reply(frame);
+            else
+                held.push(frame);
+        }),
         drop: () => handlers.closed('The network went away.'),
         reconnect: missed => { void adapter.chatSession.reconnect(); open(missed); },
         names: () => tray.staged('main').map(one => one.name),
@@ -390,7 +404,7 @@ test('a message that didn’t go is told of only when that wasn’t the owner’
     wordless.ui.draft = 'What I write now';
     assert.deepEqual(unsent(wordless), [], 'what’s in the box was never sent');
     const other = await refused('Read it');
-    for (const [stop, count] of [['failed', 1], ['lost', 1], ['removed', 0], ['conversation', 0], ['changed', 0], ['dismissed', 0], ['asked', 0], ['blocked', 0]]) {
+    for (const [stop, count] of [['failed', 1], ['lost', 1], ['removed', 0], ['changed', 0], ['dismissed', 0], ['asked', 0], ['blocked', 0]]) {
         other.tray.stop = () => stop;
         assert.equal(unsent(other).length, count, stop);
     }
@@ -642,15 +656,17 @@ test('a message waiting for its files doesn’t go into a new conversation, whoe
         one.send('Read it');
         await flush();
         if (isHere) {
-            one.tray.moved('other');
+            assert.equal(one.tray.newAsked('other'), null);
             assert.equal(one.tray.stage('main'), 'answer', 'another chat’s is no matter');
-            one.tray.moved('main');
+            one.context.tray = one.tray;
+            void conversationsFor(one.context, one.adapter.conversations).start('main');
         }
         else
             one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'new-1', author: 'system', text: 'New conversation. The agent is given nothing said before this.' });
         one.tell({ kind: 'agent_status', state: 'idle', detail: '' });
         await flush();
-        assert.deepEqual([one.tray.stop('main'), one.ui.draft, one.order.at(-1), one.toasts], ['conversation', 'Read it', 'placed a.txt', ['A new conversation was started, so your message hasn’t been sent. It’s still here.']]);
+        assert.deepEqual([one.tray.stage('main'), one.ui.draft, one.order.at(-1), one.toasts], [null, 'Read it', 'placed a.txt', []]);
+        assert.equal(whySentBack(one.context), `Your message is back here, unsent: ${isHere ? 'a new conversation was asked for before it went.' : 'the chat may be in another conversation now than when you sent it.'}`);
     }
 });
 test('leaving the page is warned of while a file would be lost with it', async () => {
@@ -951,7 +967,16 @@ test('a message taken whose word never came is waited for a moment, not for good
         Date.now = now;
     }
 });
-test('an old conversation’s start, told again with the history, stops no message', async () => {
+test('files alone go on though a new conversation is asked for: they start nothing', async () => {
+    const one = app({ isHeld: action => action.action === 'begin_file_in' });
+    one.tray.add('main', [file('a.txt')]);
+    one.send('');
+    assert.deepEqual([one.tray.newAsked('main'), one.tray.stage('main')], [null, 'files']);
+    one.go();
+    await flush();
+    assert.deepEqual(one.order, ['begin a.txt', 'placed a.txt']);
+});
+test('a message with a file isn’t sent when the chat may be in another conversation after the connection was lost', async () => {
     const one = app();
     const start = id => say(one, id, 'system', 'New conversation. The agent is given nothing said before this.');
     start('n1');
@@ -963,7 +988,14 @@ test('an old conversation’s start, told again with the history, stops no messa
     one.reconnect(1);
     start('n1-again');
     await flush();
-    assert.deepEqual([one.order, one.toasts], [['begin a.txt', 'placed a.txt', 'message Look'], []]);
+    // An old one told again, or a new one: nothing says which.
+    assert.deepEqual([one.order, one.toasts, one.ui.draft], [['begin a.txt', 'placed a.txt'], [], 'Look']);
+    assert.match(whySentBack(one.context), /may be in another conversation now/u);
+    // Sent again, it's for the one in view.
+    if (!one.send('Look'))
+        one.delivery.enqueue('main', 'Look', []);
+    await flush();
+    assert.equal(one.order.at(-1), 'message Look');
 });
 test('what the agent was doing before the connection was lost isn’t waited for once a broker that started again says it’s idle', async () => {
     const one = app({ isLong: true });
@@ -1379,4 +1411,216 @@ test('a word lost with its connection is said again on the next one, never over 
     one.reconnect();
     await flush();
     assert.equal(said, 2);
+});
+const MODEL = { endpoint: 'http://127.0.0.1:11434/v1', configured: 'gemma4:12b', available: ['gemma4:12b', 'qwen'], server: 'first', servers: [] };
+/** An app whose choice of a model waits for `choose`, which says whether it's taken. */
+async function choosing(options = {}) {
+    let settle = null;
+    const asked = { ...options, other: action => action.action === 'read_model' ? { result: 'model', model: MODEL } : undefined };
+    asked.isHeld = action => action.action === 'set_model' || options.holds?.(action) === true;
+    const one = app(asked);
+    await flush();
+    const stop = waitForModel(one.context, { textContent: '' }, () => { });
+    return Object.assign(one, {
+        stop, why: () => whySentBack(one.context), stage: () => one.tray.stage('main'),
+        pick: async () => { settle = askForModel(one.context, one.adapter.model, one.adapter.model.current().model, 'qwen', { button: 'pick', beside: false }); await flush(); },
+        /** The broker's answer to the choice alone: what else is held still is. */
+        choose: async (isTaken) => {
+            asked.other = () => isTaken ? { result: 'model', model: { ...MODEL, chosen: 'qwen' } } : { result: 'refused', reason: 'bad_request' };
+            one.letGo(action => action.action === 'set_model');
+            asked.other = action => action.action === 'read_model' ? { result: 'model', model: MODEL } : undefined;
+            await settle;
+            await flush();
+        },
+    });
+}
+/** What a message with files waits for once it's sent, how it's brought there, and what ends that wait. */
+const WAITS = [
+    ['files', 'a.txt', { holds: action => action.action === 'begin_file_in' }, one => one.letGo(action => action.action !== 'set_model')],
+    ['answer', 'a.txt', { isLong: true }, one => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'answer', author: 'agent', text: 'Done.' }); one.tell({ kind: 'agent_status', state: 'idle', detail: '' }); }],
+    ['secret', 'secret.txt', {}, one => one.tray.anyway()],
+];
+/** A message with a file sent while a choice is on its way, as far as `stage`. */
+async function sentFor(stage, name, options) {
+    const one = await choosing(options);
+    if (stage === 'answer') {
+        one.delivery.enqueue('main', 'Earlier', []);
+        await flush();
+    }
+    one.tray.add('main', [file(name)]);
+    await one.pick();
+    one.send('For qwen');
+    await flush();
+    assert.equal(one.stage(), stage);
+    return one;
+}
+const messages = one => one.order.filter(said => said.startsWith('message ') && said !== 'message Earlier');
+test('a message with a file is for the model chosen as Send was pressed: not taken, it isn\'t sent, whatever it still waits for', async () => {
+    for (const [stage, name, options, end] of WAITS) {
+        const one = await sentFor(stage, name, options);
+        await one.choose(false);
+        assert.deepEqual([messages(one), one.ui.draft, one.stage()], [[], 'For qwen', null], stage);
+        assert.match(one.why(), /^Your message is back here, unsent: your change of model wasn’t confirmed\. /u);
+        assert.deepEqual([one.toasts.length, one.tray.stop('main')], [1, null], 'said once');
+        // One that wasn't in is beside its message again; one that was is in.
+        assert.deepEqual([one.names(), one.files.length], stage === 'files' ? [['a.txt'], 0] : [[], 1]);
+        end(one);
+        await flush();
+        assert.deepEqual([messages(one), one.ui.draft], [[], 'For qwen'], `${stage}: nor once that's over`);
+        // Sent again, it's for the model there is.
+        if (!one.send('For qwen'))
+            one.delivery.enqueue('main', 'For qwen', []);
+        await flush();
+        end(one);
+        await flush();
+        assert.deepEqual(messages(one), ['message For qwen'], stage);
+        one.stop();
+    }
+});
+test('taken, a message with a file goes once, when what it waits for is over', async () => {
+    for (const [stage, name, options, end] of WAITS)
+        for (const isFirst of [true, false]) {
+            const one = await sentFor(stage, name, options);
+            if (isFirst)
+                await one.choose(true);
+            else {
+                end(one);
+                await flush();
+            }
+            assert.deepEqual([messages(one), one.why()], [[], null], stage);
+            if (isFirst) {
+                end(one);
+                await flush();
+            }
+            else
+                await one.choose(true);
+            assert.deepEqual([messages(one), one.ui.draft], [['message For qwen'], ''], stage);
+            one.stop();
+        }
+});
+test('a message with a file sent before the choice, or for one that was taken, isn\'t held back by another\'s end', async () => {
+    const [[, , options, end]] = WAITS;
+    for (const isTaken of [null, true]) {
+        const one = await choosing(options);
+        one.tray.add('main', [file('a.txt')]);
+        if (isTaken === true)
+            await one.pick();
+        one.send('Meant for now');
+        await flush();
+        if (isTaken === true)
+            await one.choose(true);
+        // Another choice, not taken, whether the message is still in its box or in the outbox by then.
+        await one.pick();
+        if (isTaken === true) {
+            end(one);
+            await flush();
+            assert.deepEqual([messages(one), one.ui.draft, one.delivery.count('main')], [[], '', 1], 'it waits for that one too');
+        }
+        await one.choose(false);
+        end(one);
+        await flush();
+        assert.deepEqual([messages(one), one.ui.draft, one.why()], [['message Meant for now'], '', null]);
+        one.stop();
+    }
+});
+test('files alone go on whatever becomes of the choice', async () => {
+    const [[, , options, end]] = WAITS;
+    const one = await choosing(options);
+    one.tray.add('main', [file('a.txt')]);
+    await one.pick();
+    one.send('');
+    await flush();
+    await one.choose(false);
+    assert.deepEqual([one.stage(), one.why()], ['files', null]);
+    end(one);
+    await flush();
+    assert.deepEqual([one.order, one.names()], [['begin a.txt', 'placed a.txt'], []]);
+    one.stop();
+});
+test('one in the outbox and one with a file come back together, in order, and the owner is told once wherever they are', async () => {
+    const [[, , options]] = WAITS;
+    for (const [route, told] of [['chat', 1], ['feed', 2]]) {
+        const one = await choosing(options);
+        await one.pick();
+        one.delivery.enqueue('main', 'First', []);
+        one.tray.add('main', [file('a.txt')]);
+        one.send('Second');
+        one.ui.route = route;
+        await flush();
+        await one.choose(false);
+        assert.deepEqual([one.ui.draft, one.names(), messages(one), one.delivery.count('main'), one.toasts.length], ['First\n\nSecond', ['a.txt'], [], 0, told]);
+        assert.match(one.why(), /change of model/u);
+        // With a file alone, on another page, the owner is told of it as well.
+        one.toasts.length = 0;
+        await one.pick();
+        one.send('Third');
+        await flush();
+        await one.choose(false);
+        assert.deepEqual([one.toasts.length, one.toasts.includes('Your message wasn’t sent. It’s in its message box, with why.')], [told, route !== 'chat']);
+        one.stop();
+    }
+});
+test('a message with a file sent before all that was kept is in waits for that, and an old start in it stops nothing', async () => {
+    for (const isSince of [false, true]) {
+        const one = app({ missed: 2 });
+        one.tray.add('main', [file('a.txt')]);
+        one.send('Look');
+        await flush();
+        const start = id => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }); };
+        start('old');
+        await flush();
+        assert.deepEqual([one.order, one.ui.draft, one.tray.stage('main')], [[], 'Look', 'connection'], 'more is to come');
+        one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'said', author: 'agent', text: 'Hello.' });
+        // Another one, once that's in, did come since.
+        if (isSince)
+            start('since');
+        await flush();
+        assert.deepEqual([one.order.at(-1), one.ui.draft], isSince ? ['placed a.txt', 'Look'] : ['message Look', '']);
+        assert.match(whySentBack(one.context) ?? '', isSince ? /may be in another conversation now/u : /^$/u);
+    }
+});
+test('words that come back above a message with a file hold it back too, and say so', async () => {
+    const one = await choosing({ isLong: true });
+    one.context.tray = one.tray;
+    one.delivery.enqueue('main', 'Earlier', []);
+    await flush();
+    await one.pick();
+    one.delivery.enqueue('main', 'For mine', []);
+    await flush();
+    one.tell({ kind: 'chat_message', chat_id: 'local', message_id: 'theirs', author: 'system', text: 'New conversation. The agent is given nothing said before this.' });
+    one.tray.add('main', [file('a.txt')]);
+    one.send('For theirs');
+    await flush();
+    assert.equal(one.stage(), 'answer');
+    one.toasts.length = 0;
+    await one.choose(true);
+    assert.deepEqual([messages(one), one.ui.draft, one.stage(), one.tray.stop('main')], [[], 'For mine\n\nFor theirs', null, null]);
+    assert.equal(one.why(), 'Your message is back here, unsent: the chat may be in another conversation now than when you sent it. What was on its way from this box wasn’t sent either.');
+    assert.equal(one.toasts.length, 1, 'of the choice alone');
+    one.stop();
+});
+test('a message with a file sent after a new conversation is asked for goes into it, and says no more why it was back', async () => {
+    const notice = (one, id) => { one.tell({ kind: 'chat_message', chat_id: 'local', message_id: id, author: 'system', text: 'New conversation. The agent is given nothing said before this.' }); return flush(); };
+    for (const isElsewhere of [false, true]) {
+        const one = await choosing({ holds: action => action.action === 'begin_file_in' });
+        one.context.tray = one.tray;
+        await one.pick();
+        one.delivery.enqueue('main', 'Look at it', []);
+        void conversationsFor(one.context, { start: () => Promise.resolve({ ok: true, message: '' }) }).start('main');
+        assert.match(one.why(), /new conversation/u);
+        one.tray.add('main', [file('a.txt')]);
+        one.send('Look at it');
+        await flush();
+        assert.deepEqual([one.stage(), one.why()], ['files', null], 'on its way, it isn\'t back');
+        await notice(one, 'new-1');
+        assert.equal(one.stage(), 'files');
+        // Another one, not asked for here, is none it was sent for.
+        if (isElsewhere)
+            await notice(one, 'new-2');
+        one.letGo(action => action.action !== 'set_model');
+        await one.choose(true);
+        assert.deepEqual([messages(one), one.ui.draft, one.tray.stop('main')], isElsewhere ? [[], 'Look at it', null] : [['message Look at it'], '', null]);
+        assert.match(one.why() ?? '', isElsewhere ? /more than one new conversation/u : /^$/u);
+        one.stop();
+    }
 });

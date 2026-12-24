@@ -1,6 +1,7 @@
 // What's set up on this machine, read when the connection opens and whenever the
 // owner comes back from their terminal. Only the broker says; this app never
 // guesses, and what it reads is counts and a date, never a key.
+import { refusalOf } from '../../session/refusal.js';
 import type { LiveClient } from './client.js';
 import type { ActionRefusal, MissedFire, RoomDiskView as WireRoomDisk, SetupState as WireSetup } from './protocol/generated.js';
 import type { AwayAfterView, AwayOutcome, MissedFireView, PauseOutcome, RoomDiskView, SetupChoice, SetupPort, SetupState, SetupView } from '../../session/setup.js';
@@ -102,7 +103,7 @@ export class LiveSetup implements SetupPort {
         else if (reply.result.result === 'setup')
             this.#state = { kind: 'read', setup: setupOf(reply.result.setup) };
         else
-            this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? REFUSED : UNEXPECTED };
+            this.#state = reply.result.result === 'refused' ? { kind: 'failed', detail: REFUSED, refused: refusalOf(reply.result.reason) } : { kind: 'failed', detail: UNEXPECTED };
         this.#changed();
     }
     pause(): Promise<PauseOutcome> {
