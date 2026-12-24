@@ -331,7 +331,7 @@ pub enum Error {
     },
 
     /// `secret add` was refused: a name that's taken, or a secret that
-    /// isn't one line (WO-033).
+    /// isn't one line (WO-033), or that could be neither sealed nor recorded.
     #[error("secret: {reason}")]
     Secret {
         /// Why.

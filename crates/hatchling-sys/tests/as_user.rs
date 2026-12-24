@@ -25,18 +25,18 @@ fn answer(done: &std::io::Result<impl Sized>) -> u8 {
 #[test]
 fn work_done_as_a_user_reaches_only_what_that_user_may() {
     if hatchling_sys::euid() != 0 {
-        let refused = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || 0).unwrap_err();
+        let error = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || 0).unwrap_err();
         assert!(
-            refused.to_string().contains("couldn't become the user"),
-            "{refused}"
+            error.to_string().contains("couldn't become the user"),
+            "one who isn't root is told why not"
         );
         return;
     }
     for (which, uid, gid) in [("root's uid", 0, OTHER), ("root's gid", OTHER, 0)] {
-        let refused = hatchling_sys::as_user(uid, gid, DEADLINE, || 0).unwrap_err();
+        let error = hatchling_sys::as_user(uid, gid, DEADLINE, || 0).unwrap_err();
         assert!(
-            refused.to_string().contains("couldn't become the user"),
-            "{which}: {refused}"
+            error.to_string().contains("couldn't become the user"),
+            "{which} is told why not"
         );
     }
 
@@ -77,6 +77,16 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
     let owner = |path: &Path| std::fs::symlink_metadata(path).unwrap().uid();
     assert_eq!(owner(&made), OTHER);
 
+    // Its memory, a copy of root's, isn't the user's to read.
+    let closed = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || {
+        u8::from(!matches!(
+            rustix::process::dumpable_behavior(),
+            Ok(rustix::process::DumpableBehavior::NotDumpable)
+        ))
+    })
+    .unwrap();
+    assert_eq!(closed, 0, "the child is dumpable");
+
     // Its answer is the work's, up to the most it may be. Past that, a
     // panic, or an end by a signal, isn't one, and each is told apart.
     assert_eq!(
@@ -84,10 +94,10 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
         hatchling_sys::AS_USER_MOST
     );
     for past in [hatchling_sys::AS_USER_MOST + 1, 254, u8::MAX] {
-        let refused = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || past).unwrap_err();
+        let error = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || past).unwrap_err();
         assert!(
-            refused.to_string().contains("answered more than it may"),
-            "{past}: {refused}"
+            error.to_string().contains("answered more than it may"),
+            "{past} is told as past the most"
         );
     }
     let panicked = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || {

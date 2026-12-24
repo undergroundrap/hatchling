@@ -564,6 +564,7 @@ dependencies = [
  "sha1",
  "thiserror",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
