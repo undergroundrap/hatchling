@@ -836,10 +836,6 @@ pub fn run_restore(config: &Config, from: &Path) -> Result<(), Error> {
     let mut file = fs::File::open(from).map_err(ring::io_error)?;
     let ring_bytes = archive_keyring(&mut file).map_err(ring::vault_error)?;
     let places = places(config)?;
-    let by_name: BTreeMap<&str, &Place> = places
-        .iter()
-        .map(|place| (place.name.as_str(), place))
-        .collect();
     let (mut ask, mut devices) = ring::terminal_operator();
     let (key, staged_ring) =
         open_for_restore(config, &keyring_config, &ring_bytes, &mut ask, &mut devices)?;
@@ -847,12 +843,10 @@ pub fn run_restore(config: &Config, from: &Path) -> Result<(), Error> {
     let alone = stopped_alone(service, || alone(config, STILL_SERVING, Making::Nothing))?;
     let restored = (|| {
         let staging = config.vault.root.with_extension("restoring");
-        fresh_staging(&staging)?;
         let mut reader = ArchiveReader::new(file, &key, &ring_bytes).map_err(ring::vault_error)?;
-        let count = stage(&mut reader, &by_name, &staging)?;
-        let scripts = stop_scripts(&config.scheduler.root, &places, &staging, &key)?;
-        close_room(&room)?;
-        swap_in_for(config, &places, &staging)?;
+        let (count, scripts) = put_back(config, &places, &staging, (&mut reader, &key), || {
+            close_room(&room)
+        })?;
         if let (Some(path), false) = (keyring_config.keyring.as_deref(), ring_bytes.is_empty()) {
             fs::rename(&staged_ring, path).map_err(ring::io_error)?;
         }
@@ -875,6 +869,34 @@ pub fn run_restore(config: &Config, from: &Path) -> Result<(), Error> {
         crate::windows_setup::here(after_restart(needs_a_person(&keyring_config)))
     );
     Ok(())
+}
+
+/// Puts the opened backup `reader`, whose key is `key`, in place of what
+/// `places` hold: all of it staged at `staging`, then its scripts stopped,
+/// then what `close` closes closed, and only then swapped in, so no broker
+/// ever finds a script that would run. How many files it had, and what the
+/// owner is told of its scripts.
+///
+/// # Errors
+///
+/// Why not: until the swap, nothing in place has changed.
+fn put_back(
+    config: &Config,
+    places: &[Place],
+    staging: &Path,
+    (reader, key): (&mut ArchiveReader<fs::File>, &MasterKey),
+    close: impl FnOnce() -> Result<(), Error>,
+) -> Result<(usize, Option<String>), Error> {
+    let by_name: BTreeMap<&str, &Place> = places
+        .iter()
+        .map(|place| (place.name.as_str(), place))
+        .collect();
+    fresh_staging(staging)?;
+    let count = stage(reader, &by_name, staging)?;
+    let scripts = stop_scripts(&config.scheduler.root, places, staging, key)?;
+    close()?;
+    swap_in_for(config, places, staging)?;
+    Ok((count, scripts))
 }
 
 /// Stops the scripts on the schedule kept at `root`, one of `places`, whose
@@ -1200,8 +1222,18 @@ pub const USAGE: &str =
     "usage: hatchling-broker reset <conversation | agent | everything> [--yes] [--no-backup]";
 
 #[cfg(test)]
-mod tests {
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible on purpose: a script's run is tested with a reset"
+)]
+pub(crate) mod tests {
     use super::*;
+
+    /// Clears `config`'s stores as `reset agent` does once the service has
+    /// stopped.
+    pub(crate) fn reset_agent(config: &Config) {
+        clear_for(config, Level::Agent).unwrap();
+    }
 
     struct Scratch(PathBuf);
 
@@ -1775,6 +1807,69 @@ mod tests {
             assert_eq!(due(&staged_store), 0, "one of them would run");
             assert_eq!(due(&root), n, "the store in place was changed");
         }
+    }
+
+    /// A restore, from the backup's file to the store in place: the script
+    /// that the owner took off the schedule since is there again, and it's
+    /// stopped by the time it is. What stops the restore before the swap
+    /// leaves the store as it was.
+    #[test]
+    fn a_restore_puts_no_script_in_place_that_would_run() {
+        use hatchling_scheduler::Store as _;
+        let scratch = Scratch::new("restore-stops");
+        let places = [scratch.place("schedules", Part::Mind)];
+        let key = MasterKey::generate().unwrap();
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.channels = vec![String::from("local")];
+        config.scheduler.root = scratch.0.join("schedules");
+        let when = hatchling_core::ScheduleSpec::Cron {
+            expr: String::from("0 * * * *"),
+            tz: String::from("UTC"),
+        };
+        let script = crate::approved_script::ProposedScript::read(
+            "/workspace/rain.py",
+            b"print(1)\n".to_vec(),
+        );
+        let made = crate::schedule_ops::script::create(
+            &config,
+            &key,
+            &when,
+            "Rain",
+            &script.unwrap(),
+            hatchling_scheduler::Timestamp::from_second(1_790_000_000).unwrap(),
+        );
+        let hatchling_core::ScheduleResult::Created { id } = made else {
+            unreachable!("the schedule wasn't made")
+        };
+        let kept = || {
+            let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+            let kept = store.load().unwrap();
+            let due = kept.iter().filter(|kept| kept.due().is_some()).count();
+            (kept.len(), due)
+        };
+        assert_eq!(kept(), (1, 1), "it isn't due before the backup");
+        let file = scratch.0.join("hatchling.backup");
+        write_backup(&places, &key, b"ring", &file).unwrap();
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+        assert!(store.remove(&id).unwrap());
+
+        let restore = |close: &dyn Fn() -> Result<(), Error>| {
+            let mut opened = fs::File::open(&file).unwrap();
+            assert_eq!(archive_keyring(&mut opened).unwrap(), b"ring");
+            let mut reader = ArchiveReader::new(opened, &key, b"ring").unwrap();
+            let staging = scratch.0.join("staging");
+            put_back(&config, &places, &staging, (&mut reader, &key), close)
+        };
+        let refused = restore(&|| Err(ring::stopped()));
+        assert!(refused.is_err(), "it went on");
+        assert_eq!(kept(), (0, 0), "the store in place was changed");
+        let (_, told) = restore(&|| {
+            assert_eq!(kept(), (0, 0), "it's in place before the room is closed");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(kept(), (1, 0), "it isn't back, or it would run");
+        assert!(told.unwrap().starts_with("One script"), "nobody is told");
     }
 
     /// Two places under one name are refused: a restore would put what's

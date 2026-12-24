@@ -576,6 +576,28 @@ fn a_due_script_runs_without_an_agent_and_posts_what_it_printed() {
     assert!(world.stored().next_due > due, "it isn't due again");
 }
 
+/// With no app open it runs all the same, and what it printed waits in the
+/// owner's chat for the app they open next.
+#[test]
+fn what_a_script_printed_waits_for_an_app_with_none_open() {
+    let mut world = World::new("no-app");
+    world.config.scheduler.conversation = world.dir.0.join("conversation");
+    // What the broker's own hub has while no app listens.
+    let hub = LocalHub::new(OutputGate::disabled());
+    hub.set_fallback(Box::new(|_: &Cleared| Ok(())));
+    let computer = Computer::with(&[DRY]);
+    world.ticked(&hub, &computer, world.stored().next_due);
+    assert_eq!(computer.scripts(), [SCRIPT.as_bytes()], "it didn't run");
+    let kept = crate::conversation_store::ConversationStore::of(&world.config, &world.key);
+    let waiting = kept.unwrap().unseen().unwrap().said;
+    let said: Vec<&str> = waiting.iter().map(|(_, said)| said.text.as_str()).collect();
+    assert_eq!(
+        said,
+        ["Your script “Rain check” ran. This is what it printed:\n\n```text\ndry\n```"],
+        "the owner's next app has something else"
+    );
+}
+
 /// What a script printed is the owner's to read, and no run's to go by: it
 /// waits for an app apart from the conversation, and nothing a chat's next
 /// run is given has it.
@@ -711,6 +733,11 @@ fn a_changed_file_runs_nothing_new_and_the_owner_is_told() {
             "The file /workspace/rain.py is gone, or can't be read. The copy you approved ran."
         ),
         "a file that's gone isn't told"
+    );
+    assert_eq!(
+        computer.scripts(),
+        [SCRIPT.as_bytes(), SCRIPT.as_bytes()],
+        "with its file gone, something else ran"
     );
 }
 
@@ -1294,6 +1321,44 @@ fn a_copy_that_is_not_the_approved_one_is_not_run() {
     assert!(computer.scripts().is_empty(), "it ran all the same");
 }
 
+/// A copy that was changed since the yes, and one that's gone, start nothing
+/// at their time, an agent neither, and the owner's chat says so.
+#[test]
+fn a_changed_or_missing_copy_starts_nothing_and_the_owner_is_told() {
+    let other: &[u8] = b"print('wet')\n";
+    for (name, left) in [("changed", Some(other)), ("missing", None)] {
+        let world = World::new(&format!("spoiled-{name}"));
+        world.store().spoil_copy(&world.id, left);
+        let computer = Computer::with(&[DRY]);
+        let agents = Agents::default();
+        let after = world.due(&computer, &agents, world.stored().next_due);
+        assert!(computer.scripts().is_empty(), "{name}: it ran all the same");
+        assert_eq!(agents.0.load(Ordering::SeqCst), 0, "{name}: an agent ran");
+        assert_eq!(
+            after.posts,
+            [format!(
+                "Your script “Rain check” didn't run. {NOT_THE_COPY}"
+            )],
+            "{name}: the owner isn't told"
+        );
+    }
+}
+
+/// Reset while it waited, it neither runs nor says anything, then or at its
+/// next time: nothing of its schedule is left.
+#[test]
+fn a_script_reset_since_its_claim_runs_nothing() {
+    let world = World::new("reset");
+    let computer = Computer::with(&[DRY]);
+    let turn = world.turn(Some(&computer), false);
+    let due = world.stored().next_due;
+    crate::backup::tests::reset_agent(&world.config);
+    assert_eq!(turn.take(), Ok(String::new()));
+    assert!(world.store().load().unwrap().is_empty(), "it's still kept");
+    assert!(world.posts(&computer, due).is_empty(), "something is said");
+    assert!(computer.scripts().is_empty(), "a script that was reset ran");
+}
+
 /// Removed while it waited, it neither runs nor says anything.
 #[test]
 fn a_script_removed_since_its_claim_runs_nothing() {
@@ -1350,10 +1415,11 @@ fn a_script_removed_as_it_runs_is_stopped() {
 
 /// Removed while it waits for the computer, it never runs: what there is to
 /// run is read again before each try, so it's found gone though nobody told
-/// the run. Neither does one that's stopped meanwhile.
+/// the run. Neither does one that's stopped meanwhile, nor one that the owner
+/// replaced.
 #[test]
 fn a_script_removed_as_it_waits_never_runs() {
-    for way in ["removed", "stopped"] {
+    for way in ["removed", "replaced", "stopped"] {
         let world = World::new(&format!("waiting-{way}"));
         let computer = Computer::with(&[Out::Refused(IN_USE)]);
         let turn = Turn {
@@ -1369,6 +1435,8 @@ fn a_script_removed_as_it_waits_never_runs() {
             // The turn isn't registered, so nothing but its own look ends it.
             if way == "removed" {
                 assert!(world.store().remove(&world.id).unwrap());
+            } else if way == "replaced" {
+                let _ = world.approve(SCRIPT, &hourly());
             } else {
                 assert_eq!(world.store().stop_restored().unwrap(), Some(1));
             }

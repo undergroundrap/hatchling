@@ -89,7 +89,10 @@ fn an_approved_script_is_kept_sealed_and_whole() {
     let stored = world.stored();
     let script = stored.script.clone().unwrap();
     assert_eq!(stored.creator, Creator::Owner);
-    assert_eq!(stored.grants, grants());
+    let posts = ScheduleGrant::ChannelSend {
+        channel: String::from("local"),
+    };
+    assert_eq!(stored.grants, [posts], "it may do something else");
     assert_eq!(
         (stored.channel.as_str(), stored.task_shown),
         ("local", true)

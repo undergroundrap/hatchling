@@ -332,6 +332,20 @@ impl SealedScheduleStore<'_> {
         write_json(&vault, &entry_name(id), &stored).unwrap();
     }
 
+    /// Puts `other` in place of the approved copy of `id`, or nothing, as
+    /// whoever has the store's key could.
+    #[cfg(test)]
+    pub(crate) fn spoil_copy(&self, id: &str, other: Option<&[u8]>) {
+        let vault = self.vault().unwrap();
+        let name = secret_name(&script_name(id)).unwrap();
+        if let Some(other) = other {
+            let copy = Secret::new(other.to_vec()).unwrap();
+            vault.store(&name, &copy).unwrap();
+        } else {
+            vault.remove(&name).unwrap();
+        }
+    }
+
     /// Puts `record` in the store as the schedule `id`, as whoever wrote it
     /// did.
     #[cfg(test)]

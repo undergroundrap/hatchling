@@ -82,6 +82,9 @@ test('each letter of a program that may be taken for a plain one is boxed, in wo
     assert.match(text(page), /^A letter in a box isn’t a plain one\./u);
     const plain = programLines('print("\u00FCber 20\u2103")\n', 'x');
     assert.deepEqual([boxes(plain).length, text(plain)], [0, 'print("\u00FCber 20\u2103")'], 'it says there are boxes, and there are none');
+    // An East Asian one is boxed beside plain letters or digits, and by itself it isn't.
+    const mixed = programLines('print("2026\u5E74", "\u5B9F")\n', 'x');
+    assert.deepEqual(boxes(mixed).map(box => [box.getAttribute('title'), text(box).at(-1)]), [['Not plain letters: U+5E74', '\u5E74']]);
     // On the card and read back, it's the same list, which the page lays out left to right.
     for (const shown of [reviewFields([{ label: 'x', value: '\u043E', source: 'agent', code: true }]), page])
         assert.equal(findAll(shown, element => element.getAttribute('class') === 'program-lines' && element.getAttribute('dir') === 'ltr').length, 1);
@@ -118,7 +121,7 @@ test('the app boxes the letters that the broker counts, and no others (WO-079)',
 });
 test('Schedules says which file a script was taken from, and reads the approved copy back', async () => {
     const asked = [];
-    const ctx = app({ file: '/workspace/rain.py', isStopped: false }, { kind: 'script', text: 'print(1)\nprint(2)\n' }, asked);
+    const ctx = app({ file: '/workspace/rain.py', isStopped: false }, { kind: 'script', text: 'print(1)\nprint("\u05D0")\n' }, asked);
     const page = renderSchedule(ctx);
     assert.match(text(page), /Runs the copy you approved of \/workspace\/rain\.py\./u);
     named(page, 'Show script').listeners.get('click')();
@@ -127,8 +130,14 @@ test('Schedules says which file a script was taken from, and reads the approved 
     named(ctx.opened[1].body, 'Show script').listeners.get('click')();
     await flush();
     assert.deepEqual(asked, [JOB.id, JOB.id]);
-    assert.deepEqual([ctx.opened[0].title, code(ctx.opened[0].body)], ['The script you approved', ['print(1)', 'print(2)']]);
-    assert.deepEqual(code(ctx.opened[2].body), ['print(1)', 'print(2)']);
+    assert.equal(ctx.opened[0].title, 'The script you approved');
+    // Read back, it's laid out as on its card: numbered, left to right whatever its letters, and each that isn't plain in a box.
+    for (const { body } of [ctx.opened[0], ctx.opened[2]]) {
+        assert.deepEqual(code(body), ['print(1)', 'print("Not a plain letter, U+05D0: \u05D0")']);
+        const [list, ...others] = findAll(body, element => element.getAttribute('class') === 'program-lines');
+        assert.deepEqual([list.tagName, list.getAttribute('dir'), others.length], ['ol', 'ltr', 0]);
+        assert.equal(findAll(list, element => element.tagName === 'mark').length, 1, 'its letter isn’t boxed');
+    }
     assert.deepEqual(ctx.said, []);
 });
 test('a script that can’t be shown says why, and an agent’s schedule has none to show', async () => {

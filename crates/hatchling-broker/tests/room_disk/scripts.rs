@@ -273,6 +273,87 @@ except ImportError:
     home.close()
 }
 
+/// The bytes Python runs are the ones that were sent, each of them: the
+/// script reads its own file, and says what's in it.
+#[test]
+fn the_room_has_the_scripts_own_bytes() -> Result<(), Failed> {
+    const OWN: &str = "# Itself: \u{fc}ber, \u{5929}\u{6c17}\t \n\n\nimport sys\nwith open(__file__, 'rb') as own:\n    sys.stdout.buffer.write(own.read())\n# no line end";
+    let Some(home) = Home::of("the_room_has_the_scripts_own_bytes")? else {
+        return Ok(());
+    };
+    let ran = home.script(OWN)?;
+    assert_eq!(home.printed(&ran.job)?, OWN, "other bytes ran");
+    home.close()
+}
+
+/// With a link put where a script was taken from, no file is read through it,
+/// and that's said, while the copy that was approved runs as it was.
+#[test]
+fn a_file_made_a_link_is_not_read_and_the_copy_still_runs() -> Result<(), Failed> {
+    const FROM: &str = "/workspace/rain.py";
+    let Some(home) = Home::of("a_file_made_a_link_is_not_read_and_the_copy_still_runs")? else {
+        return Ok(());
+    };
+    // Made in the Room, so the files are its user's, as the agent's are.
+    let made = home.chat("open('/workspace/rain.py', 'w').write(\"print('approved')\\n\")")?;
+    assert_eq!(exit_code(&made)?, 0);
+    let taken = String::from_utf8(home.spawner.0.room_take(FROM)?)?;
+    assert_eq!(taken, "print('approved')\n", "another file was taken");
+    let linked = home.chat(
+        "import os
+open('/workspace/other.py', 'w').write(\"print('other')\\n\")
+os.unlink('/workspace/rain.py')
+os.symlink('other.py', '/workspace/rain.py')
+",
+    )?;
+    assert_eq!(exit_code(&linked)?, 0);
+    let refused = home.spawner.0.room_take(FROM).err();
+    let refused = refused.ok_or("a file was read through a link")?;
+    assert!(refused.contains("no link is followed"), "{refused}");
+    let ran = home.script(&taken)?;
+    assert_eq!(home.printed(&ran.job)?, "approved\n", "another script ran");
+    home.close()
+}
+
+/// What a chat asks for while a script runs isn't refused: it waits, and runs
+/// once the script is over.
+#[test]
+fn a_chats_command_waits_for_the_script_and_then_runs() -> Result<(), Failed> {
+    let Some(home) = Home::of("a_chats_command_waits_for_the_script_and_then_runs")? else {
+        return Ok(());
+    };
+    let going = home.workspace().join("going");
+    let (ran, asked) = std::thread::scope(|scope| {
+        let chat = scope.spawn(|| -> Result<RoomJob, String> {
+            let there = comes(|| Ok(going.is_file())).map_err(|error| error.to_string())?;
+            if !there {
+                return Err(String::from("the script never started"));
+            }
+            // As the script goes on: it's over two seconds after it began.
+            home.chat(
+                "import os
+open('/workspace/chat', 'w').close()
+print(os.path.exists('/workspace/over'))
+",
+            )
+            .map_err(|error| error.to_string())
+        });
+        let ran = home.script(
+            "import os, time
+open('/workspace/going', 'w').close()
+time.sleep(2)
+print(os.path.exists('/workspace/chat'))
+open('/workspace/over', 'w').close()
+",
+        );
+        (ran, chat.join())
+    });
+    assert_eq!(home.printed(&ran?.job)?, "False\n", "it ran beside it");
+    let asked = asked.map_err(|_| "the chat's thread panicked")??;
+    assert_eq!(home.printed(&asked)?, "True\n", "it didn't run after it");
+    home.close()
+}
+
 /// Neither a chat's work nor the script itself can write, rename or take away
 /// the copy, or put something in its place, or in the place of the skills.
 #[test]
@@ -488,13 +569,50 @@ fn a_script_that_is_not_what_it_shows_is_refused() -> Result<(), Failed> {
     home.close()
 }
 
-/// A spawner killed under a script can't take its copy out. The next one does
-/// before another Room starts, so no other work ever finds it.
+/// A reset and a restore stop the broker first. The spawner sees it go, and
+/// ends the script that runs, with all that it started, before it leaves
+/// itself.
 #[test]
-fn a_copy_left_by_a_killed_spawner_is_gone() -> Result<(), Failed> {
-    let Some(mut ground) = Ground::of("a_copy_left_by_a_killed_spawner_is_gone")? else {
+fn a_script_ends_when_its_broker_goes() -> Result<(), Failed> {
+    let Some(ground) = Ground::of("a_script_ends_when_its_broker_goes")? else {
         return Ok(());
     };
+    let (mut child, control) = apart(&ground)?;
+    let spawner = Spawner::over(control.try_clone()?);
+    spawner.room_disk(RoomDiskOp::Create)?;
+    spawner.room_disk(RoomDiskOp::Open)?;
+    let going = workspace(&ground.place).join("going");
+    let (caller, watched) = UnixStream::pair()?;
+    let job = job_name()?;
+    let started = Instant::now();
+    let (there, left) = std::thread::scope(|scope| {
+        let ran = scope.spawn(|| spawner.room_script(&job, NEVER_ENDS.as_bytes(), &watched));
+        let there = comes(|| Ok(going.is_file()));
+        // All that a broker which goes has: its line to the spawner, and the
+        // script's.
+        let _ = control.shutdown(std::net::Shutdown::Both);
+        let _ = caller.shutdown(std::net::Shutdown::Both);
+        let left = comes(|| Ok(child.try_wait()?.is_some()));
+        if !matches!(left, Ok(true)) {
+            let _ = child.kill();
+        }
+        let _ = ran.join();
+        (there, left)
+    });
+    let status = child.wait()?;
+    assert!(there?, "the script never started");
+    assert!(left?, "the spawner stays, and the script with it");
+    assert!(status.success(), "the spawner failed as its broker went");
+    assert!(started.elapsed() < Duration::from_secs(60), "it ended late");
+    assert!(comes(|| group_says(ground.group.path(), "populated 0"))?);
+    assert_eq!(mapper_names()?, ground.before, "the Room is still there");
+    assert!(!ground.place.mapped(), "its disk stayed open");
+    Ok(())
+}
+
+/// A spawner for `ground` in a process of its own, and the broker's line to
+/// it.
+fn apart(ground: &Ground) -> Result<(Child, UnixStream), Failed> {
     let channel = ground
         .keeper
         .spawner
@@ -505,7 +623,7 @@ fn a_copy_left_by_a_killed_spawner_is_gone() -> Result<(), Failed> {
     hatchling_sys::keep_across_exec(inherited.as_fd())?;
     hatchling_sys::keep_across_exec(channel.as_fd())?;
     let program = Path::new(env!("CARGO_BIN_EXE_hatchling-broker"));
-    let mut child = installed_spawner_command(&ground.place, program, Some(ground.group.path()))
+    let child = installed_spawner_command(&ground.place, program, Some(ground.group.path()))
         .arg(hatchling_broker::spawner::SPAWNER_SUBCOMMAND)
         .env("HATCHLING_SPAWNER_FD", inherited.as_raw_fd().to_string())
         .env(
@@ -513,7 +631,17 @@ fn a_copy_left_by_a_killed_spawner_is_gone() -> Result<(), Failed> {
             channel.as_raw_fd().to_string(),
         )
         .spawn()?;
-    drop((channel, inherited));
+    Ok((child, control))
+}
+
+/// A spawner killed under a script can't take its copy out. The next one does
+/// before another Room starts, so no other work ever finds it.
+#[test]
+fn a_copy_left_by_a_killed_spawner_is_gone() -> Result<(), Failed> {
+    let Some(mut ground) = Ground::of("a_copy_left_by_a_killed_spawner_is_gone")? else {
+        return Ok(());
+    };
+    let (mut child, control) = apart(&ground)?;
     let spawner = Spawner::over(control);
     spawner.room_disk(RoomDiskOp::Create)?;
     spawner.room_disk(RoomDiskOp::Open)?;
