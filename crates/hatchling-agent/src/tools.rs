@@ -2594,6 +2594,13 @@ const KILLED: &str = "It, or something it ran, was killed partway. Unless your o
 /// The signal that ends a program at once.
 const SIGKILL: u8 = 9;
 
+/// What the model is told of a program the kernel ended for a system call the
+/// Room's profile doesn't have (#1469): it ends so each time, and says nothing.
+const NOT_ALLOWED: &str = "It, or something it ran, asked the system for something your computer doesn't allow, and was ended for that. It will end the same way each time, so don't run it again as it is. Do it another way, or say in your answer that this couldn't be run here.";
+
+/// The signal that ends a program for such a call.
+const SIGSYS: u8 = 31;
+
 /// What a build says when a compiler or a linker it ran was killed, and it
 /// ends with a code of its own: cargo's words, and gcc's for each.
 const PART_KILLED: [&str; 3] = [
@@ -2604,7 +2611,8 @@ const PART_KILLED: [&str; 3] = [
 
 /// What the model is told of a program that ended by itself, beside how: that
 /// it was killed, by its signal, as a shell passes on that what it ran was, or
-/// as a build that failed says of its compiler; or that it ran no test. One
+/// as a build that failed says of its compiler; that it asked for what isn't
+/// allowed, by its signal or as a shell has it; or that it ran no test. One
 /// cut short may have been running tests it never summed up, so that's said
 /// only of one that exited.
 fn ended_note(exit: Option<u8>, signal: Option<u8>, said: [&RoomText; 2]) -> Option<&'static str> {
@@ -2617,6 +2625,9 @@ fn ended_note(exit: Option<u8>, signal: Option<u8>, said: [&RoomText; 2]) -> Opt
     };
     if signal == Some(SIGKILL) || exit == Some(128 + SIGKILL) || part_killed() {
         return Some(KILLED);
+    }
+    if signal == Some(SIGSYS) || exit == Some(128 + SIGSYS) {
+        return Some(NOT_ALLOWED);
     }
     let [stdout, stderr] = said;
     signal.map_or_else(|| no_tests::note(stdout, stderr), |_| None)
@@ -7596,6 +7607,12 @@ pub(crate) mod tests {
         assert_eq!(plain(None, Some(9), Some(RoomStopped::Limit)), None);
         assert_eq!(plain(Some(137), None, Some(RoomStopped::Asked)), None);
         assert_eq!(plain(None, Some(15), None), None);
+        // The kernel's own ending for a call the profile doesn't have, by
+        // itself and under a shell.
+        assert!(NOT_ALLOWED.contains("don't run it again as it is"));
+        assert_eq!(plain(None, Some(31), None).as_deref(), Some(NOT_ALLOWED));
+        assert_eq!(plain(Some(159), None, None).as_deref(), Some(NOT_ALLOWED));
+        assert_eq!(plain(Some(159), None, Some(RoomStopped::Asked)), None);
         let none_ran = plain(Some(0), None, None);
         assert_eq!(none_ran.as_deref(), Some(no_tests::NONE_RAN));
         let cargo = "process didn't exit successfully: `rustc` (signal: 9, SIGKILL: kill)\n";
