@@ -1,4 +1,4 @@
-use hatchling_core::ui::{Kept, KeptBy, KeptFrom, KeptOp, KeptResult, LoopReport};
+use hatchling_core::ui::{Kept, KeptBy, KeptFrom, KeptOp, KeptResult, LoopDropped, LoopReport};
 use hatchling_memory::{KeptRecord, MemoryId};
 use hatchling_scheduler::background::Store as _;
 use hatchling_vault::MasterKey;
@@ -86,9 +86,15 @@ fn the_report_says_what_the_last_run_did() {
             waiting: 5,
             held: 6,
             dropped: 7,
+            reasons: LoopDropped {
+                known: 2,
+                unsaid: 5,
+                ..LoopDropped::default()
+            },
             stale: 8,
             failed: 9,
         },
+        more: true,
         ..LoopState::default()
     };
     crate::memory_apply::keep_state(&config.scheduler, &key, &ran).unwrap();
@@ -105,6 +111,12 @@ fn the_report_says_what_the_last_run_did() {
             asked: 4,
             waiting: 5,
             elsewhere: Some(0),
+            dropped: LoopDropped {
+                known: 2,
+                unsaid: 5,
+                ..LoopDropped::default()
+            },
+            more: true,
             ..LoopReport::default()
         })
     );

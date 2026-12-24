@@ -145,6 +145,8 @@ fn judging_curated(
             curated_before,
             read_before: None,
             described: &[],
+            ideas: &[],
+            before: crate::memory_loop::Before::default(),
         };
         judge(checked, &snapshot, &facts)
     };
@@ -588,6 +590,10 @@ fn what_waits_goes_to_the_owners_page_and_a_drop_writes_nothing() {
         Applied {
             waiting: 1,
             dropped: 1,
+            reasons: LoopDropped {
+                not_theirs: 1,
+                ..LoopDropped::default()
+            },
             ..Applied::default()
         }
     );
@@ -624,6 +630,10 @@ fn with_no_store_every_write_fails_and_drops_stay_drops() {
         Applied {
             failed: 1,
             dropped: 1,
+            reasons: LoopDropped {
+                not_theirs: 1,
+                ..LoopDropped::default()
+            },
             ..Applied::default()
         }
     );
@@ -691,7 +701,13 @@ fn what_the_loop_may_not_read_waits() {
     // A window skipped passes over what it couldn't read too.
     let mut refused = state(Some(4), &[1]);
     for _ in 0..MAX_FAILED_RUNS {
-        refused = after_refused(&refused, Some(6), &[(1, false), (5, false), (6, true)], 9);
+        refused = after_refused(
+            &refused,
+            Some(6),
+            &[(1, false), (5, false), (6, true)],
+            &[],
+            9,
+        );
     }
     assert_eq!((refused.read_to, refused.waiting), (Some(6), vec![1, 5]));
 }
@@ -719,6 +735,7 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
             from: None,
             to: 3,
         }],
+        more: true,
     };
     keep_state(&config.scheduler, &key, &kept).unwrap();
     let read = state(&config.scheduler, &key).unwrap();
@@ -852,6 +869,7 @@ fn a_run_is_read_again_only_when_it_wrote_nothing_and_a_write_failed() {
         waiting: 1,
         held: 1,
         dropped: 1,
+        reasons: LoopDropped::default(),
         stale: 1,
         failed: 1,
     };
@@ -867,9 +885,9 @@ fn a_window_refused_too_often_is_skipped() {
         read_to: Some(4),
         ..LoopState::default()
     };
-    let once = after_refused(&start, Some(9), &[], 100);
-    let twice = after_refused(&once, Some(9), &[], 200);
-    let skipped = after_refused(&twice, Some(9), &[], 300);
+    let once = after_refused(&start, Some(9), &[], &[], 100);
+    let twice = after_refused(&once, Some(9), &[], &[], 200);
+    let skipped = after_refused(&twice, Some(9), &[], &[], 300);
     assert_eq!(
         (once.failing, once.read_to),
         (
@@ -899,7 +917,7 @@ fn a_window_refused_too_often_is_skipped() {
         ..twice.clone()
     };
     assert_eq!(
-        after_refused(&moved, Some(12), &[], 400).failing,
+        after_refused(&moved, Some(12), &[], &[], 400).failing,
         Some(Failing {
             from: Some(9),
             first: None,
@@ -909,9 +927,9 @@ fn a_window_refused_too_often_is_skipped() {
     // So does one that starts elsewhere, from the same place: what waited
     // is never skipped for what was read without it (#806).
     let without = [(5, false), (6, true)];
-    let once = after_refused(&start, Some(6), &without, 100);
-    let again = after_refused(&once, Some(6), &without, 200);
-    let with = after_refused(&again, Some(6), &[(5, true), (6, true)], 300);
+    let once = after_refused(&start, Some(6), &without, &[], 100);
+    let again = after_refused(&once, Some(6), &without, &[], 200);
+    let with = after_refused(&again, Some(6), &[(5, true), (6, true)], &[], 300);
     assert_eq!(with.read_to, Some(4));
     assert_eq!(
         with.failing,
@@ -921,10 +939,10 @@ fn a_window_refused_too_often_is_skipped() {
             runs: 1
         })
     );
-    let skipped = after_refused(&again, Some(6), &without, 300);
+    let skipped = after_refused(&again, Some(6), &without, &[], 300);
     assert_eq!((skipped.read_to, skipped.waiting), (Some(6), vec![5]));
     // With no exchange read, nothing is skipped: only counted.
-    let none = after_refused(&twice, None, &[], 300);
+    let none = after_refused(&twice, None, &[], &[], 300);
     assert_eq!((none.read_to, none.skipped.len()), (Some(4), 0));
     assert_eq!(none.failing.map(|failing| failing.runs), Some(3));
 }
@@ -936,7 +954,7 @@ fn the_windows_skipped_are_bounded() {
     let mut state = LoopState::default();
     for at in 0..=u64::try_from(MAX_SKIPPED).unwrap() {
         for _ in 0..MAX_FAILED_RUNS {
-            state = after_refused(&state, Some(at), &[], at);
+            state = after_refused(&state, Some(at), &[], &[], at);
         }
     }
     assert_eq!(state.skipped.len(), MAX_SKIPPED);
@@ -1087,4 +1105,28 @@ fn a_correction_already_kept_retires_only_what_its_memory_names() {
     );
     assert_eq!(names(&york), Some(bath.parse().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// State kept before #1458, the loop's and the clock's, is read as it was:
+/// nothing left to read, and no reasons.
+#[test]
+fn state_from_before_a_night_had_parts_is_read() {
+    let old = json!({
+        "read_to": 7, "waiting": [3], "last_run": 100,
+        "applied": {"merged": 0, "corrected": 0, "kept": 2, "asked": 0, "waiting": 1,
+                    "dropped": 4, "stale": 0, "failed": 0},
+    });
+    let state: LoopState = serde_json::from_value(old).unwrap();
+    assert_eq!(
+        (state.read_to, state.waiting.as_slice()),
+        (Some(7), &[3][..])
+    );
+    assert_eq!((state.applied.kept, state.applied.dropped), (2, 4));
+    assert!(!state.more && state.applied.reasons.is_none());
+    let old = json!({"due": null, "started": 1, "ended": 2, "outcome": "done", "activity": 1});
+    let clock: hatchling_scheduler::background::LoopState = serde_json::from_value(old).unwrap();
+    assert_eq!(
+        (clock.ended, clock.more, clock.followed),
+        (Some(2), false, 0)
+    );
 }

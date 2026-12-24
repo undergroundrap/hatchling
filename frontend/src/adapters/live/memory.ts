@@ -39,6 +39,21 @@ export function since(then: number, now: number): string {
         return count(Math.floor(secs / 3600), 'hour');
     return count(Math.floor(secs / 86400), 'day');
 }
+/** What the memory loop found and didn't keep, by why (#1458), in the page's words: empty when nothing. */
+function leftOut(report: LoopReport): string {
+    const by = report.dropped ?? {};
+    const parts = ([
+        [by.not_theirs ?? 0, 'not from your own messages'],
+        [by.unsaid ?? 0, 'your words don’t quite say'],
+        [by.known ?? 0, 'remembered already'],
+        [by.refused ?? 0, 'you’d said no to'],
+        [by.secret ?? 0, 'with a secret in it'],
+        [by.unfit ?? 0, 'not worded so it can be kept'],
+        [by.tidying ?? 0, 'a tidying it may not do'],
+    ] as const).filter(([n]) => n > 0);
+    const all = parts.reduce((sum, [n]) => sum + n, 0);
+    return all === 0 ? '' : ` It left out ${all}: ${parts.map(([n, why]) => `${n} ${why}`).join(', ')}.`;
+}
 /**
  * What the memory loop last did, in the page's words (WO-058): "Tidied 2
  * hours ago: merged 2, corrected 1." Only its counts, never what it read.
@@ -58,7 +73,7 @@ export function loopSaid(report: LoopReport, now: number): string {
     const did = parts.filter(([n]) => n > 0).map(([, words]) => words);
     // Applied nothing: what it proposed and Hatchling refused isn't "nothing
     // needed changing" (#857).
-    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.`;
+    return `${lead}Tidied ${since(last, now)}: ${did.length === 0 ? 'nothing changed' : did.join(', ')}.${leftOut(report)}${report.more ? ' It hasn’t read everything yet.' : ''}`;
 }
 /** A model server's `host:port` as the page names it: its host, and its port when that says more. */
 export function serverNamed(server: string): string {

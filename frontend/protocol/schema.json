@@ -7344,8 +7344,63 @@
       ],
       "type": "object"
     },
+    "LoopDropped": {
+      "description": "What the memory loop found and didn't keep, by why (v50, #1458): counts,\nnever what it was.",
+      "properties": {
+        "known": {
+          "default": 0,
+          "description": "A memory already says it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "not_theirs": {
+          "default": 0,
+          "description": "It rested on none of the owner's own messages.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "refused": {
+          "default": 0,
+          "description": "The owner had said no to it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secret": {
+          "default": 0,
+          "description": "It held a secret kept in the vault.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tidying": {
+          "default": 0,
+          "description": "A tidying that would have lost something the owner's memory says, or\none more than a night's.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unfit": {
+          "default": 0,
+          "description": "Its words aren't what a memory may be: too long, or about a day\nwithout saying which.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unsaid": {
+          "default": 0,
+          "description": "The owner's words it quoted don't say it.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "LoopReport": {
-      "description": "What the memory loop last did, and whether it runs (v21, WO-058): the\ncounts of its last run that applied, never what it read or wrote.",
+      "description": "What the memory loop last did, and whether it runs (v21, WO-058): the\ncounts of its last run that applied, with those it followed, never what\nit read or wrote.",
       "properties": {
         "asked": {
           "description": "Memories it asked the owner to confirm.",
@@ -7358,6 +7413,10 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "dropped": {
+          "$ref": "#/$defs/LoopDropped",
+          "description": "What it found and didn't keep, by why (v50, #1458)."
         },
         "elsewhere": {
           "description": "The owner's messages it hasn't read because they went to another\nmodel server than the one in use (v40, #806). None when they can't\nbe counted.",
@@ -7388,6 +7447,10 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "more": {
+          "description": "Whether it left something it may read (v50, #1458): a run right\nafter it reads that, or the one after the next chat.",
+          "type": "boolean"
         },
         "on": {
           "description": "Whether it runs: the owner's switch.",

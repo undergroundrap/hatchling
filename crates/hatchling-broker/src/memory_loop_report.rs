@@ -134,6 +134,8 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
             elsewhere: elsewhere.map(count),
             server: reader.elsewhere().map(str::to_owned),
             reads_all: reader.allowed(),
+            dropped: ran.applied.reasons,
+            more: ran.more,
         },
     }
 }

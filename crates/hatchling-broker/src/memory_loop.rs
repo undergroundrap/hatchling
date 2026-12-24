@@ -6,7 +6,8 @@
 //!   `memory:<scope>/<id>`, with a [`fingerprint`] apply rechecks: the
 //!   owner's words when they approved it, the agent's when it was kept
 //!   automatically. Then the conversation the loop hasn't read yet, each
-//!   exchange as the owner's message and the agent's answer.
+//!   exchange as the owner's message and the agent's answer, or as the
+//!   owner's message alone ([`Reading`], #1458).
 //! - **The rule** ([`judge`]), for each claim the seat check passed:
 //!   - a claim whose every source is outside content is dropped;
 //!   - a merge of memories of different kinds is dropped; one of a kind
@@ -15,6 +16,9 @@
 //!     words pass the check the agent's own proposals do, hold no secret
 //!     the vault holds, and aren't words the owner said no to; otherwise
 //!     it's dropped;
+//!   - a correct or a keep that cites a message holding an idea of the
+//!     agent's, as starting one puts it in the owner's chat box, waits, and
+//!     so does one that quotes a line quoting someone (#1458);
 //!   - a correct of a memory the owner approved, about them or how they
 //!     want the agent to work, waits for them;
 //!   - a keep from a conversation that read from outside waits, as does
@@ -142,6 +146,56 @@ pub struct Given {
     pub read_to: Option<u64>,
 }
 
+/// What of each exchange a snapshot holds (#1458).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Reading {
+    /// The owner's message and the agent's answer. A message shaped like a
+    /// paste is there as outside content.
+    #[default]
+    Whole,
+    /// The owner's own typed message alone: for conversations that read
+    /// from outside, whose answers may repeat what was read. A message
+    /// shaped like a paste is left out, and counts as read.
+    OwnersWords,
+}
+
+/// The records of `exchange`, `slot` of `conversation`, as `reading` takes
+/// it, each one's text within `text_bytes`: none when a handle doesn't parse.
+fn exchange_records(
+    conversation: &str,
+    slot: u64,
+    exchange: &ChatExchange,
+    reading: Reading,
+    text_bytes: usize,
+) -> Option<Vec<Record>> {
+    // A message shaped like a paste isn't the owner's words (#794).
+    let pasted = crate::conversation_taint::pasted(&exchange.user);
+    let owners = if pasted {
+        Origin::Outside
+    } else {
+        Origin::Owner
+    };
+    let owner = ("owner", owners, &exchange.user);
+    let agent = ("agent", Origin::Agent, &exchange.assistant);
+    let said = match reading {
+        Reading::Whole => vec![owner, agent],
+        Reading::OwnersWords if pasted => Vec::new(),
+        Reading::OwnersWords => vec![owner],
+    };
+    said.into_iter()
+        .map(|(side, origin, text)| {
+            Some(Record {
+                handle: format!("message:{conversation}/{slot}-{side}")
+                    .parse::<Handle>()
+                    .ok()?,
+                fingerprint: said_fingerprint(text),
+                origin,
+                text: bounded(text, text_bytes),
+            })
+        })
+        .collect()
+}
+
 /// The snapshot of `memories` and of `exchanges` in `conversation`.
 ///
 /// Each memory comes with its listed id, `<scope>/<id>`, and each exchange
@@ -155,18 +209,29 @@ pub fn snapshot(
     conversation: &str,
     exchanges: &[(u64, ChatExchange)],
 ) -> (Snapshot, Given) {
-    snapshot_within(memories, conversation, exchanges, MAX_SNAPSHOT_BYTES)
+    snapshot_within(
+        memories,
+        conversation,
+        exchanges,
+        Reading::Whole,
+        MAX_SNAPSHOT_BYTES,
+    )
 }
 
-/// [`snapshot`], within `budget` bytes rather than [`MAX_SNAPSHOT_BYTES`].
+/// [`snapshot`], of each exchange as `reading` takes it, within `budget`
+/// bytes rather than [`MAX_SNAPSHOT_BYTES`].
 ///
 /// Memories take at most half of it, and each record's text a quarter, so
-/// a small window still reads a few exchanges at a time (#807).
+/// a small window still reads a few exchanges at a time (#807). The first
+/// exchange always has its place, its texts cut shorter when they must be:
+/// left out for its size, it would be read by no run, nor would any after
+/// it (#1458).
 #[must_use]
 pub fn snapshot_within(
     memories: &[(String, MemoryItem)],
     conversation: &str,
     exchanges: &[(u64, ChatExchange)],
+    reading: Reading,
     budget: usize,
 ) -> (Snapshot, Given) {
     let budget = budget.min(MAX_SNAPSHOT_BYTES);
@@ -213,39 +278,25 @@ pub fn snapshot_within(
         if records.len() + 2 > MAX_RECORDS {
             break;
         }
-        // A message shaped like a paste isn't the owner's words (#794).
-        let owners = if crate::conversation_taint::pasted(&exchange.user) {
-            Origin::Outside
-        } else {
-            Origin::Owner
+        let mut most = text_bytes;
+        let within = loop {
+            let Some(pair) = exchange_records(conversation, *slot, exchange, reading, most) else {
+                break None;
+            };
+            let costs = pair
+                .iter()
+                .fold(spent, |sum, record| sum.saturating_add(cost(record)));
+            if costs <= budget {
+                break Some((pair, costs));
+            }
+            if given.read_to.is_some() || most == 0 {
+                break None;
+            }
+            most /= 2;
         };
-        let said = [
-            ("owner", owners, &exchange.user),
-            ("agent", Origin::Agent, &exchange.assistant),
-        ];
-        let handles: Vec<_> = said
-            .iter()
-            .map(|(side, _, _)| format!("message:{conversation}/{slot}-{side}").parse::<Handle>())
-            .collect();
-        if handles.iter().any(Result::is_err) {
+        let Some((pair, costs)) = within else {
             break;
-        }
-        let pair: Vec<Record> = said
-            .into_iter()
-            .zip(handles.into_iter().flatten())
-            .map(|((_, origin, text), handle)| Record {
-                handle,
-                fingerprint: said_fingerprint(text),
-                origin,
-                text: bounded(text, text_bytes),
-            })
-            .collect();
-        let costs = pair
-            .iter()
-            .fold(spent, |sum, record| sum.saturating_add(cost(record)));
-        if costs > budget {
-            break;
-        }
+        };
         spent = costs;
         records.extend(pair);
         given.read_to = Some(*slot);
@@ -260,7 +311,7 @@ pub fn snapshot_within(
 pub struct Facts<'a> {
     /// What the snapshot was made of.
     pub given: &'a Given,
-    /// The conversation read from outside.
+    /// A conversation it read had read from outside.
     pub tainted: bool,
     /// How many more may be kept automatically today.
     pub keeps_left: usize,
@@ -281,14 +332,91 @@ pub struct Facts<'a> {
     /// words, which runs are told as they start, and their answers may
     /// repeat.
     pub described: &'a [String],
+    /// What a message the owner started one of the agent's ideas with holds
+    /// (#1458), as [`crate::suggestions::phrases`] gives it.
+    pub ideas: &'a [String],
+    /// How many merges, and how many memories put to the owner, the runs
+    /// this one follows came to (#1458): one night's are bounded together.
+    pub before: Before,
+}
+
+/// What the runs that one follows came to, of what a night's are bounded
+/// in together (#1458).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Before {
+    /// Merges applied.
+    pub merged: usize,
+    /// Memories put to the owner to confirm.
+    pub asked: usize,
+}
+
+/// Whether `text`, a message of the owner's, holds an idea of the agent's
+/// (#1458): started from the Ideas page, it's put in their chat box, and
+/// sent as they typed it.
+fn holds_idea(text: &str, facts: &Facts<'_>) -> bool {
+    if facts.ideas.is_empty() {
+        return false;
+    }
+    let text = crate::suggestions::plain(text);
+    facts.ideas.iter().any(|phrase| text.contains(phrase))
+}
+
+/// Whether `line` of a message quotes someone (#1458): replying to a message
+/// puts its first line in the owner's chat box after a `>`, and that message
+/// may be of a conversation that read from outside.
+pub(crate) fn quotes(line: &str) -> bool {
+    line.trim_start()
+        .starts_with(crate::memory_forget::QUOTE_STARTS)
+}
+
+/// Whether `text`, a message of the owner's, holds words that may not be
+/// theirs: an idea of the agent's, or a line that quotes someone.
+fn holds_anothers(text: &str, facts: &Facts<'_>) -> bool {
+    holds_idea(text, facts) || text.lines().any(quotes)
+}
+
+/// Whether what `cites` quote as the owner's may be another's: out of a
+/// message that holds an idea of the agent's, or a line quoting someone.
+fn cites_anothers(
+    cites: &[hatchling_core::seat::Cited],
+    snapshot: &Snapshot,
+    facts: &Facts<'_>,
+) -> bool {
+    cites.iter().any(|cited| {
+        let handle = cited.handle.parse::<Handle>().ok();
+        let Some(record) = handle.and_then(|handle| snapshot.get(&handle)) else {
+            return false;
+        };
+        if !owners_message(record) || !holds_anothers(&record.text, facts) {
+            return false;
+        }
+        let own: Vec<_> = record.text.lines().filter(|line| !quotes(line)).collect();
+        let own = crate::suggestions::plain(&own.join("\n"));
+        holds_idea(&record.text, facts)
+            || cited
+                .quote
+                .as_deref()
+                .is_some_and(|quote| !own.contains(&crate::suggestions::plain(quote)))
+    })
+}
+
+/// Whether `record` is a message of the owner's, not shaped like a paste.
+fn owners_message(record: &Record) -> bool {
+    matches!(record.handle, Handle::Message { .. }) && record.origin == Origin::Owner
 }
 
 /// Whether any of `words` is what a skill's description the broker holds
-/// says (WO-069): outside content, as a paste's words are.
+/// says (WO-069), outside content as a paste's words are, or what an idea of
+/// the agent's does (#1458), however the owner changed it before they sent
+/// it.
 fn described<'w>(facts: &Facts<'_>, words: impl IntoIterator<Item = &'w str>) -> bool {
-    words
-        .into_iter()
-        .any(|words| facts.described.iter().any(|text| supports(text, words)))
+    words.into_iter().any(|words| {
+        facts
+            .described
+            .iter()
+            .chain(facts.ideas)
+            .any(|text| supports(text, words))
+    })
 }
 
 /// Why a claim waits for the owner.
@@ -297,7 +425,9 @@ pub enum Waits {
     /// It corrects what the owner approved about them, or how they want
     /// the agent to work.
     OwnersOwn,
-    /// It keeps something from a conversation that read from outside.
+    /// It keeps something from a conversation that read from outside, or
+    /// that may be another's words: a skill's description, an idea of the
+    /// agent's, or a line quoting someone.
     ReadFromOutside,
     /// The day's automatic keeps are spent.
     DayFull,
@@ -647,10 +777,11 @@ pub(crate) fn says_already(kept: &str, words: &str) -> bool {
     !new.is_empty() && new.is_subset(&said)
 }
 
-/// The most merges one run applies.
+/// The most merges one run applies, and those that follow it (#1458).
 pub const MAX_MERGES_PER_RUN: usize = 4;
 
-/// The most memories one run puts to the owner to confirm.
+/// The most memories one run puts to the owner to confirm, and those that
+/// follow it (#1458).
 pub const MAX_CHECKS_PER_RUN: usize = 3;
 
 /// The words that say what a memory is about: lowercase, letters and digits,
@@ -824,7 +955,7 @@ fn judge_correct(
     });
     let verdict = if crate::memory_keep::owners_own(old) {
         Verdict::Wait(Waits::OwnersOwn)
-    } else if facts.tainted || described(facts, [words]) {
+    } else if facts.tainted || described(facts, [words]) || cites_anothers(cites, snapshot, facts) {
         Verdict::Wait(Waits::ReadFromOutside)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)
@@ -858,12 +989,14 @@ fn judge_keep(
     };
     // Why, and when it applies, are the loop's words, and a later run is
     // given them too. Where a paste was read with the owner's, or a skill's
-    // description may have been (WO-069), they may be others' words
-    // reworded, unless the owner said them.
+    // description may have been (WO-069), or an idea of the agent's or a
+    // line quoting someone (#1458), they may be others' words reworded,
+    // unless the owner said them.
     let reasons_pasted = (!facts.described.is_empty()
-        || snapshot
-            .records()
-            .any(|record| record.origin == Origin::Outside))
+        || snapshot.records().any(|record| {
+            record.origin == Origin::Outside
+                || (owners_message(record) && holds_anothers(&record.text, facts))
+        }))
         && [&proposal.why, &proposal.how_to_apply]
             .into_iter()
             .flatten()
@@ -875,7 +1008,7 @@ fn judge_keep(
         return (Verdict::Drop(Dropped::AlreadyKept), None);
     }
     // What a skill's description says, in its words or its reasons, is
-    // its signer's (WO-069).
+    // its signer's (WO-069), and what an idea does the agent's (#1458).
     let from_description = described(
         facts,
         [
@@ -887,7 +1020,11 @@ fn judge_keep(
         .into_iter()
         .flatten(),
     );
-    let verdict = if facts.tainted || reasons_pasted || from_description {
+    let verdict = if facts.tainted
+        || reasons_pasted
+        || from_description
+        || cites_anothers(cites, snapshot, facts)
+    {
         Verdict::Wait(Waits::ReadFromOutside)
     } else if *keeps_left == 0 {
         Verdict::Wait(Waits::DayFull)
@@ -953,7 +1090,7 @@ pub fn judge(checked: Checked<LoopClaim>, snapshot: &Snapshot, facts: &Facts<'_>
     let mut grounded = checked.grounded;
     grounded.sort_by_key(order);
     let mut keeps_left = facts.keeps_left;
-    let (mut merges, mut checks) = (0_usize, 0_usize);
+    let (mut merges, mut checks) = (facts.before.merged, facts.before.asked);
     // The owner's messages a dropped correction cited (#852). Corrections
     // are judged before keeps, so a keep of the same words is known.
     let mut contested: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();

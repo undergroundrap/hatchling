@@ -57,7 +57,10 @@
 //! (`<scheduler dir>.owner/ideas`), `0600`, rewritten whole through a
 //! sibling `.next` file: the newest [`MAX_KEPT`]. What became of each
 //! idea, from when it was put on the page, is kept beside it
-//! ([`crate::idea_signals`]), once the page is written.
+//! ([`crate::idea_signals`]), once the page is written. What a card the page
+//! lets go told is kept beside it too (`ideas-let-go`, the newest
+//! [`MAX_LET_GO`]), so the memory loop knows an idea's words from the
+//! owner's after it's gone ([`phrases`]).
 
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
@@ -102,6 +105,17 @@ pub const MAX_TEXT_BYTES: usize = 400;
 
 /// The largest page file read.
 const MAX_FILE_BYTES: u64 = 1 << 20;
+
+/// What the page let go, beside it: what its cards told, for the memory
+/// loop (#1458), never shown.
+const LET_GO_FILE: &str = "ideas-let-go";
+
+/// How many cards that is kept of: the newest.
+const MAX_LET_GO: usize = 1000;
+
+/// The largest file of it read: that many, each as long as may be, and
+/// written the longest way.
+const MAX_LET_GO_BYTES: u64 = 8 << 20;
 
 /// The prefix of a suggestion's id.
 const ID_PREFIX: &str = "idea-";
@@ -468,7 +482,7 @@ fn suggest_from(config: &Config, ground: &Ground<'_>, op: &SuggestOp) -> Suggest
         answered_in: None,
     };
     page.insert(0, suggested.clone());
-    trim(&mut page);
+    trim(&path, &mut page);
     match write(&path, &page) {
         Ok(()) => {
             record_retired(&path, &retired, ground.now);
@@ -483,14 +497,24 @@ fn suggest_from(config: &Config, ground: &Ground<'_>, op: &SuggestOp) -> Suggest
 }
 
 /// Keeps the page to [`MAX_KEPT`]: what the owner set aside or started
-/// goes before what waits for them, the oldest first.
-fn trim(page: &mut Vec<Suggestion>) {
-    while page.len() > MAX_KEPT {
-        let oldest_done = page
+/// goes before what waits for them, the oldest first. What the cards it lets
+/// go told is kept beside the page at `path` first; when it can't be, they
+/// stay on the page.
+fn trim(path: &Path, page: &mut Vec<Suggestion>) {
+    let mut trimmed = page.clone();
+    let mut gone = Vec::new();
+    while trimmed.len() > MAX_KEPT {
+        let oldest_done = trimmed
             .iter()
             .rposition(|kept| kept.state != SuggestionState::Suggested);
-        let index = oldest_done.unwrap_or(page.len() - 1);
-        page.remove(index);
+        let index = oldest_done.unwrap_or(trimmed.len() - 1);
+        gone.push(trimmed.remove(index));
+    }
+    match let_go(path, &gone) {
+        Ok(()) => *page = trimmed,
+        Err(error) => {
+            tracing::warn!(%error, "what the Ideas page lets go couldn't be kept: it stays");
+        }
     }
 }
 
@@ -672,6 +696,9 @@ pub(crate) fn conversation_answered(
 /// would do is the owner's own.
 pub const KEPT_TITLE: &str = "Pick up where a chat stopped";
 
+/// [`KEPT_TITLE`] as starting the card puts it before what the owner asked.
+const KEPT_TITLE_AS_STARTED: &str = "Pick up where a chat stopped: ";
+
 /// Why a card kept from a chat is on the page, in the broker's words.
 pub const KEPT_WHY: &str =
     "You asked for this in a chat, and its run stopped before it finished. You kept it for later.";
@@ -758,7 +785,7 @@ fn keep_at(
         answered_in: None,
     };
     page.insert(0, suggestion.clone());
-    trim(&mut page);
+    trim(&path, &mut page);
     match write(&path, &page) {
         Ok(()) => {
             hub.withdraw(run);
@@ -794,6 +821,105 @@ fn still_gone(kept: &Suggestion, open: Option<&BTreeSet<String>>) -> bool {
         .is_some_and(|id| !open.is_some_and(|open| open.contains(id)))
 }
 
+/// `text` in lowercase, each run of whitespace one space, as what an idea
+/// says is looked for in a message.
+pub(crate) fn plain(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// What `idea` puts in the owner's chat box when they start it that isn't
+/// theirs, each as [`plain`] writes it: its title and its summary, which are
+/// the agent's words, whatever it had read (#1458).
+///
+/// Of a card the owner kept from a chat, the summary is what they had asked:
+/// theirs, unless it was cut short to fit, when it may be a paste's
+/// beginning, too short to be told as one, or a line of it quotes someone.
+fn tells(idea: &Suggestion) -> Vec<String> {
+    // Kept again after it was started, it begins with the card's title.
+    let quotes =
+        |line: &str| crate::memory_loop::quotes(line.trim_start_matches(KEPT_TITLE_AS_STARTED));
+    let said = if idea.source != Some(SuggestionSource::Chat) {
+        vec![format!("{}:", plain(&idea.title)), plain(&idea.summary)]
+    } else if idea.summary.ends_with(ELLIPSIS) || idea.summary.lines().any(quotes) {
+        vec![plain(&idea.summary)]
+    } else {
+        Vec::new()
+    };
+    said.into_iter()
+        .filter(|phrase| !matches!(phrase.as_str(), "" | ":"))
+        .collect()
+}
+
+/// What tells that a message, or a claim, holds an idea of the agent's
+/// (#1458): what each card on the page puts in the owner's chat box that
+/// isn't theirs, by its parts and together, and so of the cards the page let
+/// go.
+///
+/// # Errors
+///
+/// The page, or what it let go, couldn't be read.
+pub(crate) fn phrases(scheduler: &crate::SchedulerConfig) -> std::io::Result<Vec<String>> {
+    if !scheduler.enabled() {
+        return Ok(Vec::new());
+    }
+    // The page first: a card is kept as let go before it leaves it.
+    let page = read(&scheduler.ideas_log())?;
+    let gone = read_let_go(&let_go_beside(&scheduler.ideas_log()))?;
+    Ok(page
+        .iter()
+        .map(tells)
+        .chain(gone)
+        .flat_map(|mut said| {
+            if said.len() > 1 {
+                said.push(said.join(" "));
+            }
+            said
+        })
+        .collect())
+}
+
+/// What the page at `page` let go, beside it.
+fn let_go_beside(page: &Path) -> std::path::PathBuf {
+    page.with_file_name(LET_GO_FILE)
+}
+
+/// What the page let go, kept at `path`, the oldest first: for each card,
+/// what [`tells`] says of it. None when there's no file yet.
+fn read_let_go(path: &Path) -> std::io::Result<Vec<Vec<String>>> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() > MAX_LET_GO_BYTES {
+        return Err(std::io::Error::other(
+            "what the Ideas page let go is too large to read",
+        ));
+    }
+    serde_json::from_reader(std::io::BufReader::new(file)).map_err(std::io::Error::other)
+}
+
+/// Keeps what `gone`, which the page at `page` is letting go, told.
+fn let_go(page: &Path, gone: &[Suggestion]) -> std::io::Result<()> {
+    let told: Vec<Vec<String>> = gone
+        .iter()
+        .map(tells)
+        .filter(|told| !told.is_empty())
+        .collect();
+    if told.is_empty() {
+        return Ok(());
+    }
+    let path = let_go_beside(page);
+    let mut kept = read_let_go(&path)?;
+    kept.extend(told);
+    let over = kept.len().saturating_sub(MAX_LET_GO);
+    kept.drain(..over);
+    write(&path, &kept)
+}
+
 /// The page at `path`: none when there's no file yet, or it's empty. A
 /// card that names as its answer what isn't one names none.
 fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
@@ -819,7 +945,7 @@ fn read(path: &Path) -> std::io::Result<Vec<Suggestion>> {
 }
 
 /// Writes `page` at `path`, whole, through a sibling `.next` file.
-fn write(path: &Path, page: &[Suggestion]) -> std::io::Result<()> {
+fn write<T: serde::Serialize>(path: &Path, page: &[T]) -> std::io::Result<()> {
     crate::kept_log::ensure_parent(path)?;
     let next = crate::kept_log::next_path(path);
     let text = serde_json::to_vec(page)?;
@@ -1014,6 +1140,81 @@ pub(crate) mod tests {
             &SuggestionOp::Start { id: id.clone() },
         );
         id
+    }
+
+    /// A card the page lets go still tells of what it said, by its title, its
+    /// summary and both; what the owner asked isn't kept so. When that can't
+    /// be kept the card stays, and when it can't be read nobody's told there's
+    /// nothing.
+    #[test]
+    fn what_the_page_let_go_is_still_told() {
+        let dir = scratch("let-go");
+        let chat = config(&dir, Some("local"));
+        let path = chat.scheduler.ideas_log();
+        let mut page = full_page(&chat, 0);
+        let mut oldest = page.pop().unwrap();
+        oldest.title = String::from("Pay  the Vet");
+        oldest.summary = String::from("He is Ivo Marsh.");
+        let mut theirs = page.pop().unwrap();
+        theirs.summary = String::from("My own words.");
+        theirs.source = Some(SuggestionSource::Chat);
+        page.extend([theirs, oldest]);
+        write(&path, &page).unwrap();
+        let told = |text: &str| {
+            phrases(&chat.scheduler)
+                .unwrap()
+                .iter()
+                .any(|phrase| phrase == text)
+        };
+        let all = [
+            "pay the vet:",
+            "he is ivo marsh.",
+            "pay the vet: he is ivo marsh.",
+        ];
+        assert!(all.iter().all(|each| told(each)));
+
+        // It can't be kept: the card stays.
+        let gone = let_go_beside(&path);
+        std::fs::create_dir(&gone).unwrap();
+        assert_eq!(suggest(&chat, &idea("One more")), SuggestResult::Suggested);
+        assert_eq!(read(&path).unwrap().len(), MAX_KEPT + 1);
+        assert!(phrases(&chat.scheduler).is_err(), "it can't be read");
+        std::fs::remove_dir(&gone).unwrap();
+        assert!(all.iter().all(|each| told(each)));
+
+        assert_eq!(suggest(&chat, &idea("Another")), SuggestResult::Suggested);
+        let kept = read(&path).unwrap();
+        assert_eq!(kept.len(), MAX_KEPT);
+        assert!(kept.iter().all(|card| card.title != "Pay  the Vet"));
+        assert!(all.iter().all(|each| told(each)), "let go, and told");
+        let text = std::fs::read_to_string(&gone).unwrap();
+        assert!(!text.contains("my own words"), "the owner's: {text}");
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&gone).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+        std::fs::write(&gone, "[").unwrap();
+        assert!(phrases(&chat.scheduler).is_err());
+
+        // The newest are kept, each as long as may be, and still read.
+        std::fs::remove_file(&gone).unwrap();
+        let mut long = page.pop().unwrap();
+        long.title = "\u{1}".repeat(MAX_TITLE_CHARS);
+        long.summary = "\u{1}".repeat(MAX_TEXT_BYTES);
+        let mut many = vec![long; MAX_LET_GO];
+        many.insert(0, page.remove(0));
+        let_go(&path, &many).unwrap();
+        let read = read_let_go(&gone).unwrap();
+        assert_eq!(read.len(), MAX_LET_GO);
+        assert!(
+            !read.concat().contains(&"s".repeat(MAX_TEXT_BYTES)),
+            "the oldest went"
+        );
+        assert_eq!((MAX_LET_GO, MAX_LET_GO_BYTES), (1000, 8 << 20));
+        assert_eq!(KEPT_TITLE_AS_STARTED, format!("{KEPT_TITLE}: "));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

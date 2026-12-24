@@ -152,6 +152,10 @@ test('the memory loop is said in a few words: when it last ran and what it did, 
     assert.equal(loopSaid(report({ merged: 2, corrected: 1, kept: 3, asked: 1, waiting: 1 }), AT), 'Tidied 2 hours ago: merged 2, corrected 1, kept 3, asked you about 1, 1 waiting for you.');
     assert.equal(loopSaid(report({ corrected: 1 }), AT), 'Tidied 2 hours ago: corrected 1.');
     assert.equal(loopSaid(report({}), AT), 'Tidied 2 hours ago: nothing changed.');
+    // What it found and didn't keep is said by why, only as counts (#1458).
+    assert.equal(loopSaid(report({ kept: 1, dropped: { not_theirs: 2, unsaid: 1, known: 0 } }), AT), 'Tidied 2 hours ago: kept 1. It left out 3: 2 not from your own messages, 1 your words don’t quite say.');
+    assert.equal(loopSaid(report({ dropped: { known: 1, refused: 2, secret: 3, unfit: 4, tidying: 5 }, more: true }), AT), 'Tidied 2 hours ago: nothing changed. It left out 15: 1 remembered already, 2 you’d said no to, 3 with a secret in it, 4 not worded so it can be kept, 5 a tidying it may not do. It hasn’t read everything yet.');
+    assert.equal(loopSaid(report({ dropped: { not_theirs: 0 }, more: false }), AT), 'Tidied 2 hours ago: nothing changed.');
     assert.equal(loopSaid(report({ on: false, kept: 1 }), AT), 'The memory loop is off. Tidied 2 hours ago: kept 1.');
     assert.equal(loopSaid(report({ last_run: null }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
     assert.equal(loopSaid(report({ last_run: undefined }), AT), 'The memory loop hasn’t run yet: it tidies your memory an hour after you last chat.');
