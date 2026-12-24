@@ -1042,6 +1042,21 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             }
         ]
     },
+    "BlockedSite": {
+        "properties": {
+            "blocked_at": {
+                "type": "string"
+            },
+            "host": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "host",
+            "blocked_at"
+        ],
+        "type": "object"
+    },
     "BrowserAction": {
         "properties": {
             "by": {
@@ -1740,6 +1755,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "const": "stale_frame",
+                "type": "string"
+            },
+            {
+                "const": "site_blocked",
                 "type": "string"
             }
         ]
@@ -2845,6 +2864,50 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                     "key"
                 ],
                 "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "block",
+                        "type": "string"
+                    },
+                    "site": {
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "site"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "host": {
+                        "type": "string"
+                    },
+                    "op": {
+                        "const": "unblock",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op",
+                    "host"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "op": {
+                        "const": "list_blocked",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "op"
+                ],
+                "type": "object"
             }
         ]
     },
@@ -2909,6 +2972,89 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                 "properties": {
                     "result": {
                         "const": "failed",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "host": {
+                        "type": "string"
+                    },
+                    "result": {
+                        "const": "blocked",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result",
+                    "host"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "unblocked",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "blocked_sites",
+                        "type": "string"
+                    },
+                    "sites": {
+                        "items": {
+                            "$ref": "#/$defs/BlockedSite"
+                        },
+                        "type": "array"
+                    }
+                },
+                "required": [
+                    "result",
+                    "sites"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "blocks_full",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "not_a_site",
+                        "type": "string"
+                    }
+                },
+                "required": [
+                    "result"
+                ],
+                "type": "object"
+            },
+            {
+                "properties": {
+                    "result": {
+                        "const": "store_shut",
                         "type": "string"
                     }
                 },

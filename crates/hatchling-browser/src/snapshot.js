@@ -4,7 +4,8 @@
 // see, for the actions that follow. Bounded here, and again by the
 // controller. A password field's value is never read. Anything cut, a
 // label too, sets `truncated`: hiding a value shortens a field, so a later
-// pass can't tell a label was cut from its length alone.
+// pass can't tell a label was cut from its length alone. `site` is the
+// page's origin as this world has it: whole, and not the page's to change.
 (() => {
   const MAX_TEXT = 12288;
   const MAX_ELEMENTS = 150;
@@ -106,6 +107,7 @@
     return { id, role, name: nameOf(element, role), link: realLink(element) };
   });
   return {
+    site: self.origin,
     url,
     title,
     text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT) : text,

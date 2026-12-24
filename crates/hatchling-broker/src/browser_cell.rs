@@ -870,6 +870,7 @@ mod tests {
     fn snapshot_reply() -> Vec<u8> {
         serde_json::to_vec(&BrowserReply::Page {
             snapshot: hatchling_core::browser::PageSnapshot::default(),
+            site: None,
         })
         .unwrap()
     }
@@ -916,7 +917,8 @@ mod tests {
         assert_eq!(
             commands.send(&BrowserCommand::Snapshot).unwrap(),
             BrowserReply::Page {
-                snapshot: hatchling_core::browser::PageSnapshot::default()
+                snapshot: hatchling_core::browser::PageSnapshot::default(),
+                site: None,
             }
         );
         let refused = commands.send(&BrowserCommand::Snapshot).unwrap_err();

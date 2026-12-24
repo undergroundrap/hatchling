@@ -806,7 +806,14 @@ impl<'a> Ops<'a> {
             ),
             OwnerAct::Stop(session_id) => self.stop_browser(session_id),
             OwnerAct::Input(session_id, input) => {
-                input_answer(session_id, board.input(session_id, input))
+                let done = board.input(session_id, input);
+                // What they signed in to meanwhile is kept, as when they
+                // hand it back.
+                if done == Err(InputRefusal::Control(ControlRefusal::SiteBlocked)) {
+                    self.keep_session(session_id);
+                    board.close(session_id);
+                }
+                input_answer(session_id, done)
             }
         }
     }
@@ -870,6 +877,13 @@ impl<'a> Ops<'a> {
             return;
         };
         let kept = crate::browser_ops::read_jar(&driven).and_then(|jar| {
+            let jar = crate::browser_ops::sparing_blocked(
+                self.config,
+                self.key,
+                &profiles,
+                &profile,
+                jar,
+            );
             profiles.keep_jar(&profile, jar, Timestamp::now().as_second(), signed_out)
         });
         if let Err(error) = kept {
@@ -3179,6 +3193,63 @@ mod tests {
         board.end("browser-keep");
     }
 
+    /// An owner's input to a browser of which they blocked a site since is
+    /// refused as that, and closes it, once what they signed in to on it is
+    /// kept: none of the blocked site's.
+    #[test]
+    fn an_input_to_a_browser_a_block_reached_closes_it_and_keeps_the_sign_in() {
+        let dir = scratch("input-blocked");
+        let (mut config, _) = profile_configs(&dir);
+        config.web.grants = dir.0.join("sites");
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let owner = caller(&[goals("query-goals"), goals("goal-create"), local_send()]);
+        let mut replies = Replies::default();
+        let profiles = crate::browser_profiles::Profiles::of(&config, &key).unwrap();
+        let sites = [
+            String::from("a.example:443"),
+            String::from("idp.example:443"),
+        ];
+        let profile = profiles.keep(&sites, 1).unwrap();
+        let board = crate::browser_board::board(&config);
+        let reached = crate::browser_proxy::Sites::under(crate::site_blocks::of(&config));
+        assert_eq!(crate::site_blocks::look(&config, &key, "a.example"), None);
+        for site in &sites {
+            reached.grant(site);
+        }
+        let reach = crate::grant_reach::join(&config).unwrap();
+        reach.watch(reached.clone(), BTreeSet::new());
+        let jar = vec![cookie("a.example", "sid"), cookie("idp.example", "token")];
+        let driven: crate::browser_ops::Driven = Arc::new(Mutex::new(Some(Box::new(Jarred(
+            Arc::new(Mutex::new(jar)),
+        )))));
+        let _stopped = board.begin("browser-blocked", reached, Arc::clone(&driven));
+        board.profiled("browser-blocked", &profile.id, 0);
+        assert_eq!(board.take("browser-blocked"), Ok(()));
+        crate::site_blocks::tests::blocks(&config, &key, "https://idp.example");
+        let input = UiAction::BrowserInput {
+            session_id: String::from("browser-blocked"),
+            input: hatchling_core::browser::OwnerInput::Scroll { down: true },
+        };
+        assert_eq!(
+            ops.handle(&owner, &input, &mut replies),
+            (
+                UiActionResult::ControlRefused {
+                    session_id: String::from("browser-blocked"),
+                    reason: ControlRefusal::SiteBlocked,
+                },
+                ApiOutcome::Refused,
+            )
+        );
+        assert!(driven.lock().unwrap().is_none(), "closed");
+        assert_eq!(
+            profiles.jar(&profile.id),
+            Ok(vec![cookie("a.example", "sid")])
+        );
+        board.end("browser-blocked");
+    }
+
     #[test]
     fn the_owner_lists_and_deletes_profiles_and_a_gone_browser_keeps_none() {
         let dir = scratch("list-profiles");
@@ -3614,8 +3685,9 @@ mod tests {
         );
     }
 
-    /// WO-028: only the owner lists or revokes the sites the agent is
-    /// always allowed to read.
+    /// WO-028, WO-077: only the owner lists or revokes the sites the agent is
+    /// always allowed to read, and blocks, lifts or lists the ones it never
+    /// is.
     #[test]
     fn only_the_owner_manages_the_standing_grants() {
         let config = owner_config(Some("/srv/hatchling/schedules"));
@@ -3631,6 +3703,13 @@ mod tests {
             GrantOp::Revoke {
                 key: String::from("web.visit:https://a.example"),
             },
+            GrantOp::Block {
+                site: String::from("https://a.example"),
+            },
+            GrantOp::Unblock {
+                host: String::from("a.example"),
+            },
+            GrantOp::ListBlocked,
         ] {
             let manage = UiAction::ManageGrants { op };
             assert_eq!(

@@ -733,6 +733,19 @@ export type AwayAfter = {
     readonly days: number;
 } | 'never';
 /**
+ * A site the owner blocked for good (WO-077).
+ */
+export type BlockedSite = {
+    /**
+     * When the owner blocked it, RFC 3339.
+     */
+    readonly blocked_at: string;
+    /**
+     * What's blocked: this host, every name under it, and every port.
+     */
+    readonly host: string;
+};
+/**
  * A message the broker may send in reply.
  *
  * Public for the same reason as [`AgentMessage`].
@@ -1412,7 +1425,7 @@ export type Control = 'agent' | 'user' | 'to_user' | 'to_agent';
 /**
  * Why a control action was refused.
  */
-export type ControlRefusal = 'unknown_session' | 'finished' | 'switching' | 'not_allowed' | 'stale_frame';
+export type ControlRefusal = 'unknown_session' | 'finished' | 'switching' | 'not_allowed' | 'stale_frame' | 'site_blocked';
 /**
  * A request a standing grant covered, so the owner wasn't asked (WO-036):
  * kept, the owner's alone, in a log of its own.
@@ -2156,6 +2169,21 @@ export type GrantOp = {
      */
     readonly key: string;
     readonly op: 'revoke';
+} | {
+    readonly op: 'block';
+    /**
+     * The site, as its card shows it: `https://host[:port]`. A leading
+     * `www.` is dropped when two labels remain.
+     */
+    readonly site: string;
+} | {
+    /**
+     * The host, as listed.
+     */
+    readonly host: string;
+    readonly op: 'unblock';
+} | {
+    readonly op: 'list_blocked';
 };
 /**
  * The result of a [`GrantOp`].
@@ -2174,6 +2202,27 @@ export type GrantResult = {
     readonly result: 'off';
 } | {
     readonly result: 'failed';
+} | {
+    /**
+     * What is blocked now: this host, every name under it, and every
+     * port.
+     */
+    readonly host: string;
+    readonly result: 'blocked';
+} | {
+    readonly result: 'unblocked';
+} | {
+    readonly result: 'blocked_sites';
+    /**
+     * The sites.
+     */
+    readonly sites: readonly (BlockedSite)[];
+} | {
+    readonly result: 'blocks_full';
+} | {
+    readonly result: 'not_a_site';
+} | {
+    readonly result: 'store_shut';
 };
 /**
  * How long a yes lasts (WO-036). A request offers only the scopes its

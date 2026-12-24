@@ -9,6 +9,7 @@ import { button, iconButton } from '../../components/ui.js';
 import { clock, dayWords } from '../../presentation/format.js';
 import { avatarSource } from '../context/presence.js';
 import { reviewFields, reviewItems } from './fields.js';
+import { askToBlock, offersBlock } from './block-site.js';
 const labels: Record<ApprovalStatus, string> = { pending: 'Pending approval', 'allowed-once': 'Allowed once', 'allowed-task': 'Allowed for this task', 'allowed-day': 'Allowed for 24 hours', 'allowed-always': 'Always allowed', denied: 'Declined', expired: 'Timed out', cancelled: 'Cancelled', decided: 'Already decided' };
 const selected = new WeakMap<AppContext, Map<string, string>>();
 /** The request each chat shows of those that wait in it, by the chat. */
@@ -41,6 +42,21 @@ function keptOf(request: TaskApproval): number[] {
     return [...(request.items ?? []).keys()].filter(place => choices?.get(itemId(request, place)) ?? (request.origins?.[place]?.arrived ?? 'first') === 'first');
 }
 function cardId(request: TaskApproval): string { return `task-approval-${request.id}`; }
+/** Block for good, on a site's card: quiet, under what the request covers, since it's more than an answer to it (WO-077). */
+function blockAction(ctx: AppContext, request: TaskApproval): HTMLElement | null {
+    const block = offersBlock(ctx, request);
+    if (block === null)
+        return null;
+    const phase = ctx.approvals.state(request.id)?.phase;
+    const undecided = phase === undefined || phase === 'error';
+    const archived = ctx.state.chats.find(chat => chat.id === request.chatId)?.archived === true;
+    const action = button('Block for good', () => askToBlock(ctx, block), { id: `approval-block-${request.id}`, title: `Block ${block.host} for good`, variant: 'link', disabled: !undecided || archived || ctx.delivery.connection.kind !== 'ready' });
+    action.setAttribute('data-focus-next', `${cardId(request)} message-input main`);
+    // It names a site, and the next request's may come where this one's was.
+    const answers = h('div', {}, action);
+    onlyWhenMeant(answers, `block ${request.revision} ${request.id}`);
+    return answers;
+}
 function decisionActions(ctx: AppContext, request: TaskApproval): HTMLElement {
     const feedback = ctx.approvals.state(request.id);
     const offline = ctx.delivery.connection.kind !== 'ready';
@@ -207,7 +223,7 @@ export function renderTaskApprovalQueue(ctx: AppContext): HTMLElement | null {
             },
         }));
     }
-    const details = h('details', { class: 'task-approval-details', id: `approval-details-${request.id}` }, h('summary', { id: `approval-scope-${request.id}` }, 'Review scope', icon('chevron', 12)), h('p', { class: 'task-approval-resource' }, waits(request)), h('p', {}, request.detail));
+    const details = h('details', { class: 'task-approval-details', id: `approval-details-${request.id}` }, h('summary', { id: `approval-scope-${request.id}` }, 'Review scope', icon('chevron', 12)), h('p', { class: 'task-approval-resource' }, waits(request)), h('p', {}, request.detail), blockAction(ctx, request));
     const previousDetails = document.getElementById(details.id);
     details.open = previousDetails instanceof HTMLDetailsElement && previousDetails.open;
     card.append(details);

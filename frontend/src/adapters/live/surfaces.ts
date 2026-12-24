@@ -41,6 +41,7 @@ const CONTROL_REFUSALS: Readonly<Record<ControlRefusal, string>> = {
     switching: 'Control is changing hands. Wait until it settles.',
     not_allowed: 'Control cannot move that way right now.',
     stale_frame: 'The page changed since you last saw it. Look at it again before handing back.',
+    site_blocked: 'You blocked a site this browser had been allowed, so it was closed.',
 };
 const INPUT_FAILURES: Readonly<Record<BrowserFailure, string>> = {
     no_page: 'No page is open yet.',

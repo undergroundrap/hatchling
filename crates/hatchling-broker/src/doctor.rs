@@ -35,6 +35,7 @@ use hatchling_isolation::{CellIdentity, Mapping};
 use crate::Config;
 use crate::environment as env;
 use crate::room_launch::RoomMissing;
+use crate::site_blocks::LastRead;
 
 mod stores;
 #[allow(
@@ -187,6 +188,7 @@ pub fn doctor_main(args: &[String]) -> ExitCode {
         ("output gate", output_gate_said(&lookup)),
         ("decisions", decisions_said(&lookup)),
         ("schedules", check_held(&lookup)),
+        ("blocked sites", check_blocked(&lookup)),
         ("room disk", check_room_disk(&lookup)),
         ("the Room", check_room(cgroup.is_some())),
         ("windows seal", wsl_seal::check()),
@@ -1116,6 +1118,41 @@ fn held_there(
         };
     }
     held_said(crate::held_notice::kept_in(&dir))
+}
+
+/// Whether the broker could read which sites the owner blocked (WO-077), as
+/// it last kept it: the list is sealed, and doctor holds no key.
+fn check_blocked(lookup: &dyn Fn(&str) -> Option<String>) -> Finding {
+    let set = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
+    let Some(store) = set(env::HATCHLING_WEB_GRANTS_DIR.name) else {
+        return Finding::Fine(String::from("none: no store is given for them"));
+    };
+    let Some(root) = set(env::HATCHLING_SCHEDULER_DIR.name) else {
+        return Finding::Unchecked(String::from(
+            "whether the list reads: with scheduling off, the service's log alone says (journalctl -u hatchling)",
+        ));
+    };
+    let dir = crate::config::owner_dir_of(Path::new(&root));
+    match crate::site_blocks::last_read_in(&dir) {
+        Ok(LastRead::Fine) => Finding::Fine(String::from("the list reads")),
+        Ok(LastRead::NeverKept) => Finding::Waits {
+            what: String::from(
+                "no site is blocked, but the store for them can't be opened, so none can be",
+            ),
+            fix: format!(
+                "What you allowed for 24 hours or always is kept there too, so Hatchling asks for each site. The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. Without one, move all that's in {store} elsewhere, its hidden files too, and run `sudo systemctl restart hatchling`: it starts with an empty one. It's tried again at the next visit, or when you open the app"
+            ),
+        },
+        Ok(LastRead::Damaged) => Finding::Waits {
+            what: String::from(
+                "the agent can't open any site: Hatchling can't read which ones you blocked",
+            ),
+            fix: format!(
+                "The service's log says why (journalctl -u hatchling). If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. Without one, delete the file {store}/blocked: that lifts every block, so block those sites again in the app. It's read again at the next visit, or when you open the app"
+            ),
+        },
+        Err(error) => Finding::Unchecked(format!("whether the list reads: {error}")),
+    }
 }
 
 /// What doctor says of `waiting`, how much does, or why that isn't known.
@@ -3146,6 +3183,69 @@ mod tests {
             };
             let both = "none of your schedules runs, and nothing that starts on an event does: ";
             assert!(what.starts_with(both), "{what}");
+        }
+    }
+
+    /// Doctor says when the broker couldn't read which sites the owner
+    /// blocked (WO-077), and how to mend it: told, and no problem, as one
+    /// would stop an update.
+    #[test]
+    fn a_list_of_blocked_sites_that_cant_be_read_is_said() {
+        let dir = scratch("blocked-unread");
+        let mut scheduler = crate::config::SchedulerConfig::disabled();
+        scheduler.root = dir.join("schedules");
+        let settings = |scheduling: bool| {
+            let root = scheduler.root.display().to_string();
+            move |name: &str| {
+                if name == env::HATCHLING_WEB_GRANTS_DIR.name {
+                    Some(String::from("/srv/sites"))
+                } else if name == env::HATCHLING_SCHEDULER_DIR.name && scheduling {
+                    Some(root.clone())
+                } else {
+                    None
+                }
+            }
+        };
+        assert_eq!(
+            check_blocked(&|_| None),
+            Finding::Fine(String::from("none: no store is given for them"))
+        );
+        assert!(matches!(
+            check_blocked(&settings(false)),
+            Finding::Unchecked(why) if why.contains("journalctl")
+        ));
+        assert_eq!(
+            check_blocked(&settings(true)),
+            Finding::Fine(String::from("the list reads"))
+        );
+        let owner = scheduler.owner_dir();
+        std::fs::create_dir_all(&owner).unwrap();
+        let file = owner.join("blocked-sites-unread");
+        let never = b"no site is blocked, and the store can't be opened\n";
+        for (kept, says, mends) in [
+            (
+                &b""[..],
+                "can't open any site",
+                ["restore <backup>", "delete the file /srv/sites/blocked"],
+            ),
+            (
+                &never[..],
+                "no site is blocked, but the store for them can't be opened",
+                [
+                    "restore <backup>",
+                    "move all that's in /srv/sites elsewhere",
+                ],
+            ),
+        ] {
+            std::fs::write(&file, kept).unwrap();
+            let Finding::Waits { what, fix } = check_blocked(&settings(true)) else {
+                unreachable!("not said");
+            };
+            assert!(what.contains(says), "{what}");
+            assert!(fix.contains("journalctl"), "{fix}");
+            for part in mends {
+                assert!(fix.contains(part), "{fix}");
+            }
         }
     }
 

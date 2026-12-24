@@ -245,6 +245,9 @@ struct Ledger<A> {
     denied: Denied,
     /// Until when each task denied is paused.
     paused: BTreeMap<String, i64>,
+    /// Which of those pauses a block made (WO-077), each with the block's
+    /// name and until when: lifting it ends them.
+    paused_by: BTreeMap<String, (String, i64)>,
     made: VecDeque<i64>,
     /// Requests that stopped waiting without a decision, not yet told.
     closed: Vec<Closed>,
@@ -309,6 +312,7 @@ impl<A: Clone> Approvals<A> {
                 decided: VecDeque::new(),
                 denied: Denied::new(),
                 paused: BTreeMap::new(),
+                paused_by: BTreeMap::new(),
                 made: VecDeque::new(),
                 closed: Vec::new(),
             }),
@@ -475,7 +479,9 @@ impl<A: Clone> Approvals<A> {
     /// (A run the worker makes, such as a build, outlives the session.) How
     /// many it took back.
     pub fn withdraw_task(&self, task: &str, ends_with_it: impl Fn(&A) -> bool) -> usize {
-        self.take_back(task, |state| state == State::Pending, ends_with_it)
+        self.take_back(|request| {
+            request.state == State::Pending && request.task == task && ends_with_it(&request.run)
+        })
     }
 
     /// [`Approvals::withdraw_task`], and each request of `task`'s the
@@ -483,28 +489,20 @@ impl<A: Clone> Approvals<A> {
     /// nothing will. A yes belongs to the run that asked for it, and is
     /// never carried to another. How many it took back.
     pub fn let_go_task(&self, task: &str, ends_with_it: impl Fn(&A) -> bool) -> usize {
-        self.take_back(
-            task,
-            |state| matches!(state, State::Pending | State::Approved),
-            ends_with_it,
-        )
+        self.take_back(|request| {
+            matches!(request.state, State::Pending | State::Approved)
+                && request.task == task
+                && ends_with_it(&request.run)
+        })
     }
 
-    /// Takes back each request `task` has in a state `taken` whose run
-    /// `ends_with_it`. How many it took back.
-    fn take_back(
-        &self,
-        task: &str,
-        taken: impl Fn(State) -> bool,
-        ends_with_it: impl Fn(&A) -> bool,
-    ) -> usize {
+    /// Takes back each request that `goes`. How many it took back.
+    fn take_back(&self, goes: impl Fn(&Request<A>) -> bool) -> usize {
         let mut ledger = self.ledger();
         let ids: Vec<String> = ledger
             .requests
             .values()
-            .filter(|request| {
-                taken(request.state) && request.task == task && ends_with_it(&request.run)
-            })
+            .filter(|request| goes(request))
             .map(|request| request.id.clone())
             .collect();
         let count = ids.iter().filter(|id| ledger.withdraw(id)).count();
@@ -516,16 +514,60 @@ impl<A: Clone> Approvals<A> {
     /// whose run `lapsed`: what the owner allowed they took back since, so
     /// no session may use it. How many it took back.
     pub fn withdraw_approved(&self, lapsed: impl Fn(&A) -> bool) -> usize {
+        self.take_back(|request| request.state == State::Approved && lapsed(&request.run))
+    }
+
+    /// [`Approvals::withdraw_approved`], and every request still waiting for
+    /// the owner too, of any task (WO-077): what each would allow holds no
+    /// longer.
+    pub fn withdraw_unused(&self, lapsed: impl Fn(&A) -> bool) -> usize {
+        self.take_back(|request| {
+            matches!(request.state, State::Pending | State::Approved) && lapsed(&request.run)
+        })
+    }
+
+    /// Decides no, at `now`, every request waiting for the owner, of any
+    /// task, whose run is `covered` by the block they made, named `by`
+    /// (WO-077): each one's id and revision.
+    ///
+    /// The task that asked pauses, as after any no. The block itself refuses
+    /// the effect while it stands, so the no isn't also kept as a denial:
+    /// [`Approvals::lifted`] has nothing to forget there, and a no the owner
+    /// gave on a card still holds.
+    pub fn block(&self, by: &str, covered: impl Fn(&A) -> bool, now: i64) -> Vec<(String, u64)> {
         let mut ledger = self.ledger();
-        let approved: Vec<String> = ledger
+        ledger.expire(now);
+        let waiting: Vec<String> = ledger
             .requests
             .values()
-            .filter(|request| request.state == State::Approved && lapsed(&request.run))
+            .filter(|request| request.state == State::Pending && covered(&request.run))
             .map(|request| request.id.clone())
             .collect();
-        let taken = approved.iter().filter(|id| ledger.withdraw(id)).count();
+        let decided = waiting
+            .iter()
+            .filter_map(|id| Some((id.clone(), ledger.blocked(id, by, now)?)))
+            .collect();
         drop(ledger);
-        taken
+        decided
+    }
+
+    /// The block named `by` was lifted (WO-077): the pauses it made end, so
+    /// the next visit can ask. One the owner's own no made since stands.
+    pub fn lifted(&self, by: &str) {
+        let mut ledger = self.ledger();
+        let Ledger {
+            paused, paused_by, ..
+        } = &mut *ledger;
+        paused_by.retain(|task, (block, until)| {
+            if block != by {
+                return true;
+            }
+            if paused.get(task) == Some(until) {
+                paused.remove(task);
+            }
+            false
+        });
+        drop(ledger);
     }
 
     /// Request `id`, as it stands.
@@ -688,6 +730,9 @@ impl<A: Clone> Ledger<A> {
             self.made.pop_front();
         }
         self.paused.retain(|_, until| now < *until);
+        let paused = &self.paused;
+        self.paused_by
+            .retain(|task, (_, until)| paused.get(task) == Some(until));
         self.paused.contains_key(task) || self.made.len() >= MAX_REQUESTS_PER_HOUR
     }
 
@@ -821,6 +866,20 @@ impl<A: Clone> Ledger<A> {
         }
         ledger.keep_decided(id);
         Ok(decided)
+    }
+
+    /// Decides no request `id`, which waits, for the block named `by`: its
+    /// revision ([`Approvals::block`]).
+    fn blocked(&mut self, id: &str, by: &str, now: i64) -> Option<u64> {
+        let request = self.requests.get_mut(id)?;
+        request.state = State::Denied;
+        request.decision = Some(Decision::Deny);
+        let (task, revision) = (request.task.clone(), request.revision);
+        let until = now.saturating_add(DENIAL_COOLDOWN_SECS);
+        self.paused.insert(task.clone(), until);
+        self.paused_by.insert(task, (by.to_owned(), until));
+        self.keep_decided(id);
+        Some(revision)
     }
 
     /// Moves approved request `id` to started: its action, if it was
@@ -993,6 +1052,136 @@ mod tests {
             Decision::Approve,
             now,
         )
+    }
+
+    /// A block decides no what waits and it covers, of any task, and pauses
+    /// each task as a no does; the effect isn't kept as denied, so once it's
+    /// lifted the task may ask at once. A yes given before stays for
+    /// [`Approvals::withdraw_approved`], and what lapsed isn't decided.
+    #[test]
+    fn a_block_decides_no_what_waits_until_its_lifted() {
+        let ledger = Approvals::new();
+        let one = ledger.propose(proposal("shop one", "t1"), 1000).unwrap();
+        let two = ledger.propose(proposal("shop two", "t2"), 1000).unwrap();
+        let yes = ledger.propose(proposal("shop yes", "t3"), 1000).unwrap();
+        approve(&ledger, &yes, 1001).unwrap();
+        let news = ledger.propose(proposal("news", "t4"), 1000).unwrap();
+        let shops = |run: &String| run.starts_with("run shop");
+        let mut decided = ledger.block("shop.example", shops, 1002);
+        decided.sort();
+        let mut expected = vec![(one.id.clone(), 1), (two.id.clone(), 1)];
+        expected.sort();
+        assert_eq!(decided, expected);
+        for id in [&one.id, &two.id] {
+            let request = ledger.get(id).unwrap();
+            assert_eq!(
+                (request.state, request.decision),
+                (State::Denied, Some(Decision::Deny))
+            );
+        }
+        assert_eq!(ledger.get(&yes.id).unwrap().state, State::Approved);
+        assert_eq!(ledger.get(&news.id).unwrap().state, State::Pending);
+        assert_eq!(
+            approve(&ledger, &one, 1003),
+            Err(DecisionRejection::AlreadyDecided)
+        );
+        assert_eq!(ledger.block("shop.example", shops, 1003), []);
+        assert_eq!(
+            ledger.propose(proposal("else", "t1"), 1003).unwrap_err(),
+            Refusal::Paused,
+            "its task pauses"
+        );
+        ledger.lifted("other.example");
+        assert_eq!(
+            ledger.propose(proposal("else", "t1"), 1003).unwrap_err(),
+            Refusal::Paused,
+            "another block's"
+        );
+        ledger.lifted("shop.example");
+        assert!(
+            ledger
+                .propose(proposal("shop one", "t1"), 1004)
+                .unwrap()
+                .new
+        );
+        let late = 1000 + DECIDE_SECS;
+        assert_eq!(
+            ledger.block("news", |run| run == "run news", late),
+            [],
+            "lapsed, not decided"
+        );
+        assert_eq!(ledger.get(&news.id).unwrap().state, State::Expired);
+    }
+
+    /// What waits and what was allowed and not used are taken back together,
+    /// of any task: each card still open closes, no task pauses, and what
+    /// was used, or isn't covered, stays.
+    #[test]
+    fn what_waits_and_what_isnt_used_are_taken_back_together() {
+        let ledger = Approvals::new();
+        let waits = ledger.propose(proposal("shop waits", "t1"), 1000).unwrap();
+        let yes = ledger.propose(proposal("shop yes", "t2"), 1000).unwrap();
+        approve(&ledger, &yes, 1001).unwrap();
+        let used = ledger.propose(proposal("shop used", "t3"), 1000).unwrap();
+        approve(&ledger, &used, 1001).unwrap();
+        let (_, claim) = ledger.claim(&used.id).unwrap();
+        let news = ledger.propose(proposal("news", "t4"), 1000).unwrap();
+        assert_eq!(ledger.withdraw_unused(|run| run.starts_with("run shop")), 2);
+        let state = |id: &str| ledger.get(id).unwrap().state;
+        assert_eq!(state(&waits.id), State::Withdrawn);
+        assert_eq!(state(&yes.id), State::Withdrawn);
+        assert_eq!(state(&used.id), State::Started);
+        assert_eq!(state(&news.id), State::Pending);
+        let closed: Vec<String> = ledger
+            .take_closed()
+            .into_iter()
+            .map(|closed| closed.id)
+            .collect();
+        assert_eq!(closed, [waits.id], "the one with a card open");
+        assert!(ledger.propose(proposal("else", "t1"), 1002).is_ok());
+        claim.succeeded();
+    }
+
+    /// A pause a block made is still the block's to end after another task
+    /// has asked for something.
+    #[test]
+    fn lifting_a_block_ends_its_pause_though_others_asked_meanwhile() {
+        let ledger = Approvals::new();
+        ledger.propose(proposal("shop", "t1"), 1000).unwrap();
+        ledger.block("shop.example", |_| true, 1000);
+        ledger.propose(proposal("news", "t2"), 1001).unwrap();
+        assert_eq!(
+            ledger.propose(proposal("else", "t1"), 1002).unwrap_err(),
+            Refusal::Paused
+        );
+        ledger.lifted("shop.example");
+        assert!(ledger.propose(proposal("else", "t1"), 1003).is_ok());
+    }
+
+    /// Lifting a block ends its own pauses alone: one the owner's no on a
+    /// card made since stands.
+    #[test]
+    fn lifting_a_block_leaves_a_pause_the_owners_own_no_made() {
+        let ledger = Approvals::new();
+        ledger.propose(proposal("shop", "t1"), 1000).unwrap();
+        ledger.block("shop.example", |_| true, 1000);
+        let after = 1000 + DENIAL_COOLDOWN_SECS;
+        let asked = ledger.propose(proposal("news", "t1"), after).unwrap();
+        ledger
+            .decide(&asked.id, 1, &asked.digest, Decision::Deny, after)
+            .unwrap();
+        ledger.lifted("shop.example");
+        assert_eq!(
+            ledger
+                .propose(proposal("else", "t1"), after + 1)
+                .unwrap_err(),
+            Refusal::Paused
+        );
+        assert_eq!(
+            ledger.propose(proposal("news", "t2"), after).unwrap_err(),
+            Refusal::Denied,
+            "the owner's own no"
+        );
     }
 
     #[test]

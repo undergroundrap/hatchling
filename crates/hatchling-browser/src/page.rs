@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 use hatchling_core::browser::{
     BrowserCommand, BrowserFailure, BrowserReply, Cookie, Key, MAX_COOKIE_PAGE_BYTES, MAX_COOKIES,
-    MAX_TYPED_CHARS, OwnerInput, PageAction, PageSnapshot, SameSite, SignInField, SignInFill,
-    VIEWPORT, hiding_in_names,
+    MAX_SITE_CHARS, MAX_TYPED_CHARS, OwnerInput, PageAction, PageSnapshot, SameSite, SignInField,
+    SignInFill, VIEWPORT, hiding_in_names,
 };
 use hatchling_core::framing::read_frame;
 use hatchling_core::ui::Concealed;
@@ -78,6 +78,8 @@ struct Page {
     /// The isolated world the last snapshot was read in, which holds its
     /// elements.
     world: Option<i64>,
+    /// The site the last snapshot was read on.
+    site: Option<String>,
 }
 
 /// A browser and the one page it shows.
@@ -165,7 +167,10 @@ impl Session {
             }
         };
         match done {
-            Ok(snapshot) => BrowserReply::Page { snapshot },
+            Ok(snapshot) => BrowserReply::Page {
+                snapshot,
+                site: self.page.as_ref().and_then(|page| page.site.clone()),
+            },
             Err(failure) => BrowserReply::Failed { failure },
         }
     }
@@ -222,6 +227,7 @@ impl Session {
             self.page = Some(Page {
                 session,
                 world: None,
+                site: None,
             });
         }
         let session = self.page_session()?;
@@ -269,10 +275,12 @@ impl Session {
             .and_then(Value::as_i64)
             .ok_or(BrowserFailure::NoPage)?;
         let value = self.evaluate(&session, world, SNAPSHOT_JS)?;
+        let site = site_in(&value);
         let snapshot: PageSnapshot =
             serde_json::from_value(value).map_err(|_| BrowserFailure::NoPage)?;
         if let Some(page) = self.page.as_mut() {
             page.world = Some(world);
+            page.site = site;
         }
         Ok(snapshot.hiding(&self.filled).fitted())
     }
@@ -753,6 +761,16 @@ fn is_event(event: &Value, method: &str, session: &str) -> bool {
         && event.get("sessionId").and_then(Value::as_str) == Some(session)
 }
 
+/// The site `read`, what the snapshot's script gives, says the page is on:
+/// none unless it's written as one, within its bound.
+fn site_in(read: &Value) -> Option<String> {
+    let site = read.get("site").and_then(Value::as_str)?;
+    let sound = site.len() <= MAX_SITE_CHARS
+        && site.contains("://")
+        && site.bytes().all(|byte| byte.is_ascii_graphic());
+    sound.then(|| site.to_owned())
+}
+
 /// `field` of a result, as text.
 fn text(result: &Value, field: &str) -> Result<String, BrowserFailure> {
     result
@@ -781,12 +799,17 @@ mod tests {
 
     use hatchling_core::browser::MAX_COOKIE_BYTES;
 
+    /// The site the test browser's page is on: not the one its address says,
+    /// so each is seen to be read apart.
+    const SITE: &str = "https://a.test:8443";
+
     use super::*;
     use crate::cdp::Cdp;
 
     /// The page the fake browser shows.
     fn shown() -> Value {
         json!({
+            "site": SITE,
             "url": "http://a.test/",
             "title": "A",
             "text": "hello",
@@ -1125,6 +1148,50 @@ mod tests {
             .collect()
     }
 
+    /// The test browser's page, `snapshot`, on its site.
+    fn on_page(snapshot: PageSnapshot) -> BrowserReply {
+        BrowserReply::Page {
+            snapshot,
+            site: Some(String::from(SITE)),
+        }
+    }
+
+    /// The site a page is on is said as the browser keeps it, if it's
+    /// written as one within its bound, and apart from the address, which a
+    /// hidden value can change.
+    #[test]
+    fn a_pages_site_is_said_as_the_browser_keeps_it() {
+        let longest = format!("https://{}:65535", "a".repeat(MAX_SITE_CHARS - 14));
+        for (read, site) in [
+            (json!("https://a.test"), Some("https://a.test")),
+            (json!("https://a.test:8443"), Some("https://a.test:8443")),
+            (json!("http://a.test"), Some("http://a.test")),
+            (json!(longest), Some(longest.as_str())),
+            (json!(format!("{longest}0")), None),
+            (json!("null"), None),
+            (json!("https://a b"), None),
+            (json!("https://\u{e9}.test"), None),
+            (json!(""), None),
+            (json!(7), None),
+        ] {
+            let read = json!({ "site": read, "url": "https://b.test/" });
+            assert_eq!(site_in(&read).as_deref(), site, "{read}");
+        }
+        assert_eq!(site_in(&json!({ "url": "https://b.test/" })), None);
+        let (mut session, _) = fake();
+        session.filled.push(Concealed::new(String::from("a.test")));
+        let hidden = PageSnapshot {
+            url: String::from("http://[hidden]/"),
+            ..snapshot()
+        };
+        assert_eq!(
+            session.handle(BrowserCommand::Open {
+                url: String::from("http://a.test/"),
+            }),
+            on_page(hidden)
+        );
+    }
+
     fn snapshot() -> PageSnapshot {
         PageSnapshot {
             url: String::from("http://a.test/"),
@@ -1203,18 +1270,11 @@ mod tests {
         let open = |url: &str| BrowserCommand::Open {
             url: url.to_owned(),
         };
-        assert_eq!(
-            session.handle(open("http://a.test/")),
-            BrowserReply::Page {
-                snapshot: snapshot()
-            }
-        );
+        assert_eq!(session.handle(open("http://a.test/")), on_page(snapshot()));
         assert_eq!(session.page_session(), Ok(String::from("S")));
         assert_eq!(
             session.handle(open("http://a.test/again")),
-            BrowserReply::Page {
-                snapshot: snapshot()
-            }
+            on_page(snapshot())
         );
         // One page, attached flat, its events on; each URL navigated to.
         assert_eq!(sent(&seen, "Target.createTarget").len(), 1);
@@ -1316,15 +1376,11 @@ mod tests {
         session.open("http://a.test/").unwrap();
         assert_eq!(
             session.handle(fill(1, SignInField::Username, "ada", "https://a.test")),
-            BrowserReply::Page {
-                snapshot: snapshot()
-            }
+            on_page(snapshot())
         );
         assert_eq!(
             session.handle(fill(2, SignInField::Password, "s3cret", "https://a.test")),
-            BrowserReply::Page {
-                snapshot: snapshot()
-            }
+            on_page(snapshot())
         );
         let typed = |seen: &Mutex<Vec<Value>>| {
             sent(seen, "Input.insertText")
@@ -1446,17 +1502,13 @@ mod tests {
             "https://a.test",
             ["ada@a.test", "s3cret"],
         );
-        let hidden = BrowserReply::Page {
-            snapshot: PageSnapshot {
-                text: String::from("[hidden]"),
-                ..snapshot()
-            },
-        };
+        let hidden = on_page(PageSnapshot {
+            text: String::from("[hidden]"),
+            ..snapshot()
+        });
         assert_eq!(
             session.handle(named("fill-1", Some(1))),
-            BrowserReply::Page {
-                snapshot: snapshot()
-            }
+            on_page(snapshot())
         );
         let typed = || {
             sent(&seen, "Input.insertText")
@@ -1536,17 +1588,13 @@ mod tests {
         );
         assert_eq!(
             session.handle(BrowserCommand::Snapshot),
-            BrowserReply::Page {
-                snapshot: snapshot()
-            },
+            on_page(snapshot()),
             "nothing typed: nothing hidden"
         );
-        let hidden = BrowserReply::Page {
-            snapshot: PageSnapshot {
-                text: String::from("[hidden]"),
-                ..snapshot()
-            },
-        };
+        let hidden = on_page(PageSnapshot {
+            text: String::from("[hidden]"),
+            ..snapshot()
+        });
         assert_eq!(session.handle(fill("https://a.test")), hidden);
         assert_eq!(session.handle(fill("https://a.test")), hidden);
         assert_eq!(session.filled.len(), 1, "kept once");
