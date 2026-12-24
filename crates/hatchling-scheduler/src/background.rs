@@ -109,7 +109,9 @@ pub enum Outcome {
     /// An earlier broker left it running: how it ended is unknown.
     Interrupted,
     /// Its model's provider refused Hatchling's key (#1444): it runs again
-    /// once that's over.
+    /// once that's over. Said in [`Report::ended`], and kept as
+    /// [`Stopped`](Self::Stopped): a version from before this can't read a
+    /// state that holds it, and would start nothing after a downgrade.
     KeyRefused,
 }
 
@@ -392,7 +394,11 @@ impl<R: Run> Clock<R> {
                     }
                     let kept = state.loops.entry(name.clone()).or_default();
                     kept.ended = Some(at);
-                    kept.outcome = Some(outcome);
+                    kept.outcome = Some(if outcome == Outcome::KeyRefused {
+                        Outcome::Stopped
+                    } else {
+                        outcome
+                    });
                     if matches!(outcome, Outcome::Stopped | Outcome::KeyRefused) {
                         // It didn't finish: it runs again as soon as nothing
                         // holds it, not a period later. It's as if it hadn't

@@ -317,6 +317,43 @@ fn what_fires_once_is_missed_from_when_it_was_first_held_back() {
     }
 }
 
+/// A pause that began later than now, as the clock was set back since, says
+/// nothing of what was due before it: what fires once is missed, and none is
+/// taken to have been due before Hatchling held it back.
+#[test]
+fn a_pause_dated_later_than_now_spares_nothing() {
+    use PausedBy::{Away, Owner};
+    /// Each in minutes from `T0`, and who paused.
+    type Pauses = &'static [(i64, PausedBy)];
+    // Due at 12:00 and 12:30, lifted at 13:01, 90 minutes in.
+    let cases: [(&str, Pauses, &[&str]); 3] = [
+        ("late-both", &[(120, Owner)], &["once", "kept"]),
+        ("late-owner", &[(60, Away), (120, Owner)], &["kept"]),
+        ("late-none", &[(60, Away), (89, Owner)], &[]),
+    ];
+    for (name, pauses, missed) in cases {
+        let root = root(name);
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        let store = SealedScheduleStore::new(&root, &key);
+        let mut kept = once("kept", "2026-11-26T12:30", T0);
+        kept.keeps_running = true;
+        for made in [once("once", "2026-11-26T12:00", T0), kept] {
+            assert!(store.insert(&made).unwrap());
+        }
+        for (minutes, by) in pauses {
+            let _ = pause(&config, &key, at(T0 + minutes * 60), *by).unwrap();
+        }
+        let answered = resume(&config, &key, at(T0 + 90 * 60)).unwrap();
+        let answered: Vec<&str> = answered
+            .iter()
+            .map(|fire| fire.schedule_id.as_str())
+            .collect();
+        assert_eq!(answered, missed, "{name}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// A held one-shot the owner retries while paused stays due across the
 /// resume, and isn't listed as missed: it's theirs, and runs once lifted.
 /// Claimed, it's no longer marked retried.

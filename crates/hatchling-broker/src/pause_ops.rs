@@ -272,9 +272,16 @@ pub fn resume(
     // schedules on as for the owner's.
     let on = read_json::<Kept>(&vault, PAUSE).map_or(Some((PausedBy::Unreadable, None)), |kept| {
         let pause = kept.and_then(|kept| kept.paused)?;
+        // One later than now, as after the clock was set back, isn't known
+        // either: nothing was due before the first moment there is.
+        let known = |from: u64| {
+            let from = i64::try_from(from).ok();
+            from.filter(|from| *from <= now.as_second())
+                .unwrap_or(i64::MIN)
+        };
         let began = pause.held_from.map(|from| HeldFrom {
-            all: i64::try_from(from).unwrap_or(i64::MIN),
-            kept_running: i64::try_from(pause.since).unwrap_or(i64::MIN),
+            all: known(from),
+            kept_running: known(pause.since),
         });
         Some((pause.by, began))
     });

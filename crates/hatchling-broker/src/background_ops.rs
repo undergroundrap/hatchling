@@ -171,7 +171,7 @@ pub fn tick_once<L: Launcher>(
     }
     let store = SealedBackgroundStore::new(&scheduler.root, key);
     let model = crate::model_hold::hold(scheduler, now);
-    let report = clock.tick(
+    let ticked = clock.tick(
         now,
         gate(
             hub,
@@ -181,7 +181,10 @@ pub fn tick_once<L: Launcher>(
         ),
         &store,
         launcher,
-    )?;
+    );
+    // Every other try is left to it only while it's known to wait: a store
+    // that can't be read would keep that one from the schedules.
+    let report = ticked.inspect_err(|_| crate::model_hold::background_waits(scheduler, false))?;
     if model == ModelHold::OneTry && report.started.is_some() {
         crate::model_hold::tried(scheduler, now, crate::model_hold::Tries::Background);
     }
@@ -268,6 +271,7 @@ pub fn run_now(
 mod tests {
     use hatchling_scheduler::background::{GAP_SECS, Gap};
     use hatchling_vault::MasterKey;
+    use serde::Deserialize;
 
     use super::*;
 
@@ -394,6 +398,86 @@ mod tests {
                 .push(name.to_owned());
             Ok(NoRun)
         }
+    }
+
+    /// Once the clock can't be ticked, the background's work isn't known to
+    /// wait: the schedules have each try, and not every other one (#1444).
+    #[test]
+    fn a_clock_that_cant_be_read_leaves_the_schedules_each_try() {
+        use crate::model_hold::{Tries, hold_schedules, tried};
+        let root = root("unread-refused");
+        let key = MasterKey::generate().unwrap();
+        let mut config = config(&root);
+        config.model_endpoint = Some(String::from("https://unread.refused.test/v1"));
+        config.model_name = Some(String::from("m"));
+        let server =
+            crate::model_hold::Connection::of("https://unread.refused.test/v1", "m").unwrap();
+        crate::model_hold::turned_away(&server, crate::model_hold::Why::Key, T0, T0);
+        let mut clock = Clock::new(loops());
+        let mut tick = |second| tick_once(&mut clock, &config, &key, None, &NoLoops, at(second));
+        assert_eq!(tick(T0 + 60).unwrap().held, Some(Held::Model));
+        tried(&config, at(T0 + 60), Tries::Schedules);
+        let schedules = |second| hold_schedules(&config, at(second));
+        assert_eq!(schedules(T0 + 3660), ModelHold::On, "the background's");
+        let vault = SealedBackgroundStore::new(&root, &key).vault().unwrap();
+        write_json(&vault, BACKGROUND, &"not a state").unwrap();
+        assert!(tick(T0 + 3660).is_err());
+        assert_eq!(schedules(T0 + 3660), ModelHold::OneTry);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What's kept of a run whose key was refused (#1444) is read by the
+    /// version released before that was known: else it would tick nothing
+    /// after a downgrade.
+    #[test]
+    fn a_refused_run_is_kept_as_the_released_version_reads_it() {
+        /// The outcomes that version knows.
+        #[derive(Debug, PartialEq, Eq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Released {
+            Done,
+            NothingNew,
+            Failed,
+            Stopped,
+            Interrupted,
+        }
+        #[derive(Deserialize)]
+        struct Kept {
+            outcome: Option<Released>,
+        }
+        #[derive(Deserialize)]
+        struct Whole {
+            loops: std::collections::BTreeMap<String, Kept>,
+        }
+        struct Refused;
+        impl Run for Refused {
+            fn poll(&mut self) -> Option<Outcome> {
+                Some(Outcome::KeyRefused)
+            }
+            fn stop(&mut self) {}
+        }
+        struct Refusing;
+        impl Launcher for Refusing {
+            type Run = Refused;
+            fn start(&self, _: &str, _: bool) -> Result<Refused, String> {
+                Ok(Refused)
+            }
+        }
+        let root = root("released");
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        let mut clock = Clock::new(loops());
+        activity(&config, &key, at(T0)).unwrap();
+        let mut tick =
+            |second| tick_once(&mut clock, &config, &key, None, &Refusing, at(second)).unwrap();
+        assert!(tick(T0 + 3600).started.is_some());
+        let ended = tick(T0 + 3660).ended;
+        assert_eq!(ended, Some((String::from("memory"), Outcome::KeyRefused)));
+        let vault = SealedBackgroundStore::new(&root, &key).vault().unwrap();
+        let whole: Whole = read_json(&vault, BACKGROUND).unwrap().unwrap();
+        let memory = whole.loops.get("memory").unwrap();
+        assert_eq!(memory.outcome, Some(Released::Stopped));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// WO-058: a chat run's end is activity. The memory loop is due an hour

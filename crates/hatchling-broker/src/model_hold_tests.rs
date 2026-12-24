@@ -208,6 +208,18 @@ fn the_notes_are_bounded() {
     let mut notes = notes();
     assert!(!notes.contains_key(&of("bounded-0.test")));
     notes.retain(|connection, _| !connection.destination.starts_with("bounded-"));
+    drop(notes);
+    for n in 0..100_i64 {
+        let newest = of(&format!("bounded-{n}.test"));
+        turned_away(&newest, Why::Key, n, n);
+        answered(&newest, n + 1, n + 1);
+        let kept = answers().get(&newest).copied();
+        assert_eq!(kept, Some(n + 1));
+        assert!(answers().len() <= MAX_NOTES);
+    }
+    let mut answers = answers();
+    assert!(!answers.contains_key(&of("bounded-0.test")));
+    answers.retain(|connection, _| !connection.destination.starts_with("bounded-"));
 }
 
 /// What `bus` was told in the chat, as Hatchling.
@@ -250,16 +262,109 @@ fn the_owner_is_told_once_and_once_when_its_over() {
         "{first:?}"
     );
     answered(&server, T0 + 10, T0 + 11);
-    notice.look(&config, at(T0 + 12));
-    notice.look(&config, at(T0 + 72));
+    for later in [12, 72, 610] {
+        notice.look(&config, at(T0 + later));
+        assert_eq!(told(&bus).len(), 1, "not yet");
+    }
+    notice.look(&config, at(T0 + 611));
+    notice.look(&config, at(T0 + 671));
     assert_eq!(
         told(&bus).get(1..).unwrap(),
         ["What waited because told.refused.test:443 refused Hatchling's key can run again."]
     );
     // Refused again, it's another refusal.
-    turned_away(&server, Why::Key, T0 + 100, T0 + 100);
-    notice.look(&config, at(T0 + 101));
+    turned_away(&server, Why::Key, T0 + 700, T0 + 700);
+    notice.look(&config, at(T0 + 701));
     assert_eq!(told(&bus).len(), 3);
+}
+
+/// One run too large for the credit that's left is refused as soon as
+/// another's call was answered, time after time: the owner is told once, and
+/// once when it stays over. Refused later than that, they're told anew.
+#[test]
+fn one_run_refused_time_after_time_is_told_once() {
+    let (config, _dir) = config("large", "large.refused.test");
+    let server = of("large.refused.test");
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let mut notice = Notice::default();
+    turned_away(&server, Why::Key, T0, T0);
+    notice.look(&config, at(T0 + 1));
+    for hour in 1..4 {
+        let again = T0 + hour * HOUR;
+        answered(&server, again, again + 1);
+        notice.look(&config, at(again + 60));
+        // The last second it's still the same.
+        turned_away(&server, Why::Key, again + 600, again + 600);
+        notice.look(&config, at(again + 660));
+        assert_eq!(told(&bus).len(), 1, "{hour}");
+    }
+    // A new key refused before the broker looked is that one still.
+    let changed = T0 + 3 * HOUR + 700;
+    key_changed(&config.scheduler, None, at(changed)).unwrap();
+    turned_away(&server, Why::Key, changed + 1, changed + 1);
+    notice.look(&config, at(changed + 2));
+    assert_eq!(told(&bus).len(), 1, "it was never over");
+    let last = T0 + 5 * HOUR;
+    answered(&server, last, last + 1);
+    turned_away(&server, Why::Key, last + 601, last + 601);
+    notice.look(&config, at(last + 602));
+    let said = told(&bus);
+    assert_eq!(said.len(), 2);
+    assert!(said.iter().all(|text| text.contains("has refused")));
+}
+
+/// What the owner changed themselves is answered at once: a key changed
+/// before a call was answered or after, another model, the same one chosen
+/// anew, and a new key that's refused too.
+#[test]
+fn what_the_owner_changed_is_told_at_once() {
+    let (mut config, _dir) = config("at-once", "at-once.refused.test");
+    let server = of("at-once.refused.test");
+    let bus = Arc::new(Bus::starting_at(1));
+    crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+    let mut notice = Notice::default();
+    let mut count = |config: &Config, second| {
+        notice.look(config, at(second));
+        told(&bus).len()
+    };
+    // Changed while it's refused: gone at the next look, though a call had
+    // let it go before.
+    turned_away(&server, Why::Key, T0, T0);
+    assert_eq!(count(&config, T0 + 1), 1);
+    answered(&server, T0 + 10, T0 + 10);
+    turned_away(&server, Why::Key, T0 + 20, T0 + 20);
+    assert_eq!(count(&config, T0 + 21), 1);
+    key_changed(&config.scheduler, None, at(T0 + 30)).unwrap();
+    assert_eq!(hold(&config.scheduler, at(T0 + 31)), ModelHold::Off);
+    assert_eq!(count(&config, T0 + 31), 2);
+    // Changed once a call was answered.
+    turned_away(&server, Why::Key, T0 + 100, T0 + 100);
+    assert_eq!(count(&config, T0 + 101), 3);
+    answered(&server, T0 + 110, T0 + 110);
+    assert_eq!(count(&config, T0 + 111), 3);
+    key_changed(&config.scheduler, None, at(T0 + 120)).unwrap();
+    assert_eq!(count(&config, T0 + 121), 4);
+    // The new key is refused too.
+    turned_away(&server, Why::Key, T0 + 200, T0 + 200);
+    assert_eq!(count(&config, T0 + 201), 5);
+    answered(&server, T0 + 210, T0 + 210);
+    key_changed(&config.scheduler, None, at(T0 + 220)).unwrap();
+    turned_away(&server, Why::Key, T0 + 230, T0 + 230);
+    assert_eq!(count(&config, T0 + 231), 6);
+    // One dated later than now says nothing.
+    answered(&server, T0 + 240, T0 + 240);
+    key_changed(&config.scheduler, None, at(T0 + 86_400)).unwrap();
+    assert_eq!(count(&config, T0 + 241), 6);
+    // The model chosen anew.
+    let_go(&config.scheduler);
+    assert_eq!(count(&config, T0 + 242), 7);
+    // Another model.
+    turned_away(&server, Why::Key, T0 + 300, T0 + 300);
+    assert_eq!(count(&config, T0 + 301), 8);
+    answered(&server, T0 + 310, T0 + 310);
+    config.scheduler.model_name = Some(String::from("other"));
+    assert_eq!(count(&config, T0 + 311), 9);
 }
 
 /// A refusal over before anyone could be told of it is never told of.

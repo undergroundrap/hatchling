@@ -4048,6 +4048,114 @@ mod tests {
         assert_eq!((started.launched.len(), launcher.0.borrow().len()), (1, 2));
     }
 
+    /// What's stored of a run that ended in a way v0.13.0 doesn't know, its
+    /// failure waiting to be told, is read by that version, as by this one:
+    /// the owner is told once, how it ended included (#1444, #1335).
+    #[test]
+    fn a_newer_ending_is_stored_as_the_released_version_reads_it() {
+        struct Starts;
+        impl Launcher for Starts {
+            type Run = Refusable;
+            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+                Err(String::from("nothing is due"))
+            }
+        }
+        /// What v0.13.0 reads of a fire: an unknown field is skipped, and an
+        /// unknown value isn't.
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum ReleasedEnding {
+            Exited(i32),
+            TimedOut,
+            Stopped(SentTo),
+            OwnerStopped,
+            Paused,
+        }
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(tag = "outcome", rename_all = "kebab-case")]
+        enum ReleasedOutcome {
+            Failed {
+                reason: String,
+                #[serde(default)]
+                ending: Option<ReleasedEnding>,
+            },
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "state", rename_all = "kebab-case")]
+        enum ReleasedState {
+            Finished { outcome: ReleasedOutcome },
+        }
+        #[derive(serde::Deserialize)]
+        struct ReleasedFire {
+            state: ReleasedState,
+        }
+        #[derive(serde::Deserialize)]
+        struct ReleasedLedger {
+            occurrence: Option<ReleasedFire>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Released {
+            ledger: ReleasedLedger,
+        }
+        let due = 1_790_002_800;
+        let now = Timestamp::from_second(due + 60).unwrap();
+        for (name, ending, reads, says) in [
+            (
+                "newer-refused",
+                Ending::KeyRefused { acted: true },
+                Some(ReleasedEnding::Exited(68)),
+                crate::chat_run::KEY_REFUSED,
+            ),
+            (
+                "newer-memory",
+                Ending::OutOfMemory,
+                None,
+                "There wasn't enough memory for this",
+            ),
+            (
+                "newer-none",
+                Ending::TimedOut,
+                Some(ReleasedEnding::TimedOut),
+                "The agent took too long to answer",
+            ),
+        ] {
+            let (config, _dir, master) = claimed_then_died(name);
+            let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+            assert!(store.record("sch-a", due, failed_as(Some(ending))).unwrap());
+            let vault = store.vault().unwrap();
+            let stored: Released = read_json(&vault, &entry_name("sch-a")).unwrap().unwrap();
+            let Some(ReleasedFire {
+                state: ReleasedState::Finished { outcome },
+            }) = stored.ledger.occurrence
+            else {
+                unreachable!("it was just stored");
+            };
+            let ReleasedOutcome::Failed { reason, ending } = outcome;
+            assert_eq!((reason.as_str(), ending), ("the run was stopped", reads));
+            // A broker started since tells of it, and once.
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let sink_seen = std::sync::Arc::clone(&seen);
+            let _ = hub.attach(Box::new(move |cleared: &hatchling_channel::Cleared| {
+                if let Ok(mut seen) = sink_seen.lock() {
+                    seen.push(cleared.message().text.clone());
+                }
+                Ok(())
+            }));
+            let launcher = Starts;
+            let mut dispatcher = Dispatcher::default();
+            for _ in 0..2 {
+                let hub = Some(&hub);
+                let _ =
+                    dispatch_once(&mut dispatcher, &config, &master, hub, &launcher, now).unwrap();
+            }
+            let seen = seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            assert!(seen.iter().all(|text| text.contains(says)), "{seen:?}");
+            assert_eq!(store.parked().unwrap().len(), 1, "kept for the owner");
+        }
+    }
+
     /// Only a fire that's running is put back: one held for the owner is
     /// theirs, and one that isn't there is nobody's (#1444).
     #[test]

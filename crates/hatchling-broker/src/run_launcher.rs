@@ -3454,6 +3454,8 @@ pub(crate) mod tests {
         assert_eq!(each(due + 3721), (0, said));
         crate::model_hold::answered(&server, due + 3730, due + 3731);
         let (started, said) = each(due + 3780);
+        assert_eq!((started, said.len()), (1, 1), "not yet: {said:?}");
+        let (started, said) = each(due + 4380);
         assert_eq!((started, said.len()), (1, 2), "{said:?}");
         assert!(
             said.iter().any(|text| text.ends_with("can run again.")),

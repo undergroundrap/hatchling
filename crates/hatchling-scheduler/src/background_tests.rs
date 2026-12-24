@@ -687,6 +687,7 @@ fn a_run_whose_key_was_refused_runs_again_after() {
     );
     assert_eq!((ended.started, ended.held), (None, Some(Held::Model)));
     assert_eq!(rig.kept("memory").started, None, "as if it hadn't");
+    assert_eq!(rig.kept("memory").outcome, Some(Outcome::Stopped));
     let again = rig.tick(T0 + 5 * HOUR, open());
     assert_eq!(again.started, Some((String::from("memory"), true)));
 }

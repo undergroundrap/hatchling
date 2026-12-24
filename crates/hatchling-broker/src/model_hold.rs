@@ -24,6 +24,11 @@
 //!   ([`let_go`]), and for one run an hour ([`TRY_SECS`]), so that a limit
 //!   raised elsewhere is noticed. Those that wait take turns at it
 //!   ([`hold_schedules`]): one run alone may be too large for what's left.
+//! - **Over once it stays so.** What waited starts as soon as a call is
+//!   answered, and the owner is told that it's over a while later
+//!   ([`OVER_SECS`]): refused again by then, by that one run too large, say,
+//!   it's the refusal they know of. What they change themselves is answered
+//!   at once.
 //! - **In memory only.** After a restart what's due starts, and the first
 //!   refused notes it anew: the owner is told again, since then, and not that
 //!   the one before is over. An event that waited is lost, as any is.
@@ -42,6 +47,10 @@ use crate::{Config, SchedulerConfig};
 /// How long after the last refusal, or the last try, one run is begun to
 /// find out: an hour.
 const TRY_SECS: u64 = 3600;
+
+/// How long after a call was answered the owner is told that it's over, if
+/// none was refused again: ten minutes.
+const OVER_SECS: u64 = 600;
 
 /// The most connections noted: the one refused longest ago goes past it.
 const MAX_NOTES: usize = 32;
@@ -140,6 +149,32 @@ fn notes() -> MutexGuard<'static, BTreeMap<Connection, Note>> {
     NOTES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// When a call was answered that let a connection go, for each whose last
+/// note went for that, and not for what the owner changed.
+static ANSWERED: Mutex<BTreeMap<Connection, i64>> = Mutex::new(BTreeMap::new());
+
+fn answers() -> MutexGuard<'static, BTreeMap<Connection, i64>> {
+    ANSWERED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes the note of `connection` out of `notes`, and keeps why: a call
+/// `answered` then, or `None` for anything else. Whoever finds the note gone
+/// finds why too, as `notes` is locked until both are done.
+fn forget(notes: &mut BTreeMap<Connection, Note>, connection: &Connection, answered: Option<i64>) {
+    notes.remove(connection);
+    let mut answers = answers();
+    answers.remove(connection);
+    if let Some(at) = answered {
+        if answers.len() >= MAX_NOTES {
+            let oldest = answers.iter().min_by_key(|(_, at)| **at);
+            if let Some(oldest) = oldest.map(|(connection, _)| connection.clone()) {
+                answers.remove(&oldest);
+            }
+        }
+        answers.insert(connection.clone(), at);
+    }
+}
+
 /// Whether a reply of `status` with `body` refuses the key, or what the key
 /// may do.
 ///
@@ -177,7 +212,7 @@ pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64)
     if notes.len() >= MAX_NOTES {
         let oldest = notes.iter().min_by_key(|(_, note)| note.last);
         if let Some(oldest) = oldest.map(|(connection, _)| connection.clone()) {
-            notes.remove(&oldest);
+            forget(&mut notes, &oldest, None);
         }
     }
     tracing::warn!(
@@ -208,7 +243,7 @@ pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
         .get(connection)
         .is_some_and(|note| sent > note.last || at < note.last);
     if over {
-        notes.remove(connection);
+        forget(&mut notes, connection, Some(at));
         drop(notes);
         tracing::info!(
             server = %connection.destination,
@@ -222,7 +257,7 @@ pub(crate) fn answered(connection: &Connection, sent: i64, at: i64) {
 /// whatever was known against it, they've looked at it since.
 pub(crate) fn let_go(scheduler: &SchedulerConfig) {
     if let Some(connection) = Connection::in_use(scheduler) {
-        notes().remove(&connection);
+        forget(&mut notes(), &connection, None);
     }
 }
 
@@ -240,7 +275,7 @@ pub(crate) fn hold(scheduler: &SchedulerConfig, now: Timestamp) -> ModelHold {
     };
     let changed = keys_changed(&scheduler.owner_dir());
     if changed.is_some_and(|changed| changed >= note.sent && changed <= now.as_second()) {
-        notes.remove(&connection);
+        forget(&mut notes, &connection, None);
         drop(notes);
         tracing::info!(server = %connection.destination, "a key was changed since the model's provider refused it: what waited can run");
         return ModelHold::Off;
@@ -330,16 +365,31 @@ impl Notice {
     /// Looks at `now` at what runs call: tells the owner once that its
     /// provider refuses the key, and once when that's over. While no app can
     /// be told it's tried again, and what's over by then is never told of.
+    /// Over because a call was answered, it's told of [`OVER_SECS`] later;
+    /// refused again before that, it's the refusal they were told of.
     pub(crate) fn look(&mut self, config: &Config, now: Timestamp) {
         if !config.scheduler.enabled() {
             return;
         }
-        let refused = Connection::in_use(&config.scheduler).and_then(|connection| {
-            let first = notes().get(&connection)?.first;
-            Some((connection, first))
+        let own = Connection::in_use(&config.scheduler);
+        let refused = own.as_ref().and_then(|connection| {
+            let first = notes().get(connection)?.first;
+            Some((connection.clone(), first))
         });
         if refused == self.told {
             return;
+        }
+        if let Some(answered) = self.answered(config, own.as_ref(), now) {
+            // Until when: it was refused again, or now.
+            let until = refused
+                .as_ref()
+                .map_or(now.as_second(), |(_, first)| *first);
+            if until.abs_diff(answered) < OVER_SECS {
+                if refused.is_some() {
+                    self.told = refused;
+                }
+                return;
+            }
         }
         let zone = hatchling_scheduler::system_zone();
         let text = match (&refused, &self.told) {
@@ -352,6 +402,20 @@ impl Notice {
         if crate::held_notice::tell(config, &text) {
             self.told = refused;
         }
+    }
+
+    /// When a call was answered that let go what they were told of: none
+    /// once runs call another connection than `own`, or the owner changed a
+    /// key since, as they then wait to hear.
+    fn answered(&self, config: &Config, own: Option<&Connection>, now: Timestamp) -> Option<i64> {
+        let (told, _) = self.told.as_ref()?;
+        if own != Some(told) {
+            return None;
+        }
+        let at = answers().get(told).copied()?;
+        let changed = keys_changed(&config.scheduler.owner_dir());
+        let since = changed.is_some_and(|changed| changed >= at && changed <= now.as_second());
+        (!since).then_some(at)
     }
 }
 
