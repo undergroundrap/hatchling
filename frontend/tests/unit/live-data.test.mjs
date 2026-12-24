@@ -5,6 +5,9 @@ test('every data command is root\'s, and each reset level is offered', () => {
     const all = [...KEEP_COMMANDS, ...RESET_COMMANDS, ...MODEL_COMMANDS, ...MORE_MODEL_COMMANDS, ...KEY_COMMANDS];
     assert.ok(all.every((item) => item.command.startsWith('sudo hatchling-broker ')));
     assert.deepEqual(RESET_COMMANDS.map((item) => item.command.split(' ').at(-1)), ['conversation', 'agent', 'everything']);
+    // Each of them clears what the owner wrote in earlier conversations too (WO-081): the first two say so, and the last says it clears all of that.
+    for (const item of RESET_COMMANDS.slice(0, 2))
+        assert.match(item.note, /what you wrote in earlier ones/u);
     assert.ok(all.every((item) => item.title.length > 0 && item.note.length > 0));
 });
 test('each provider, and a model here, can be set up beside the model in use', () => {

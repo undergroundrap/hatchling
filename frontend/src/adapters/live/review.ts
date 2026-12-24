@@ -60,6 +60,28 @@ const REMEMBERED = 'Approved. It’s remembered.';
  */
 const FORGOTTEN_OUTCOME = 'You approved it. The chat says whether it was forgotten; if it was, you can restore it from your Memory page for 30 days.';
 const FORGOTTEN = 'Approved. The chat says whether it was forgotten.';
+/** The same of one of the owner's own messages (WO-081): it isn't kept to restore. */
+const MESSAGE = 'A message of yours the agent would delete';
+const DELETED_OUTCOME = 'You approved it. The chat says whether it was deleted; if it was, it’s gone for good.';
+const DELETED = 'Approved. The chat says whether it was deleted.';
+/** What approving `item` takes away. */
+function forgetsOf(item: ReviewItem): ReviewEntry['forgets'] {
+    return item.kind !== 'forget' ? null : item.target?.startsWith('said/') === true ? 'message' : 'memory';
+}
+/** Where an approved one stands. */
+function approvedOutcome(item: ReviewItem): string {
+    if (item.kind === 'remember')
+        return REMEMBERED_OUTCOME;
+    const forgets = forgetsOf(item);
+    return forgets === null ? OUTCOMES.approved : forgets === 'message' ? DELETED_OUTCOME : FORGOTTEN_OUTCOME;
+}
+/** What approving one is answered. */
+function approvedSaid(item: ReviewItem): string {
+    if (item.kind === 'remember')
+        return REMEMBERED;
+    const forgets = forgetsOf(item);
+    return forgets === null ? APPROVED : forgets === 'message' ? DELETED : FORGOTTEN;
+}
 const REJECTED = 'Rejected. Nothing changes.';
 const GONE = 'That is no longer waiting for you.';
 const DECIDED = 'That was already decided.';
@@ -74,13 +96,14 @@ export function entryOf(item: ReviewItem): ReviewEntry {
     const at = new Date(item.proposed_at);
     return {
         id: item.item_id,
-        kind: KINDS[item.kind],
+        kind: forgetsOf(item) === 'message' ? MESSAGE : KINDS[item.kind],
         change: item.change,
         why: item.why,
         date: Number.isNaN(at.getTime()) ? '' : `Proposed ${at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`,
         state: item.state,
-        outcome: item.state !== 'approved' ? OUTCOMES[item.state] : item.kind === 'remember' ? REMEMBERED_OUTCOME : item.kind === 'forget' ? FORGOTTEN_OUTCOME : OUTCOMES[item.state],
+        outcome: item.state === 'approved' ? approvedOutcome(item) : OUTCOMES[item.state],
         atOnce: item.kind === 'remember' || item.kind === 'forget',
+        forgets: forgetsOf(item),
         candidates: (item.candidates ?? []).map(tidyOf),
         fields: item.fields ?? [],
     };
@@ -143,7 +166,7 @@ export class LiveReview implements ReviewPort {
         if (outcome.result === 'decided' || outcome.result === 'not_waiting' || outcome.result === 'not_found')
             await this.refresh();
         if (outcome.result === 'decided')
-            return { ok: true, message: approve ? (outcome.item.kind === 'remember' ? REMEMBERED : outcome.item.kind === 'forget' ? FORGOTTEN : APPROVED) : REJECTED };
+            return { ok: true, message: approve ? approvedSaid(outcome.item) : REJECTED };
         return { ok: false, message: this.#says(outcome) };
     }
     async tidy(id: string, forget: readonly number[]): Promise<CommandResult> {

@@ -2696,6 +2696,11 @@ export type KeptResult = {
     readonly messages?: number;
     readonly result: 'forgotten';
     /**
+     * The newest of those that stay, for the owner to look at: at most
+     * [`MOST_STAYED`], and as many as fit the answer.
+     */
+    readonly stayed?: readonly (SaidKept)[];
+    /**
      * Whether some couldn't be read, so one that says it may stay.
      */
     readonly unread?: boolean;
@@ -2742,6 +2747,10 @@ export type KeptResult = {
     readonly result: 'would_save';
 } | {
     /**
+     * How many others name the same things, and stay.
+     */
+    readonly alike?: number;
+    /**
      * The memories whose words or kind changed.
      */
     readonly changed: number;
@@ -2753,11 +2762,23 @@ export type KeptResult = {
      * The new memories kept.
      */
     readonly kept: number;
+    /**
+     * How many of the owner's messages went with what it forgot.
+     */
+    readonly messages?: number;
     readonly result: 'saved';
+    /**
+     * The newest of those that stay, within the same bounds.
+     */
+    readonly stayed?: readonly (SaidKept)[];
     /**
      * The document now.
      */
     readonly text: string;
+    /**
+     * Whether some couldn't be read, so one that says it may stay.
+     */
+    readonly unread?: boolean;
     /**
      * Its version now.
      */

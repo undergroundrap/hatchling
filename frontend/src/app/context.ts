@@ -14,6 +14,7 @@ import type { SetupPort } from '../session/setup.js';
 import type { FeedPort } from '../session/feed.js';
 import type { IdeasPort } from '../session/ideas.js';
 import type { ReviewPort } from '../session/review.js';
+import type { SaidPort } from '../session/said.js';
 import type { BlockedSitesPort } from '../session/blocked-sites.js';
 import type { RunsPort } from '../session/runs.js';
 import type { HappeningsPort } from '../session/happenings.js';
@@ -70,6 +71,8 @@ export interface UiState {
     memoryFilter: 'profile' | 'people' | 'memory' | 'preferences' | 'logs';
     /** Connected to Hatchling, which kept memories the Memory page shows (WO-057). */
     keptFilter: 'all' | MemoryKind | 'none' | 'automatic';
+    /** What's typed to look for in what the owner has said (WO-081). */
+    saidFind: string;
     scheduleFilter: 'all' | 'time' | 'hook';
     showArchived: boolean;
     attachmentNames: string[];
@@ -111,6 +114,8 @@ export interface AppContext {
     readonly runs: RunsPort | undefined;
     /** Each kept memory's details, and confirming one, when the app is connected to Hatchling. */
     readonly memoryDetails: MemoryDetailsPort | undefined;
+    /** What the owner wrote in earlier conversations, when the app is connected to Hatchling (WO-081). */
+    readonly whatYouSaid: SaidPort | undefined;
     /** Scheduled work that needs the owner, when the app is connected to Hatchling. */
     readonly attention: AttentionPort | undefined;
     /** Changing a schedule the owner wrote, when the app is connected to Hatchling. */

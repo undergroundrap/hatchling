@@ -4,15 +4,19 @@
 import type { AppContext, Route } from './context.js';
 import { leftNotifications, openedNotifications } from '../features/notifications/notifications.js';
 import { readNeeds, readWaiting } from '../features/notifications/needs.js';
+import { saidOpened } from '../features/memory/said.js';
 import { whenBackInView } from './back-in-view.js';
 /**
  * Pages Hatchling changes without the app being told, read as the owner opens
  * one, however they got there: a click, a link, back or forward, or a reload.
  * Notifications; the Ideas page; and the Memory page's waiting changes, its
- * mode and what the memory loop did (WO-058). `how` is `address` when the
+ * mode, what the memory loop did (WO-058) and what they've said (WO-081).
+ * `how` is `address` when the
  * browser went there, as back and forward do.
  */
 export function readOnOpen(app: AppContext, route: Route, how: 'press' | 'address'): void {
+    if (route !== 'memory')
+        app.whatYouSaid?.left();
     if (route === 'notifications') {
         openedNotifications(app, how === 'address');
         return;
@@ -23,6 +27,7 @@ export function readOnOpen(app: AppContext, route: Route, how: 'press' | 'addres
     if (route === 'memory') {
         app.review?.opened();
         void app.memoryDetails?.opened();
+        saidOpened(app);
     }
 }
 /** How long until the day changes, on the owner's clock. */

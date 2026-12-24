@@ -6753,6 +6753,13 @@
               "const": "forgotten",
               "type": "string"
             },
+            "stayed": {
+              "description": "The newest of those that stay, for the owner to look at: at most\n[`MOST_STAYED`], and as many as fit the answer.",
+              "items": {
+                "$ref": "#/$defs/SaidKept"
+              },
+              "type": "array"
+            },
             "unread": {
               "description": "Whether some couldn't be read, so one that says it may stay.",
               "type": "boolean"
@@ -6870,8 +6877,14 @@
           "type": "object"
         },
         {
-          "description": "The save is applied (v25).",
+          "description": "The save is applied (v25), and what the owner had written in their\nchats that says a memory it forgot went, as with\n[`KeptResult::Forgotten`] (v50, WO-081).",
           "properties": {
+            "alike": {
+              "description": "How many others name the same things, and stay.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "changed": {
               "description": "The memories whose words or kind changed.",
               "format": "uint32",
@@ -6890,13 +6903,30 @@
               "minimum": 0,
               "type": "integer"
             },
+            "messages": {
+              "description": "How many of the owner's messages went with what it forgot.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
             "result": {
               "const": "saved",
               "type": "string"
             },
+            "stayed": {
+              "description": "The newest of those that stay, within the same bounds.",
+              "items": {
+                "$ref": "#/$defs/SaidKept"
+              },
+              "type": "array"
+            },
             "text": {
               "description": "The document now.",
               "type": "string"
+            },
+            "unread": {
+              "description": "Whether some couldn't be read, so one that says it may stay.",
+              "type": "boolean"
             },
             "version": {
               "description": "Its version now.",

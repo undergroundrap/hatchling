@@ -2,6 +2,7 @@ import { resizeHandle } from '../../components/resize.js';
 import type { AppContext } from '../../app/context.js';
 import { h, replacePreservingFocus } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
+import { forgetWaiting, unlessPressed } from '../../components/press.js';
 import { iconButton, markdown, menu, pill } from '../../components/ui.js';
 import { durationLabel, reportTitleAndBody, stepOutcome, timelineGroups, timeLabel } from './timeline.js';
 import type { ReadRow, ReadThread } from './timeline.js';
@@ -222,12 +223,13 @@ export function openActivity(ctx: AppContext, id: string): void {
         report.scrollTop = view.scrolls.get(view.selected) ?? 0;
     };
     render();
-    const unsubscribe = ctx.adapter.subscribe(() => {
+    const changed = (): void => {
         const snapshot = JSON.stringify([ctx.state.threads.find((item) => item.id === id), ctx.runs?.current(id)]);
         if (snapshot !== lastSnapshot) {
             lastSnapshot = snapshot;
             render();
         }
-    });
-    ref.element.addEventListener('close', unsubscribe, { once: true });
+    };
+    const unsubscribe = ctx.adapter.subscribe(() => { unlessPressed(changed); });
+    ref.element.addEventListener('close', () => { unsubscribe(); forgetWaiting(changed); }, { once: true });
 }
