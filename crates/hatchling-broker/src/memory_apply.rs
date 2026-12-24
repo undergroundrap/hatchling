@@ -37,9 +37,16 @@
 //! **What it may not read waits** (#806): an exchange that went to another
 //! model server than the loop's own ([`crate::background_reads`]) is passed
 //! over, and kept in the state's `waiting` until a run may read it.
+//!
+//! **What another part of the night reads waits too** (#1458): a run reads
+//! the exchanges that were clean, or those of conversations that read from
+//! outside, never both, and keeps the rest as `waiting`. While there's
+//! something left that it may read, the state says so (`more`), and the run
+//! right after it adds its counts to its own ([`LoopState::goes_on`]).
 
 use hatchling_core::memory_loop::LoopClaim;
 use hatchling_core::seat::{Handle, Snapshot};
+use hatchling_core::ui::LoopDropped;
 use hatchling_memory::{
     KeptRecord, MemoryId, MemoryItem, MemoryPrincipal, MemoryScope, MemoryStore, Rewrite, Tag,
 };
@@ -47,7 +54,7 @@ use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
 use crate::memory_keep::{Keeping, ProposedIn, SUPERSEDED_TAG};
-use crate::memory_loop::{Given, Judged, Verdict, Waits, fingerprint};
+use crate::memory_loop::{Dropped, Given, Judged, QUIET_SECS, Verdict, Waits, fingerprint};
 use crate::schedule_ops::{read_json, write_json};
 use crate::{Config, Error, SchedulerConfig};
 
@@ -58,7 +65,8 @@ const STATE: &str = "memory-loop-state";
 /// it couldn't retire, while the owner changes it meanwhile.
 const UNNAME_TRIES: usize = 3;
 
-/// What one run's apply did: counts, never text.
+/// What one run's apply did, or a run's and those it followed: counts, never
+/// text.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     /// Merges applied.
@@ -76,6 +84,9 @@ pub struct Applied {
     pub held: usize,
     /// Claims the rule dropped.
     pub dropped: usize,
+    /// Why, for the owner's report (#1458). None of an earlier version's.
+    #[serde(default, skip_serializing_if = "LoopDropped::is_none")]
+    pub reasons: LoopDropped,
     /// Claims skipped: a target changed since the snapshot.
     pub stale: usize,
     /// Claims that couldn't be written: the store's failure, a full queue,
@@ -127,19 +138,39 @@ pub struct LoopState {
     /// When its last run that applied ended, Unix seconds.
     #[serde(default)]
     pub last_run: Option<u64>,
-    /// What that run did.
+    /// What that run did, and the runs it followed.
     #[serde(default)]
     pub applied: Applied,
+    /// Whether that run left something it may read (#1458): the clock runs
+    /// it again right after.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
     /// Runs in a row refused for the window it reads next (#799).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failing: Option<Failing>,
     /// The windows it skipped, oldest first, at most [`MAX_SKIPPED`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
+    /// The damaged record of the agent's ideas set aside, until it has read
+    /// past it (#1458).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Lost>,
+}
+
+/// A damaged record of the agent's ideas, set aside (#1458): what only it
+/// held can't be told from the owner's own words in what was said before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lost {
+    /// When it was set aside: seconds, and nanoseconds past them.
+    pub when: (i64, i64),
+    /// The newest exchange there was as the loop first saw it: any said
+    /// before it was set aside is that one or an older one.
+    pub to: u64,
 }
 
 /// An exchange the loop hadn't read as a run started: its number, and
-/// whether that run could read it (#806).
+/// whether that run could read it: not one for another model server
+/// (#806), nor one the night's other part reads (#1458).
 pub type Unread = (u64, bool);
 
 impl LoopState {
@@ -153,6 +184,8 @@ impl LoopState {
             Self {
                 read_to: None,
                 waiting: Vec::new(),
+                // Of the numbers there were before.
+                failing: None,
                 ..self
             }
         } else {
@@ -160,15 +193,99 @@ impl LoopState {
         }
     }
 
+    /// As it is with a damaged record of ideas set aside at `lost`, none when
+    /// there's none, and `newest` the last number the store gave: no exchange
+    /// there is has a higher one. One it hasn't seen before may be from after
+    /// any of those.
+    #[must_use]
+    pub fn beside(self, lost: Option<(i64, i64)>, newest: Option<u64>) -> Self {
+        let lost = lost.map(|when| match self.lost {
+            Some(seen) if seen.when == when => seen,
+            _ => Lost {
+                when,
+                to: newest.or(self.read_to).unwrap_or_default(),
+            },
+        });
+        Self { lost, ..self }
+    }
+
     /// The `exchanges` the loop hasn't read: those after the last it did,
     /// and those it passed over.
     #[must_use]
     pub fn unread<T>(&self, exchanges: Vec<(u64, T)>) -> Vec<(u64, T)> {
-        let unread = |number| Some(number) > self.read_to || self.waiting.contains(&number);
         exchanges
             .into_iter()
-            .filter(|(number, _)| unread(*number))
+            .filter(|(number, _)| self.hasnt_read(*number))
             .collect()
+    }
+
+    /// Whether exchange `number` is one it hasn't read.
+    #[must_use]
+    pub fn hasnt_read(&self, number: u64) -> bool {
+        Some(number) > self.read_to || self.waiting.contains(&number)
+    }
+
+    /// Whether a run at `now` goes on with its last one's night (#1458): that
+    /// one left something, and ended less than [`QUIET_SECS`] ago, when no
+    /// chat of the owner's can have come between them and gone quiet.
+    #[must_use]
+    pub fn goes_on(&self, now: u64) -> bool {
+        self.more
+            && self.last_run.is_some_and(|last| {
+                i64::try_from(now.saturating_sub(last)).is_ok_and(|since| since < QUIET_SECS)
+            })
+    }
+
+    /// As it is after a run that read those of `unread` it could, up to
+    /// `read`, none when it's to be read again, and `applied` as it did at
+    /// `now`. `next` are those it may read, but left for the night's other
+    /// part (#1458).
+    ///
+    /// A run that read nothing says there's nothing `more`: right after it,
+    /// another would find what it found.
+    #[must_use]
+    pub fn after(
+        &self,
+        read: Option<u64>,
+        unread: &[Unread],
+        next: &[u64],
+        applied: Applied,
+        now: u64,
+    ) -> Self {
+        let (read_to, waiting) = self.having_read(read, unread);
+        // Runs refused for the other part's window are still counted (#799).
+        let failing = self.failing.filter(|failing| {
+            failing
+                .first
+                .is_some_and(|first| !unread.contains(&(first, true)))
+        });
+        let mut after = Self {
+            read_to,
+            waiting,
+            last_run: Some(now),
+            applied: if self.goes_on(now) {
+                self.applied.and(applied)
+            } else {
+                applied
+            },
+            more: false,
+            failing,
+            skipped: self.skipped.clone(),
+            lost: self.lost,
+        };
+        after.more = read.is_some() && after.leaves(unread, next);
+        after
+    }
+
+    /// Whether it hasn't read all of `unread` that the run could, and `next`.
+    #[must_use]
+    pub fn leaves(&self, unread: &[Unread], next: &[u64]) -> bool {
+        unread
+            .iter()
+            .filter(|(_, could)| *could)
+            .map(|(number, _)| number)
+            .chain(next)
+            .any(|number| self.hasnt_read(*number))
     }
 
     /// Its last exchange read and those passed over, after a run that read
@@ -194,24 +311,34 @@ impl LoopState {
 /// The run started from `state` and read those of `unread` it could to
 /// `read`, none when it read no exchange, and ended at `now`. It's counted,
 /// and the window is skipped once it's been refused [`MAX_FAILED_RUNS`] runs
-/// in a row. A window read from somewhere else starts the count again. One
-/// with no exchange is only counted: there's nothing to skip.
+/// in a row. A window that starts at another exchange starts the count again.
+/// One with no exchange is only counted: there's nothing to skip.
+///
+/// Once skipped, whether there's `more` to read, `next` among it, is said as
+/// after any run ([`LoopState::after`]). A window that wasn't isn't followed:
+/// it would be read again at once.
 #[must_use]
 pub fn after_refused(
     state: &LoopState,
     read: Option<u64>,
     unread: &[Unread],
+    next: &[u64],
     now: u64,
 ) -> LoopState {
     let first = unread
         .iter()
         .find(|(_, could)| *could)
         .map(|(number, _)| *number);
-    let window = (state.read_to, first);
+    // Its first exchange says which window it is: the other part of a night
+    // may have been read past it since (#1458).
+    let same = |failing: &Failing| {
+        failing.first == first && (first.is_some() || failing.from == state.read_to)
+    };
     let runs = match state.failing {
-        Some(failing) if (failing.from, failing.first) == window => failing.runs.saturating_add(1),
+        Some(failing) if same(&failing) => failing.runs.saturating_add(1),
         _ => 1,
     };
+    let left = next;
     let mut next = state.clone();
     match read.filter(|_| runs >= MAX_FAILED_RUNS) {
         Some(to) => {
@@ -224,6 +351,7 @@ pub fn after_refused(
             next.skipped.drain(..over);
             (next.read_to, next.waiting) = state.having_read(Some(to), unread);
             next.failing = None;
+            next.more = next.leaves(unread, left);
         }
         None => {
             next.failing = Some(Failing {
@@ -295,6 +423,52 @@ impl Applied {
     pub const fn wrote(&self) -> usize {
         self.merged + self.corrected + self.kept + self.asked + self.waiting
     }
+
+    /// What it did and what `more` did, together.
+    #[must_use]
+    pub const fn and(self, more: Self) -> Self {
+        let (a, b) = (self.reasons, more.reasons);
+        Self {
+            merged: self.merged + more.merged,
+            corrected: self.corrected + more.corrected,
+            kept: self.kept + more.kept,
+            asked: self.asked + more.asked,
+            waiting: self.waiting + more.waiting,
+            held: self.held + more.held,
+            dropped: self.dropped + more.dropped,
+            reasons: LoopDropped {
+                not_theirs: a.not_theirs.saturating_add(b.not_theirs),
+                unsaid: a.unsaid.saturating_add(b.unsaid),
+                known: a.known.saturating_add(b.known),
+                refused: a.refused.saturating_add(b.refused),
+                secret: a.secret.saturating_add(b.secret),
+                unfit: a.unfit.saturating_add(b.unfit),
+                tidying: a.tidying.saturating_add(b.tidying),
+            },
+            stale: self.stale + more.stale,
+            failed: self.failed + more.failed,
+        }
+    }
+
+    /// Counts `claim`, dropped for `reason`. A merge is a tidying, whatever
+    /// it was dropped for.
+    const fn drop_for(&mut self, claim: &LoopClaim, reason: Dropped) {
+        self.dropped += 1;
+        let why = &mut self.reasons;
+        let count = match reason {
+            _ if matches!(claim, LoopClaim::Merge { .. }) => &mut why.tidying,
+            Dropped::OutsideOnly | Dropped::NotTheOwners => &mut why.not_theirs,
+            Dropped::Unsupported => &mut why.unsaid,
+            Dropped::AlreadyKept => &mut why.known,
+            Dropped::Refused => &mut why.refused,
+            Dropped::Secret => &mut why.secret,
+            Dropped::Unfit => &mut why.unfit,
+            Dropped::DifferentKinds | Dropped::Unknown | Dropped::LosesWords | Dropped::TooMany => {
+                &mut why.tidying
+            }
+        };
+        *count = count.saturating_add(1);
+    }
 }
 
 /// What apply writes with: the owner's store, the review queue's key, the
@@ -323,9 +497,11 @@ pub fn apply(
     now: u64,
 ) -> Applied {
     let mut applied = Applied::default();
-    // Each claim dropped says why in the log (#834), never its words.
+    // Each claim dropped is counted by why, and says it in the log (#834),
+    // never its words.
     for each in judged {
         if let Verdict::Drop(reason) = each.verdict {
+            applied.drop_for(&each.claim, reason);
             tracing::info!(
                 claim = claim_said(&each.claim),
                 ?reason,
@@ -336,9 +512,8 @@ pub fn apply(
     let Ok((principal, store)) = crate::memory_keep::open(config) else {
         // Nothing can be written: each claim that would be is a failure.
         for each in judged {
-            match each.verdict {
-                Verdict::Drop(_) => applied.dropped += 1,
-                Verdict::Apply | Verdict::Wait(_) => applied.failed += 1,
+            if !matches!(each.verdict, Verdict::Drop(_)) {
+                applied.failed += 1;
             }
         }
         return applied;
@@ -355,7 +530,7 @@ pub fn apply(
     };
     for each in judged {
         let did = match each.verdict {
-            Verdict::Drop(_) => Did::Dropped,
+            Verdict::Drop(_) => Did::Nothing,
             Verdict::Apply | Verdict::Wait(_) => writer.write(each, snapshot, given),
         };
         match did {
@@ -365,7 +540,6 @@ pub fn apply(
             Did::Asked => applied.asked += 1,
             Did::Waiting => applied.waiting += 1,
             Did::Held => applied.held += 1,
-            Did::Dropped => applied.dropped += 1,
             Did::Stale => applied.stale += 1,
             Did::Failed => applied.failed += 1,
             Did::Nothing => {}
@@ -383,10 +557,9 @@ enum Did {
     Asked,
     Waiting,
     Held,
-    Dropped,
     Stale,
     Failed,
-    /// Its words were kept already.
+    /// Its words were kept already, or it was dropped.
     Nothing,
 }
 
@@ -628,10 +801,13 @@ impl Writer<'_> {
         };
         // One citing words from before the owner's last curation, or
         // resting only on ones read late (#806), says so on its card (#868).
-        let heard = if judged.verdict == Verdict::Wait(Waits::BeforeCuration) {
-            crate::memory_keep::Heard::Earlier
-        } else {
-            crate::memory_keep::Heard::Outside
+        // So does one that waits because the agent's ideas can't be read.
+        let heard = match judged.verdict {
+            Verdict::Wait(Waits::BeforeCuration) => crate::memory_keep::Heard::Earlier,
+            Verdict::Wait(Waits::IdeasUnread) => crate::memory_keep::Heard::IdeasUnread,
+            Verdict::Apply | Verdict::Wait(_) | Verdict::Drop(_) => {
+                crate::memory_keep::Heard::Outside
+            }
         };
         match crate::memory_keep::wait_for_review(
             self.config,

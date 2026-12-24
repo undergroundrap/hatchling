@@ -231,11 +231,28 @@ the key with `sudo`: the command takes the service's settings.
 sudo hatchling-broker secret add --for openrouter.ai:443
 ```
 
+Then restart Hatchling, as it reads that file only when it starts:
+
 ```bash
 sudo systemctl restart hatchling
 ```
 
+To change only the key later, `secret add --replace` is enough: it needs no
+restart.
+
 **When the server turns the request away** (HTTP 401, 402 or 403), the run ends and the chat says so (#926). The key may be wrong, out of credit, or over a spending limit you set with the provider, or the provider refused the request itself, for its region or its content. The server's reply, in the run's trace under What the model saw, says which; the chat never shows the key, or the account in the reply. If it's the key, give Hatchling a new one with `--replace`, as above. A server on this machine gets no key from Hatchling (a `local-keyless:` destination), so one that asks for a key needs its own check turned off.
+
+**While the key is refused, nothing runs without you** (#1444). A run of its own would only be refused again, so schedules, what starts on an event and Hatchling's background work wait with that model on that server, still due. A run refused at its first call waits too, still due when it was, and doesn't count as a try or a failure. A one-time schedule that waits like this isn't lost if you pause meanwhile: it still runs after you resume. Hatchling tells you once in the chat, with the provider's name and since when, and once when it's over: at once after you change the key or the model, and otherwise ten minutes after a call is answered, if none is refused again by then. What waited doesn't wait for that message. It starts, once each:
+
+- when a chat message is answered, which you can try at any time;
+- when you give it a new key for a model's server with `secret add --replace`, or choose another model or server;
+- when one of the runs that wait gets through: one is tried an hour, so a limit you raised at the provider is noticed.
+
+A provider can also refuse what a request says, with the same status (HTTP 403). That isn't the key, and nothing waits for it. Nor is a refusal after the run has had an answer: it may be of that one call, too large for the credit that's left, say. That run fails and you're told, as with any failure.
+
+**When only one run is too large for the credit that's left,** and it's refused at its first call (HTTP 402), Hatchling can't tell that from a key with none left. The rest waits with it. Each hour it tries another of those that wait, so the large one doesn't take every try. When one gets through, what waited starts, the large one too. It's refused again and the rest waits again, and you aren't told each time: refused within ten minutes of the call that got through, it's the refusal you know of. A large one that's next due later than that is a new refusal, so you may see both messages each time it runs. That goes on until you add credit or raise the limit, or make that schedule's task smaller or cancel it.
+
+Hatchling keeps none of this across a restart. Every schedule that's due starts then, and if the key is still refused, those runs wait again and Hatchling tells you again, with the time since the restart. If the key works by then, it doesn't say that it's over. An event that was waiting to start something is lost.
 
 **OpenRouter lists the calls as Hatchling's** (#974). Each model call to
 `openrouter.ai` carries two headers that name the app it comes from, as

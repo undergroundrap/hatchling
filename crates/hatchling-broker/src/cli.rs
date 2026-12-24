@@ -28,6 +28,13 @@
 //! An operator command from a shell with no settings, where Hatchling is
 //! installed as a service, runs with the service's ([`crate::service_settings`]).
 //!
+//! A command keeps its memory to itself (no core dump, and nothing without
+//! `CAP_SYS_PTRACE` reads it) before it reads anything: the vault, a key, a
+//! PIN, a code or a password among it. It's done here for every command, so
+//! a new one has it too; [`closes_memory`] names what sees to it later. The
+//! helpers ([`HELPERS`]) run before it: of them, the vault's keeper and the
+//! egress authority each close their own.
+//!
 //! Note the denied lints: no `println!`/`eprint!`/`process::exit`. Startup
 //! diagnostics go to stderr via `io::Write`, and the process outcome is a
 //! returned [`ExitCode`].
@@ -98,6 +105,15 @@ fn first(words: &[String]) -> Option<&str> {
 /// used in usage text and as the prefix of a startup error.
 #[must_use]
 pub fn main(program: &str, args: &[String]) -> ExitCode {
+    main_closing(program, args, hatchling_sys::set_not_dumpable)
+}
+
+/// [`main`], with `close` what keeps this process's memory to itself.
+fn main_closing(
+    program: &str,
+    args: &[String],
+    close: impl FnOnce() -> Result<(), hatchling_sys::Error>,
+) -> ExitCode {
     if help_requested(args) {
         let _ = write!(std::io::stdout().lock(), "{}", help(program));
         return ExitCode::SUCCESS;
@@ -119,6 +135,35 @@ pub fn main(program: &str, args: &[String]) -> ExitCode {
     if let Some(run) = first(args).and_then(helper) {
         return run(rest);
     }
+    if closes_memory(args) {
+        if let Err(source) = close() {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "{program}: this command can't keep its memory to itself, so it stopped before reading or changing anything: {source}"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+    command(program, args)
+}
+
+/// Whether what `args` ask for keeps this process's memory to itself: every
+/// command, whether it reads a secret or not, so none has to be named here
+/// to have it. The helpers have run by now. Not:
+///
+/// - serving, which holds neither the vault's key nor a hosted model's: the
+///   keeper and the egress authority do, and each closes its own;
+/// - `doctor`, which closes its own once it has tried a cell in a child of
+///   its own: without root, the kernel lets nobody write the id maps of a
+///   process that's closed. It does so before it reads the vault's keyring,
+///   or doesn't read it.
+fn closes_memory(args: &[String]) -> bool {
+    !matches!(first(args), None | Some("doctor"))
+}
+
+/// Runs the command `args` ask for, or serves, once its memory is its own.
+fn command(program: &str, args: &[String]) -> ExitCode {
+    let rest = args.get(1..).unwrap_or_default();
     match first(args) {
         // The operator's, and like the helpers it reads no configuration.
         Some(BROWSER_DIGEST_SUBCOMMAND) => {
@@ -399,6 +444,92 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    /// [`super::main`], the tests' own process left as it is: closed, it
+    /// couldn't write its children's id maps, which other tests here do.
+    fn main(program: &str, args: &[String]) -> ExitCode {
+        main_closing(program, args, || Ok(()))
+    }
+
+    /// Every command keeps its memory to itself, one that doesn't exist yet
+    /// too, before it runs; serving and `doctor` aren't closed here.
+    #[test]
+    fn every_command_closes_its_memory() {
+        for given in [
+            &["secret", "add", "x"][..],
+            &["sign-in", "add"],
+            &["vault-keyring", "setup"],
+            &["vault-keyring", "change-pin"],
+            &["unlock"],
+            &["migrate-vault"],
+            &["rekey-vault"],
+            &["redactions", "raw", "x"],
+            &["backup"],
+            &["restore", "/file"],
+            &["reset", "everything"],
+            &["room-disk", "grow", "20G"],
+            &["use-hosted", "openai"],
+            &["one-added-later"],
+        ] {
+            assert!(closes_memory(&args(given)), "{given:?}");
+        }
+        assert!(!closes_memory(&[]), "serving");
+        assert!(!closes_memory(&args(&["doctor"])));
+    }
+
+    /// Where its memory can't be kept to itself, a command says so and stops
+    /// there, before it looks at what it was asked.
+    #[test]
+    fn a_command_whose_memory_cant_be_closed_does_nothing() {
+        let given = args(&["models", "switch"]);
+        assert_eq!(main("hatchling-broker", &given), ExitCode::from(EX_USAGE));
+        let refused = || {
+            Err(hatchling_sys::Error::Process {
+                operation: "prctl(SET_DUMPABLE)",
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            })
+        };
+        assert_eq!(
+            main_closing("hatchling-broker", &given, refused),
+            ExitCode::FAILURE,
+            "it stopped before its own usage error"
+        );
+        // Help reads nothing, and a helper runs before it.
+        assert_eq!(
+            main_closing("hatchling-broker", &args(&["--help"]), refused),
+            ExitCode::SUCCESS
+        );
+        let asked = std::cell::Cell::new(false);
+        let _ = main_closing("hatchling-broker", &args(&[SKILL_CELL_SUBCOMMAND]), || {
+            asked.set(true);
+            Ok(())
+        });
+        assert!(!asked.get(), "a helper's memory was closed for it");
+    }
+
+    /// What the program itself runs: after a command, the process isn't
+    /// dumpable. In a process of its own, as the tests' must stay so.
+    #[test]
+    fn a_command_leaves_its_process_not_dumpable() {
+        use rustix::process::{DumpableBehavior, dumpable_behavior};
+        let name = "cli::tests::a_command_leaves_its_process_not_dumpable";
+        let Some(code) = crate::own_processes::tests::in_its_own_process(name) else {
+            assert_eq!(
+                dumpable_behavior().unwrap(),
+                DumpableBehavior::Dumpable,
+                "as it starts"
+            );
+            let used = super::main("hatchling-broker", &args(&["models", "switch"]));
+            assert_eq!(used, ExitCode::from(EX_USAGE));
+            assert_eq!(
+                dumpable_behavior().unwrap(),
+                DumpableBehavior::NotDumpable,
+                "after a command"
+            );
+            return;
+        };
+        assert_eq!(code, 0, "in its own process, it failed");
     }
 
     #[test]

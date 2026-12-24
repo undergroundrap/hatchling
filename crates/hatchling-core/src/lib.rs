@@ -43,6 +43,7 @@ pub mod subagent;
 mod test_socket;
 pub mod types;
 pub mod ui;
+pub mod unbuilt;
 pub mod unrun;
 
 pub use error::Error;

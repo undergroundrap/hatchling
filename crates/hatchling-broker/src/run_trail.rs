@@ -115,6 +115,9 @@ pub struct Trail {
     /// The session's model calls, as forwarded, when the broker keeps
     /// traces (WO-060), and when it started.
     trace: Option<(crate::run_trace::Recorder, i64)>,
+    /// The run it's a session of: told whether its key was refused, and that
+    /// it did something (#1444).
+    run: Option<crate::held_check::HeldHit>,
 }
 
 /// A step a chat run is on, as its owner's app is told it.
@@ -166,6 +169,54 @@ impl Trail {
             trace: None,
             app: None,
             step: None,
+            run: None,
+        }
+    }
+
+    /// The trail of a session of the run `run`.
+    #[must_use]
+    pub(crate) fn in_run(mut self, run: crate::held_check::HeldHit) -> Self {
+        self.run = Some(run);
+        self
+    }
+
+    /// Notes what `response`, to `request` sent at `sent` and answered at
+    /// `at`, says of Hatchling's key (#1444): for the run, and for what waits
+    /// on its model ([`crate::model_hold`]). Only a run's call to its own
+    /// model says any of it: its status is the server's, through the
+    /// broker's own proxy. And only until one is answered: a refusal after
+    /// that may be of that call alone.
+    pub(crate) fn key_told(
+        &self,
+        request: &hatchling_egress::EgressRequest,
+        response: &hatchling_egress::EgressResponse,
+        sent: i64,
+        at: i64,
+    ) {
+        let own = self
+            .own_model
+            .as_ref()
+            .and_then(|(endpoint, name)| crate::model_hold::Connection::of(endpoint, name))
+            .filter(|own| own.is_at(&request.destination));
+        let Some(own) = own.filter(|_| {
+            crate::usage::is_model_call(&request.method, &request.path)
+                && !self.other_model(request)
+        }) else {
+            return;
+        };
+        let answered = (200..300).contains(&response.status);
+        let refused = self.run.as_ref().is_none_or(|run| !run.had_answer())
+            && crate::model_hold::refuses_key(response.status, &response.body);
+        if refused {
+            crate::model_hold::turned_away(&own, crate::model_hold::Why::Key, sent, at);
+        } else if answered {
+            crate::model_hold::answered(&own, sent, at);
+        }
+        if let Some(run) = &self.run {
+            run.key_told(refused);
+            if answered {
+                run.model_answered();
+            }
         }
     }
 
@@ -634,6 +685,11 @@ impl Trail {
             return;
         };
         let ending = ending_of(response);
+        if ending != Ending::Refused && !only_reads(tool) {
+            if let Some(run) = &self.run {
+                run.acts();
+            }
+        }
         let at = if let Some(at) = self.tools.iter().position(|tally| tally.tool == tool) {
             at
         } else {
@@ -762,6 +818,20 @@ pub fn activity_log(config: &crate::Config) -> Option<PathBuf> {
         .map(|followup| followup.root.as_path())
         .filter(|root| !root.as_os_str().is_empty())
         .map(|root: &Path| root.with_extension("activity"))
+}
+
+/// Whether every use of `tool` leaves things as they were, so a run that
+/// used no other can be started over (#1444). Reading a message takes it from
+/// those waiting, so that isn't one.
+const fn only_reads(tool: ToolUse) -> bool {
+    matches!(
+        tool,
+        ToolUse::GoalsRead
+            | ToolUse::MemoryRecall
+            | ToolUse::ScheduleRead
+            | ToolUse::WebSearch
+            | ToolUse::WebPage
+    )
 }
 
 /// The tool `request` uses, if it's one: a model call, the egress's
@@ -1656,6 +1726,141 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    /// A model call by a run, to `server`, of `model`.
+    fn model_call(server: &str, model: &str) -> hatchling_egress::EgressRequest {
+        hatchling_egress::EgressRequest {
+            method: s("POST"),
+            destination: s(server),
+            path: s("/v1/chat/completions"),
+            headers: Vec::new(),
+            body: format!(r#"{{"model":"{model}"}}"#).into_bytes(),
+            surrogate_b64: String::new(),
+        }
+    }
+
+    fn reply(status: u16, body: &[u8]) -> hatchling_egress::EgressResponse {
+        hatchling_egress::EgressResponse {
+            status,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        }
+    }
+
+    /// The broker's own sight of a run's model calls makes the note and
+    /// clears it, a chat's as any (#1444). Nothing else a cell asks for does:
+    /// another server's refusal, another model's, a path that calls none, or
+    /// a refusal of what its request said.
+    #[test]
+    fn only_a_runs_own_model_call_says_its_key_is_refused() {
+        use hatchling_scheduler::ModelHold;
+        const SERVER: &str = "trail.refused.test:443";
+        let mut scheduler = crate::SchedulerConfig::disabled();
+        scheduler.model_endpoint = Some(s("https://trail.refused.test/v1"));
+        scheduler.model_name = Some(s("mine"));
+        let now = 1_798_034_700;
+        let held = |second| {
+            let at = hatchling_scheduler::Timestamp::from_second(second).unwrap();
+            crate::model_hold::hold(&scheduler, at) != ModelHold::Off
+        };
+        let hit = crate::held_check::HeldHit::default();
+        let trail = |own| {
+            Trail::new(None, "run", "cell")
+                .asking(
+                    scheduler.model_endpoint.as_deref(),
+                    scheduler.model_name.as_deref(),
+                )
+                .own_model(own)
+                .in_run(hit.clone())
+        };
+        let mine = trail(true);
+        let limit = br#"{"error":{"message":"Key limit exceeded","code":403}}"#;
+        let flagged = br#"{"error":{"code":403,"metadata":{"reasons":["violence"]}}}"#;
+        let mut models = model_call(SERVER, "mine");
+        models.path = s("/v1/models");
+        for (trail, request, status, body) in [
+            (
+                &mine,
+                model_call("elsewhere.refused.test:443", "mine"),
+                401,
+                &limit[..],
+            ),
+            (&mine, model_call(SERVER, "other"), 401, limit),
+            (&mine, models, 401, limit),
+            (&mine, model_call(SERVER, "mine"), 403, flagged),
+            (&mine, model_call(SERVER, "mine"), 429, limit),
+            (&trail(false), model_call(SERVER, "mine"), 401, limit),
+        ] {
+            trail.key_told(&request, &reply(status, body), now, now);
+            assert!(
+                !held(now) && !hit.key_refused(),
+                "{status} {}",
+                request.path
+            );
+        }
+        mine.key_told(
+            &model_call(SERVER, "mine"),
+            &reply(403, limit),
+            now,
+            now + 1,
+        );
+        assert!(held(now + 1) && hit.key_refused());
+        // A chat is never held, and its answered call lets go.
+        let chat = trail(true).of_chat(true);
+        chat.key_told(
+            &model_call(SERVER, "mine"),
+            &reply(200, b"{}"),
+            now + 5,
+            now + 9,
+        );
+        assert!(!held(now + 9) && !hit.key_refused());
+        // Answered once, the run's refusals tell nothing of the key: it may
+        // be that call's size. Another run's first call tells.
+        for status in [401, 402, 403] {
+            mine.key_told(
+                &model_call(SERVER, "mine"),
+                &reply(status, limit),
+                now + 10,
+                now + 11,
+            );
+            assert!(!held(now + 11) && !hit.key_refused(), "{status}");
+        }
+        let next = crate::held_check::HeldHit::default();
+        trail(true).in_run(next.clone()).key_told(
+            &model_call(SERVER, "mine"),
+            &reply(402, limit),
+            now + 12,
+            now + 13,
+        );
+        assert!(held(now + 13) && next.key_refused());
+    }
+
+    /// A run that only read can be started over once its key is taken; one
+    /// that did anything else, or tried and may have, can't (#1444).
+    #[test]
+    fn a_run_that_did_more_than_read_has_acted() {
+        let hit = crate::held_check::HeldHit::default();
+        let mut trail = Trail::new(None, "run", "cell").in_run(hit.clone());
+        for read in [
+            ToolUse::GoalsRead,
+            ToolUse::MemoryRecall,
+            ToolUse::ScheduleRead,
+            ToolUse::WebSearch,
+            ToolUse::WebPage,
+        ] {
+            trail.note(Some(read), &SessionResponse::Query(QueryResult::QueryError));
+        }
+        trail.note(
+            Some(ToolUse::GoalsWrite),
+            &SessionResponse::Query(QueryResult::Denied),
+        );
+        assert!(!hit.acted(), "it read, and was refused the rest");
+        trail.note(
+            Some(ToolUse::GoalsWrite),
+            &SessionResponse::Query(QueryResult::QueryError),
+        );
+        assert!(hit.acted(), "one that failed may have done it");
     }
 
     /// While a chat run's model streams its reply, its app is told an

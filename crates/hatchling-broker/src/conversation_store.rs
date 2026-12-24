@@ -516,7 +516,16 @@ impl<'k> ConversationStore<'k> {
             Err(hatchling_vault::Error::NotFound { .. }) => return Ok(None),
             Err(error) => return Err(format!("the conversation can't be read: {error}")),
         };
-        let index: Index = serde_json::from_slice(secret.as_bytes())
+        Self::index_of(secret.as_bytes()).map(Some)
+    }
+
+    /// The index `bytes` hold.
+    ///
+    /// # Errors
+    ///
+    /// Why they never will be one.
+    fn index_of(bytes: &[u8]) -> Result<Index, String> {
+        let index: Index = serde_json::from_slice(bytes)
             .map_err(|error| format!("the conversation's index is corrupt: {error}"))?;
         if index.slots != SLOTS && index.slots != LEGACY_SLOTS {
             return Err(String::from(
@@ -547,7 +556,7 @@ impl<'k> ConversationStore<'k> {
                 "the conversation's servers aren't its exchanges'",
             ));
         }
-        Ok(Some(index))
+        Ok(index)
     }
 
     fn write(vault: &SealedVault<'_>, name: &str, bytes: Vec<u8>) -> Result<(), String> {
@@ -568,19 +577,24 @@ impl<'k> ConversationStore<'k> {
     }
 
     /// The index, if there is one that reads: none for one that never will,
-    /// whose conversation the next start leaves behind.
+    /// whose conversation the next start leaves behind. Judged by one read:
+    /// one that failed in passing never counts as lost.
     ///
     /// # Errors
     ///
     /// Why the store couldn't read it, when that may pass.
     fn index_unless_lost(vault: &SealedVault<'_>) -> Result<Option<Index>, String> {
-        Self::read_index(vault).or_else(|error| {
-            let lost = match vault.fetch(&Self::name(INDEX)?) {
-                Ok(_) => true,
-                Err(error) => Self::never_opens(&error),
-            };
-            if lost { Ok(None) } else { Err(error) }
-        })
+        match vault.fetch(&Self::name(INDEX)?) {
+            Ok(secret) => Ok(Self::index_of(secret.as_bytes()).ok()),
+            Err(error) if Self::never_reads(&error) => Ok(None),
+            Err(error) => Err(format!("the conversation can't be read: {error}")),
+        }
+    }
+
+    /// Whether there's no entry, or one that never opens, where reading it
+    /// failed with `error`.
+    const fn never_reads(error: &hatchling_vault::Error) -> bool {
+        matches!(error, hatchling_vault::Error::NotFound { .. }) || Self::never_opens(error)
     }
 
     /// Whether an entry that failed to open with `error` never will: it's
@@ -622,6 +636,21 @@ impl<'k> ConversationStore<'k> {
         }
     }
 
+    /// Removes each of the entries `names`, whichever of the others won't go.
+    ///
+    /// # Errors
+    ///
+    /// Why the first that's still there couldn't be removed.
+    fn remove_all(
+        vault: &SealedVault<'_>,
+        names: impl IntoIterator<Item = String>,
+    ) -> Result<(), String> {
+        names
+            .into_iter()
+            .map(|name| Self::remove(vault, &name))
+            .fold(Ok(()), Result::and)
+    }
+
     /// The names slot `slot`'s entries have: its sides', every part, and
     /// its record's.
     fn slot_entries(slot: u64) -> impl Iterator<Item = String> {
@@ -639,6 +668,8 @@ impl<'k> ConversationStore<'k> {
     /// The names of the entries that are there of exchanges the open
     /// conversation doesn't hold: an earlier one's, that couldn't be cleared
     /// when it ended. With an index that will never read, all of them are.
+    /// So are those set aside for the memory loop that its list doesn't name:
+    /// a stop between writing the two leaves them.
     ///
     /// # Errors
     ///
@@ -657,6 +688,7 @@ impl<'k> ConversationStore<'k> {
         Ok((0..SLOTS)
             .filter(|slot| !held.contains(slot))
             .flat_map(Self::slot_entries)
+            .chain(Self::aside_unnamed(vault)?)
             .filter(|name| there.contains(name))
             .collect())
     }

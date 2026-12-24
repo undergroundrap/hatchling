@@ -186,6 +186,127 @@ fn deleting_them_all_takes_what_an_earlier_conversation_left() {
     assert!(owner.kept().is_empty() && !there("user-0"));
 }
 
+/// What a set-aside stopped before its list was written left is said to be
+/// there, and deleting them all takes it. One the list names isn't taken for
+/// it.
+#[test]
+fn deleting_them_all_takes_what_the_list_of_those_set_aside_doesnt_name() {
+    let owner = Owner::new("ops-unnamed");
+    let store = sets_aside(&owner, &["Hello."]);
+    let there = |name: &str| owner.config.scheduler.conversation.join(name).exists();
+    assert!(there("aside-user-0"));
+    assert!(!page(&owner, None, None).3, "the list names it");
+    let left = ["aside-user-5", "aside-assistant-5", "aside-user-95-1"];
+    for name in left {
+        owner.plants(name, b"Words.");
+        assert!(page(&owner, None, None).3, "{name}");
+    }
+    assert_eq!(store.for_loop().unwrap().len(), 1);
+    let all = || handle(&owner.config, &owner.key, &SaidOp::ForgetAll);
+    assert!(all() == SaidResult::Forgotten, "it differs");
+    assert!(left.iter().all(|name| !there(name)) && !there("aside-user-0"));
+    assert!(!page(&owner, None, None).3);
+    // A list that never reads names none.
+    owner.plants("aside", b"{");
+    owner.plants("aside-user-7", b"Words.");
+    assert!(page(&owner, None, None).3);
+    assert!(all() == SaidResult::Forgotten, "it differs");
+    assert!(!there("aside-user-7"));
+}
+
+/// One that won't go: the owner isn't told that it's done, all the rest
+/// goes, and asked again once it can go, it does.
+#[test]
+fn what_wont_go_keeps_none_of_the_rest() {
+    let owner = Owner::new("ops-stuck");
+    let store = sets_aside(&owner, &["Hello.", "The hall is free."]);
+    let at = |name: &str| owner.config.scheduler.conversation.join(name);
+    owner.sends("a", "The car is a Fiat.");
+    // A directory: it can't be removed as an entry is.
+    std::fs::remove_file(at("aside-user-0")).unwrap();
+    std::fs::create_dir(at("aside-user-0")).unwrap();
+    let mut open = hatchling_core::conversation::Conversation::default();
+    answers(&store, &mut open, "The dentist is on Friday.");
+    assert_eq!(
+        store.for_loop().unwrap().len(),
+        2,
+        "one set aside, one open"
+    );
+    let ops = [SaidOp::ForgetAll, SaidOp::Keep { on: false }];
+    for op in &ops {
+        owner.plants("user-7", b"Words.");
+        owner.plants("held-words", br#"{"begun": true, "words": ["Words."]}"#);
+        assert!(
+            handle(&owner.config, &owner.key, op) == SaidResult::Failed,
+            "it's said to be done"
+        );
+        for gone in ["user-7", "held-words", "aside-assistant-0", "aside-user-1"] {
+            assert!(!at(gone).exists(), "{gone}");
+        }
+        assert!(owner.kept().is_empty());
+        assert_eq!(store.for_loop().unwrap().len(), 0);
+    }
+    std::fs::remove_dir(at("aside-user-0")).unwrap();
+    for op in &ops {
+        assert!(
+            handle(&owner.config, &owner.key, op) != SaidResult::Failed,
+            "it's done"
+        );
+    }
+}
+
+/// An index that can't be read for now isn't one that's lost: what may be the
+/// open conversation's stays, and the owner isn't told that it's done.
+#[test]
+fn an_index_that_cant_be_read_for_now_has_nothing_taken_for_left_behind() {
+    let owner = Owner::new("ops-index");
+    owner.sends("a", "The car is a Fiat.");
+    owner.plants("user-0", b"Words.");
+    let index = owner.config.scheduler.conversation.join("index");
+    let _ = std::fs::remove_file(&index);
+    std::fs::create_dir(&index).unwrap();
+    let all = || handle(&owner.config, &owner.key, &SaidOp::ForgetAll);
+    assert!(page(&owner, None, None).3, "it can't be told");
+    assert!(all() == SaidResult::Failed, "it's said to be done");
+    let there = || index.with_file_name("user-0").exists();
+    assert!(there());
+    // With none there, no conversation holds it.
+    std::fs::remove_dir(&index).unwrap();
+    assert!(all() == SaidResult::Forgotten, "it differs");
+    assert!(!there());
+}
+
+/// The conversation store of `owner`, where an exchange with each of `said`
+/// waits for the memory loop, set aside.
+fn sets_aside<'a>(
+    owner: &'a Owner,
+    said: &[&str],
+) -> crate::conversation_store::ConversationStore<'a> {
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, &owner.key);
+    let store = store.unwrap();
+    let mut talk = hatchling_core::conversation::Conversation::default();
+    for user in said {
+        answers(&store, &mut talk, user);
+    }
+    store.start_new(|| {}).unwrap();
+    store
+}
+
+/// Keeps `user`, answered, as the next exchange of `talk`.
+fn answers(
+    store: &crate::conversation_store::ConversationStore<'_>,
+    talk: &mut hatchling_core::conversation::Conversation,
+    user: &str,
+) {
+    use hatchling_core::conversation::{Bounds, ChatExchange};
+    let exchange = ChatExchange {
+        user: String::from(user),
+        assistant: String::from("Yes."),
+    };
+    talk.push(exchange, &Bounds::LEAST);
+    assert!(store.keep_if(|| true, talk, None, None, None).unwrap());
+}
+
 /// Of the messages an answer has room for beside the rest, the first ones:
 /// never one after one left out.
 #[test]

@@ -1066,6 +1066,7 @@ fn serve_session(
     // no scheduling. The broker's own names the operator's, which an agent
     // started by hand needn't call.
     .own_model(!config.scheduler.enabled())
+    .in_run(hit.clone())
     .thinking(config.scheduler.model_reasoning)
     .speaking(config.scheduler.model_api)
     .telling(crate::app_stream::stream(config))
@@ -1991,6 +1992,7 @@ pub(crate) fn handle_egress_op(
             let reply = match forwarded {
                 Ok(response) => {
                     trail.traced(&request, Some(&response), now, ended);
+                    trail.key_told(&request, &response, now, ended);
                     trail.count_asking(&request, &response, ended, &|id| {
                         cost_later(proxy, id, ASK_WAIT, ASK_TIME)
                     });
@@ -3157,6 +3159,94 @@ mod gate_scope_tests {
         }
     }
 
+    /// A run's model call whose server refuses the key, through the broker's
+    /// own proxy: the run is known as refused, and what nobody waits for is
+    /// held (#1444). The agent gets the reply as it came.
+    #[test]
+    fn a_refused_key_is_seen_by_the_proxy() {
+        use std::io::{Read as _, Write as _};
+        let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = refuses.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for connection in refuses.incoming() {
+                let mut connection = connection.unwrap();
+                let _ = connection.read(&mut [0; 4096]).unwrap();
+                let _ = connection.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+                );
+            }
+        });
+        let destination = format!("localhost:{port}");
+        let scratch = crate::api_auth::tests::scratch("serve-key-refused");
+        let mut config = chat_run_config(&scratch.0);
+        config.egress = EgressConfig {
+            allowlist: crate::EgressAllowlist::new(format!("local-keyless:{destination}")),
+            grants: vec![destination.clone()],
+        };
+        config.scheduler.model_endpoint = Some(format!("http://{destination}/v1"));
+        config.scheduler.model_name = Some(String::from("mine:9b"));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::default();
+        let (agent, broker) = UnixStream::pair().unwrap();
+        agent
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let creds = peer_credentials(&broker).unwrap();
+        let cell_id: CellId = "cell-key-refused".parse().unwrap();
+        let hit = HeldHit::default();
+        let ask = |op: EgressOp| {
+            let request = SessionRequest::Egress(op);
+            write_frame(&agent, &serde_json::to_vec(&request).unwrap()).unwrap();
+            serde_json::from_slice(&read_frame(&agent).unwrap()).unwrap()
+        };
+        let status = std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                serve_session(
+                    &broker,
+                    &config,
+                    &key,
+                    &skills,
+                    &cell_id,
+                    false,
+                    creds,
+                    None,
+                    None,
+                    &hit,
+                    None,
+                    SkillReach::WithHarnesses,
+                )
+            });
+            let minted = ask(EgressOp::MintSurrogate {
+                destination: destination.clone(),
+                ttl_secs: 60,
+            });
+            let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted else {
+                unreachable!("no surrogate");
+            };
+            let answered = ask(EgressOp::Egress {
+                method: String::from("POST"),
+                destination: destination.clone(),
+                path: String::from("/v1/chat/completions"),
+                headers: Vec::new(),
+                body_b64: encode_secret(br#"{"model":"mine:9b"}"#),
+                surrogate_b64,
+                staged: 0,
+            });
+            agent.shutdown(std::net::Shutdown::Both).unwrap();
+            served.join().unwrap().unwrap();
+            let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered else {
+                unreachable!("not a reply");
+            };
+            status
+        });
+        assert_eq!(status, 401);
+        assert!(hit.key_refused());
+        assert_eq!(
+            crate::model_hold::hold(&config.scheduler, hatchling_scheduler::Timestamp::now()),
+            hatchling_scheduler::ModelHold::On
+        );
+    }
+
     /// What the chat's run is given is let go once its session has noted
     /// it, and what still waits is kept: nothing (#1193).
     #[test]
@@ -3627,7 +3717,7 @@ mod gate_scope_tests {
                     .unwrap();
             assert!(
                 matches!(answered, EgressResult::Ok { status: 200, .. }),
-                "{answered:?}"
+                "the call wasn't answered"
             );
         }
         server.join().unwrap();
@@ -7142,7 +7232,7 @@ mod recall_ask_tests {
     #[test]
     fn a_memory_the_owner_didnt_say_this_turn_waits() {
         let dir = crate::api_auth::tests::scratch("serve-earlier");
-        let run = "run-0000000000000000000000000000e865";
+        let run = "run-0000000000000000000033000000e865";
         crate::conversation_taint::began(run, false, false);
         let (answers, waiting) = served_in_chat_turn(
             &dir.0,

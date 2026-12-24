@@ -132,6 +132,8 @@ held secrets with it too, the same crate and version. `hatchling-core`
 turns on its `serde` feature, so an `ApiToken` (the UI's and the
 operator's) is a plain string on the wire and a `Zeroizing<String>` in
 memory; it adds no crate (`serde` is already a dependency).
+`hatchling-host` wipes what a browser's frame carried with it once
+it's passed on, the same crate and version.
 
 ## base64
 
@@ -659,4 +661,4 @@ Every release run, the dry run included, scans it ([#958](https://github.com/und
 - **Not scanned:** the supervisor's statically linked glibc and libgcc. They aren't installed in the image, so the scan can't see them; the SBOM nests them in the supervisor's component, and they come from the same snapshot as the image's own glibc, which is scanned.
 - **The advisories are the scanner's database on the day it runs,** fetched then and not pinned: a dry run and the release run can differ, and a release run waits if the database can't be fetched.
 
-Why it's there: the agent's tools in its own computer (WO-035) are the ordinary ones, `git`, `ripgrep`, Python, Node and SQLite, and a few file readers (`lxml`, `pillow`, `pypdfium2`, `pdfplumber`) so it can read what the owner gives it. What holds them: the Room has no network and no secret, runs under its own syscall filter as a user of its own, and its root is verified at mount (dm-verity). What they can still do: a bug in a file reader is reachable by a file the owner sends in, within the Room. Each release reads the advisories for what changed ([the checklist's item 8](release-security-checklist.md#8-dependencies)).
+Why it's there: the agent's tools in its own computer (WO-035) are the ordinary ones, `git`, `ripgrep`, Python with `pytest`, Node and SQLite, and a few file readers (`lxml`, `pillow`, `pypdfium2`, `pdfplumber`) so it can read what the owner gives it. What holds them: the Room has no network and no secret, runs under its own syscall filter as a user of its own, and its root is verified at mount (dm-verity). What they can still do: a bug in a file reader is reachable by a file the owner sends in, within the Room. Each release reads the advisories for what changed ([the checklist's item 8](release-security-checklist.md#8-dependencies)).

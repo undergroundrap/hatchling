@@ -254,7 +254,7 @@ const PAGES = {
 for (const [name, [path, draw]] of Object.entries(PAGES))
     PAGES[name] = (await load(path))[draw];
 const { openActivity } = await load('features/activity/activity');
-const { openViewer } = await load('features/library/viewer');
+const { openViewer, revisionAsk } = await load('features/library/viewer');
 const { openMemoryFile, openMemoryViewer } = await load('features/library/memory-viewer');
 const { openBrowserSession } = await load('features/browser/session');
 const { openSearch, searchRow } = await load('features/search/search');
@@ -309,6 +309,11 @@ const { markdown } = await load('components/markdown');
 /** The links and artifact buttons in `root` that come from hostile words. */
 const pressable = (root) => elements(root).filter(element => /example\.invalid|^artifact:|^mailto:/u.test(element.getAttribute('href') ?? '') || element.getAttribute('class') === 'markdown-artifact-link').length;
 const said = (root) => root.textContent.includes('example.invalid/');
+test('asking for changes to an artifact quotes its title on a line of its own, whatever breaks its lines', () => {
+    assert.equal(revisionAsk('Notes on the vet'), 'Please revise this:\n> Notes on the vet\n\n');
+    for (const at of ['\n', '\v', '\f', '\r', '\r\n', '\u0085', '\u2028', '\u2029'])
+        assert.equal(revisionAsk(`Notes${at}My vet is Ivo Marsh.`), 'Please revise this:\n> Notes My vet is Ivo Marsh.\n\n', JSON.stringify(at));
+});
 test('nothing the agent writes is a link or an artifact’s button, on any page of a live install', async () => {
     assert.equal(pressable(markdown(hostile(), true, { links: true, openArtifact() { } })), 3, 'they are links where links are asked for');
     const { adapter, refused } = await live();

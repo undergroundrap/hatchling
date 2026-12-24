@@ -143,14 +143,37 @@ impl ConversationStore<'_> {
         [format!("aside-user-{at}"), format!("aside-assistant-{at}")]
     }
 
+    /// The names aside slot `at`'s entries have: its sides', every part.
+    fn aside_entries(at: u64) -> impl Iterator<Item = String> {
+        Self::aside_sides(at)
+            .into_iter()
+            .flat_map(|side| (0..super::PARTS).map(move |part| Self::part(&side, part)))
+    }
+
     /// Removes aside slot `at`'s sides, every part.
     fn clear_aside(vault: &SealedVault<'_>, at: u64) -> Result<(), String> {
-        for side in Self::aside_sides(at) {
-            for part in 0..super::PARTS {
-                Self::remove(vault, &Self::part(&side, part))?;
-            }
-        }
-        Ok(())
+        Self::remove_all(vault, Self::aside_entries(at))
+    }
+
+    /// The names the entries have of every aside slot the list holds nothing
+    /// in: what's there of them was written by a [`set_aside`] stopped before
+    /// the list named it.
+    ///
+    /// [`set_aside`]: Self::set_aside
+    ///
+    /// # Errors
+    ///
+    /// Why the store couldn't read the list.
+    pub(super) fn aside_unnamed(
+        vault: &SealedVault<'_>,
+    ) -> Result<impl Iterator<Item = String>, String> {
+        let held: BTreeSet<u64> = match Self::read_aside(vault)? {
+            Listed::Read(aside) => aside.held.iter().map(Held::at).collect(),
+            Listed::Corrupt(_) => BTreeSet::new(),
+        };
+        Ok((0..ASIDE_SLOTS)
+            .filter(move |at| !held.contains(at))
+            .flat_map(Self::aside_entries))
     }
 
     /// The list of exchanges set aside.
@@ -468,28 +491,37 @@ impl ConversationStore<'_> {
     }
 
     /// Lets go of the exchanges set aside that `goes` says so of, given what
-    /// the owner said in each: none when that doesn't read.
+    /// the owner said in each: none when that doesn't read. One that won't go
+    /// stays named, and keeps no other.
     pub(super) fn let_go_aside(
         vault: &SealedVault<'_>,
         goes: impl Fn(&Held, Option<&str>) -> bool,
     ) -> Result<(), String> {
         let mut aside = Self::aside_or_over(vault)?;
-        let (gone, kept): (Vec<Held>, Vec<Held>) = aside.held.into_iter().partition(|held| {
-            let [user, _] = Self::aside_sides(held.at());
-            goes(held, Self::read_side(vault, &user).ok().as_deref())
-        });
-        if gone.is_empty() {
-            return Ok(());
-        }
         // Their words go first: stopped part way, the list names sides
         // that don't read, and those are skipped.
-        for held in &gone {
-            Self::clear_aside(vault, held.at())?;
+        let mut done = Ok(());
+        let mut went = BTreeSet::new();
+        aside.held.retain(|held| {
+            let [user, _] = Self::aside_sides(held.at());
+            if !goes(held, Self::read_side(vault, &user).ok().as_deref()) {
+                return true;
+            }
+            let gone = Self::clear_aside(vault, held.at());
+            let stays = gone.is_err();
+            if !stays {
+                went.insert(held.number);
+            }
+            if done.is_ok() {
+                done = gone;
+            }
+            stays
+        });
+        if !went.is_empty() {
+            aside.waiting.retain(|number| !went.contains(number));
+            Self::write_aside(vault, &aside)?;
         }
-        let went = |number: &u64| gone.iter().any(|held| held.number == *number);
-        aside.waiting.retain(|number| !went(number));
-        aside.held = kept;
-        Self::write_aside(vault, &aside)
+        done
     }
 
     /// The memory loop never reads an exchange of which `goes` says so,
@@ -505,7 +537,8 @@ impl ConversationStore<'_> {
         vault: &SealedVault<'_>,
         goes: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
-        Self::let_go_aside(vault, |_, said| said.is_none_or(goes))?;
+        // One set aside that won't go doesn't keep the rest from being noted.
+        let aside = Self::let_go_aside(vault, |_, said| said.is_none_or(goes));
         let index = Self::index_unless_lost(vault)?.unwrap_or_else(|| Index {
             next: Self::numbered_past(vault),
             ..Index::default()
@@ -537,7 +570,7 @@ impl ConversationStore<'_> {
         if new {
             self.write_open(vault, &open)?;
         }
-        Ok(())
+        aside
     }
 
     /// Whether the memory loop would still read every exchange numbered in

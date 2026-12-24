@@ -4,6 +4,9 @@ use serde_json::json;
 
 use super::*;
 
+/// A run where the agent has no ideas.
+static NO_IDEAS: crate::idea_words::Ideas = crate::idea_words::Ideas::none();
+
 const fn no_secret(_: &str) -> bool {
     false
 }
@@ -33,6 +36,8 @@ fn clean_facts(given: &Given) -> Facts<'_> {
         curated_before: None,
         read_before: None,
         described: &[],
+        ideas: Some(&NO_IDEAS),
+        before: Before::default(),
     }
 }
 
@@ -183,6 +188,26 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
         ]
     );
     assert!(said.iter().all(|reason| !reason.contains("swordfish")));
+}
+
+/// #1444: a run whose model's provider refused the key says so, and is no
+/// try, however its cell ended. One the broker judged came to that.
+#[test]
+fn a_run_whose_key_was_refused_says_so_and_is_no_try() {
+    for came in [NothingCame::Unsaid, NothingCame::Unfinished] {
+        let seen = came.seen(true);
+        assert_eq!(
+            seen.to_string(),
+            "the model's provider refused Hatchling's key"
+        );
+        assert_eq!(seen.outcome(), Outcome::KeyRefused);
+        assert!(!seen.the_windows());
+        assert_eq!(came.seen(false).to_string(), came.to_string());
+        assert_eq!(came.seen(false).outcome(), Outcome::Failed);
+    }
+    let judged = NothingCame::RefusedTwice(Broke::default()).seen(true);
+    assert_eq!(judged.outcome(), Outcome::Failed);
+    assert!(judged.the_windows());
 }
 
 /// #831: a seat's run reaches its model's server, and nothing else, when
@@ -370,14 +395,16 @@ fn the_seat_judges_with_the_owners_last_curation() {
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
         cell: None,
-        snapshot,
-        given,
-        unread: Vec::new(),
+        reads: Reads {
+            snapshot,
+            given,
+            ..Reads::default()
+        },
         state: LoopState::default(),
-        tainted_at_start: false,
         config: &config,
         key: &key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     };
@@ -424,10 +451,8 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
         assert!(kept.unwrap());
     }
     let judges = |unread: Vec<(u64, bool)>| {
-        let run = MemoryRun {
-            unread,
-            ..ending(&config, &key, LoopState::default())
-        };
+        let mut run = ending(&config, &key, LoopState::default());
+        run.reads.unread = unread;
         run.judge_said(&finished(&keep(), false), 1_800_000_000)
             .map(|(judged, _)| judged.len())
     };
@@ -446,9 +471,12 @@ fn a_reading_of_a_deleted_message_comes_to_nothing() {
     std::fs::create_dir(&noted).unwrap();
     let came = judges(vec![(0, true)]);
     assert_eq!(came, Err(NothingCame::Untold));
-    assert_eq!(NothingCame::Untold.ends(), Outcome::Failed);
-    assert_eq!(NothingCame::Deleted.ends(), Outcome::Stopped);
-    assert_eq!(NothingCame::Unfinished.ends(), Outcome::Failed);
+    // Whatever became of the key: what they deleted stays the reason.
+    for refused in [false, true] {
+        let ends = |came: NothingCame| came.seen(refused).outcome();
+        assert_eq!(ends(NothingCame::Untold), Outcome::Failed);
+        assert_eq!(ends(NothingCame::Deleted), Outcome::Stopped);
+    }
 }
 
 /// WO-081: the newest exchanges the loop read are deleted: what's left was
@@ -508,14 +536,16 @@ fn seat_verdicts(
     let (snapshot, given) = one_exchange();
     let run = MemoryRun {
         cell: None,
-        snapshot,
-        given,
-        unread: Vec::new(),
+        reads: Reads {
+            snapshot,
+            given,
+            ..Reads::default()
+        },
         state: LoopState::default(),
-        tainted_at_start: false,
         config,
         key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     };
@@ -650,17 +680,44 @@ fn ending<'a>(
     let (snapshot, given) = one_exchange();
     MemoryRun {
         cell: None,
-        snapshot,
-        given,
-        unread: vec![(5, false), (6, true), (7, true)],
+        reads: Reads {
+            snapshot,
+            given,
+            unread: vec![(5, false), (6, true), (7, true)],
+            ..Reads::default()
+        },
         state,
-        tainted_at_start: false,
         config,
         key,
         stopped: false,
+        more: false,
         tally: None,
         applied: None,
     }
+}
+
+/// #1444: the broker saw the run's key refused: its end is no try, whether
+/// its agent failed or said that its step never finished.
+#[test]
+fn a_run_ends_as_its_key_was_refused() {
+    let config = crate::api_auth::tests::owner_config(None);
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let unfinished = json!({"ending": "unfinished"}).to_string();
+    let ends = |tag: &str, code: i32, refused: bool| {
+        let mut run = ending(&config, &key, LoopState::default());
+        let hit = HeldHit::default();
+        hit.key_told(refused);
+        run.stopped = tag == "seat-key-5";
+        let cell = crate::run_launcher::tests::exited_run(tag, code, &unfinished);
+        run.cell = Some((cell, hit));
+        background::Run::poll(&mut run)
+    };
+    assert_eq!(ends("seat-key-1", 1, true), Some(Outcome::KeyRefused));
+    assert_eq!(ends("seat-key-2", 0, true), Some(Outcome::KeyRefused));
+    assert_eq!(ends("seat-key-3", 1, false), Some(Outcome::Failed));
+    assert_eq!(ends("seat-key-4", 0, false), Some(Outcome::Failed));
+    // Stopped by the pause as well: that keeps its turn too (#1457).
+    assert_eq!(ends("seat-key-5", 1, true), Some(Outcome::Stopped));
 }
 
 /// #806: a run that ends keeps what it passed over waiting, whether it did
@@ -756,8 +813,11 @@ fn the_seat_tells_a_curation_from_what_the_loop_has_read() {
                 read_to,
                 ..LoopState::default()
             },
-            snapshot,
-            given,
+            reads: Reads {
+                snapshot,
+                given,
+                ..Reads::default()
+            },
             ..ending(&config, &key, LoopState::default())
         };
         run.judge_said(&finished(&joined, false), 1_800_000_000)

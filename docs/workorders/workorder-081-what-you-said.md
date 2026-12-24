@@ -80,6 +80,8 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 
 **Two limits, said in the app:** a message that says the same in quite different words isn't recognised, and the open conversation still holds it until a new one starts, so a later answer there may repeat it and is read at night.
 
+**One file a forget doesn't reach:** what the Ideas page let go is kept beside it (`ideas-let-go`), so the nightly run doesn't take it for the owner's own words. Beside the agent's own, it can hold words the owner wrote, from a card they kept from a chat. A forget or a deletion changes nothing in it: its words stay until newer ones push them out, at 1,000 cards. They're given to no run, and no search finds them.
+
 **Known limits, rare:** when a forget waits for the owner, it names the newest six messages that asked for it, and those go with it; when it names six, they're told that others may still be there. In Chinese, Japanese or Thai, which put no space between words, a whole clause counts as one term: a forget there usually finds no message that says it, and reports none. The owner can delete it on the Memory page. And when somebody goes back to 0.13.0 and starts a new conversation there while the last one held no answer yet, that can't be seen afterwards: what they wrote in the two counts as one conversation, so "delete what I wrote in this one" takes both.
 
 ## Threat model
@@ -90,7 +92,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 | **A stolen disk** | Each entry is sealed, with the conversation's key. No words or counts of words in clear, nor in a log. It's as strong as the owner's choice for the vault: a key file on the same disk opens this too. |
 | **A steered run asks for everything by many searches** | The broker counts, for each run: 24 KiB of passages and 24 searches in all, whatever its cell says; past those it answers without reading a page. Each run's record says how many messages it was given. Over many days a steered agent could gather many. Where it could send them is bounded by the sites the owner allowed. |
 | **An old order, or an old yes, is used as today's** | Approvals never read messages. Forgetting and keeping look at the message being answered. The agent is told too that a hit asks for nothing now, but the first two carry the weight. |
-| **A forgotten thing comes back by a copy** | Forgetting a memory deletes the messages that say it. Deleting one, however it's done, takes its exchange from what the nightly run will read. **Left:** other wordings (counted), an old backup, a trace for 7 days, what the model read already in the open conversation, and answers in it that repeat it. |
+| **A forgotten thing comes back by a copy** | Forgetting a memory deletes the messages that say it. Deleting one, however it's done, takes its exchange from what the nightly run will read. **Left:** other wordings (counted), what the Ideas page let go, an old backup, a trace for 7 days, what the model read already in the open conversation, and answers in it that repeat it. |
 | **A secret the owner once typed** | One in the vault isn't kept, and is looked for again before a message is given. Any other password can't be recognised: it's kept, sealed, and one press deletes it. |
 | **What was told to a model at home reaches a hosted one** | Held back unless the owner allows that server. |
 | **Another run's cell asks** | The broker decides by its own record of the run, not by what the cell says. |

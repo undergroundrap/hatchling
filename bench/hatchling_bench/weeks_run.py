@@ -337,9 +337,12 @@ class Hatchling:
         raise Lost(f"the memory loop, {LOOP_TRIES} times: {'; '.join(whys)}")
 
     def follow(self, last, others):
-        """(The loop's report once its run has applied, else None; `LIMIT`
-        when that's what held it back, else None; when each run ended)."""
-        started, ended, why, ends = self.clock(), None, None, {}
+        """(The loop's report once its night is over, else None; `LIMIT`
+        when that's what held it back, else None; when each run ended).
+
+        A run that has applied may leave more to one right after it: that
+        one is waited for too, or the next day's message would stop it."""
+        started, ended, why, ends, applied = self.clock(), None, None, {}, None
         while self.clock() - started < LOOP_WAIT:
             event = (self.api.next_event(5) or {}).get("event") or {}
             if event.get("event") == "run_summary" and not event.get("chat"):
@@ -347,12 +350,16 @@ class Hatchling:
                 why = LIMIT if event.get("model_calls_refused") and self.limited() else None
             report = self.loop("loop")
             if report["last_run"] != last:
-                return report, None, ends
+                if not report.get("more"):
+                    return report, None, ends
+                applied, last, others = report, report["last_run"], set(self.api.others)
+                started, ended = self.clock(), None
             if ended is None and set(self.api.others) - others:
                 ended = self.clock()
-            if ended is not None and self.clock() - ended > LOOP_SETTLE:
+            # The run that ended last may be the one that applied, told late.
+            if ended is not None and self.clock() - ended > (LOOP_FULL if applied else LOOP_SETTLE):
                 break
-        return None, why, ends
+        return applied, None if applied else why, ends
 
     @staticmethod
     def used_up(run, ends):

@@ -607,30 +607,30 @@ impl<'k> Said<'k> {
 
     /// Deletes them all, read or not, with every exchange the memory loop
     /// hasn't read, every word held, and what couldn't be cleared of an
-    /// earlier conversation as it ended.
+    /// earlier conversation as it ended. What won't go keeps none of the
+    /// rest here.
     ///
     /// # Errors
     ///
-    /// Why it couldn't be done: some may have gone.
+    /// Why it couldn't all be done: some may have gone.
     pub fn clear(&self) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.0.vault()?;
-        // What won't go doesn't keep the messages here.
-        let left = self.0.left_behind(&vault).and_then(|names| {
-            let gone = |name: &String| ConversationStore::remove(&vault, name);
-            names.iter().map(gone).fold(Ok(()), Result::and)
-        });
-        self.clear_messages(&vault)?;
-        left
+        let left = self.0.left_behind(&vault);
+        [
+            left.and_then(|names| ConversationStore::remove_all(&vault, names)),
+            ConversationStore::forget_aside_from(&vault, MAIN, Some(0), 0).map(drop),
+            self.0.forget_exchanges(&vault, &|_| true),
+            ConversationStore::forget_held(&vault, MAIN, &|_| true),
+            self.clear_pages(&vault),
+        ]
+        .into_iter()
+        .fold(Ok(()), Result::and)
     }
 
-    /// [`Said::clear`], but for what an earlier conversation left, the store
-    /// locked.
-    fn clear_messages(&self, vault: &SealedVault<'_>) -> Result<(), String> {
+    /// Deletes every page of messages, the store locked.
+    fn clear_pages(&self, vault: &SealedVault<'_>) -> Result<(), String> {
         let pages = self.pages()?;
-        ConversationStore::forget_aside_from(vault, MAIN, Some(0), 0)?;
-        self.0.forget_exchanges(vault, &|_| true)?;
-        ConversationStore::forget_held(vault, MAIN, &|_| true)?;
         let mut list = self.list_or_new(vault, &pages)?;
         if pages.is_empty() && !list.full {
             return Ok(());
@@ -639,9 +639,7 @@ impl<'k> Said<'k> {
         // goes: a message asked for by its number is never another.
         list.next = Self::after(&pages, &list);
         Self::write_list(vault, &list)?;
-        for page in pages {
-            ConversationStore::remove(vault, &page_name(page))?;
-        }
+        ConversationStore::remove_all(vault, pages.into_iter().map(page_name))?;
         if list.full {
             list.full = false;
             Self::write_list(vault, &list)?;

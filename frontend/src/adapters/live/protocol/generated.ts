@@ -3010,8 +3010,45 @@ export type LibraryStanding = {
     readonly read_limit: number;
 };
 /**
+ * What the memory loop found and didn't keep, by why (v50, #1458): counts,
+ * never what it was.
+ */
+export type LoopDropped = {
+    /**
+     * A memory already says it.
+     */
+    readonly known?: number;
+    /**
+     * It rested on none of the owner's own messages.
+     */
+    readonly not_theirs?: number;
+    /**
+     * The owner had said no to it.
+     */
+    readonly refused?: number;
+    /**
+     * It held a secret kept in the vault.
+     */
+    readonly secret?: number;
+    /**
+     * A tidying that would have lost something the owner's memory says, or
+     * one more than a night's.
+     */
+    readonly tidying?: number;
+    /**
+     * Its words aren't what a memory may be: too long, or about a day
+     * without saying which.
+     */
+    readonly unfit?: number;
+    /**
+     * The owner's words it quoted don't say it.
+     */
+    readonly unsaid?: number;
+};
+/**
  * What the memory loop last did, and whether it runs (v21, WO-058): the
- * counts of its last run that applied, never what it read or wrote.
+ * counts of its last run that applied, with those it followed, never what
+ * it read or wrote.
  */
 export type LoopReport = {
     /**
@@ -3022,6 +3059,10 @@ export type LoopReport = {
      * Memories it corrected.
      */
     readonly corrected: number;
+    /**
+     * What it found and didn't keep, by why (v50, #1458).
+     */
+    readonly dropped?: LoopDropped;
     /**
      * The owner's messages it hasn't read because they went to another
      * model server than the one in use (v40, #806). None when they can't
@@ -3041,6 +3082,11 @@ export type LoopReport = {
      * Duplicates that run merged.
      */
     readonly merged: number;
+    /**
+     * Whether it left something it may read (v50, #1458): a run right
+     * after it reads that, or the one after the next chat.
+     */
+    readonly more?: boolean;
     /**
      * Whether it runs: the owner's switch.
      */

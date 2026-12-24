@@ -45,6 +45,7 @@ use std::time::Duration;
 
 use hatchling_core::conversation::{Bounds, ChatExchange, Compacted, Conversation};
 use hatchling_core::run_record::{Effect, MAX_CARRIED, RunRecord};
+use hatchling_core::unbuilt::Unbuilt;
 
 use hatchling_channel::{ChannelId, LocalHub, Message};
 use hatchling_core::ScheduleGrant;
@@ -93,6 +94,10 @@ pub const YOU_STOPPED: &str = "You stopped it.";
 /// What a run the owner's pause stopped is said to have come to (WO-070).
 pub const YOU_PAUSED: &str = "You paused Hatchling, so it stopped this run.";
 
+/// What a run that nobody waited for came to, its model's provider having
+/// refused Hatchling's key (#1444).
+pub const KEY_REFUSED: &str = "The model's provider refused Hatchling's key partway: it may be wrong, out of credit or over a spending limit. What the run had done stands, so it isn't run again by itself.";
+
 /// What the person is told when a chat run failed as `ending` says.
 ///
 /// In plain words, and what they can do about it, naming `model`, the
@@ -110,6 +115,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         Some(hatchling_scheduler::Ending::Stopped(to)) => String::from(stopped_told(to)),
         Some(hatchling_scheduler::Ending::OwnerStopped) => String::from(YOU_STOPPED),
         Some(hatchling_scheduler::Ending::Paused) => String::from(YOU_PAUSED),
+        Some(hatchling_scheduler::Ending::KeyRefused { .. }) => String::from(KEY_REFUSED),
         Some(hatchling_scheduler::Ending::Exited(code)) => match RunFailure::from_code(code) {
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."
@@ -232,6 +238,69 @@ pub const COMPACTED: &str = "This conversation is getting long. From here on, th
 /// What the person is told the first time, in a conversation, that their
 /// oldest words are no longer given to the agent at all.
 pub const FORGOTTEN: &str = "Your oldest messages in this conversation are no longer given to the agent at all. If something you said early on still matters, say it again, or start a new conversation.";
+
+/// What the owner is told, after an answer, of code their agent changed that
+/// its computer can't run (#1452).
+///
+/// That is `unbuilt`, and nothing when there is none. `earlier` says some of
+/// it is from a run before the one that answered.
+///
+/// The broker's own words, on its own record of the runs: which languages,
+/// never a name from the Room, and not how many files, as a command may have
+/// changed more. It says what was changed, which stays so whatever became of
+/// it, and not what the answer got wrong.
+#[must_use]
+pub fn unbuilt_told(unbuilt: &Unbuilt, earlier: bool) -> Option<String> {
+    if unbuilt.is_empty() {
+        return None;
+    }
+    let on = if earlier {
+        "this or an earlier message"
+    } else {
+        "this"
+    };
+    let mut told = format!(
+        "While working on {on}, the agent changed {} code.",
+        unbuilt.all()
+    );
+    if !unbuilt.never().is_empty() {
+        let languages = unbuilt.never().any();
+        told.push_str(" Its computer can't build, run or test ");
+        told.push_str(&languages);
+        told.push_str(", so try that code yourself before you rely on it.");
+    }
+    if !unbuilt.only_built().is_empty() {
+        let kinds = unbuilt.only_built().any();
+        told.push_str(" On its computer, ");
+        told.push_str(&kinds);
+        told.push_str(" syntax runs only through a build tool the project brings.");
+    }
+    Some(told)
+}
+
+/// The line a run is given before the owner's message, of `untold`, code the
+/// runs before it changed that no answer told the owner of (#1452).
+///
+/// Told so, the run needs no hold of its answer for what it didn't change.
+fn untold_note(untold: &Unbuilt) -> String {
+    let mut told = format!(
+        "{}before this you changed {} code, and the owner hasn't been told that yet.",
+        hatchling_core::conversation::OWN_LINE,
+        untold.all()
+    );
+    if !untold.never().is_empty() {
+        told.push_str(" Your computer can't build, run or test ");
+        told.push_str(&untold.never().any());
+        told.push('.');
+    }
+    if !untold.only_built().is_empty() {
+        told.push(' ');
+        told.push_str(&untold.only_built().any());
+        told.push_str(" syntax runs there only through a build tool the project brings.");
+    }
+    told.push_str(" If your answer rests on that code, say in it that it wasn't built or tested.]");
+    told
+}
 
 /// What the person was told of compaction, in this conversation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -494,6 +563,12 @@ pub struct Chat<R, K = ()> {
     /// something withheld ([`RunRecord::withheld`]), and a run told which of
     /// its own words held a secret could try others.
     withheld: bool,
+    /// The code runs changed in the conversation open now that their
+    /// computer can't run, and the owner wasn't told of (#1452): theirs
+    /// failed, or was cut off, or its answer never reached them. It's told
+    /// after the next answer that does. In memory: a restart loses it, but
+    /// for the run it cuts off.
+    untold: Unbuilt,
 }
 
 /// A chat run that ended with an answer.
@@ -507,6 +582,8 @@ struct Ended {
     cell: Option<String>,
     /// What the broker saw it do (WO-053).
     record: Option<RunRecord>,
+    /// What it changed that its computer can't run (#1452).
+    unbuilt: Unbuilt,
     /// The model's server it went to (#806).
     server: Option<String>,
     /// Whether it ran out of steps as it answered.
@@ -582,6 +659,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             offer: None,
             carried: Vec::new(),
             withheld: false,
+            untold: Unbuilt::new(),
         }
     }
 
@@ -857,7 +935,11 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// One the chat carries already is given once. `stopped_now` says
     /// Hatchling's last stop is what ended it. One from a stop before
     /// that came before what's carried: it's given while there's room.
+    ///
+    /// Of code it changed that its computer can't run, the owner is told
+    /// after the next answer, by what its record had room for (#1452).
     pub fn after_interrupted(&mut self, record: &RunRecord, stopped_now: bool) {
+        self.untold.add(&Unbuilt::of(record));
         let held = self.carried.iter_mut().find(|held| held.run == record.run);
         if let Some(held) = held.filter(|_| !record.withheld()) {
             lost_with(held, record);
@@ -927,6 +1009,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             self.tainted = false;
             self.skills_told = false;
             self.withheld = false;
+            self.untold = Unbuilt::new();
             self.settled();
         }
     }
@@ -980,7 +1063,9 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             // The broker's record of the run, as its session left it
             // (WO-053): kept with its answer, and carried to the next run
             // when it stopped before it was done.
-            let record = cell.as_deref().and_then(crate::run_record::take);
+            let held = cell.as_deref().and_then(crate::run_record::take_all);
+            let (record, unbuilt) = held.unzip();
+            let unbuilt = unbuilt.unwrap_or_default();
             let current = sent_in == self.conversation;
             self.told_of_skills(cell.as_deref(), sent_in);
             // What it read from outside taints its conversation, however
@@ -1004,6 +1089,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     tracing::warn!(reason = ?reason, "a chat run failed");
                     if current {
                         self.carry(record);
+                        self.untold.add(&unbuilt);
                     }
                     // It may have failed before its model saw anything, as
                     // when the model was still loading: its notes go to the
@@ -1032,6 +1118,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     sent_in,
                     cell,
                     record,
+                    unbuilt,
                     server,
                     spent: !had_steps_to_spare(ending),
                 },
@@ -1056,6 +1143,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             sent_in,
             cell,
             record,
+            unbuilt,
             server,
             spent,
         } = ended;
@@ -1094,6 +1182,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         // Before the notice: an exchange too long to keep leaves nothing
         // else to say it was answered.
         self.ended_note(cell.as_deref());
+        self.tell_unbuilt(&unbuilt, current, shown == Ok(true), delivery);
         if let Err(error) = shown {
             // One kept is shown when Hatchling starts again, with the app's
             // API and a store.
@@ -1109,6 +1198,40 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             }
         }
         Step::Answered
+    }
+
+    /// Tells the owner, once they're `shown` the answer of a run as written,
+    /// of the code it changed that its computer can't run (#1452), and with
+    /// it, while its conversation is the `current` one, of what runs before
+    /// it changed and no answer told of. Until they are, it waits for the
+    /// next answer in that conversation.
+    fn tell_unbuilt<D: Delivery>(
+        &mut self,
+        unbuilt: &Unbuilt,
+        current: bool,
+        shown: bool,
+        delivery: &D,
+    ) {
+        let mut untold = if current {
+            std::mem::take(&mut self.untold)
+        } else {
+            Unbuilt::new()
+        };
+        let earlier = !untold.is_empty();
+        untold.add(unbuilt);
+        let Some(words) = unbuilt_told(&untold, earlier) else {
+            return;
+        };
+        let told = shown
+            && delivery
+                .deliver_notice(&ChannelId::local().0, &words)
+                .inspect_err(|error| {
+                    tracing::warn!(error = ?error, "the owner wasn't told that code can't be built here");
+                })
+                .is_ok();
+        if !told && current {
+            self.untold = untold;
+        }
     }
 
     /// Answers the owner's `message`, sent in `sent_in`, taken off the
@@ -1185,6 +1308,19 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             || (first && !hub.held_words(sent_in).is_empty())
     }
 
+    /// Marks the run in `cell`, for a message sent in `sent_in`, by what it
+    /// was given: a conversation that read from outside `earlier`, `files`,
+    /// and what the owner `said` (#794).
+    fn marks(&self, cell: &str, sent_in: u64, said: &[String], earlier: bool, files: bool) {
+        crate::conversation_taint::began(cell, earlier, files);
+        if sent_in == self.conversation && self.skills_told {
+            crate::conversation_taint::told_earlier(cell);
+        }
+        for text in said {
+            crate::conversation_taint::given(cell, text);
+        }
+    }
+
     /// Starts a run for the owner's `message`, sent in `sent_in`, given
     /// `notes` before it.
     fn start<L, D>(
@@ -1212,11 +1348,17 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             .chain(earlier.iter().cloned())
             .collect();
         let given = notes.take();
-        let task = if given.is_empty() {
+        let mut told = Vec::new();
+        if !given.is_empty() {
+            told.push(crate::file_in::told(&given, notes.holds()));
+        }
+        if sent_in == self.conversation && !self.untold.is_empty() {
+            told.push(untold_note(&self.untold));
+        }
+        let task = if told.is_empty() {
             message.text.clone()
         } else {
-            let told = crate::file_in::told(&given, notes.holds());
-            format!("{told}\n\n{}", message.text)
+            format!("{}\n\n{}", told.join("\n"), message.text)
         };
         // What the runs it continues did, as the broker recorded it, for a
         // run in the conversation they were in.
@@ -1264,15 +1406,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     self.taint(sent_in);
                 }
                 if let Some(cell) = run.cell_id() {
-                    crate::conversation_taint::began(&cell, earlier, files);
-                    if sent_in == self.conversation && self.skills_told {
-                        crate::conversation_taint::told_earlier(&cell);
-                    }
-                    for text in &said {
-                        crate::conversation_taint::given(&cell, text);
-                    }
-                }
-                if let Some(cell) = run.cell_id() {
+                    self.marks(&cell, sent_in, &said, earlier, files);
                     self.begun_for(&cell, sent_in);
                     self.keeps.said(
                         sent_in,
@@ -2772,9 +2906,9 @@ mod tests {
     #[test]
     fn an_answered_idea_names_the_run_that_answered_it() {
         use hatchling_core::ui::{SuggestionOp, SuggestionResult};
-        const RAN_OUT: &str = "run-0000000000000000000000d1";
-        const ANSWERED: &str = "run-0000000000000000000000d2";
-        const LATER: &str = "run-0000000000000000000000d3";
+        const RAN_OUT: &str = "run-000000000000000000001dd1";
+        const ANSWERED: &str = "run-000000000000000000001dd2";
+        const LATER: &str = "run-000000000000000000001dd3";
         let dir = crate::suggestions::tests::scratch("chat-answered-in");
         let config = crate::suggestions::tests::config(&dir, None);
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
@@ -2912,6 +3046,326 @@ mod tests {
         );
     }
 
+    /// Leaves what the run `cell` did, as its session does: it wrote `paths`
+    /// in the Room, and then ran `argv` there.
+    fn wrote_then_ran(cell: &str, paths: &[&str], argv: &[&str]) {
+        use hatchling_core::messages::{RoomOp, RoomResult, SessionRequest, SessionResponse};
+        let journal = crate::run_record::Shared::new(cell, None);
+        for path in paths {
+            let wrote = SessionResponse::Room(RoomResult::Wrote {
+                path: (*path).to_owned(),
+                bytes: 1,
+                replaced: false,
+            });
+            journal.with(|journal| journal.note(crate::run_record::Asked::Other, None, &wrote, 1));
+        }
+        let ran = SessionRequest::Room(RoomOp::Run {
+            argv: argv.iter().map(|word| (*word).to_owned()).collect(),
+            dir: None,
+            stdin: None,
+            wait_secs: None,
+            limit_secs: None,
+        });
+        let started = SessionResponse::Room(RoomResult::Running {
+            job: String::from("j1-1"),
+            ran_ms: 1,
+        });
+        let asked = crate::run_record::asked(&ran);
+        journal.with(|journal| journal.note(asked, None, &started, 2));
+        crate::run_record::leave(
+            &journal,
+            false,
+            true,
+            hatchling_core::run_record::Spend::default(),
+            |_| Some(false),
+        );
+    }
+
+    /// #1452: an answer whose run changed code that its computer can't build
+    /// is followed by Hatchling's own line, which says so whatever the answer
+    /// says and whatever was run after: no command takes a file off, since
+    /// its words don't say what it did. One whose run changed none has no
+    /// line, nor has the answer after it.
+    #[test]
+    fn code_that_cant_be_built_here_is_told_after_the_answer() {
+        let cell = "run-0000000000000000000001d1";
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+        let launches = SpentSeen::default();
+        let now = Timestamp::now();
+        let rust = "While working on this, the agent changed Rust code. Its computer can't build, run or test Rust, so try that code yourself before you rely on it.";
+        let answer = "this far";
+        let code = &["/w/src/a.rs", "/w/src/b.rs", "/w/Cargo.toml"][..];
+        let none = &["/w/a.py", "/w/a.h", "/w/build.gradle.kts"][..];
+        for (paths, argv, delivered) in [
+            (code, &["python3", "a.py"][..], &[answer, rust][..]),
+            (none, &["python3", "a.py"], &[answer]),
+            (code, &["rm", "/w/src/a.rs"], &[answer, rust]),
+            (code, &["git", "checkout", "/w/src/a.rs"], &[answer, rust]),
+            (code, &["sh", "-c", "true || rm a.rs"], &[answer, rust]),
+        ] {
+            wrote_then_ran(cell, paths, argv);
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let answers = Answers::default();
+            let next = || Some((message("write it"), 0));
+            assert!(
+                chat.step(next, 0, &launches, &answers, now) == Step::Started,
+                "a run starts"
+            );
+            assert!(
+                chat.step(|| None, 0, &launches, &answers, now) == Step::Answered,
+                "it answers"
+            );
+            let told: Vec<String> = answers
+                .delivered
+                .take()
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect();
+            assert!(
+                told == delivered,
+                "the answer comes first, and then the line, if any"
+            );
+            assert!(
+                answers.notices.borrow().len() + 1 == delivered.len(),
+                "the line is Hatchling's own word"
+            );
+        }
+    }
+
+    /// #1452: the line names each language, and says of what a project's own
+    /// tool may build no more than that Node can't run it as it is.
+    #[test]
+    fn the_line_says_no_more_than_is_so() {
+        let of = |paths: &[&str]| {
+            let mut unbuilt = Unbuilt::new();
+            for path in paths {
+                unbuilt.changed(path);
+            }
+            unbuilt_told(&unbuilt, false)
+        };
+        assert!(of(&["a.py"]).is_none(), "nothing is said of what runs");
+        assert!(
+            of(&["a.tsx"]).as_deref()
+                == Some(
+                    "While working on this, the agent changed TSX code. On its computer, TSX syntax runs only through a build tool the project brings."
+                ),
+            "it isn't said that it can't be built"
+        );
+        assert!(
+            of(&["a.go", "a.jsx", "b.cs"]).as_deref()
+                == Some(
+                    "While working on this, the agent changed C#, Go and JSX code. Its computer can't build, run or test C# or Go, so try that code yourself before you rely on it. On its computer, JSX syntax runs only through a build tool the project brings."
+                ),
+            "each kind is told of by what is so of it"
+        );
+    }
+
+    /// The lines `answers` was given of code that can't be run here.
+    fn of_code(answers: &Answers) -> Vec<String> {
+        let notices = answers.notices.borrow();
+        let of_code = |told: &&String| told.contains(", the agent changed ");
+        notices.iter().filter(of_code).cloned().collect()
+    }
+
+    /// Runs `run` for a message sent in the conversation 0, ending while
+    /// `open` is: the lines the owner is given of code that can't be run.
+    fn told_of_code(
+        chat: &mut Chat<Spent>,
+        run: Spent,
+        open: u64,
+        answers: &Answers,
+    ) -> Vec<String> {
+        let launches = SpentSeen::default();
+        launches.runs.borrow_mut().push(run);
+        let now = Timestamp::now();
+        let next = || Some((message("go on"), 0));
+        let _ = chat.step(next, 0, &launches, answers, now);
+        let _ = chat.step(|| None, open, &launches, answers, now);
+        of_code(answers)
+    }
+
+    /// #1452: what a run changed and no answer told of, as it failed, was cut
+    /// off, or had its answer replaced or not reach the owner, is told of
+    /// after the next answer that does, added to that one's own, and once.
+    #[test]
+    fn code_no_answer_told_of_is_told_after_the_next_one() {
+        let cells = [
+            "run-0000000000000000000001d3",
+            "run-0000000000000000000001d4",
+            "run-0000000000000000000001d5",
+        ];
+        let [first, second, third] = cells;
+        for how in ["failed", "cut off", "replaced", "unreached"] {
+            let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+            wrote_then_ran(first, &["/w/a.rs", "/w/b.rs"], &["ls"]);
+            if how == "cut off" {
+                let record = crate::run_record::take(first).unwrap();
+                chat.after_interrupted(&record, true);
+            } else {
+                let mut run = spent(None, first);
+                if how == "failed" {
+                    run.outcome = Err(String::from("the run exited 1"));
+                }
+                let answers = Answers {
+                    refuse: how == "unreached",
+                    replace: std::cell::Cell::new(how == "replaced"),
+                    ..Answers::default()
+                };
+                assert!(
+                    told_of_code(&mut chat, run, 0, &answers).is_empty(),
+                    "nothing is told where no answer was"
+                );
+            }
+            wrote_then_ran(second, &["/w/b.rs", "/w/c.go"], &["ls"]);
+            let told = told_of_code(&mut chat, spent(None, second), 0, &Answers::default());
+            assert!(
+                told == [
+                    "While working on this or an earlier message, the agent changed Go and Rust code. Its computer can't build, run or test Go or Rust, so try that code yourself before you rely on it."
+                ],
+                "both runs' are told after the next answer"
+            );
+            wrote_then_ran(third, &["/w/a.py"], &["ls"]);
+            let told = told_of_code(&mut chat, spent(None, third), 0, &Answers::default());
+            assert!(told.is_empty(), "it's told once");
+        }
+    }
+
+    /// #1452: a run is told of what the ones before it changed only while no
+    /// answer told the owner: not once one did, though the run it came from
+    /// ran out of steps and is still carried, and not in another conversation.
+    #[test]
+    fn a_run_is_told_only_of_code_no_answer_told_of() {
+        let cells = [
+            "run-0000000000000000000001d9",
+            "run-0000000000000000000001da",
+            "run-0000000000000000000001db",
+        ];
+        let [first, second, third] = cells;
+        let started = |chat: &mut Chat<Spent>, run: Spent, conversation: u64| {
+            let launches = SpentSeen::default();
+            run_through(chat, &launches, run, "go on", conversation);
+            let requests = launches.requests.borrow();
+            requests.first().map(|request| request.task.clone())
+        };
+        let plain = Some(String::from("go on"));
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+        wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+        let task = started(&mut chat, spent(Some(ran_out()), first), 0);
+        assert!(task == plain, "there is nothing to tell the first of");
+        assert!(!chat.carried.is_empty(), "it ran out: it's carried");
+        wrote_then_ran(second, &["/w/a.go", "/w/a.tsx"], &["ls"]);
+        let mut failed = spent(None, second);
+        failed.outcome = Err(String::from("the run exited 1"));
+        let task = started(&mut chat, failed, 0);
+        assert!(task == plain, "the owner was told of the first's");
+        wrote_then_ran(third, &["/w/a.py"], &["ls"]);
+        let task = started(&mut chat, spent(None, third), 0);
+        let told = "[Hatchling: before this you changed Go and TSX code, and the owner hasn't been told that yet. Your computer can't build, run or test Go. TSX syntax runs there only through a build tool the project brings. If your answer rests on that code, say in it that it wasn't built or tested.]\n\ngo on";
+        assert!(
+            task.as_deref() == Some(told),
+            "it's told of the failed one's, before the owner's words"
+        );
+        let task = started(&mut chat, spent(None, third), 0);
+        assert!(task == plain, "the answer told of it");
+        chat.untold.changed("/w/a.rs");
+        let task = started(&mut chat, spent(None, third), 1);
+        assert!(task == plain, "another conversation isn't told");
+    }
+
+    /// #1452: it's told in the conversation it was changed in, and in no
+    /// other: a new one starts with none, and the answer to a message from
+    /// the one before tells of its own run alone.
+    #[test]
+    fn code_no_answer_told_of_goes_with_its_conversation() {
+        let cells = [
+            "run-0000000000000000000001d6",
+            "run-0000000000000000000001d7",
+        ];
+        let [first, second] = cells;
+        for (paths, own) in [
+            (&["/w/a.py"][..], None),
+            (
+                &["/w/c.go"],
+                Some("While working on this, the agent changed Go code. "),
+            ),
+        ] {
+            let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+            wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+            let mut failed = spent(None, first);
+            failed.outcome = Err(String::from("the run exited 1"));
+            let _ = told_of_code(&mut chat, failed, 0, &Answers::default());
+            assert!(!chat.untold.is_empty(), "it waits for an answer");
+            wrote_then_ran(second, paths, &["ls"]);
+            let told = told_of_code(&mut chat, spent(None, second), 1, &Answers::default());
+            assert!(
+                told.len() == usize::from(own.is_some())
+                    && own.is_none_or(|own| told.iter().all(|told| told.starts_with(own))),
+                "only its own run's is told in another"
+            );
+            assert!(chat.untold.is_empty(), "none is left for the new one");
+        }
+    }
+
+    /// #1452: a failed run's code, or an unseen answer's, from a conversation
+    /// the owner has left isn't carried into the one open now.
+    #[test]
+    fn code_of_a_conversation_that_was_left_is_not_carried() {
+        let cell = "run-0000000000000000000001d8";
+        for failed in [true, false] {
+            let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+            wrote_then_ran(cell, &["/w/a.rs"], &["ls"]);
+            let mut run = spent(None, cell);
+            if failed {
+                run.outcome = Err(String::from("the run exited 1"));
+            }
+            let answers = Answers {
+                replace: std::cell::Cell::new(true),
+                ..Answers::default()
+            };
+            let told = told_of_code(&mut chat, run, 1, &answers);
+            assert!(told.is_empty(), "nothing is told where no answer was");
+            assert!(chat.untold.is_empty(), "nor is it carried on");
+        }
+    }
+
+    /// #1452: code changed once the run's record had no more room is told of
+    /// all the same, and nothing is after an answer the owner wasn't shown.
+    #[test]
+    fn code_changed_past_the_records_bounds_is_told() {
+        let cell = "run-0000000000000000000001d2";
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+        let launches = SpentSeen::default();
+        let now = Timestamp::now();
+        let texts: Vec<String> = (0..hatchling_core::run_record::MAX_ENTRIES)
+            .map(|n| format!("/w/{n}.md"))
+            .collect();
+        let paths: Vec<&str> = texts
+            .iter()
+            .map(String::as_str)
+            .chain(["/w/a.rs"])
+            .collect();
+        for refuse in [false, true] {
+            wrote_then_ran(cell, &paths, &["ls"]);
+            launches.runs.borrow_mut().push(spent(None, cell));
+            let answers = Answers {
+                refuse,
+                ..Answers::default()
+            };
+            let next = || Some((message("write it"), 0));
+            let _ = chat.step(next, 0, &launches, &answers, now);
+            let _ = chat.step(|| None, 0, &launches, &answers, now);
+            let told = answers
+                .notices
+                .borrow()
+                .iter()
+                .any(|told| told.contains("changed Rust code"));
+            assert!(
+                told != refuse,
+                "it's told when the answer is, and only then"
+            );
+        }
+    }
+
     /// WO-053: a run that stops before it's done (out of steps, or failed)
     /// hands the broker's record of it to the next run, which may then be
     /// asked to keep going; a run that answers with steps to spare settles
@@ -2928,30 +3382,30 @@ mod tests {
                 .get(at)
                 .map(|request| request.records.clone())
         };
-        let first = left("run-0000000000000000000000c1", "first.md");
+        let first = left("run-0000000000000000000057c1", "first.md");
         run_through(
             &mut chat,
             &launches,
-            spent(Some(ran_out()), "run-0000000000000000000000c1"),
+            spent(Some(ran_out()), "run-0000000000000000000057c1"),
             "make it",
             0,
         );
         assert_eq!(given(0), Some(Vec::new()), "the first is given none");
         assert!(hub.keeps_going(), "it ran out: the owner may keep going");
-        let second = left("run-0000000000000000000000c2", "second.md");
+        let second = left("run-0000000000000000000057c2", "second.md");
         let failed = Spent {
             outcome: Err(String::from("the run exited 1")),
             ending: None,
-            cell: "run-0000000000000000000000c2",
+            cell: "run-0000000000000000000057c2",
         };
         run_through(&mut chat, &launches, failed, KEEP_GOING_TEXT, 0);
         assert_eq!(given(1), Some(vec![first.clone()]));
         assert!(hub.keeps_going(), "it failed: still not done");
-        let _third = left("run-0000000000000000000000c3", "third.md");
+        let _third = left("run-0000000000000000000057c3", "third.md");
         run_through(
             &mut chat,
             &launches,
-            spent(None, "run-0000000000000000000000c3"),
+            spent(None, "run-0000000000000000000057c3"),
             KEEP_GOING_TEXT,
             0,
         );
@@ -2967,7 +3421,7 @@ mod tests {
         run_through(
             &mut chat,
             &launches,
-            spent(None, "run-0000000000000000000000c4"),
+            spent(None, "run-0000000000000000000057c4"),
             "thanks",
             0,
         );
@@ -3181,23 +3635,23 @@ mod tests {
             run_through(&mut started(), &launches, spent(ending, cell), "go", 0);
             record
         };
-        let first = go("run-0000000000000000000000a1", Some(ran_out()));
+        let first = go("run-000000000000000000005ea1", Some(ran_out()));
         assert_eq!(last_given(), []);
-        let second = go("run-0000000000000000000000a2", Some(ran_out()));
+        let second = go("run-000000000000000000005ea2", Some(ran_out()));
         assert_eq!(last_given(), std::slice::from_ref(&first));
-        go("run-0000000000000000000000a3", None);
+        go("run-000000000000000000005ea3", None);
         assert_eq!(last_given(), [first, second]);
-        go("run-0000000000000000000000a4", None);
+        go("run-000000000000000000005ea4", None);
         assert_eq!(last_given(), [], "the one before answered");
         // That it carries none is kept too, whatever ends after.
         let cut = {
-            let mut cut = left("run-0000000000000000000000a5", "cut.md");
+            let mut cut = left("run-000000000000000000005ea5", "cut.md");
             cut.withhold(|_| true);
             cut
         };
         started().after_interrupted(&cut, true);
-        go("run-0000000000000000000000a6", Some(ran_out()));
-        go("run-0000000000000000000000a7", None);
+        go("run-000000000000000000005ea6", Some(ran_out()));
+        go("run-000000000000000000005ea7", None);
         assert_eq!(last_given(), [], "none, since one held a secret");
     }
 
@@ -3223,12 +3677,12 @@ mod tests {
     fn a_run_cut_off_is_given_in_its_place() {
         use hatchling_core::run_record::JobState;
         let runs = [
-            "run-0000000000000000000000b1",
-            "run-0000000000000000000000b2",
-            "run-0000000000000000000000b3",
+            "run-00000000000000000000c0b1",
+            "run-00000000000000000000c0b2",
+            "run-00000000000000000000c0b3",
         ];
         let records = runs.map(|run| left(run, "done.md"));
-        let cut = left("run-0000000000000000000000b9", "cut.md");
+        let cut = left("run-00000000000000000000c0b9", "cut.md");
         let given = |carried: &[RunRecord], now: bool| {
             let mut chat: Chat<Spent> = Chat::new(vec![send_local()])
                 .carrying(conversation_store::Carried::of(carried.to_vec(), false));
@@ -3611,10 +4065,10 @@ mod tests {
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
         let launches = SpentSeen::default();
-        let lost = left("run-0000000000000000000000f1", "lost.md");
+        let lost = left("run-000000000000000000004ef1", "lost.md");
         chat.after_interrupted(&lost, true);
         assert!(!hub.keeps_going());
-        let run = spent(None, "run-0000000000000000000000f2");
+        let run = spent(None, "run-000000000000000000004ef2");
         run_through(&mut chat, &launches, run, "build it again", 0);
         let given = launches
             .requests
@@ -3623,7 +4077,7 @@ mod tests {
             .map(|request| request.records.clone());
         assert_eq!(given, Some(vec![lost]));
         let mut chat: Chat<Spent> = Chat::new(vec![send_local()]).with_follow_ups(&hub);
-        let mut held = RunRecord::new("run-0000000000000000000000f3");
+        let mut held = RunRecord::new("run-000000000000000000004ef3");
         held.note(
             1,
             Effect::RoomJob {
@@ -3633,7 +4087,7 @@ mod tests {
             },
         );
         chat.after_interrupted(&held, true);
-        let run = spent(None, "run-0000000000000000000000f4");
+        let run = spent(None, "run-000000000000000000004ef4");
         run_through(&mut chat, &launches, run, "build it again", 0);
         let given = launches
             .requests
@@ -3662,9 +4116,9 @@ mod tests {
             let run = spent(Some(ran_out()), cell);
             run_through(&mut chat, &launches, run, KEEP_GOING_TEXT, conversation);
         };
-        let clear = left("run-0000000000000000000000e1", "clear.md");
-        go("run-0000000000000000000000e1", 0);
-        let mut held = RunRecord::new("run-0000000000000000000000e2");
+        let clear = left("run-000000000000000000003ee1", "clear.md");
+        go("run-000000000000000000003ee1", 0);
+        let mut held = RunRecord::new("run-000000000000000000003ee2");
         held.note(
             0,
             Effect::LibraryItem {
@@ -3673,20 +4127,20 @@ mod tests {
             },
         );
         crate::run_record::publish(held, |_| Some(true));
-        go("run-0000000000000000000000e2", 0);
+        go("run-000000000000000000003ee2", 0);
         assert_eq!(last_given(), Some(vec![clear]), "until one is withheld");
         assert!(hub.keeps_going(), "from what was said, with no record");
-        let _after = left("run-0000000000000000000000e3", "after.md");
-        go("run-0000000000000000000000e3", 0);
+        let _after = left("run-000000000000000000003ee3", "after.md");
+        go("run-000000000000000000003ee3", 0);
         assert_eq!(last_given(), Some(Vec::new()), "what came before goes too");
-        go("run-0000000000000000000000e4", 0);
+        go("run-000000000000000000003ee4", 0);
         assert_eq!(last_given(), Some(Vec::new()), "and what comes after");
         hub.new_conversation();
         let next = hub.conversation();
-        let fresh = left("run-0000000000000000000000e5", "fresh.md");
-        go("run-0000000000000000000000e5", next);
+        let fresh = left("run-000000000000000000003ee5", "fresh.md");
+        go("run-000000000000000000003ee5", next);
         assert_eq!(last_given(), Some(Vec::new()));
-        go("run-0000000000000000000000e6", next);
+        go("run-000000000000000000003ee6", next);
         assert_eq!(last_given(), Some(vec![fresh]), "a new one carries again");
     }
 
@@ -4963,6 +5417,11 @@ mod tests {
         assert!(
             unnamed.starts_with("The model's server turned"),
             "{unnamed}"
+        );
+        // A run nobody waited for, which had done something (#1444).
+        assert_eq!(
+            chat_failed(Some(Ending::KeyRefused { acted: true }), Some("m")),
+            "The model's provider refused Hatchling's key partway: it may be wrong, out of credit or over a spending limit. What the run had done stands, so it isn't run again by itself."
         );
     }
 

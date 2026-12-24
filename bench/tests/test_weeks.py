@@ -211,6 +211,7 @@ class FakeApi:
         self.ends, self.asked, self.last_run, self.others, self.now = list(ends), 0, None, set(), 0.0
         self.listed, self.on, self.pending, self.status = [{"run": "chat-1", "chat": True}], True, None, status
         self.lasts = 60  # How long a run of the loop takes.
+        self.follows, self.more = [], False  # What each run after one that left something comes to.
 
     def ask(self, action):
         if action["op"]["op"] in ("list", "document"):
@@ -221,7 +222,7 @@ class FakeApi:
             if self.pending.startswith("hangs"):
                 self.listed.append({"run": f"loop-{self.asked}@{int(self.now)}", "chat": False, "started": self.now})
                 self.status = {"hangs on its provider": 429, "hangs in a call": None}.get(self.pending, 200)
-        report = {"on": self.on, "last_run": self.last_run, "merged": 1, "corrected": 1, "kept": 2, "asked": 0, "waiting": 1}
+        report = {"on": self.on, "last_run": self.last_run, "merged": 1, "corrected": 1, "kept": 2, "asked": 0, "waiting": 1, "more": self.more}
         return {"result": "kept", "outcome": {"result": "loop", "report": report}}
 
     def next_event(self, timeout):
@@ -231,8 +232,11 @@ class FakeApi:
         run, end, self.pending = f"loop-{self.asked}", self.pending, None
         self.listed.append({"run": f"{run}@{int(self.now - self.lasts)}", "chat": False, "started": self.now - self.lasts})
         self.others.add(run)
-        if end == "applied":
-            self.last_run = self.asked
+        if end in ("applied", "applied some"):
+            self.last_run, self.more = (self.last_run or 0) + 1, end == "applied some"
+        if end == "applied some":
+            self.asked += 1  # The clock's own, not its owner's.
+            self.pending = self.follows.pop(0)
         self.status = {"429": 429, "400": 400, "silent": None, "cut after a refusal": [429, None]}.get(end, 200)
         self.reached = end == "held"
         return {"event": {"event": "run_summary", "cell_id": run, "chat": False, "model_calls_refused": int(end in ("held", "its budget"))}}
@@ -463,6 +467,18 @@ class Void(unittest.TestCase):
         self.assertEqual((side.day_ends()["applied"], side.day_ends()["applied"]), (True, True))
         # Two kept and one corrected each: a merge is no keep of the day's.
         self.assertEqual((api.asked, side.kept_alone), (2, 6))
+
+    def test_a_night_ends_when_its_loop_has_read_everything(self):
+        # One kept, then what it left: the day after would stop that run.
+        for follows, waits, ran in ((["applied"], 200, 2), (["applied some", "applied"], 300, 3),
+                                    (["nothing"], 200 + weeks_run.LOOP_FULL, 2), (["never"], 100 + weeks_run.LOOP_WAIT, 1)):
+            with self.subTest(follows=follows):
+                api, side = self.night("applied some")
+                api.follows = list(follows)
+                night = side.day_ends()
+                self.assertEqual((night["applied"], night["tries"], len(api.others)), (True, 1, ran))
+                self.assertLess(abs(api.now - waits), 20, api.now)
+                self.assertEqual(api.follows, [])
 
     def test_a_run_that_comes_to_nothing_is_the_agents_own(self):
         for end in ("nothing", "400", "its budget", "hangs"):
