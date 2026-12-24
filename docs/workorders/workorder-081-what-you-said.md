@@ -122,7 +122,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 - [ ] No message, word of one or search word is in any log, or in clear on the disk.
 - [ ] A search finds messages from all of the owner's chats, and says which were in another, without its name.
 - [ ] A search takes at most 300 ms at one heavy year of messages (about 12 MB).
-- [ ] The Memory page lists, finds, deletes and downloads them, and turns it off; "New conversation" has its second choice.
+- [x] The Memory page lists, finds, deletes and downloads them, and turns it off; "New conversation" has its second choice.
 
 **B**
 

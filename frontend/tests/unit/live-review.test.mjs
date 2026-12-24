@@ -45,7 +45,7 @@ const surface = answers => {
 test('a proposal reads as the page shows it, each kind and state in the page\'s words', () => {
     assert.deepEqual(entryOf(item('a')), {
         id: 'a', kind: 'Would change a preference, boundary or commitment', change: 'Say they prefer tea.', why: 'They said so twice.',
-        date: 'Proposed Nov 26, 2026', state: 'waiting', outcome: '', atOnce: false, candidates: [], fields: [],
+        date: 'Proposed Nov 26, 2026', state: 'waiting', outcome: '', atOnce: false, forgets: null, candidates: [], fields: [],
     });
     // All that approving a memory keeps or retires is on it.
     const fields = [{ label: 'When it applies', value: 'Always.', source: 'agent' }];
@@ -61,6 +61,13 @@ test('a proposal reads as the page shows it, each kind and state in the page\'s 
     assert.equal(entryOf(item('a', 'waiting', 'forget')).atOnce, true);
     assert.equal(entryOf(item('a', 'approved', 'forget')).outcome, 'You approved it. The chat says whether it was forgotten; if it was, you can restore it from your Memory page for 30 days.');
     assert.match(entryOf(item('a', 'rejected', 'forget')).outcome, /Nothing changed/);
+    assert.equal(entryOf(item('a', 'waiting', 'forget')).forgets, 'memory');
+    assert.equal(entryOf({ ...item('a', 'waiting', 'forget'), target: 'memory:user/x' }).forgets, 'memory');
+    // One of the owner's own messages (WO-081) is deleted for good: nothing says it can be restored.
+    const message = state => entryOf({ ...item('a', state, 'forget'), target: 'said/7' });
+    assert.deepEqual([message('waiting').forgets, message('waiting').kind], ['message', 'A message of yours the agent would delete']);
+    assert.equal(message('approved').outcome, 'You approved it. The chat says whether it was deleted; if it was, it’s gone for good.');
+    assert.match(message('rejected').outcome, /Nothing changed/);
     assert.match(entryOf(item('a', 'approved')).outcome, /approved it/);
     assert.match(entryOf(item('a', 'rejected')).outcome, /Nothing changed/);
     assert.match(entryOf(item('a', 'stale')).outcome, /won’t be applied/);
@@ -158,6 +165,8 @@ test('deciding sends the owner\'s choice and reads the list again, and every ans
     assert.deepEqual(client.sent[0], { action: 'manage_review', op: { op: 'decide', item_id: 'a', approve: true } });
     assert.equal(client.sent.length, 2);
     assert.equal(live.current().entries[0].state, 'approved');
+    const message = surface([review({ result: 'decided', item: { ...item('f', 'approved', 'forget'), target: 'said/7' } }), listed()]);
+    assert.deepEqual(await message.live.decide('f', true), { ok: true, message: 'Approved. The chat says whether it was deleted.' });
     const rejected = surface([review({ result: 'decided', item: item('a', 'rejected') }), listed()]);
     assert.deepEqual(await rejected.live.decide('a', false), { ok: true, message: 'Rejected. Nothing changes.' });
     const cases = [

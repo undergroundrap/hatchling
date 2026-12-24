@@ -12,6 +12,7 @@ import { whenBackInView } from '../../app/back-in-view.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, markdown } from '../../components/ui.js';
+import { unlessPressed } from '../../components/press.js';
 import { KEEP_COMMANDS, RESET_COMMANDS } from '../../session/data-commands.js';
 import { onThisMachine, throughOpenRouter, whereShort } from '../../session/model.js';
 import { roomDiskLines } from '../../session/room-disk.js';
@@ -20,6 +21,7 @@ import { tokensShort } from '../chat/context.js';
 import { inboxSummary } from '../library/live-inbox.js';
 import { librarySummary } from '../library/live-library.js';
 import { FORGOTTEN_ID } from '../memory/memory.js';
+import { keepingSaid, SAID_ID } from '../memory/said.js';
 import { importMemory } from './import-memory.js';
 import { commandGroup, onWindowsSetup } from './live-data.js';
 import { onThisInstall } from './security.js';
@@ -57,7 +59,7 @@ Hatchling keeps your data on this machine. It has no account and no server of it
 
 ## What goes to your model
 
-${model}It gets what you say, the conversation so far, what the agent reads and what its tools answer, and what’s recalled from memory. When Hatchling tidies its memory after you’ve stopped chatting, your model gets your memories too. ${throughOpenRouter(endpoint) ? `All of it goes to ${through}.` : `A model on this machine keeps all of it here. With a hosted model, it goes to that company${endpoint === null ? `; through OpenRouter, to ${through}` : ''}.`}
+${model}It gets what you say, the conversation so far, what the agent reads and what its tools answer, and what’s recalled from memory. When the agent searches its memory, that can include what you wrote in earlier conversations. When Hatchling tidies its memory after you’ve stopped chatting, your model gets your memories too. ${throughOpenRouter(endpoint) ? `All of it goes to ${through}.` : `A model on this machine keeps all of it here. With a hosted model, it goes to that company${endpoint === null ? `; through OpenRouter, to ${through}` : ''}.`}
 
 ## What else can leave
 
@@ -65,7 +67,7 @@ Only what was turned on when Hatchling was set up, or you allowed. A search goes
 
 ## What’s sealed
 
-Your API keys and sign-ins, the conversation, the Library, your memories, goals and schedules are encrypted on disk.${vault === null ? '' : ` ${vault}`}
+Your API keys and sign-ins, the conversation, what you wrote in earlier ones, the Library, your memories, goals and schedules are encrypted on disk.${vault === null ? '' : ` ${vault}`}
 
 ## What isn’t
 
@@ -126,6 +128,21 @@ function memoryUse(ctx: AppContext): readonly string[] | null {
             return [usage.items === 0 ? 'No memories.' : `${usage.items === 1 ? '1 memory' : `${usage.items} memories`}, ${usage.size}.`];
     }
 }
+function saidUse(ctx: AppContext): readonly string[] | null {
+    const port = ctx.whatYouSaid;
+    const listed = port?.listed() ?? 'off';
+    if (!port || listed === 'off')
+        return null;
+    const keeping = port.keeping();
+    if (listed === 'failed')
+        return [port.detail()];
+    if (keeping === null)
+        return ['Counting your messages…'];
+    if (!keeping.isOn)
+        return ['Off: what you write isn’t kept for later.'];
+    const said = keepingSaid(keeping, false);
+    return [said === '' ? 'No messages.' : said];
+}
 function computerUse(ctx: AppContext): readonly string[] | null {
     const setup = ctx.setup?.current();
     if (setup?.kind !== 'read' || setup.setup.roomDisk === null)
@@ -148,8 +165,13 @@ function stores(ctx: AppContext): readonly Kept[] {
     return [
         {
             icon: 'chat', name: 'Your conversation', use: () => conversationUse(ctx),
-            keep: 'Kept until you start a new conversation, which clears it. A model is given the latest exchanges, and what you said before them.',
+            keep: 'Kept until you start a new conversation, which clears it. What you wrote in it stays, below, unless you choose to delete that too. A model is given the latest exchanges, and what you said before them.',
             link: leads(ctx, 'Open the chat', 'kept-open-chat', () => ctx.navigate('chat', 'main')),
+        },
+        {
+            icon: 'search', name: 'What you’ve said', use: () => saidUse(ctx),
+            keep: 'Your own messages, so the agent can find them in later conversations. Kept until you delete them, there’s no more room for the oldest, or you reset the conversation or the agent.',
+            link: leads(ctx, 'Open what you’ve said', 'kept-open-said', () => { ctx.navigate('memory'); document.getElementById(SAID_ID)?.focus(); }),
         },
         {
             icon: 'library', name: 'The Library', use: () => agentFiles === undefined ? null : [librarySummary(agentFiles)],
@@ -198,11 +220,16 @@ function storeRow(kept: Kept): {
 /**
  * Shows now, then each second while `root` is on screen. What's set up is
  * read again now and at times, since nothing tells of a change. A page that
- * shows what's `kept` reads memory and the inbox too, now and as the owner
+ * shows what's `kept` reads memory, the inbox and what they've said too, now and as the owner
  * comes back to this window; and memory each minute, since the agent keeps
  * some without the app being told, but no oftener: it reads all of it.
  */
 function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = false): void {
+    // It can take a button away, or put another in its place: not while that's held down (#1462).
+    const again = (): void => {
+        if (root.isConnected)
+            show();
+    };
     /** Reads what `asked` asks for, unless its last answer is still to come or nobody is looking. */
     const reader = (asked: () => Promise<void> | undefined): (() => void) => {
         let reading = false;
@@ -212,25 +239,27 @@ function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = fal
             reading = true;
             void Promise.allSettled([asked()]).then(() => {
                 reading = false;
-                if (root.isConnected)
-                    show();
+                unlessPressed(again);
             });
         };
     };
     const readSetup = reader(() => ctx.setup?.refresh());
     const readMemory = reader(() => ctx.memoryDetails?.measure());
     const readInbox = reader(() => ctx.inbox?.opened());
+    const readSaid = reader(() => ctx.whatYouSaid?.measure());
     show();
     readSetup();
     let stopSeeing = (): void => undefined;
     if (kept) {
         readMemory();
         readInbox();
+        readSaid();
         stopSeeing = whenBackInView(() => {
             if (!root.isConnected)
                 return;
             readMemory();
             readInbox();
+            readSaid();
         });
     }
     let seconds = 0;
@@ -240,7 +269,7 @@ function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = fal
             stopSeeing();
             return;
         }
-        show();
+        unlessPressed(again);
         seconds++;
         if (seconds % READ_EVERY === 0)
             readSetup();

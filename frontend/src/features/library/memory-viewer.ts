@@ -43,14 +43,14 @@ async function saveFile(ctx: AppContext, port: MemoryDetailsPort, text: string, 
     if (!await asked(ctx, 'Save your memory?', `${saveSaid(preview)}. Hatchling makes every change at once, or none.`, 'Save', false))
         return false;
     const many = preview.forgotten === 1 ? '1 memory' : `${preview.forgotten} memories`;
-    if (preview.forgotten > 0 && !await asked(ctx, `Forget ${many}?`, `The agent won’t be given ${preview.forgotten === 1 ? 'it' : 'them'} any more, and Hatchling won’t ask to keep the same words again. This can’t be undone.`, `Forget ${many}`, true))
+    if (preview.forgotten > 0 && !await asked(ctx, `Forget ${many}?`, `The agent won’t be given ${preview.forgotten === 1 ? 'it' : 'them'} any more, and Hatchling won’t ask to keep the same words again. Your messages that say all of ${preview.forgotten === 1 ? 'it' : 'one of them'} are deleted too. This can’t be undone.`, `Forget ${many}`, true))
         return false;
     const saved = await port.saveDocument(text, version, true);
     if (saved.kind !== 'saved')
         return said(ctx, port, saved, seen);
     await readOrigins(port, saved.text);
     seen(saved.version, saved.text);
-    ctx.toast(`Saved: ${saveSaid(saved).toLowerCase()}.`);
+    ctx.toast(`Saved: ${saveSaid(saved).toLowerCase()}.${saved.messages === undefined ? '' : ` ${saved.messages}`}`);
     return true;
 }
 /** What a save that wasn't applied says. Never saved. */

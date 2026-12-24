@@ -92,6 +92,7 @@ globalThis.document = {
     getElementById: id => findAll(drawn, element => element.getAttribute('id') === id)[0] ?? null,
     querySelectorAll: selector => selector === '[data-inbox]' ? findAll(drawn, element => element.getAttribute('data-inbox') !== null).map(element => Object.assign(element, { dataset: { inbox: element.getAttribute('data-inbox') } })) : [],
 };
+const { watchPresses } = await import('../../dist/app/components/press.js');
 const { openSearch, searchRow } = await import('../../dist/app/features/search/search.js');
 const { renderLibrary } = await import('../../dist/app/features/library/library.js');
 const FILE = { id: 'f1', name: 'garden-plan.pdf', bytes: 2048, sha256: 'ab', keptAt: '2026-12-01T09:00:00Z', reply: 'run-1', conversation: 1 };
@@ -455,28 +456,31 @@ test('a chat is said to have no messages only when they were read', () => {
     ctx.state.messages = [{ id: 'm', chatId: 'main', kind: 'text', role: 'user', text: 'Plant the beans', time: '09:00' }];
     assert.equal(says('loading'), 'Plant the beans 09:00');
 });
-test('nothing is drawn under a press, nor once the search is closed', () => {
+test('nothing is drawn under a press, nor once the search is closed', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(watchPresses(window));
     const ctx = app({ given: { kind: 'unread' }, inbox: inbox() });
     const { dialog, titles } = search(ctx, 'plan');
     assert.deepEqual(titles(), []);
-    dialog.fire('pointerdown');
+    pointers.get('pointerdown')();
     ctx.lists.given = given();
     ctx.changed();
     assert.equal(nextFrame(), 0);
-    pointers.get('pointerup')();
+    pointers.get('pointerup')({});
+    t.mock.timers.tick(0);
     assert.equal(nextFrame(), 1);
     assert.deepEqual(titles(), ['garden-plan.pdf']);
     // A list or menu of the system's can take the release: a second is the most it waits.
-    dialog.fire('pointerdown');
-    dialog.fire('pointerdown');
+    pointers.get('pointerdown')();
     ctx.lists.given = given([]);
     ctx.changed();
-    assert.deepEqual([nextFrame(), [...timers.values()].map(timer => timer.after)], [0, [1000]]);
-    [...timers.values()][0].run();
+    t.mock.timers.tick(999);
+    assert.equal(nextFrame(), 0);
+    t.mock.timers.tick(2);
     assert.equal(nextFrame(), 1);
     assert.deepEqual(titles(), []);
     ctx.changed();
     ctx.dialogs.shown[0].close();
     assert.equal(nextFrame(), 0);
-    assert.equal(ctx.listeners.size + ctx.heard.size + pointers.size + timers.size, 0);
+    assert.equal(ctx.listeners.size + ctx.heard.size + timers.size, 0);
 });

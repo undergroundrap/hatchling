@@ -9,8 +9,23 @@ import { refusalOf } from '../../session/refusal.js';
 import type { ReadRefusal } from '../../session/refusal.js';
 import { siteShown } from '../../session/site.js';
 import type { LiveClient } from './client.js';
-import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
+import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, SaidKept, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
+/** What the broker says became of the owner's messages as a memory was forgotten (WO-081). */
+interface Went {
+    readonly messages?: number;
+    readonly alike?: number;
+    readonly stayed?: readonly SaidKept[];
+    readonly unread?: boolean;
+}
+/** That, in the page's words: those that say it went, for good, and those that mention it, or only a part of it, stayed. Empty when there are none. */
+export function wentSaid({ messages = 0, alike = 0, unread = false }: Went): string {
+    return [
+        messages === 0 ? '' : `${messages === 1 ? 'One message' : `${messages} messages`} of yours went too, for good.`,
+        alike === 0 ? '' : `${alike === 1 ? 'One other mentions it or a part of it and is' : `${alike} others mention it or a part of it and are`} still kept: look under What you’ve said, on your Memory page.`,
+        unread ? 'Some of your messages couldn’t be read, so one that says it may still be there.' : '',
+    ].filter(words => words !== '').join(' ');
+}
 const CONFIRMED = 'Confirmed: it’s still so, as of today.';
 /** What setting the mode is answered, by what it is now. */
 const MODE_SET: Readonly<Record<'automatic' | 'ask', string>> = {
@@ -237,6 +252,13 @@ export function forgottenOf(forgotten: ForgottenMemory): ForgottenEntry {
 }
 const RESTORED = 'Restored. The agent is given it again from the next chat.';
 const NOT_RESTORABLE = 'That can’t be restored any more: it was restored already, or 30 days have passed.';
+/** What the owner has said, beside their memories (WO-081). */
+export interface SaidBeside {
+    /** Told how many of their messages stayed as they forgot a memory, though they mention it or a part of it, and the newest of them. */
+    stayed(alike: number, messages: readonly SaidKept[]): void;
+    /** Whether any is kept. */
+    isAny(): boolean;
+}
 export class LiveMemory implements MemoryDetailsPort {
     readonly #client: LiveClient;
     readonly #changed: () => void;
@@ -258,8 +280,12 @@ export class LiveMemory implements MemoryDetailsPort {
     #fresh = false;
     /** Whether a page has asked how much is kept. */
     #shown = false;
-    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000)) {
+    readonly #said: SaidBeside;
+    /** The hosted model's server the loop's report named last, whose say over the owner's messages is theirs to give (#806). */
+    #server: string | null = null;
+    constructor(client: LiveClient, changed: () => void, nextId: () => string, now: () => number = () => Math.floor(Date.now() / 1000), said: SaidBeside = { stayed: () => undefined, isAny: () => false }) {
         this.#client = client;
+        this.#said = said;
         this.#changed = changed;
         this.#nextId = nextId;
         this.#now = now;
@@ -339,8 +365,12 @@ export class LiveMemory implements MemoryDetailsPort {
             return { ok: true, message: RESTORED };
         return { ok: false, message: outcome.result === 'not_found' ? NOT_RESTORABLE : this.#says(outcome) };
     }
+    /** Off, the server's say is offered while some wait for it, and while messages are kept that a search for it holds back (WO-081). */
     loop(): MemoryLoopView {
-        return this.#loop;
+        const loop = this.#loop, server = this.#server;
+        if (loop.kind === 'read' && loop.reads === null && server !== null && this.#said.isAny())
+            return { ...loop, reads: { server, name: serverNamed(server), on: false } };
+        return loop;
     }
     async setLoop(on: boolean): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'set_loop', on });
@@ -361,7 +391,7 @@ export class LiveMemory implements MemoryDetailsPort {
         this.#loop = this.#loopOf(outcome.report);
         this.#changed();
         const name = serverNamed(server);
-        return { ok: true, message: on ? `From its next run, the memory loop may send all your messages to ${name}.` : `From its next run, the memory loop sends ${name} only the messages you sent it.` };
+        return { ok: true, message: on ? `${name} may be given all your messages now: by the memory loop, and when the agent searches what you’ve said.` : `${name} is given only the messages you sent it: by the memory loop, and when the agent searches what you’ve said.` };
     }
     async runLoop(): Promise<CommandResult> {
         const outcome = await this.#change({ op: 'run_loop' });
@@ -398,10 +428,12 @@ export class LiveMemory implements MemoryDetailsPort {
         switch (outcome.result) {
             case 'would_save':
                 return { kind: 'would', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten };
-            case 'saved':
+            case 'saved': {
                 this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
                 await this.#moved();
-                return { kind: 'saved', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten, text: outcome.text, version: outcome.version };
+                const messages = outcome.forgotten === 0 ? '' : this.#went(outcome);
+                return { kind: 'saved', kept: outcome.kept, changed: outcome.changed, forgotten: outcome.forgotten, text: outcome.text, version: outcome.version, ...(messages === '' ? {} : { messages }) };
+            }
             case 'changed_since':
                 this.#document = { kind: 'read', text: outcome.text, version: outcome.version };
                 this.#changed();
@@ -415,7 +447,7 @@ export class LiveMemory implements MemoryDetailsPort {
     /** The memory loop's report, in the page's words. */
     #loopOf(report: LoopReport): MemoryLoopView {
         const elsewhere = elsewhereSaid(report);
-        const server = report.server ?? null;
+        const server = this.#server = report.server ?? null;
         const on = report.reads_all === true;
         const reads = server !== null && (on || elsewhere !== null) ? { server, name: serverNamed(server), on } : null;
         return { kind: 'read', on: report.on, said: loopSaid(report, this.#now()), elsewhere, reads };
@@ -512,7 +544,14 @@ export class LiveMemory implements MemoryDetailsPort {
             return { ok: false, message: outcome };
         if (outcome.result === 'forgotten' || outcome.result === 'not_found')
             await this.#moved();
-        return outcome.result === 'forgotten' ? { ok: true, message: FORGOTTEN } : { ok: false, message: this.#says(outcome) };
+        if (outcome.result !== 'forgotten')
+            return { ok: false, message: this.#says(outcome) };
+        return { ok: true, message: [FORGOTTEN, this.#went(outcome)].filter(words => words !== '').join(' ') };
+    }
+    /** The owner's messages went with what was forgotten, or stayed: it's in the page's words, and what stayed is on the page. */
+    #went(went: Went): string {
+        this.#said.stayed(went.alike ?? 0, went.stayed ?? []);
+        return wentSaid(went);
     }
     /** A change's answer, or a sentence when there was none, or another. */
     async #change(op: KeptOp): Promise<Changed | string> {

@@ -42,6 +42,7 @@ const back = () => { now += 60000; [...seeing].forEach(handler => handler()); };
 globalThis.window = target;
 globalThis.document = { ...target, get hidden() { return page.hidden; }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: id => ({ focus: () => page.focused.push(id) }) };
 const { DATA_TITLES, liveDataControls, privacyNote, privacySaid } = await import('../../dist/app/features/settings/data-controls.js');
+const { watchPresses } = await import('../../dist/app/components/press.js');
 const { NO_SHRINK, ON_WINDOWS } = await import('../../dist/app/session/room-disk.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const all = (node, wanted, out = []) => {
@@ -113,6 +114,40 @@ test('a row for each thing kept says its use, how it goes, and leads to where it
     for (const words of ['It holds up to 10.0 GB, 1.2 GB of it in use, and takes 10.0 GB on this machine.', NO_SHRINK, 'until you protect your vault', 'until you reset the agent, which wipes it'])
         assert.ok(text(computer).includes(words), words);
     assert.ok(!text(computer).includes(ON_WINDOWS));
+});
+test('what they’ve said is counted, said to stay after a new conversation, and leads to where it’s deleted (WO-081)', (t) => {
+    const said = (listed, keeping = null, detail = '') => ({ listed: () => listed, keeping: () => keeping, detail: () => detail, measure: () => Promise.resolve() });
+    const keeping = (more = {}) => ({ isOn: true, count: 40, since: 'Nov 1, 2026', isFull: false, isSomeUnread: false, ...more });
+    const made = install();
+    const asked = [];
+    made.ctx.whatYouSaid = { ...said('read', keeping({ isSomeUnread: true })), measure: () => { asked.push('said'); return Promise.resolve(); } };
+    const root = shown(t, made);
+    assert.deepEqual(asked, ['said'], 'counted as it opens');
+    t.mock.timers.tick(120000);
+    assert.deepEqual(asked, ['said'], 'and not each minute: all of it is read for that');
+    const words = text(row(root, 'What you’ve said'));
+    assert.match(words, /40 messages, from Nov 1, 2026 on\. Some can’t be read\./u);
+    assert.match(words, /Kept until you delete them, there’s no more room for the oldest, or you reset the conversation or the agent\./u);
+    assert.match(text(row(root, 'Your conversation')), /What you wrote in it stays, below, unless you choose to delete that too\./u);
+    page.focused.length = 0;
+    byId(root, 'kept-open-said').fire('click');
+    assert.deepEqual([made.went, page.focused.splice(0)], [[['closed'], ['memory']], ['memory-said']]);
+    for (const [port, use] of [
+        [said('unread'), 'Counting your messages…'],
+        [said('failed', keeping(), 'No answer came.'), 'No answer came.'],
+        [said('read', keeping({ isOn: false, count: 0 })), 'Off: what you write isn’t kept for later.'],
+        [said('read', keeping({ count: 0, since: null })), 'No messages.'],
+    ]) {
+        const one = install();
+        one.ctx.whatYouSaid = port;
+        assert.ok(text(row(liveDataControls(one.ctx, one.nested), 'What you’ve said')).includes(use), use);
+    }
+    const none = install();
+    none.ctx.whatYouSaid = said('off');
+    assert.equal(row(liveDataControls(none.ctx, none.nested), 'What you’ve said'), undefined);
+    // What goes to a model, and what's sealed, names them too.
+    assert.match(privacyNote(null, null), /what you wrote in earlier conversations/u);
+    assert.match(privacyNote(null, null), /the conversation, what you wrote in earlier ones, the Library/u);
 });
 test('what wasn’t read has no number, and what this install doesn’t keep has no row', (t) => {
     const made = install({ tokens: null, usage: { kind: 'failed' }, disk: undefined }), root = shown(t, made);
@@ -245,6 +280,29 @@ test('the pages within keep up: a backup made in a terminal is said once what’
     made.keeps.windows = false;
     t.mock.timers.tick(1000);
     assert.match(text(reset), /with sudo.*sudo hatchling-broker reset agent/u);
+});
+test('what’s found to be another way isn’t put under a press, and is once it’s let go (#1462)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+    const page = new EventTarget(), stop = watchPresses(page);
+    t.after(stop);
+    for (const by of ['the clock', 'a read']) {
+        const made = install(), root = liveDataControls(made.ctx, { ...made.nested, detail: 'data-reset' });
+        // It looks each second, and once what it reads as it opens is read: that hasn't ended yet, for the second.
+        if (by === 'the clock') {
+            await flush();
+            t.mock.timers.tick(500);
+        }
+        assert.match(text(root), /with sudo/u);
+        page.dispatchEvent(new Event('pointerdown'));
+        made.keeps.windows = true;
+        if (by === 'the clock')
+            t.mock.timers.tick(500);
+        await flush();
+        assert.match(text(root), /with sudo/u, by);
+        page.dispatchEvent(new Event('pointerup'));
+        t.mock.timers.tick(0);
+        assert.doesNotMatch(text(root), /with sudo/u, by);
+    }
 });
 test('a copy, freeing space and starting over each open a page of their own', (t) => {
     const made = install({ forgotten: [{ id: 'm' }], windows: true }), root = shown(t, made);

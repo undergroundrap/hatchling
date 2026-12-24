@@ -177,11 +177,11 @@ test('the memory loop is switched only by the owner, and every answer is said', 
 test('what the memory loop passes over is said, and the owner lets a server be given it (#806)', async () => {
     const waits = { elsewhere: 2, server: 'openrouter.ai:443', reads_all: false };
     const { client, live, changes } = surface([looped({ ...waits }), looped({ ...waits, elsewhere: 0, reads_all: true }), looped({ ...waits, elsewhere: 0 }), memory({ result: 'failed' }), memory({ result: 'mode', mode: 'ask' }), { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }]);
-    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', false), { ok: true, message: 'From its next run, the memory loop sends openrouter.ai only the messages you sent it.' });
+    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', false), { ok: true, message: 'openrouter.ai is given only the messages you sent it: by the memory loop, and when the agent searches what you’ve said.' });
     assert.deepEqual(client.sent.at(-1), { action: 'manage_memory', op: { op: 'set_loop_reads', server: 'openrouter.ai:443', on: false } });
     assert.equal(live.loop().elsewhere, 'It hasn’t read 2 messages. As far as Hatchling knows, you didn’t send them to openrouter.ai, so the memory loop doesn’t either. They’re read once you switch back to where you sent them, or to a model on this computer.');
     assert.deepEqual(live.loop().reads, { server: 'openrouter.ai:443', name: 'openrouter.ai', on: false });
-    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', true), { ok: true, message: 'From its next run, the memory loop may send all your messages to openrouter.ai.' });
+    assert.deepEqual(await live.setLoopReads('openrouter.ai:443', true), { ok: true, message: 'openrouter.ai may be given all your messages now: by the memory loop, and when the agent searches what you’ve said.' });
     assert.equal(live.loop().elsewhere, null);
     assert.equal(live.loop().reads.on, true, 'offered while it’s on');
     await live.setLoopReads('openrouter.ai:443', false);
@@ -591,6 +591,48 @@ test('the MEMORY file is saved or previewed by the broker, and each answer is sa
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Hatchling couldn’t change your memory. Its log says why.', answered: true });
     assert.deepEqual(await live.saveDocument('t', 'v3', false), { kind: 'failed', message: 'Not connected.' });
     assert.match((await live.saveDocument('t', 'v3', false)).message, /answered with something else/);
+});
+/** The owner's messages beside their memories, as LiveSaid stands there: what it was told, and whether any is kept. */
+const beside = (answers, isAny = false) => {
+    const client = new FakeClient(answers);
+    const told = [];
+    const said = { stayed: (...what) => told.push(what), isAny: () => said.any, any: isAny };
+    return { client, told, said, live: new LiveMemory(client, () => { }, () => 'r', () => AT, said) };
+};
+test('a memory forgotten says how many of the owner’s messages went with it, and that some stayed (WO-081)', async () => {
+    const STAYED = [{ id: 'said/4', at: AT, chat_id: 'local', text: 'x' }];
+    for (const [went, words] of [
+        [{}, ''],
+        [{ messages: 1 }, ' One message of yours went too, for good.'],
+        [{ messages: 3, alike: 1, stayed: STAYED }, ' 3 messages of yours went too, for good. One other mentions it or a part of it and is still kept: look under What you’ve said, on your Memory page.'],
+        [{ alike: 2 }, ' 2 others mention it or a part of it and are still kept: look under What you’ve said, on your Memory page.'],
+        [{ unread: true }, ' Some of your messages couldn’t be read, so one that says it may still be there.'],
+    ]) {
+        const { live, told } = beside([memory({ result: 'forgotten', ...went }), listed()]);
+        assert.deepEqual(await live.forget('user/a'), { ok: true, message: `Forgotten. The agent isn’t given it any more.${words}` });
+        assert.deepEqual(told, [[went.alike ?? 0, went.stayed ?? []]]);
+        // The same of one taken out of the MEMORY file, beside what the save did.
+        const file = beside([memory({ result: 'saved', kept: 0, changed: 0, forgotten: 1, text: '', version: 'v2', ...went }), listed()]);
+        assert.deepEqual(await file.live.saveDocument('t', 'v1', true), { kind: 'saved', kept: 0, changed: 0, forgotten: 1, text: '', version: 'v2', ...(words === '' ? {} : { messages: words.trim() }) });
+        assert.deepEqual(file.told, [[went.alike ?? 0, went.stayed ?? []]]);
+    }
+    // A save that forgot nothing leaves what's said of an earlier one.
+    const kept = beside([memory({ result: 'saved', kept: 1, changed: 0, forgotten: 0, text: '', version: 'v2' }), listed(), memory({ result: 'failed' })]);
+    await kept.live.saveDocument('t', 'v1', true);
+    await kept.live.forget('user/a');
+    assert.deepEqual(kept.told, []);
+});
+test('a hosted model’s say over all the messages is offered while any is kept for the agent to search (WO-081)', async () => {
+    const { live, said } = beside([looped({ server: 'openrouter.ai:443' }), looped({})]);
+    said.any = true;
+    assert.deepEqual(live.loop(), { kind: 'unread' });
+    await live.setLoop(true);
+    assert.deepEqual(live.loop().reads, { server: 'openrouter.ai:443', name: 'openrouter.ai', on: false });
+    said.any = false;
+    assert.equal(live.loop().reads, null);
+    said.any = true;
+    await live.setLoop(true);
+    assert.equal(live.loop().reads, null, 'a model on this computer needs no say');
 });
 test('any save answer to another change is said as unexpected, and a memory written in the file says so', async () => {
     const { live } = surface([

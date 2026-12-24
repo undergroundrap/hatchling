@@ -68,15 +68,16 @@ const MOVED = 'a new conversation was asked for before it went.';
 /** `port`, for the owner's own press: a message still waiting was written before it, and is back in its box. What's sent after it is for the one it makes. */
 export function conversationsFor(app: Box, port: ConversationPort): ConversationPort {
     return {
-        start: async (chatId, idea) => {
+        start: async (...asks) => {
+            const [chatId] = asks;
             // Nothing is asked for without a connection: the open one goes on.
             if (app.delivery.connection.kind !== 'ready')
-                return await port.start(chatId, idea);
+                return await port.start(...asks);
             const boxed = app.tray?.newAsked(chatId) ?? null;
             const { asked, back } = app.delivery.newAsked(chatId, MOVED);
             sayBoxed(app, boxed, back, MOVED);
             giveBack(app, back);
-            asked.answer = await port.start(chatId, idea);
+            asked.answer = await port.start(...asks);
             return asked.answer;
         },
     };
