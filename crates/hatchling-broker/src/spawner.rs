@@ -4043,7 +4043,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(
             spawner.room_script(&job, b"print(1)\n", &waits),
             Err(String::from(
-                "session 1 given s-1 of 9 bytes, for python3 -I -B -u /workspace/skills/.approved/script.py"
+                "session 1 given s-1 of 9 bytes, waited for 10 minutes, for python3 -I -B -u /workspace/skills/.approved/script.py"
             ))
         );
     }
