@@ -429,7 +429,7 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), turn: 'working' }) });
     const sent = [];
     ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
-    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, conversation: () => '', resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
+    ctx.tray = new FileTray({ stepped() { }, caughtUp: () => true, calling: () => false, chats: () => ['main'], untold: () => [], taken: () => 0, queued: () => false, writtenFor: () => null, choosing: () => false, resume() { }, asks() { }, inbox: adapter.inbox, connected: () => false, working: () => true, draft: () => ctx.ui.draft.trim(), deliver: () => true, changed() { }, stopped() { } });
     const composer = () => {
         const form = PAGES.chat(ctx).querySelector('#composer');
         const part = name => elements(form).find(element => element.getAttribute('aria-label') === name);
@@ -460,6 +460,19 @@ test('Send gives the files beside a message, which stays in its box, held, till 
     const row = elements(PAGES.chat(ctx)).find(element => element.getAttribute('data-message-id') === given.id);
     assert.match(row.getAttribute('class'), /^message-row user /u);
     assert.ok(row.querySelector('.given-in'));
+});
+test('a message is sent as Send is pressed, a picture for an avatar with it too', async () => {
+    const { adapter } = await live();
+    const ctx = contextOf(adapter);
+    const picture = { ...adapter.getSnapshot().artifacts[0], id: 'picture', title: 'Picture', format: 'image', asset: 'data:image/png;base64,AAAA' };
+    Object.defineProperty(ctx, 'state', { get: () => ({ ...adapter.getSnapshot(), artifacts: [picture] }) });
+    const sent = [];
+    ctx.delivery = Object.assign(new ChatDelivery(adapter, () => { }, undefined, () => { }), { blockedReason: () => null, enqueue: (...given) => sent.push(given) > 0 });
+    Object.assign(ctx.ui, { draft: 'Change your avatar to this', attachmentNames: ['picture'] });
+    for (const run of PAGES.chat(ctx).querySelector('.composer').listeners.get('submit'))
+        run({ preventDefault() { } });
+    assert.deepEqual(sent, [['main', 'Change your avatar to this', ['picture'], undefined]], 'a choice of a model that ends just after is the one it was sent for');
+    await settle();
 });
 /** A port as it is, for a test to change one of its answers. */
 const port = (real) => Object.fromEntries([...Object.getOwnPropertyNames(real), ...Object.getOwnPropertyNames(Object.getPrototypeOf(real))].filter(name => typeof real[name] === 'function' && name !== 'constructor').map(name => [name, real[name].bind(real)]));
@@ -586,10 +599,40 @@ test('the app has the files go on as it hears of them, and warns before one is l
     assert.ok(steps > 0);
     // A new conversation holds the message back before it's asked for.
     const order = [];
-    app.tray.moved = chatId => order.push(chatId);
+    app.tray.newAsked = (chatId) => {
+        order.push(chatId);
+        return null;
+    };
     adapter.conversations.start = async (...given) => { order.push(given); return { ok: true, message: '' }; };
     await app.conversations.start('main', 'idea');
     assert.deepEqual(order, ['main', ['main', 'idea']]);
+    // Nor does one that waits for a choice of a model go into it: it's in its box before that's asked for.
+    app.delivery.choosing = () => true;
+    assert.equal(app.delivery.enqueue('main', 'For the old one', []), true);
+    adapter.conversations.start = async () => { order.push(app.delivery.count('main'), app.ui.draft); return { ok: true, message: '' }; };
+    await app.conversations.start('main');
+    assert.deepEqual(order.slice(3), [0, 'For the old one']);
+});
+test('the caret stays by the letters it\'s at, and what\'s selected, as words come back above them', async () => {
+    const { adapter } = await live();
+    const app = new App(adapter, new FakeElement('div'), new FakeElement('div'), new FakeElement('div'));
+    const input = new FakeElement('textarea');
+    input.setSelectionRange = (...given) => { [input.selectionStart, input.selectionEnd, input.selectionDirection] = given; };
+    const find = document.getElementById;
+    document.getElementById = id => id === 'message-input' ? input : null;
+    try {
+        for (const [draft, at, back, drawn] of [['Milk and eggs', [5, 5, 'none'], 'Plan the week', [20, 20, 'none']], ['Milk and eggs', [0, 4, 'backward'], 'Plan the week', [15, 19, 'backward']], ['', [0, 0, 'none'], 'Plan the week', [13, 13, 'none']], ['Plan the week', [4, 4, 'none'], 'Plan the week', [4, 4, 'none']]]) {
+            app.ui.draft = input.value = draft;
+            input.setSelectionRange(...at);
+            // The redraw keeps the numbers it finds there.
+            app.render = () => { assert.deepEqual([input.selectionStart, input.selectionEnd, input.selectionDirection], drawn, draft); };
+            app.recoverComposer('main', back, []);
+            assert.equal(app.ui.draft.length - app.ui.draft.lastIndexOf(draft), draft.length);
+        }
+    }
+    finally {
+        document.getElementById = find;
+    }
 });
 test('only the demo and Hatchling’s own fixed texts ask for links', () => {
     // Another caller that asks has to be looked at, and added here and to the list in the threat note.

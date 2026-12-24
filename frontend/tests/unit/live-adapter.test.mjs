@@ -1183,6 +1183,25 @@ test('from a broker that kept nothing, or names nothing it kept, whatever comes 
         assert.equal(second(client.time()), -1);
     }
 });
+test('whether all that was kept is here isn’t known till it has come, over each connection, and is no once it’s waited for no more', () => {
+    const { transport, adapter } = connected();
+    const isAllIn = () => adapter.chatSession.isAllIn();
+    assert.equal(isAllIn(), true, 'nothing was');
+    transport.drop();
+    assert.equal(isAllIn(), null);
+    for (const isLate of [false, true]) {
+        void adapter.chatSession.reconnect();
+        transport.open();
+        transport.deliver({ ...SAMPLE_WELCOME, kept_to: 1e9 + Number(isLate) });
+        assert.equal(isAllIn(), null, 'on its way');
+        if (isLate)
+            transport.lates().at(-1).run();
+        else
+            transport.deliver(said(1e9));
+        assert.equal(isAllIn(), !isLate);
+        transport.drop();
+    }
+});
 test('what waits is all known once the newest that was kept has come over this connection, or isn’t waited for any more', async () => {
     const { transport, adapter } = connected();
     const known = () => adapter.taskApprovals.caughtUp();

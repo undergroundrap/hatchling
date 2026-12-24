@@ -3,16 +3,20 @@ import { openAgentControls } from '../../automation/bridge.js';
 import { clearDocumentDrafts } from '../library/markdown-editor.js';
 import { icon } from '../../components/icons.js';
 import { generalTab } from './general.js';
+import { generalReads } from './general-standing.js';
 import type { AppContext } from '../../app/context.js';
 import { h, replacePreservingFocus, scrolledByKeyboard, valueOf } from '../../components/dom.js';
 import { button, field, markdown, selectField, textareaField, toggle } from '../../components/ui.js';
 import { channelsTab, devicesTab, settingIcons } from './trust-tabs.js';
 import { connectorsTab, walletTab } from './connections.js';
 import { secureStoreTab } from './credentials.js';
-import { securityTab } from './security.js';
+import { securityTab, VAULT_PLACE } from './security.js';
 import { permissionsTab } from './permissions.js';
 import { skillsTab, watchSkills } from './skills.js';
 import type { SettingsNavigation } from './settings-navigation.js';
+import type { Unapplied } from './choice.js';
+import { forgetUnsent, watchAsked } from './model-asking.js';
+import { FrameDraw } from '../../app/frame-draw.js';
 import { iconButton } from '../../components/ui.js';
 import { openShortcuts, openDownloads, openIssueReport } from '../../app/support.js';
 const allSections = [{ id: 'general', title: 'General' }, { id: 'security', title: 'Your security' }, { id: 'connectors', title: 'Connectors' }, { id: 'wallet', title: 'Wallet' }, { id: 'secure', title: 'Secure store' }, { id: 'permissions', title: 'Permissions' }, { id: 'skills', title: 'Skills' }, { id: 'channels', title: 'Messaging channels' }, { id: 'devices', title: 'Devices' }, { id: 'data', title: 'Data controls' }, { id: 'help', title: 'Help & support' }, { id: 'legal', title: 'Legal info' }];
@@ -27,9 +31,11 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         detail: string;
         id: string;
         top: number;
+        /** The control that opened it. */
+        from: string;
     }[] = [];
     const rootScroll = new Map<string, number>();
-    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': ctx.state.mode === 'live' ? 'Websites' : "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', ...DATA_TITLES };
+    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': ctx.state.mode === 'live' ? 'Websites' : "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', 'add-model': 'Add a model', 'usage': 'Usage and limits', [VAULT_PLACE]: 'Security keys', ...DATA_TITLES };
     const selectSection = (id: string): void => {
         if (!detail)
             rootScroll.set(active, layout.querySelector('.settings-pane')?.scrollTop ?? 0);
@@ -54,22 +60,73 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
             refresh();
     });
     ref.element.addEventListener('close', stopWatching);
+    // What General and Your security show is drawn again as it changes, so that
+    // neither goes on saying what's no longer so. What the owner chose or is
+    // writing there is kept in `unapplied`. It waits for the end of a press,
+    // and for an open list to close.
+    const unapplied: Unapplied = new Map();
+    const isListOpen = (): boolean => CSS.supports('selector(:open)') && layout.querySelector('.settings-pane select:open') !== null;
+    const drawing = new FrameDraw(() => {
+        if (!ref.element.isConnected || (active !== 'general' && active !== 'security'))
+            return;
+        if (isListOpen())
+            drawing.soon();
+        else
+            refresh();
+    }, window);
+    // For a second at most: a browser's own list can take the release.
+    let pressTimer = 0;
+    layout.addEventListener('pointerdown', () => {
+        drawing.hold();
+        window.clearTimeout(pressTimer);
+        pressTimer = window.setTimeout(drawing.release, 1000);
+    });
+    window.addEventListener('pointerup', drawing.release);
+    window.addEventListener('pointercancel', drawing.release);
+    const stopReads = watchSkills(ctx.adapter, () => generalReads(ctx), () => {
+        if (!ref.element.isConnected)
+            stopReads();
+        else if (ctx.state.mode === 'live')
+            drawing.soon();
+    });
+    // A choice of a model shows on its buttons while it's on its way, wherever it was made.
+    const stopAsked = watchAsked(drawing.soon);
+    ref.element.addEventListener('close', () => {
+        stopReads();
+        stopAsked();
+        forgetUnsent(ctx.model);
+        window.clearTimeout(pressTimer);
+        drawing.cancel();
+        window.removeEventListener('pointerup', drawing.release);
+        window.removeEventListener('pointercancel', drawing.release);
+    });
     const refresh = (top?: number): void => {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
+        drawing.cancel();
         // Where Settings is now, for what comes back after it has moved on.
         const nested: SettingsNavigation = {
             get detail() { return detail; },
             get id() { return detailId; },
+            unapplied,
             refresh: () => refresh(),
             open: (next, id = '') => {
-                history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0 });
+                history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0, from: document.activeElement?.id ?? '' });
                 detail = next;
                 detailId = id;
                 refresh(0);
                 if (!layout.contains(document.activeElement))
                     layout.querySelector<HTMLElement>('.settings-pane h2')?.focus({ preventScroll: true });
             },
-            back: () => { const previous = history.pop(); detail = previous?.detail ?? ''; detailId = previous?.id ?? ''; refresh(previous?.top ?? 0); requestAnimationFrame(() => layout.querySelector<HTMLElement>('.settings-pane h2')?.focus({ preventScroll: true })); },
+            back: () => {
+                const previous = history.pop();
+                detail = previous?.detail ?? '';
+                detailId = previous?.id ?? '';
+                refresh(previous?.top ?? 0);
+                requestAnimationFrame(() => {
+                    const from = previous?.from ? document.getElementById(previous.from) : null;
+                    (from !== null && layout.contains(from) ? from : layout.querySelector<HTMLElement>('.settings-pane h2'))?.focus({ preventScroll: true });
+                });
+            },
         };
         const nav = h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' }, h('h2', { class: 'settings-nav-title' }, 'Settings'), ...sections.map((section) => {
             const node = button(section.title, () => selectSection(section.id), { icon: settingIcons[section.id] ?? 'settings', variant: 'ghost', className: active === section.id ? 'active' : '' });
@@ -105,7 +162,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
                 }, { label: 'Leave workspace' });
             }, { icon: 'logout', variant: 'ghost' })));
         const title = detail === 'skill' ? ctx.state.skills.find(item => item.name === detailId)?.name ?? 'Skill' : detail === 'connector' ? ctx.state.connectors.find(item => item.id === detailId)?.name ?? 'Connector' : detail === 'wallet-provider' ? ctx.state.providers.find(item => item.id === detailId)?.name ?? 'Payment methods' : titles[detail] ?? (active === 'secure' ? 'Secure credentials store' : sections.find(section => section.id === active)?.title ?? 'General');
-        const pane = h('section', { class: 'settings-pane', 'data-scroll': 'settings-pane', 'data-section': active, 'data-detail': detail }, h('div', { class: `settings-pane-heading ${detail ? 'is-nested' : ''}` }, detail ? iconButton('chevron', 'Back in settings', nested.back, 'settings-back') : null, h('h2', { tabindex: -1 }, title)));
+        const pane = h('section', { class: 'settings-pane', id: 'settings-pane', tabindex: -1, 'data-scroll': 'settings-pane', 'data-section': active, 'data-detail': detail }, h('div', { class: `settings-pane-heading ${detail ? 'is-nested' : ''}` }, detail ? iconButton('chevron', 'Back in settings', nested.back, 'settings-back') : null, h('h2', { tabindex: -1 }, title)));
         switch (active) {
             case 'connectors':
                 pane.append(connectorsTab(ctx, nested));
@@ -132,7 +189,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
                 pane.append(ctx.state.mode === 'live' ? liveDataControls(ctx, nested) : dataTab(ctx, () => refresh()));
                 break;
             case 'security':
-                pane.append(securityTab(ctx));
+                pane.append(securityTab(ctx, nested));
                 break;
             case 'help':
                 pane.append(ctx.state.mode === 'live' ? liveHelpTab(ctx) : helpTab(ctx));
@@ -140,20 +197,27 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
             case 'legal':
                 pane.append(ctx.state.mode === 'live' ? liveLegalTab() : legalTab());
                 break;
-            default: pane.append(generalTab(ctx, () => refresh()));
+            default: pane.append(generalTab(ctx, nested));
         }
         if (scrolledByKeyboard(pane))
             pane.setAttribute('aria-label', title);
+        // What goes as it's used hands the keyboard on to this page: the one behind the dialog is out of reach.
+        pane.querySelectorAll<HTMLElement>('[data-focus-next="main"]').forEach(control => { control.dataset['focusNext'] = 'settings-pane'; });
+        // What was opened to read stays open.
+        const opened = [...layout.querySelectorAll('.settings-pane details[id][open]')].map(more => more.id);
+        pane.querySelectorAll('details').forEach(more => { more.open ||= opened.includes(more.id); });
+        // So does one that's no longer there as its own place is drawn again: to its section's heading, else to this page.
+        const held = document.activeElement;
+        const before = layout.querySelector<HTMLElement>('.settings-pane');
+        if (held instanceof HTMLElement && before?.contains(held) && before.dataset['section'] === active && before.dataset['detail'] === detail)
+            held.dataset['focusNext'] ??= `${held.closest('.general-section')?.querySelector('h3[id]')?.id ?? ''} settings-pane`.trim();
         replacePreservingFocus(layout, nav, pane);
         pane.scrollTop = scroll;
     };
     refresh();
     // Whether memory is automatic is read as Settings opens (WO-057), and
     // General drawn again once it's said.
-    void ctx.memoryDetails?.opened().then(() => {
-        if (ref.element.isConnected && active === 'general' && !detail)
-            refresh();
-    });
+    void ctx.memoryDetails?.opened().then(drawing.soon);
     ref.element.addEventListener('keydown', (event) => {
         if (event.key === 'Escape' && !detail) {
             event.preventDefault();

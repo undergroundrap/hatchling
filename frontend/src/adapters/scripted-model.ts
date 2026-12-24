@@ -30,6 +30,12 @@ export class ScriptedModel implements ModelPort {
     refresh(): Promise<void> {
         return Promise.resolve();
     }
+    check(): Promise<ModelState> {
+        return Promise.resolve(this.current());
+    }
+    settling(): () => void {
+        return () => undefined;
+    }
     choose(name: string | null): Promise<CommandResult> {
         // How hard to think is chosen for one model alone.
         return this.#now({ chosen: name, reasoningChosen: null });

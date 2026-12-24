@@ -361,7 +361,7 @@ An account set to run calls at a dearer tier by default, as OpenAI's Fast or Ult
 
 ### A spend limit
 
-You can set the most paid calls may cost in a day and in a month, in Settings under Usage, beside the token limits, or from a shell, as yourself (not `sudo`): `hatchling-broker limits set month-spend 100`, and `hatchling-broker limits` to see them against what's been spent. Past one, Hatchling refuses every call to OpenAI's, Anthropic's or OpenRouter's API, for chats and scheduled work alike, until the day or the month turns on this machine's clock, or you raise it. A model on this machine, or any other server, isn't held by it. A limit of $0 allows no paid call at all.
+You can set the most paid calls may cost in a day and in a month, in **Settings → General → Usage**, under Last 7 days, models and limits, beside the token limits, or from a shell, as yourself (not `sudo`): `hatchling-broker limits set month-spend 100`, and `hatchling-broker limits` to see them against what's been spent. Past one, Hatchling refuses every call to OpenAI's, Anthropic's or OpenRouter's API, for chats and scheduled work alike, until the day or the month turns on this machine's clock, or you raise it. A model on this machine, or any other server, isn't held by it. A limit of $0 allows no paid call at all.
 
 - **A switch to a paid model sets one when none is set:** $100 a month, beside any token limits, by `use-hosted openai` or `use-hosted anthropic`, or a switch to another model they or OpenRouter charge for. A day's or a month's spend limit you've set stays as it is. The switch writes it as the broker's own user, as the broker would.
 

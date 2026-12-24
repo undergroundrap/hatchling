@@ -118,7 +118,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [074](workorder-074-tests-that-can-fail.md) | The agent sees its tests fail before it trusts them | no | IN-PROGRESS |
 | [075](workorder-075-name-and-soul.md) | The agent's name and SOUL, given to every run | yes | QUEUED |
 | [076](workorder-076-change-a-schedule.md) | Change a schedule, in place, from the app | yes | CLOSED |
-| [077](workorder-077-block-a-site.md) | Block a site for good | yes | IN-PROGRESS |
+| [077](workorder-077-block-a-site.md) | Block a site for good | yes | CLOSED |
 | [079](workorder-079-scripts-on-a-schedule.md) | A schedule runs a script its owner approved | yes | IN-PROGRESS |
 
 ## Candidates
