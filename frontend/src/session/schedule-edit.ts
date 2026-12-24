@@ -18,6 +18,8 @@ export interface SchedulePlan {
 export type ScheduleEditing = SchedulePlan & {
     readonly kind: 'form';
     readonly zone: string;
+    /** That it runs a script the owner approved: what the form calls the task is then only its name. */
+    readonly isScript: boolean;
     readonly channels: readonly {
         readonly id: string;
         readonly label: string;

@@ -906,7 +906,7 @@ fn scripted(world: &World, failures: u32) {
         bytes: 3,
         limit_secs: 120,
         failures,
-        last: None,
+        ..ScheduledScript::default()
     });
     let mut schedules = world.store.schedules.borrow_mut();
     schedules.insert(String::from("s"), made);

@@ -53,7 +53,7 @@ export interface NextRun {
 export interface ScheduledScript {
     /** The file it was taken from: what runs is the copy the owner approved. */
     readonly file: string;
-    /** That enough of its runs failed in a row that it's stopped. */
+    /** That it's stopped until its owner starts it: enough of its runs failed in a row, or it came back from a backup. */
     readonly isStopped: boolean;
 }
 /** The approved copy of a script, whole, or why it can't be shown. */

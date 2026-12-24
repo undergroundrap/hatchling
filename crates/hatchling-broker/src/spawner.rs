@@ -1400,7 +1400,7 @@ impl Spawner {
     ///
     /// Why it wasn't started, a Room in use among the reasons, or that the
     /// spawner can't be asked.
-    pub(crate) fn room_script(
+    pub fn room_script(
         &self,
         job: &JobId,
         script: &[u8],
@@ -4015,7 +4015,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         assert_eq!(
             spawner.room_script(&job, b"print(1)\n", &waits),
             Err(String::from(
-                "session 1 given s-1 of 9 bytes, for python3 -I -B /workspace/skills/.approved/script.py"
+                "session 1 given s-1 of 9 bytes, for python3 -I -B -u /workspace/skills/.approved/script.py"
             ))
         );
     }

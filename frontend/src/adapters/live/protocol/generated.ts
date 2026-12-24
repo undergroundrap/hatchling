@@ -4730,8 +4730,9 @@ export type ScriptSummary = {
      */
     readonly sha256: string;
     /**
-     * Whether that was so often that it's stopped: it isn't due again until
-     * the owner runs it again, with `Retry`.
+     * Whether it's stopped: it isn't due again until the owner runs it
+     * again, with `Retry`. Three failures in a row stop it. With fewer, it
+     * came back from a backup, and they may have removed it since.
      */
     readonly stopped?: boolean;
 };

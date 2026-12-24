@@ -12,6 +12,9 @@
 //!   again for [`WAIT`].
 //! - **A pause ends it,** as it does any run without its owner: its caller
 //!   hangs up and its job is stopped.
+//! - **So does its removal,** and nothing is said of it. What it's to run is
+//!   read again before each try, and the store ends the run of a schedule
+//!   that goes, so there's no moment in which a removed script starts.
 //! - **Every other end is told.** The text says how it ended, and the
 //!   schedule's record keeps it. Three failures in a row stop the schedule
 //!   ([`hatchling_scheduler::ScheduledScript::stopped`]).
@@ -33,7 +36,7 @@ use hatchling_core::room::{Captured, Ended, JobId};
 use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
 use hatchling_core::{ScriptEnd, ScriptRan};
 use hatchling_scheduler::{
-    Ending, Launcher, Run, RunRequest, SCRIPT_FAILURES, ScheduledScript, Timestamp,
+    Ending, FileNow, Launcher, Run, RunRequest, SCRIPT_FAILURES, ScheduledScript, Timestamp,
 };
 use hatchling_vault::OpensStores;
 
@@ -41,7 +44,7 @@ use crate::held_check::HeldHit;
 use crate::room_job::{End, RoomJobAnswer, RoomJobState, RoomJobStopped, Stream};
 use crate::room_session::{IN_USE, NO_COPY_FULL};
 use crate::run_launcher::Pausable;
-use crate::schedule_ops::script::KeptScript;
+use crate::schedule_ops::script::{Found, KeptScript, Next};
 use crate::{Config, SealedScheduleStore};
 
 /// The most of what a script printed that is posted, in bytes.
@@ -65,6 +68,9 @@ const LOOK: Duration = Duration::from_millis(100);
 /// How much of a job's name there is, `script-` and 16 random bytes in hex:
 /// a job's name is at most 64 bytes long.
 const JOB_NAME: usize = 39;
+
+/// Why a schedule whose record lost its script didn't run, and is gone.
+const LOST: &str = "It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.";
 
 /// Why a run ended that the owner's pause stopped.
 const PAUSED: &str = "the owner paused Hatchling while the script ran, or before it could";
@@ -166,15 +172,17 @@ impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
 
     /// Any other run, unless a script is kept for its schedule: its record
     /// lost it to an older Hatchling, and an agent is no stand-in for it.
+    /// That's told once: the schedule goes with it, as it could only fail.
     fn launch(&self, request: RunRequest) -> Result<Self::Run, String> {
         let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
         if !request.chat && self.config.scheduler.enabled() {
             match store.lost_its_script(&request.schedule_id) {
                 Ok(false) => {}
                 Ok(true) => {
-                    return Err(String::from(
-                        "it runs a script, and an older Hatchling lost which: remove it, and ask for the script again",
-                    ));
+                    if let Err(error) = store.end_lost(&request.schedule_id) {
+                        tracing::error!(schedule = %request.schedule_id, %error, "a schedule that lost its script couldn't be taken off the clock");
+                    }
+                    return Err(String::from(LOST));
                 }
                 Err(error) => return Err(format!("the schedule store can't be read: {error}")),
             }
@@ -329,30 +337,68 @@ const FULL: &str = "The disk of the agent's computer is full, so nothing was run
 const NO_ROOM: &str = "The agent's computer couldn't start it, so nothing was run. `sudo hatchling-broker doctor` checks the install.";
 /// Something else had the computer.
 const TAKEN: &str = "Something else had the agent's computer for an hour, so nothing was run.";
+/// What's said, after all else, of a script that was to run once, and failed
+/// or didn't start: its schedule goes with that run.
+const ONCE: &str = "\n\nIt was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again.";
 /// The computer stopped.
 const STOPPED: &str =
     "The agent's computer stopped before it was over. What it had done by then may be half done.";
 
+/// What there is to run, as the store has it now.
+enum Copy {
+    /// It, whole.
+    Whole(Vec<u8>),
+    /// Nothing: its schedule was removed, or stopped, since its claim.
+    Gone,
+    /// Nothing that may run, and why.
+    Unfit(&'static str),
+}
+
 impl Turn<'_> {
-    /// Runs the script, keeps how it went, and says what the owner is told:
-    /// nothing, when it ended well, printed nothing and there's nothing else
-    /// to say.
-    fn take(&self) -> Result<String, String> {
+    fn store(&self) -> SealedScheduleStore<'_> {
+        SealedScheduleStore::new(&self.config.scheduler.root, self.key)
+    }
+
+    /// What there is to run now.
+    fn copy(&self) -> Copy {
         let id = &self.request.schedule_id;
-        let store = SealedScheduleStore::new(&self.config.scheduler.root, self.key);
-        let came = match store.script_of(id) {
-            // Removed since its claim: nothing runs, and nothing is said.
-            Ok(KeptScript::None) => return Ok(String::new()),
+        match self.store().script_of(id) {
+            Ok(KeptScript::None) => Copy::Gone,
+            Ok(KeptScript::Whole(script, _)) if script.stopped() => Copy::Gone,
             Ok(KeptScript::Whole(script, bytes)) if script.sha256 == self.approved.sha256 => {
-                self.run(&bytes)?
+                Copy::Whole(bytes)
             }
-            Ok(KeptScript::Whole(..) | KeptScript::Changed) => {
-                Came::nowhere(ScriptEnd::NotStarted, NOT_THE_COPY)
-            }
+            Ok(KeptScript::Whole(..) | KeptScript::Changed) => Copy::Unfit(NOT_THE_COPY),
             Err(error) => {
                 tracing::error!(schedule = %id, %error, "an approved script can't be read");
-                Came::nowhere(ScriptEnd::NotStarted, UNREAD)
+                Copy::Unfit(UNREAD)
             }
+        }
+    }
+
+    /// Whether its owner ended it: `Ok(true)` when its schedule is gone.
+    ///
+    /// # Errors
+    ///
+    /// That they paused.
+    fn ended(&self) -> Result<bool, String> {
+        if self.hit.stopped() {
+            return Ok(true);
+        }
+        if self.hit.over() {
+            return Err(String::from(PAUSED));
+        }
+        Ok(false)
+    }
+
+    /// Runs the script, keeps how it went, and says what the owner is told:
+    /// nothing, when it ended well, printed nothing and there's nothing else
+    /// to say, or when its schedule is gone.
+    fn take(&self) -> Result<String, String> {
+        let id = &self.request.schedule_id;
+        let Some(came) = self.run()? else {
+            tracing::info!(schedule = %id, "a script's schedule was removed: nothing of it runs");
+            return Ok(String::new());
         };
         let now = Timestamp::now();
         let ran = ScriptRan {
@@ -362,38 +408,54 @@ impl Turn<'_> {
             printed: came.printed,
         };
         self.log(ran, now);
-        let stopped = store.script_ran(id, ran).unwrap_or_else(|error| {
-            tracing::error!(schedule = %id, %error, "how a script's run went couldn't be kept");
-            false
-        });
-        Ok(self.text(&came, self.file_now(came.end), stopped))
+        let found = self.file_now(came.end);
+        let (next, tell) = self
+            .store()
+            .script_ran(id, ran, &found)
+            .unwrap_or_else(|error| {
+                tracing::error!(schedule = %id, %error, "how a script's run went couldn't be kept");
+                (Next::GoesOn, true)
+            });
+        Ok(self.text(&came, if tell { &found } else { &Found::Nothing }, next))
     }
 
-    /// Runs the script, `bytes`, once the computer is free.
+    /// Runs the script, once the computer is free: `None` when its schedule
+    /// went first, or while it ran. What there is to run is read before each
+    /// try, and the store ends this run if the schedule goes after that.
     ///
     /// # Errors
     ///
     /// That the owner paused first, or while it ran.
-    fn run(&self, bytes: &[u8]) -> Result<Came, String> {
-        let Some(rooms) = self.rooms else {
-            return Ok(Came::nowhere(ScriptEnd::NotStarted, NO_ROOM));
-        };
+    fn run(&self) -> Result<Option<Came>, String> {
         let from = Instant::now();
         while from.elapsed() < WAIT {
-            if self.hit.over() {
-                return Err(String::from(PAUSED));
+            if self.ended()? {
+                return Ok(None);
             }
+            let bytes = match self.copy() {
+                Copy::Whole(bytes) => bytes,
+                Copy::Gone => return Ok(None),
+                Copy::Unfit(why) => return Ok(Some(Came::nowhere(ScriptEnd::NotStarted, why))),
+            };
+            let Some(rooms) = self.rooms else {
+                return Ok(Some(Came::nowhere(ScriptEnd::NotStarted, NO_ROOM)));
+            };
             if !answering(self.hub) {
-                if let Some(came) = self.once(rooms, bytes)? {
+                let came = self.once(rooms, &bytes);
+                if self.ended()? {
+                    return Ok(None);
+                }
+                if came.is_some() {
                     return Ok(came);
                 }
             }
             self.rest();
         }
-        Ok(Came::nowhere(ScriptEnd::Busy, TAKEN))
+        Ok(Some(Came::nowhere(ScriptEnd::Busy, TAKEN)))
     }
 
-    /// Waits before the computer is asked for again, or until a pause.
+    /// Waits before the computer is asked for again, or until its owner ends
+    /// it.
     fn rest(&self) {
         let from = Instant::now();
         while from.elapsed() < self.again && !self.hit.over() {
@@ -401,12 +463,9 @@ impl Turn<'_> {
         }
     }
 
-    /// Asks for the computer once: `None` when it's in use.
-    ///
-    /// # Errors
-    ///
-    /// That the owner paused meanwhile: the script was stopped.
-    fn once(&self, rooms: &dyn Alone, bytes: &[u8]) -> Result<Option<Came>, String> {
+    /// Asks for the computer once: `None` when it's in use. Whether its owner
+    /// ended it meanwhile is for the caller to look at.
+    fn once(&self, rooms: &dyn Alone, bytes: &[u8]) -> Option<Came> {
         let unnamed = Came::nowhere(ScriptEnd::NotStarted, NO_ROOM);
         // A name of its own: one that was asked for is never asked for again.
         let Some(job) = crate::approval::random_hex("script-")
@@ -414,13 +473,13 @@ impl Turn<'_> {
             .and_then(|name| name.get(..JOB_NAME)?.parse::<JobId>().ok())
         else {
             tracing::error!("no name for a script's job");
-            return Ok(Some(unnamed));
+            return Some(unnamed);
         };
         let (caller, watched) = match UnixStream::pair() {
             Ok(pair) => pair,
             Err(error) => {
                 tracing::error!(%error, "no connection for a script's job");
-                return Ok(Some(unnamed));
+                return Some(unnamed);
             }
         };
         let over = AtomicBool::new(false);
@@ -430,12 +489,9 @@ impl Turn<'_> {
             over.store(true, Ordering::Release);
             answer
         });
-        if self.hit.over() {
-            return Err(String::from(PAUSED));
-        }
-        Ok(match answer {
+        match answer {
             Ok(answer) => Some(self.came(rooms, &job, &answer.job.state)),
-            Err(reason) if reason == IN_USE => None,
+            Err(reason) if reason == IN_USE || self.hit.over() => None,
             Err(reason) => {
                 tracing::error!(schedule = %self.request.schedule_id, %reason, "an approved script wasn't started");
                 let why = if reason == NO_COPY_FULL {
@@ -445,11 +501,12 @@ impl Turn<'_> {
                 };
                 Some(Came::nowhere(ScriptEnd::NotStarted, why))
             }
-        })
+        }
     }
 
-    /// Ends `job` if a pause comes before it's `over`: hangs up on it, so it
-    /// isn't started any more, and stops it if it was.
+    /// Ends `job` if its owner pauses, or removes its schedule, before it's
+    /// `over`: hangs up on it, so it isn't started any more, and stops it if
+    /// it was.
     fn watch(&self, rooms: &dyn Alone, job: &JobId, caller: &UnixStream, over: &AtomicBool) {
         while !over.load(Ordering::Acquire) {
             if self.hit.over() {
@@ -496,7 +553,7 @@ impl Turn<'_> {
             };
             let said = had(rooms, job, Stream::Stderr, piece, stderr.total());
             let said = crate::room_ops::finish(&said, POSTED_ERROR);
-            (POSTED.saturating_sub(POSTED_ERROR), readable(said))
+            (POSTED.saturating_sub(POSTED_ERROR), plain_text(said))
         };
         Came {
             end,
@@ -508,25 +565,37 @@ impl Turn<'_> {
         }
     }
 
-    /// What there's to say of the file the script was taken from, as it is
-    /// now, after a run that ended as `end`: that it's another, or that it
-    /// can't be read.
-    fn file_now(&self, end: ScriptEnd) -> Option<String> {
+    /// What has become of the file the script was taken from, after a run
+    /// that ended as `end`.
+    fn file_now(&self, end: ScriptEnd) -> Found {
         if matches!(end, ScriptEnd::NotStarted | ScriptEnd::Busy) {
-            return None;
+            return Found::Nothing;
         }
-        let path = &self.approved.path;
-        match self.rooms?.take(path) {
-            Ok(bytes) if sha256_hex(&bytes) == self.approved.sha256 => None,
-            Ok(_) => Some(format!(
-                "The file {path} is different now from the copy you approved. The approved copy ran. To run the new one, ask the agent to put it on the schedule, and remove this one."
-            )),
+        let Some(rooms) = self.rooms else {
+            return Found::Nothing;
+        };
+        match rooms.take(&self.approved.path).map(|now| sha256_hex(&now)) {
+            Ok(now) if now == self.approved.sha256 => Found::Same,
+            Ok(now) => Found::Now(FileNow::Other(now)),
             Err(error) => {
                 tracing::info!(schedule = %self.request.schedule_id, %error, "the file a script was taken from can't be read");
-                Some(format!(
-                    "The file {path} is gone, or can't be read. The copy you approved ran."
-                ))
+                Found::Now(FileNow::Gone)
             }
+        }
+    }
+
+    /// What the owner is told of that file, `found` so: nothing, when
+    /// there's nothing to say.
+    fn file_words(&self, found: &Found) -> Option<String> {
+        let path = &self.approved.path;
+        match found {
+            Found::Nothing | Found::Same => None,
+            Found::Now(FileNow::Other(_)) => Some(format!(
+                "The file {path} is different now from the copy you approved. The approved copy ran. To run the new one, ask the agent to put it on the schedule: your yes to that replaces this one."
+            )),
+            Found::Now(FileNow::Gone) => Some(format!(
+                "The file {path} is gone, or can't be read. The copy you approved ran."
+            )),
         }
     }
 
@@ -550,10 +619,11 @@ impl Turn<'_> {
         );
     }
 
-    /// What the owner is told of a run that came out as `came`, whose file is
-    /// as `file` says, and whether that `stopped` the schedule: nothing, when
-    /// there's nothing to say.
-    fn text(&self, came: &Came, file: Option<String>, stopped: bool) -> String {
+    /// What the owner is told of a run that came out as `came`, whose file
+    /// was `found` so, with what comes `next`: nothing, when there's nothing
+    /// to say.
+    fn text(&self, came: &Came, found: &Found, next: Next) -> String {
+        let file = self.file_words(found);
         if came.end == ScriptEnd::Done && came.printed == 0 && file.is_none() {
             return String::new();
         }
@@ -589,30 +659,38 @@ impl Turn<'_> {
             said.push_str(&fenced(&came.error));
         }
         if self.request.missed {
+            let ran = !matches!(came.end, ScriptEnd::NotStarted | ScriptEnd::Busy);
             said.push_str("\n\n");
-            said.push_str(&self.late());
+            said.push_str(&self.late(ran));
         }
         if let Some(file) = file {
             said.push_str("\n\n");
             said.push_str(&file);
         }
-        if stopped {
-            let _ = write!(
-                said,
-                "\n\nThat's {SCRIPT_FAILURES} failures in a row, so it's stopped. “Run again” in Schedules starts it."
-            );
+        match next {
+            Next::Stopped => {
+                let _ = write!(
+                    said,
+                    "\n\nThat's {SCRIPT_FAILURES} failures in a row, so it's stopped. “Run again” in Schedules starts it."
+                );
+            }
+            Next::Over if came.end != ScriptEnd::Done => said.push_str(ONCE),
+            Next::Over | Next::GoesOn | Next::Removed => {}
         }
         said
     }
 
-    /// That it ran late, with when it was due, on the clock of its own zone.
-    fn late(&self) -> String {
+    /// When a missed run was due, on the clock of this machine's zone, and
+    /// that it `ran` late, if it did.
+    fn late(&self, ran: bool) -> String {
         let due = hatchling_scheduler::system_zone()
             .and_then(|zone| hatchling_scheduler::local_time(self.request.due.as_second(), &zone));
-        due.map_or_else(
-            || String::from("It ran late."),
-            |due| format!("It ran late: it was due at {due}."),
-        )
+        match (due, ran) {
+            (Some(due), true) => format!("It ran late: it was due at {due}."),
+            (None, true) => String::from("It ran late."),
+            (Some(due), false) => format!("It was due at {due}."),
+            (None, false) => String::from("It was due earlier."),
+        }
     }
 }
 
@@ -645,7 +723,7 @@ fn printed(rooms: &dyn Alone, job: &JobId, kept: &Captured, most: usize) -> Stri
     let head = had(rooms, job, Stream::Stdout, End::Head, kept.total());
     let tail = had(rooms, job, Stream::Stdout, End::Tail, u64::from(kept.tail));
     if kept.dropped == 0 && head.len().saturating_add(tail.len()) <= most {
-        return readable(&[head, tail].concat());
+        return plain_text(&[head, tail].concat());
     }
     let rest = if kept.dropped == 0 {
         [head.as_slice(), &tail].concat()
@@ -658,15 +736,15 @@ fn printed(rooms: &dyn Alone, job: &JobId, kept: &Captured, most: usize) -> Stri
     let left_out = kept.total().saturating_sub(shown);
     format!(
         "{}\n[{left_out} bytes left out]\n{}",
-        readable(first),
-        readable(last)
+        plain_text(first),
+        plain_text(last)
     )
 }
 
 /// `bytes` as text the owner sees as it is: what's no text, isn't drawn or
 /// turns the reading direction is the replacement character. Without the
 /// ends of lines after it.
-fn readable(bytes: &[u8]) -> String {
+fn plain_text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes)
         .replace("\r\n", "\n")
         .chars()

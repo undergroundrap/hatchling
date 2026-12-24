@@ -181,7 +181,128 @@ fn a_full_store_keeps_no_copy() {
     let taken = world.store().insert_script(&another, TEXT.as_bytes());
     assert!(!taken.unwrap(), "a full store took it");
     assert_eq!(world.entries(), before, "a copy of it is kept");
-    assert!(world.store().script_ran(&id, ran(ScriptEnd::Lost)).is_ok());
+    let kept = world
+        .store()
+        .script_ran(&id, ran(ScriptEnd::Lost), &Found::Same);
+    assert!(kept.is_ok());
+}
+
+/// The words of a mended file take the place of those the owner approved
+/// before, at one moment: one schedule, the new one, and nothing of the old
+/// is kept. Another file's stays, and a full store takes what replaces one.
+#[test]
+fn another_script_of_the_same_file_replaces_the_one_before() {
+    let world = World::new("replaced");
+    let made = |path: &str, text: &str| {
+        let script = ProposedScript::read(path, text.as_bytes().to_vec()).unwrap();
+        let when = ScheduleSpec::Cron {
+            expr: String::from("30 8 * * *"),
+            tz: String::from("UTC"),
+        };
+        create(&world.config, &world.key, &when, "Mended", &script, at(NOW))
+    };
+    let old = world.make();
+    let ScheduleResult::Created { id: other } = made("/workspace/other.py", TEXT) else {
+        unreachable!("the other one wasn't made")
+    };
+    let vault = world.store().vault().unwrap();
+    let mut index: Vec<String> = read_json(&vault, INDEX).unwrap().unwrap();
+    // The rest of a full store, whose records nobody finds.
+    index.extend((index.len()..MAX_SCHEDULES).map(|n| format!("sch-{n}")));
+    write_json(&vault, INDEX, &index).unwrap();
+    let ScheduleResult::Created { id: new } = made("/workspace/rain.py", "print('wet')\n") else {
+        unreachable!("a full store refused what replaces one")
+    };
+    let index: Vec<String> = read_json(&vault, INDEX).unwrap().unwrap();
+    assert_eq!(index.len(), MAX_SCHEDULES);
+    assert!(!index.contains(&old), "both are on the schedule");
+    assert!(index.contains(&new) && index.contains(&other));
+    assert!(!world.entries().iter().any(|name| name.contains(&old)));
+    let kept = world.store().script_of(&new).unwrap();
+    assert!(matches!(kept, KeptScript::Whole(_, bytes) if bytes == b"print('wet')\n"));
+    let kept = world.store().script_of(&other).unwrap();
+    assert!(matches!(kept, KeptScript::Whole(..)), "another file's went");
+}
+
+/// What the replaced one printed, and couldn't be posted yet, is kept for the
+/// owner, as when a schedule is removed.
+#[test]
+fn a_replaced_script_leaves_what_was_not_posted_yet() {
+    let world = World::new("replaced-answer");
+    let old = world.make();
+    let vault = world.store().vault().unwrap();
+    let mut stored = world.stored();
+    stored.ledger.occurrence = Some(hatchling_scheduler::Occurrence {
+        due: NOW,
+        missed: false,
+        state: hatchling_scheduler::OccurrenceState::Finished {
+            outcome: hatchling_scheduler::Outcome::Output {
+                text: String::from("what it printed"),
+                run: None,
+            },
+        },
+    });
+    write_json(&vault, &entry_name(&old), &stored).unwrap();
+    world.make();
+    let kept = world.store().parked().unwrap();
+    assert!(
+        matches!(kept.as_slice(), [one] if one.schedule_id == old && one.text == "what it printed"),
+        "what it had printed is lost"
+    );
+}
+
+/// Restored from a backup, a script is due at no time, whatever time has
+/// passed, until its owner starts it: one press, then it's as it was.
+#[test]
+fn a_restored_script_is_stopped_until_its_owner_starts_it() {
+    let world = World::new("restored");
+    assert_eq!(world.store().stop_restored().unwrap(), Some(0));
+    let id = world.make();
+    assert_eq!(world.store().stop_restored().unwrap(), Some(1));
+    let due = world.stored().next_due;
+    assert!(due > NOW);
+    assert_eq!(world.stored().due(), None, "it's still due");
+    let list = hatchling_core::ScheduleOp::List { after: None };
+    let ScheduleResult::Listed { schedules, .. } = world.ask(&list, Creator::Owner) else {
+        unreachable!("no list")
+    };
+    let shown = schedules.first().unwrap().script.clone().unwrap();
+    assert_eq!((shown.failures, shown.stopped), (0, true));
+    let retry = hatchling_core::ScheduleOp::Retry { id };
+    assert_eq!(world.ask(&retry, Creator::Owner), ScheduleResult::Retried);
+    assert_eq!(world.stored().due(), Some(at(NOW)), "it isn't started");
+    // One that was running as the backup was made is on hold as well: one
+    // press is for both.
+    let mut stored = world.stored();
+    stored.ledger.occurrence = Some(hatchling_scheduler::Occurrence {
+        due: NOW,
+        missed: false,
+        state: hatchling_scheduler::OccurrenceState::Unknown { started: true },
+    });
+    let vault = world.store().vault().unwrap();
+    write_json(&vault, &entry_name(&stored.id), &stored).unwrap();
+    assert_eq!(world.store().stop_restored().unwrap(), Some(1));
+    assert_eq!(world.ask(&retry, Creator::Owner), ScheduleResult::Retried);
+    assert!(world.stored().due().is_some(), "it takes two presses");
+}
+
+/// A restored store whose list of schedules can't be read runs none of them,
+/// and a damaged record runs nothing: neither stops a restore.
+#[test]
+fn a_restored_store_that_cannot_be_read_is_said() {
+    let world = World::new("restored-damaged");
+    let id = world.make();
+    let entry = |name: &str| {
+        let names = std::fs::read_dir(&world.config.scheduler.root).unwrap();
+        let mut paths = names.filter_map(|entry| Some(entry.ok()?.path()));
+        paths
+            .find(|path| path.to_string_lossy().ends_with(name))
+            .unwrap()
+    };
+    std::fs::write(entry(&entry_name(&id)), b"spoiled").unwrap();
+    assert_eq!(world.store().stop_restored().unwrap(), Some(0));
+    std::fs::write(entry(INDEX), b"spoiled").unwrap();
+    assert_eq!(world.store().stop_restored().unwrap(), None);
 }
 
 const fn ran(end: ScriptEnd) -> ScriptRan {
@@ -208,11 +329,15 @@ fn failures_in_a_row_are_counted_and_a_good_run_ends_the_count() {
         (ScriptEnd::Signaled { signal: 9 }, 1),
         (ScriptEnd::Lost, 2),
     ] {
-        assert!(!store.script_ran(&id, ran(end)).unwrap(), "{end:?}");
+        let (next, tell) = store.script_ran(&id, ran(end), &Found::Nothing).unwrap();
+        assert_eq!((next, tell), (Next::GoesOn, false), "{end:?}");
         let script = world.stored().script.unwrap();
         assert_eq!((script.last, script.failures), (Some(ran(end)), failures));
     }
-    assert!(store.script_ran(&id, ran(ScriptEnd::NotStarted)).unwrap());
+    let third = store.script_ran(&id, ran(ScriptEnd::NotStarted), &Found::Nothing);
+    assert_eq!(third.unwrap(), (Next::Stopped, false));
+    let gone = store.script_ran("sch-none", ran(ScriptEnd::Done), &Found::Same);
+    assert_eq!(gone.unwrap(), (Next::Removed, false));
     let summary = |world: &World| {
         let list = hatchling_core::ScheduleOp::List { after: None };
         let ScheduleResult::Listed { schedules, .. } = world.ask(&list, Creator::Owner) else {

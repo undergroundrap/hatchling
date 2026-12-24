@@ -106,6 +106,9 @@ pub struct ScriptAsk<'a> {
     /// What the run had read from outside before it asked: `None` when
     /// nothing. It's on the card, and the owner's decision is bound to it.
     pub before: Option<&'a str>,
+    /// The scripts of the same file that are on the schedule already: a yes
+    /// replaces them, and it's on the card.
+    pub replaced: &'a [hatchling_scheduler::Schedule],
 }
 
 /// What the agent asked to keep about the owner (v18), exactly as they
@@ -1138,8 +1141,9 @@ fn recorded(field: ConfirmationField) -> ConfirmationField {
 }
 
 /// All that a yes to `ask` is for: its script by hash and length, the command,
-/// the folder, the limit, the time, what it may do (`grants`), and what the
-/// chat had read before it asked, when it had (the frozen form has no nulls).
+/// the folder, the limit, the time, what it may do (`grants`), which schedules
+/// it replaces, and what the chat had read before it asked, when it had (the
+/// frozen form has no nulls).
 fn script_action(
     ask: &ScriptAsk<'_>,
     grants: &[hatchling_core::ScheduleGrant],
@@ -1156,6 +1160,7 @@ fn script_action(
         "dir": hatchling_core::room::WORKSPACE,
         "limit_secs": crate::schedule_ops::script::LIMIT_SECS,
         "grants": grants,
+        "replaces": ask.replaced.iter().map(|old| old.id.as_str()).collect::<Vec<_>>(),
     });
     if let (Some(before), Some(fields)) = (ask.before, action.as_object_mut()) {
         fields.insert(String::from("before"), json!(before));

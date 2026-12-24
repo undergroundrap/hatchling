@@ -224,21 +224,53 @@ impl World {
             ..crate::SchedulerConfig::disabled()
         };
         let key = MasterKey::generate().unwrap();
-        let hourly = ScheduleSpec::Cron {
-            expr: String::from("0 * * * *"),
-            tz: String::from("UTC"),
+        let mut world = Self {
+            config,
+            key,
+            id: String::new(),
+            dir,
         };
-        let taken = ProposedScript::read("/workspace/rain.py", SCRIPT.as_bytes().to_vec()).unwrap();
-        let made = script::create(&config, &key, &hourly, "Rain check", &taken, at(NOW));
+        world.id = world.approve(SCRIPT, &hourly());
+        world
+    }
+
+    /// Approves `text`, from the same file, to run as `when` says: its id.
+    fn approve(&self, text: &str, when: &ScheduleSpec) -> String {
+        let taken = ProposedScript::read("/workspace/rain.py", text.as_bytes().to_vec()).unwrap();
+        let made = script::create(&self.config, &self.key, when, "Rain check", &taken, at(NOW));
         let hatchling_core::ScheduleResult::Created { id } = made else {
             unreachable!("the schedule wasn't made")
         };
-        Self {
-            config,
-            key,
-            id,
-            dir,
-        }
+        id
+    }
+
+    /// What the owner's chat is given of a tick at `second`, and of the run
+    /// it starts, whose schedule may go with it.
+    fn posts(&self, computer: &Computer, second: i64) -> Vec<String> {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&posts);
+        let _ = hub.attach(Box::new(move |cleared: &Cleared| {
+            sink.lock().unwrap().push(cleared.message().text.clone());
+            Ok(())
+        }));
+        let agents = Agents::default();
+        std::thread::scope(|scope| {
+            let launcher = self.launcher(scope, Some(&hub), computer, &agents);
+            let mut dispatcher = Dispatcher::default();
+            let _ = self.tick(&mut dispatcher, &hub, &launcher, second);
+            for _ in 0..500 {
+                std::thread::sleep(Duration::from_millis(5));
+                let (config, key) = (&self.config, &self.key);
+                let now = at(second.saturating_add(1));
+                gather_once(&mut dispatcher, config, key, Some(&hub), &launcher, now).unwrap();
+                if dispatcher.active() == 0 {
+                    break;
+                }
+            }
+            assert_eq!(dispatcher.active(), 0, "the run isn't over");
+        });
+        posts.lock().unwrap().clone()
     }
 
     fn store(&self) -> SealedScheduleStore<'_> {
@@ -363,6 +395,20 @@ fn at(second: i64) -> Timestamp {
     Timestamp::from_second(second).unwrap()
 }
 
+fn hourly() -> ScheduleSpec {
+    ScheduleSpec::Cron {
+        expr: String::from("0 * * * *"),
+        tz: String::from("UTC"),
+    }
+}
+
+fn once() -> ScheduleSpec {
+    ScheduleSpec::Once {
+        at: String::from("2026-10-01T09:00"),
+        tz: String::from("UTC"),
+    }
+}
+
 const DRY: Out = Out::Ends(Ended::Exited(0), b"dry\n", b"");
 const SILENT: Out = Out::Ends(Ended::Exited(0), b"", b"");
 const FAILS: Out = Out::Ends(Ended::Exited(1), b"", b"Traceback\nKeyError: 'rain'\n");
@@ -446,7 +492,7 @@ fn a_changed_file_runs_nothing_new_and_the_owner_is_told() {
     );
     assert_eq!(
         said,
-        "Your script “Rain check” ran and printed nothing.\n\nThe file /workspace/rain.py is different now from the copy you approved. The approved copy ran. To run the new one, ask the agent to put it on the schedule, and remove this one."
+        "Your script “Rain check” ran and printed nothing.\n\nThe file /workspace/rain.py is different now from the copy you approved. The approved copy ran. To run the new one, ask the agent to put it on the schedule: your yes to that replaces this one."
     );
     computer.holds(Err("no such file"));
     let said = world.turn(Some(&computer), false).take().unwrap();
@@ -456,6 +502,33 @@ fn a_changed_file_runs_nothing_new_and_the_owner_is_told() {
         ),
         "a file that's gone isn't told"
     );
+}
+
+/// What became of the file is told once for each change, not at every run:
+/// again only when it's something else, or it was as approved in between. A
+/// run that didn't start looked at nothing, and forgets nothing.
+#[test]
+fn a_change_of_the_file_is_told_once() {
+    let world = World::new("told-once");
+    let computer = Computer::with(&[SILENT]);
+    let run = |file: Result<&str, &str>| {
+        computer.holds(file);
+        let said = world.turn(Some(&computer), false).take().unwrap();
+        !said.is_empty()
+    };
+    for (name, file, told) in [
+        ("gone", Err("no such file"), true),
+        ("still gone", Err("no such file"), false),
+        ("another", Ok("print(2)\n"), true),
+        ("that one still", Ok("print(2)\n"), false),
+        ("a third", Ok("print(3)\n"), true),
+        ("as approved", Ok(SCRIPT), false),
+        ("the third again", Ok("print(3)\n"), true),
+    ] {
+        assert_eq!(run(file), told, "{name}");
+    }
+    let _ = world.told(Out::Refused(NO_COPY_FULL));
+    assert!(!run(Ok("print(3)\n")), "a run that didn't start forgot it");
 }
 
 /// Each way a run fails is told as what it is, with what it wrote.
@@ -579,6 +652,32 @@ fn a_due_script_waits_for_the_chats_run() {
     assert_eq!(computer.scripts().len(), 1);
 }
 
+/// A key that counts how often a store is opened with it.
+#[derive(Debug)]
+struct Counted<'a> {
+    key: &'a MasterKey,
+    opened: AtomicU32,
+}
+
+impl OpensStores for Counted<'_> {
+    fn key_for(
+        &self,
+        vault: &hatchling_vault::Vault,
+        root: &std::path::Path,
+        store: hatchling_vault::Store,
+    ) -> Result<hatchling_vault::OpenedKey<'_>, hatchling_vault::Error> {
+        self.opened.fetch_add(1, Ordering::SeqCst);
+        self.key.key_for(vault, root, store)
+    }
+
+    fn keys_of(
+        &self,
+        stores: &[(hatchling_vault::Store, &std::path::Path)],
+    ) -> Result<hatchling_vault::StoreKeys, hatchling_vault::Error> {
+        self.key.keys_of(stores)
+    }
+}
+
 /// A chat that begins after its claim is still in no script's way: the script
 /// waits for that run too, and then runs once.
 #[test]
@@ -587,19 +686,29 @@ fn a_claimed_script_waits_for_a_chat_that_began_since() {
     let hub = LocalHub::new(OutputGate::disabled());
     let _ = hub.attach(Box::new(|_: &Cleared| Ok(())));
     let computer = Computer::with(&[DRY]);
+    let key = Counted {
+        key: &world.key,
+        opened: AtomicU32::new(0),
+    };
     let turn = Turn {
         hub: Some(&hub),
+        key: &key,
         ..world.turn(Some(&computer), false)
     };
     crate::follow_ups::began("script-claimed-first", &hub, hub.conversation());
-    let (early, said) = std::thread::scope(|scope| {
+    let (tried, early, said) = std::thread::scope(|scope| {
         let run = scope.spawn(|| turn.take());
-        // It looks each millisecond, so it had many chances to start.
-        std::thread::sleep(Duration::from_millis(200));
+        // It opens the store for each try, so by then it has tried often.
+        let from = Instant::now();
+        while key.opened.load(Ordering::SeqCst) < 20 && from.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tried = key.opened.load(Ordering::SeqCst);
         let early = computer.scripts().len();
         let _ = crate::follow_ups::ended("script-claimed-first");
-        (early, run.join().unwrap())
+        (tried, early, run.join().unwrap())
     });
+    assert!(tried >= 20, "it never tried");
     assert_eq!(early, 0, "it ran beside the chat's run");
     assert!(said.is_ok(), "it wasn't said how it went");
     assert_eq!(computer.scripts().len(), 1, "it didn't run once");
@@ -703,6 +812,153 @@ fn a_script_removed_since_its_claim_runs_nothing() {
     assert!(computer.scripts().is_empty(), "a removed script ran");
 }
 
+/// Whether a run of `world`'s script in `computer` is over at `end`, once it
+/// has asked for the computer, with nothing said of it.
+fn ends_unsaid(world: &World, computer: &Computer, end: impl FnOnce() + Send) -> bool {
+    let turn = world.turn(Some(computer), false);
+    let _pausable = Pausable::new(&world.config.scheduler.root, &world.id, &turn.hit, false);
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| turn.take());
+        let from = Instant::now();
+        while computer.scripts().is_empty() && from.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        end();
+        while !run.is_finished() && from.elapsed() < Duration::from_secs(40) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let over = run.is_finished();
+        // Ended in any case, so the test fails and doesn't hang.
+        turn.hit.pause();
+        run.join().unwrap() == Ok(String::new()) && over
+    })
+}
+
+/// Removed as it runs, a script is stopped there and then, and nothing is
+/// said of it. So is one that the owner replaced.
+#[test]
+fn a_script_removed_as_it_runs_is_stopped() {
+    for way in ["removed", "replaced"] {
+        let world = World::new(&format!("running-{way}"));
+        let computer = Computer::with(&[Out::Stays]);
+        let ended = ends_unsaid(&world, &computer, || {
+            if way == "removed" {
+                let by = hatchling_scheduler::Creator::Owner;
+                assert!(world.store().cancel(&world.id, by).unwrap());
+            } else {
+                let _ = world.approve(SCRIPT, &hourly());
+            }
+        });
+        assert!(ended, "{way}: it goes on");
+        let asked = computer.ran.lock().unwrap().first().cloned().unwrap().0;
+        assert_eq!(*computer.stopped.lock().unwrap(), [asked], "{way}");
+    }
+}
+
+/// Removed while it waits for the computer, it never runs: what there is to
+/// run is read again before each try, so it's found gone though nobody told
+/// the run. Neither does one that's stopped meanwhile.
+#[test]
+fn a_script_removed_as_it_waits_never_runs() {
+    for way in ["removed", "stopped"] {
+        let world = World::new(&format!("waiting-{way}"));
+        let computer = Computer::with(&[Out::Refused(IN_USE)]);
+        let turn = world.turn(Some(&computer), false);
+        let (said, tries) = std::thread::scope(|scope| {
+            let run = scope.spawn(|| turn.take());
+            let from = Instant::now();
+            while computer.scripts().is_empty() && from.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The turn isn't registered, so nothing but its own look ends it.
+            if way == "removed" {
+                assert!(world.store().remove(&world.id).unwrap());
+            } else {
+                assert_eq!(world.store().stop_restored().unwrap(), Some(1));
+            }
+            let tries = computer.scripts().len();
+            while !run.is_finished() && from.elapsed() < Duration::from_secs(40) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let over = run.is_finished();
+            turn.hit.pause();
+            let said = run.join().unwrap();
+            (over.then_some(said), tries)
+        });
+        assert_eq!(said, Some(Ok(String::new())), "{way}: it still waits");
+        // One try may have been on its way as it went.
+        assert!(computer.scripts().len() <= tries + 1, "{way}");
+    }
+}
+
+/// While a run of it is claimed, its time can't be changed: so no run is
+/// ever one of a time that's no longer the schedule's.
+#[test]
+fn a_claimed_scripts_time_cannot_change() {
+    let world = World::new("retimed");
+    let (computer, agents) = (Computer::with(&[Out::Stays]), Agents::default());
+    let hub = LocalHub::new(OutputGate::disabled());
+    let stored = world.stored();
+    let plan = |when: &ScheduleSpec| hatchling_core::ui::SchedulePlan {
+        when: when.clone(),
+        task: stored.task.clone(),
+        channel: stored.channel.clone(),
+    };
+    let (was, to) = (plan(&stored.when), plan(&once()));
+    let changed = std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, Some(&hub), &computer, &agents);
+        let mut dispatcher = Dispatcher::default();
+        let _ = world.tick(&mut dispatcher, &hub, &launcher, stored.next_due);
+        let (config, key) = (&world.config, &world.key);
+        let now = at(stored.next_due);
+        let changed = crate::schedule_ops::change_schedule(config, key, &world.id, &was, &to, now);
+        assert!(world.store().remove(&world.id).unwrap());
+        changed
+    });
+    assert_eq!(changed, hatchling_core::ui::ScheduleChange::Running);
+}
+
+/// A script that was to run once goes with that run. When it failed, or
+/// didn't start, the owner hears that it won't run again and how to have it
+/// run; when it ended well there's nothing to add.
+#[test]
+fn a_script_that_was_to_run_once_says_it_will_not_run_again() {
+    for (name, out, told) in [
+        ("fails", FAILS, true),
+        ("never-starts", Out::Refused(NO_COPY_FULL), true),
+        ("ends-well", DRY, false),
+    ] {
+        let mut world = World::new(&format!("once-{name}"));
+        world.id = world.approve(SCRIPT, &once());
+        let due = world.stored().next_due;
+        let posts = world.posts(&Computer::with(&[out]), due);
+        assert_eq!(posts.len(), 1, "{name}");
+        let said = posts.first().unwrap().ends_with(
+            "\n\nIt was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again.",
+        );
+        assert_eq!(said, told, "{name}");
+        assert!(world.store().load().unwrap().is_empty(), "{name}: it stays");
+    }
+}
+
+/// A record that lost its script could only fail, at each of its times. Its
+/// owner is told once, and it's off the schedule, with its copy.
+#[test]
+fn a_record_that_lost_its_script_is_told_once_and_goes() {
+    let world = World::new("lost-once");
+    let due = world.stored().next_due;
+    world.store().forget_script(&world.id);
+    let computer = Computer::with(&[DRY]);
+    let posts = world.posts(&computer, due);
+    assert_eq!(posts.len(), 1, "it isn't told once");
+    assert!(world.store().load().unwrap().is_empty(), "it stays");
+    assert!(!world.store().lost_its_script(&world.id).unwrap());
+    let parked = world.store().parked().unwrap();
+    let why: Vec<&str> = parked.iter().map(|kept| kept.text.as_str()).collect();
+    assert_eq!(why, [LOST], "why isn't kept");
+    assert!(world.posts(&computer, due + 3_600).is_empty(), "told again");
+}
+
 /// An older Hatchling that wrote the record drops what it doesn't know. Its
 /// name is then no agent's to act on.
 #[test]
@@ -734,6 +990,11 @@ fn a_late_run_is_told_as_late() {
         .take()
         .unwrap();
     assert!(said.contains("\n\nIt ran late: it was due at "), "not told");
+    // One that didn't run didn't run late.
+    let full = Computer::with(&[Out::Refused(NO_COPY_FULL)]);
+    let said = world.turn(Some(&full), true).take().unwrap();
+    assert!(!said.contains("ran late"), "it's told as run");
+    assert!(said.contains("\n\nIt was due at "), "when isn't told");
 }
 
 /// What it printed can't leave its block, and what isn't drawn is seen.

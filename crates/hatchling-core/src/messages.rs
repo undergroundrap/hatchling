@@ -1087,8 +1087,9 @@ pub struct ScriptSummary {
     /// How many of its runs in a row have failed.
     #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
     pub failures: u32,
-    /// Whether that was so often that it's stopped: it isn't due again until
-    /// the owner runs it again, with `Retry`.
+    /// Whether it's stopped: it isn't due again until the owner runs it
+    /// again, with `Retry`. Three failures in a row stop it. With fewer, it
+    /// came back from a backup, and they may have removed it since.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stopped: bool,
 }

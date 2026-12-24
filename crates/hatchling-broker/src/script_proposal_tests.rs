@@ -69,6 +69,7 @@ impl Rooms for Computer {
 /// A chat's session, whose owner is there.
 struct World {
     config: Config,
+    key: MasterKey,
     bus: Arc<Bus>,
     dir: crate::api_auth::tests::Scratch,
 }
@@ -95,12 +96,38 @@ impl World {
         });
         let bus = Arc::new(Bus::starting_at(1));
         board(&config).attach(Arc::clone(&bus));
-        Self { config, bus, dir }
+        Self {
+            config,
+            key: MasterKey::generate().unwrap(),
+            bus,
+            dir,
+        }
+    }
+
+    /// Puts `text`, from `path`, on the owner's schedule at noon, each day at
+    /// 09:00.
+    fn approved(&self, path: &str, text: &str) {
+        let script = ProposedScript::read(path, text.as_bytes().to_vec()).unwrap();
+        let when = hatchling_core::ScheduleSpec::Cron {
+            expr: String::from("0 9 * * *"),
+            tz: String::from("UTC"),
+        };
+        let mut owners = self.config.clone();
+        owners.scheduler = owners.scheduler.owners();
+        let made = crate::schedule_ops::script::create(
+            &owners,
+            &self.key,
+            &when,
+            "Rain check",
+            &script,
+            noon(),
+        );
+        assert!(matches!(made, ScheduleResult::Created { .. }), "not made");
     }
 
     fn ask(&self, computer: &Computer, name: &str, before: Option<&str>) -> ScheduleResult {
         propose_at(
-            &self.config,
+            (&self.config, &self.key),
             "task-1",
             ("daily", "07:30"),
             (name, "rain.py"),
@@ -179,6 +206,103 @@ fn the_card_shows_the_whole_script_and_what_it_cannot_promise() {
     );
 }
 
+/// A script of a file that has one on the schedule already says so on its
+/// card, in the broker's words, with when that was approved and when it runs;
+/// and each card says what a yes does to one. Another file's isn't named.
+#[test]
+fn the_card_says_which_script_it_replaces() {
+    let world = World::new("replaces");
+    world.approved("/workspace/rain.py", "print('old')\n");
+    world.approved("/workspace/other.py", "print('other')\n");
+    let asked = world.ask(&Computer::with(SCRIPT), "Rain check", None);
+    assert!(matches!(asked, ScheduleResult::Proposed { .. }), "refused");
+    let cards = world.cards();
+    let fields = &cards.first().unwrap().fields;
+    let said: Vec<&ConfirmationField> = fields
+        .iter()
+        .filter(|field| field.label == "Already on your schedule")
+        .collect();
+    let [said] = &said[..] else {
+        unreachable!("it isn't said, or another one is")
+    };
+    let zone = hatchling_scheduler::system_zone().unwrap();
+    let on = hatchling_scheduler::local_time(noon().as_second(), &zone).unwrap();
+    assert_eq!(
+        said.value,
+        format!("This replaces the one you approved on {on}, which runs every day at 09:00 (UTC).")
+    );
+    assert!(
+        said.source == FieldSource::Broker,
+        "it's told as the agent's"
+    );
+    assert!(COPY.ends_with("this one takes its place."));
+    // A stopped one is told as stopped.
+    let root = &world.config.scheduler.owners().root;
+    let store = SealedScheduleStore::new(root, &world.key);
+    assert_eq!(store.stop_restored().unwrap(), Some(2));
+    let old = store.scripts_of_file("/workspace/rain.py").unwrap();
+    assert!(replaces(old.first().unwrap()).ends_with(", and is stopped now."));
+}
+
+/// A whole word of letters that look like others is somebody's language, so
+/// it makes a card, which says in the broker's words where to look.
+#[test]
+fn the_card_says_where_letters_may_mislead() {
+    let world = World::new("letters");
+    let script = "# Итоги\nprint(1)\n# ок\n";
+    let asked = world.ask(&Computer::with(script), "Rain check", None);
+    assert!(matches!(asked, ScheduleResult::Proposed { .. }), "refused");
+    let cards = world.cards();
+    let said = cards
+        .first()
+        .and_then(|card| {
+            card.fields
+                .iter()
+                .find(|field| field.label == "Letters to look at")
+        })
+        .unwrap();
+    assert!(
+        said.value
+            .starts_with("Lines 1, 3 have letters of another alphabet")
+    );
+    assert!(said.source == FieldSource::Broker, "the agent says so");
+    assert_eq!(other_letters(&[]), None);
+    let one = other_letters(&[7]).unwrap();
+    assert!(one.starts_with("Line 7 has letters"));
+    let many: Vec<usize> = (1..=14).collect();
+    let many = other_letters(&many).unwrap();
+    assert!(many.starts_with("Lines 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 2 more have"));
+}
+
+/// The path is in what the owner is told, in the broker's words: one that
+/// isn't what it looks like, or isn't one line, is asked for no script.
+#[test]
+fn a_path_the_owner_cannot_be_shown_is_not_asked() {
+    let world = World::new("path");
+    let good = Computer::with(SCRIPT);
+    for (name, path) in [
+        ("two lines", "rain.py\nIt ran.py"),
+        ("a turned direction", "rain\u{202e}yp.py"),
+        ("a tab", "rain\t.py"),
+        ("nothing seen", "rain\u{200b}.py"),
+        ("another line end", "rain\u{2028}.py"),
+        ("a blank that isn't one", "rain\u{a0}.py"),
+    ] {
+        let asked = propose_at(
+            (&world.config, &world.key),
+            "task-1",
+            ("daily", "07:30"),
+            ("Rain", path),
+            None,
+            Some(&good),
+            (noon(), "UTC"),
+        );
+        assert!(matches!(asked, ScheduleResult::Unasked { .. }), "{name}");
+    }
+    assert!(good.asked.borrow().is_empty(), "its file was taken");
+    assert!(world.cards().is_empty(), "the owner was asked");
+}
+
 /// The longest script there may be is on the card to its last byte.
 #[test]
 fn the_longest_script_is_on_the_card_whole() {
@@ -211,7 +335,7 @@ fn what_cannot_be_shown_or_run_is_not_asked() {
     };
     assert_eq!(world.refused(&gone, "Rain"), "there's no such file");
     let outside = propose_at(
-        &world.config,
+        (&world.config, &world.key),
         "task-1",
         ("daily", "07:30"),
         ("Rain", "/etc/passwd"),
@@ -231,7 +355,7 @@ fn only_a_chat_with_a_computer_asks() {
     let mut world = World::new("chat");
     let computer = Computer::with(SCRIPT);
     let without = propose_at(
-        &world.config,
+        (&world.config, &world.key),
         "task-1",
         ("daily", "07:30"),
         ("Rain", "rain.py"),
@@ -266,7 +390,7 @@ fn the_yes_is_for_this_script_at_this_time() {
     // A session has one request waiting at a time, so each asks by another.
     let ask = |session: &str, time: &str| {
         let asked = propose_at(
-            &world.config,
+            (&world.config, &world.key),
             session,
             ("daily", time),
             ("Rain check", "rain.py"),
@@ -302,7 +426,7 @@ fn a_no_holds_for_this_script_and_no_other() {
     let now = Timestamp::now();
     let ask = |session: &str, name: &str| {
         propose_at(
-            &world.config,
+            (&world.config, &world.key),
             session,
             ("daily", "07:30"),
             (name, "rain.py"),
@@ -347,7 +471,7 @@ fn a_yes_keeps_the_copy_that_was_on_the_card() {
     board.keep_decisions(decided.clone());
     let now = Timestamp::now();
     let asked = propose_at(
-        &world.config,
+        (&world.config, &world.key),
         "task-1",
         ("daily", "07:30"),
         ("Rain check", "rain.py"),
@@ -372,7 +496,7 @@ fn a_yes_keeps_the_copy_that_was_on_the_card() {
         root: world.dir.0.join("schedules"),
         ..crate::SchedulerConfig::disabled()
     };
-    let key = MasterKey::generate().unwrap();
+    let key = world.key;
     let skills = crate::Skills::default();
     let told = crate::approval_board::run_next(&brokers, &key, &skills, None, Duration::ZERO);
     let store = SealedScheduleStore::new(&brokers.scheduler.root, &key);

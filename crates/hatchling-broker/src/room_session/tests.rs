@@ -2471,6 +2471,22 @@ fn a_job_never_given_to_the_supervisor_is_not_lost() {
     assert!(opened(&rig.ledger).get(&job("ungiven")).is_none());
 }
 
+/// A spawner that was killed under a script left its copy on the disk. It's
+/// taken out before another Room starts; one that can't be stops no Room.
+#[test]
+fn a_copy_left_by_a_crash_is_gone_before_the_next_room() {
+    let (rig, mut kept) = new_rig(limits());
+    let (_broker, _answer) = ask_run(&rig.door, "c-1");
+    assert_eq!(kept.begin(), Ok(()));
+    assert_eq!(*rig.puts.lock().unwrap(), [InboxOp::ApprovedRemove]);
+    let refuse: Put = Box::new(|_| Err(String::from("stuck")));
+    let mut kept = Kept {
+        inbox: refuse,
+        ..kept
+    };
+    assert_eq!(kept.begin(), Ok(()), "a copy left behind stops the Room");
+}
+
 /// Before anything is launched: a job whose caller has already gone
 /// launches nothing, and hears why the launch didn't happen; so does a
 /// session whose disk is being closed.
@@ -5588,6 +5604,7 @@ fn an_approved_script_has_one_command_and_it_is_held_to_the_ordinary_limit() {
             "python3",
             "-I",
             "-B",
+            "-u",
             "/workspace/skills/.approved/script.py"
         ]
     );
@@ -5692,29 +5709,75 @@ fn a_job_that_waits_out_a_script_is_told_why() {
     );
 }
 
-/// A file asked for while the script ends is answered before its session
-/// goes: a chat's file tools aren't held up.
+/// A file asked for while the script ends doesn't keep its session: what the
+/// script left running goes at once, however many files are read. Each is
+/// asked for again of the next session. A change that was being made may have
+/// been, so its caller is told that instead.
 #[test]
-fn a_file_asked_for_beside_a_script_is_answered() {
+fn a_file_asked_for_as_a_script_ends_does_not_keep_its_session() {
     let (rig, mut kept) = new_rig(limits());
     let (_script_broker, script) = ask_script(&rig.door, "s-1");
-    std::thread::scope(|scope| {
+    let asked = std::thread::scope(|scope| {
         let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
         let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
         say_ready(&rig.room);
         starts(&rig.room, "s-1");
-        let (_page_broker, page) = ask_page(&rig.door, "/workspace/a", 1, 9);
-        let (nonce, _) = page_asked(&rig.room);
+        let (page_broker, page) = ask_page(&rig.door, "/workspace/a", 1, 9);
+        let _ = page_asked(&rig.room);
+        let (next_broker, next) = ask_page(&rig.door, "/workspace/b", 1, 9);
         ends(&rig.room, "s-1", Ended::Exited(0), b"");
         let _ = answered(&script);
-        let page_said = Say::Page {
-            nonce,
-            page: page_of(b"a\n"),
-        };
-        says(&rig.room, &page_said);
-        assert_eq!(wait(&page), Ok(page_of(b"a\n")));
+        let from = Instant::now();
+        while !held.is_finished() && from.elapsed() < LONG {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let over = held.is_finished();
         seen_out(held, &rig.room);
+        assert!(over, "a file that's read keeps the script's session");
+        [(page_broker, page), (next_broker, next)]
     });
+    kept.finish(Ok(()), |_| unreachable!());
+    for (_broker, asked) in asked {
+        assert_eq!(asked.recv(), Err(mpsc::RecvError), "it's told it failed");
+    }
+}
+
+/// What a session that ended with its script owes: a change it was making is
+/// told as one that may have been made, one it never began is asked for
+/// again, and if no session can come after it, each hears why.
+#[test]
+fn a_change_asked_for_as_a_script_ends_is_told_or_asked_again() {
+    for (name, down, told) in [
+        ("asked again", true, Err(mpsc::RecvError)),
+        ("refused", false, Ok(Err(String::from("stuck")))),
+    ] {
+        let (_rig, mut kept) = new_rig(limits());
+        let (making, made) = mpsc::channel();
+        let (never, begun) = mpsc::channel();
+        let (_broker, requester) = UnixStream::pair().unwrap();
+        kept.changing = Some((making, Expect::Edit { all: false }));
+        kept.changers.push_back(Changer {
+            change: Change::Write {
+                path: String::from("/workspace/a"),
+                bytes: Vec::new(),
+                replace: false,
+            },
+            requester,
+            reply: never,
+        });
+        kept.leave_files(ALONE_OVER);
+        if down {
+            kept.finish(Ok(()), |_| unreachable!());
+            let answer = made.recv().unwrap();
+            let unheard = answer.is_err_and(|why| why.ends_with(UNHEARD));
+            assert!(unheard, "{name}: a change that may be made is told as not");
+        } else {
+            for owed in std::mem::take(&mut kept.owed) {
+                owed.refuse("stuck");
+            }
+        }
+        assert_eq!(begun.recv(), told, "{name}");
+    }
 }
 
 /// A session that is in use goes on, and the script is told; it starts
@@ -5811,8 +5874,28 @@ fn a_script_reaches_a_session_whole() {
     assert_eq!(
         sessions.script(&job("s-1"), b"print(1)\n", &requester),
         Err(String::from(
-            "session 1 given s-1 of 9 bytes, for python3 -I -B /workspace/skills/.approved/script.py"
+            "session 1 given s-1 of 9 bytes, for python3 -I -B -u /workspace/skills/.approved/script.py"
         ))
     );
     assert_eq!(started.load(Atomic::SeqCst), 1);
+}
+
+/// Whoever asks, a script that Python would read as something else than it
+/// shows starts no session.
+#[test]
+fn a_script_that_is_not_what_it_shows_starts_no_session() {
+    let (sessions, started, _ended) = stand_ins();
+    let (_broker, requester) = UnixStream::pair().unwrap();
+    for (name, script) in [
+        ("another encoding", "# coding: utf-7\n# +AAo-print(1)\n"),
+        ("another line end", "# one\rprint(1)\n"),
+        ("nothing", ""),
+    ] {
+        let refused = sessions.script(&job("s-1"), script.as_bytes(), &requester);
+        assert!(
+            refused.is_err_and(|why| why.starts_with("nothing ran: ")),
+            "{name}"
+        );
+    }
+    assert_eq!(started.load(Atomic::SeqCst), 0, "a session was started");
 }

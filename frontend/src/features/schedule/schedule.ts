@@ -191,10 +191,12 @@ export function createJob(ctx: AppContext, id?: string, editing?: Extract<Schedu
     const render = (): void => {
         const repeats = (): boolean => kind === 'time' ? repeat !== 'once' : recurring;
         const approvalLabel = (): string => saving ? 'Saving…' : repeats() ? (existing ? 'Save and approve this recurrence' : 'Create and approve this recurrence') : (existing ? 'Save one run only' : 'Create one run only');
+        // What a script does was settled when it was approved: only its name can change here.
+        const what = editing?.isScript === true ? 'Name' : 'What should happen?';
         const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), draft.title.includes('\n')
             // A line of its own can't keep the lines of a longer task.
-            ? textareaField('What should happen?', 'title', draft.title, 4, true, true)
-            : field('What should happen?', 'title', draft.title, { required: true, autofocus: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
+            ? textareaField(what, 'title', draft.title, 4, true, true)
+            : field(what, 'title', draft.title, { required: true, autofocus: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
         const approval = h('button', { class: 'button primary', type: 'submit' }, approvalLabel());
         if (kind === 'time') {
             const repeatField = selectField('Repeat', 'repeat', REPEATS, repeat);

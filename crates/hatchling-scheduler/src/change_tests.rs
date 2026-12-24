@@ -523,18 +523,44 @@ fn what_the_owner_did_not_write_is_not_changeable() {
     }
 }
 
+/// A stopped script has no run to come: its time changes whatever it was,
+/// paused or not, none is said to be on its way, and it's still stopped.
+#[test]
+fn a_stopped_script_is_owed_no_run() {
+    for (name, failures, restored) in [("failed", 3, false), ("restored", 0, true)] {
+        let mut stored = hourly();
+        stored.script = Some(ScheduledScript {
+            failures,
+            restored,
+            ..ScheduledScript::default()
+        });
+        let to = |to: &mut SchedulePlan| to.when = cron("30 * * * *");
+        for paused in [Pause::Off, Pause::On] {
+            let (changed, owed) = edited(&stored, paused, HOUR + 60, to).unwrap().unwrap();
+            assert!(!owed, "{name}: a run is said to come");
+            assert_eq!(changed.next_due, HOUR + 1_800, "{name}");
+            assert_eq!(changed.due(), None, "{name}: it's started");
+        }
+    }
+    // One that isn't stopped still has its run.
+    let mut stored = hourly();
+    stored.script = Some(ScheduledScript::default());
+    let to = |to: &mut SchedulePlan| to.when = cron("30 * * * *");
+    let (_, owed) = edited(&stored, Pause::Off, HOUR + 60, to).unwrap().unwrap();
+    assert!(owed, "a run that's due is forgotten");
+}
+
 /// A script's schedule keeps its place, whatever the owner holds; its time
 /// and its name may change, and what it runs stays (WO-079).
 #[test]
 fn a_scripts_schedule_keeps_its_place() {
     let mut stored = hourly();
-    stored.script = Some(crate::ScheduledScript {
+    stored.script = Some(ScheduledScript {
         path: String::from("/workspace/rain.py"),
         sha256: String::from("abc"),
         bytes: 3,
         limit_secs: 120,
-        failures: 0,
-        last: None,
+        ..ScheduledScript::default()
     });
     let no = Err(ScheduleChange::Refused {
         reason: ScheduleRefusal::ChannelNotGranted,

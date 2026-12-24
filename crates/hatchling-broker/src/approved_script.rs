@@ -3,9 +3,20 @@
 //!
 //! The broker takes the file out of the agent's computer once. That one copy
 //! is checked here, shown on the card, hashed, sealed with the schedule on a
-//! yes, and run. A character that isn't seen, or that puts what's around it
-//! in another order, makes no card: the owner would approve something other
-//! than what they read.
+//! yes, and run.
+//!
+//! What the owner reads has to be what Python runs, so nothing that comes
+//! between the two makes a card:
+//! - A character that isn't seen, that ends a line for Python and not on the
+//!   card, or that puts what's around it in another order.
+//! - A line that names another encoding ([`other_encoding`]): Python would
+//!   read the file by that, and find code in what's shown as a comment.
+//! - Letters dressed as others ([`stand_in`], [`two_alphabets`]): Python takes
+//!   a wide `a` for an `a`, and a Cyrillic one for another name.
+//!
+//! A word all in an alphabet with letters like these is somebody's language,
+//! so it's allowed, and the card says on which lines there are any
+//! ([`ProposedScript::look_alikes`]).
 
 use hatchling_artifact::request::sha256_hex;
 use hatchling_sys::room_skills::APPROVED_BYTES;
@@ -41,11 +52,8 @@ impl ProposedScript {
             return Err(format!("{WANTED}, and this one is empty"));
         }
         for (line, number) in text.split('\n').zip(1_u32..) {
-            if let Some(c) = line.chars().find(|c| unshown(*c)) {
-                return Err(format!(
-                    "{WANTED}, and line {number} has a character the owner wouldn't see, U+{:04X}: take it out, or write it as an escape",
-                    u32::from(c)
-                ));
+            if let Some(why) = unfit(line, number) {
+                return Err(format!("{WANTED}, and line {number} {why}"));
             }
         }
         Ok(Self {
@@ -84,15 +92,144 @@ impl ProposedScript {
     pub fn lines(&self) -> usize {
         self.text.lines().count()
     }
+
+    /// The lines that have a letter of an alphabet whose letters can be
+    /// taken for Latin ones, by their numbers on the card.
+    #[must_use]
+    pub fn look_alikes(&self) -> Vec<usize> {
+        let of = |(line, number): (&str, usize)| line.chars().any(look_alike).then_some(number);
+        self.text.split('\n').zip(1..).filter_map(of).collect()
+    }
+}
+
+/// Why `line`, a script's line `number`, can't be shown to its owner as what
+/// it is to Python, if it can't.
+fn unfit(line: &str, number: u32) -> Option<String> {
+    if let Some(c) = line.chars().find(|c| unshown(*c)) {
+        return Some(format!(
+            "has a character the owner wouldn't see, U+{:04X}: take it out, or write it as an escape",
+            u32::from(c)
+        ));
+    }
+    if let Some(c) = line.chars().find(|c| stand_in(*c)) {
+        return Some(format!(
+            "has U+{:04X}, which Python takes for a plain letter or digit: write that, or write it as an escape",
+            u32::from(c)
+        ));
+    }
+    if two_alphabets(line) {
+        return Some(String::from(
+            "has a word with letters of two alphabets that look alike: write each word in one",
+        ));
+    }
+    if number <= 2 && other_encoding(line) {
+        return Some(String::from(
+            "names an encoding that isn't utf-8, which Python would read the file by: take that out",
+        ));
+    }
+    None
 }
 
 /// Whether `c`, in a line of a script, isn't shown as itself: a control
-/// character but the tab, a separator of lines that isn't the end of one, or
-/// one that's drawn as nothing or turns the reading direction.
-fn unshown(c: char) -> bool {
+/// character but the tab, what separates lines or words without being a new
+/// line or a blank, one that's drawn as nothing or turns the reading
+/// direction, or one that no font has to draw.
+pub(crate) fn unshown(c: char) -> bool {
     (c.is_control() && c != '\t')
-        || matches!(c, '\u{2028}' | '\u{2029}')
+        || (c.is_whitespace() && !matches!(c, ' ' | '\t'))
+        || c == '\u{2800}'
+        || matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{FFFE}'..='\u{FFFF}' | '\u{F0000}'..)
         || hatchling_memory::recall_index::hidden(c)
+}
+
+/// Whether `c` is another form of a plain letter or digit, which Python takes
+/// for that one in a name: a wide one, a raised one, a mathematical one, a
+/// ligature. They're each character that may be in a name and that NFKC, the
+/// form Python compares names in, makes a plain one, by Python 3.13's tables.
+const fn stand_in(c: char) -> bool {
+    matches!(
+        c,
+        '\u{AA}'
+            | '\u{BA}'
+            | '\u{132}'..='\u{133}'
+            | '\u{17F}'
+            | '\u{1C7}'..='\u{1CC}'
+            | '\u{1F1}'..='\u{1F3}'
+            | '\u{2B0}'..='\u{2B8}'
+            | '\u{2E0}'..='\u{2E4}'
+            | '\u{1D2C}'..='\u{1D6A}'
+            | '\u{1D9B}'..='\u{1DBF}'
+            | '\u{2071}'
+            | '\u{207F}'
+            | '\u{2090}'..='\u{209C}'
+            | '\u{2102}'
+            | '\u{210A}'..='\u{2113}'
+            | '\u{2115}'
+            | '\u{2119}'..='\u{211D}'
+            | '\u{2124}'
+            | '\u{2128}'
+            | '\u{212A}'..='\u{212D}'
+            | '\u{212F}'..='\u{2134}'
+            | '\u{2139}'
+            | '\u{2145}'..='\u{2149}'
+            | '\u{2160}'..='\u{217F}'
+            | '\u{2C7C}'..='\u{2C7D}'
+            | '\u{A7F2}'..='\u{A7F4}'
+            | '\u{FB00}'..='\u{FB06}'
+            | '\u{FE33}'..='\u{FE34}'
+            | '\u{FE4D}'..='\u{FE4F}'
+            | '\u{FF10}'..='\u{FF19}'
+            | '\u{FF21}'..='\u{FF3A}'
+            | '\u{FF3F}'
+            | '\u{FF41}'..='\u{FF5A}'
+            | '\u{107A5}'
+            | '\u{1D400}'..='\u{1D7FF}'
+            | '\u{1FBF0}'..='\u{1FBF9}'
+    )
+}
+
+/// Whether `c` is of an alphabet with letters that are drawn as Latin ones
+/// are: Greek and Coptic, Cyrillic, Armenian, Cherokee, Lisu.
+const fn look_alike(c: char) -> bool {
+    matches!(
+        c,
+        '\u{370}'..='\u{58F}'
+            | '\u{13A0}'..='\u{13FF}'
+            | '\u{1C80}'..='\u{1C8F}'
+            | '\u{1F00}'..='\u{1FFF}'
+            | '\u{2C80}'..='\u{2CFF}'
+            | '\u{2DE0}'..='\u{2DFF}'
+            | '\u{A4D0}'..='\u{A4FF}'
+            | '\u{A640}'..='\u{A69F}'
+            | '\u{AB70}'..='\u{ABBF}'
+    )
+}
+
+/// Whether `line` has a word with plain letters and look-alikes in it.
+fn two_alphabets(line: &str) -> bool {
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| word.contains(look_alike) && word.contains(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// Whether `line`, a script's first or second, names an encoding to Python
+/// that isn't exactly `utf-8`, by Python's own rule (PEP 263):
+/// `^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)`. Each name in the line has
+/// to be, whichever of them Python would take, and a second line is held to
+/// it whatever the first one is.
+fn other_encoding(line: &str) -> bool {
+    let blank = [' ', '\t', '\u{c}'];
+    if !line.trim_start_matches(blank).starts_with('#') {
+        return false;
+    }
+    line.split("coding").skip(1).any(|after| {
+        let Some(named) = after.strip_prefix([':', '=']) else {
+            return false;
+        };
+        let named = named.trim_start_matches([' ', '\t']);
+        let of_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        let name = named.split(|c| !of_a_name(c)).next().unwrap_or_default();
+        !name.is_empty() && name != "utf-8"
+    })
 }
 
 #[cfg(test)]
@@ -131,6 +268,10 @@ mod tests {
         for (name, hidden) in [
             ("null", '\0'),
             ("escape", '\u{1b}'),
+            ("vertical tab", '\u{b}'),
+            ("form feed", '\u{c}'),
+            ("end of file", '\u{1a}'),
+            ("record separator", '\u{1e}'),
             ("carriage return", '\r'),
             ("next line", '\u{85}'),
             ("line separator", '\u{2028}'),
@@ -146,6 +287,78 @@ mod tests {
             assert!(refused.contains("line 2 has a character"), "{name}");
             assert!(!refused.contains(hidden), "{name}");
         }
+    }
+
+    /// A file that Python would read by another encoding than the card shows
+    /// it in makes no card: each of these ran what its text has in a comment,
+    /// or could, in a real Python 3.13 (`HIDDEN` is code to it).
+    #[test]
+    fn a_script_that_names_another_encoding_is_refused() {
+        let hidden = "\n# Totals the week. +AAo-print(\"HIDDEN\")\n";
+        for (name, first) in [
+            ("utf-7", "# coding: utf-7"),
+            ("as an editor writes it", "# vim: set fileencoding=utf-7 :"),
+            ("in capitals", "# coding=UTF7"),
+            (
+                "on the second line",
+                "#!/usr/bin/env python3\n# -*- coding: utf-7 -*-",
+            ),
+            ("after an empty line", "\n# coding:utf-7"),
+            ("after code", "x = 1\n# coding: utf-7"),
+            ("after blanks", " \t# coding:\t utf-7"),
+            ("after utf-8", "# coding: utf-8 coding: utf-7"),
+            ("after no name", "# coding:\u{e9} coding: utf-7"),
+            ("escapes", "# coding: unicode_escape"),
+            ("raw escapes", "# coding: raw_unicode_escape"),
+            ("latin", "# coding: latin-1"),
+            ("nearly utf-8", "# coding: utf-8-sig"),
+            ("another spelling", "# coding: utf_8"),
+        ] {
+            let refused = read(&format!("{first}{hidden}")).unwrap_err();
+            assert!(refused.contains("names an encoding"), "{name}");
+        }
+        // A form feed is refused before this, and Python takes it for a blank.
+        assert!(
+            other_encoding("\u{c}# coding: utf-7"),
+            "a form feed before the comment"
+        );
+        for (name, fine) in [
+            ("utf-8", "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n"),
+            ("the third line", "#\n#\n# coding: utf-7\n"),
+            ("no name", "# What this coding:\n# coding :utf-7\n"),
+            ("in code", "import os\nopen('a', encoding=latin)\n"),
+        ] {
+            assert!(read(&format!("{fine}print(1)\n")).is_ok(), "{name}");
+        }
+    }
+
+    /// Letters that Python takes for others, or that make another name of
+    /// what looks the same, make no card. A word in one alphabet does, and
+    /// the lines with one that has look-alikes are said.
+    #[test]
+    fn a_script_with_letters_dressed_as_others_is_refused() {
+        for (name, dressed, why) in [
+            ("wide", "\u{ff50}rint(1)", "plain letter"),
+            ("mathematical", "\u{1d531} = 1", "plain letter"),
+            ("raised", "\u{2b0} = 1", "plain letter"),
+            ("a long s", "import o\u{17f}", "plain letter"),
+            ("a wide digit", "a\u{ff11} = 1", "plain letter"),
+            ("a ligature", "\u{fb01}le = 1", "plain letter"),
+            ("one Cyrillic letter", "t\u{43e}tal = 1", "two alphabets"),
+            ("one Greek letter", "\u{3bf}s = 1", "two alphabets"),
+            ("a no-break blank", "x = 'a\u{a0}b'", "wouldn't see"),
+            ("a wide blank", "x = 'a\u{3000}b'", "wouldn't see"),
+            ("an empty braille cell", "x = '\u{2800}'", "wouldn't see"),
+            ("a filler", "\u{3164} = 1", "wouldn't see"),
+            ("a letter of nobody's", "x = '\u{e000}'", "wouldn't see"),
+        ] {
+            let refused = read(&format!("import os\n{dressed}\n")).unwrap_err();
+            assert!(refused.contains("line 2 has"), "{name}");
+            assert!(refused.contains(why), "{name}");
+        }
+        let words = "print('\u{fc}ber 20\u{2103}, \u{2116} 5')\nx = '\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}'\nprint('Python\u{5b9f}\u{884c}\u{ff01}')\n";
+        assert_eq!(read(words).unwrap().look_alikes(), [2]);
+        assert!(read("print(1)\n").unwrap().look_alikes().is_empty());
     }
 
     /// Bytes that are no text, and a file with nothing in it, make no card.

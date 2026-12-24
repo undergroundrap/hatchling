@@ -493,26 +493,38 @@ and no model is asked, before or after.
 
 - **One copy.** In a chat, the agent may name one file under `/workspace`
   in the schedule it proposes: UTF-8, at most 16 KiB, no arguments. The
-  broker reads it once. A copy with a control character (a carriage return
-  too), an invisible character or one that turns the reading direction is
-  refused, so what the card shows is what's there. That copy is shown,
-  hashed, sealed with the schedule on a yes, and run. Its hash is checked
-  before every run: one that's missing, changed or another schedule's
-  starts nothing.
+  broker reads it once. What the card shows has to be what Python runs, so
+  a copy is refused that has a control character (a carriage return too),
+  an invisible one or one that turns the reading direction, a first or
+  second line that names an encoding other than `utf-8`, another form of a
+  plain letter that Python takes for that letter, or a word that mixes
+  alphabets. A whole word of look-alike letters is allowed, and the card
+  names its line. That copy is shown, hashed, sealed with the schedule on
+  a yes, and run. Its record is read and its hash checked right before
+  every try, and the spawner holds it to the card's rule once more: one
+  that's missing, changed, removed or another schedule's starts nothing.
+- **One script of a file.** A yes for a file that has one on the schedule
+  replaces it in the same write, as the card says. Removing or replacing a
+  script ends it if it's running.
+- **A restore stops every script.** The backup may hold one the owner has
+  removed since. So each comes back stopped, before the restored store is
+  put in place, until the owner runs it again.
 - **What the yes binds:** the bytes, the file's name, the command, the
   limit of two minutes, the time, and one grant, to post in the owner's
   chat. None of them can be changed later but the time.
 - **Alone.** A due script waits while a chat's run is going. Then the
   Room's session is ended, a new one starts with the script as its only
-  job, and that one is ended after. So no process a chat left meddles
-  with it, and none of its own is left for a chat. A chat's command waits
+  job, and that one is ended as the script ends, whatever files are being
+  read then. So no process a chat left meddles with it, and none of its
+  own is left for a chat. A chat's command waits
   meanwhile, and its agent is told why. A script that can't have the
   computer within an hour isn't run that time, which counts as no failure.
 - **Where it runs from.** The spawner writes the copy in the folder the
   Room mounts read-only, under `.approved`, a name no skill can have, and
-  makes the command itself. The broker names neither. Python runs it in
-  isolated mode, so neither the workspace nor the script's own folder is
-  searched for modules.
+  makes the command itself. The broker names neither. It takes the copy out
+  when the Room is down, or, if it was killed before it could, before the
+  next Room starts. Python runs it in isolated mode, so neither the
+  workspace nor the script's own folder is searched for modules.
 - **What it printed** goes through the output gate and into the owner's
   chat, at most 8 KiB, as plain text under a line of the broker's. No
   model is given it: it isn't in the conversation later runs are given.

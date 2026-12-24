@@ -12,7 +12,7 @@ import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import { siteShown } from '../../session/site.js';
 import type { LiveClient } from './client.js';
 import { Reading } from './reading.js';
-import { endWords, failuresWords, NOT_SHOWN } from './scripts.js';
+import { endWords, failuresWords, NOT_SHOWN, STOPS_AFTER } from './scripts.js';
 import { count } from './text.js';
 import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
@@ -275,7 +275,11 @@ function lastRan(summary: ScheduleSummary): string {
     const failures = failuresWords(script.failures ?? 0);
     return `${localTime(script.last.at)} · ${endWords(script.last)}${failures === '' ? '' : ` · ${failures}`}`;
 }
-/** Whether `summary` waits for the owner: held, or a script that failed too often. */
+/** Why a script is stopped, by its `failures` in a row: with too few of them to stop it, it came back from a backup. */
+const stoppedDetail = (failures: number): string => failures < STOPS_AFTER
+    ? 'It came back from a backup, and you may have removed it since, so it’s stopped. If you don’t want it, remove it.'
+    : `Its script failed ${count(failures, 'time', 'times')} in a row, so it’s stopped. Your chat has what each run said.`;
+/** Whether `summary` waits for the owner: held, or a script that’s stopped. */
 const waitsForOwner = (summary: ScheduleSummary): boolean => Boolean(summary.held) || summary.script?.stopped === true;
 /** A listed schedule as the app's card shows it. */
 export function jobOf(summary: ScheduleSummary): ScheduledJob {
@@ -485,7 +489,7 @@ export class LiveSchedules implements AttentionPort {
         const held = this.#summaries.flatMap(summary => summary.held
             ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${takenOut(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
             : summary.script?.stopped === true
-                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `Its script failed ${count(summary.script.failures ?? 0, 'time', 'times')} in a row, so it’s stopped. Your chat has what each run said. Run again runs it now, and then at its times.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
+                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `${stoppedDetail(summary.script.failures ?? 0)} Run again runs it now, and then at its times.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
                 : []);
         const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title, this.#unlisted(hook)), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));

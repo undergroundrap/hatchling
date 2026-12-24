@@ -14,7 +14,7 @@ use hatchling_core::{ScheduleGrant, ScheduleRefusal, ScheduleSpec};
 use jiff::Timestamp;
 
 use crate::dispatcher::Pause;
-use crate::schedule::{Creator, OccurrenceState, Schedule, Timing, check_task};
+use crate::schedule::{Creator, OccurrenceState, Schedule, ScheduledScript, Timing, check_task};
 
 /// What a change is decided by, beside the record.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +59,10 @@ pub fn change(
         return Err(ScheduleChange::Stale);
     }
     let retimed = stored.when != to.when;
-    let due = stored.ledger.retried || stored.next_due <= now.at.as_second();
+    // A script that's stopped has no run to come: a new time starts nothing
+    // before its owner does (WO-079).
+    let stopped = stored.script.as_ref().is_some_and(ScheduledScript::stopped);
+    let due = !stopped && (stored.ledger.retried || stored.next_due <= now.at.as_second());
     // One time changed for another moves its one run, which starts nothing:
     // paused too, and there a resume would count that run as missed and let
     // the schedule go.

@@ -179,6 +179,12 @@ test('a task of several lines keeps its lines', () => {
     assert.equal(control('title').value, 'Check the disks\nthen the backups');
     assert.equal(edit(app()).control('title').tagName, 'input');
 });
+test('of a script’s schedule only the name can change, so that’s what the field is called (WO-079)', () => {
+    const labels = editing => findAll(edit(app({ editing })).ref.content, element => element.tagName === 'label').map(text);
+    assert.ok(labels({ ...FORM, isScript: true }).includes('Name'));
+    assert.ok(!labels({ ...FORM, isScript: true }).some(label => label.startsWith('What should happen')));
+    assert.ok(labels({ ...FORM, isScript: false }).includes('What should happen?'));
+});
 test('one not changed, or not known to be, keeps the form and what was typed, and is asked again with it', async () => {
     const ctx = app({ edited: { ok: false, message: 'A run of it is going now.' } });
     const { ref, control, type, save } = edit(ctx);

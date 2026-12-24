@@ -2695,7 +2695,7 @@ mod tests {
                 outcome: ScheduleResult::Listed { schedules, .. },
             } = listed
             else {
-                unreachable!("not listed: {listed:?}");
+                unreachable!("the schedules aren't listed");
             };
             let grants = schedules.into_iter().map(|shown| shown.grants);
             grants.collect::<Vec<_>>()

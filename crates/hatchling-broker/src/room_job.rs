@@ -72,9 +72,11 @@ impl RoomRun {
 ///
 /// It reads the copy the spawner lays where the Room can only read it.
 /// Python runs it isolated (`-I`), so neither the script's folder nor the
-/// workspace is looked in for a module, and leaves no compiled files
-/// behind (`-B`). It starts in the workspace, with no input and no
-/// arguments, for at most [`JOB_DEFAULT_SECS`].
+/// workspace is looked in for a module, and leaves no compiled files behind
+/// (`-B`). What it prints is had as it prints it (`-u`), so one that is
+/// stopped at its limit keeps what it said until then. It starts in the
+/// workspace, with no input and no arguments, for at most
+/// [`JOB_DEFAULT_SECS`].
 #[must_use]
 pub(crate) fn approved_run(job: JobId) -> RoomRun {
     RoomRun::new(job, approved_command())
@@ -84,7 +86,7 @@ pub(crate) fn approved_run(job: JobId) -> RoomRun {
 /// yes to be bound to.
 #[must_use]
 pub(crate) fn approved_command() -> Vec<String> {
-    ["python3", "-I", "-B", APPROVED_PATH]
+    ["python3", "-I", "-B", "-u", APPROVED_PATH]
         .map(String::from)
         .to_vec()
 }

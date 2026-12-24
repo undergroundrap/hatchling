@@ -10449,7 +10449,7 @@
           "type": "object"
         },
         {
-          "description": "A scheduled run finished.",
+          "description": "A scheduled run finished. A script's (WO-079) may have failed, or not\nhave run: its `script_ran` event says how it went, and so does\n`last` in its schedule's listing.",
           "properties": {
             "outcome": {
               "const": "completed",
@@ -11559,7 +11559,7 @@
           "type": "string"
         },
         "stopped": {
-          "description": "Whether that was so often that it's stopped: it isn't due again until\nthe owner runs it again, with `Retry`.",
+          "description": "Whether it's stopped: it isn't due again until the owner runs it\nagain, with `Retry`. Three failures in a row stop it. With fewer, it\ncame back from a backup, and they may have removed it since.",
           "type": "boolean"
         }
       },

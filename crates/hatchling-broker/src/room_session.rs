@@ -855,10 +855,11 @@ struct Lister {
 enum Owed {
     /// How a job came out, or why it isn't known.
     Job(Sender<JobReply>, JobReply),
-    /// Nothing: a job the supervisor was never given is asked for again,
-    /// of the next session, by whoever finds this let go
-    /// ([`Sessions::ask_or_start`]).
-    Again(Sender<JobReply>),
+    /// Nothing: what the supervisor was never given, or could be asked twice
+    /// for, is asked for again of the next session, by whoever finds this let
+    /// go ([`Sessions::ask_or_start`]). Within is whom to tell if there's to
+    /// be no next one.
+    Again(Box<Self>),
     /// Why there is no page.
     Page(Sender<PageReply>, String),
     /// Why nothing was searched.
@@ -878,7 +879,7 @@ impl Owed {
             Self::Job(reply, answer) => {
                 let _ = reply.send(answer);
             }
-            Self::Again(reply) => drop(reply),
+            Self::Again(owed) => drop(owed),
             Self::Page(reply, reason) => {
                 let _ = reply.send(Err(reason));
             }
@@ -900,9 +901,10 @@ impl Owed {
     /// Says instead that nothing can be answered, and why.
     fn refuse(self, reason: &str) {
         match self {
-            Self::Job(reply, _) | Self::Again(reply) => {
+            Self::Job(reply, _) => {
                 let _ = reply.send(Err(reason.to_owned()));
             }
+            Self::Again(owed) => owed.refuse(reason),
             Self::Page(reply, _) => {
                 let _ = reply.send(Err(reason.to_owned()));
             }
@@ -1477,7 +1479,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             let _ = reply.send(Err(String::from(IN_USE)));
             return Ok(());
         }
-        self.owed.push(Owed::Again(reply.clone()));
+        let whom = Owed::Job(reply.clone(), Err(String::from(MAKING_WAY)));
+        self.owed.push(Owed::Again(Box::new(whom)));
         Err(String::from(MAKING_WAY))
     }
 
@@ -1516,16 +1519,84 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     }
 
     /// `Err` once the script this session is for is over, or was never
-    /// started, and nothing is being asked about the Room's files: what it
-    /// left running ends with the session.
+    /// started: what it left running ends with the session. It waits for
+    /// nothing else. A steady reader of the Room's files would keep those
+    /// processes alive; it's asked again of the next session.
     fn alone_over(&self) -> Result<(), String> {
-        let over = self.alone.as_ref().is_some_and(|alone| {
-            !self.flights.contains_key(&alone.job) && !self.files_wanted() && self.asked.is_none()
-        });
+        let over = self
+            .alone
+            .as_ref()
+            .is_some_and(|alone| !self.flights.contains_key(&alone.job));
         if over {
             return Err(String::from(ALONE_OVER));
         }
         Ok(())
+    }
+
+    /// Owes whoever asked about the Room's files their answer, as the session
+    /// ended for `reason`.
+    ///
+    /// The end of a script's own session is no fault of theirs, nor of the
+    /// Room's: what was only to be looked at is asked for again of the next
+    /// one, and so is a change the supervisor was never given.
+    fn leave_files(&mut self, reason: &str) {
+        let why = || reason.to_owned();
+        // A page that wasn't handed back isn't going to be.
+        let unread = self.readers.drain(..).map(|reader| reader.reply);
+        let mut left: Vec<Owed> = self
+            .reading
+            .take()
+            .into_iter()
+            .chain(unread)
+            .map(|reply| Owed::Page(reply, why()))
+            .collect();
+        // Nor is a search that wasn't answered.
+        let unsought = self.seekers.drain(..).map(|seeker| seeker.reply);
+        left.extend(
+            self.seeking
+                .take()
+                .into_iter()
+                .chain(unsought)
+                .map(|reply| Owed::Search(reply, why())),
+        );
+        left.extend(
+            self.changers
+                .drain(..)
+                .map(|changer| Owed::Change(changer.reply, why())),
+        );
+        // Nor is a piece of a file that wasn't handed back.
+        let untaken = self.takers.drain(..).map(|taker| taker.reply);
+        let taking = self.taking.take().map(|(reply, _)| reply);
+        left.extend(
+            taking
+                .into_iter()
+                .chain(untaken)
+                .map(|reply| Owed::Take(reply, why())),
+        );
+        // Nor is a page of a folder.
+        let unlisted = self.listers.drain(..).map(|lister| lister.reply);
+        let listing = self.listing.take().map(|(reply, _)| reply);
+        left.extend(
+            listing
+                .into_iter()
+                .chain(unlisted)
+                .map(|reply| Owed::List(reply, why())),
+        );
+        let again = reason == ALONE_OVER;
+        self.owed.extend(left.into_iter().map(|owed| {
+            if again {
+                Owed::Again(Box::new(owed))
+            } else {
+                owed
+            }
+        }));
+        // A change the supervisor was given and didn't answer may have
+        // been made, and nobody heard: its caller is told that. One it
+        // was never given wasn't made.
+        if let Some((reply, _)) = self.changing.take() {
+            self.owed
+                .push(Owed::Change(reply, format!("{reason}{UNHEARD}")));
+        }
     }
 
     /// What the caller of `job` is told, which got no place for `why`.
@@ -2624,6 +2695,11 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
         if asked && !self.wanted() {
             return Err(String::from(REQUESTER_GONE));
         }
+        // The copy of a script whose spawner went before it could take it
+        // out. No other Room is to see it.
+        if let Err(reason) = (self.inbox)(&InboxOp::ApprovedRemove) {
+            tracing::warn!(%reason, "a scheduled script's copy may be on the Room's disk");
+        }
         Ok(())
     }
 
@@ -2654,7 +2730,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
             // for again there, in the wait it has left: it can't run twice.
             let goes_on = reason == CAPPED || reason == ALONE_OVER;
             if goes_on && waiter.started && ungiven.contains(&waiter.job) {
-                self.owed.push(Owed::Again(waiter.reply));
+                let whom = Owed::Job(waiter.reply, Err(reason.clone()));
+                self.owed.push(Owed::Again(Box::new(whom)));
                 continue;
             }
             let answer = self.over(&waiter.job).map_or_else(
@@ -2663,38 +2740,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
             );
             self.owed.push(Owed::Job(waiter.reply, answer));
         }
-        // A page that wasn't handed back isn't going to be.
-        let unread = self.readers.drain(..).map(|reader| reader.reply);
-        for reply in self.reading.take().into_iter().chain(unread) {
-            self.owed.push(Owed::Page(reply, reason.clone()));
-        }
-        // Nor is a search that wasn't answered.
-        let unsought = self.seekers.drain(..).map(|seeker| seeker.reply);
-        for reply in self.seeking.take().into_iter().chain(unsought) {
-            self.owed.push(Owed::Search(reply, reason.clone()));
-        }
-        // A change the supervisor was given and didn't answer may have
-        // been made, and nobody heard: its caller is told that. One it
-        // was never given wasn't made.
-        if let Some((reply, _)) = self.changing.take() {
-            self.owed
-                .push(Owed::Change(reply, format!("{reason}{UNHEARD}")));
-        }
-        for changer in self.changers.drain(..) {
-            self.owed.push(Owed::Change(changer.reply, reason.clone()));
-        }
-        // Nor is a piece of a file that wasn't handed back.
-        let untaken = self.takers.drain(..).map(|taker| taker.reply);
-        let taking = self.taking.take().map(|(reply, _)| reply);
-        for reply in taking.into_iter().chain(untaken) {
-            self.owed.push(Owed::Take(reply, reason.clone()));
-        }
-        // Nor is a page of a folder.
-        let unlisted = self.listers.drain(..).map(|lister| lister.reply);
-        let listing = self.listing.take().map(|(reply, _)| reply);
-        for reply in listing.into_iter().chain(unlisted) {
-            self.owed.push(Owed::List(reply, reason.clone()));
-        }
+        self.leave_files(&reason);
     }
 
     fn settle(&mut self, down: &mut dyn FnMut() -> Result<(), String>) {
@@ -2863,6 +2909,10 @@ impl Sessions {
     /// session is ended first. With one in use nothing is started, and the
     /// caller at `requester` is told so ([`IN_USE`]).
     pub(crate) fn script(&self, job: &JobId, script: &[u8], requester: &UnixStream) -> JobReply {
+        // The broker has looked at it before each run too. This is the last
+        // that does before it's in a Room.
+        crate::approved_script::ProposedScript::read("", script.to_vec())
+            .map_err(|why| format!("nothing ran: {why}"))?;
         let run = crate::room_job::approved_run(job.clone());
         let checked = crate::room_job::check(&run)?;
         let until = Instant::now() + checked.wait;

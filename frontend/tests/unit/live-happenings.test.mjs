@@ -49,6 +49,41 @@ test('scheduled runs: by the schedule’s name, where its result went, and none 
     const [failed] = live.items();
     assert.deepEqual([failed.title, failed.detail, failed.kind, failed.at, failed.opens], ['Scheduled work didn’t finish', 'Do feed', 'unfinished', at(22), { page: 'schedule', item: '' }]);
 });
+test('a script’s run says how it went, not that work ran, and leads to the chat only when there’s something new there (WO-079)', () => {
+    const script = { path: '/workspace/rain.py', sha256: 'ab', bytes: 9, limit_secs: 120 };
+    const { from, live, ran } = stand({ summaries: [{ ...summary('s', 'local', 'Rain check'), script }, summary('a')] });
+    let seq = 0;
+    const went = (hour, end, printed = 0, more = {}) => { live.activity(act('script_ran', { event_id: `s-${++seq}`, ts: at(hour), schedule_id: 's', sha256: 'ab', ran: { at: 1790000000, end, ran_ms: 5, printed }, ...more })); };
+    went(1, { how: 'done' }, 40);
+    ran('completed', 's', at(1));
+    const [first, ...others] = live.items();
+    assert.deepEqual([others.length, first.title, first.detail, first.kind, first.opens], [0, 'A script ran', 'Rain check · Ran and printed 40 bytes', 'ran', { page: 'chat', item: '' }]);
+    // One that printed nothing and ended well said nothing in the chat.
+    went(2, { how: 'done' });
+    went(3, { how: 'exited', code: 2 });
+    went(4, { how: 'lost' });
+    went(5, { how: 'busy' });
+    went(6, { how: 'not-started' });
+    ran('completed', 's', at(6));
+    assert.deepEqual(live.items().map(({ title, detail, kind, opens }) => [title, detail, kind, opens.page]), [
+        ['A script didn’t run, 2 times', 'Rain check · Didn’t start, so it did nothing', 'unfinished', 'chat'],
+        ['A script failed, 2 times', 'Rain check · Cut short: the agent’s computer stopped', 'unfinished', 'chat'],
+        ['A script ran, 2 times', 'Rain check · Ran and printed nothing', 'ran', 'schedule'],
+    ]);
+    // A replay counts nothing twice, and what a pause ended is still told by the broker's own notice.
+    seq = 0;
+    went(1, { how: 'done' }, 40);
+    ran('failed', 's', at(7));
+    assert.deepEqual(live.items().map(({ title }) => title), ['Scheduled work didn’t finish', 'A script didn’t run, 2 times', 'A script failed, 2 times', 'A script ran, 2 times']);
+    // Gone from the list, as one that ran once is, it's still a script's.
+    from.summaries = [];
+    went(8, { how: 'done' }, 3, { schedule_id: 'once' });
+    ran('completed', 'once', at(8));
+    const [once] = live.items();
+    assert.deepEqual([once.title, once.detail], ['A script ran', 'It isn’t in your list any more, so its name isn’t known. · Ran and printed 3 bytes']);
+    ran('completed', 'a', at(9));
+    assert.equal(live.items()[0].title, 'Scheduled work ran');
+});
 test('a run whose schedule isn’t known says why, and never leads to the chat, as it may be the Feed’s', () => {
     const { from, live, ran } = stand();
     ran('completed', 'gone', at(1));

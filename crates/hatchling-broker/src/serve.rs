@@ -1275,7 +1275,7 @@ fn serve_session(
                     task,
                     script,
                 }) => SessionResponse::Schedule(proposed(
-                    config,
+                    (config, key),
                     &web,
                     (&timing, &value),
                     &task,
@@ -1434,7 +1434,7 @@ fn stopped(
 /// a `script`, the file at that path in the agent's computer, which is
 /// called `task` (WO-079).
 fn proposed(
-    config: &Config,
+    (config, key): (&Config, &dyn OpensStores),
     web: &crate::web_ops::WebSession,
     timing: (&str, &str),
     task: &str,
@@ -1444,7 +1444,7 @@ fn proposed(
         return crate::schedule_proposals::propose(config, web.task(), timing.0, timing.1, task);
     };
     crate::script_proposal::propose(
-        config,
+        (config, key),
         web.task(),
         timing,
         (task, path),

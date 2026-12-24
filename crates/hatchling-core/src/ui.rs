@@ -700,7 +700,9 @@ pub enum ScheduleNotice {
         /// The schedule.
         schedule_id: String,
     },
-    /// A scheduled run finished.
+    /// A scheduled run finished. A script's (WO-079) may have failed, or not
+    /// have run: its `script_ran` event says how it went, and so does
+    /// `last` in its schedule's listing.
     Completed {
         /// The schedule.
         schedule_id: String,

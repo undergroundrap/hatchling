@@ -28,7 +28,7 @@
 import type { ActionIcon, ActivityLane, ActivityRow, ActivityThread, RunningActivityStep, Verdict } from '../../protocol/models.js';
 import type { ActivityEvent, AgentState, ApiRequest, ChatMessage, ChildFailure, ChildVerdict, Did, FileInEnded, FileOutEnded, HarnessOutcome, ScriptRan, ToolRefusal, ToolTally, ToolUse } from './protocol/generated.js';
 import { isLibraryName } from '../../session/inbox.js';
-import { endWords, hasFailed } from './scripts.js';
+import { endWords, hasFailed, hasRun } from './scripts.js';
 import { between, clockTime, count, quoted } from './text.js';
 interface Ending {
     readonly status: Verdict;
@@ -753,18 +753,24 @@ function projectCalled(called: Called): ActivityThread {
         pendingSteps: [],
     };
 }
+/** A script that never started, busy or not, is told as that. A wait for the computer that came to nothing is no failure, and no success. */
 function projectScripted(script: Scripted): ActivityThread {
     const laneId = `${script.id}:script`;
-    const failed = hasFailed(script.ran.end);
+    const { end, printed } = script.ran;
+    const failed = hasFailed(end);
+    const ran = hasRun(end);
+    const status = failed ? 'failed' : ran ? 'success' : 'interrupted';
     const subtitle = endWords(script.ran);
-    const summary = `Hatchling ran a script you approved for a schedule, by itself and with no AI. ${subtitle}.${script.ran.printed === 0 ? '' : ' What it printed is in your chat.'} The copy that ran has the SHA-256 ${script.sha256}.`;
-    const row: ActivityRow = { id: script.id, workId: script.id, laneId, title: 'The script’s run was over', subtitle, icon: failed ? 'warning' : 'check', report: summary, startedAt: script.startedAt, endedAt: script.startedAt, durationMs: script.ran.ran_ms, outputFailed: failed, status: failed ? 'failed' : 'success', phase: 'action' };
+    const summary = ran
+        ? `Hatchling ran a script you approved for a schedule, by itself and with no AI. ${subtitle}.${printed === 0 ? '' : ' What it printed is in your chat.'} The copy that ran has the SHA-256 ${script.sha256}.`
+        : `A script you approved for a schedule was due. ${subtitle}. The copy you approved has the SHA-256 ${script.sha256}.`;
+    const row: ActivityRow = { id: script.id, workId: script.id, laneId, title: ran ? 'The script’s run was over' : 'The script didn’t run', subtitle, icon: status === 'success' ? 'check' : 'warning', report: summary, startedAt: script.startedAt, endedAt: script.startedAt, durationMs: script.ran.ran_ms, outputFailed: failed, status, phase: 'action' };
     return {
         id: laneId,
         name: 'A script on a schedule',
         subtitle,
-        statusTitle: failed ? 'Script failed' : script.ran.end.how === 'busy' ? 'Script didn’t run' : 'Script ran',
-        state: failed ? 'failed' : 'completed',
+        statusTitle: !ran ? 'Script didn’t run' : failed ? 'Script failed' : 'Script ran',
+        state: status === 'success' ? 'completed' : status,
         verdict: null,
         summary,
         finishMessage: summary,

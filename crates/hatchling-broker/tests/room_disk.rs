@@ -31,6 +31,10 @@ use hatchling_broker::spawner::{
 use hatchling_core::framing::{read_frame, write_frame};
 use sha2::{Digest as _, Sha256};
 
+/// A schedule's script in a real Room.
+#[path = "room_disk/scripts.rs"]
+mod scripts;
+
 /// A room disk's size here: the smallest there is.
 const SIZE: u64 = 64 * 1024 * 1024;
 
@@ -2994,6 +2998,21 @@ fn room_admission_fixture(
     supervisor: &Path,
     foreground: Option<&Path>,
 ) -> Result<(String, String, [HeldBind; 2]), Failed> {
+    room_image_fixture(place, supervisor, |system| {
+        if let Some(foreground) = foreground {
+            std::fs::create_dir(system.join("bin"))?;
+            std::fs::copy(foreground, system.join("bin/foreground"))?;
+        }
+        Ok(())
+    })
+}
+
+/// [`room_admission_fixture`], with the programs `fill` puts in the image.
+fn room_image_fixture(
+    place: &Place,
+    supervisor: &Path,
+    fill: impl FnOnce(&Path) -> Result<(), Failed>,
+) -> Result<(String, String, [HeldBind; 2]), Failed> {
     let fixture_etc = place.dir.join("etc");
     let fixture_share = place.dir.join("share");
     let system = place.dir.join("system");
@@ -3012,10 +3031,7 @@ fn room_admission_fixture(
     let libexec = system.join("usr/local/libexec");
     std::fs::create_dir_all(&libexec)?;
     std::fs::copy(supervisor, libexec.join("hatchling-room"))?;
-    if let Some(foreground) = foreground {
-        std::fs::create_dir(system.join("bin"))?;
-        std::fs::copy(foreground, system.join("bin/foreground"))?;
-    }
+    fill(&system)?;
     // Give verity a data image with more than one block.
     let mut data = vec![0_u8; 8192];
     std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut data)?;

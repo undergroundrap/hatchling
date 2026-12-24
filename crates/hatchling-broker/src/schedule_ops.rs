@@ -312,9 +312,7 @@ impl<'k> SealedScheduleStore<'k> {
             Err(error) => return Err(error),
         };
         if let Some(parked) = parked {
-            if let Err(error) = Self::keep_parked(&vault, &parked) {
-                tracing::error!(schedule = %id, %error, "the answer a cancelled schedule left couldn't be kept");
-            }
+            Self::keep_answer(&vault, &parked);
         }
         index.remove(position);
         write_json(&vault, INDEX, &index)?;
@@ -402,7 +400,7 @@ impl<'k> SealedScheduleStore<'k> {
         };
         let retried = Self::change_fire(&vault, id, due, |stored| {
             if let Some(script) = stored.script.as_mut() {
-                script.failures = 0;
+                script.start();
             }
             stored.ledger.occurrence = None;
             stored.ledger.exhausted = false;
@@ -752,6 +750,13 @@ impl SealedScheduleStore<'_> {
         stored.ledger.revision = stored.ledger.revision.saturating_add(1);
         write_json(vault, &entry_name(id), &stored)?;
         Ok(Some(stored))
+    }
+
+    /// Keeps `answer`, which a schedule that's going left, if it can be.
+    fn keep_answer(vault: &SealedVault<'_>, answer: &Parked) {
+        if let Err(error) = Self::keep_parked(vault, answer) {
+            tracing::error!(schedule = %answer.schedule_id, %error, "the answer a cancelled schedule left couldn't be kept");
+        }
     }
 
     /// Keeps `parked` for the user, unless the store is full: nothing

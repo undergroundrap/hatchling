@@ -231,5 +231,8 @@ under it), `not-started`, or `busy` (something else had the computer for
 an hour, which is no failure).
 
 Frontend mapping: its own thread, "A script on a schedule", with one row.
-The record is `success` for `done`, `interrupted` for `busy` and `lost`,
-and `failed` for the rest.
+The record is `success` for `done`, `interrupted` for `busy`, which is
+neither, and `failed` for the rest. `lost` is among those: the broker counts
+it as one of the three failures in a row that stop a schedule. `busy` and
+`not-started` are told as a script that didn't run. A run that was ended as
+the owner paused, or removed its schedule, emits none.

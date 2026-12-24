@@ -675,12 +675,17 @@ test('a script that’s stopped waits for the owner, who runs it again (WO-079)'
     const again = client.sent.length;
     assert.equal((await schedules.act('stopped:sch-1', 'resolve')).ok, false);
     assert.equal(client.sent.length, again);
-    // One without a count says so in words all the same.
-    const bare = surface([listed([scripted({ stopped: true }), summary('sch-9')]), kept([]), heldHooks()]);
-    bare.client.open();
-    await flush();
-    assert.match(bare.schedules.items()[0].detail, /failed 0 times/u);
-    assert.equal(bare.schedules.script('sch-9'), undefined);
+});
+test('a script that came back from a backup says so, not that it failed (WO-079)', async () => {
+    for (const failures of [undefined, 2]) {
+        const { client, schedules } = surface([listed([scripted({ stopped: true, ...(failures ? { failures } : {}) }), summary('sch-9')]), kept([]), heldHooks()]);
+        client.open();
+        await flush();
+        const [item] = schedules.items();
+        assert.equal(item.detail, 'It came back from a backup, and you may have removed it since, so it’s stopped. If you don’t want it, remove it. Run again runs it now, and then at its times.');
+        assert.deepEqual(item.actions, ['retry']);
+        assert.equal(schedules.script('sch-9'), undefined);
+    }
 });
 test('a schedule’s script is read back as approved, and every other answer says why not (WO-079)', async () => {
     const answer = outcome => ({ kind: 'answered', result: { result: 'schedule_script', outcome } });

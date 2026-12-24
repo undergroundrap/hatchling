@@ -992,7 +992,7 @@ impl Tool for IdeaSuggestTool<'_> {
 }
 
 /// What a run with a computer is told of proposing a script (WO-079).
-const SCRIPT_ARGUMENT: &str = "For work that is the same each time and needs no thinking: one Python file under /workspace, run by itself, with no model, once the owner has read all of it and approved it. Then task is only its name, one line. It takes no arguments, runs from /workspace with no network for two minutes at most, and can import only the standard library. What it prints is posted in this chat; printing nothing posts nothing. At most 16 KiB of plain text. Run it first, and see it work. The copy they approve is what runs: to change it, ask again.";
+const SCRIPT_ARGUMENT: &str = "For work that is the same each time and needs no thinking: one Python file under /workspace, run by itself, with no model, once the owner has read all of it and approved it. Then task is only its name, one line. It takes no arguments, runs from /workspace with no network for two minutes at most, and can import only the standard library. What it prints is posted in this chat; printing nothing posts nothing. At most 16 KiB of plain text. Test it as it will run, with python3 -I, where a module beside it can't be imported. You never see what its scheduled runs print, or that one failed: only the owner does. The copy they approve is what runs: to change it, ask again, and once they approve, it replaces the one from the same file.";
 
 /// Asks the owner to schedule work (v19): nothing is scheduled unless they
 /// approve it, in the app.
@@ -6056,6 +6056,14 @@ pub(crate) mod tests {
         assert!(!offers(&SchedulePropose::with_scripts(&a, false)));
         let tool = SchedulePropose::with_scripts(&a, true);
         assert!(offers(&tool));
+        // It can't learn these from a run it never hears of.
+        for told in [
+            "Test it as it will run, with python3 -I",
+            "You never see what its scheduled runs print, or that one failed",
+            "it replaces the one from the same file",
+        ] {
+            assert!(SCRIPT_ARGUMENT.contains(told), "it isn't told all of it");
+        }
         assert_eq!(
             tool.parameters_schema().get("required"),
             Some(&json!(["timing", "value", "task"]))

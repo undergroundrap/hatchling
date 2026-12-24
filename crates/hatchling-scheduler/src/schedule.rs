@@ -240,7 +240,7 @@ impl Creator {
 
 /// The script that a schedule's runs are, by what its owner's yes was for
 /// (WO-079). Its bytes are the store's to keep, apart from this.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledScript {
     /// The file it was taken from, by its whole path in the agent's
     /// computer.
@@ -257,14 +257,41 @@ pub struct ScheduledScript {
     /// How its last run went, once it has had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<ScriptRan>,
+    /// When its owner approved it, in Unix seconds, broker clock.
+    #[serde(default)]
+    pub approved_at: i64,
+    /// Whether it came back from a backup, and its owner hasn't started it
+    /// since: they may have removed it after that backup was made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
+    /// What its owner was last told that the file it was taken from has
+    /// become, so each change is told once: none while it's as approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_told: Option<FileNow>,
+}
+
+/// What has become of the file that an approved script was taken from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileNow {
+    /// It has other bytes: their SHA-256, in lowercase hex.
+    Other(String),
+    /// It's gone, or can't be read.
+    Gone,
 }
 
 impl ScheduledScript {
-    /// Whether it has failed so often that it's stopped: see
-    /// [`SCRIPT_FAILURES`].
+    /// Whether it's stopped until its owner starts it: it has failed too
+    /// often ([`SCRIPT_FAILURES`]), or it came back from a backup.
     #[must_use]
     pub const fn stopped(&self) -> bool {
-        self.failures >= SCRIPT_FAILURES
+        self.failures >= SCRIPT_FAILURES || self.restored
+    }
+
+    /// Its owner started it again: nothing counts against it any more.
+    pub const fn start(&mut self) {
+        self.failures = 0;
+        self.restored = false;
     }
 }
 
