@@ -1,0 +1,74 @@
+// What the owner holds down: a pointer, or Space on a control. A browser makes
+// a click only of what's still there as they let go, so whatever draws a page
+// anew for something they didn't do waits for that (#766, #1462).
+/** The most a press puts anything off: a native list or menu can take the release. A key held for longer repeats, and so presses what's drawn then. */
+const MOST_MS = 1000;
+/** What waits, each once. */
+const waiting = new Set<() => void>();
+/** Ends a press whose release never comes. There's one while something's held. */
+let ending: ReturnType<typeof setTimeout> | undefined;
+/** Whether something is held down. */
+export function isPressed(): boolean {
+    return ending !== undefined;
+}
+/** Runs `run` now, or, while something is held down, once it's let go and its click is made: once, however often it's asked for. */
+export function unlessPressed(run: () => void): void {
+    if (isPressed())
+        waiting.add(run);
+    else
+        run();
+}
+/** `run` needn't run any more. */
+export function forgetWaiting(run: () => void): void {
+    waiting.delete(run);
+}
+function letGo(): void {
+    if (ending === undefined)
+        return;
+    clearTimeout(ending);
+    ending = undefined;
+    // The click comes after the release, before any timer.
+    if (waiting.size > 0)
+        setTimeout(() => {
+            const runs = [...waiting];
+            waiting.clear();
+            // Pressed again meanwhile, each waits for that one.
+            for (const run of runs)
+                unlessPressed(run);
+        }, 0);
+}
+function press(): void {
+    clearTimeout(ending);
+    ending = setTimeout(letGo, MOST_MS);
+}
+/** Whether Space, let go, clicks `target`. In a field it writes, and Enter clicks as it goes down. */
+function isClickedBySpace(target: EventTarget | null): boolean {
+    return target instanceof Element && target.matches('button, summary, input:is([type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"])');
+}
+/** Watches `page` for what's held down, until what's given back is called. */
+export function watchPresses(page: Window): () => void {
+    // A key that did something of its own as it went down makes no click. Held, it repeats: that's the same press.
+    const keydown = (event: KeyboardEvent): void => {
+        if (event.key === ' ' && !event.repeat && !event.defaultPrevented && isClickedBySpace(event.target))
+            press();
+    };
+    const keyup = (event: KeyboardEvent): void => {
+        if (event.key === ' ')
+            letGo();
+    };
+    page.addEventListener('pointerdown', press, true);
+    page.addEventListener('pointerup', letGo, true);
+    page.addEventListener('pointercancel', letGo, true);
+    page.addEventListener('keydown', keydown);
+    page.addEventListener('keyup', keyup, true);
+    return () => {
+        page.removeEventListener('pointerdown', press, true);
+        page.removeEventListener('pointerup', letGo, true);
+        page.removeEventListener('pointercancel', letGo, true);
+        page.removeEventListener('keydown', keydown);
+        page.removeEventListener('keyup', keyup, true);
+        clearTimeout(ending);
+        ending = undefined;
+        waiting.clear();
+    };
+}

@@ -263,6 +263,7 @@ const { openSettings } = await load('features/settings/settings');
 const { searchWorkspace } = await load('features/search/search-model');
 const { FileTray } = await load('features/chat/file-tray');
 const { App } = await load('app/controller');
+const { watchPresses } = await load('components/press');
 const { outboxRow } = await load('features/chat/reliability-ui');
 const { openGoal } = await load('features/goals/goals');
 /** The page's context over the live `adapter`: what it opens is kept in `opened`, by its title. */
@@ -612,6 +613,49 @@ test('the app has the files go on as it hears of them, and warns before one is l
     adapter.conversations.start = async () => { order.push(app.delivery.count('main'), app.ui.draft); return { ok: true, message: '' }; };
     await app.conversations.start('main');
     assert.deepEqual(order.slice(3), [0, 'For the old one']);
+});
+test('what’s held down isn’t drawn anew under it, whatever asks for that: the page, a run’s window or a browser’s (#1462)', async (t) => {
+    const { adapter } = await live();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = new EventTarget(), stop = watchPresses(page);
+    const held = (what, change, draws) => {
+        const before = draws();
+        page.dispatchEvent(new Event('pointerdown'));
+        change();
+        assert.equal(draws(), before, `${what}: put off`);
+        page.dispatchEvent(new Event('pointerup'));
+        t.mock.timers.tick(0);
+        assert.ok(draws() > before, `${what}: drawn once it’s let go`);
+    };
+    const frames = globalThis.requestAnimationFrame;
+    try {
+        const root = new FakeElement('div'), fill = root.replaceChildren;
+        let pages = 0;
+        root.replaceChildren = (...nodes) => { pages++; fill.apply(root, nodes); };
+        const app = new App(adapter, root, new FakeElement('div'), new FakeElement('div'));
+        globalThis.requestAnimationFrame = (run) => { run(); return 0; };
+        held('the page', () => app.render(), () => pages);
+    }
+    finally {
+        globalThis.requestAnimationFrame = frames;
+    }
+    const ctx = contextOf(adapter);
+    let heard = () => { }, title = 0;
+    adapter.subscribe = (run) => { heard = run; return () => { }; };
+    // Each time it's looked at, a run and a browser's task have another name: there's always something new to draw.
+    Object.defineProperty(ctx, 'state', { get: () => { const state = adapter.getSnapshot(); return { ...state, threads: state.threads.map(thread => ({ ...thread, title: `${++title}` })), browserTasks: state.browserTasks.map(task => ({ ...task, title: `${++title}` })) }; } });
+    for (const [what, open] of [['a run', () => openActivity(ctx, ctx.state.threads[0].id)], ['a browser', () => openBrowserSession(ctx, ctx.state.browserTasks[0].id)]]) {
+        open();
+        const [, element] = ctx.opened.at(-1);
+        let last = new Set(elements(element)), draws = 0;
+        held(what, () => heard(), () => {
+            const now = elements(element);
+            draws += now.every(each => last.has(each)) ? 0 : 1;
+            last = new Set(now);
+            return draws;
+        });
+    }
+    stop();
 });
 test('the caret stays by the letters it\'s at, and what\'s selected, as words come back above them', async () => {
     const { adapter } = await live();

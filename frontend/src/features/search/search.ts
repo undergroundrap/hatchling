@@ -156,24 +156,12 @@ export function openSearch(ctx: AppContext): void {
     const told = [ctx.adapter.subscribe(frame.soon), ctx.delivery.subscribe(frame.soon)];
     void ctx.goals?.opened();
     void ctx.inbox?.opened();
-    let pressTimer = 0;
-    const pressed = (): void => {
-        frame.hold();
-        window.clearTimeout(pressTimer);
-        pressTimer = window.setTimeout(frame.release, 1000);
-    };
     // A press on a row leaves the keyboard in the input.
     list.addEventListener('mousedown', (event) => event.preventDefault());
-    ref.element.addEventListener('pointerdown', pressed);
-    window.addEventListener('pointerup', frame.release);
-    window.addEventListener('pointercancel', frame.release);
     ref.element.addEventListener('close', () => {
         for (const stop of told)
             stop();
         frame.cancel();
-        window.clearTimeout(pressTimer);
-        window.removeEventListener('pointerup', frame.release);
-        window.removeEventListener('pointercancel', frame.release);
     }, { once: true });
     input.addEventListener('input', () => render(false));
     input.addEventListener('keydown', (event) => {

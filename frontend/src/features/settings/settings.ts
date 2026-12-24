@@ -74,15 +74,6 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         else
             refresh();
     }, window);
-    // For a second at most: a browser's own list can take the release.
-    let pressTimer = 0;
-    layout.addEventListener('pointerdown', () => {
-        drawing.hold();
-        window.clearTimeout(pressTimer);
-        pressTimer = window.setTimeout(drawing.release, 1000);
-    });
-    window.addEventListener('pointerup', drawing.release);
-    window.addEventListener('pointercancel', drawing.release);
     const stopReads = watchSkills(ctx.adapter, () => generalReads(ctx), () => {
         if (!ref.element.isConnected)
             stopReads();
@@ -95,10 +86,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         stopReads();
         stopAsked();
         forgetUnsent(ctx.model);
-        window.clearTimeout(pressTimer);
         drawing.cancel();
-        window.removeEventListener('pointerup', drawing.release);
-        window.removeEventListener('pointercancel', drawing.release);
     });
     const refresh = (top?: number): void => {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
