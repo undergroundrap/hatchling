@@ -1460,6 +1460,8 @@ mod tests {
     fn going_back_to_the_other_servers_paid_model_sets_a_limit() {
         let dir = scratch("limited-other");
         let mut config = scheduler(&dir);
+        // The first server's would cost nothing there.
+        config.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
         config.usage = dir.join("usage");
         config.other_models = vec![OtherModel {
             endpoint: String::from("https://openrouter.ai/api/v1"),
@@ -1529,6 +1531,7 @@ mod tests {
             std::fs::remove_dir_all(&at).unwrap();
         }
         switch(&config, true, &granted).unwrap();
+        assert!(!config.owner_dir().join(MODEL_ASIDE).exists());
         switch(&config, false, &granted).unwrap();
         assert_eq!(server(&config).name, config.model_name);
         // One left aside by a broker that stopped halfway is never put back.
