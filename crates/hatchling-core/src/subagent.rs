@@ -427,6 +427,10 @@ pub enum SubagentEvent {
         /// written without thinking, and the owner is told.
         #[serde(default, skip_serializing_if = "is_zero")]
         thinking_off: u32,
+        /// How many of the owner's earlier messages its searches were given
+        /// (v50, WO-081), as the broker counted them: never what they say.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        said: u32,
         /// What it did outside itself, counted from the broker's record of
         /// it (v49, WO-053), its subagents' part with it: never which file
         /// or command. Left out when it did none of it.
@@ -755,6 +759,7 @@ mod tests {
             peak_input_tokens: 100,
             output_tokens: 5,
             thinking_off: 0,
+            said: 0,
             did,
             context_window: None,
             model_on_cpu: None,
@@ -806,6 +811,7 @@ mod tests {
             peak_input_tokens: 100,
             output_tokens: 5,
             thinking_off: 0,
+            said: 0,
             did: Did::default(),
             context_window: Some(65536),
             model_on_cpu: None,
@@ -857,6 +863,7 @@ mod tests {
     #[test]
     fn a_run_summarys_thinking_off_is_sent_only_when_there_is_some() {
         let summary = |thinking_off| SubagentEvent::RunSummary {
+            said: 0,
             cell_id: String::from("run-1"),
             chat: true,
             skills: Vec::new(),
@@ -913,6 +920,7 @@ mod tests {
             peak_input_tokens: 100,
             output_tokens: 5,
             thinking_off: 0,
+            said: 0,
             did: Did::default(),
             context_window: None,
             model_on_cpu: None,
@@ -1107,6 +1115,7 @@ mod tests {
             peak_input_tokens: 5400,
             output_tokens: 70,
             thinking_off: 0,
+            said: 0,
             did: Did::default(),
             context_window: Some(32768),
             model_on_cpu: Some(1_200_000_000),
@@ -1204,6 +1213,7 @@ mod tests {
                     peak_input_tokens: 5400,
                     output_tokens: 700,
                     thinking_off: 0,
+                    said: 0,
                     did: Did::default(),
                     context_window: Some(16384),
                     model_on_cpu: None,

@@ -413,7 +413,7 @@ fn a_forget_or_a_save_marks_the_owners_curation() {
                 id: format!("user/{id}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(crate::memory_curated::before(&owners), Some(3));
     // A save marks it too, once the conversation has gone on.

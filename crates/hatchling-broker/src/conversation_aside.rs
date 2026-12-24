@@ -402,6 +402,28 @@ impl ConversationStore<'_> {
         aside.read_to = Some(aside.read_to.map_or(read_to, |to| to.max(read_to)));
         Self::write_aside(&vault, &aside)
     }
+
+    /// Lets go of the exchanges set aside from number `from` on, unread: the
+    /// owner deleted what they wrote in the conversation they were in
+    /// (WO-081).
+    ///
+    /// # Errors
+    ///
+    /// Why it can't: the store's failure.
+    pub(super) fn forget_aside_from(vault: &SealedVault<'_>, from: u64) -> Result<(), String> {
+        let mut aside = Self::aside_or_over(vault)?;
+        let (gone, kept): (Vec<Held>, Vec<Held>) =
+            aside.held.into_iter().partition(|held| held.number >= from);
+        for held in &gone {
+            Self::clear_aside(vault, held.at())?;
+        }
+        aside.held = kept;
+        aside.waiting.retain(|number| *number < from);
+        if gone.is_empty() {
+            return Ok(());
+        }
+        Self::write_aside(vault, &aside)
+    }
 }
 
 #[cfg(test)]

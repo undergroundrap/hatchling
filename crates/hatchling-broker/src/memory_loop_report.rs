@@ -36,6 +36,38 @@ enum Asked<'a> {
 /// every other op as [`crate::memory_keep::handle_kept_op`] answers it.
 #[must_use]
 pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult {
+    handle_op(config, key, op)
+}
+
+/// Forgets the owner's memory `id` for good, from their Memory page, and
+/// with it their messages that say it (WO-081).
+fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
+    let words = crate::memory_keep::words_of(config, id);
+    let forgot = tidied(config, key, id);
+    if forgot != KeptResult::FORGOTTEN {
+        return forgot;
+    }
+    let went = crate::said::forget_with(config, key, &words, &[]);
+    KeptResult::Forgotten {
+        messages: went.messages,
+        alike: went.alike,
+        unread: went.unread,
+    }
+}
+
+/// Forgets the owner's memory `id` for good, chosen from a tidy (WO-062):
+/// one no longer worth keeping, or said twice. What they wrote stays, since
+/// they didn't ask that it be forgotten.
+pub(crate) fn tidied(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
+    let op = KeptOp::Forget { id: id.to_owned() };
+    let forgot = crate::memory_keep::handle_kept_op(config, &op);
+    if forgot == KeptResult::FORGOTTEN {
+        crate::memory_curated::mark_now(config, key);
+    }
+    forgot
+}
+
+fn handle_op(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult {
     let asked = match op {
         KeptOp::Loop => Asked::Report,
         KeptOp::SetLoop { on } => Asked::Switch(*on),
@@ -51,13 +83,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &KeptOp) -> KeptResult
         | KeptOp::Document => return crate::memory_keep::handle_kept_op(config, op),
         // A forget and a save are the owner curating their memory (#866):
         // what's kept without them must rest on words said after.
-        KeptOp::Forget { .. } => {
-            let forgot = crate::memory_keep::handle_kept_op(config, op);
-            if forgot == KeptResult::Forgotten {
-                crate::memory_curated::mark_now(config, key);
-            }
-            return forgot;
-        }
+        KeptOp::Forget { id } => return forget(config, key, id),
         KeptOp::SaveDocument {
             text,
             version,

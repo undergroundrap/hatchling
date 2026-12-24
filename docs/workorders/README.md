@@ -119,6 +119,7 @@ WO-002 to WO-011 come from the pre-launch review of the trust boundary: see [Kno
 | [075](workorder-075-name-and-soul.md) | The agent's name and SOUL, given to every run | yes | QUEUED |
 | [076](workorder-076-change-a-schedule.md) | Change a schedule, in place, from the app | yes | CLOSED |
 | [077](workorder-077-block-a-site.md) | Block a site for good | yes | CLOSED |
+| [081](workorder-081-what-you-said.md) | What you said can be found again | yes | IN-PROGRESS |
 
 ## Candidates
 

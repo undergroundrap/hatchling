@@ -1,4 +1,4 @@
-use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SchedulePlan};
+use hatchling_core::ui::{GoalOp, KeptOp, PauseView, RunsOp, SaidOp, SchedulePlan};
 use hatchling_core::{ScheduleOp, ScheduleSpec};
 use hatchling_vault::MasterKey;
 
@@ -98,6 +98,11 @@ fn only_what_the_owner_does_counts_as_being_there() {
     };
     let memory = |op| UiAction::ManageMemory { op };
     let goals = |op| UiAction::ManageGoals { op };
+    let said = |op| UiAction::ManageSaid { op };
+    let list = SaidOp::List {
+        find: Some(String::from("w")),
+        after: None,
+    };
     for (action, there) in [
         (send, true),
         (UiAction::Pause {}, true),
@@ -122,6 +127,9 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (schedule(ScheduleOp::ListParked { after: None }), false),
         (schedule(ScheduleOp::ListHeldHooks { after: None }), false),
         (memory(KeptOp::List { after: None }), false),
+        (said(list), false),
+        (said(SaidOp::ForgetAll), true),
+        (said(SaidOp::Keep { on: false }), true),
         (memory(KeptOp::Mode), false),
         (goals(GoalOp::List), false),
         (

@@ -69,6 +69,9 @@ use crate::chat_run::Keeps;
 mod aside;
 pub use aside::{ASIDE_SLOTS, ForLoop};
 
+#[path = "conversation_said.rs"]
+pub mod said;
+
 #[path = "conversation_unseen.rs"]
 pub mod unseen;
 
@@ -240,6 +243,12 @@ const WAITED: &str = "waited";
 /// The entry the records the chat's next run continues are kept in
 /// (WO-053): one entry, so a stop as it's written leaves the last whole.
 const CARRIED: &str = "carried";
+
+/// The entry with the words in the conversation that aren't the owner's own,
+/// whatever they look like, for the runs after the one given them
+/// ([`crate::said::hold`]): in parts as a side is, until the next
+/// conversation.
+const HELD_WORDS: &str = "held-words";
 
 /// Between two descriptions kept: a control character, which none holds
 /// ([`crate::conversation_taint::described`]).
@@ -1411,23 +1420,75 @@ impl<'k> ConversationStore<'k> {
     ///
     /// Why the conversation can't be removed; `start` hasn't run.
     pub fn start_new(&self, start: impl FnOnce()) -> Result<(), String> {
-        self.start_over(start, Self::forget_unseen)
+        self.start_new_with(start, said::Before::Stays, &[])
+            .map(|_| ())
     }
 
-    /// [`Self::start_new`], `unseen` saying what becomes of what no app was
-    /// sent yet.
+    /// [`Self::start_new`], `before` saying what becomes of what the owner
+    /// wrote in the last one (WO-081), and `held` the words held in this one
+    /// from its start ([`Self::hold_if`]). What was deleted.
+    ///
+    /// # Errors
+    ///
+    /// Why the store can't be cleared, or what they wrote can't be deleted.
+    pub fn start_new_with(
+        &self,
+        start: impl FnOnce(),
+        before: said::Before,
+        held: &[String],
+    ) -> Result<said::Gone, String> {
+        self.start_over(start, Self::forget_unseen, before, held)
+    }
+
+    /// The words held in the conversation open now, the oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be read.
+    pub fn held_words(&self) -> Result<Vec<String>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(Self::read_whole(&self.vault()?, HELD_WORDS)?.unwrap_or_default())
+    }
+
+    /// Holds `words` in the conversation, if `current` says, with the store
+    /// locked, that it's still the chat's.
+    ///
+    /// # Errors
+    ///
+    /// Why they can't be held, which is so of more than an entry's parts
+    /// hold.
+    pub fn hold_if(&self, current: impl FnOnce() -> bool, words: &str) -> Result<(), String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        if !current() {
+            return Ok(());
+        }
+        let vault = self.vault()?;
+        let mut held: Vec<String> = Self::read_whole(&vault, HELD_WORDS)?.unwrap_or_default();
+        if held.iter().any(|kept| kept == words) {
+            return Ok(());
+        }
+        held.push(words.to_owned());
+        Self::write_json(&vault, HELD_WORDS, &held)
+    }
+
+    /// [`Self::start_new_with`], `unseen` saying what becomes of what no app
+    /// was sent yet.
     fn start_over(
         &self,
         start: impl FnOnce(),
         unseen: impl FnOnce(&SealedVault<'_>) -> Result<(), String>,
-    ) -> Result<(), String> {
+        before: said::Before,
+        held: &[String],
+    ) -> Result<said::Gone, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index = Self::read_index(&vault).ok().flatten();
-        if let Some(index) = index.as_ref().filter(|_| self.aside) {
+        let stays = before == said::Before::Stays;
+        if let Some(index) = index.as_ref().filter(|_| self.aside && stays) {
             Self::set_aside_logged(&vault, index, index.next - index.kept..index.next);
         }
         let next = index.map_or_else(|| Self::numbered_past(&vault), |index| index.next);
+        let gone = self.another_said(&vault, next, before)?;
         let empty = Index {
             next,
             ..Index::default()
@@ -1437,12 +1498,17 @@ impl<'k> ConversationStore<'k> {
         Self::remove_side(&vault, CARRIED)?;
         Self::moved_on(&vault)?;
         unseen(&vault)?;
+        if held.is_empty() {
+            Self::remove_side(&vault, HELD_WORDS)?;
+        } else {
+            Self::write_json(&vault, HELD_WORDS, &held)?;
+        }
         Self::write_index(&vault, &empty)?;
         for slot in 0..SLOTS {
             Self::clear_slot(&vault, slot)?;
         }
         start();
-        Ok(())
+        Ok(gone)
     }
 
     /// A new conversation: what a run that never finished left is the old
@@ -1478,7 +1544,7 @@ impl<'k> ConversationStore<'k> {
             Err(reason) => {
                 tracing::warn!(%reason, "the conversation kept can't be read: a new one starts");
                 // What no app was sent isn't part of it, so it stays.
-                if let Err(error) = self.start_over(|| {}, |_| Ok(())) {
+                if let Err(error) = self.start_over(|| {}, |_| Ok(()), said::Before::Stays, &[]) {
                     tracing::error!(%error, "the conversation kept can't be removed");
                 }
                 Resumed::Unreadable
@@ -1705,6 +1771,9 @@ pub struct SealedConversation<'k> {
     /// The conversation whose taint couldn't be kept, plus one: none is
     /// zero. It's kept before any more of that conversation is.
     untainted: std::sync::atomic::AtomicU64,
+    /// Where the owner's own messages are kept from (WO-081): none keeps
+    /// none.
+    said_with: Option<&'k Config>,
 }
 
 impl<'k> SealedConversation<'k> {
@@ -1717,7 +1786,16 @@ impl<'k> SealedConversation<'k> {
             kept_at: std::sync::atomic::AtomicU64::new(0),
             unkept_at: std::sync::atomic::AtomicU64::new(0),
             untainted: std::sync::atomic::AtomicU64::new(0),
+            said_with: None,
         }
+    }
+
+    /// The owner's own messages kept too, past this conversation (WO-081),
+    /// as `config` says.
+    #[must_use]
+    pub const fn with_said(mut self, config: &'k Config) -> Self {
+        self.said_with = Some(config);
+        self
     }
 
     /// Whether the taint of the conversation `sent_in` couldn't be kept yet.
@@ -1797,6 +1875,12 @@ impl Keeps for SealedConversation<'_> {
             .begin_in_flight(&Note::new(run, said, at), left)
             .inspect_err(|error| tracing::warn!(%error, "a chat run's note can't be kept"))
             .is_ok()
+    }
+
+    fn said(&self, sent_in: u64, sent: &crate::said::Sent<'_>) {
+        if let Some(config) = self.said_with {
+            crate::said::keep(config, self.store.keys, self.hub, sent_in, sent);
+        }
     }
 
     fn kept_waiting(&self) {

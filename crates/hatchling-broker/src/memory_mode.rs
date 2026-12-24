@@ -97,18 +97,27 @@ pub fn set(scheduler: &SchedulerConfig, mode: Mode) -> std::io::Result<()> {
             "scheduling is off: there's no place to keep the memory mode",
         ));
     }
-    let dir = scheduler.owner_dir();
+    put(
+        &scheduler.owner_dir(),
+        MODE_FILE,
+        &serde_json::to_vec(&Kept { mode })?,
+    )
+}
+
+/// Keeps `text` as the owner's choice `file` in `dir`, written whole beside
+/// and put in place.
+pub(crate) fn put(dir: &Path, file: &str, text: &[u8]) -> std::io::Result<()> {
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
-    DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-    let next = dir.join(format!("{MODE_FILE}.next"));
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let next = dir.join(format!("{file}.next"));
     OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .mode(0o600)
         .open(&next)?
-        .write_all(&serde_json::to_vec(&Kept { mode })?)?;
-    std::fs::rename(&next, dir.join(MODE_FILE))
+        .write_all(text)?;
+    std::fs::rename(&next, dir.join(file))
 }
 
 #[cfg(test)]

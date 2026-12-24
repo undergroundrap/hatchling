@@ -473,6 +473,7 @@ const REQUESTS: Readonly<Record<ApiRequest, string>> = {
     manage_runs: 'Read what a run’s model saw',
     manage_goals: 'Managed your goals',
     manage_memory: 'Managed your memory',
+    manage_said: 'Managed the messages you wrote',
     manage_skills: 'Managed your skills',
     list_decisions: 'Read the approvals history',
     list_covered: 'Read what your standing grants allowed',

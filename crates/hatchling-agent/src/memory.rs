@@ -277,6 +277,48 @@ pub fn recall_budgeted(
     full_bytes: u32,
     narrowed: Narrowed<'_>,
 ) -> Result<hatchling_memory::Recalled, Error> {
+    recalled(stream, tag, index_bytes, full_bytes, narrowed).map(|(recalled, _)| recalled)
+}
+
+/// What `query` finds of the items tagged `tag`, their index lines within
+/// `index_bytes`, and of the owner's earlier messages (WO-081): none of
+/// those when they aren't kept.
+///
+/// # Errors
+///
+/// [`Error`] when it's denied, fails, or the broker answers anything else.
+pub fn search(
+    stream: &UnixStream,
+    tag: &str,
+    index_bytes: u32,
+    query: &str,
+) -> Result<
+    (
+        hatchling_memory::Recalled,
+        Option<hatchling_core::SaidFound>,
+    ),
+    Error,
+> {
+    let narrowed = Narrowed {
+        query: Some(query),
+        id: None,
+    };
+    recalled(stream, tag, index_bytes, 0, narrowed)
+}
+
+fn recalled(
+    stream: &UnixStream,
+    tag: &str,
+    index_bytes: u32,
+    full_bytes: u32,
+    narrowed: Narrowed<'_>,
+) -> Result<
+    (
+        hatchling_memory::Recalled,
+        Option<hatchling_core::SaidFound>,
+    ),
+    Error,
+> {
     let op = MemoryOp::RecallBudgeted {
         tag: tag.to_owned(),
         index_bytes,
@@ -291,9 +333,10 @@ pub fn recall_budgeted(
             left_out,
             waiting_json,
             subjects_json,
+            said,
         } => {
             let malformed = |_| Error::MemoryFailed;
-            Ok(hatchling_memory::Recalled {
+            let recalled = hatchling_memory::Recalled {
                 index: index_json
                     .iter()
                     .map(|json| serde_json::from_str(json).map_err(malformed))
@@ -311,7 +354,8 @@ pub fn recall_budgeted(
                     .iter()
                     .map(|json| serde_json::from_str(json).map_err(malformed))
                     .collect::<Result<_, _>>()?,
-            })
+            };
+            Ok((recalled, said))
         }
         MemoryResult::Denied => Err(denied(&op)),
         MemoryResult::MemoryError => Err(Error::MemoryFailed),

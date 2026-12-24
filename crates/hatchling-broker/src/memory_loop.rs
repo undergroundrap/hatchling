@@ -380,6 +380,13 @@ pub(crate) fn supports(quoted: &str, words: &str) -> bool {
     unsaid(quoted, words).is_none()
 }
 
+/// Whether the owner's message `said` says `words`, a memory (WO-081), so
+/// that it goes with it when they forget that: [`supports`], of words that
+/// have a term at all. Words with none would be said by every message.
+pub(crate) fn says(said: &str, words: &str) -> bool {
+    !terms(words).is_empty() && supports(said, words)
+}
+
 /// What of `words` the owner's `quoted` words don't say, by
 /// [`supports`]' rules (#1110).
 #[derive(Debug, Clone, PartialEq, Eq)]

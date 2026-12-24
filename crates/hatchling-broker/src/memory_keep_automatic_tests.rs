@@ -558,7 +558,7 @@ fn the_first_kept_automatically_says_so_once_and_each_names_what_it_kept() {
     assert!(!it.approved);
     assert_eq!(
         handle_kept_op(&config, &KeptOp::Forget { id: named.clone() }),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert!(listed(&config).iter().all(|kept| kept.id != named));
     let _ = std::fs::remove_dir_all(&dir);
@@ -768,7 +768,7 @@ fn a_forgotten_memorys_words_are_never_kept_again_without_the_owner() {
                 id: format!("user/{id}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     let refused = crate::memory_refused::refused(&config.scheduler.owners(), "Pepper is a cat.");
     let again = propose_in(&config, None, "task-f2", &asked, in_chat(), true);

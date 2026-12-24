@@ -1963,6 +1963,122 @@ pub enum GoalResult {
     Failed,
 }
 
+impl KeptResult {
+    /// One forgotten, that no message of the owner's went with.
+    pub const FORGOTTEN: Self = Self::Forgotten {
+        messages: 0,
+        alike: 0,
+        unread: false,
+    };
+}
+
+/// An operation on the owner's own earlier messages (v50, WO-081), from
+/// their app.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SaidOp {
+    /// List them, the newest first, by the page: the whole list, one page
+    /// after the other, is what a download of them is.
+    List {
+        /// Only those that have each of these words in them, capitals or
+        /// not.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        find: Option<String>,
+        /// The page after the one whose answer said this as its `next`;
+        /// none for the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// Delete one, whole and for good.
+    Forget {
+        /// It, as listed.
+        id: String,
+    },
+    /// Delete them all, for good.
+    ForgetAll,
+    /// Keep them from now on, or don't: turned off, those there are go too.
+    Keep {
+        /// Whether to.
+        on: bool,
+    },
+}
+
+/// The result of a [`SaidOp`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum SaidResult {
+    /// A page of them.
+    Listed {
+        /// Whether they're kept.
+        on: bool,
+        /// How many there are, or how many have the words looked for: said
+        /// on the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        /// The page.
+        messages: Vec<SaidKept>,
+        /// What to ask for as `after` for the next page; none on the last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next: Option<String>,
+        /// When the oldest there is was sent, in Unix seconds: said on the
+        /// first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<i64>,
+        /// Whether older ones went, to make room: said on the first page.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full: bool,
+        /// Whether some can't be read.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unread: bool,
+    },
+    /// What was asked to go is gone.
+    Forgotten,
+    /// Whether they're kept, now.
+    Kept {
+        /// Whether they are.
+        on: bool,
+    },
+    /// There's no such message.
+    NotFound,
+    /// This install has no place to keep them.
+    Off,
+    /// The broker couldn't read or change them; its log says why.
+    Failed,
+}
+
+/// One of the owner's own earlier messages, as their app lists it (v50,
+/// WO-081).
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SaidKept {
+    /// What deletes it.
+    pub id: String,
+    /// When they sent it, in Unix seconds.
+    pub at: i64,
+    /// The chat it was sent in.
+    pub chat_id: String,
+    /// Whether it's kept as words that may be somebody else's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pasted: bool,
+    /// Whether only its start and its end are kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+    /// What's kept of it.
+    pub text: String,
+}
+
+impl std::fmt::Debug for SaidKept {
+    /// Which it is, never what it says.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaidKept")
+            .field("id", &self.id)
+            .field("bytes", &self.text.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// An operation on what the agent is given from the owner's memory, from
 /// their app.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2287,8 +2403,19 @@ pub enum KeptResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         next: Option<String>,
     },
-    /// It was forgotten.
-    Forgotten,
+    /// It was forgotten, and with it, for good, what the owner had written
+    /// in their chats that says it (v50, WO-081).
+    Forgotten {
+        /// How many of the owner's messages went.
+        #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+        messages: u32,
+        /// How many others name the same things, and stay.
+        #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+        alike: u32,
+        /// Whether some couldn't be read, so one that says it may stay.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unread: bool,
+    },
     /// It's confirmed as still so (v14).
     Confirmed,
     /// Whether what the agent asks to remember is kept at once, now (v18).
@@ -2784,6 +2911,10 @@ pub enum UiAction {
         /// conversation its answer comes in.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idea: Option<String>,
+        /// Delete what the owner wrote in the conversation that ends too
+        /// (v50, WO-081). Left out, it's kept, for the agent to find.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        forget: bool,
     },
     /// Stop the chat's run in flight (WO-051): the owner's alone. Its
     /// whole tree ends at once, nothing it says after is delivered, and the
@@ -2936,6 +3067,12 @@ pub enum UiAction {
     ManageMemory {
         /// The operation.
         op: KeptOp,
+    },
+    /// List, find or delete the owner's own earlier messages, or turn
+    /// keeping them off (v50, WO-081): the owner's alone.
+    ManageSaid {
+        /// The operation.
+        op: SaidOp,
     },
     /// List, enable or disable the skills the broker found (WO-046): the
     /// owner's alone.
@@ -3297,6 +3434,12 @@ pub enum UiActionResult {
     Memory {
         /// The result.
         outcome: KeptResult,
+    },
+    /// An operation on the owner's own earlier messages' result (v50,
+    /// WO-081).
+    Said {
+        /// The result.
+        outcome: SaidResult,
     },
     /// A skills operation's result (WO-046).
     Skills {
@@ -4384,6 +4527,7 @@ mod tests {
                     model_calls: 1,
                     model_calls_refused: 1,
                     refusals: Vec::new(),
+                    said: 0,
                     peak_input_tokens: 10,
                     output_tokens: 2,
                     thinking_off: 0,
@@ -4721,14 +4865,25 @@ mod tests {
             &UiAction::NewConversation {
                 chat_id: String::from("local"),
                 idea: None,
+                forget: false,
             },
             &json!({"action": "new_conversation", "chat_id": "local"}),
+        );
+        // v50: and what the owner wrote in the one that ends goes too.
+        pinned(
+            &UiAction::NewConversation {
+                chat_id: String::from("local"),
+                idea: None,
+                forget: true,
+            },
+            &json!({"action": "new_conversation", "chat_id": "local", "forget": true}),
         );
         // v29: the idea it was started for, when the owner started one.
         pinned(
             &UiAction::NewConversation {
                 chat_id: String::from("local"),
                 idea: Some(String::from("0a1b")),
+                forget: false,
             },
             &json!({"action": "new_conversation", "chat_id": "local", "idea": "0a1b"}),
         );
@@ -6395,6 +6550,112 @@ mod tests {
         assert!(serde_json::from_value::<GoalCategory>(json!("Health & fitness")).is_err());
     }
 
+    /// v50 (WO-081): the owner's own earlier messages.
+    #[test]
+    fn the_owners_earlier_messages_travel() {
+        let op = |op| UiAction::ManageSaid { op };
+        pinned(
+            &op(SaidOp::List {
+                find: None,
+                after: None,
+            }),
+            &json!({"action": "manage_said", "op": {"op": "list"}}),
+        );
+        pinned(
+            &op(SaidOp::List {
+                find: Some(s("wrench")),
+                after: Some(s("7")),
+            }),
+            &json!({"action": "manage_said", "op": {"op": "list", "find": "wrench", "after": "7"}}),
+        );
+        pinned(
+            &op(SaidOp::Forget { id: s("said/7") }),
+            &json!({"action": "manage_said", "op": {"op": "forget", "id": "said/7"}}),
+        );
+        pinned(
+            &op(SaidOp::ForgetAll),
+            &json!({"action": "manage_said", "op": {"op": "forget_all"}}),
+        );
+        pinned(
+            &op(SaidOp::Keep { on: false }),
+            &json!({"action": "manage_said", "op": {"op": "keep", "on": false}}),
+        );
+        let said = |outcome| UiActionResult::Said { outcome };
+        pinned(
+            &said(SaidResult::Listed {
+                on: true,
+                count: Some(1),
+                messages: vec![SaidKept {
+                    id: s("said/7"),
+                    at: 12,
+                    chat_id: s("local"),
+                    pasted: false,
+                    cut: false,
+                    text: s("It's in the shed."),
+                }],
+                next: None,
+                since: Some(12),
+                full: false,
+                unread: false,
+            }),
+            &json!({"result": "said", "outcome": {"result": "listed", "on": true, "count": 1, "since": 12,
+                "messages": [{"id": "said/7", "at": 12, "chat_id": "local", "text": "It's in the shed."}]}}),
+        );
+        for (result, name) in [
+            (SaidResult::Forgotten, "forgotten"),
+            (SaidResult::NotFound, "not_found"),
+            (SaidResult::Off, "off"),
+            (SaidResult::Failed, "failed"),
+        ] {
+            pinned(
+                &said(result),
+                &json!({"result": "said", "outcome": {"result": name}}),
+            );
+        }
+        pinned(
+            &said(SaidResult::Kept { on: true }),
+            &json!({"result": "said", "outcome": {"result": "kept", "on": true}}),
+        );
+        // A memory forgotten that took none with it is as it was.
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::FORGOTTEN,
+            },
+            &json!({"result": "memory", "outcome": {"result": "forgotten"}}),
+        );
+        pinned(
+            &UiActionResult::Memory {
+                outcome: KeptResult::Forgotten {
+                    messages: 2,
+                    alike: 1,
+                    unread: true,
+                },
+            },
+            &json!({"result": "memory", "outcome": {"result": "forgotten", "messages": 2, "alike": 1, "unread": true}}),
+        );
+    }
+
+    /// What a message says is in no debug print, so in no log.
+    #[test]
+    fn a_messages_words_are_not_in_its_debug() {
+        let kept = SaidKept {
+            id: s("said/7"),
+            at: 12,
+            chat_id: s("local"),
+            pasted: false,
+            cut: false,
+            text: s("quillmere"),
+        };
+        let hit = crate::messages::SaidHit {
+            id: s("said/7"),
+            day: s("today"),
+            elsewhere: false,
+            text: s("quillmere"),
+        };
+        let shown = format!("{kept:?}{hit:?}");
+        assert!(!shown.contains("quillmere"));
+    }
+
     /// v37 (#863): what's too long for one answer.
     #[test]
     fn what_is_kept_travels_by_the_page_and_an_answer_can_be_too_big() {
@@ -6505,7 +6766,7 @@ mod tests {
         );
         for (outcome, tag) in [
             (KeptResult::Confirmed, "confirmed"),
-            (KeptResult::Forgotten, "forgotten"),
+            (KeptResult::FORGOTTEN, "forgotten"),
             (KeptResult::NotFound, "not_found"),
             (KeptResult::Off, "off"),
             (KeptResult::Failed, "failed"),

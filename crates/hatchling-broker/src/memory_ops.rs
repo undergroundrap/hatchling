@@ -384,6 +384,7 @@ fn fitted(
             left_out,
             waiting_json: waiting_json.clone(),
             subjects_json: subjects_json.clone(),
+            said: None,
         };
         if serde_json::to_vec(&hatchling_core::SessionResponse::Memory(reply.clone()))
             .is_ok_and(|frame| frame.len() <= hatchling_core::MAX_FRAME_BYTES)
@@ -398,6 +399,7 @@ fn fitted(
         left_out,
         waiting_json,
         subjects_json,
+        said: None,
     }
 }
 

@@ -511,7 +511,7 @@ fn approved_once_the_memory_is_gone_nothing_is_forgotten() {
                 id: format!("user/{parking}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     decide(&config, &key, &of(&parking), true);
     assert_eq!(
@@ -1030,7 +1030,7 @@ fn forgotten_on_the_memory_page_nothing_is_left_to_restore() {
                 id: format!("user/{parking}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(words(&config), [CAT]);
     let left: Vec<String> = forgotten_listed(&config)
@@ -1059,7 +1059,7 @@ fn a_forgotten_list_that_cant_be_read_stops_no_forget() {
                 id: format!("user/{cat}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(words(&config), [PARKING]);
     assert!(matches!(
@@ -1563,7 +1563,7 @@ fn a_forget_that_waited_on_a_memory_forgotten_since_is_stale() {
                 id: format!("user/{cat}")
             }
         ),
-        KeptResult::Forgotten
+        KeptResult::FORGOTTEN
     );
     assert_eq!(ask(&bike), MemoryResult::Proposed);
     let items = review(&config, &key);

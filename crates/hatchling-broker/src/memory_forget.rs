@@ -144,7 +144,7 @@ const QUOTE_STARTS: [char; 2] = ['>', '\u{FF1E}'];
 /// or one that says someone wrote what follows. A forget is asked in a
 /// line; a note that says to forget something may be anyone's, and its
 /// sender's name can't be told from the owner's own words.
-fn quoted(ask: &str) -> bool {
+pub(crate) fn quoted(ask: &str) -> bool {
     let line = ask.trim();
     if line.contains(LINE_BREAKS) {
         return true;
@@ -186,7 +186,7 @@ const REMEMBER_WORDS: [&str; 4] = [
 
 /// Whether `ask`, the owner's message, asks to forget something: a message
 /// that only names a memory, by a number or a name it shares, doesn't.
-fn asks_to_forget(ask: &str) -> bool {
+pub(crate) fn asks_to_forget(ask: &str) -> bool {
     let mut ask = ask.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     for remember in REMEMBER_WORDS {
         ask = ask.replace(remember, " ");
@@ -276,8 +276,20 @@ fn now_secs() -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asked {
+    /// The memory's, or a message's of theirs, `said/` and its number.
     pub(crate) id: String,
+    /// The memory's words; none for a message, which is what it was.
     pub(crate) content: String,
+    /// The numbers of the owner's messages that asked for it (WO-081): they
+    /// go with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) asking: Vec<u64>,
+}
+
+/// The numbers the messages that ask to forget something are kept by, of
+/// those the run in `cell` was given (WO-081).
+fn asking(cell: &str) -> Vec<u64> {
+    crate::conversation_taint::said(cell, |run| run.asking()).unwrap_or_default()
 }
 
 /// A forget from the run in `cell`, the chat's own when `chat`, asked where
@@ -303,6 +315,10 @@ pub fn forget_asked(
     if config.memory.root.as_os_str().is_empty() || !granted {
         tracing::info!("a forget was refused: this run may not ask to forget");
         return MemoryResult::Denied;
+    }
+    // One of the owner's own messages, which its search gave it (WO-081).
+    if let Some(number) = crate::said_search::number(id) {
+        return forget_message(config, key, (cell, chat), number, from);
     }
     // Its id only once it's one the broker gave: never the run's words.
     if !given.contains(id) {
@@ -330,18 +346,25 @@ pub fn forget_asked(
         .as_ref()
         .map(|scope| scope.ask.as_str());
     match waits(cell, chat, ask, &item.content) {
-        None => match forget_now(config, key, (&store, &principal), &item, now) {
-            Ok(Forgot::Done) => {
+        None => match forget_with_messages(
+            config,
+            key,
+            (&store, &principal),
+            &item,
+            (now, None),
+            &asking(cell),
+        ) {
+            Ok((Forgot::Done, went)) => {
                 tracing::info!(
                     memory_id = %item.id,
                     "a memory was forgotten at the owner's word"
                 );
-                board(config).tell_owner(&forgot(&item.content));
+                board(config).tell_owner(&format!("{}{}", forgot(&item.content), went.told()));
                 MemoryResult::Forgotten
             }
-            Ok(Forgot::Gone) => unasked(NONE_KEPT),
-            Ok(Forgot::Changed | Forgot::Turned) => unasked(CHANGED),
-            Ok(Forgot::Full) => {
+            Ok((Forgot::Gone, _)) => unasked(NONE_KEPT),
+            Ok((Forgot::Changed | Forgot::Turned, _)) => unasked(CHANGED),
+            Ok((Forgot::Full, _)) => {
                 tracing::warn!(
                     memory_id = %item.id,
                     "a memory wasn't forgotten: as many as may be are kept to be restored"
@@ -353,8 +376,140 @@ pub fn forget_asked(
                 MemoryResult::MemoryError
             }
         },
-        Some(waits) => wait(config, key, &item, from, waits),
+        Some(waits) => {
+            let asked = Asked {
+                id: item.id.as_str().to_owned(),
+                content: item.content.clone(),
+                asking: asking(cell),
+            };
+            let what = Waiting {
+                log: item.id.as_str(),
+                target: &format!("memory:{}", item.id),
+                change: &item.content,
+                asks: &format!("forget “{}”?", item.content),
+            };
+            wait(config, key, &what, &asked, from, waits)
+        }
     }
+}
+
+/// [`forget_now_since`], and then, with the store `key` opens, the owner's
+/// messages that say it or what it had replaced, and those numbered in
+/// `asking` (WO-081): what became of them.
+fn forget_with_messages(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    held: (&MemoryStore, &MemoryPrincipal),
+    item: &MemoryItem,
+    at: (u64, Option<i64>),
+    asking: &[u64],
+) -> Result<(Forgot, crate::said::Went), hatchling_memory::Error> {
+    let words = crate::memory_keep::words_of(config, &format!("user/{}", item.id));
+    let forgot = forget_now_since(config, key, held, item, at)?;
+    let went = key
+        .filter(|_| forgot == Forgot::Done)
+        .map(|key| crate::said::forget_with(config, key, &words, asking))
+        .unwrap_or_default();
+    Ok((forgot, went))
+}
+
+/// The agent is told: the message is gone.
+pub const NO_MESSAGE: &str = "that message of theirs isn't kept any more";
+
+/// Deletes the owner's message `number`, whole and for good, for the run in
+/// `cell`, which a search gave it (WO-081): by a memory's rules, so at once
+/// only at the owner's word now, in a conversation nothing from outside
+/// reached. Otherwise it waits on their Memory page.
+fn forget_message(
+    config: &Config,
+    key: Option<&dyn hatchling_vault::OpensStores>,
+    (cell, chat): (&str, bool),
+    number: u64,
+    from: &ProposedIn,
+) -> MemoryResult {
+    let Some((key, store)) =
+        key.and_then(|key| Some((key, crate::conversation_store::said::Said::of(config, key)?)))
+    else {
+        return unasked(COULDNT);
+    };
+    if crate::conversation_taint::said(cell, |run| run.found(number)) != Some(true) {
+        tracing::info!("a forget was refused: its message wasn't given to this run");
+        return unasked(NOT_GIVEN);
+    }
+    let read = match store.read() {
+        Ok(read) => read,
+        Err(error) => {
+            tracing::error!(%error, "the owner's messages couldn't be read to delete one");
+            return MemoryResult::MemoryError;
+        }
+    };
+    let Some(message) = read.messages.iter().find(|message| message.id == number) else {
+        return unasked(NO_MESSAGE);
+    };
+    let day = crate::said_search::day_of(message.at, hatchling_scheduler::Timestamp::now());
+    let ask = config
+        .scheduler
+        .followup
+        .as_ref()
+        .map(|scope| scope.ask.as_str());
+    let mut asking = asking(cell);
+    if let Some(waits) = waits(cell, chat, ask, &message.text) {
+        let id = format!("{}{number}", crate::said_search::ID);
+        let asked = Asked {
+            id: id.clone(),
+            content: String::new(),
+            asking,
+        };
+        let what = Waiting {
+            log: &id,
+            target: &id,
+            change: &shown_in_review(&message.text),
+            asks: &format!("delete the message you wrote on {day}?"),
+        };
+        return wait(config, Some(key), &what, &asked, from, waits);
+    }
+    asking.push(number);
+    match store.forget(|message| asking.contains(&message.id)) {
+        Ok(_) => {
+            tracing::info!("a message of the owner's was deleted at their word");
+            board(config).tell_owner(&deleted(&day));
+            MemoryResult::Forgotten
+        }
+        Err(error) => {
+            tracing::error!(%error, "a message of the owner's wasn't deleted");
+            MemoryResult::MemoryError
+        }
+    }
+}
+
+/// What the owner is told of a message of theirs deleted: when they wrote
+/// it, never what it said.
+fn deleted(day: &str) -> String {
+    format!("Deleted the message you wrote on {day}, for good.")
+}
+
+/// `text`, a message, as the Review page shows it: its start, with an
+/// ellipsis when there's more.
+fn shown_in_review(text: &str) -> String {
+    const MORE: &str = "\u{2026}";
+    if text.len() <= crate::review_queue::MAX_CHANGE_BYTES {
+        return text.to_owned();
+    }
+    let room = crate::review_queue::MAX_CHANGE_BYTES - MORE.len();
+    let end = (0..=room)
+        .rev()
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap_or_default();
+    format!("{}{MORE}", text.get(..end).unwrap_or_default())
+}
+
+/// What waits on the owner's Memory page: what the log calls it, what it's
+/// of, its words as they're shown, and what the owner is asked in the chat.
+struct Waiting<'a> {
+    log: &'a str,
+    target: &'a str,
+    change: &'a str,
+    asks: &'a str,
 }
 
 /// When `item` was proposed, in Unix milliseconds: the earliest there is
@@ -405,12 +560,13 @@ fn staled(
     Some(items)
 }
 
-/// Puts the forget of `item` on the owner's Memory page, asked where `from`
-/// says, waiting because `waits`, in the store `key` opens.
+/// Puts the forget of `what`, `asked` for, on the owner's Memory page, asked
+/// where `from` says, waiting because `waits`, in the store `key` opens.
 fn wait(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
-    item: &MemoryItem,
+    what: &Waiting<'_>,
+    asked: &Asked,
     from: &ProposedIn,
     waits: Waits,
 ) -> MemoryResult {
@@ -419,7 +575,6 @@ fn wait(
         return unasked(COULDNT);
     };
     let scheduler = config.scheduler.owners();
-    let target = format!("memory:{}", item.id);
     match crate::review_queue::list(&scheduler, key) {
         Ok(items) => {
             let Some(items) = staled(config, key, items) else {
@@ -430,13 +585,13 @@ fn wait(
             });
             if waiting
                 .clone()
-                .any(|waiting| waiting.target.as_deref() == Some(target.as_str()))
+                .any(|waiting| waiting.target.as_deref() == Some(what.target))
             {
                 return MemoryResult::Proposed;
             }
             if waiting.nth(MAX_WAITING_FORGETS - 1).is_some() {
                 tracing::info!(
-                    memory_id = %item.id,
+                    memory_id = what.log,
                     "a forget didn't wait: as many already do as the owner is asked at once"
                 );
                 return unasked(FORGETS_WAIT);
@@ -454,10 +609,7 @@ fn wait(
     .into_iter()
     .flatten()
     .collect();
-    let Ok(detail) = serde_json::to_value(Asked {
-        id: item.id.as_str().to_owned(),
-        content: item.content.clone(),
-    }) else {
+    let Ok(detail) = serde_json::to_value(asked) else {
         return unasked(COULDNT);
     };
     let queued = crate::review_queue::propose_with(
@@ -466,8 +618,8 @@ fn wait(
         &crate::review_queue::Proposal {
             proposed_by: if from.chat.is_some() { "chat" } else { "run" },
             kind: ReviewKind::Forget,
-            target: Some(&target),
-            change: &item.content,
+            target: Some(what.target),
+            change: what.change,
             why: waits.told(),
             evidence: &evidence,
         },
@@ -477,14 +629,14 @@ fn wait(
     match queued {
         Ok(crate::review_queue::Proposed::Queued(_)) => {
             tracing::info!(
-                memory_id = %item.id,
+                memory_id = what.log,
                 reason = waits.logged(),
                 "a forget waits for the owner"
             );
             if from.chat.is_some() {
                 board(config).tell_owner(&format!(
-                    "Waiting on your Memory page: forget “{}”? {}",
-                    item.content,
+                    "Waiting on your Memory page: {} {}",
+                    what.asks,
                     waits.told()
                 ));
             }
@@ -493,7 +645,7 @@ fn wait(
         Ok(crate::review_queue::Proposed::Full) => unasked(FULL),
         Ok(crate::review_queue::Proposed::Refused(crate::review_queue::FORGET_REJECTED)) => {
             tracing::info!(
-                memory_id = %item.id,
+                memory_id = what.log,
                 "a forget wasn't asked: the owner said no to it"
             );
             unasked(REJECTED)
@@ -522,6 +674,7 @@ fn wait(
 /// It's read again once the forget lock is held (#1145): another forget of
 /// it may have run since it was read, and noting it again would replace
 /// that one's copy, then let go of it as this one found it gone.
+#[cfg(test)]
 fn forget_now(
     config: &Config,
     key: Option<&dyn hatchling_vault::OpensStores>,
@@ -600,6 +753,11 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
         );
         return;
     };
+    if let Some(number) = crate::said_search::number(&asked.id) {
+        let told = reviewed_message(config, key, item, number, &asked.asking);
+        board(config).tell_owner(&told);
+        return;
+    }
     let told = match crate::memory_keep::open(config) {
         Err(error) => {
             tracing::error!(%error, "the owner's memory couldn't be opened to forget one");
@@ -615,30 +773,31 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                 None => String::from(
                     "Approved, but nothing was forgotten: that memory changed or is already gone.",
                 ),
-                Some(kept) => match forget_now_since(
+                Some(kept) => match forget_with_messages(
                     config,
                     Some(key),
                     (&store, &principal),
                     &kept,
                     (now, Some(proposed_ms(item))),
+                    &asked.asking,
                 ) {
-                    Ok(Forgot::Done) => {
+                    Ok((Forgot::Done, went)) => {
                         tracing::info!(
                             memory_id = %kept.id,
                             "a memory was forgotten as the owner approved"
                         );
-                        forgot(&kept.content)
+                        format!("{}{}", forgot(&kept.content), went.told())
                     }
-                    Ok(Forgot::Gone) => String::from(
+                    Ok((Forgot::Gone, _)) => String::from(
                         "Approved, but nothing was forgotten: that memory is already gone.",
                     ),
-                    Ok(Forgot::Changed) => {
+                    Ok((Forgot::Changed, _)) => {
                         String::from("Approved, but nothing was forgotten: that memory changed.")
                     }
-                    Ok(Forgot::Turned) => String::from(
+                    Ok((Forgot::Turned, _)) => String::from(
                         "Approved, but nothing was forgotten: that memory was forgotten or restored since you were asked. Forget it from your Memory page if you still want it gone.",
                     ),
-                    Ok(Forgot::Full) => String::from(
+                    Ok((Forgot::Full, _)) => String::from(
                         "Approved, but it wasn't forgotten: as many memories the agent forgot as are kept for you to restore already are. Forget it from your Memory page instead.",
                     ),
                     Err(error) => {
@@ -652,6 +811,49 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
         }
     };
     board(config).tell_owner(&told);
+}
+
+/// Deletes the owner's message `number`, and those that asked for it, as
+/// they approved with `item`: what they're told. The item keeps none of its
+/// words after.
+fn reviewed_message(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    item: &ReviewItem,
+    number: u64,
+    asking: &[u64],
+) -> String {
+    let store = crate::conversation_store::said::Said::of(config, key);
+    let gone = store
+        .ok_or_else(|| String::from("there's no place they're kept"))
+        .and_then(|store| {
+            store.forget(|message| message.id == number || asking.contains(&message.id))
+        });
+    let (told, after) = match gone {
+        Ok(gone) if gone.messages == 0 && gone.unread => {
+            tracing::error!("a message of the owner's to delete couldn't be read");
+            return String::from(
+                "Approved, but that message couldn't be read, so it may still be there. Deleting them all on your Memory page removes it.",
+            );
+        }
+        Ok(_) => (
+            "Deleted the message you wrote, for good.",
+            "A message of yours, deleted.",
+        ),
+        Err(error) => {
+            tracing::error!(%error, "a message of the owner's wasn't deleted");
+            return String::from(
+                "Approved, but that message wasn't deleted. The broker's log says why.",
+            );
+        }
+    };
+    if let Err(error) =
+        crate::review_queue::let_go_of_words(&config.scheduler, key, &item.item_id, after)
+    {
+        tracing::error!(%error, "a deleted message's words are still on the Review page");
+        return format!("{told} Its words are still in what you decided, on the Review page.");
+    }
+    told.to_owned()
 }
 
 /// What the agent forgot that the owner may restore, the newest first, as
@@ -805,3 +1007,7 @@ pub(crate) fn turned_logged(root: &std::path::Path, id: &hatchling_memory::Memor
 #[cfg(test)]
 #[path = "memory_forget_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "memory_forget_said_tests.rs"]
+mod said_tests;

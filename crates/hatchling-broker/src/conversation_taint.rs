@@ -49,6 +49,13 @@
 //!   waits for the owner ([`from_paste`]). The conversation isn't tainted
 //!   by it: owners paste often, and what they type around a paste is still
 //!   theirs.
+//! - **Some words are held by what they are, not how they look** ([`held`]).
+//!   One of the owner's earlier messages that a search gives, kept with a
+//!   mark that its words may be somebody else's (WO-081), is held as a paste
+//!   given now is, though the passage given is a line. So is every other
+//!   text the broker knows not to be the owner's own though they sent it.
+//!   They're held for the conversation, since a later run is given an answer
+//!   that may reword them ([`crate::said::hold`]).
 
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
@@ -217,6 +224,8 @@ struct Run {
     pasted: Vec<String>,
     /// What it was told of skills (WO-069).
     told: Told,
+    /// What it was given of what the owner said, now and earlier (WO-081).
+    said: crate::said::InRun,
 }
 
 /// What a run was told of skills (WO-069), each later one no less than
@@ -242,6 +251,7 @@ impl Run {
             served: BTreeSet::new(),
             pasted: Vec::new(),
             told: Told::Nothing,
+            said: crate::said::InRun::default(),
         }
     }
 
@@ -465,19 +475,49 @@ impl Runs {
     }
 
     /// The run in `cell` was given `text`: held, when it's shaped like a
-    /// paste, within [`MAX_PASTED_BYTES`], the oldest let go.
+    /// paste.
     pub fn given(&mut self, cell: &str, text: &str) {
-        if !pasted(text) {
-            return;
+        if let Some(run) = self.said(cell) {
+            run.given(text);
         }
+        if pasted(text) {
+            self.held(cell, text);
+        }
+    }
+
+    /// Holds `text`, which the run in `cell` was given and isn't the
+    /// owner's own words, whatever it looks like: within
+    /// [`MAX_PASTED_BYTES`], the oldest let go.
+    pub fn held(&mut self, cell: &str, text: &str) {
         let Some(run) = self.noted(cell) else {
             return;
         };
+        if run.pasted.iter().any(|held| held == text) {
+            return;
+        }
         run.pasted.push(text.to_owned());
         while run.pasted.iter().map(String::len).sum::<usize>() > MAX_PASTED_BYTES
             && !run.pasted.is_empty()
         {
             run.pasted.remove(0);
+        }
+    }
+
+    /// What the run in `cell` was given of what the owner said (WO-081):
+    /// none for one the chat didn't register.
+    pub fn said(&mut self, cell: &str) -> Option<&mut crate::said::InRun> {
+        self.registered
+            .iter_mut()
+            .find(|run| run.cell == cell)
+            .map(|run| &mut run.said)
+    }
+
+    /// The run in `cell` was given words that couldn't be held for the runs
+    /// after it: it counts as one that read from outside, and so does its
+    /// conversation.
+    pub fn unheld(&mut self, cell: &str) {
+        if let Some(run) = self.noted(cell) {
+            run.earlier = true;
         }
     }
 
@@ -659,6 +699,22 @@ pub fn began(cell: &str, tainted: bool, files: bool) {
 /// [`Runs::given`], of the broker's own.
 pub fn given(cell: &str, text: &str) {
     shared().given(cell, text);
+}
+
+/// [`Runs::held`], of the broker's own.
+pub fn held(cell: &str, text: &str) {
+    shared().held(cell, text);
+}
+
+/// [`Runs::unheld`], of the broker's own.
+pub fn unheld(cell: &str) {
+    shared().unheld(cell);
+}
+
+/// What `with` does with [`Runs::said`], of the broker's own: none for a run
+/// the chat didn't register.
+pub fn said<T>(cell: &str, with: impl FnOnce(&mut crate::said::InRun) -> T) -> Option<T> {
+    shared().said(cell).map(with)
 }
 
 /// [`Runs::from_paste`], of the broker's own.

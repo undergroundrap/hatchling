@@ -1,0 +1,193 @@
+//! WO-081: the owner's page of their earlier messages: list, find, delete,
+//! turn off. No message is in an assertion's output.
+
+use super::*;
+use crate::said::tests::Owner;
+
+/// A page of the list: how many match, the numbers it holds, where the
+/// next starts, and whether some couldn't be read.
+type Page = (Option<u32>, Vec<u64>, Option<String>, bool);
+
+fn page(owner: &Owner, find: Option<&str>, after: Option<&str>) -> Page {
+    let op = SaidOp::List {
+        find: find.map(str::to_owned),
+        after: after.map(str::to_owned),
+    };
+    let SaidResult::Listed {
+        count,
+        messages,
+        next,
+        unread,
+        ..
+    } = handle(&owner.config, &owner.key, &op)
+    else {
+        unreachable!("not a list");
+    };
+    let ids = messages.iter().filter_map(|kept| number(&kept.id));
+    (count, ids.collect(), next, unread)
+}
+
+/// The newest first, each as it was kept; the first page says how many
+/// there are and since when.
+#[test]
+fn the_owner_lists_what_they_wrote_the_newest_first() {
+    let owner = Owner::new("ops-list");
+    owner.sends_at("a", "The car is a Fiat.", 100);
+    owner.sends_at("b", "Anna wrote: the hall is free.", 200);
+    let op = SaidOp::List {
+        find: None,
+        after: None,
+    };
+    let SaidResult::Listed {
+        on,
+        count,
+        messages,
+        next,
+        since,
+        full,
+        unread,
+    } = handle(&owner.config, &owner.key, &op)
+    else {
+        unreachable!("not a list");
+    };
+    assert!(on && next.is_none() && !full && !unread);
+    assert_eq!((count, since), (Some(2), Some(100)));
+    let [newest, oldest] = messages.as_slice() else {
+        unreachable!("{} were listed", messages.len());
+    };
+    assert_eq!((newest.id.as_str(), newest.at), ("said/1", 200));
+    assert_eq!((oldest.id.as_str(), oldest.at), ("said/0", 100));
+    assert!(newest.pasted && !oldest.pasted && !newest.cut);
+    assert_eq!(newest.chat_id, crate::api_ops::LOCAL_CHAT);
+    assert!(oldest.text == "The car is a Fiat.", "it differs");
+}
+
+/// A long list comes in pages, each message once, found by every word they
+/// typed, in any case; and each page fits an answer.
+#[test]
+fn a_long_list_comes_in_pages() {
+    let owner = Owner::new("ops-pages");
+    let filler = "word ".repeat(200);
+    for each in 0..120 {
+        let what = if each % 3 == 0 { "Garden" } else { "kitchen" };
+        owner.sends(&each.to_string(), &format!("{what} note {each}: {filler}"));
+    }
+    for (find, expected) in [
+        (None, 120),
+        (Some("  "), 120),
+        (Some("garden NOTE"), 40),
+        (Some("note"), 120),
+        (Some("garden kitchen"), 0),
+    ] {
+        let (count, mut ids, mut next, _) = page(&owner, find, None);
+        assert_eq!(count, Some(expected), "{find:?}");
+        let mut pages = 1;
+        while let Some(after) = next {
+            assert_eq!(
+                Some(after.as_str()),
+                ids.last().map(|id| format!("said/{id}")).as_deref()
+            );
+            let (count, more, then, unread) = page(&owner, find, Some(&after));
+            assert!(count.is_none() && !unread && !more.is_empty());
+            ids.extend(more);
+            next = then;
+            pages += 1;
+            assert!(pages < 20, "it ends");
+        }
+        assert_eq!(u32::try_from(ids.len()).unwrap(), expected, "{find:?}");
+        assert!(ids.windows(2).all(|two| matches!(two, [a, b] if a > b)));
+        assert!(expected < 60 || pages > 2, "in pages");
+    }
+    let bad = SaidOp::List {
+        find: None,
+        after: Some(String::from("user/kept-1")),
+    };
+    assert!(
+        handle(&owner.config, &owner.key, &bad) == SaidResult::Failed,
+        "it differs"
+    );
+}
+
+/// One deleted is gone, and only it; one there isn't is said not to be.
+#[test]
+fn the_owner_deletes_one_or_all() {
+    let owner = Owner::new("ops-delete");
+    owner.sends("a", "The car is a Fiat.");
+    owner.sends("b", "The dentist is on Friday.");
+    let forget = |id: &str| {
+        let op = SaidOp::Forget { id: id.to_owned() };
+        handle(&owner.config, &owner.key, &op)
+    };
+    assert!(forget("said/0") == SaidResult::Forgotten, "it differs");
+    assert!(owner.has_kept(&["The dentist is on Friday."]));
+    for gone in ["said/0", "said/7", "user/kept-1", ""] {
+        assert!(forget(gone) == SaidResult::NotFound, "{gone}");
+    }
+    assert!(
+        handle(&owner.config, &owner.key, &SaidOp::ForgetAll) == SaidResult::Forgotten,
+        "it differs"
+    );
+    assert!(owner.kept().is_empty());
+    owner.sends("c", "The car is a Fiat.");
+    owner.plants("said-1", b"{");
+    // Where it can't be told, it isn't said to be gone.
+    assert!(forget("said/7") == SaidResult::Failed, "it differs");
+    assert!(page(&owner, None, None).3);
+    assert!(
+        handle(&owner.config, &owner.key, &SaidOp::ForgetAll) == SaidResult::Forgotten,
+        "it differs"
+    );
+    assert!(!page(&owner, None, None).3);
+}
+
+/// Turned off, those there are go and no more come; on again, new ones do.
+#[test]
+fn turning_it_off_deletes_what_is_there() {
+    let owner = Owner::new("ops-off");
+    owner.sends("a", "The car is a Fiat.");
+    let turn = |on| handle(&owner.config, &owner.key, &SaidOp::Keep { on });
+    assert!(turn(false) == SaidResult::Kept { on: false }, "it differs");
+    assert!(owner.kept().is_empty());
+    owner.sends("b", "The dentist is on Friday.");
+    assert!(owner.kept().is_empty());
+    let op = SaidOp::List {
+        find: None,
+        after: None,
+    };
+    let listed = handle(&owner.config, &owner.key, &op);
+    assert!(matches!(
+        listed,
+        SaidResult::Listed {
+            on: false,
+            count: Some(0),
+            ..
+        }
+    ));
+    assert!(turn(true) == SaidResult::Kept { on: true }, "it differs");
+    owner.sends("c", "The hall is free.");
+    assert!(owner.has_kept(&["The hall is free."]));
+}
+
+/// With no place they're kept, that's said.
+#[test]
+fn with_nowhere_to_keep_them_it_says_so() {
+    let mut owner = Owner::new("ops-nowhere");
+    owner.config.scheduler.conversation = std::path::PathBuf::new();
+    for op in [
+        SaidOp::List {
+            find: None,
+            after: None,
+        },
+        SaidOp::ForgetAll,
+        SaidOp::Keep { on: false },
+    ] {
+        assert!(
+            handle(&owner.config, &owner.key, &op) == SaidResult::Off,
+            "it differs"
+        );
+    }
+    assert!(
+        crate::said::keeps(&owner.config.scheduler),
+        "nothing was chosen"
+    );
+}

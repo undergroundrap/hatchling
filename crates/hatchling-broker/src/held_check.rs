@@ -108,6 +108,10 @@ pub enum CheckFor {
     /// The owner's edit of their memory file (WO-059): a memory that holds
     /// one refuses the save, naming the memory, never the secret.
     MemoryEdit,
+    /// A message of the owner's (WO-081): before it's kept, when one that
+    /// holds a secret isn't, and before a search gives it, when one that
+    /// holds one saved since is deleted instead.
+    Said,
 }
 
 impl CheckFor {
@@ -123,6 +127,7 @@ impl CheckFor {
             Self::FileOut => "file-out-check",
             Self::Record => "record-check",
             Self::MemoryEdit => "memory-edit-check",
+            Self::Said => "said-check",
         }
     }
 }

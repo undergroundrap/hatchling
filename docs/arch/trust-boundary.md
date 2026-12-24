@@ -725,6 +725,19 @@ With it, sealed the same way, the broker keeps a note of the run answering now, 
 
 An earlier answer still carries the model's own words, which can echo a page, but only what the output gate let reach the owner. It carries no authority: an approval is never a turn.
 
+### What the owner said, kept past its conversation
+
+The owner's own messages stay when a new conversation starts, so the agent can find what it was told in passing ([WO-081](../workorders/workorder-081-what-you-said.md), `crates/hatchling-broker/src/said.rs`, `said_search.rs`). They're raw words, kept for as long as the owner wants, so what they may do is bounded.
+
+- **Only the owner's messages.** Each is kept as the broker gives it to a run. The agent's answers, tool results and files never pass there. One that holds a vault secret or a private key isn't kept, and one whose secret was saved later is deleted when a search would give it.
+- **Marked when they may be somebody else's.** One that looks pasted or quotes someone is marked as it's kept, and given apart, never as the owner's own words. Not stopped: a paste of one line with no quote mark reads as the owner's, as it does in the chat.
+- **Given only to a run answering the owner, when it searches.** That's the broker's record of the run, not what its cell says. A schedule, a hook, a subagent or the memory loop is given none, and told so.
+- **Bounded for each run, by the broker's count.** At most 8 messages and 3 KiB a search, and 24 KiB in all, however often a steered agent searches or connects again. The run's record says how many it was given.
+- **Not what went to another model server,** unless the model is on this machine or the owner allowed that server ([#806](https://github.com/undergroundrap/hatchling/issues/806)). The count of those held back doesn't depend on the search, so it's no way to ask what's in them.
+- **An old message is never a new word.** Keeping a memory at once, forgetting and every approval read the message being answered. A marked message a search gave is held like a paste given now: a memory it supports waits.
+- **Forgotten with what it says.** Forgetting a memory deletes each message that says it and the one that asked, whole and for good. Restoring the memory brings none back. One that says it in other words isn't recognised: the owner is told how many others name the same things.
+- **Sealed,** in `Store::CONVERSATION`, under the vault's key, with no words, counts of words or titles in clear, nor in a log. Every reset clears them.
+
 ### When a memory was given to a run
 
 The broker records when it gives each memory to a run, and how often, for the owner's memory map ([WO-062](../workorders/workorder-062-memory-map.md), `crates/hatchling-broker/src/memory_sealed.rs`).
