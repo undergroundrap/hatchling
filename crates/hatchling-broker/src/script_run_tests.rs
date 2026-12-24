@@ -259,7 +259,7 @@ impl Alone for Computer {
 }
 
 /// A launcher of agents' runs that counts them, and starts none.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Agents(AtomicU32);
 
 #[derive(Debug)]
@@ -477,6 +477,17 @@ impl World {
         )
         .unwrap()
     }
+}
+
+/// In a log, the launcher says what it is and what it launches the rest with.
+#[test]
+fn a_launcher_says_what_it_launches_with() {
+    let world = World::new("launcher-says");
+    let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+    std::thread::scope(|scope| {
+        let said = format!("{:?}", world.launcher(scope, None, &computer, &agents));
+        assert!(said.starts_with("ScriptLauncher { inner: "), "{said}");
+    });
 }
 
 fn at(second: i64) -> Timestamp {
