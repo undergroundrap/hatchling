@@ -88,7 +88,7 @@
 //!    stopped for a secret is held, and fires on no event until the owner
 //!    resolves it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
 use jiff::Timestamp;
@@ -644,10 +644,11 @@ pub struct Dispatcher<R> {
     /// one that can't be kept yet isn't told of on every tick (#1348). Not
     /// stored: after a restart it's told of again.
     told: HashMap<String, i64>,
-    /// The schedules put back as their run's key was refused (#1444), while
-    /// the model can't be called: one the owner had retried has had its
-    /// start, and waits with the rest.
-    refused: BTreeSet<String>,
+    /// The schedules and hooks put back as their run's key was refused
+    /// (#1444), while the model can't be called, each with when it was: from
+    /// 1, the latest highest. A schedule's fire the owner had retried has had
+    /// its start, and waits with the rest.
+    refused: BTreeMap<String, u64>,
 }
 
 /// An event whose hooks haven't started yet.
@@ -670,7 +671,7 @@ impl<R> Default for Dispatcher<R> {
             short: Short::default(),
             waiting: HashMap::new(),
             told: HashMap::new(),
-            refused: BTreeSet::new(),
+            refused: BTreeMap::new(),
         }
     }
 }
@@ -812,7 +813,8 @@ impl<R: Run> Dispatcher<R> {
             .filter_map(|schedule| Some((schedule, schedule.due()?)))
             .filter(|(_, at)| *at <= now)
             .collect();
-        let (due, turn) = self.waits_for_model(due, services.model, &mut report);
+        let hook = self.hook_to_try(services);
+        let (due, turn) = self.waits_for_model(due, services.model, hook.as_ref(), &mut report);
         self.fire_due(&due, hold, now, services, &mut report);
         report.tried =
             turn.filter(|turn| !self.unsettled() && !report.waiting.iter().any(|id| id == turn));
@@ -822,27 +824,63 @@ impl<R: Run> Dispatcher<R> {
             return Ok(report);
         }
         // What else the tick did is reported all the same.
-        if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
+        if let Err(error) = self.start_hooks(hold, now, hook.as_ref(), services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
+    }
+
+    /// When the run of `id` was last refused, among those that were while
+    /// the model can't be called: 0 when it wasn't. The one try goes to the
+    /// lowest (#1444), so a run refused for its own call, too large for what
+    /// credit is left, say, doesn't take each one from the rest.
+    fn last_refused(&self, id: &str) -> u64 {
+        self.refused.get(id).copied().unwrap_or_default()
+    }
+
+    /// The hook that waits for the model and is first to try it, and when it
+    /// was last refused: none when it isn't time for a try.
+    fn hook_to_try<S: Store, L, D>(
+        &self,
+        services: &Services<'_, S, L, D>,
+    ) -> Option<(u64, String)> {
+        let now = services.model == ModelHold::OneTry && services.paused == Pause::Off;
+        if !now || self.events.is_empty() {
+            return None;
+        }
+        // Hooks that can't be listed start none either.
+        let hooks = services.store.hooks().ok()?;
+        let waits = |hook: &Hook| {
+            self.events.iter().any(|event| {
+                let for_it = event.hooks.as_ref();
+                event.source == hook.source && for_it.is_none_or(|ids| ids.contains(&hook.id))
+            })
+        };
+        hooks
+            .into_iter()
+            .filter(|hook| !hook.held && !self.active.contains_key(&hook.id) && waits(hook))
+            .map(|hook| (self.last_refused(&hook.id), hook.id))
+            .min_by_key(|(last, _)| *last)
     }
 
     /// Whether `schedule`, its fire `retried` by the owner or not, waits
     /// while the model can't be called (#1444). A feed's calls none, and one
     /// they retried starts, once.
     fn waits_out_a_refusal(&self, schedule: &Schedule, retried: bool) -> bool {
-        schedule.feed.is_none() && (!retried || self.refused.contains(&schedule.id))
+        schedule.feed.is_none() && (!retried || self.refused.contains_key(&schedule.id))
     }
 
     /// What of the schedules `due` may start under `hold` (#1444): each one
     /// the owner asked for again, and each feed's, which calls no model. The
-    /// rest wait, unclaimed. When it's time for one try, the one due longest
-    /// that can start is let through too, and named.
+    /// rest wait, unclaimed. When it's time for one try, one that can start is
+    /// let through too, and named: of those not refused yet, the one due
+    /// longest, then whichever was refused longest ago. It gives way to
+    /// `hook`, when that was refused before it, or never.
     fn waits_for_model<'s>(
         &mut self,
         due: Vec<(&'s Schedule, Timestamp)>,
         hold: ModelHold,
+        hook: Option<&(u64, String)>,
         report: &mut TickReport,
     ) -> (Vec<(&'s Schedule, Timestamp)>, Option<String>) {
         if hold == ModelHold::Off {
@@ -859,8 +897,10 @@ impl<R: Run> Dispatcher<R> {
                     && schedule.ledger.occurrence.is_none()
                     && !self.active.contains_key(&schedule.id)
             })
-            .min_by_key(|(schedule, at)| (*at, &schedule.id))
-            .map(|(schedule, _)| schedule.id.clone());
+            .map(|(schedule, at)| (self.last_refused(&schedule.id), *at, &schedule.id))
+            .min()
+            .filter(|(last, _, _)| hook.is_none_or(|(hooks, _)| last <= hooks))
+            .map(|(_, _, id)| id.clone());
         let (waiting, starts): (Vec<_>, Vec<_>) = due
             .into_iter()
             .partition(|(schedule, _)| waits(schedule) && turn.as_ref() != Some(&schedule.id));
@@ -974,32 +1014,25 @@ impl<R: Run> Dispatcher<R> {
     }
 
     /// Of the hooks `on` the event `source`, those that may start under
-    /// `hold` (#1444): none, or the first that can when it's time for one
-    /// try and no schedule was it. The event is kept for the rest.
+    /// `hold` (#1444): none, or `turn` when it's time for one try and no
+    /// schedule was it. The event is kept for the rest.
     fn hooks_wait_for_model<'h>(
         &mut self,
         source: &HookSource,
         on: Vec<&'h Hook>,
         hold: ModelHold,
+        turn: Option<&(u64, String)>,
         report: &mut TickReport,
     ) -> Vec<&'h Hook> {
         if hold == ModelHold::Off {
             return on;
         }
-        let turn = on
-            .iter()
-            .find(|hook| {
-                hold == ModelHold::OneTry
-                    && report.tried.is_none()
-                    && !hook.held
-                    && !self.active.contains_key(&hook.id)
-            })
-            .map(|hook| hook.id.clone());
+        let turn = turn.filter(|_| report.tried.is_none());
         let (starts, waiting): (Vec<_>, Vec<_>) = on
             .into_iter()
-            .partition(|hook| turn.as_ref() == Some(&hook.id));
-        if turn.is_some() {
-            report.tried = turn;
+            .partition(|hook| turn.is_some_and(|(_, id)| *id == hook.id));
+        if let Some(hook) = starts.first() {
+            report.tried = Some(hook.id.clone());
         }
         for hook in waiting {
             self.keep_event_for(source.clone(), &hook.id);
@@ -1011,11 +1044,13 @@ impl<R: Run> Dispatcher<R> {
     /// Starts each hook on the events kept. A store that can't say which
     /// hooks there are leaves them for the next look. Short of memory
     /// (`hold`), an event that has a hook waits as a schedule does, and those
-    /// that waited are taken one a look, in the order they came.
+    /// that waited are taken one a look, in the order they came. While the
+    /// model can't be called, only the hook `to_try` may start.
     fn start_hooks<S: Store, L: Launcher<Run = R>, D: Delivery>(
         &mut self,
         hold: bool,
         now: Timestamp,
+        to_try: Option<&(u64, String)>,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) -> Result<(), S::Error> {
@@ -1050,7 +1085,7 @@ impl<R: Run> Dispatcher<R> {
             }
             turn = turn && before.is_none();
             let source = event.source;
-            let on = self.hooks_wait_for_model(&source, on, services.model, report);
+            let on = self.hooks_wait_for_model(&source, on, services.model, to_try, report);
             for hook in on {
                 if hook.held {
                     tracing::warn!(hook = %hook.id, "a run it fired was stopped for a secret: held until the owner resolves it");
@@ -1145,8 +1180,9 @@ impl<R: Run> Dispatcher<R> {
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
         self.deliver_stored(services, &mut report)?;
-        // What was delivered is reported all the same.
-        if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
+        // What was delivered is reported all the same. The one try is the
+        // tick's, which sees the schedules that wait too (#1444).
+        if let Err(error) = self.start_hooks(hold, now, None, services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
@@ -1225,9 +1261,7 @@ impl<R: Run> Dispatcher<R> {
                 self.keep_event_for(source, &id);
             } else {
                 match services.store.put_back(&id, due, retried) {
-                    Ok(true) => {
-                        self.refused.insert(id.clone());
-                    }
+                    Ok(true) => {}
                     Ok(false) => {
                         tracing::info!(schedule = %id, "a refused run's schedule was cancelled meanwhile: nothing to put back");
                         self.active.remove(&id);
@@ -1241,6 +1275,8 @@ impl<R: Run> Dispatcher<R> {
             }
             tracing::warn!(%id, "the model's provider refused the key before this run did anything: it waits, and runs once the key is taken again");
             self.active.remove(&id);
+            let latest = self.refused.values().max().copied().unwrap_or_default();
+            self.refused.insert(id.clone(), latest.saturating_add(1));
             report.put_back.push(id);
         }
     }

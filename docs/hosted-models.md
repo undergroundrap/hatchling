@@ -250,6 +250,8 @@ restart.
 
 A provider can also refuse what a request says, with the same status (HTTP 403). That isn't the key, and nothing waits for it. Nor is a refusal after the run has had an answer: it may be of that one call, too large for the credit that's left, say. That run fails and you're told, as with any failure.
 
+**When only one run is too large for the credit that's left,** and it's refused at its first call (HTTP 402), Hatchling can't tell that from a key with none left. The rest waits with it. Each hour it tries another of those that wait, so the large one doesn't take every try. When one gets through, Hatchling says that it's over and starts what waited, the large one too, which is refused again, and you're told again. So you may see both messages every few hours, until you add credit or raise the limit, or make that schedule's task smaller or cancel it.
+
 Hatchling keeps none of this across a restart. Every schedule that's due starts then, and if the key is still refused, those runs wait again and Hatchling tells you again, with the time since the restart. If the key works by then, it doesn't say that it's over. An event that was waiting to start something is lost.
 
 **OpenRouter lists the calls as Hatchling's** (#974). Each model call to

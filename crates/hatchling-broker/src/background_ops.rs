@@ -17,7 +17,7 @@ use std::sync::{Mutex, PoisonError};
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::StoppedView;
 use hatchling_scheduler::background::{
-    Clock, Gate, Launcher, Loop, Outcome, Report, Run, State, Store,
+    Clock, Gate, Held, Launcher, Loop, Outcome, Report, Run, State, Store,
 };
 use hatchling_scheduler::{ModelHold, Timestamp};
 use hatchling_vault::{OpensStores, SealedVault};
@@ -183,8 +183,9 @@ pub fn tick_once<L: Launcher>(
         launcher,
     )?;
     if model == ModelHold::OneTry && report.started.is_some() {
-        crate::model_hold::tried(scheduler, now);
+        crate::model_hold::tried(scheduler, now, crate::model_hold::Tries::Background);
     }
+    crate::model_hold::background_waits(scheduler, report.held == Some(Held::Model));
     Ok(report)
 }
 
@@ -511,10 +512,7 @@ mod tests {
         let _ = crate::pause_ops::pause(&config, &key, at(T0), hatchling_core::ui::PausedBy::Owner)
             .unwrap();
         let paused = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 60)).unwrap();
-        assert_eq!(
-            paused.held,
-            Some(hatchling_scheduler::background::Held::Paused)
-        );
+        assert_eq!(paused.held, Some(Held::Paused));
         let _ = crate::pause_ops::resume(&config, &key, at(T0 + 120)).unwrap();
         let lifted = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 180)).unwrap();
         assert_eq!(lifted.held, None);
@@ -522,10 +520,7 @@ mod tests {
         let mut config = config;
         config.memory = || Some((99, 1000));
         let low = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 240)).unwrap();
-        assert_eq!(
-            low.held,
-            Some(hatchling_scheduler::background::Held::MemoryLow)
-        );
+        assert_eq!(low.held, Some(Held::MemoryLow));
         config.memory = || None;
         let unread = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 300)).unwrap();
         assert_eq!(unread.held, None);
@@ -536,7 +531,7 @@ mod tests {
     /// one try an hour (#1444).
     #[test]
     fn a_refused_key_holds_the_clock() {
-        use hatchling_scheduler::background::Held;
+        use crate::model_hold::{Tries, hold_schedules, tried};
         let root = root("refused");
         let key = MasterKey::generate().unwrap();
         let mut config = config(&root);
@@ -550,16 +545,21 @@ mod tests {
         let mut tick =
             |second| tick_once(&mut clock, &config, &key, None, &starts, at(second)).unwrap();
         assert_eq!(tick(T0 + 60).held, Some(Held::Model));
-        let mut second = T0 + 3600;
-        // Its own quiet and activity gates aside, a loop asked for goes.
-        let once = tick(second);
-        assert_eq!(once.held, None, "one try");
-        if once.started.is_some() {
-            second += 60;
-            assert_eq!(tick(second).held, Some(Held::Model), "and one alone");
-        }
-        crate::model_hold::answered(&server, second + 1, second + 2);
-        assert_eq!(tick(second + 60).held, None);
+        // It waits, so every other try is left to it: the schedules' first.
+        let schedules = |second| hold_schedules(&config, at(second));
+        assert_eq!(schedules(T0 + 3600), ModelHold::OneTry);
+        tried(&config, at(T0), Tries::Schedules);
+        assert_eq!(schedules(T0 + 3600), ModelHold::On);
+        // Nobody has chatted, so its loop has no use for it: they have it.
+        let unused = tick(T0 + 3600);
+        assert_eq!((unused.held, unused.started), (None, None));
+        assert_eq!(schedules(T0 + 3600), ModelHold::OneTry, "not lost");
+        activity(&config, &key, at(T0)).unwrap();
+        assert!(tick(T0 + 3660).started.is_some(), "one try");
+        assert_eq!(tick(T0 + 3720).held, Some(Held::Model), "and one alone");
+        assert_eq!(schedules(T0 + 7260), ModelHold::OneTry, "theirs again");
+        crate::model_hold::answered(&server, T0 + 3730, T0 + 3731);
+        assert_eq!(tick(T0 + 3780).held, None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

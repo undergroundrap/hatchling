@@ -3446,9 +3446,14 @@ pub(crate) mod tests {
                 .any(|text| text.contains("has refused Hatchling's key")),
             "{said:?}"
         );
-        assert_eq!(each(due + 120), (0, said));
-        crate::model_hold::answered(&server, due + 130, due + 131);
-        let (started, said) = each(due + 180);
+        assert_eq!(each(due + 120), (0, said.clone()));
+        // The schedules had the last try, and the background's work waits
+        // too: this one is left to it.
+        let whose = crate::model_hold::Tries::Schedules;
+        crate::model_hold::tried(&config.scheduler, at(due + 121), whose);
+        assert_eq!(each(due + 3721), (0, said));
+        crate::model_hold::answered(&server, due + 3730, due + 3731);
+        let (started, said) = each(due + 3780);
         assert_eq!((started, said.len()), (1, 2), "{said:?}");
         assert!(
             said.iter().any(|text| text.ends_with("can run again.")),

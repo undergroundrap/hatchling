@@ -22,7 +22,8 @@
 //! - **Let go** when a call sent since is answered with success, when the
 //!   owner changes a key ([`key_changed`]), the model or its server
 //!   ([`let_go`]), and for one run an hour ([`TRY_SECS`]), so that a limit
-//!   raised elsewhere is noticed.
+//!   raised elsewhere is noticed. Those that wait take turns at it
+//!   ([`hold_schedules`]): one run alone may be too large for what's left.
 //! - **In memory only.** After a restart what's due starts, and the first
 //!   refused notes it anew: the owner is told again, since then, and not that
 //!   the one before is over. An event that waited is lost, as any is.
@@ -97,6 +98,15 @@ pub(crate) enum Why {
     Key,
 }
 
+/// Whose run is begun to find out whether the key is taken again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tries {
+    /// A schedule's, or a hook's.
+    Schedules,
+    /// One of Hatchling's own background work.
+    Background,
+}
+
 /// What's known against one connection, in Unix seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Note {
@@ -108,15 +118,18 @@ struct Note {
     /// When the newest of the calls turned away was sent, with the key there
     /// was then.
     sent: i64,
-    /// When a run was last begun to find out.
-    tried: Option<i64>,
+    /// When a run was last begun to find out, and whose.
+    tried: Option<(i64, Tries)>,
+    /// Whether the background's work waited too, as it was last looked at.
+    background_waits: bool,
 }
 
 impl Note {
     /// Whether one run may be begun at `now` to find out. A clock set far
     /// back doesn't hold it until it has caught up.
     fn try_due(self, now: i64) -> bool {
-        let from = self.tried.map_or(self.last, |tried| tried.max(self.last));
+        let tried = self.tried.map(|(at, _)| at);
+        let from = tried.map_or(self.last, |tried| tried.max(self.last));
         now.abs_diff(from) >= TRY_SECS
     }
 }
@@ -181,6 +194,7 @@ pub(crate) fn turned_away(connection: &Connection, why: Why, sent: i64, at: i64)
             last: at,
             sent,
             tried: None,
+            background_waits: false,
         },
     );
 }
@@ -238,12 +252,39 @@ pub(crate) fn hold(scheduler: &SchedulerConfig, now: Timestamp) -> ModelHold {
     }
 }
 
+/// [`hold`], for the schedules and hooks, which are looked at first: every
+/// other try is left to the background's work when that waits too, or one
+/// schedule whose run is always refused would take each.
+pub(crate) fn hold_schedules(scheduler: &SchedulerConfig, now: Timestamp) -> ModelHold {
+    let hold = hold(scheduler, now);
+    let note = Connection::in_use(scheduler).and_then(|own| notes().get(&own).copied());
+    let left = note.is_some_and(|note| {
+        note.background_waits && matches!(note.tried, Some((_, Tries::Schedules)))
+    });
+    if hold == ModelHold::OneTry && left {
+        ModelHold::On
+    } else {
+        hold
+    }
+}
+
 /// Notes that a run was begun at `now` to find out whether the provider
-/// still turns Hatchling away: the next is an hour on.
-pub(crate) fn tried(scheduler: &SchedulerConfig, now: Timestamp) {
+/// still turns Hatchling away, and whose: the next is an hour on.
+pub(crate) fn tried(scheduler: &SchedulerConfig, now: Timestamp, whose: Tries) {
     if let Some(connection) = Connection::in_use(scheduler) {
         if let Some(note) = notes().get_mut(&connection) {
-            note.tried = Some(now.as_second());
+            note.tried = Some((now.as_second(), whose));
+        }
+    }
+}
+
+/// Notes whether the background's work `waits` for the model, each time it's
+/// looked at. Offered a try it has no use for, it doesn't: the schedules have
+/// that one a minute later.
+pub(crate) fn background_waits(scheduler: &SchedulerConfig, waits: bool) {
+    if let Some(connection) = Connection::in_use(scheduler) {
+        if let Some(note) = notes().get_mut(&connection) {
+            note.background_waits = waits;
         }
     }
 }

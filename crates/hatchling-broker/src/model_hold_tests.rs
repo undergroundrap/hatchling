@@ -67,7 +67,7 @@ fn one_run_an_hour_finds_out() {
     assert_eq!(asked(T0 + 100 + HOUR - 1), ModelHold::On);
     assert_eq!(asked(T0 + 100 + HOUR), ModelHold::OneTry);
     let tried_at = T0 + 100 + HOUR;
-    tried(&config.scheduler, at(tried_at));
+    tried(&config.scheduler, at(tried_at), Tries::Schedules);
     assert_eq!(asked(tried_at), ModelHold::On, "one, not each");
     assert_eq!(asked(tried_at + HOUR - 1), ModelHold::On);
     assert_eq!(asked(tried_at + HOUR), ModelHold::OneTry);
@@ -77,6 +77,27 @@ fn one_run_an_hour_finds_out() {
     assert_eq!(asked(tried_at + 30 + HOUR), ModelHold::OneTry);
     // A clock set back by a day doesn't hold it for a day.
     assert_eq!(asked(tried_at - 86_400), ModelHold::OneTry);
+}
+
+/// While the background's work waits as well, the tries are taken in turn,
+/// the schedules' first. One it has no use for is the schedules'.
+#[test]
+fn the_background_has_every_other_try() {
+    let (config, _dir) = config("turns", "turns.refused.test");
+    let scheduler = &config.scheduler;
+    turned_away(&of("turns.refused.test"), Why::Key, T0, T0);
+    let asked = |second| hold_schedules(scheduler, at(second));
+    background_waits(scheduler, true);
+    assert_eq!(asked(T0 + HOUR - 1), ModelHold::On);
+    assert_eq!(asked(T0 + HOUR), ModelHold::OneTry);
+    tried(scheduler, at(T0 + HOUR), Tries::Schedules);
+    assert_eq!(asked(T0 + 2 * HOUR), ModelHold::On);
+    assert_eq!(hold(scheduler, at(T0 + 2 * HOUR)), ModelHold::OneTry);
+    background_waits(scheduler, false);
+    assert_eq!(asked(T0 + 2 * HOUR), ModelHold::OneTry, "not lost");
+    tried(scheduler, at(T0 + 2 * HOUR), Tries::Background);
+    background_waits(scheduler, true);
+    assert_eq!(asked(T0 + 3 * HOUR), ModelHold::OneTry);
 }
 
 /// A call sent since, and answered, lets it go. One already on its way as

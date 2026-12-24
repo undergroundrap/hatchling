@@ -661,6 +661,17 @@ fn undelivered_answer(schedule: Schedule) -> Option<Parked> {
 /// out just then: it doesn't say it never arrived.
 const CANCELLED_WAITING: &str = "its schedule was cancelled as its answer waited to be delivered";
 
+/// Since when a pause has held schedules back, in Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFrom {
+    /// Since when it has held back most: with an away pause before the
+    /// owner's, since that one.
+    pub all: i64,
+    /// Since when it has held back those the owner marked to keep running
+    /// while they're away.
+    pub kept_running: i64,
+}
+
 impl SealedScheduleStore<'_> {
     /// As the owner's pause is lifted at `now` (WO-070): each schedule due
     /// by then is moved on to its first fire after `now`, and one that
@@ -671,9 +682,9 @@ impl SealedScheduleStore<'_> {
     /// it's theirs, not missed. With `spared`, as a pause for the owner's
     /// being away is lifted, a schedule they marked to keep running isn't
     /// moved: it kept running, and one due now runs at the next tick. Nor is
-    /// one that fires once and was due before the pause, `since` then: it
-    /// waited for something else, a refused key say (#1444), and the pause
-    /// isn't what it missed.
+    /// one that fires once and was due before the pause held it back,
+    /// `began` then, when that's known: it waited for something else, a
+    /// refused key say (#1444), and the pause isn't what it missed.
     ///
     /// # Errors
     ///
@@ -682,7 +693,7 @@ impl SealedScheduleStore<'_> {
     pub fn move_on_from(
         &self,
         now: Timestamp,
-        since: Option<i64>,
+        began: Option<HeldFrom>,
         spared: bool,
     ) -> Result<Vec<MissedFire>, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -704,6 +715,13 @@ impl SealedScheduleStore<'_> {
                 continue;
             };
             let (count, next) = missed_from(&timing, due, now);
+            let since = began.map(|began| {
+                if stored.keeps_running {
+                    began.kept_running
+                } else {
+                    began.all
+                }
+            });
             if next.is_none() && since.is_some_and(|since| due.as_second() < since) {
                 tracing::info!(schedule = %id, "a schedule that fires once was due before the pause: it still runs");
                 continue;
@@ -2261,7 +2279,8 @@ pub fn dispatch_once<L: Launcher>(
 /// (#1444), if one was.
 fn tried(config: &Config, report: &TickReport, now: Timestamp) {
     if report.tried.is_some() {
-        crate::model_hold::tried(&config.scheduler, now);
+        let whose = crate::model_hold::Tries::Schedules;
+        crate::model_hold::tried(&config.scheduler, now, whose);
     }
 }
 
@@ -2331,7 +2350,7 @@ fn with_services<L: Launcher, T>(
         // is settled as the pause's: it never launches after it.
         pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
         memory_low: config.scheduler.memory_low(),
-        model: crate::model_hold::hold(&config.scheduler, now),
+        model: crate::model_hold::hold_schedules(&config.scheduler, now),
     })
 }
 

@@ -112,6 +112,7 @@ impl Store for MemStore {
             missed,
             state: OccurrenceState::Claimed,
         });
+        stored.ledger.retried = false;
         match next_due {
             Some(next) => stored.next_due = next,
             None => stored.ledger.exhausted = true,
@@ -2595,15 +2596,97 @@ fn a_run_refused_before_it_did_anything_is_put_back() {
     );
     assert_eq!(*world.delivery.failures.borrow(), []);
     assert_eq!(*world.store.parked.borrow(), []);
-    world.model = ModelHold::Off;
-    let started = world.ticks(64, 66);
-    assert_eq!(
-        started,
-        [(64, String::from("sch-b")), (64, String::from("sch-once"))]
-    );
+    // The other, not refused yet, is the next to try, though due after it.
+    world.model = ModelHold::OneTry;
+    assert_eq!(world.tick(&minute(63)).tried.as_deref(), Some("sch-b"));
     world.launcher.run(1).finish(Ok("done"));
+    world.model = ModelHold::Off;
+    assert_eq!(world.ticks(64, 66), [(64, String::from("sch-once"))]);
     world.launcher.run(2).finish(Ok("done"));
     assert_eq!(world.ticks(66, 67), [(66, String::from("hook-1"))]);
+}
+
+/// Each that waits has its turn at the try, a hook as well: first those not
+/// refused yet, then whichever was refused longest ago. One refused for its
+/// own call takes no try from the rest.
+#[test]
+fn each_that_waits_has_its_turn_at_the_try() {
+    let mut world = World::new();
+    for (id, when) in [("sch-a", "0 9 * * *"), ("sch-b", "1 9 * * *")] {
+        schedule(&world.store, id, cron(when, "UTC"), "2026-09-05T00:00:00Z");
+    }
+    let local = || HookSource::ChannelMessage {
+        channel: String::from("local"),
+    };
+    world.hook("hook-1", local(), vec![send("local")]);
+    world.model = ModelHold::On;
+    let _ = world.tick_with(&minute(62), &[local()]);
+    let mut tried = Vec::new();
+    for turn in 0..7 {
+        world.model = ModelHold::OneTry;
+        let report = world.tick(&minute(63 + 2 * turn));
+        assert_eq!(report.launched.len(), 1, "one alone");
+        tried.extend(report.tried);
+        world.launcher.run(tried.len() - 1).refuse(false);
+        world.model = ModelHold::On;
+        assert_eq!(world.tick(&minute(64 + 2 * turn)).put_back.len(), 1);
+    }
+    assert_eq!(
+        tried,
+        [
+            "sch-a", "sch-b", "hook-1", "sch-a", "sch-b", "hook-1", "sch-a"
+        ]
+    );
+}
+
+/// A hook held for the owner takes no try, and keeps none from a schedule.
+#[test]
+fn a_held_hook_takes_no_turn_at_the_try() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-a", daily, "2026-09-05T00:00:00Z");
+    let local = || HookSource::ChannelMessage {
+        channel: String::from("local"),
+    };
+    world.hook("hook-1", local(), vec![send("local")]);
+    world.model = ModelHold::On;
+    let _ = world.tick_with(&minute(59), &[local()]);
+    for hook in world.store.hooks.borrow_mut().iter_mut() {
+        hook.held = true;
+    }
+    for (run, start) in [(0, 60), (1, 62)] {
+        world.model = ModelHold::OneTry;
+        let report = world.tick(&minute(start));
+        assert_eq!(report.tried.as_deref(), Some("sch-a"));
+        world.launcher.run(run).refuse(false);
+        world.model = ModelHold::On;
+        assert_eq!(world.tick(&minute(start + 1)).put_back, ["sch-a"]);
+    }
+}
+
+/// A fire the owner retried, whose claim failed and had landed, is started
+/// once that's settled: refused then, it's still theirs.
+#[test]
+fn a_retried_fire_settled_then_refused_is_still_the_owners() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    if let Some(kept) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        kept.ledger.retried = true;
+    }
+    *world.store.fail_next.borrow_mut() = Some("landed");
+    assert_eq!(world.ticks(60, 61), []);
+    assert!(world.dispatcher.unsettled());
+    assert_eq!(world.ticks(61, 62), [(61, String::from("sch-1"))]);
+    let retried = |world: &World| {
+        let schedules = world.store.schedules.borrow();
+        schedules.get("sch-1").unwrap().ledger.retried
+    };
+    assert!(!retried(&world), "claimed");
+    world.launcher.run(0).refuse(false);
+    world.model = ModelHold::On;
+    assert_eq!(world.tick(&minute(62)).put_back, ["sch-1"]);
+    assert!(retried(&world), "still the owner's");
 }
 
 /// A fire the owner retried starts though the key is refused, once: refused
@@ -2689,9 +2772,11 @@ fn a_hook_waits_for_the_model() {
     assert_eq!(report.tried.as_deref(), Some("hook-a"));
     assert_eq!(report.launched, [(String::from("hook-a"), false)]);
     assert_eq!(report.model_waits, ["hook-b"]);
-    world.model = ModelHold::On;
+    // Between ticks none is tried: that's the tick's to give, which sees the
+    // schedules that wait too.
     world.launcher.run(0).refuse(false);
     let report = world.gather(&minute(6));
+    assert_eq!((report.tried, report.launched), (None, Vec::new()));
     assert_eq!(report.put_back, ["hook-a"]);
     assert_eq!(report.model_waits, ["hook-a", "hook-b"]);
     assert_eq!(*world.delivery.failures.borrow(), []);
