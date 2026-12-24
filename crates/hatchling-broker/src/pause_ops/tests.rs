@@ -229,8 +229,10 @@ fn what_fires_once_is_missed_from_when_it_was_first_held_back() {
     use Then::{Older, Pause, Resume, Spoil};
     // Made at 11:31, due at 12:00, 13:15 and 14:00, all but the last two
     // before 14:31, 180 minutes in.
-    let cases: [(&str, &[Then], &[&str]); 11] = [
+    let cases: [(&str, &[Then], &[&str]); 12] = [
         ("owner", &[Pause(60, Owner)], &["after", "kept"]),
+        // Begun in the second it was due: held back by it.
+        ("that-second", &[Pause(104, Away)], &["after"]),
         ("away", &[Pause(60, Away)], &["after"]),
         (
             "away-owner",
