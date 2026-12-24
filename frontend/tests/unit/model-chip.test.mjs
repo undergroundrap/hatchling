@@ -15,7 +15,7 @@ function chip(model, yes = true) {
     const opened = [];
     let drawn = 0;
     const done = what => { sent.push(what); return Promise.resolve({ ok: what[1] !== 'refused', message: 'Said.' }); };
-    const port = { choose: name => done(['choose', name]), switchServer: (server, endpoint) => done(['switch', server, endpoint]), chooseReasoning: level => done(['think', level]) };
+    const port = { current: () => ({ kind: 'read', model }), check: () => Promise.resolve(port.current()), settling: () => () => { }, choose: name => done(['choose', name]), switchServer: (server, endpoint) => done(['switch', server, endpoint]), chooseReasoning: level => done(['think', level]) };
     const ctx = { toast: (message, failed) => toasts.push([message, failed]), render: () => { drawn++; }, openSettings: tab => opened.push(tab), dialogs: { confirm: (title, _description, confirmed, options) => {
                 asked.push([title, options.label]);
                 if (yes)
@@ -24,6 +24,7 @@ function chip(model, yes = true) {
     const rows = chipChoices(ctx, port, model, model.chosen ?? model.configured);
     return { rows, press: label => rows.find(row => row.label === label).action(), sent, asked, toasts, opened, drawn: () => drawn };
 }
+const settle = () => new Promise(resolve => setImmediate(resolve));
 const labels = rows => rows.map(row => row.label);
 const under = (rows, heading) => {
     const start = rows.findIndex(row => row.heading === heading);
@@ -51,20 +52,20 @@ test('it lists the server’s models with the one in use checked, and a choice i
     menu.press('gemma4:12b');
     assert.deepEqual(menu.sent, [], 'the one in use is already chosen');
     menu.press('qwen3.5:9b');
-    await null;
+    await settle();
     assert.deepEqual(menu.sent, [['choose', 'qwen3.5:9b']]);
-    await Promise.resolve();
     assert.deepEqual(menu.toasts, [['Said.', false]]);
     assert.equal(menu.drawn(), 1);
     const back = chip({ ...MODEL, chosen: 'qwen3.5:9b' });
     back.press('gemma4:12b');
+    await settle();
     assert.deepEqual(back.sent, [['choose', null]], 'the installed model is gone back to');
 });
 test('a model its server doesn’t list, or a server that lists none, still shows the one in use', () => {
     assert.deepEqual(labels(under(chip({ ...MODEL, chosen: 'mine' }).rows, 'Model')), ['mine', 'gemma4:12b', 'qwen3.5:9b']);
     assert.deepEqual(labels(under(chip({ ...MODEL, available: null }).rows, 'Model')), ['gemma4:12b']);
 });
-test('another server is asked about first, and no sends nothing', () => {
+test('another server is asked about first, and no sends nothing', async () => {
     const row = 'a/b, hosted at openrouter.ai';
     const no = chip(MODEL, false);
     assert.deepEqual(under(no.rows, 'Switch to').map(each => [each.label, each.icon, each.checked]), [[row, 'globe', undefined]]);
@@ -73,12 +74,13 @@ test('another server is asked about first, and no sends nothing', () => {
     assert.deepEqual(no.sent, []);
     const yes = chip(MODEL);
     yes.press(row);
+    await settle();
     assert.deepEqual(yes.sent, [['switch', 'router', HOSTED.endpoint]], 'to where the owner was told, and only there');
     const home = chip({ ...MODEL, server: 'router', endpoint: HOSTED.endpoint, configured: 'a/b', available: null });
     assert.deepEqual(under(home.rows, 'Switch to').map(each => [each.label, each.icon]), [['gemma4:12b, on this machine', 'laptop']]);
     assert.deepEqual(labels(chip({ ...MODEL, servers: [], server: null }).rows).filter(label => label.includes('hosted')), []);
 });
-test('it offers five levels of thinking, and the one in use when it’s another', () => {
+test('it offers five levels of thinking, and the one in use when it’s another', async () => {
     const levels = model => under(chip(model).rows, 'Thinking').map(row => row.checked ? `${row.label} *` : row.label);
     assert.deepEqual(levels(MODEL), ['Default (the model decides) *', 'Off', 'Low', 'Medium', 'High']);
     assert.deepEqual(levels({ ...MODEL, reasoningChosen: 'max' }), ['Default (the model decides)', 'Off', 'Low', 'Medium', 'High', 'The most *']);
@@ -87,13 +89,15 @@ test('it offers five levels of thinking, and the one in use when it’s another'
     menu.press('High');
     assert.deepEqual(menu.sent, []);
     menu.press('Medium');
+    await settle();
     menu.press('Low');
+    await settle();
     assert.deepEqual(menu.sent, [['think', 'medium'], ['think', null]], 'the operator’s own setting is gone back to');
 });
 test('a refusal is said as one, and Settings has the rest', async () => {
     const menu = chip({ ...MODEL, available: ['gemma4:12b', 'refused'] });
     menu.press('refused');
-    await new Promise(resolve => setImmediate(resolve));
+    await settle();
     assert.deepEqual(menu.toasts, [['Said.', true]]);
     assert.equal(menu.rows.at(-1).label, 'Model settings');
     menu.press('Model settings');
@@ -109,6 +113,7 @@ test('the preview’s model changes as it’s asked to', async () => {
     const now = () => port.current().model;
     await port.refresh();
     assert.deepEqual(now(), SAMPLE_MODEL);
+    assert.deepEqual(await port.check(), port.current());
     await port.chooseReasoning('high');
     assert.equal(now().reasoningChosen, 'high');
     await port.choose('qwen3.5:9b');

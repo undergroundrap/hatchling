@@ -128,6 +128,8 @@
 .general-stack .usage-meter { margin: 0; font-size: calc(14px * var(--ui-scale, 1)); line-height: calc(19px * var(--ui-scale, 1)); }
 .general-stack .usage-meter + .usage-meter { margin-top: 24px; }
 .general-stack .usage-meter .split-row { margin: 0; }
+.general-stack .usage-card { padding-bottom: 12px; }
+.general-stack .usage-card .usage-meter + .usage-meter { margin-top: 16px; }
 .general-stack .usage-meter p { margin: 0; font-size: calc(12px * var(--ui-scale, 1)); color: var(--muted-on-card); line-height: calc(18px * var(--ui-scale, 1)); }
 .quota-used { color: var(--muted-on-card); font-size: calc(14px * var(--ui-scale, 1)); }
 .general-stack .usage-meter meter { height: 6px; margin: 8px 0 0; background: #656567; }

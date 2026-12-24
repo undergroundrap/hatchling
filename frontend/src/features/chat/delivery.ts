@@ -1,3 +1,5 @@
+import { Conversations } from '../../session/conversations.js';
+import type { NewAsked, WrittenFor } from '../../session/conversations.js';
 import type { ProtocolAdapter } from '../../protocol/models.js';
 import type { ChatSendCommand, ChatSessionPort, ConnectionState, DeliveryOutcome, HistoryState, PendingPhase, ReliabilityScenario, SavedDraft, SavedSend } from '../../session/chat-session.js';
 export interface OutboxItem {
@@ -11,6 +13,26 @@ export interface OutboxItem {
     acceptedAt?: number;
     checking: boolean;
     generation: number;
+    /** Sent while a choice of a model was on its way: it's meant for that model. */
+    isForChoice?: boolean;
+    /** The conversation it's for: said of all but what's from before a reload, until the owner has that go. */
+    written?: WrittenFor;
+    /** It waited for a choice of a model, or for its files: another conversation may be open by now. */
+    hasWaited?: boolean;
+}
+/** What's taken out of a chat's outbox for its message box, and why. */
+export interface SentBack {
+    readonly chatId: string;
+    readonly text: string;
+    readonly files: readonly string[];
+    readonly why: string;
+}
+/** What's in `items`, for the message box: their words, and the files with them. */
+export function boxed(items: readonly Readonly<OutboxItem>[]): {
+    text: string;
+    files: string[];
+} {
+    return { text: items.flatMap(({ command }) => command.type === 'chat.send' ? [command.text] : []).join('\n\n'), files: items.flatMap(({ command }) => command.type === 'chat.attach' ? [command.artifactId] : []) };
 }
 /** What's known of a chat's messages: they're here, on their way, not here as there's no connection to have them over, or couldn't be read. */
 export type MessagesStanding = 'read' | 'loading' | 'away' | 'failed';
@@ -22,6 +44,13 @@ export class ChatDelivery {
     readonly port: ChatSessionPort | undefined;
     /** Whether what's queued in a chat waits: for a file on its way to the agent, or the owner's word on one that's there (#612). */
     waits: (chatId: string) => boolean = () => false;
+    /** Whether a choice of a model is on its way: what's queued waits for it, in every chat (`model-wait.ts`). */
+    choosing: () => boolean = () => false;
+    /** Settles a message sent for a choice of a model that's still in its box, waiting for its files: the one that isn't sent now. */
+    boxEnded: (isTaken: boolean) => Pick<SentBack, 'chatId' | 'text'> | null = () => null;
+    /** Puts what waited and isn't sent after all back in its box. */
+    returned: (back: readonly SentBack[]) => void = () => undefined;
+    private readonly conversations: Conversations;
     private readonly items: OutboxItem[] = [];
     private readonly drafts = new Map<string, SavedDraft>();
     private readonly active = new Set<string>();
@@ -42,6 +71,7 @@ export class ChatDelivery {
         readonly chatSession?: ChatSessionPort;
     }, private readonly changed: () => void, private readonly timeoutMs = 12000, private readonly streamed: () => void = changed) {
         this.port = adapter.chatSession;
+        this.conversations = new Conversations(() => adapter.getSnapshot().messages, () => this.port?.isAllIn === undefined || this.port.isAllIn());
         let recovery;
         try {
             recovery = this.port?.loadRecovery?.();
@@ -56,6 +86,7 @@ export class ChatDelivery {
             this.persisted = true;
         }
         this.unlisten = this.port?.subscribe(() => {
+            this.conversations.heard();
             if (this.port?.getSnapshot().connection.kind === 'ready')
                 this.connectionError = '';
             for (const [chatId, history] of Object.entries(this.port?.getSnapshot().histories ?? {}))
@@ -133,7 +164,8 @@ export class ChatDelivery {
             return 'Your outbox is full. Resolve or remove an unsent message first.';
         return '';
     }
-    enqueue(chatId: string, text: string, attachments: readonly string[], avatarAccent?: string): boolean {
+    /** `waited`: said of one that waited for its files: the conversation it's for, and whether it was sent while a choice of a model was on its way that still is. */
+    enqueue(chatId: string, text: string, attachments: readonly string[], avatarAccent?: string, waited?: Required<Pick<OutboxItem, 'written' | 'isForChoice'>>): boolean {
         const clean = text.trim();
         if ((!clean && attachments.length === 0) || this.blockedReason(chatId))
             return false;
@@ -145,19 +177,67 @@ export class ChatDelivery {
         if (this.items.filter(item => item.phase !== 'accepted').length + commands.length > 30)
             return false;
         const batchId = `${this.prefix}-${++this.serial}`;
+        const { written, isForChoice } = waited ?? { written: this.writtenFor(chatId), isForChoice: this.choosing() };
         for (const [index, command] of commands.entries())
-            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0 });
+            this.items.push({ id: `${batchId}-${index}`, batchId, command, phase: 'queued', detail: '', messageId: null, checking: false, generation: 0, isForChoice, written, hasWaited: waited !== undefined });
         this.publish();
         queueMicrotask(() => this.pump());
         return true;
     }
-    resumeRecovered(): void { this.pausedAfterRestore = false; this.publish(); this.pump(); }
+    resumeRecovered(): void {
+        this.pausedAfterRestore = false;
+        for (const item of this.items)
+            this.sendNow(item);
+        this.publish();
+        this.pump();
+    }
+    /** The conversation a message sent in the chat now is for. */
+    writtenFor(chatId: string): WrittenFor { return this.conversations.writtenFor(chatId); }
+    /** The owner sends `item` anew: it's for what's chosen, and open, now. */
+    private sendNow(item: OutboxItem): void {
+        item.isForChoice = this.choosing();
+        item.written = this.writtenFor(item.command.chatId);
+        item.hasWaited = false;
+    }
+    /** A choice of a model is settled: what waited for it goes on, where it still fits. Not taken (`why`), what was sent for it is taken out, and returned. */
+    choiceEnded(why: string | null): SentBack[] {
+        const refused = new Map<OutboxItem, string>();
+        for (const item of this.items) {
+            if (item.phase === 'queued' && item.isForChoice === true && why !== null)
+                refused.set(item, why);
+            item.isForChoice = false;
+            item.hasWaited = true;
+        }
+        this.sync();
+        return this.takeOut(refused);
+    }
+    /** New is pressed in the chat, and Hatchling is asked at once: what still waits here was written before it, and is taken out for its box, with `why`. What's from before a reload waits for the owner anyway. The answer is put in `asked`. */
+    newAsked(chatId: string, why: string): {
+        readonly asked: NewAsked;
+        readonly back: SentBack[];
+    } {
+        const asked = this.conversations.ask(chatId);
+        const waiting = this.pausedAfterRestore ? [] : this.items.filter(item => item.command.chatId === chatId && item.phase === 'queued');
+        return { asked, back: this.takeOut(new Map(waiting.map(item => [item, why]))) };
+    }
+    /** Takes `back` out of the outbox, each for its reason: by chat, in order. */
+    private takeOut(back: ReadonlyMap<OutboxItem, string>): SentBack[] {
+        for (const item of back.keys())
+            this.items.splice(this.items.indexOf(item), 1);
+        if (back.size > 0)
+            this.publish();
+        return [...new Set([...back.keys()].map(item => item.command.chatId))].map(chatId => {
+            const own = [...back].filter(([item]) => item.command.chatId === chatId);
+            return { chatId, why: [...new Set(own.map(([, why]) => why))].join(' Also: '), ...boxed(own.map(([item]) => item)) };
+        });
+    }
     sync(): void { queueMicrotask(() => this.pump()); }
     retry(id: string): void {
         const item = this.items.find(entry => entry.id === id);
         if (!item || item.phase !== 'failed')
             return;
         item.phase = 'queued';
+        this.sendNow(item);
         item.detail = '';
         item.generation++;
         this.publish();
@@ -286,16 +366,35 @@ export class ChatDelivery {
         this.port?.preview?.(scenario, chatId);
     }
     private pump(): void {
-        if (this.disposed || this.pausedAfterRestore || this.connection.kind !== 'ready')
+        if (this.disposed || this.pausedAfterRestore || this.connection.kind !== 'ready' || this.choosing())
             return;
         const chats = new Set(this.items.filter(item => item.phase !== 'accepted').map(item => item.command.chatId));
         for (const chatId of chats) {
             if (this.active.has(chatId) || this.blockedReasonForDispatch(chatId))
                 continue;
             const next = this.items.find(item => item.command.chatId === chatId && item.phase !== 'accepted');
-            if (next?.phase === 'queued' && !this.waits(chatId))
+            if (next?.phase === 'queued' && !this.waits(chatId) && this.fits(next))
                 void this.dispatch(next);
         }
+    }
+    /** Whether `next`, up to be sent, still may be. One that waited and mayn't is back in its box, and so is what's behind it that mayn't either. */
+    private fits(next: OutboxItem): boolean {
+        const { chatId } = next.command;
+        const back = new Map<OutboxItem, string>();
+        for (const item of this.items) {
+            if (item.command.chatId !== chatId || item.phase !== 'queued' || item.hasWaited !== true || item.written === undefined)
+                continue;
+            const fit = this.conversations.fit(chatId, item.written);
+            if (fit === 'waits')
+                return false;
+            if (fit !== 'goes')
+                back.set(item, fit.why);
+        }
+        if (back.size === 0)
+            return true;
+        this.returned(this.takeOut(back));
+        this.sync();
+        return false;
     }
     private blockedReasonForDispatch(chatId: string): boolean {
         const chat = this.adapter.getSnapshot().chats.find(item => item.id === chatId);

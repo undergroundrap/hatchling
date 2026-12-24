@@ -1,6 +1,7 @@
 // The model Hatchling uses, read when the connection opens and whenever the owner
 // refreshes it, and chosen by the owner: answered with the model as it then
 // stands. Only the broker says what the server has; this app never guesses.
+import { refusalOf } from '../../session/refusal.js';
 import type { LiveClient, Refusal } from './client.js';
 import type { ModelServer as WireServer, ModelState as WireModel } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
@@ -67,14 +68,27 @@ export class LiveModel implements ModelPort {
         return this.#state;
     }
     async refresh(): Promise<void> {
+        this.#state = await this.#read();
+        this.#changed();
+    }
+    async check(): Promise<ModelState> {
+        const read = await this.#read();
+        if (read.kind === 'read') {
+            this.#state = read;
+            this.#changed();
+        }
+        return read;
+    }
+    settling(): (isTaken: boolean) => void {
+        return this.#client.hold();
+    }
+    async #read(): Promise<ModelState> {
         const reply = await this.#client.request(this.#nextId(), { action: 'read_model' });
         if (reply.kind !== 'answered')
-            this.#state = { kind: 'failed', detail: reply.detail };
-        else if (reply.result.result === 'model')
-            this.#state = { kind: 'read', model: modelOf(reply.result.model) };
-        else
-            this.#state = { kind: 'failed', detail: reply.result.result === 'refused' ? REFUSED : UNEXPECTED };
-        this.#changed();
+            return { kind: 'failed', detail: reply.detail };
+        if (reply.result.result === 'model')
+            return { kind: 'read', model: modelOf(reply.result.model) };
+        return reply.result.result === 'refused' ? { kind: 'failed', detail: REFUSED, refused: refusalOf(reply.result.reason) } : { kind: 'failed', detail: UNEXPECTED };
     }
     async choose(name: string | null): Promise<CommandResult> {
         const reply = await this.#client.request(this.#nextId(), { action: 'set_model', ...(name === null ? {} : { name }) });

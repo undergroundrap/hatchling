@@ -56,6 +56,8 @@ export interface ChatSessionPort {
     getSnapshot(): ChatSessionSnapshot;
     /** Whether the messages kept were all sent once, as far as that shows: till then a chat with none may have some. */
     caughtUp?(): boolean;
+    /** Whether all that was kept by the time of this connection is here: null while it's on its way, false once it's waited for no more. */
+    isAllIn?(): boolean | null;
     subscribe(listener: () => void): () => void;
     send(request: SendRequest): Promise<DeliveryOutcome>;
     checkDelivery(requestId: string): Promise<DeliveryOutcome>;
