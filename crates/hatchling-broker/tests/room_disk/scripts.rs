@@ -16,15 +16,19 @@ use hatchling_broker::spawner::RoomJobAnswer;
 use super::*;
 
 /// Leaves a process in a session of its own that writes to `beat` in the
-/// workspace for as long as it lives.
+/// workspace for as long as it lives, and ends once it has.
 const LEAVES_ONE: &str = "import os, time
+def size():
+    return os.path.getsize('/workspace/beat') if os.path.exists('/workspace/beat') else 0
+before = size()
 if os.fork() == 0:
     os.setsid()
     while True:
         with open('/workspace/beat', 'a') as beat:
             beat.write('x')
         time.sleep(0.05)
-time.sleep(0.5)
+while size() == before:
+    time.sleep(0.02)
 ";
 
 /// Says it started, leaves a process as [`LEAVES_ONE`] does, and never ends.
