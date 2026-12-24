@@ -50,7 +50,7 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DeepReadonly, DownloadPayload, Message, ProtocolAdapter } from '../protocol/models.js';
-import { isPressed, watchPresses } from '../components/press.js';
+import { isPressed, unlessPressed, watchPresses } from '../components/press.js';
 import { growBefore, h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { conversationsFor, waitForModel } from '../features/chat/model-wait.js';
@@ -474,7 +474,7 @@ export class App implements AppContext {
             return { ok: false, message: 'Feed generation is already in progress.' };
         try {
             const result = await this.adapter.execute(command);
-            // What the command changed is on the page before its caller goes on.
+            // What the command changed is on the page before its caller goes on, unless something's held down: it's drawn as that's let go.
             this.frame.flush();
             if (loadingToken !== null)
                 this.contentLoading.finish('feed', loadingToken, result.ok, result.message);
@@ -581,6 +581,11 @@ export class App implements AppContext {
         this.readQueued = true;
         queueMicrotask(() => {
             this.readQueued = false;
+            // Nothing's drawn under a press, so what came meanwhile isn't seen yet: looked at once that's let go.
+            if (isPressed()) {
+                unlessPressed(this.acknowledgeVisible);
+                return;
+            }
             // A hidden page draws nothing: read the chat as it is now.
             this.frame.flush();
             if (this.delivery.history(this.ui.chatId).phase !== 'ready' || this.delivery.connection.kind !== 'ready' || document.visibilityState !== 'visible' || this.root.inert || this.dock.coversConversation || this.ui.route !== 'chat' || document.querySelector('dialog:modal'))

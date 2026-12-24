@@ -17,6 +17,7 @@ import type { SettingsNavigation } from './settings-navigation.js';
 import type { Unapplied } from './choice.js';
 import { forgetUnsent, watchAsked } from './model-asking.js';
 import { FrameDraw } from '../../app/frame-draw.js';
+import { forgetWaiting, isPressed, unlessPressed } from '../../components/press.js';
 import { iconButton } from '../../components/ui.js';
 import { openShortcuts, openDownloads, openIssueReport } from '../../app/support.js';
 const allSections = [{ id: 'general', title: 'General' }, { id: 'security', title: 'Your security' }, { id: 'connectors', title: 'Connectors' }, { id: 'wallet', title: 'Wallet' }, { id: 'secure', title: 'Secure store' }, { id: 'permissions', title: 'Permissions' }, { id: 'skills', title: 'Skills' }, { id: 'channels', title: 'Messaging channels' }, { id: 'devices', title: 'Devices' }, { id: 'data', title: 'Data controls' }, { id: 'help', title: 'Help & support' }, { id: 'legal', title: 'Legal info' }];
@@ -87,9 +88,20 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         stopAsked();
         forgetUnsent(ctx.model);
         drawing.cancel();
+        forgetWaiting(again);
     });
+    // Nothing here is drawn under a press, whatever asked for it: a list that changed, or the answer to an earlier press (#1462).
+    let placed: number | undefined;
+    const again = (): void => { refresh(placed); };
     const refresh = (top?: number): void => {
+        if (isPressed()) {
+            placed = top ?? placed;
+            unlessPressed(again);
+            return;
+        }
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
+        placed = undefined;
+        forgetWaiting(again);
         drawing.cancel();
         // Where Settings is now, for what comes back after it has moved on.
         const nested: SettingsNavigation = {

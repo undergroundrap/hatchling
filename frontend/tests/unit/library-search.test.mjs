@@ -466,7 +466,7 @@ test('nothing is drawn under a press, nor once the search is closed', (t) => {
     ctx.lists.given = given();
     ctx.changed();
     assert.equal(nextFrame(), 0);
-    pointers.get('pointerup')();
+    pointers.get('pointerup')({});
     t.mock.timers.tick(0);
     assert.equal(nextFrame(), 1);
     assert.deepEqual(titles(), ['garden-plan.pdf']);

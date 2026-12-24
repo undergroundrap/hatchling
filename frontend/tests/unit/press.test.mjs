@@ -42,6 +42,35 @@ test('a pointer or Space on a control holds it off till it’s let go and clicke
         assert.deepEqual(runs.splice(0), ['ran']);
     }
 });
+test('a tap’s click, an event of its own after the release, is waited for too, and not for long', (t) => {
+    const { tell, runs, run, tick } = setup(t);
+    for (const pointerType of ['touch', 'pen']) {
+        const finger = { pointerType };
+        tell('pointerdown', finger);
+        unlessPressed(run);
+        tell('pointerup', finger);
+        tick(399);
+        // A script's, as a download makes one, is no tap.
+        tell('click', { isTrusted: false });
+        assert.deepEqual([isPressed(), runs], [true, []], pointerType);
+        tell('click', { isTrusted: true });
+        assert.deepEqual([isPressed(), runs], [false, []], 'what’s clicked runs first, and can draw at once');
+        tick(0);
+        assert.deepEqual(runs.splice(0), ['ran']);
+        // A drag or a long press makes none.
+        tell('pointerdown', finger);
+        unlessPressed(run);
+        tell('pointerup', finger);
+        tick(400);
+        tick(0);
+        assert.deepEqual([isPressed(), runs.splice(0)], [false, ['ran']]);
+        // Given up already, it's not waited for again.
+        tell('pointerdown', finger);
+        tick(1000);
+        tell('pointerup', finger);
+        assert.equal(isPressed(), false);
+    }
+});
 test('a key that clicks nothing as it’s let go holds nothing off', (t) => {
     const { tell, key } = setup(t);
     for (const event of [key('textarea'), key('type="text"'), key('button', { key: 'Enter' }), key('button', { defaultPrevented: true }), key('button', { target: null })]) {

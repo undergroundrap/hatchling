@@ -3,6 +3,8 @@
 // anew for something they didn't do waits for that (#766, #1462).
 /** The most a press puts anything off: a native list or menu can take the release. A key held for longer repeats, and so presses what's drawn then. */
 const MOST_MS = 1000;
+/** How long after a finger's release its click can still come: a drag or a long press makes none. */
+const TAP_MS = 400;
 /** What waits, each once. */
 const waiting = new Set<() => void>();
 /** Ends a press whose release never comes. There's one while something's held. */
@@ -27,7 +29,7 @@ function letGo(): void {
         return;
     clearTimeout(ending);
     ending = undefined;
-    // The click comes after the release, before any timer.
+    // What's clicked runs first: a mouse's click, and a key's, comes with the release, before any timer.
     if (waiting.size > 0)
         setTimeout(() => {
             const runs = [...waiting];
@@ -47,6 +49,20 @@ function isClickedBySpace(target: EventTarget | null): boolean {
 }
 /** Watches `page` for what's held down, until what's given back is called. */
 export function watchPresses(page: Window): () => void {
+    // A finger's click is an event of its own, that comes a while after: it's held down till then.
+    const pointerup = (event: PointerEvent): void => {
+        if (event.pointerType !== 'touch' && event.pointerType !== 'pen')
+            letGo();
+        else if (isPressed()) {
+            clearTimeout(ending);
+            ending = setTimeout(letGo, TAP_MS);
+        }
+    };
+    // As it begins, so that what it does is drawn at once. One a script makes is no release.
+    const click = (event: MouseEvent): void => {
+        if (event.isTrusted)
+            letGo();
+    };
     // A key that did something of its own as it went down makes no click. Held, it repeats: that's the same press.
     const keydown = (event: KeyboardEvent): void => {
         if (event.key === ' ' && !event.repeat && !event.defaultPrevented && isClickedBySpace(event.target))
@@ -57,13 +73,15 @@ export function watchPresses(page: Window): () => void {
             letGo();
     };
     page.addEventListener('pointerdown', press, true);
-    page.addEventListener('pointerup', letGo, true);
+    page.addEventListener('pointerup', pointerup, true);
+    page.addEventListener('click', click, true);
     page.addEventListener('pointercancel', letGo, true);
     page.addEventListener('keydown', keydown);
     page.addEventListener('keyup', keyup, true);
     return () => {
         page.removeEventListener('pointerdown', press, true);
-        page.removeEventListener('pointerup', letGo, true);
+        page.removeEventListener('pointerup', pointerup, true);
+        page.removeEventListener('click', click, true);
         page.removeEventListener('pointercancel', letGo, true);
         page.removeEventListener('keydown', keydown);
         page.removeEventListener('keyup', keyup, true);
