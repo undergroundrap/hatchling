@@ -633,10 +633,11 @@ pub fn most_written(provider: Provider, model: &str) -> Option<u64> {
     row.map(|_| LISTED_MOST)
 }
 
-/// Whether `provider`'s `model` costs nothing: `OpenRouter`'s `:free`.
+/// Whether `provider`'s `model` costs nothing: `OpenRouter`'s `:free`, and
+/// `openrouter/free`, which picks one of those.
 #[must_use]
 pub fn is_free(provider: Provider, model: &str) -> bool {
-    provider == Provider::OpenRouter && model.ends_with(":free")
+    provider == Provider::OpenRouter && (model.ends_with(":free") || model == "openrouter/free")
 }
 
 /// `provider`'s row for `model`: by its id, or its id and a date, as a

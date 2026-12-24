@@ -637,6 +637,10 @@ impl<'a> Ops<'a> {
                 tracing::warn!(error = %error, "the chosen model couldn't be kept");
                 refused(ActionRefusal::Unavailable)
             }
+            Err(NotSet::OnlyLimited(error)) => {
+                tracing::warn!(error = %error, "the chosen model couldn't be kept");
+                self.only_limited()
+            }
         }
     }
 
@@ -665,7 +669,7 @@ impl<'a> Ops<'a> {
                 | NotSet::NoLimit
                 | NotSet::Moved,
             ) => refused(ActionRefusal::BadRequest),
-            Err(NotSet::Io(error)) => {
+            Err(NotSet::Io(error) | NotSet::OnlyLimited(error)) => {
                 tracing::warn!(error = %error, "the chosen thinking effort couldn't be kept");
                 refused(ActionRefusal::Unavailable)
             }
@@ -735,6 +739,10 @@ impl<'a> Ops<'a> {
                 tracing::warn!(error = %error, "the model's server couldn't be switched");
                 refused(ActionRefusal::Unavailable)
             }
+            Err(NotSet::OnlyLimited(error)) => {
+                tracing::warn!(error = %error, "the model's server couldn't be switched");
+                self.only_limited()
+            }
         }
     }
 }
@@ -768,7 +776,21 @@ impl Ops<'_> {
         tracing::warn!(
             "a model that's charged for wasn't chosen: no spend limit could be read or set"
         );
-        self.tell_in_chat(String::from(NO_LIMIT));
+        self.stays(String::from(NO_LIMIT))
+    }
+
+    /// The answer when the limit was set and the choice then couldn't be
+    /// kept: refused, and the chat says what did change.
+    fn only_limited(&self) -> (UiActionResult, ApiOutcome) {
+        self.stays(format!(
+            "Your model stays as it was: Hatchling couldn't keep your choice. The one you chose costs money, so a spending limit of {} a month was set first, and it stays. You can change it under Settings, Usage.",
+            crate::usage::dollars(crate::model_switch::DEFAULT_SPEND_MICRO_USD)
+        ))
+    }
+
+    /// Refused as unavailable, with `why` in the chat.
+    fn stays(&self, why: String) -> (UiActionResult, ApiOutcome) {
+        self.tell_in_chat(why);
         (
             UiActionResult::Refused {
                 reason: ActionRefusal::Unavailable,
@@ -4306,6 +4328,23 @@ mod tests {
         );
         assert_eq!(said(&paid), stays);
         assert_eq!(said(&to_other(true)), stays);
+        // Set, and then the choice, or the switch, can't be put in place.
+        let owner_dir = config.scheduler.owner_dir();
+        for (action, file) in [
+            (&paid, crate::model_choice::MODEL_FILE),
+            (&to_other(true), crate::model_choice::SERVER_FILE),
+        ] {
+            std::fs::remove_file(&limits).unwrap();
+            let _ = std::fs::remove_file(owner_dir.join(file));
+            std::fs::create_dir_all(owner_dir.join(file).join("in the way")).unwrap();
+            let (outcome, told) = said(action);
+            assert_eq!(outcome, ApiOutcome::Refused);
+            assert!(
+                matches!(told.as_slice(), [(ChatAuthor::System, text)] if text.starts_with("Your model stays as it was") && text.contains("$100.00 a month was set first")),
+                "{told:?}"
+            );
+            std::fs::remove_dir_all(owner_dir.join(file)).unwrap();
+        }
     }
 
     /// Only the owner switches the model's server; one the operator

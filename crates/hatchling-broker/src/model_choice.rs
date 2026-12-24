@@ -49,6 +49,9 @@ use crate::config::{OtherModel, SchedulerConfig};
 /// The file in the owner directory that holds the choice.
 pub const MODEL_FILE: &str = "model.json";
 
+/// Where a switch sets the choice aside until it's done.
+const MODEL_ASIDE: &str = "model.json.aside";
+
 /// The file in the owner directory that says the owner switched to
 /// another server: its name and endpoint. None, and the operator's first
 /// one is used.
@@ -462,6 +465,40 @@ pub enum NotSet {
     NoLimit,
     /// It couldn't be written.
     Io(std::io::Error),
+    /// It couldn't be written, and the default spend limit had been set for
+    /// it by then (#1465): the limit stays, and the owner is told.
+    OnlyLimited(std::io::Error),
+}
+
+/// Why a choice whose file couldn't be put in place wasn't kept, once a
+/// spend limit was `limited` for it or not.
+const fn unkept(error: std::io::Error, limited: bool) -> NotSet {
+    if limited {
+        NotSet::OnlyLimited(error)
+    } else {
+        NotSet::Io(error)
+    }
+}
+
+/// Writes `kept` whole beside `file` in the owner directory `dir`: all
+/// that needs room on the disk, done before anything in use changes.
+fn beside(dir: &Path, file: &str, kept: &impl serde::Serialize) -> std::io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(dir.join(format!("{file}.next")))?
+        .write_all(&serde_json::to_vec(kept)?)
+}
+
+/// `done`, with a file that wasn't there no failure.
+fn unless_missing(done: std::io::Result<()>) -> std::io::Result<()> {
+    match done {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// Keeps `name` as the owner's choice, or forgets it with `None`.
@@ -491,10 +528,9 @@ pub fn set(
                 Some(other.name.as_str())
             });
         let limited = limited(scheduler, endpoint.as_deref(), operators)?;
-        return match std::fs::remove_file(dir.join(MODEL_FILE)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(NotSet::Io(error)),
-            _ => Ok(limited),
-        };
+        return unless_missing(std::fs::remove_file(dir.join(MODEL_FILE)))
+            .map(|()| limited)
+            .map_err(|error| unkept(error, limited));
     };
     if !valid_name(name) {
         return Err(NotSet::Invalid);
@@ -509,22 +545,14 @@ pub fn set(
             return Err(NotSet::NotOnServer);
         }
     }
-    let limited = limited(scheduler, endpoint.as_deref(), Some(name))?;
-    let write = || -> std::io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        let next = dir.join(format!("{MODEL_FILE}.next"));
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?
-            .write_all(&serde_json::to_vec(&Kept {
-                name: name.to_owned(),
-            })?)?;
-        std::fs::rename(&next, dir.join(MODEL_FILE))
+    let kept = Kept {
+        name: name.to_owned(),
     };
-    write().map(|()| limited).map_err(NotSet::Io)
+    beside(&dir, MODEL_FILE, &kept).map_err(NotSet::Io)?;
+    let limited = limited(scheduler, endpoint.as_deref(), Some(name))?;
+    std::fs::rename(dir.join(format!("{MODEL_FILE}.next")), dir.join(MODEL_FILE))
+        .map(|()| limited)
+        .map_err(|error| unkept(error, limited))
 }
 
 /// Keeps `reasoning` as how hard the model in use thinks, from the next
@@ -684,31 +712,37 @@ pub fn switch_to(
     let model = target.map_or(scheduler.model_name.as_deref(), |other| {
         Some(other.name.as_str())
     });
+    if let Some(target) = target {
+        let kept = KeptServer {
+            endpoint: target.endpoint.clone(),
+            label: Some(target.label.clone()),
+        };
+        beside(&dir, SERVER_FILE, &kept).map_err(NotSet::Io)?;
+    }
     let limited = limited(scheduler, endpoint, model)?;
-    let gone = |file: &str| match std::fs::remove_file(dir.join(file)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(NotSet::Io(error)),
-        _ => Ok(()),
+    // From here on files are only renamed or removed. The choice is set
+    // aside, not removed: a switch that then fails puts it back, or the
+    // server in use would run its operator's model, which may be charged
+    // for when the owner's choice isn't.
+    let (choice, aside) = (dir.join(MODEL_FILE), dir.join(MODEL_ASIDE));
+    unless_missing(std::fs::rename(&choice, &aside)).map_err(|error| unkept(error, limited))?;
+    let switched = if target.is_some() {
+        std::fs::rename(
+            dir.join(format!("{SERVER_FILE}.next")),
+            dir.join(SERVER_FILE),
+        )
+    } else {
+        unless_missing(std::fs::remove_file(dir.join(SERVER_FILE)))
     };
-    gone(MODEL_FILE)?;
-    let Some(target) = target else {
-        return gone(SERVER_FILE).map(|()| limited);
-    };
-    let write = || -> std::io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-        let next = dir.join(format!("{SERVER_FILE}.next"));
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?
-            .write_all(&serde_json::to_vec(&KeptServer {
-                endpoint: target.endpoint.clone(),
-                label: Some(target.label.clone()),
-            })?)?;
-        std::fs::rename(&next, dir.join(SERVER_FILE))
-    };
-    write().map(|()| limited).map_err(NotSet::Io)
+    if let Err(error) = switched {
+        if let Err(error) = unless_missing(std::fs::rename(&aside, &choice)) {
+            tracing::error!(%error, "the chosen model couldn't be put back: the configured one is used");
+        }
+        return Err(unkept(error, limited));
+    }
+    // One left behind is read by nothing, and the next switch replaces it.
+    let _ = std::fs::remove_file(&aside);
+    Ok(limited)
 }
 
 /// The models the server at the plain-HTTP `endpoint` lists, by id.
@@ -1433,6 +1467,68 @@ mod tests {
         set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
         std::fs::remove_file(config.usage.join(crate::usage::LIMITS_FILE)).unwrap();
         assert!(set(&config, None, None).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A choice that can't be put in place after its limit was set says so,
+    /// and one that can't even be written sets none.
+    #[test]
+    fn a_limit_set_for_a_choice_that_failed_is_said() {
+        let dir = scratch("limited-failed");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.usage = dir.join("usage");
+        let paid = Some("deepseek/deepseek-v4.1-flash-1214");
+        let month = || {
+            crate::usage::read_limits(&config.usage)
+                .unwrap()
+                .monthly_spend_micro_usd
+        };
+        // A folder stands where the file is written beside: nothing's done.
+        let next = config.owner_dir().join(format!("{MODEL_FILE}.next"));
+        std::fs::create_dir_all(&next).unwrap();
+        assert!(matches!(set(&config, paid, None), Err(NotSet::Io(_))));
+        assert_eq!(month(), None);
+        std::fs::remove_dir(&next).unwrap();
+        // One stands where it's put in place: the limit is set by then.
+        std::fs::create_dir_all(config.owner_dir().join(MODEL_FILE).join("in the way")).unwrap();
+        assert!(matches!(
+            set(&config, paid, None),
+            Err(NotSet::OnlyLimited(_))
+        ));
+        assert_eq!(month(), Some(crate::model_switch::DEFAULT_SPEND_MICRO_USD));
+        assert!(matches!(set(&config, paid, None), Err(NotSet::Io(_))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A switch that fails leaves the model the owner chose in use, never
+    /// the one the operator set on that server, which may be charged for;
+    /// one that's done forgets the choice.
+    #[test]
+    fn a_switch_that_fails_leaves_the_chosen_model() {
+        let dir = scratch("switch-failed");
+        let mut config = scheduler(&dir);
+        config.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.model_name = Some(String::from("deepseek/deepseek-v4.1-flash-1214"));
+        config.other_models = vec![local()];
+        set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
+        let before = server(&config);
+        let granted = |_: &str| true;
+        for in_the_way in [format!("{SERVER_FILE}.next"), String::from(SERVER_FILE)] {
+            let at = config.owner_dir().join(in_the_way);
+            std::fs::create_dir_all(at.join("in the way")).unwrap();
+            assert!(matches!(
+                switch(&config, true, &granted),
+                Err(NotSet::Io(_))
+            ));
+            assert_eq!(server(&config), before);
+            std::fs::remove_dir_all(&at).unwrap();
+        }
+        switch(&config, true, &granted).unwrap();
+        switch(&config, false, &granted).unwrap();
+        assert_eq!(server(&config).name, config.model_name);
+        assert!(!config.owner_dir().join(MODEL_ASIDE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

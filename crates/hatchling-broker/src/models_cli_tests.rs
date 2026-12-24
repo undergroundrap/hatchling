@@ -205,6 +205,29 @@ fn use_switches_by_name_on_the_owners_yes() {
     );
 }
 
+/// Going from a model that costs nothing to one that's charged for, the
+/// question says a spend limit comes with it; between two that are, or to
+/// one that isn't, it doesn't (#1465).
+#[test]
+fn the_question_says_a_limit_comes_with_a_paid_model() {
+    let says = |in_use: &str, chosen: Option<&str>, to: &str| {
+        let mut now = three(in_use);
+        now.chosen = chosen.map(String::from);
+        let target = now
+            .servers
+            .iter()
+            .find(|server| server.label.as_deref() == Some(to))
+            .unwrap();
+        asked(&now, target).iter().any(|line| {
+            line.contains("costs money") && line.contains("$100.00 a month is set first")
+        })
+    };
+    assert!(says("first", None, "anthropic"));
+    assert!(says("other", Some("nemotron:free"), "anthropic"));
+    assert!(!says("other", None, "anthropic"));
+    assert!(!says("anthropic", None, "first"));
+}
+
 /// Without the owner's yes nothing is switched, and they're told so; an
 /// answer that can't be read switches nothing either.
 #[test]

@@ -971,19 +971,11 @@ impl Defaulted {
 /// [`DEFAULT_SPEND_MICRO_USD`] a month when no spend limit, a day's or a
 /// month's, is set, keeping their token limits.
 pub(crate) fn default_spend_limit(dir: &Path) -> Defaulted {
-    let Ok(limits) = crate::usage::read_limits(dir) else {
-        return Defaulted::Unreadable;
-    };
-    if limits.daily_spend_micro_usd.is_some() || limits.monthly_spend_micro_usd.is_some() {
-        return Defaulted::Kept;
-    }
-    let limits = hatchling_core::ui::UsageLimits {
-        monthly_spend_micro_usd: Some(DEFAULT_SPEND_MICRO_USD),
-        ..limits
-    };
-    match crate::usage::set_limits(dir, &limits) {
-        Ok(()) => Defaulted::Set,
-        Err(_) => Defaulted::NotWritten,
+    match crate::usage::limit_when_none(dir, DEFAULT_SPEND_MICRO_USD) {
+        Ok(true) => Defaulted::Set,
+        Ok(false) => Defaulted::Kept,
+        Err(None) => Defaulted::Unreadable,
+        Err(Some(_)) => Defaulted::NotWritten,
     }
 }
 
