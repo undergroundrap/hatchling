@@ -329,9 +329,9 @@ mod proof {
             "python3 -m pytest -q -k none_has_this test_tried.py",
             Ends::Refused(5, "5 deselected"),
         ),
-        // The script the agent's tool sends (#1468), sent as it sends it: the
-        // first program of its own group, as each job's is. The tests leave
-        // a program going, which it ends.
+        // The script the agent's tool sends (#1468), the first program of its
+        // own group, as each job's is. The tests leave a program going, so it
+        // looks for what to end.
         (
             "try_breaks",
             "mkdir -p app && cp pay.py test_pay.py app/ \

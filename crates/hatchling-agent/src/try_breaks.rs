@@ -689,25 +689,6 @@ GOES = os.name
         assert_eq!(names(&project.0), ["app", "outside.py"]);
     }
 
-    /// A program the tests leave going is ended before they run again: each
-    /// run here fails when the one from before still goes, given five seconds
-    /// to end, and leaves its own.
-    #[test]
-    fn what_the_tests_leave_going_is_ended() {
-        const LEAVES: &str = "p=$(cat ../../../going 2> /dev/null)
-            goes() { [ -n \"$p\" ] && [ -e /proc/$p ] && ! grep -qs ') Z' /proc/$p/stat; }
-            for one in $(seq 50); do goes || break; sleep 0.1; done
-            goes && exit 1
-            sleep 299 > /dev/null 2>&1 &
-            echo $! > ../../../going
-            grep -q 'n > 3' a.py";
-        let project = Project::new("going");
-        let one = [change("a.py", "n > 3", "n >= 3")];
-        let (said, code) = project.tried(&one, 60, &["sh", "-c", LEAVES]);
-        assert!(said.contains("1 of 1 caught"), "{said}");
-        assert_eq!(code, 0);
-    }
-
     /// Tests that fail as they are show nothing, and what there's no time
     /// for is said not to have been tried.
     #[test]
@@ -719,6 +700,13 @@ GOES = os.name
                 &["sh", "-c", "echo no; exit 3"][..],
                 60,
                 "they ended with 3. No break was tried.\nno\n",
+                2,
+            ),
+            // As the kernel ends one for a call the Room's profile lacks.
+            (
+                &["sh", "-c", "kill -31 $$"],
+                60,
+                "they ended with -31, most likely for asking the system for something this computer doesn't allow, so again they'd end the same way. No break was tried.",
                 2,
             ),
             (&["sleep", "9"], 1, "they didn't end in time.", 2),

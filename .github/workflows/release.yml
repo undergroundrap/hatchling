@@ -62,6 +62,8 @@ on:
       - crates/hatchling-room/**
       - crates/hatchling-core/**
       - crates/hatchling-sys/**
+      # A script the agent sends into the Room: the image proof runs it.
+      - crates/hatchling-agent/src/try_breaks.py
       # The speech program, a workspace of its own.
       - speech/**
       # What --version says, and how a release build decides it.

@@ -2598,6 +2598,10 @@ const SIGKILL: u8 = 9;
 /// Room's profile doesn't have (#1469): it ends so each time, and says nothing.
 const NOT_ALLOWED: &str = "It, or something it ran, asked the system for something your computer doesn't allow, and was ended for that. It will end the same way each time, so don't run it again as it is. Do it another way, or say in your answer that this couldn't be run here.";
 
+/// The same of one that exited as a shell has it for that signal: a program
+/// may also choose that code itself, such as for how many tests failed.
+const MAYBE_NOT_ALLOWED: &str = "Something it ran most likely asked the system for something your computer doesn't allow, and was ended for that: 159 is how a shell says so. Unless the program chose that code itself, it will end the same way each time, so don't run it again as it is. Do it another way, or say in your answer that this couldn't be run here.";
+
 /// The signal that ends a program for such a call.
 const SIGSYS: u8 = 31;
 
@@ -2626,8 +2630,11 @@ fn ended_note(exit: Option<u8>, signal: Option<u8>, said: [&RoomText; 2]) -> Opt
     if signal == Some(SIGKILL) || exit == Some(128 + SIGKILL) || part_killed() {
         return Some(KILLED);
     }
-    if signal == Some(SIGSYS) || exit == Some(128 + SIGSYS) {
+    if signal == Some(SIGSYS) {
         return Some(NOT_ALLOWED);
+    }
+    if exit == Some(128 + SIGSYS) {
+        return Some(MAYBE_NOT_ALLOWED);
     }
     let [stdout, stderr] = said;
     signal.map_or_else(|| no_tests::note(stdout, stderr), |_| None)
@@ -7611,7 +7618,9 @@ pub(crate) mod tests {
         // itself and under a shell.
         assert!(NOT_ALLOWED.contains("don't run it again as it is"));
         assert_eq!(plain(None, Some(31), None).as_deref(), Some(NOT_ALLOWED));
-        assert_eq!(plain(Some(159), None, None).as_deref(), Some(NOT_ALLOWED));
+        let by_shell = plain(Some(159), None, None);
+        assert_eq!(by_shell.as_deref(), Some(MAYBE_NOT_ALLOWED));
+        assert!(MAYBE_NOT_ALLOWED.contains("Unless the program chose that code itself"));
         assert_eq!(plain(Some(159), None, Some(RoomStopped::Asked)), None);
         let none_ran = plain(Some(0), None, None);
         assert_eq!(none_ran.as_deref(), Some(no_tests::NONE_RAN));

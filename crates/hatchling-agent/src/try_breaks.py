@@ -587,6 +587,8 @@ def try_all(project, breaks, kept, until):
     again = 2 * took + 5
     if code != 0:
         how = "didn't end in time" if code is None else f"ended with {code}"
+        if code in (-31, 159):
+            how += ", most likely for asking the system for something this computer doesn't allow, so again they'd end the same way"
         stop(f"Without any break, on a copy of the folder, the tests don't pass: they {how}. No break was tried.\n{said}")
     print(f"Without a break the tests pass, in {took:.1f} s. They said last:\n{said}")
     enough = 3 * took + 5
