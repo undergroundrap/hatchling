@@ -174,6 +174,7 @@ pub const fn counts(action: &UiAction) -> bool {
         // A call left on sends silence for as long as it's open: the owner
         // is there once words of theirs are heard, not before.
         UiAction::CallSound { .. }
+        | UiAction::ReadScheduleScript { .. }
         | UiAction::OpenArtifact { .. }
         | UiAction::ListDecisions {}
         | UiAction::ListCovered {}

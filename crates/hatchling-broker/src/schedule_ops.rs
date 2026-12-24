@@ -48,7 +48,7 @@ use hatchling_core::ui::{MAX_MISSED_COUNTED, MissedFire};
 use hatchling_core::{
     FeedSpec, HeldFire, HeldHook, HookOp, HookResult, HookSource, MAX_SECRET_BYTES, ParkedSummary,
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
-    ScheduleSummary, SecretName,
+    ScheduleSummary, ScriptSummary, SecretName,
 };
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
@@ -63,6 +63,7 @@ use crate::conversation_store::unseen::Said;
 use crate::{Config, Error};
 
 mod change;
+pub mod script;
 
 pub use change::change_schedule;
 
@@ -321,6 +322,7 @@ impl<'k> SealedScheduleStore<'k> {
             tracing::warn!(schedule = %id, %error, "the owner removed a schedule whose record can't be read");
         }
         let _ = vault.remove(&secret_name(&entry_name(id))?);
+        Self::drop_script(&vault, id);
         Ok(Cancel::Done)
     }
 
@@ -385,7 +387,9 @@ impl<'k> SealedScheduleStore<'k> {
     /// Retries the held fire on `id` (of unknown outcome, or held for a
     /// stopped run) as a new attempt (WO-025): it is due `now`, and the
     /// dispatcher claims and runs it as any fire, under the grants the
-    /// creator holds then. Returns whether `id` held such a fire.
+    /// creator holds then. A schedule whose script failed so often that it
+    /// was stopped is started again the same way (WO-079). Returns whether
+    /// `id` held such a fire, or was stopped so.
     ///
     /// # Errors
     ///
@@ -394,9 +398,12 @@ impl<'k> SealedScheduleStore<'k> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let Some(due) = Self::held_fire(&vault, id)? else {
-            return Ok(false);
+            return Self::start_again(&vault, id, now);
         };
         let retried = Self::change_fire(&vault, id, due, |stored| {
+            if let Some(script) = stored.script.as_mut() {
+                script.failures = 0;
+            }
             stored.ledger.occurrence = None;
             stored.ledger.exhausted = false;
             stored.ledger.retried = true;
@@ -794,6 +801,7 @@ impl SealedScheduleStore<'_> {
         index.remove(position);
         write_json(vault, INDEX, &index)?;
         let _ = vault.remove(&secret_name(&entry_name(id))?);
+        Self::drop_script(vault, id);
         Ok(true)
     }
 }
@@ -1542,6 +1550,15 @@ fn summary(schedule: &Schedule) -> ScheduleSummary {
         next_due: schedule.next_due,
         task: schedule.task_shown.then(|| schedule.task.clone()),
         keeps_running: schedule.keeps_running,
+        script: schedule.script.as_ref().map(|script| ScriptSummary {
+            path: script.path.clone(),
+            sha256: script.sha256.clone(),
+            bytes: script.bytes,
+            limit_secs: script.limit_secs,
+            last: script.last,
+            failures: script.failures,
+            stopped: script.stopped(),
+        }),
         held: schedule
             .ledger
             .occurrence
@@ -2827,6 +2844,7 @@ mod tests {
             task_shown: false,
             keeps_running: false,
             asked_by: None,
+            script: None,
             ledger: hatchling_scheduler::Ledger::default(),
         };
         let shown = summary(&schedule);
@@ -2843,6 +2861,7 @@ mod tests {
                 held: None,
                 task: None,
                 keeps_running: false,
+                script: None,
             }
         );
         assert!(!serde_json::to_string(&shown).unwrap().contains("task text"));
@@ -2905,6 +2924,7 @@ mod tests {
             held: None,
             task: None,
             keeps_running: false,
+            script: None,
         };
         let cost = |summary: &ScheduleSummary| {
             hatchling_memory::reply_encoded_len(serde_json::to_string(summary).unwrap().as_bytes())

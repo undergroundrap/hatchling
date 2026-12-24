@@ -421,7 +421,9 @@ name stays free.
 An agent reaches the Room only through its broker session (`RoomOp`): the
 agent's cell runs nothing itself. Only a session with its person there, a
 chat, may ask. A scheduled run, a hook's and a subagent are refused, and
-aren't offered the tools. The broker gives each command its name, so a
+aren't offered the tools. The one thing that runs in the Room with nobody
+there is a script the owner approved whole, run by the broker with no agent
+(below). The broker gives each command its name, so a
 session can ask after and stop only what it ran, and the broker stops
 what a session left running when that session ends. No command is put to
 the owner first: the Room has no network, and nothing in it reaches the
@@ -481,7 +483,49 @@ was read or changed, what was searched for, or what was written: in a
 chat the conversation shows them. Before any run without its person
 there is given these tools, the Activity must keep each command's
 text, each path read, each search made and each change made. That is
-the day it becomes the record of what ran with nobody watching.
+the day it becomes the record of what ran with nobody watching. An
+approved script isn't such a run: no model takes part, and its text is
+the copy the owner approved, theirs to read back in Schedules.
+
+**A script on a schedule** (WO-079) is one Python file the owner said yes
+to, whole, on a card. The broker runs it itself: no agent's cell starts,
+and no model is asked, before or after.
+
+- **One copy.** In a chat, the agent may name one file under `/workspace`
+  in the schedule it proposes: UTF-8, at most 16 KiB, no arguments. The
+  broker reads it once. A copy with a control character (a carriage return
+  too), an invisible character or one that turns the reading direction is
+  refused, so what the card shows is what's there. That copy is shown,
+  hashed, sealed with the schedule on a yes, and run. Its hash is checked
+  before every run: one that's missing, changed or another schedule's
+  starts nothing.
+- **What the yes binds:** the bytes, the file's name, the command, the
+  limit of two minutes, the time, and one grant, to post in the owner's
+  chat. None of them can be changed later but the time.
+- **Alone.** A due script waits while a chat's run is going. Then the
+  Room's session is ended, a new one starts with the script as its only
+  job, and that one is ended after. So no process a chat left meddles
+  with it, and none of its own is left for a chat. A chat's command waits
+  meanwhile, and its agent is told why. A script that can't have the
+  computer within an hour isn't run that time, which counts as no failure.
+- **Where it runs from.** The spawner writes the copy in the folder the
+  Room mounts read-only, under `.approved`, a name no skill can have, and
+  makes the command itself. The broker names neither. Python runs it in
+  isolated mode, so neither the workspace nor the script's own folder is
+  searched for modules.
+- **What it printed** goes through the output gate and into the owner's
+  chat, at most 8 KiB, as plain text under a line of the broker's. No
+  model is given it: it isn't in the conversation later runs are given.
+- **Three failures in a row stop it** until the owner runs it again. A
+  pause ends one that's running, and a stop half way holds its schedule,
+  as any run whose end isn't known.
+
+What this doesn't stop: the script reads the workspace as it is that day,
+and the agent can change those files. A script that runs code it finds
+there runs what the agent last wrote. It has no network and none of the
+owner's keys, and what it prints reaches the owner alone, so it can spoil
+the workspace and tell the owner something wrong, and no more. The card
+says so each time.
 
 A session ends:
 
@@ -795,6 +839,7 @@ Hatchling is pre-1.0. Before launch we reviewed our own trust boundary: who may 
 | Browser | Hiding looks for the exact value, of a fill or of a signed-in session's cookie, at least 4 characters long, in what a page shows and in the sites it was refused. A page that changes a value first isn't caught. Where a page's text or a label was clipped, a value the clip cut through is hidden down to its first 4 characters, so up to 3 of them can show. Hiding runs in the controller and again in the broker, and hiding one value shortens a label, so the cut is carried from pass to pass in the snapshot's `truncated`, which the controller's script sets for any label it clips. So on a page with anything cut, a label ending in a value's first 4 characters or more has them hidden, cut there or not. Once the owner has driven a browser with no kept sign-in and handed it back, its cookies are read for hiding with every op until it closes, nothing kept, and a page is withheld when they can't be read. Before the owner drives it, such a browser's cookies are the agent's own session's, and aren't hidden. What the owner types under Take control isn't hidden, and a page can show it. | None yet |
 | Browser | In a signed-in browser, only a real link goes unasked: an `<a>` with an `http` or `https` address that also says it's a link, read from the element in the controller's own world. A page's script can still act when one is clicked, and the click lands at the element's centre, where a page can lay something else over it. | None yet |
 | Browser | A fill checks the top frame's origin, focuses the field, checks the origin again, and types with `Input.insertText`, which goes wherever the focus is by then. A script on that origin can move the focus between that check and the typing, so a value can land in another field of the page. Whether it can land in a frame of another origin isn't confirmed either way: nothing tests it. Designed out with broker-mediated fill in the browser phase. | None yet |
+| The Room | A script on a schedule was approved by its text, not by the files it reads: the agent can change those, and a script that runs code it finds in the workspace runs what the agent last wrote. It has no network and no keys, and what it prints reaches the owner alone. The card says so each time. | [WO-079](../workorders/workorder-079-scripts-on-a-schedule.md) |
 | The Room | A job runs as the supervisor's own user, so it can stop or kill the supervisor. That ends only that Room session: the spawner trusts nothing the supervisor says and bounds every wait on it. | A candidate ([#955](https://github.com/undergroundrap/hatchling/issues/955)) |
 | The Room | Its image's programs, Debian's, Node's and Python's, read files the owner sends in, and `cargo deny` doesn't see them. Every release run scans the unpacked image against published advisories and stops on a critical one with a fix out (by its source's rating or NVD's); a critical one with no fix yet, and every high one, is read and recorded by hand. The supervisor's statically linked glibc and libgcc aren't in the image to scan ([dependency review](../dependency-review.md#the-rooms-image)). Between releases, a fix that comes out waits for the next image. | None: a fix comes with a newer snapshot or pin |
 

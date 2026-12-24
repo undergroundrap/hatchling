@@ -86,7 +86,9 @@ use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
 use jiff::Timestamp;
 
 use crate::hook::Hook;
-use crate::schedule::{Occurrence, OccurrenceState, Outcome, Schedule, Timing, effective_grants};
+use crate::schedule::{
+    Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing, effective_grants,
+};
 use crate::short_memory::{Short, Waited};
 
 /// How late a fire may be and still count as on time, in seconds. The
@@ -369,6 +371,28 @@ pub trait Launcher {
     ///
     /// Returns why it could not start.
     fn launch(&self, request: RunRequest) -> Result<Self::Run, String>;
+
+    /// Whether a script could start now (WO-079). One that's due while it
+    /// couldn't waits, not claimed, and is looked at again on the next tick.
+    fn script_may_start(&self) -> bool {
+        true
+    }
+
+    /// Starts one run of `script`, which its owner approved, in place of an
+    /// agent's run of the request's task. A launcher that knows no scripts
+    /// refuses: a script's name is never given to an agent as a task.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not start.
+    fn launch_script(
+        &self,
+        request: RunRequest,
+        script: &ScheduledScript,
+    ) -> Result<Self::Run, String> {
+        let _ = (request, script);
+        Err(String::from("this launcher runs no scripts"))
+    }
 }
 
 /// Delivers a run's output to a channel.
@@ -547,6 +571,8 @@ struct Active<R> {
     channel: String,
     due: Timestamp,
     kind: Kind,
+    /// Whether it's an approved script's (WO-079).
+    script: bool,
     /// What it came to, once it ended: a schedule run's result stays here
     /// until the store has it.
     ended: Option<Outcome>,
@@ -565,6 +591,7 @@ struct Start<'a> {
     event: Option<HookSource>,
     space: Option<&'a str>,
     feed: Option<&'a FeedSpec>,
+    script: Option<&'a ScheduledScript>,
     kind: Kind,
     keeps_running: bool,
 }
@@ -776,6 +803,7 @@ impl<R: Run> Dispatcher<R> {
         report: &mut TickReport,
     ) {
         let mut waited = std::mem::take(&mut self.waiting);
+        let due = &self.scripts_waiting(due, &mut waited, services.launcher, report);
         let turn = due
             .iter()
             .filter_map(|(schedule, _)| Some((waited.get(&schedule.id)?.secs(), &schedule.id)))
@@ -812,6 +840,34 @@ impl<R: Run> Dispatcher<R> {
             // Nor does one that wasn't come to lose its wait.
             self.waiting.extend(waited);
         }
+    }
+
+    /// The schedules of `due` that can fire now: all, but for the scripts
+    /// while none may start (WO-079). Those wait, not claimed, with what they
+    /// had `waited` for memory already.
+    fn scripts_waiting<'s, L: Launcher<Run = R>>(
+        &mut self,
+        due: &[(&'s Schedule, Timestamp)],
+        waited: &mut HashMap<String, Waited>,
+        launcher: &L,
+        report: &mut TickReport,
+    ) -> Vec<(&'s Schedule, Timestamp)> {
+        let scripts = due.iter().any(|(schedule, _)| schedule.script.is_some());
+        if !scripts || launcher.script_may_start() {
+            return due.to_vec();
+        }
+        let (wait, now): (Vec<_>, Vec<_>) = due
+            .iter()
+            .copied()
+            .partition(|(schedule, _)| schedule.script.is_some());
+        for (schedule, _) in wait {
+            tracing::info!(schedule = %schedule.id, "a script is due, and waits: the computer is in use");
+            if let Some(before) = waited.remove(&schedule.id) {
+                self.waiting.insert(schedule.id.clone(), before);
+            }
+            report.waiting.push(schedule.id.clone());
+        }
+        now
     }
 
     /// Keeps the events `services` brings for their hooks, each once. One
@@ -905,6 +961,7 @@ impl<R: Run> Dispatcher<R> {
                         event: Some(source.clone()),
                         space: None,
                         feed: None,
+                        script: None,
                         kind: Kind::Hook,
                         keeps_running: false,
                     },
@@ -1155,7 +1212,11 @@ impl<R: Run> Dispatcher<R> {
             {
                 told.insert(id.clone(), *due);
             }
-            let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
+            let undelivered = if nothing_said(outcome, schedule.script.is_some()) {
+                None
+            } else {
+                undelivered(outcome, &schedule.channel, services, &parked)
+            };
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
                     Ok(true) => {
@@ -1296,6 +1357,7 @@ impl<R: Run> Dispatcher<R> {
                     event: None,
                     space: schedule.space.as_deref(),
                     feed: schedule.feed.as_ref(),
+                    script: schedule.script.as_ref(),
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
                 },
@@ -1357,6 +1419,7 @@ impl<R: Run> Dispatcher<R> {
                             event: None,
                             space: schedule.space.as_deref(),
                             feed: schedule.feed.as_ref(),
+                            script: schedule.script.as_ref(),
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
                         },
@@ -1461,7 +1524,10 @@ impl<R: Run> Dispatcher<R> {
             earlier: Vec::new(),
             records: Vec::new(),
         };
-        let launched = services.launcher.launch(request);
+        let launched = match start.script {
+            Some(script) => services.launcher.launch_script(request, script),
+            None => services.launcher.launch(request),
+        };
         let (run, ended) = match launched {
             Ok(run) => {
                 if start.kind == Kind::Schedule {
@@ -1488,6 +1554,7 @@ impl<R: Run> Dispatcher<R> {
                 channel: start.channel.to_owned(),
                 due: start.due,
                 kind: start.kind,
+                script: start.script.is_some(),
                 ended,
             },
         );
@@ -1620,6 +1687,12 @@ fn tell_failed<S, L, D: Delivery>(
     told.is_ok()
 }
 
+/// Whether `outcome` is that of a `script` which printed nothing and ended
+/// well (WO-079): then there's nothing to say, and nothing is posted.
+fn nothing_said(outcome: &Outcome, script: bool) -> bool {
+    matches!(outcome, Outcome::Output { text, .. } if script && text.is_empty())
+}
+
 /// What becomes of `outcome`: `None` once delivered on `channel`, or the
 /// record to park it under. A failure is always kept: [`tell_failed`] tells
 /// the person of it.
@@ -1670,6 +1743,9 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         due: active.due.as_second(),
         reason,
     };
+    if nothing_said(outcome, active.script) {
+        return;
+    }
     let _ = tell_failed(id, outcome, &active.channel, None, services);
     match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
@@ -1938,6 +2014,7 @@ mod tests {
             event: None,
             space: Some("garden"),
             feed: None,
+            script: None,
             kind: Kind::Schedule,
             keeps_running: true,
         };
@@ -2378,6 +2455,7 @@ mod tests {
             channel: String::from("local"),
             due: due_at(),
             kind: Kind::Hook,
+            script: false,
             ended: None,
         };
         let mut now_report = TickReport::default();
@@ -2402,6 +2480,7 @@ mod tests {
                 channel: String::from("local"),
                 due: due_at(),
                 kind: Kind::Schedule,
+                script: false,
                 ended: Some(output),
             },
         );
@@ -2565,6 +2644,7 @@ mod tests {
                     channel: String::from("local"),
                     due: due_at(),
                     kind: Kind::Hook,
+                    script: false,
                     ended: Some(Outcome::Output {
                         text: String::from("the answer"),
                         run: None,

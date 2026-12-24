@@ -1686,8 +1686,14 @@ pub fn dispatch_forever<'scope, 'env>(
         config,
         key,
     );
-    let launcher =
-        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env));
+    // A script its owner approved is the broker's to run too (WO-079).
+    let launcher = crate::script_run::ScriptLauncher::new(
+        scope,
+        config,
+        key,
+        hub,
+        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env)),
+    );
     let mut dispatcher = Dispatcher::default();
     // Fires an earlier broker left claimed or running are of unknown
     // outcome now: each holds its schedule until the owner resolves or

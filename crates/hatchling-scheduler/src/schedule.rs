@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use hatchling_core::{FeedSpec, ScheduleGrant, ScheduleRefusal, ScheduleSpec};
+use hatchling_core::{FeedSpec, ScheduleGrant, ScheduleRefusal, ScheduleSpec, ScriptRan};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
@@ -29,6 +29,10 @@ pub const MAX_FOLLOWUP_DEPTH: u32 = 5;
 
 /// Longest delay a follow-up may ask for, in seconds: one day.
 pub const MAX_FOLLOWUP_DELAY_SECS: u64 = 24 * 60 * 60;
+
+/// How many failures in a row stop a script's schedule (WO-079): it isn't
+/// due again until its owner runs it again.
+pub const SCRIPT_FAILURES: u32 = 3;
 
 /// A schedule's timing, parsed and resolved.
 #[derive(Debug, Clone)]
@@ -234,6 +238,36 @@ impl Creator {
     }
 }
 
+/// The script that a schedule's runs are, by what its owner's yes was for
+/// (WO-079). Its bytes are the store's to keep, apart from this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledScript {
+    /// The file it was taken from, by its whole path in the agent's
+    /// computer.
+    pub path: String,
+    /// The SHA-256 of its bytes, in lowercase hex.
+    pub sha256: String,
+    /// How many bytes it has.
+    pub bytes: u32,
+    /// The longest a run of it may take, in seconds.
+    pub limit_secs: u32,
+    /// How many runs in a row have failed.
+    #[serde(default)]
+    pub failures: u32,
+    /// How its last run went, once it has had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<ScriptRan>,
+}
+
+impl ScheduledScript {
+    /// Whether it has failed so often that it's stopped: see
+    /// [`SCRIPT_FAILURES`].
+    #[must_use]
+    pub const fn stopped(&self) -> bool {
+        self.failures >= SCRIPT_FAILURES
+    }
+}
+
 /// One stored schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
@@ -281,6 +315,11 @@ pub struct Schedule {
     /// for the owner. Broker-set; never on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
+    /// The script its owner approved, when its runs are one: the broker
+    /// runs that by itself, and no agent (WO-079). Broker-set; never on the
+    /// wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScheduledScript>,
     /// Its claimed fire, until that fire is resolved (WO-025). Broker-set;
     /// never on the wire.
     #[serde(default)]
@@ -289,10 +328,11 @@ pub struct Schedule {
 
 impl Schedule {
     /// The next fire as a timestamp: none once a one-shot's fire is
-    /// claimed.
+    /// claimed, and none of a script that has been stopped.
     #[must_use]
     pub fn due(&self) -> Option<Timestamp> {
-        if self.ledger.exhausted {
+        let stopped = self.script.as_ref().is_some_and(ScheduledScript::stopped);
+        if self.ledger.exhausted || stopped {
             return None;
         }
         Timestamp::from_second(self.next_due).ok()
@@ -486,6 +526,7 @@ pub fn validate(
         task_shown: false,
         keeps_running: false,
         asked_by: None,
+        script: None,
         ledger: Ledger::default(),
     })
 }

@@ -105,6 +105,11 @@ impl Rooms for crate::spawner::Spawner {
     }
 }
 
+/// The agent's computer, where the broker has a spawner to ask.
+pub(crate) fn here() -> Option<&'static dyn Rooms> {
+    crate::spawner::spawner().map(|spawner| -> &dyn Rooms { spawner })
+}
+
 /// Whether there is a Room a run could be offered: a spawner, nothing that
 /// stops the Room starting here, and its room disk open with nothing
 /// turning the room off.
@@ -204,10 +209,9 @@ impl<'r> RoomSession<'r> {
     /// in the Room is let go once that is hung up on: nothing would hear
     /// how it came out, so it must not start.
     pub(crate) fn new(config: &Config, caller: &'r UnixStream) -> Self {
-        let rooms = crate::spawner::spawner().map(|spawner| -> &dyn Rooms { spawner });
         let mut session = Self::over_rooms(
             attended(config),
-            rooms,
+            here(),
             // A name's stem is short for a model to say again, and unlike
             // any other session's. With no entropy there is none, and
             // nothing is run.
@@ -727,7 +731,7 @@ const INSIDE_MOST: usize = 3;
 
 /// At most the first `most` bytes of `bytes`, ending on a whole character
 /// where it is cut. Bytes that are no character's are cut where they are.
-fn start(bytes: &[u8], most: usize) -> &[u8] {
+pub(crate) fn start(bytes: &[u8], most: usize) -> &[u8] {
     let end = bytes.len().min(most);
     let whole = |at: &usize| bytes.get(*at).is_none_or(|byte| !inside(*byte));
     let cut = (end.saturating_sub(INSIDE_MOST)..=end)
@@ -739,7 +743,7 @@ fn start(bytes: &[u8], most: usize) -> &[u8] {
 
 /// At most the last `most` bytes of `bytes`, starting on a whole character
 /// where it is cut. Bytes that are no character's are cut where they are.
-fn finish(bytes: &[u8], most: usize) -> &[u8] {
+pub(crate) fn finish(bytes: &[u8], most: usize) -> &[u8] {
     let from = bytes.len().saturating_sub(most);
     let whole = |at: &usize| bytes.get(*at).is_none_or(|byte| !inside(*byte));
     let cut = (from..=from.saturating_add(INSIDE_MOST))

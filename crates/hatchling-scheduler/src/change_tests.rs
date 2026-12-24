@@ -522,3 +522,27 @@ fn what_the_owner_did_not_write_is_not_changeable() {
         );
     }
 }
+
+/// A script's schedule keeps its place, whatever the owner holds; its time
+/// and its name may change, and what it runs stays (WO-079).
+#[test]
+fn a_scripts_schedule_keeps_its_place() {
+    let mut stored = hourly();
+    stored.script = Some(crate::ScheduledScript {
+        path: String::from("/workspace/rain.py"),
+        sha256: String::from("abc"),
+        bytes: 3,
+        limit_secs: 120,
+        failures: 0,
+        last: None,
+    });
+    let no = Err(ScheduleChange::Refused {
+        reason: ScheduleRefusal::ChannelNotGranted,
+    });
+    let moved = edited(&stored, Pause::Off, NOW, to_place("signal"));
+    assert_eq!(moved, no, "what it prints would go elsewhere");
+    let renamed = edited(&stored, Pause::Off, NOW, |to| to.task = String::from("x"));
+    let (changed, _) = renamed.unwrap().unwrap();
+    assert_eq!(changed.task, "x");
+    assert_eq!(changed.script, stored.script, "it runs something else");
+}

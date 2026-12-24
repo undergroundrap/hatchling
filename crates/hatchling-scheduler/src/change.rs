@@ -73,6 +73,10 @@ pub fn change(
     check_task(&to.task, &[]).map_err(refused)?;
     let mut changed = stored.clone();
     if stored.channel != to.channel {
+        if stored.script.is_some() {
+            // What a script prints is for the owner's chat alone (WO-079).
+            return Err(refused(ScheduleRefusal::ChannelNotGranted));
+        }
         changed.grants = moved(stored, &to.channel, now).map_err(refused)?;
         changed.channel.clone_from(&to.channel);
     }

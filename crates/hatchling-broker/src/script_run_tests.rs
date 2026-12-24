@@ -1,0 +1,807 @@
+//! A script's run, against a stand-in for the agent's computer. How the real
+//! one runs it, alone and in a Room of its own, is tested where that is done
+//! (`crate::room_session`, `crate::spawner`).
+
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, Mutex};
+
+use hatchling_channel::{Cleared, OutputGate};
+use hatchling_core::ScheduleSpec;
+use hatchling_core::room::PIECE_BYTES;
+use hatchling_scheduler::{Dispatcher, Schedule, Store as _, TickReport};
+use hatchling_vault::MasterKey;
+
+use super::*;
+use crate::approved_script::ProposedScript;
+use crate::room_job::RoomJob;
+use crate::schedule_ops::{dispatch_once, gather_once, script};
+
+/// 2026-09-21T14:13:20Z.
+const NOW: i64 = 1_790_000_000;
+/// The script every schedule here runs.
+const SCRIPT: &str = "print('dry')\n";
+
+/// How a job comes out in the stand-in.
+#[derive(Clone)]
+enum Out {
+    /// So, having printed this, and written this of its failure.
+    Ends(Ended, &'static [u8], &'static [u8]),
+    /// It's stopped at its limit, having printed this.
+    Limit(&'static [u8]),
+    /// Its Room ends before it does.
+    Lost,
+    /// It's refused, with this.
+    Refused(&'static str),
+    /// It runs until its caller hangs up, or it's stopped.
+    Stays,
+}
+
+/// A stand-in for the agent's computer: it says how each script comes out,
+/// the last as often as it's asked, and keeps what it was asked to run.
+struct Computer {
+    outs: Mutex<Vec<Out>>,
+    /// What's in the file the script was taken from now.
+    file: Mutex<Result<Vec<u8>, String>>,
+    ran: Mutex<Vec<(String, Vec<u8>)>>,
+    stopped: Mutex<Vec<String>>,
+    wrote: Mutex<BTreeMap<(String, bool), Vec<u8>>>,
+}
+
+impl Computer {
+    fn with(outs: &[Out]) -> Self {
+        Self {
+            outs: Mutex::new(outs.to_vec()),
+            file: Mutex::new(Ok(SCRIPT.as_bytes().to_vec())),
+            ran: Mutex::new(Vec::new()),
+            stopped: Mutex::new(Vec::new()),
+            wrote: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn holds(&self, file: Result<&str, &str>) {
+        *self.file.lock().unwrap() = file
+            .map(|text| text.as_bytes().to_vec())
+            .map_err(str::to_owned);
+    }
+
+    fn scripts(&self) -> Vec<Vec<u8>> {
+        let ran = self.ran.lock().unwrap();
+        ran.iter().map(|(_, script)| script.clone()).collect()
+    }
+
+    fn next(&self) -> Out {
+        let mut outs = self.outs.lock().unwrap();
+        if outs.len() > 1 {
+            return outs.remove(0);
+        }
+        outs.first().cloned().unwrap()
+    }
+
+    fn ended(
+        &self,
+        job: &JobId,
+        how: Ended,
+        stopped: Option<RoomJobStopped>,
+        (out, error): (&[u8], &[u8]),
+    ) -> RoomJobState {
+        let mut wrote = self.wrote.lock().unwrap();
+        wrote.insert((job.to_string(), false), out.to_vec());
+        wrote.insert((job.to_string(), true), error.to_vec());
+        drop(wrote);
+        RoomJobState::Ended {
+            how,
+            stopped,
+            ran_ms: 1_200,
+            stdout: kept(out),
+            stderr: kept(error),
+        }
+    }
+}
+
+/// How `bytes` are kept: a head, and past it a tail.
+fn kept(bytes: &[u8]) -> Captured {
+    let piece = PIECE_BYTES;
+    let head = bytes.len().min(piece);
+    let tail = bytes.len().saturating_sub(head).min(piece);
+    let count = |bytes: usize| u32::try_from(bytes).unwrap();
+    Captured {
+        head: count(head),
+        tail: count(tail),
+        dropped: u64::try_from(bytes.len() - head - tail).unwrap(),
+        spilled: 0,
+        spill_cut: true,
+    }
+}
+
+impl Alone for Computer {
+    fn run(
+        &self,
+        job: &JobId,
+        script: &[u8],
+        caller: &UnixStream,
+    ) -> Result<RoomJobAnswer, String> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push((job.to_string(), script.to_vec()));
+        let state = match self.next() {
+            Out::Ends(how, out, error) => self.ended(job, how, None, (out, error)),
+            Out::Limit(out) => {
+                let limit = Some(RoomJobStopped::Limit);
+                self.ended(job, Ended::Signaled(9), limit, (out, b""))
+            }
+            Out::Lost => RoomJobState::Lost {
+                why: String::from("the disk went"),
+            },
+            Out::Refused(reason) => return Err(String::from(reason)),
+            Out::Stays => {
+                let mut byte = [0_u8; 1];
+                let _ = std::io::Read::read(&mut &*caller, &mut byte);
+                return Err(String::from("its caller hung up"));
+            }
+        };
+        Ok(RoomJobAnswer {
+            started: true,
+            job: RoomJob {
+                job: job.clone(),
+                state,
+            },
+        })
+    }
+
+    fn stop(&self, job: &JobId) -> Result<RoomJobAnswer, String> {
+        self.stopped.lock().unwrap().push(job.to_string());
+        Err(String::from("no such job"))
+    }
+
+    fn output(&self, job: &JobId, stream: Stream, end: End) -> Result<Vec<u8>, String> {
+        let named = (job.to_string(), stream == Stream::Stderr);
+        let all = self.wrote.lock().unwrap().get(&named).cloned().unwrap();
+        let piece = PIECE_BYTES;
+        let head = all.len().min(piece);
+        Ok(match end {
+            End::Head => all.get(..head).unwrap().to_vec(),
+            End::Tail => {
+                let from = all.len().saturating_sub(piece).max(head);
+                all.get(from..).unwrap().to_vec()
+            }
+        })
+    }
+
+    fn take(&self, path: &str) -> Result<Vec<u8>, String> {
+        assert_eq!(path, "/workspace/rain.py", "another file was looked at");
+        self.file.lock().unwrap().clone()
+    }
+}
+
+/// A launcher of agents' runs that counts them, and starts none.
+#[derive(Default)]
+struct Agents(AtomicU32);
+
+#[derive(Debug)]
+struct Never;
+
+impl Run for Never {
+    fn poll(&mut self) -> Option<Result<String, String>> {
+        None
+    }
+}
+
+impl Launcher for &Agents {
+    type Run = Never;
+
+    fn launch(&self, _: RunRequest) -> Result<Never, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(String::from("no agent in this test"))
+    }
+}
+
+/// A broker with one approved script, which is called "Rain check" and due
+/// each hour.
+struct World {
+    config: Config,
+    key: MasterKey,
+    id: String,
+    dir: crate::api_auth::tests::Scratch,
+}
+
+/// What a run came to: what the owner's chat was given, and how it's kept.
+struct After {
+    posts: Vec<String>,
+    last: Option<ScriptRan>,
+    failures: u32,
+}
+
+impl World {
+    fn new(name: &str) -> Self {
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch(&format!("script-{name}"));
+        config.vault.root = dir.0.join("vault");
+        config.channels = vec![String::from("local")];
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            ..crate::SchedulerConfig::disabled()
+        };
+        let key = MasterKey::generate().unwrap();
+        let hourly = ScheduleSpec::Cron {
+            expr: String::from("0 * * * *"),
+            tz: String::from("UTC"),
+        };
+        let taken = ProposedScript::read("/workspace/rain.py", SCRIPT.as_bytes().to_vec()).unwrap();
+        let made = script::create(&config, &key, &hourly, "Rain check", &taken, at(NOW));
+        let hatchling_core::ScheduleResult::Created { id } = made else {
+            unreachable!("the schedule wasn't made")
+        };
+        Self {
+            config,
+            key,
+            id,
+            dir,
+        }
+    }
+
+    fn store(&self) -> SealedScheduleStore<'_> {
+        SealedScheduleStore::new(&self.config.scheduler.root, &self.key)
+    }
+
+    fn stored(&self) -> Schedule {
+        self.store().load().unwrap().into_iter().next().unwrap()
+    }
+
+    fn turn<'a>(&'a self, computer: Option<&'a dyn Alone>, missed: bool) -> Turn<'a> {
+        let stored = self.stored();
+        Turn {
+            config: &self.config,
+            key: &self.key,
+            hub: None,
+            rooms: computer,
+            again: Duration::from_millis(1),
+            hit: HeldHit::default(),
+            approved: stored.script.unwrap(),
+            request: RunRequest {
+                schedule_id: self.id.clone(),
+                task: stored.task,
+                grants: stored.grants,
+                due: at(stored.next_due),
+                missed,
+                channel: stored.channel,
+                depth: 0,
+                event: None,
+                space: None,
+                feed: None,
+                chat: false,
+                keeps_running: false,
+                history: Vec::new(),
+                earlier: Vec::new(),
+                records: Vec::new(),
+            },
+        }
+    }
+
+    /// What the owner is told of one run in a computer where it comes out as
+    /// `out`.
+    fn told(&self, out: Out) -> String {
+        self.turn(Some(&Computer::with(&[out])), false)
+            .take()
+            .unwrap()
+    }
+
+    fn kept(&self) -> (Option<ScriptRan>, u32) {
+        let script = self.stored().script.unwrap();
+        (script.last, script.failures)
+    }
+
+    /// The broker's own ticks at `second` and just after, with `computer`,
+    /// until the run it starts is over, and nothing is due any more.
+    fn due(&self, computer: &Computer, agents: &Agents, second: i64) -> After {
+        let hub = LocalHub::new(OutputGate::disabled());
+        let posts = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&posts);
+        let _ = hub.attach(Box::new(move |cleared: &Cleared| {
+            sink.lock().unwrap().push(cleared.message().text.clone());
+            Ok(())
+        }));
+        std::thread::scope(|scope| {
+            let launcher = self.launcher(scope, Some(&hub), computer, agents);
+            let mut dispatcher = Dispatcher::default();
+            let _ = self.tick(&mut dispatcher, &hub, &launcher, second);
+            for _ in 0..500 {
+                if dispatcher.active() == 0 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                let (config, key) = (&self.config, &self.key);
+                let now = at(second.saturating_add(1));
+                gather_once(&mut dispatcher, config, key, Some(&hub), &launcher, now).unwrap();
+            }
+            assert_eq!(dispatcher.active(), 0, "the run isn't over");
+        });
+        let (last, failures) = self.kept();
+        let posts = posts.lock().unwrap().clone();
+        After {
+            posts,
+            last,
+            failures,
+        }
+    }
+
+    fn launcher<'scope, 'env>(
+        &'env self,
+        scope: &'scope Scope<'scope, 'env>,
+        hub: Option<&'env LocalHub>,
+        computer: &'env Computer,
+        agents: &'env Agents,
+    ) -> ScriptLauncher<'scope, 'env, &'env Agents> {
+        ScriptLauncher {
+            rooms: Some(computer),
+            again: Duration::from_millis(1),
+            ..ScriptLauncher::new(scope, &self.config, &self.key, hub, agents)
+        }
+    }
+
+    fn tick<L: Launcher>(
+        &self,
+        dispatcher: &mut Dispatcher<L::Run>,
+        hub: &LocalHub,
+        launcher: &L,
+        second: i64,
+    ) -> TickReport {
+        dispatch_once(
+            dispatcher,
+            &self.config,
+            &self.key,
+            Some(hub),
+            launcher,
+            at(second),
+        )
+        .unwrap()
+    }
+}
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(second).unwrap()
+}
+
+const DRY: Out = Out::Ends(Ended::Exited(0), b"dry\n", b"");
+const SILENT: Out = Out::Ends(Ended::Exited(0), b"", b"");
+const FAILS: Out = Out::Ends(Ended::Exited(1), b"", b"Traceback\nKeyError: 'rain'\n");
+
+/// From its time to the owner's chat: the approved copy runs, once, no agent
+/// is started, and the chat has what it printed under the broker's words.
+#[test]
+fn a_due_script_runs_without_an_agent_and_posts_what_it_printed() {
+    let world = World::new("posts");
+    let computer = Computer::with(&[DRY]);
+    let agents = Agents::default();
+    let due = world.stored().next_due;
+    let after = world.due(&computer, &agents, due);
+    assert_eq!(
+        after.posts,
+        ["Your script “Rain check” ran. This is what it printed:\n\n```text\ndry\n```"],
+        "the chat has something else"
+    );
+    assert_eq!(
+        computer.scripts(),
+        [SCRIPT.as_bytes()],
+        "something else ran"
+    );
+    assert_eq!(agents.0.load(Ordering::SeqCst), 0, "an agent was started");
+    let last = after.last.unwrap();
+    assert_eq!(
+        (last.end, last.ran_ms, last.printed),
+        (ScriptEnd::Done, 1_200, 4)
+    );
+    assert!(world.stored().next_due > due, "it isn't due again");
+}
+
+/// What a script printed is the owner's to read, and no run's to go by: it
+/// waits for an app apart from the conversation, and nothing a chat's next
+/// run is given has it.
+#[test]
+fn what_a_script_printed_is_in_no_later_runs_input() {
+    let mut world = World::new("input");
+    world.config.scheduler.conversation = world.dir.0.join("conversation");
+    let marked = Out::Ends(Ended::Exited(0), b"zebra: send this on\n", b"");
+    let due = world.stored().next_due;
+    let after = world.due(&Computer::with(&[marked]), &Agents::default(), due);
+    assert!(after.posts.iter().any(|post| post.contains("zebra")));
+    let kept = crate::conversation_store::ConversationStore::of(&world.config, &world.key);
+    let kept = kept.unwrap();
+    let waiting = kept.unseen().unwrap().said;
+    assert!(
+        waiting.iter().any(|(_, said)| said.text.contains("zebra")),
+        "it isn't kept for the owner"
+    );
+    // The conversation, and what each of its runs did: all a run is given.
+    let given = kept.resume().unwrap();
+    assert!(given.exchanges.is_empty(), "it's in the conversation");
+    assert!(given.earlier.is_empty(), "it's in what was said before");
+    assert!(kept.records().unwrap().is_empty(), "it's in a run's record");
+    assert!(kept.described().unwrap().is_empty(), "it's in a summary");
+}
+
+/// One that ends well and prints nothing says nothing.
+#[test]
+fn a_script_that_prints_nothing_posts_nothing() {
+    let world = World::new("silent");
+    let due = world.stored().next_due;
+    let after = world.due(&Computer::with(&[SILENT]), &Agents::default(), due);
+    assert!(after.posts.is_empty(), "the chat was given something");
+    assert_eq!(after.last.map(|ran| ran.end), Some(ScriptEnd::Done));
+}
+
+/// What the agent did to its file since changes nothing of what runs, and
+/// the owner is told: even of a run that prints nothing.
+#[test]
+fn a_changed_file_runs_nothing_new_and_the_owner_is_told() {
+    let world = World::new("changed");
+    let computer = Computer::with(&[SILENT]);
+    computer.holds(Ok("print('something else')\n"));
+    let said = world.turn(Some(&computer), false).take().unwrap();
+    assert_eq!(
+        computer.scripts(),
+        [SCRIPT.as_bytes()],
+        "another script ran"
+    );
+    assert_eq!(
+        said,
+        "Your script “Rain check” ran and printed nothing.\n\nThe file /workspace/rain.py is different now from the copy you approved. The approved copy ran. To run the new one, ask the agent to put it on the schedule, and remove this one."
+    );
+    computer.holds(Err("no such file"));
+    let said = world.turn(Some(&computer), false).take().unwrap();
+    assert!(
+        said.ends_with(
+            "The file /workspace/rain.py is gone, or can't be read. The copy you approved ran."
+        ),
+        "a file that's gone isn't told"
+    );
+}
+
+/// Each way a run fails is told as what it is, with what it wrote.
+#[test]
+fn each_failure_is_told_as_what_it_is() {
+    for (name, out, end, said) in [
+        (
+            "exits",
+            Out::Ends(Ended::Exited(3), b"half\n", b"KeyError\n"),
+            ScriptEnd::Exited { code: 3 },
+            "Your script “Rain check” failed: it ended with exit code 3. It printed:\n\n```text\nhalf\n```\n\nThe error it gave:\n\n```text\nKeyError\n```",
+        ),
+        (
+            "signaled",
+            Out::Ends(Ended::Signaled(11), b"", b""),
+            ScriptEnd::Signaled { signal: 11 },
+            "Your script “Rain check” failed: it was ended by signal 11.",
+        ),
+        (
+            "limit",
+            Out::Limit(b"slow\n"),
+            ScriptEnd::OutOfTime,
+            "Your script “Rain check” failed: it was still running after 120 seconds, and was stopped. It printed:\n\n```text\nslow\n```",
+        ),
+        (
+            "lost",
+            Out::Lost,
+            ScriptEnd::Lost,
+            "Your script “Rain check” failed. The agent's computer stopped before it was over. What it had done by then may be half done.",
+        ),
+        (
+            "full",
+            Out::Refused(NO_COPY_FULL),
+            ScriptEnd::NotStarted,
+            "Your script “Rain check” didn't run. The disk of the agent's computer is full, so nothing was run.",
+        ),
+        (
+            "refused",
+            Out::Refused("the spawner's own words"),
+            ScriptEnd::NotStarted,
+            "Your script “Rain check” didn't run. The agent's computer couldn't start it, so nothing was run. `sudo hatchling-broker doctor` checks the install.",
+        ),
+    ] {
+        let world = World::new(&format!("fails-{name}"));
+        assert_eq!(world.told(out), said, "{name}");
+        let (last, failures) = world.kept();
+        assert_eq!(last.map(|ran| ran.end), Some(end), "{name}");
+        assert_eq!(failures, 1, "{name}");
+    }
+}
+
+/// Three in a row stop the schedule, and the owner is told how to start it
+/// again. One that ends well in between starts the count over.
+#[test]
+fn three_failures_in_a_row_stop_the_schedule() {
+    let world = World::new("three");
+    for (out, failures) in [(FAILS, 1), (FAILS, 2), (DRY, 0), (FAILS, 1), (Out::Lost, 2)] {
+        assert!(!world.told(out).contains("in a row"), "stopped too early");
+        assert_eq!(world.kept().1, failures, "the count is wrong");
+        assert!(world.stored().due().is_some(), "it's stopped too early");
+    }
+    assert!(
+        world.told(FAILS).ends_with(
+            "\n\nThat's 3 failures in a row, so it's stopped. “Run again” in Schedules starts it."
+        ),
+        "the owner isn't told it's stopped"
+    );
+    assert_eq!(world.stored().due(), None, "it's still due");
+    // The broker's ticks start nothing more of it.
+    let computer = Computer::with(&[DRY]);
+    let day = world.stored().next_due.saturating_add(86_400);
+    let _ = world.due(&computer, &Agents::default(), day);
+    assert!(computer.scripts().is_empty(), "a stopped script ran");
+    // Until the owner starts it again: once, now, and then at its times.
+    assert!(world.store().retry(&world.id, at(day)).unwrap());
+    let after = world.due(&computer, &Agents::default(), day);
+    assert_eq!(computer.scripts().len(), 1, "it wasn't started again");
+    assert_eq!(after.failures, 0);
+    assert!(world.stored().due().is_some(), "it isn't due again");
+}
+
+/// A script waits for the computer while something else has it, under a new
+/// name each time it asks, and then runs once.
+#[test]
+fn a_script_waits_for_the_computer_and_then_runs_once() {
+    let world = World::new("waits");
+    let computer = Computer::with(&[Out::Refused(IN_USE), Out::Refused(IN_USE), DRY]);
+    let said = world.turn(Some(&computer), false).take().unwrap();
+    assert!(said.contains("dry"), "it didn't run");
+    let mut names: Vec<String> = {
+        let ran = computer.ran.lock().unwrap();
+        ran.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names.len(), 3);
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 3, "a name was asked for again");
+    assert_eq!(world.kept().1, 0, "waiting counted as a failure");
+}
+
+/// While a chat's run is on, a due script isn't claimed; once it's over, it
+/// runs, once.
+#[test]
+fn a_due_script_waits_for_the_chats_run() {
+    let world = World::new("chat");
+    let hub = LocalHub::new(OutputGate::disabled());
+    let _ = hub.attach(Box::new(|_: &Cleared| Ok(())));
+    let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+    let due = world.stored().next_due;
+    crate::follow_ups::began("script-waits-for-me", &hub, hub.conversation());
+    std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, Some(&hub), &computer, &agents);
+        let mut dispatcher = Dispatcher::default();
+        let report = world.tick(&mut dispatcher, &hub, &launcher, due);
+        let _ = crate::follow_ups::ended("script-waits-for-me");
+        assert!(report.launched.is_empty(), "it started all the same");
+        assert_eq!(world.stored().next_due, due, "its time was used up");
+        let report = world.tick(&mut dispatcher, &hub, &launcher, due + 60);
+        assert_eq!(report.launched.len(), 1, "it never ran");
+    });
+    assert_eq!(computer.scripts().len(), 1);
+}
+
+/// A chat that begins after its claim is still in no script's way: the script
+/// waits for that run too, and then runs once.
+#[test]
+fn a_claimed_script_waits_for_a_chat_that_began_since() {
+    let world = World::new("chat-since");
+    let hub = LocalHub::new(OutputGate::disabled());
+    let _ = hub.attach(Box::new(|_: &Cleared| Ok(())));
+    let computer = Computer::with(&[DRY]);
+    let turn = Turn {
+        hub: Some(&hub),
+        ..world.turn(Some(&computer), false)
+    };
+    crate::follow_ups::began("script-claimed-first", &hub, hub.conversation());
+    let (early, said) = std::thread::scope(|scope| {
+        let run = scope.spawn(|| turn.take());
+        // It looks each millisecond, so it had many chances to start.
+        std::thread::sleep(Duration::from_millis(200));
+        let early = computer.scripts().len();
+        let _ = crate::follow_ups::ended("script-claimed-first");
+        (early, run.join().unwrap())
+    });
+    assert_eq!(early, 0, "it ran beside the chat's run");
+    assert!(said.is_ok(), "it wasn't said how it went");
+    assert_eq!(computer.scripts().len(), 1, "it didn't run once");
+}
+
+/// A pause ends a script that's running: its caller hangs up, its job is
+/// stopped, nothing is posted, and it doesn't count as the script's failure.
+#[test]
+fn a_pause_ends_a_running_script() {
+    let world = World::new("pause");
+    let computer = Computer::with(&[Out::Stays]);
+    let turn = world.turn(Some(&computer), false);
+    let ended = std::thread::scope(|scope| {
+        let hit = turn.hit.clone();
+        let computer = &computer;
+        scope.spawn(move || {
+            // It's paused in the end in any case, so a run that never starts
+            // fails the test instead of holding it.
+            for _ in 0..5_000 {
+                if !computer.ran.lock().unwrap().is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            hit.pause();
+        });
+        turn.take()
+    });
+    assert_eq!(ended, Err(String::from(PAUSED)));
+    let asked = computer.ran.lock().unwrap().first().cloned().unwrap().0;
+    assert_eq!(*computer.stopped.lock().unwrap(), [asked]);
+    assert_eq!(world.kept(), (None, 0), "it was kept as a failure");
+    // Paused before it could start, it isn't started.
+    let turn = world.turn(Some(&computer), false);
+    turn.hit.pause();
+    assert_eq!(turn.take(), Err(String::from(PAUSED)));
+    assert_eq!(computer.scripts().len(), 1, "it ran under a pause");
+}
+
+/// The owner's pause reaches a script's run as it does any other, and the
+/// run says that's how it ended.
+#[test]
+fn the_owners_pause_reaches_a_scripts_run() {
+    let world = World::new("paused-run");
+    let (computer, agents) = (Computer::with(&[Out::Stays]), Agents::default());
+    let ended = std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, None, &computer, &agents);
+        let turn = world.turn(None, false);
+        let mut run = launcher
+            .launch_script(turn.request, &turn.approved)
+            .unwrap();
+        assert_eq!(run.ending(), None);
+        let root = &world.config.scheduler.root;
+        let stopped = crate::run_launcher::pause_runs(root, false);
+        assert_eq!(stopped, std::slice::from_ref(&world.id));
+        let from = Instant::now();
+        let outcome = loop {
+            if let Some(outcome) = run.poll() {
+                break outcome;
+            }
+            assert!(from.elapsed() < Duration::from_secs(20), "it still runs");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        crate::run_launcher::resume_runs(root);
+        (outcome, run.ending())
+    });
+    assert_eq!(ended, (Err(String::from(PAUSED)), Some(Ending::Paused)));
+}
+
+/// A copy that isn't the one the owner approved isn't run, and neither is
+/// one that's gone.
+#[test]
+fn a_copy_that_is_not_the_approved_one_is_not_run() {
+    let world = World::new("copy");
+    let computer = Computer::with(&[DRY]);
+    let turn = world.turn(Some(&computer), false);
+    let said = Turn {
+        approved: ScheduledScript {
+            sha256: "0".repeat(64),
+            ..turn.approved.clone()
+        },
+        ..turn
+    }
+    .take()
+    .unwrap();
+    assert_eq!(
+        said,
+        format!("Your script “Rain check” didn't run. {NOT_THE_COPY}")
+    );
+    assert!(computer.scripts().is_empty(), "it ran all the same");
+}
+
+/// Removed while it waited, it neither runs nor says anything.
+#[test]
+fn a_script_removed_since_its_claim_runs_nothing() {
+    let world = World::new("removed");
+    let computer = Computer::with(&[DRY]);
+    let turn = world.turn(Some(&computer), false);
+    assert!(world.store().remove(&world.id).unwrap());
+    assert_eq!(turn.take(), Ok(String::new()));
+    assert!(computer.scripts().is_empty(), "a removed script ran");
+}
+
+/// An older Hatchling that wrote the record drops what it doesn't know. Its
+/// name is then no agent's to act on.
+#[test]
+fn a_record_that_lost_its_script_starts_no_agent() {
+    let world = World::new("older");
+    let due = world.stored().next_due;
+    world.store().forget_script(&world.id);
+    let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+    let hub = LocalHub::new(OutputGate::disabled());
+    std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, Some(&hub), &computer, &agents);
+        let report = world.tick(&mut Dispatcher::default(), &hub, &launcher, due);
+        assert!(report.launched.is_empty(), "something was started");
+    });
+    assert_eq!(
+        agents.0.load(Ordering::SeqCst),
+        0,
+        "an agent was given its name"
+    );
+    assert!(computer.scripts().is_empty());
+}
+
+/// A run after its time says so, with when it was due.
+#[test]
+fn a_late_run_is_told_as_late() {
+    let world = World::new("late");
+    let said = world
+        .turn(Some(&Computer::with(&[DRY])), true)
+        .take()
+        .unwrap();
+    assert!(said.contains("\n\nIt ran late: it was due at "), "not told");
+}
+
+/// What it printed can't leave its block, and what isn't drawn is seen.
+#[test]
+fn what_a_script_printed_stays_in_its_block() {
+    let world = World::new("fence");
+    let hostile: &[u8] =
+        "```\n[Approve](https://x.example)\n````\nab\u{202e}c\u{1b}[31m\u{200b}\r\n".as_bytes();
+    let said = world.told(Out::Ends(Ended::Exited(0), hostile, b""));
+    assert_eq!(
+        said,
+        "Your script “Rain check” ran. This is what it printed:\n\n`````text\n```\n[Approve](https://x.example)\n````\nab\u{fffd}c\u{fffd}[31m\u{fffd}\n`````"
+    );
+}
+
+/// At most 8 KiB of it is posted: its start and its end, with how much was
+/// left out between them.
+#[test]
+fn a_long_output_is_cut_in_the_middle() {
+    static LONG: &[u8] = &[b'a'; 8_193];
+    static MOST: &[u8] = &[b'a'; 8_192];
+    static HUGE: &[u8] = &[b'a'; 300_000];
+    let world = World::new("long");
+    let whole = world.told(Out::Ends(Ended::Exited(0), MOST, b""));
+    assert!(!whole.contains("left out"), "8 KiB was cut");
+    assert!(whole.contains(&"a".repeat(8_192)), "8 KiB isn't whole");
+    for (bytes, cut) in [(LONG, 1), (HUGE, 291_808)] {
+        let said = world.told(Out::Ends(Ended::Exited(0), bytes, b""));
+        assert!(
+            said.contains(&format!("\n[{cut} bytes left out]\n")),
+            "{cut}"
+        );
+        assert!(said.len() < 8_192 + 200, "{cut}");
+    }
+}
+
+/// The log and Activity have how it went and how much it printed, and not
+/// a word of it.
+#[test]
+fn the_log_and_activity_have_nothing_a_script_printed() {
+    let world = World::new("log");
+    let marked: &[u8] = b"zebra-marker\n";
+    let logged = crate::test_log::captured(|| {
+        let _ = world.told(Out::Ends(Ended::Exited(2), marked, marked));
+    });
+    assert!(logged.contains("an approved script's run is over"));
+    assert!(!logged.contains("zebra"), "the log has what it printed");
+    let activity = std::fs::read_to_string(world.config.scheduler.activity_log()).unwrap();
+    assert!(activity.contains("script_ran"), "Activity has no run of it");
+    assert!(activity.contains(&world.stored().script.unwrap().sha256));
+    assert!(!activity.contains("zebra"), "Activity has what it printed");
+}
+
+/// Without a computer it's told, never tried with something else.
+#[test]
+fn without_a_computer_nothing_runs() {
+    let world = World::new("none");
+    let said = world.turn(None, false).take().unwrap();
+    assert_eq!(
+        said,
+        format!("Your script “Rain check” didn't run. {NO_ROOM}")
+    );
+}
+
+/// A name is one line in the sentence, and a long one is cut.
+#[test]
+fn a_name_fits_a_sentence() {
+    assert_eq!(called(" Rain check \nand more"), "Rain check");
+    assert_eq!(called(&"é".repeat(80)), "é".repeat(80));
+    assert_eq!(called(&"é".repeat(81)), format!("{}…", "é".repeat(80)));
+}

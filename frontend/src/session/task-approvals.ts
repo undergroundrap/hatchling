@@ -10,6 +10,8 @@ export interface ReviewField {
     readonly label: string;
     readonly value: string;
     readonly source: 'broker' | 'agent';
+    /** Whether it's a program: shown whole, in lines with their numbers. */
+    readonly code?: boolean;
 }
 /** One thing a request asks for, followed from one revision to the next by its words. */
 export interface ItemOrigin {

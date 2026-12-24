@@ -189,3 +189,8 @@ test('one changed elsewhere that is gone, or can’t be read, isn’t said to sa
         assert.equal(it.sent.length, 2);
     }
 });
+test('a script posts in the chat it was approved for, so no other place is offered (WO-079)', () => {
+    const script = { ...OLD, script: { path: '/workspace/rain.py', sha256: 'ab', bytes: 9, limit_secs: 120 } };
+    const form = app({ list: [script], held: [send('local'), send('signal')] }).edits.editing('sch-old');
+    assert.deepEqual(form.channels, [{ id: 'local', label: 'This chat' }]);
+});

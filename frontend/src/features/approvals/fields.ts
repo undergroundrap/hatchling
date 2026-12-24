@@ -72,6 +72,16 @@ export function revealedValue(value: string): HTMLElement {
         : segment.text);
     return h('bdi', { dir: 'auto', class: 'task-approval-value' }, ...parts);
 }
+/**
+ * A program as the owner reads it before a yes, or reads it back (WO-079):
+ * every line of it, numbered, none folded away or cut, a long one going on
+ * below itself. Hidden characters are shown as everywhere here.
+ */
+export function programLines(text: string, name: string): HTMLElement {
+    // The end of the last line is no line of its own.
+    const lines = text.replace(/\n$/u, '').split('\n');
+    return h('ol', { class: 'program-lines', role: 'list', dir: 'ltr', 'aria-label': name }, ...lines.map(line => h('li', {}, h('code', {}, revealedRun(line)))));
+}
 /** Which of a batch's items are kept, and how to change that: the card's Keep boxes (WO-055). */
 export interface ItemChoice {
     readonly kept: ReadonlySet<number>;
@@ -101,7 +111,7 @@ export function reviewFields(fields: readonly ReviewField[]): HTMLElement {
         const label = field.source === 'agent'
             ? h('dt', {}, h('span', {}, field.label), h('span', { class: 'task-approval-source' }, 'From the agent'))
             : h('dt', {}, h('span', {}, field.label));
-        list.append(h('div', { class: `task-approval-field ${field.source}` }, label, h('dd', {}, revealedValue(field.value))));
+        list.append(h('div', { class: `task-approval-field ${field.source}` }, label, h('dd', {}, field.code === true ? programLines(field.value, field.label) : revealedValue(field.value))));
     }
     return list;
 }

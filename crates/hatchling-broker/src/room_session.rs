@@ -133,6 +133,24 @@ const HELD: &str = "the last Room session isn't cleared yet: ";
 /// so it goes to the broker's log instead.
 pub(crate) const UNSAID: &str = "the computer couldn't do that: Hatchling's log says why";
 
+/// Why a scheduled script isn't started now: a chat's work is in the Room,
+/// or its files are being read or changed. It is asked for again later.
+pub(crate) const IN_USE: &str = "the computer is in use";
+/// Why an idle session ended: a scheduled script gets a fresh one.
+const MAKING_WAY: &str = "the Room session ended to give a scheduled script a fresh one";
+/// Why a scheduled script's session ended: nothing of it is left for
+/// whoever comes next.
+const ALONE_OVER: &str = "the scheduled script that had the computer to itself is over";
+/// What the caller of a job is told that waited, or had no place to wait,
+/// while a scheduled script ran.
+const SCRIPT_RUNS: &str =
+    "a scheduled script has the computer to itself, for two minutes at most: ask again after that";
+/// Why a script wasn't started whose copy the Room's disk had no room for.
+pub(crate) const NO_COPY_FULL: &str =
+    "the script couldn't be put in the computer: its disk is full";
+/// Why a script wasn't started whose copy couldn't be put in the Room.
+pub(crate) const NO_COPY: &str = "the script couldn't be put in the computer";
+
 /// How many times a request is handed to a session that ends before
 /// answering it, or starts one, before it is refused.
 const ATTEMPTS: usize = 4;
@@ -523,6 +541,16 @@ pub(crate) enum Message {
         until: Instant,
         reply: Sender<JobReply>,
     },
+    /// Run `script`, which its owner approved, as this job, alone in a
+    /// session of its own (WO-079).
+    Script {
+        run: Box<(RoomRun, Checked)>,
+        script: Vec<u8>,
+        requester: UnixStream,
+        asked: Instant,
+        until: Instant,
+        reply: Sender<JobReply>,
+    },
     /// Say how this job is, waiting up to `wait` for it to end.
     Job {
         job: JobId,
@@ -758,6 +786,16 @@ struct Flight {
     /// When it was stopped, and why.
     stopping: Option<(Instant, RoomJobStopped)>,
     landed: Option<Landed>,
+}
+
+/// The scheduled script a session was started for: it runs with no other
+/// job in the Room, before it or beside it.
+struct Alone {
+    job: JobId,
+    /// Its bytes, until they are laid in the Room.
+    script: Option<Vec<u8>>,
+    /// Whether they were laid there, or may have been.
+    laid: bool,
 }
 
 /// A connection waiting to be told of a job.
@@ -1045,6 +1083,12 @@ fn words() -> &'static BTreeSet<String> {
             UNOWNED,
             UNSETTLED,
             LEAVING,
+            IN_USE,
+            MAKING_WAY,
+            ALONE_OVER,
+            SCRIPT_RUNS,
+            NO_COPY_FULL,
+            NO_COPY,
             UNSAID,
             OVERSIZED,
         ]
@@ -1161,6 +1205,10 @@ pub(crate) struct Kept<D, P> {
     waiters: Vec<Waiter>,
     /// Whether a job was asked for by a caller that had gone by then.
     late: bool,
+    /// Whether anything has been asked of the session yet.
+    begun: bool,
+    /// The script this session is for, and for nothing else.
+    alone: Option<Alone>,
     /// The connections waiting for a page that hasn't been asked for.
     readers: VecDeque<Reader>,
     /// Who is told of the page the supervisor has been asked for.
@@ -1219,6 +1267,8 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             line: VecDeque::new(),
             waiters: Vec::new(),
             late: false,
+            begun: false,
+            alone: None,
             readers: VecDeque::new(),
             reading: None,
             seekers: VecDeque::new(),
@@ -1241,9 +1291,12 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// Whether anything waits for a Room: a job, a page, a search, a
     /// change, a piece of a file or a page of a folder.
     fn wanted(&self) -> bool {
-        !self.flights.is_empty()
-            || !self.line.is_empty()
-            || !self.readers.is_empty()
+        !self.flights.is_empty() || !self.line.is_empty() || self.files_wanted()
+    }
+
+    /// Whether anything waits to be asked about the Room's files.
+    fn files_wanted(&self) -> bool {
+        !self.readers.is_empty()
             || !self.seekers.is_empty()
             || !self.changers.is_empty()
             || !self.takers.is_empty()
@@ -1262,14 +1315,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// session was idle. It keeps no session for long, as its wait is
     /// bounded, and the session's time limit holds whatever is in hand.
     fn busy(&self) -> bool {
-        !self.flights.is_empty()
-            || !self.line.is_empty()
-            || !self.readers.is_empty()
-            || !self.seekers.is_empty()
-            || !self.changers.is_empty()
-            || !self.takers.is_empty()
-            || !self.listers.is_empty()
-            || self.asked.is_some()
+        self.wanted() || self.asked.is_some()
     }
 
     /// Takes what has been asked of the session so far. `Err` is why it
@@ -1280,6 +1326,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     )]
     fn intake(&mut self) -> Result<(), String> {
         while let Ok(message) = self.seat.inbox.try_recv() {
+            let first = !std::mem::replace(&mut self.begun, true);
             match message {
                 Message::Run {
                     run,
@@ -1289,6 +1336,26 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                     until,
                     reply,
                 } => self.run(*run, checked, requester, asked, until, reply),
+                Message::Script {
+                    run,
+                    script,
+                    requester,
+                    asked,
+                    until,
+                    reply,
+                } => {
+                    self.make_way(first, &reply)?;
+                    if first {
+                        let (run, checked) = *run;
+                        let job = run.job.clone();
+                        self.run(run, checked, requester, asked, until, reply);
+                        self.alone = Some(Alone {
+                            job,
+                            script: Some(script),
+                            laid: false,
+                        });
+                    }
+                }
                 Message::Job {
                     job,
                     wait,
@@ -1398,6 +1465,77 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         Ok(())
     }
 
+    /// Answers a scheduled script that isn't the `first` thing asked of
+    /// this session: it gets no Room that anything else was in. One in use
+    /// goes on, and the script is told. An idle one ends (`Err`), and the
+    /// script is asked for again, of the next.
+    fn make_way(&mut self, first: bool, reply: &Sender<JobReply>) -> Result<(), String> {
+        if first {
+            return Ok(());
+        }
+        if self.busy() || self.alone.is_some() {
+            let _ = reply.send(Err(String::from(IN_USE)));
+            return Ok(());
+        }
+        self.owed.push(Owed::Again(reply.clone()));
+        Err(String::from(MAKING_WAY))
+    }
+
+    /// How many jobs may have a place at once: none beside a scheduled
+    /// script's, nor after it in its session.
+    const fn places(&self) -> usize {
+        if self.alone.is_some() { 0 } else { RUNNING_MAX }
+    }
+
+    /// Lays the script this session is for where the Room can only read
+    /// it. One that can't be laid isn't started, and its caller hears why.
+    fn lay(&mut self) {
+        let Some(alone) = self.alone.as_mut() else {
+            return;
+        };
+        let Some(script) = alone.script.take() else {
+            return;
+        };
+        // Half laid, it is to be taken out all the same.
+        alone.laid = true;
+        let job = alone.job.clone();
+        if let Err(reason) = (self.inbox)(&InboxOp::ApprovedPut { script }) {
+            tracing::error!(%reason, "a scheduled script couldn't be put in the Room");
+            let full = reason == hatchling_sys::room_skills::DISK_FULL;
+            self.unstarted(&job, if full { NO_COPY_FULL } else { NO_COPY });
+        }
+    }
+
+    /// Takes the script's copy out again, its Room down.
+    fn unlay(&mut self) {
+        if self.alone.take().is_some_and(|alone| alone.laid) {
+            if let Err(reason) = (self.inbox)(&InboxOp::ApprovedRemove) {
+                tracing::warn!(%reason, "a scheduled script's copy stays on the Room's disk until the next one");
+            }
+        }
+    }
+
+    /// `Err` once the script this session is for is over, or was never
+    /// started, and nothing is being asked about the Room's files: what it
+    /// left running ends with the session.
+    fn alone_over(&self) -> Result<(), String> {
+        let over = self.alone.as_ref().is_some_and(|alone| {
+            !self.flights.contains_key(&alone.job) && !self.files_wanted() && self.asked.is_none()
+        });
+        if over {
+            return Err(String::from(ALONE_OVER));
+        }
+        Ok(())
+    }
+
+    /// What the caller of `job` is told, which got no place for `why`.
+    fn unplaced(&self, why: &str, job: &JobId, longer: bool) -> String {
+        if self.alone.is_some() {
+            return String::from(SCRIPT_RUNS);
+        }
+        no_place(why, self.own(job), longer)
+    }
+
     /// Takes a job to run: it has a place if one is free and nothing waits
     /// for it already, and waits in line otherwise. A name that is known
     /// starts nothing: its caller is told of the job that has it.
@@ -1436,7 +1574,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                 stdin,
                 limit: checked.limit,
             };
-            if self.line.is_empty() && self.taken() < RUNNING_MAX {
+            if self.line.is_empty() && self.taken() < self.places() {
                 // Its limit counts from the ask, as its caller's wait does:
                 // one that waits out the limit is told how the job came
                 // out, not that it runs a moment before it is stopped.
@@ -1444,7 +1582,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
             } else if self.line.len() < LINE_MAX {
                 self.line.push_back(queued);
             } else {
-                let _ = reply.send(Err(no_place(LINE_FULL, self.own(&job), false)));
+                let _ = reply.send(Err(self.unplaced(LINE_FULL, &job, false)));
                 return;
             }
         }
@@ -1504,11 +1642,11 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// and still has a caller: one may have gone since it was last looked
     /// for.
     fn fill(&mut self, now: Instant) {
-        if self.taken() >= RUNNING_MAX {
+        if self.taken() >= self.places() {
             return;
         }
         self.part(|waiter| !quiet(&waiter.requester));
-        for _ in self.taken()..RUNNING_MAX {
+        for _ in self.taken()..self.places() {
             let Some(next) = self.line.pop_front() else {
                 return;
             };
@@ -1943,7 +2081,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
     /// still in line. Such a job is let go: it never starts. While a place
     /// is free nobody is told there was none: the line moves up first.
     fn waited(&mut self, now: Instant) {
-        let full = self.taken() >= RUNNING_MAX;
+        let full = self.taken() >= self.places();
         let (waited, waiting): (Vec<Waiter>, Vec<Waiter>) = std::mem::take(&mut self.waiters)
             .into_iter()
             .partition(|waiter| {
@@ -1957,7 +2095,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                     let state = RoomJobState::Running { ran_ms };
                     Ok(told(&waiter.job, state, waiter.started))
                 }
-                None => Err(no_place(NONE_FREE, self.own(&waiter.job), waiter.longer)),
+                None => Err(self.unplaced(NONE_FREE, &waiter.job, waiter.longer)),
             };
             let _ = waiter.reply.send(answer);
         }
@@ -1982,9 +2120,11 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         let mut heard = Vec::new();
         loop {
             self.intake()?;
+            self.lay();
             let now = Instant::now();
             let busy = self.busy();
             self.expire(&clock, now)?;
+            self.alone_over()?;
             self.fill(now);
             if let Some(known) = &clock.ready {
                 for probe in self.probes.drain(..) {
@@ -2349,6 +2489,7 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
         while let Ok(message) = self.seat.inbox.try_recv() {
             match message {
                 Message::Run { reply, .. }
+                | Message::Script { reply, .. }
                 | Message::Job { reply, .. }
                 | Message::Stop { reply, .. } => {
                     let _ = reply.send(Err(held(reason)));
@@ -2430,8 +2571,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Kept<D
                     // The caller this Room was wanted for had gone, and
                     // this one came since: that is no reason to refuse it.
                     // Let go unanswered, its run is asked for again.
-                    Message::Run { .. } if reason == REQUESTER_GONE => {}
-                    Message::Run { reply, .. } => {
+                    // Nor is a script that wants a Room to itself.
+                    Message::Run { .. } | Message::Script { .. }
+                        if reason == REQUESTER_GONE || reason == MAKING_WAY => {}
+                    Message::Run { reply, .. } | Message::Script { reply, .. } => {
                         let _ = reply.send(Err(reason.clone()));
                     }
                     Message::Page { reply, .. } => {
@@ -2505,11 +2648,12 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
             }
         }
         for waiter in std::mem::take(&mut self.waiters) {
-            // A session that only reached its time limit says nothing
-            // against the next one. What the supervisor was never given,
-            // in line or with a place, is asked for again there, in the
-            // wait it has left: it can't run twice.
-            if reason == CAPPED && waiter.started && ungiven.contains(&waiter.job) {
+            // A session that only reached its time limit, or was a
+            // script's own, says nothing against the next one. What the
+            // supervisor was never given, in line or with a place, is asked
+            // for again there, in the wait it has left: it can't run twice.
+            let goes_on = reason == CAPPED || reason == ALONE_OVER;
+            if goes_on && waiter.started && ungiven.contains(&waiter.job) {
                 self.owed.push(Owed::Again(waiter.reply));
                 continue;
             }
@@ -2557,7 +2701,10 @@ impl<D: FnMut(RoomDiskOp) -> DiskReply, P: FnMut(&InboxOp) -> InboxReply> Sessio
         let mut first = true;
         loop {
             let reason = match down() {
-                Ok(()) => return,
+                Ok(()) => {
+                    self.unlay();
+                    return;
+                }
                 Err(reason) => reason,
             };
             if first {
@@ -2709,6 +2856,27 @@ impl Sessions {
             })
         };
         self.ask_or_start(&message, || self.over(&run.job))
+    }
+
+    /// Runs `script`, which its owner approved, as the job `job` (WO-079):
+    /// alone, in a session started for it, which ends with it. An idle
+    /// session is ended first. With one in use nothing is started, and the
+    /// caller at `requester` is told so ([`IN_USE`]).
+    pub(crate) fn script(&self, job: &JobId, script: &[u8], requester: &UnixStream) -> JobReply {
+        let run = crate::room_job::approved_run(job.clone());
+        let checked = crate::room_job::check(&run)?;
+        let until = Instant::now() + checked.wait;
+        let message = |reply: Sender<JobReply>| -> Result<Message, String> {
+            Ok(Message::Script {
+                run: Box::new((run.clone(), checked.clone())),
+                script: script.to_vec(),
+                requester: requester.try_clone().map_err(|error| error.to_string())?,
+                asked: Instant::now(),
+                until,
+                reply,
+            })
+        };
+        self.ask_or_start(&message, || self.over(job))
     }
 
     /// Hands back a page of the file at `path` in the kept Room: its

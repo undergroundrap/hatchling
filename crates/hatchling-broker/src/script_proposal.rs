@@ -1,0 +1,162 @@
+//! A script the agent proposes for a schedule (WO-079): taken out of its
+//! computer once, checked, and put to the owner whole.
+//!
+//! Only a chat asks, as only a chat has a computer: a scheduled run, a
+//! hook's and a subagent hear that. The card says when the script runs, what
+//! it may do at most, what can't be promised and what the chat had read from
+//! outside before it asked, all in the broker's words. The script is on it
+//! whole, line by line. What the owner says yes to is that copy.
+
+use hatchling_core::ScheduleResult;
+use hatchling_core::ui::{ConfirmationField, FieldSource};
+use hatchling_scheduler::Timestamp;
+
+use crate::Config;
+use crate::approval_board::{ScriptAsk, board};
+use crate::approved_script::ProposedScript;
+use crate::room_ops::Rooms;
+use crate::schedule_proposals::{Asked, timed, told, unasked};
+
+/// The longest a script's name may be, in bytes: one line on the card.
+const NAME_BYTES: usize = 200;
+
+/// What a script may do at most: on every card, in the same words.
+pub(crate) const MAY_DO: &str = "It runs by itself at that time, with nobody there and no AI reading along, for two minutes at most. It has the agent's computer to itself: no internet, and none of your passwords or keys. It can read, change and delete the files there. What it prints is posted in your chat, 8 KiB at most.";
+
+/// What the yes can't promise: on every card, in the same words.
+pub(crate) const GAP: &str = "It reads the files in the agent's computer as they are that day, and can run code it finds in them. The agent can change those files.";
+
+/// What becomes of the file it was taken from: on every card.
+pub(crate) const COPY: &str = "What you see below is what runs. If the agent changes its file later, this copy still runs, and you're told.";
+
+/// Puts the script in the file at `path` to the owner, to run as `timing`
+/// says, called `name`, for session task `asking` in a session configured by
+/// `config`: what the agent is told. `rooms` has the agent's computer, and
+/// `before` is what the run had read from outside until now.
+pub(crate) fn propose(
+    config: &Config,
+    asking: &str,
+    timing: (&str, &str),
+    (name, path): (&str, &str),
+    before: Option<&str>,
+    rooms: Option<&dyn Rooms>,
+) -> ScheduleResult {
+    let zone = hatchling_scheduler::system_zone().unwrap_or_else(|| String::from("UTC"));
+    let now = Timestamp::now();
+    propose_at(
+        config,
+        asking,
+        timing,
+        (name, path),
+        before,
+        rooms,
+        (now, &zone),
+    )
+}
+
+/// [`propose`], at the time and on the clock of the zone `clock` has.
+fn propose_at(
+    config: &Config,
+    asking: &str,
+    timing: (&str, &str),
+    (name, path): (&str, &str),
+    before: Option<&str>,
+    rooms: Option<&dyn Rooms>,
+    clock: (Timestamp, &str),
+) -> ScheduleResult {
+    if !crate::room_ops::attended(config) {
+        return unasked("only a chat with the owner can ask for a script on a schedule");
+    }
+    let Some(rooms) = rooms else {
+        return unasked("there's no computer here to run a script in");
+    };
+    if !crate::schedule_proposals::posts(config) {
+        return ScheduleResult::Denied;
+    }
+    let name = match named(name) {
+        Ok(name) => name,
+        Err(reason) => return unasked(reason),
+    };
+    let Asked { when, words } = match timed(timing, clock) {
+        Ok(asked) => asked,
+        Err(reason) => return unasked(&reason),
+    };
+    let script = match taken(rooms, path) {
+        Ok(script) => script,
+        Err(reason) => return unasked(&reason),
+    };
+    let ask = ScriptAsk {
+        script: &script,
+        when: &when,
+        words: &words,
+        name,
+        before,
+    };
+    told(
+        board(config).propose_script(&ask, asking, clock.0.as_second()),
+        words.clone(),
+    )
+}
+
+/// `name`, trimmed, when the owner can be shown it on one line.
+fn named(name: &str) -> Result<&str, &'static str> {
+    let name = name.trim();
+    let shown = |c: char| {
+        !c.is_control()
+            && !matches!(c, '\u{2028}' | '\u{2029}')
+            && !hatchling_memory::recall_index::hidden(c)
+    };
+    if name.is_empty() || name.len() > NAME_BYTES || !name.chars().all(shown) {
+        return Err(
+            "for a script, the task is what the owner will know it by: one line, at most 200 bytes, with no hidden characters",
+        );
+    }
+    Ok(name)
+}
+
+/// The script in the file at `path`, taken out of the agent's computer, once.
+fn taken(rooms: &dyn Rooms, path: &str) -> Result<ProposedScript, String> {
+    let placed = crate::room_ops::placed(path);
+    hatchling_core::room::check_take(&placed, 0).map_err(String::from)?;
+    ProposedScript::read(&placed, rooms.take(&placed)?)
+}
+
+/// The card's fields for `ask`: the broker's own first, then what the agent
+/// calls it, and its script, whole.
+pub(crate) fn fields(ask: &ScriptAsk<'_>) -> Vec<ConfirmationField> {
+    let field = |label: &str, value: &str, source: FieldSource| ConfirmationField {
+        label: label.to_owned(),
+        value: value.to_owned(),
+        source,
+        code: false,
+    };
+    let broker = |label: &str, value: &str| field(label, value, FieldSource::Broker);
+    let mut fields = vec![
+        broker("When", ask.words),
+        broker("What it may do", MAY_DO),
+        broker("What can't be promised", GAP),
+        broker("The copy you approve", COPY),
+    ];
+    if let Some(before) = ask.before {
+        fields.push(broker("Before it asked", before));
+    }
+    fields.push(field(
+        "What the agent calls it",
+        ask.name,
+        FieldSource::Agent,
+    ));
+    fields.push(field("Its file", ask.script.path(), FieldSource::Agent));
+    let lines = match ask.script.lines() {
+        1 => String::from("The script, all of it: 1 line"),
+        lines => format!("The script, all of it: {lines} lines"),
+    };
+    fields.push(ConfirmationField {
+        code: true,
+        ..field(&lines, ask.script.text(), FieldSource::Agent)
+    });
+    fields
+}
+
+#[cfg(test)]
+#[path = "script_proposal_tests.rs"]
+mod tests;

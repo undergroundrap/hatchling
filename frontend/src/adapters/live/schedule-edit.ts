@@ -67,7 +67,8 @@ export class ScheduleEdits implements ScheduleEditPort {
         if (summary.held)
             return { kind: 'waits', why: WAITS };
         const held = this.#client.grants().flatMap(grant => grant.grant === 'channel-send' ? [grant.channel] : []);
-        const places = [...new Set([opened.channel, ...held])].filter(channel => channel !== FEED_PAGE && channel !== IDEAS_PAGE);
+        // What a script prints is for the chat it was approved for: the broker moves it nowhere else.
+        const places = summary.script ? [opened.channel] : [...new Set([opened.channel, ...held])].filter(channel => channel !== FEED_PAGE && channel !== IDEAS_PAGE);
         const form: FormPlan = { task: opened.task, when: whenText(opened.when), channel: opened.channel };
         // What the owner has last been told it says: a change is made from that.
         let was = opened;

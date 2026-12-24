@@ -633,3 +633,65 @@ test('a schedule is marked to keep running while the owner is away, or unmarked,
     assert.equal(unsure.client.sent.length, 4);
     assert.equal(unsure.schedules.keepsRunning('sch-1'), true);
 });
+/** A schedule that runs a script, as the broker lists it. */
+const scripted = (extra = {}, more = {}) => summary('sch-1', { task: 'Rain check', script: { path: '/workspace/rain.py', sha256: 'ab', bytes: 9, limit_secs: 120, ...extra }, ...more });
+const ran = (end, printed = 0) => ({ at: 1790000000, end, ran_ms: 1200, printed });
+test('a script’s schedule says what it is, how its last run went, and when it’s stopped (WO-079)', () => {
+    const fresh = jobOf(scripted());
+    assert.deepEqual([fresh.title, fresh.health, fresh.lastRun], ['Rain check', 'ok', '']);
+    assert.match(fresh.limit, /^Runs a script you approved, with no AI, for 120 seconds at most\. /u);
+    assert.doesNotMatch(jobOf(summary('sch-2')).limit, /script/u);
+    assert.match(jobOf(scripted({}, { grants_not_shown: 1 })).limit, /script you approved.*\. /u);
+    for (const [end, printed, says] of [
+        [{ how: 'done' }, 2048, /Ran and printed 2 KB$/u], [{ how: 'done' }, 0, /Ran and printed nothing$/u],
+        [{ how: 'exited', code: 3 }, 1, /Failed with exit code 3 and printed 1 byte$/u], [{ how: 'signaled', signal: 9 }, 0, /Ended by signal 9 and printed nothing$/u],
+        [{ how: 'out-of-time' }, 0, /Stopped at its time limit and printed nothing$/u], [{ how: 'lost' }, 0, /Cut short: the agent’s computer stopped$/u],
+        [{ how: 'not-started' }, 0, /Didn’t start, so it did nothing$/u], [{ how: 'busy' }, 0, /the agent’s computer was busy for an hour$/u],
+    ])
+        assert.match(jobOf(scripted({ last: ran(end, printed) })).lastRun, says);
+    assert.match(jobOf(scripted({ last: ran({ how: 'exited', code: 1 }), failures: 1 })).lastRun, / · 1 failure in a row$/u);
+    const stopped = jobOf(scripted({ last: ran({ how: 'exited', code: 1 }), failures: 3, stopped: true }));
+    assert.deepEqual([stopped.health, stopped.nextRun], ['errored', 'Stopped']);
+    assert.match(stopped.lastRun, / · 3 failures in a row$/u);
+});
+test('a script that’s stopped waits for the owner, who runs it again (WO-079)', async () => {
+    const stopped = scripted({ last: ran({ how: 'exited', code: 1 }), failures: 3, stopped: true });
+    const { client, schedules } = surface([listed([stopped, scripted({}, { id: 'sch-2' })]), kept([]), heldHooks(), schedule({ result: 'retried' }), listed([scripted()]), kept([]), heldHooks()]);
+    client.open();
+    await flush();
+    const [item, ...others] = schedules.items();
+    assert.deepEqual([others.length, item.id, item.actions, item.when], [0, 'stopped:sch-1', ['retry'], '']);
+    assert.match(item.detail, /failed 3 times in a row, so it’s stopped/u);
+    assert.equal(schedules.nextRun('sch-1'), undefined);
+    assert.deepEqual([schedules.script('sch-1'), schedules.script('sch-2')], [{ file: '/workspace/rain.py', isStopped: true }, { file: '/workspace/rain.py', isStopped: false }]);
+    const sent = client.sent.length;
+    assert.equal((await schedules.act(item.id, 'retry')).ok, true);
+    assert.deepEqual(client.sent[sent], { action: 'manage_schedule', op: { op: 'retry', id: 'sch-1' } });
+    await flush();
+    assert.deepEqual(schedules.items(), []);
+    // It can't be let go of from here: nothing is sent.
+    const again = client.sent.length;
+    assert.equal((await schedules.act('stopped:sch-1', 'resolve')).ok, false);
+    assert.equal(client.sent.length, again);
+    // One without a count says so in words all the same.
+    const bare = surface([listed([scripted({ stopped: true }), summary('sch-9')]), kept([]), heldHooks()]);
+    bare.client.open();
+    await flush();
+    assert.match(bare.schedules.items()[0].detail, /failed 0 times/u);
+    assert.equal(bare.schedules.script('sch-9'), undefined);
+});
+test('a schedule’s script is read back as approved, and every other answer says why not (WO-079)', async () => {
+    const answer = outcome => ({ kind: 'answered', result: { result: 'schedule_script', outcome } });
+    const { client, schedules } = surface([
+        answer({ result: 'script', text: 'print(1)\n' }), answer({ result: 'not_found' }), answer({ result: 'changed' }), answer({ result: 'failed' }),
+        { kind: 'answered', result: { result: 'refused', reason: 'not_granted' } }, { kind: 'answered', result: { result: 'refused', reason: 'unavailable' } },
+        { kind: 'answered', result: { result: 'paused' } }, { kind: 'unsent', detail: 'Hatchling isn’t connected.' },
+    ]);
+    assert.deepEqual(await schedules.readScript('sch-1'), { kind: 'script', text: 'print(1)\n' });
+    assert.deepEqual(client.sent, [{ action: 'read_schedule_script', id: 'sch-1' }]);
+    for (const says of [/was removed, or runs no script/u, /missing or was changed, so it doesn’t run/u, /couldn’t read the script/u, /Only you can read a script back/u, /couldn’t answer that/u, /something else/u, /isn’t connected/u]) {
+        const { kind, why } = await schedules.readScript('sch-1');
+        assert.equal(kind, 'none');
+        assert.match(why, says);
+    }
+});

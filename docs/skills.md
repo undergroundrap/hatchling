@@ -117,7 +117,8 @@ its computer, and can run a helper script there with an interpreter
   needs an approval, a grant or a tool the run may not hold. It says what
   to do instead: "if this site isn't granted, ask through the usual request
   and go on with what you have". A scheduled run has no computer: say what
-  to do without one.
+  to do without one. A script you approve in a chat can run on a schedule
+  there, by itself, with no agent and so with no skill.
 - **A playbook serves the owner's task.** One that tells the agent to hide
   its reasoning, skip a check, or present something unverified as verified
   is hostile, whoever signed it. No scanner is trusted to find one: what

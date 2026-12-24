@@ -343,3 +343,63 @@ fn a_skills_directory_others_could_write_or_reached_by_a_link_is_refused() {
         "nothing written through it"
     );
 }
+
+#[test]
+fn an_approved_script_is_put_whole_read_only_and_no_skill_is_touched() {
+    let volume = Volume::new("approved");
+    let put = |script: &[u8]| put_approved_as(volume.pinned.as_fd(), script, crate::euid());
+    let copy = volume.skills().join(".approved/script.py");
+    volume
+        .put("notes", DIGEST_A, &[file("SKILL.md", b"x")])
+        .unwrap();
+    put(b"print('one')\n").unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"print('one')\n");
+    assert_eq!(mode(&copy), 0o444, "the Room's user may only read it");
+    assert_eq!(mode(&volume.skills().join(".approved")), 0o755);
+    assert!(
+        APPROVED_PATH.ends_with("/skills/.approved/script.py"),
+        "the path the Room is given is where the copy is"
+    );
+    // The next one takes its place, and nothing of the last is left.
+    put(b"print('two')\n").unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), b"print('two')\n");
+    assert_eq!(volume.entries(), [".approved", "notes"]);
+    // It's no skill: what lists, puts and removes those never sees it.
+    assert!(
+        volume.held().iter().all(|skill| skill.name == "notes"),
+        "the copy isn't listed as a skill"
+    );
+    assert!(
+        volume.put(APPROVED, DIGEST_A, &[]).is_err() && volume.remove(APPROVED).is_err(),
+        "no skill can have its name"
+    );
+    remove_approved_as(volume.pinned.as_fd(), crate::euid()).unwrap();
+    remove_approved_as(volume.pinned.as_fd(), crate::euid()).unwrap();
+    assert_eq!(volume.entries(), ["notes"], "taken out, and only it");
+}
+
+#[test]
+fn an_approved_script_past_its_bound_is_refused_and_at_it_put() {
+    let volume = Volume::new("approved-bound");
+    let put = |script: &[u8]| put_approved_as(volume.pinned.as_fd(), script, crate::euid());
+    assert_eq!(APPROVED_BYTES, 16_384);
+    put(&vec![b'#'; APPROVED_BYTES]).unwrap();
+    assert_eq!(
+        refusal(put(&vec![b'#'; APPROVED_BYTES + 1])),
+        "a schedule's script holds at most 16 KiB"
+    );
+}
+
+#[test]
+fn a_disk_with_no_room_is_told_from_any_other_failure() {
+    for errno in [Errno::NOSPC, Errno::DQUOT] {
+        assert_eq!(
+            refusal(Err(written("write a file in a skill", errno.into()))),
+            "the room disk is full"
+        );
+    }
+    assert!(matches!(
+        written("write a file in a skill", Errno::IO.into()),
+        PutError::Failed(_)
+    ));
+}

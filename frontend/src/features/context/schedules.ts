@@ -9,7 +9,7 @@ import { onlyWhenMeant } from '../../components/settled.js';
 import { SCHEDULER_OFF, SCHEDULES_LIST, SCHEDULES_UNREAD_ID, type AttentionAction, type AttentionPort } from '../../session/attention.js';
 import { isConnected } from '../connection/standing.js';
 import { nextRunNote } from '../schedule/next-run.js';
-import { createJob, editItem } from '../schedule/schedule.js';
+import { createJob, editItem, scriptNote } from '../schedule/schedule.js';
 /** Which heading a schedule sits under: one that runs once, by its day of the week, or more often; or on an event. */
 export function scheduleGroup(job: DeepReadonly<ScheduledJob>): 'Reminders' | 'Daily' | 'Weekly' | 'Events' {
     if (job.kind === 'hook')
@@ -147,7 +147,7 @@ export function openJobDetail(ctx: AppContext, id: string): void {
     const job = ctx.state.jobs.find((item) => item.id === id);
     if (!job)
         return;
-    const content = h('div', { class: 'stack' }, h('div', { class: 'split-row' }, h('strong', {}, job.schedule), healthPill(job)), h('p', {}, job.limit), h('dl', { class: 'schedule-detail-dates' }, ...(job.lastRun === '' ? [] : [h('dt', {}, 'Last run'), h('dd', {}, job.lastRun)]), h('dt', {}, 'Next run'), h('dd', {}, job.nextRun, nextRunNote(ctx, job.id))), h('p', { class: 'notice muted' }, ctx.state.mode === 'live' ? 'Hatchling runs this whether or not this page is open. Results arrive in your chat, unless it sends them elsewhere.' : 'Scripted schedule. No background job runs when this frontend is closed.'));
+    const content = h('div', { class: 'stack' }, h('div', { class: 'split-row' }, h('strong', {}, job.schedule), healthPill(job)), h('p', {}, job.limit), scriptNote(ctx, id, 'detail'), h('dl', { class: 'schedule-detail-dates' }, ...(job.lastRun === '' ? [] : [h('dt', {}, 'Last run'), h('dd', {}, job.lastRun)]), h('dt', {}, 'Next run'), h('dd', {}, job.nextRun, nextRunNote(ctx, job.id))), h('p', { class: 'notice muted' }, ctx.state.mode === 'live' ? 'Hatchling runs this whether or not this page is open. Results arrive in your chat, unless it sends them elsewhere.' : 'Scripted schedule. No background job runs when this frontend is closed.'));
     const ref = ctx.dialogs.open(job.title, content, 'schedule-detail');
     content.append(h('div', { class: 'action-row' }, ...editItem(ctx, id).map(({ label, icon: shown, action }) => button(label, () => { ref.close(); action(); }, { icon: shown })), ...(ctx.state.mode === 'live' ? [] : [button(job.health === 'disabled' ? 'Resume' : 'Pause', () => { void ctx.run({ type: 'job.toggle', id }); ref.close(); }, { icon: job.health === 'disabled' ? 'play' : 'pause' }), button('Run sample now', () => ctx.dialogs.confirm('Run this sample job?', 'Create one local demonstration result. This does not authorize a new recurrence.', () => { void ctx.run({ type: 'job.run', id }); ref.close(); }, { label: 'Run sample' }), { icon: 'play', disabled: job.health !== 'ok' })]), button('Remove schedule', () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future sample runs stop. Previously delivered results remain in the ledger.', () => { void ctx.run({ type: 'job.delete', id }); ref.close(); }, { danger: true, label: 'Remove schedule' }), { icon: 'trash', variant: 'danger' })));
 }

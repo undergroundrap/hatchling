@@ -511,6 +511,18 @@ pub enum SubagentEvent {
         /// Its length, in seconds.
         seconds: u64,
     },
+    /// An approved script was run on its schedule by the broker, with no
+    /// agent, or couldn't be (v50, WO-079). Never its text, its name, or
+    /// what it printed.
+    #[serde(rename = "script_ran")]
+    ScriptRan {
+        /// Its schedule.
+        schedule_id: String,
+        /// The SHA-256 of the approved copy.
+        sha256: String,
+        /// How it went.
+        ran: crate::ScriptRan,
+    },
 }
 
 /// How a file the agent began handing its owner ended.
