@@ -12,12 +12,18 @@
 //! - **Text is UTF-8.**
 //!
 //! Anything else ends the connection.
+//!
+//! What a frame carried is wiped when it's dropped, a refused frame's too: a
+//! one-time code or what's typed into a site can pass through here. It's
+//! read into one buffer, unmasked in place, and lent from it to whatever
+//! passes it on, so there's no other copy in this process.
 
 use std::io::{Read, Write};
 
 use base64::Engine as _;
 use hatchling_core::framing::MAX_FRAME_BYTES;
 use sha1::{Digest as _, Sha1};
+use zeroize::Zeroizing;
 
 use crate::Error;
 
@@ -33,15 +39,15 @@ const CLOSE: u8 = 0x8;
 const PING: u8 = 0x9;
 const PONG: u8 = 0xA;
 
-/// A frame from the browser.
+/// A frame from the browser: what it carried is wiped when it's dropped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame {
     /// A text message: one request, as JSON.
-    Text(Vec<u8>),
+    Text(Zeroizing<Vec<u8>>),
     /// The browser is closing.
     Close,
     /// A ping, with its payload, to be answered.
-    Ping(Vec<u8>),
+    Ping(Zeroizing<Vec<u8>>),
     /// A pong.
     Pong,
 }
@@ -99,7 +105,8 @@ pub fn read_frame(reader: &mut impl Read) -> Result<Frame, Error> {
         .ok_or(Error::Frame("a frame is larger than allowed"))?;
     let mut mask = [0_u8; 4];
     reader.read_exact(&mut mask)?;
-    let mut payload = vec![0_u8; length];
+    // At its full size from the start: one that grew would leave a copy.
+    let mut payload = Zeroizing::new(vec![0_u8; length]);
     reader.read_exact(&mut payload)?;
     for (byte, key) in payload.iter_mut().zip(mask.iter().cycle()) {
         *byte ^= key;
@@ -208,12 +215,13 @@ mod tests {
         let hello = [
             0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58,
         ];
-        assert_eq!(read(&hello).unwrap(), Frame::Text(b"Hello".to_vec()));
+        assert_eq!(read(&hello).unwrap(), Frame::Text(b"Hello".to_vec().into()));
         // The 16- and 64-bit lengths, at the sizes that need them.
         for size in [126, 300, 0xFFFF, 0x1_0000, MAX_FRAME_BYTES] {
             let payload = vec![b'a'; size];
             let frame = client_frame(TEXT, &payload, [1, 2, 3, 4]);
-            assert_eq!(read(&frame).unwrap(), Frame::Text(payload), "{size}");
+            let whole = read(&frame).unwrap() == Frame::Text(payload.into());
+            assert!(whole, "a frame of {size} bytes isn't its message");
         }
         assert_eq!(
             read(&client_frame(CLOSE, b"", [9; 4])).unwrap(),
@@ -221,7 +229,7 @@ mod tests {
         );
         assert_eq!(
             read(&client_frame(PING, b"hi", [9; 4])).unwrap(),
-            Frame::Ping(b"hi".to_vec())
+            Frame::Ping(b"hi".to_vec().into())
         );
         assert_eq!(read(&client_frame(PONG, b"", [9; 4])).unwrap(), Frame::Pong);
     }

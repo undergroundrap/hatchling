@@ -132,6 +132,8 @@ held secrets with it too, the same crate and version. `hatchling-core`
 turns on its `serde` feature, so an `ApiToken` (the UI's and the
 operator's) is a plain string on the wire and a `Zeroizing<String>` in
 memory; it adds no crate (`serde` is already a dependency).
+`hatchling-host` wipes what a browser's frame carried with it once
+it's passed on, the same crate and version.
 
 ## base64
 

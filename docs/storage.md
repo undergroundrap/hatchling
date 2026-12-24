@@ -10,7 +10,7 @@ Deleting any of these loses credentials or history. Each lives where its setting
 
 | Setting | What is there |
 | --- | --- |
-| `HATCHLING_VAULT_DIR` | The vault: every secret, sealed under the store's own key. Also `.access.log`, the record of each read, and `.access.log.1`, the older part of it. |
+| `HATCHLING_VAULT_DIR` | The vault: every secret, sealed under the store's own key. Also `.access.log`, the record of each read, and of the secrets added or replaced with `hatchling-broker secret add`, and `.access.log.1`, the older part of it. |
 | `HATCHLING_VAULT_KEY_FILE` | The master key (default `<vault dir>.key/key`). It wraps each sealed store's own key, so without it, or the keyring below, nothing in any store can be read. Beside it, `keyring-in-use` records that the key lives in the keyring. |
 | `HATCHLING_VAULT_KEYRING` | The keyring, when the master key is wrapped by a passphrase file, TOTP or security keys. `<keyring>.lock` beside it is the edit lock, made again when needed. |
 | `HATCHLING_VAULT_KEK_FILE` | The key that opens the keyring at its file tier. |
