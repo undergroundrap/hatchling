@@ -5,6 +5,9 @@
 import type { CommandResult, MemoryEntry } from '../../protocol/models.js';
 import type { ForgottenEntry, MemoryDetail, MemoryDetailsPort, MemoryDocumentView, MemoryForgottenView, MemoryListView, MemoryLoopView, MemoryModeView, MemorySave, MemoryUsageView } from '../../session/memory.js';
 import { MEMORY_KINDS } from '../../session/memory.js';
+import { refusalOf } from '../../session/refusal.js';
+import type { ReadRefusal } from '../../session/refusal.js';
+import { siteShown } from '../../session/site.js';
 import type { LiveClient } from './client.js';
 import type { ForgottenMemory, Kept, KeptFrom, KeptOp, KeptResult, LoopReport, MemoryUsage, UiEvent } from './protocol/generated.js';
 const FORGOTTEN = 'Forgotten. The agent isn’t given it any more.';
@@ -59,7 +62,7 @@ export function loopSaid(report: LoopReport, now: number): string {
 }
 /** A model server's `host:port` as the page names it: its host, and its port when that says more. */
 export function serverNamed(server: string): string {
-    return server.replace(/:443$/, '');
+    return siteShown(server);
 }
 /** The messages the memory loop passes over (#806), in the page's words: null when none. */
 export function elsewhereSaid(report: LoopReport): string | null {
@@ -241,6 +244,7 @@ export class LiveMemory implements MemoryDetailsPort {
     #entries: readonly MemoryEntry[] = [];
     #details = new Map<string, MemoryDetail>();
     #mode: MemoryModeView = 'unread';
+    #refused: ReadRefusal | null = null;
     #listed: MemoryListView = 'unread';
     #loop: MemoryLoopView = { kind: 'unread' };
     #usage: MemoryUsageView = { kind: 'unread' };
@@ -281,6 +285,9 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     listed(): MemoryListView {
         return this.#listed;
+    }
+    refused(): ReadRefusal | null {
+        return this.#refused;
     }
     fresh(): boolean {
         return this.#fresh;
@@ -555,6 +562,7 @@ export class LiveMemory implements MemoryDetailsPort {
     }
     async #ask(op: KeptOp): Promise<KeptResult | undefined> {
         const reply = await this.#client.request(this.#nextId(), { action: 'manage_memory', op });
+        this.#refused = reply.kind === 'answered' && reply.result.result === 'refused' ? refusalOf(reply.result.reason) : null;
         return reply.kind === 'answered' && reply.result.result === 'memory' ? reply.result.outcome : undefined;
     }
 }

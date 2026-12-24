@@ -7,7 +7,7 @@
 .settings-pane-heading.is-nested { margin-left: -8px; min-height: 28px; margin-bottom: 16px; }
 .settings-back.icon-button { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 50%; background: var(--settings-card); }
 .settings-back svg { transform: rotate(180deg); width: 16px; height: 16px; }
-.settings-pane[data-section='general'] > .settings-pane-heading { display: none; }
+.settings-pane[data-section='general'] > .settings-pane-heading:not(.is-nested) { display: none; }
 .settings-nav { padding-top: 18px; }
 .settings-nav-title { padding-bottom: 20px; font-size: calc(18px * var(--ui-scale, 1)); letter-spacing: -.4px; }
 .settings-nav .button { min-height: 32px; line-height: calc(20px * var(--ui-scale, 1)); font-size: calc(14px * var(--ui-scale, 1)); padding: 6px 12px; }

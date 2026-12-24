@@ -37,6 +37,7 @@
 .settings-nav-bottom { padding-top: 22px; }
 .settings-pane { padding: 24px 24px 32px; min-height: 0; scrollbar-gutter: stable; scroll-padding-block: 24px; overscroll-behavior: contain; }
 .settings-pane[data-section='general'] { padding-top: 54px; }
+.settings-pane[data-section='general']:has(> .is-nested) { padding-top: 24px; }
 .settings-pane > h2 { margin-bottom: 22px; padding-right: 36px; }
 .settings-pane .account-card { margin: 0; }
 .settings-pane .settings-note { padding: 0 2px; }
@@ -210,27 +211,14 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     padding: 16px;
 }
 
-.model-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px 16px;
-}
-
-.settings-group .model-head .row-title {
+.model-group > .row-title {
+    display: block;
     font-size: calc(14px * var(--ui-scale, 1));
     font-weight: 500;
 }
 
-.model-endpoint {
-    min-width: 0;
-    padding: 4px 10px;
-    border-radius: 8px;
-    background: var(--bg);
-    color: var(--muted-on-card);
-    font-size: calc(12px * var(--ui-scale, 1));
-    line-height: calc(16px * var(--ui-scale, 1));
+#model-address {
+    margin-top: 2px;
     overflow-wrap: anywhere;
 }
 
@@ -244,18 +232,22 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
 .model-choice {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    align-items: end;
+    align-items: center;
     gap: 10px;
-    margin-top: 14px;
-    padding-top: 14px;
+    margin-top: 12px;
+    padding-top: 12px;
     border-top: 1px solid var(--border-strong);
 }
 
 .model-choice .form-field {
+    display: grid;
+    grid-template-columns: calc(128px * var(--ui-scale, 1)) minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
     min-width: 0;
 }
 
-.settings-group .model-choice select,
+.settings-group :is(.model-choice, .away-choice) select,
 .settings-group .model-choice input {
     width: 100%;
     max-width: none;
@@ -266,7 +258,7 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     font-size: calc(13px * var(--ui-scale, 1));
 }
 
-.settings-group .model-choice select {
+.settings-group :is(.model-choice, .away-choice) select {
     padding-right: 38px;
     appearance: none;
     background-image: linear-gradient(45deg, transparent 50%, var(--muted-on-card) 50%), linear-gradient(135deg, var(--muted-on-card) 50%, transparent 50%);
@@ -276,23 +268,44 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     cursor: pointer;
 }
 
-.model-choice option {
+:is(.model-choice, .away-choice) option {
     background: var(--surface-raised);
     color: var(--text);
 }
 
 /* Where a browser lets a select's list be drawn, it matches the app's menus. */
 @supports (appearance: base-select) {
-    .settings-group .model-choice select,
-    .settings-group .model-choice select::picker(select) {
+    .settings-group :is(.model-choice, .away-choice) select,
+    .settings-group :is(.model-choice, .away-choice) select::picker(select) {
         appearance: base-select;
     }
 
-    .settings-group .model-choice select::picker-icon {
+    /* Closed, it stays one line however long its choice: cut at the end, and whole in the open list. */
+    .chosen-line {
+        display: block;
+        flex: 1;
+        min-width: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: start;
+    }
+
+    .chosen-line > selectedcontent {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .settings-group :is(.model-choice, .away-choice) select::picker-icon {
         display: none;
     }
 
-    .settings-group .model-choice select::picker(select) {
+    .settings-group :is(.model-choice, .away-choice) select::picker(select) {
+        max-width: calc(100vw - 32px);
         margin-top: 6px;
         padding: 4px;
         border: 1px solid var(--border-strong);
@@ -300,65 +313,248 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
         background: var(--surface-raised);
     }
 
-    .model-choice option {
+    :is(.model-choice, .away-choice) option {
         padding: 8px 10px;
         border-radius: 8px;
+        white-space: normal;
     }
 
-    .model-choice option::checkmark {
+    :is(.model-choice, .away-choice) option::checkmark {
         display: none;
     }
 
-    .model-choice option:hover,
-    .model-choice option:checked {
+    :is(.model-choice, .away-choice) option:hover,
+    :is(.model-choice, .away-choice) option:checked {
         background: var(--surface-control);
     }
 }
 
-.settings-group .model-choice .button {
+.settings-group :is(.model-choice, .away-choice) .button {
+    min-width: calc(112px * var(--ui-scale, 1));
     min-height: 36px;
+}
+
+/* Its words fit on a line beside it. */
+.settings-group .away-choice .button {
+    min-width: calc(64px * var(--ui-scale, 1));
+}
+
+/* Nothing else is chosen, so there's nothing to do; or something is on its way, so there's nothing to do yet. */
+.settings-group :is(.model-choice, .away-choice, .model-foot, .model-server) .button[aria-disabled='true'] {
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted-on-card);
+    opacity: 1;
+}
+
+/* What's happening is said in the room the button's own words take. */
+.waiting-label {
+    display: grid;
+}
+
+.waiting-label > span {
+    grid-area: 1 / 1;
+}
+
+.waiting-label > [aria-hidden] {
+    visibility: hidden;
+}
+
+/* Beside a button: why nothing was sent, or what was chosen before and never applied. */
+.choice-said {
+    grid-column: 1 / -1;
+    flex: 1 0 100%;
+    margin: 0;
+    font-size: calc(12px * var(--ui-scale, 1));
+    line-height: calc(17px * var(--ui-scale, 1));
+    color: var(--text);
 }
 
 .model-foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    margin-top: 10px;
+    margin-top: 6px;
 }
 
 .model-hint {
+    flex: 1 1 200px;
     min-width: 0;
+    overflow-wrap: anywhere;
     font-size: calc(12px * var(--ui-scale, 1));
     line-height: calc(17px * var(--ui-scale, 1));
     color: var(--muted-on-card);
 }
 
-.model-group .model-thinking,
 .model-group .model-switch {
-    margin-top: 14px;
-    padding-top: 14px;
+    margin-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid var(--border-strong);
 }
 
-.model-foot .feed-prompt-actions {
-    flex: none;
-    margin: 0;
-}
-
-/* The thinking note is long: it keeps a readable width, and its way back
-   goes under it when the two don't fit side by side (WO-063). */
-.model-thinking .model-foot {
+/* Each other server, and the switch to it, on a row (WO-066). */
+.model-server {
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 16px;
+    margin-top: 8px;
+    font-size: calc(13px * var(--ui-scale, 1));
 }
 
-.model-thinking .model-hint {
-    flex: 1 1 240px;
+.model-server > p {
+    flex: 1 1 200px;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+/* What's read once is there to open. */
+.more-said {
+    font-size: calc(12px * var(--ui-scale, 1));
+    line-height: calc(17px * var(--ui-scale, 1));
+    color: var(--muted-on-card);
+}
+
+.more-said > summary {
+    width: fit-content;
+    cursor: pointer;
+}
+
+.more-said > p {
+    margin: 4px 0 0;
+}
+
+/* A model's name can be longer than the card: what holds it goes under what's beside it, and breaks. */
+.model-foot .feed-prompt-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    margin: 0 0 0 auto;
+}
+
+.model-group :is(.row-title, .model-facts, .button, select, option) {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 @media (max-width: 520px) {
-    .model-choice {
+    .model-choice,
+    .model-choice .form-field {
         grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.general-section > .settings-group + h3 {
+    margin-top: calc(26px * var(--ui-space, 1));
+}
+
+/* General, connected: what's said of a switch has the width of its card. */
+.general-stack .toggle-row .text-small {
+    max-width: none;
+    font-size: calc(12px * var(--ui-scale, 1));
+    line-height: calc(17px * var(--ui-scale, 1));
+}
+
+.general-stack > .content-state {
+    margin: 0;
+    padding: 0;
+}
+
+.general-stack .settings-group:is(.model-group, .usage-group) > p:only-child {
+    padding-block: 0;
+}
+
+/* After how long away Hatchling pauses itself: its choice and Save on a row, and under them what counts. */
+.away-choice {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border-strong);
+}
+
+.away-choice .form-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 160px);
+    align-items: center;
+    gap: 12px;
+}
+
+.away-choice > .more-said {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 600px) {
+    /* Each thing to press in Settings' own places is a finger high. A round one keeps its look: its box grows, not its disc. */
+    .settings-pane[data-section='general'] :is(.button, select, input:not([type='checkbox'])),
+    .settings-pane .command-well .button,
+    .settings-pane .data-row .button,
+    .settings-group :is(.model-choice, .away-choice) :is(.button, select, input),
+    .settings-nav-mobile select {
+        min-height: var(--control-touch);
+    }
+
+    .more-said > summary {
+        padding-block: 14px;
+    }
+
+    .settings-pane .settings-back.icon-button,
+    .settings-dialog > .dialog-header .icon-button {
+        width: var(--control-touch);
+        height: var(--control-touch);
+        flex-basis: var(--control-touch);
+        padding: 8px;
+        background-clip: content-box;
+    }
+
+    .settings-dialog > .dialog-header {
+        top: 5px;
+        right: 5px;
+    }
+
+    .appearance-mode {
+        width: var(--control-touch);
+        height: var(--control-touch);
+    }
+
+    .settings-group :is(.model-choice, .away-choice) select {
+        align-items: center;
+    }
+
+    /* The space around each is part of what's pressed. */
+    .appearance-colors {
+        gap: 0;
+        margin-inline: -10px;
+    }
+
+    .color-swatch {
+        margin: 10.5px;
+        overflow: visible;
+    }
+
+    .color-swatch::before {
+        content: '';
+        position: absolute;
+        inset: -11.5px;
+    }
+
+    /* Its border is the wider one. */
+    .color-swatch.selected::before {
+        inset: -12.5px;
+    }
+
+    .away-choice .form-field {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+
+    .away-choice {
+        align-items: end;
     }
 }
 
@@ -368,6 +564,10 @@ body.has-artifact-dock .page { width: 100%; margin-inline: auto; }
     justify-content: space-between;
     gap: 16px;
     padding: 10px 0;
+}
+
+.data-row + .data-row {
+    border-top: 1px solid var(--border-strong);
 }
 
 .data-command {
