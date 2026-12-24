@@ -287,7 +287,8 @@ pub enum Forgotten {
     Whole,
     /// Tracing is off, and some of what it kept while it was on is still
     /// there. Whose isn't known, as a broker with tracing off has no key of
-    /// it, and each start tries again, whatever chats there are.
+    /// it. Each start tries again, whatever chats there are, and one with
+    /// tracing on lets go of the deleted chats' ([`forget_unlisted_chats`]).
     TracingLeft,
 }
 
@@ -321,6 +322,31 @@ pub fn forget_deleted_chat(
         tracing::warn!(%error, "a deleted chat isn't held up by the runs' traces that are still there");
     }
     Ok(Forgotten::Whole)
+}
+
+/// Forgets, as the broker starts, the traces of the chats `is_gone` names,
+/// and says how many runs' went.
+///
+/// A chat deleted with tracing off may have left them
+/// ([`Forgotten::TracingLeft`]), and they're found again once it's on. With
+/// tracing off, this does nothing.
+///
+/// # Errors
+///
+/// Why some of them are still there: the next start tries again.
+pub fn forget_unlisted_chats(
+    config: &crate::Config,
+    keys: &dyn OpensStores,
+    is_gone: impl Fn(&str) -> bool,
+) -> Result<usize, String> {
+    let Some(traces) = TraceStore::of(config, keys) else {
+        return Ok(0);
+    };
+    traces.change_index(|vault, index| {
+        traces.remove_runs(vault, index, |_, listed| {
+            listed.chat.as_deref().is_some_and(&is_gone)
+        })
+    })?
 }
 
 /// How long one try at removing what tracing left may take. What's still

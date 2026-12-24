@@ -28,7 +28,7 @@ use super::{
 };
 use crate::Config;
 use crate::schedule_ops::SealedScheduleStore;
-use crate::trace_store::{Forgotten, forget_deleted_chat};
+use crate::trace_store::{Forgotten, forget_deleted_chat, forget_unlisted_chats};
 
 /// What of a deleted chat couldn't all be removed, for now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -221,6 +221,23 @@ impl ConversationStore<'_> {
         Ok(Self::list_in(&self.install()?)?.chats)
     }
 
+    /// The ids of the side chats there are, those being removed too. `None`
+    /// when no list was kept: that says nothing of which there were, as the
+    /// last one deleted leaves a list with none in it.
+    ///
+    /// # Errors
+    ///
+    /// Why the list can't be read.
+    fn side_chat_ids(&self) -> Result<Option<std::collections::BTreeSet<String>>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.install()?;
+        if Self::read_whole::<List>(&vault, LIST)?.is_none() {
+            return Ok(None);
+        }
+        let ids = Self::list_in(&vault)?.chats.into_iter().map(|chat| chat.id);
+        Ok(Some(ids.collect()))
+    }
+
     /// Writes the list as `change` makes it, in one write: nothing when it
     /// refuses.
     fn change_list<T>(
@@ -359,7 +376,30 @@ impl<'k> SideChats<'k> {
             let _stay = chats.let_go(&chat.id);
         }
         listed.retain(|chat| !chat.going);
+        chats.forget_unlisted();
         (chats, listed)
+    }
+
+    /// Forgets the traces of side chats that aren't in the list any more. When
+    /// the list can't be read, or none was kept, which they are isn't known,
+    /// and nothing goes.
+    fn forget_unlisted(&self) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        let forgotten = store.side_chat_ids().and_then(|ids| {
+            ids.map_or(Ok(0), |ids| {
+                let is_gone = |chat: &str| chat.starts_with(PREFIX) && !ids.contains(chat);
+                forget_unlisted_chats(self.config, self.keys, is_gone)
+            })
+        });
+        match forgotten {
+            Ok(0) => {}
+            Ok(runs) => tracing::info!(runs, "forgot the traces deleted side chats had left"),
+            Err(error) => {
+                tracing::warn!(%error, "traces of deleted side chats may still be there: the next start tries again");
+            }
+        }
     }
 
     /// Keeps for doctor whether the list could be read: a file that's there

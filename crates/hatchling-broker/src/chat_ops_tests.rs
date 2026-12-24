@@ -1247,6 +1247,66 @@ fn what_doesnt_read_holds_up_no_deleted_chat() {
     });
 }
 
+/// A side chat deleted with tracing off, while what tracing left couldn't be
+/// removed, has its runs' traces there still. Once tracing is on again they
+/// go as the broker starts, and no others do: not another side chat's, the
+/// main chat's or a scheduled run's.
+#[test]
+fn traces_a_chat_left_behind_go_once_tracing_is_on_again() {
+    world_set("ops-traces-back", tracing, |world| {
+        let (id, stays) = (world.open("Mine"), world.open("Stays"));
+        let [main, _, scheduled] = traced(world.config, world.key, &id);
+        let traces = TraceStore::of(world.config, world.key).unwrap();
+        let calls = recorded(&[("ask", Some("said"))], now());
+        traces
+            .keep("run-stays", Some(&stays), now(), calls, now())
+            .unwrap();
+        let mut kept = names(&traces);
+        kept.retain(|run| !run.starts_with("run-side"));
+        assert!(kept.contains(&main) && kept.contains(&scheduled) && kept.len() == 3);
+        // Another broker traces there meanwhile.
+        let other = crate::trace_store::hold(world.config, world.key).unwrap();
+        let off = untraced(world.config);
+        let keys = world.keys_with(&off);
+        let sides = SideChats::at_start(&off, &keys, world.hub);
+        sides.remove(&id).unwrap();
+        sides.finish(&id);
+        assert_eq!(sides.list().unwrap().len(), 1, "it holds up no chat");
+        assert_eq!(names(&traces).len(), 4);
+        drop(other);
+        let on = SideChats::at_start(world.config, world.key, world.hub);
+        assert_eq!(on.all().len(), 1);
+        assert_eq!(names(&traces), kept);
+    });
+}
+
+/// Which side chats there were isn't known from a list that can't be read,
+/// or from none at all: then no traces go for it, at any start.
+#[test]
+fn without_a_list_that_reads_no_chats_traces_go() {
+    world_set("ops-traces-unlisted", tracing, |world| {
+        let id = world.open("Mine");
+        let runs = traced(world.config, world.key, &id);
+        let traces = TraceStore::of(world.config, world.key).unwrap();
+        let list = world.config.scheduler.conversation.join("chats");
+        let start = || {
+            SideChats::at_start(world.config, world.key, world.hub)
+                .all()
+                .len()
+        };
+        let was = std::fs::read(&list).unwrap();
+        std::fs::write(&list, b"unread").unwrap();
+        assert_eq!(start(), 0);
+        assert_eq!(names(&traces), runs, "with one that can't be read");
+        std::fs::remove_file(&list).unwrap();
+        assert_eq!(start(), 0);
+        assert_eq!(names(&traces), runs, "with none");
+        std::fs::write(&list, was).unwrap();
+        assert_eq!(start(), 1);
+        assert_eq!(names(&traces), runs, "with the one there was");
+    });
+}
+
 /// What of a deleted chat couldn't go comes before what tracing left, and
 /// that it's tried again is said once.
 #[test]

@@ -808,7 +808,8 @@ fn a_deleted_chat_waits_only_for_traces_a_later_start_may_find() {
 
 /// The trace store is reached from four places alone: the session's end,
 /// which never reads one, the owner's local API, a side chat's end, which
-/// lets go of its runs' (WO-078), and the broker's start, which removes what's
+/// lets go of its runs' (WO-078), as the start does of what one left there
+/// with tracing off, and the broker's start, which removes what's
 /// left with tracing off, unopened, and keeps its reach of what it couldn't,
 /// and holds the store's directory with tracing on.
 /// No session op a cell sends can read one (WO-060's threat model). A new
@@ -879,7 +880,9 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     }
     let sides = shipped("side_chats.rs");
     assert_eq!(sides.matches("trace_store::").count(), 1);
-    assert!(sides.contains("trace_store::{Forgotten, forget_deleted_chat};"));
+    assert!(
+        sides.contains("trace_store::{Forgotten, forget_deleted_chat, forget_unlisted_chats};")
+    );
     // The API forgets a conversation's traces, and reads them only for
     // the owner: in `owned`, past its refusal of anyone else. Whose are
     // forgotten is tested by what's left of them (`chat_ops_tests.rs`).
