@@ -191,6 +191,7 @@ mod tests {
         ] {
             let one = of(&[path]);
             assert!(one.all() == name, "a file is told of by its language");
+            assert!(!one.is_empty(), "one kind alone is something to tell");
             assert!(
                 one.never().any() == name && one.only_built().is_empty(),
                 "the Room can't run it at all"
@@ -199,6 +200,7 @@ mod tests {
         for (path, name) in [("a.jsx", "JSX"), ("a.tsx", "TSX")] {
             let one = of(&[path]);
             assert!(one.all() == name, "a file is told of by its kind");
+            assert!(!one.is_empty(), "the other kind alone is, too");
             assert!(
                 one.only_built().any() == name && one.never().is_empty(),
                 "a project's own tool may make something of it that runs"
