@@ -157,10 +157,10 @@ test('a side chat’s request names its chat among what waits for the owner', ()
 test('what a delete takes names what wasn’t sent, and what stays', () => {
     const left = (unsent = 0, unsure = 0) => ({ unsent: Array(unsent).fill({}), unsure: Array(unsure).fill({}) });
     const goes = (unsent, hasDraft, unsure) => /on all your devices(.*?)\. If/u.exec(words(chats.deletedWords(left(unsent, unsure), hasDraft)))[1];
-    assert.deepEqual([goes(0, false), goes(0, true), goes(1, true), goes(3, false)], ['', ', and what you’ve written and not sent', ', and the message you haven’t sent yet', ', and the 3 messages you haven’t sent yet']);
+    assert.deepEqual([goes(0, false), goes(0, true), goes(1, true), goes(3, false)], ['', ', and what you’ve written and not sent', ', the message you haven’t sent yet, and what’s in its message box', ', and the 3 messages you haven’t sent yet']);
     // One that may have arrived isn't said to be unsent.
     const unsure = ', and what you sent that may not have arrived';
-    assert.deepEqual([goes(0, false, 1), goes(0, true, 1), goes(1, true, 1)], [unsure, `, and what you’ve written and not sent${unsure}`, `, and the message you haven’t sent yet${unsure}`]);
+    assert.deepEqual([goes(0, false, 1), goes(0, true, 1), goes(1, true, 1)], [unsure, `, what you’ve written and not sent${unsure}`, `, the message you haven’t sent yet, what’s in its message box${unsure}`]);
     assert.match(words(chats.deletedWords(left(), false)), /What stays: what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made\. A backup made before still has the chat\.$/u);
 });
 test('one deleted on another device is told, with what wasn’t sent in it held till it’s copied or let go', async (t) => {

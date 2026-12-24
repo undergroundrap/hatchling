@@ -1502,10 +1502,22 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
     });
 }
 
-/// *Stop* and *Keep going* in a side chat are for that chat alone (WO-078): in
-/// the main chat and in another, the run goes on, what waits still waits, the
-/// conversation and the traces are as they were, and what may be gone on with
-/// there still may.
+/// Starts a new conversation in the chat `id`.
+fn begins_anew(world: &World<'_>, id: &str) {
+    let hub = world.sides.get(id).unwrap().hub;
+    let before = hub.conversation();
+    let begun = world.does(&UiAction::NewConversation {
+        chat_id: id.to_owned(),
+        idea: None,
+    });
+    assert!(matches!(begun, UiActionResult::ConversationStarted { .. }));
+    assert_ne!(hub.conversation(), before);
+}
+
+/// *Stop*, *Keep going* and *New conversation* in a side chat are for that chat
+/// alone (WO-078): in the main chat and in another, the run goes on, what waits
+/// still waits, the conversation and the traces are as they were, and what may
+/// be gone on with there still may.
 #[test]
 fn stopping_and_going_on_in_a_side_chat_leave_the_others_be() {
     world_set("ops-stop", tracing, |world| {
@@ -1592,6 +1604,8 @@ fn stopping_and_going_on_in_a_side_chat_leave_the_others_be() {
             chat_id: one.clone(),
         };
         assert_eq!(world.does(&go_on), no_more);
+        begins_anew(world, &one);
+        assert_eq!(others(), before, "nor does a new conversation touch them");
         assert!(!of_main.over() && !of_other.over(), "the others' go on");
         for cell in elsewhere {
             let _ = crate::follow_ups::ended(cell);

@@ -625,7 +625,7 @@ class SideChatTests(unittest.TestCase):
         self.send('Then the rent')
         self.box.fill('And then')
         self.manage('Taxes', 'Delete chat')
-        expect(self.dialog).to_contain_text('on all your devices, and the message you haven’t sent yet, and what you sent that may not have arrived.')
+        expect(self.dialog).to_contain_text('on all your devices, the message you haven’t sent yet, what’s in its message box, and what you sent that may not have arrived.')
         self.page.keyboard.press('Escape')
         expect(self.dialog).to_have_count(0)
         at = self.names.filter(has_text='Garden').bounding_box()

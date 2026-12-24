@@ -125,8 +125,9 @@ export function offersSideChats(ctx: Chats): {
 /** What deleting a side chat does, and what it leaves: `left`, the messages not known to have arrived. */
 export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean): HTMLElement {
     const many = left.unsent.length;
-    const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : hasDraft ? ['what you’ve written and not sent'] : [];
-    const own = [...unsent, ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])].map(words => `, and ${words}`).join('');
+    const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : [];
+    const each = [...unsent, ...(hasDraft ? [many > 0 ? 'what’s in its message box' : 'what you’ve written and not sent'] : []), ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])];
+    const own = each.map((words, at) => `, ${at === each.length - 1 ? 'and ' : ''}${words}`).join('');
     return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn.`), h('p', {}, h('strong', {}, 'What stays: '), 'what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made. A backup made before still has the chat.'));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
