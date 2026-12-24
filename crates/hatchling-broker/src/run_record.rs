@@ -26,6 +26,7 @@ use hatchling_core::run_record::{
     Did, Effect, JobState, MAX_NAME_BYTES, MAX_TEXT_BYTES, RunRecord, Sent, Spend, Tally,
 };
 use hatchling_core::subagent::ToolUse;
+use hatchling_core::unbuilt::Unbuilt;
 
 use crate::run_trail::{Ending, ending_of};
 
@@ -42,23 +43,23 @@ static HELD: Mutex<Held> = Mutex::new(Held(VecDeque::new()));
 
 /// Records held for the chat, oldest first, at most [`MAX_HELD`].
 #[derive(Debug, Default)]
-struct Held(VecDeque<RunRecord>);
+struct Held(VecDeque<(RunRecord, Unbuilt)>);
 
 impl Held {
-    /// Holds `record`, in place of one its run had: the oldest let go to
-    /// make room.
-    fn hold(&mut self, record: RunRecord) {
-        self.0.retain(|kept| kept.run != record.run);
+    /// Holds `record`, and what its run changed that the Room can't run, in
+    /// place of one its run had: the oldest let go to make room.
+    fn hold(&mut self, record: RunRecord, unbuilt: Unbuilt) {
+        self.0.retain(|(kept, _)| kept.run != record.run);
         // One comes in at a time, so one going is room enough.
         if self.0.len() >= MAX_HELD {
             self.0.pop_front();
         }
-        self.0.push_back(record);
+        self.0.push_back((record, unbuilt));
     }
 
-    /// The record of the run `run`, taken: none if it isn't held.
-    fn take(&mut self, run: &str) -> Option<RunRecord> {
-        let at = self.0.iter().position(|kept| kept.run == run)?;
+    /// What's held of the run `run`, taken: none if nothing is.
+    fn take(&mut self, run: &str) -> Option<(RunRecord, Unbuilt)> {
+        let at = self.0.iter().position(|(kept, _)| kept.run == run)?;
         self.0.remove(at)
     }
 }
@@ -342,6 +343,9 @@ pub struct Finished {
     pub record: RunRecord,
     words: BTreeMap<String, Vec<String>>,
     uncut: Vec<Uncut>,
+    /// What the run changed that the Room can't run (#1452). Never kept with
+    /// the record: only the owner is told, by its languages.
+    unbuilt: Unbuilt,
 }
 
 impl From<RunRecord> for Finished {
@@ -350,6 +354,7 @@ impl From<RunRecord> for Finished {
             record,
             words: BTreeMap::new(),
             uncut: Vec::new(),
+            unbuilt: Unbuilt::new(),
         }
     }
 }
@@ -459,6 +464,7 @@ impl Journal {
             record: self.record.clone(),
             words: self.words.clone(),
             uncut: self.uncut.clone(),
+            unbuilt: self.tally.unbuilt().clone(),
         }
     }
 
@@ -538,6 +544,7 @@ pub(crate) fn checked(
         mut record,
         words,
         uncut,
+        unbuilt: _,
     } = finished.into();
     let asked: Vec<(String, String)> = words
         .into_iter()
@@ -567,10 +574,12 @@ pub(crate) fn checked(
 
 /// Holds `record` for the chat to take, [`checked`] with `holds` first.
 pub fn publish(record: impl Into<Finished>, holds: impl FnMut(&str) -> Option<bool>) {
-    let record = checked(record, holds);
+    let mut finished = record.into();
+    let unbuilt = std::mem::take(&mut finished.unbuilt);
+    let record = checked(finished, holds);
     HELD.lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .hold(record);
+        .hold(record, unbuilt);
 }
 
 /// Leaves what a session that's over has for its run's record.
@@ -595,6 +604,13 @@ pub fn leave(
 /// The record of the run `run`, taken: none if it wasn't held.
 #[must_use]
 pub fn take(run: &str) -> Option<RunRecord> {
+    take_all(run).map(|(record, _)| record)
+}
+
+/// The record of the run `run`, and what the run changed that the Room can't
+/// run (#1452), taken: none if they weren't held.
+#[must_use]
+pub fn take_all(run: &str) -> Option<(RunRecord, Unbuilt)> {
     HELD.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take(run)
@@ -1360,18 +1376,20 @@ mod tests {
         let run = |at: usize| format!("run-bbbbbbbbbbbbbbbbbbbbbb{at:02}");
         let mut held = Held::default();
         for at in 0..=MAX_HELD {
-            held.hold(RunRecord::new(&run(at)));
+            held.hold(RunRecord::new(&run(at)), Unbuilt::new());
         }
         assert_eq!(held.0.len(), MAX_HELD);
         // The first is gone: as many came after it as are held.
         assert_eq!(held.take(&run(0)), None);
-        assert_eq!(held.take(&run(1)).map(|kept| kept.run), Some(run(1)));
+        assert_eq!(held.take(&run(1)).map(|(kept, _)| kept.run), Some(run(1)));
         assert_eq!(held.take(&run(1)), None, "taken once");
         // A run's record held again replaces its last, and frees no other.
         let again = record(&run(2), &["again.md"]);
-        held.hold(again.clone());
+        let mut rust = Unbuilt::new();
+        rust.changed("a.rs");
+        held.hold(again.clone(), rust.clone());
         assert_eq!(held.0.len(), MAX_HELD - 1);
-        assert_eq!(held.take(&run(2)), Some(again));
+        assert_eq!(held.take(&run(2)), Some((again, rust)));
         for at in 3..=MAX_HELD {
             assert!(held.take(&run(at)).is_some(), "{at}");
         }
@@ -1386,5 +1404,30 @@ mod tests {
         });
         assert_eq!(take(run), Some(record(run, &[WITHHELD])));
         assert_eq!(take(run), None);
+    }
+
+    /// #1452: what a run changed that the Room can't run is held with its
+    /// record whatever that had withheld, or couldn't have checked: the owner
+    /// is told languages, never a string from the Room.
+    #[test]
+    fn code_the_room_cant_run_is_held_with_a_record_that_held_a_secret() {
+        let run = "run-cccccccccccccccccccccc02";
+        for held in [Some(false), Some(true), None] {
+            let shared = Shared::new(run, None);
+            let wrote = SessionResponse::Room(RoomResult::Wrote {
+                path: String::from("/w/hunter2.rs"),
+                bytes: 1,
+                replaced: false,
+            });
+            shared.with(|journal| journal.note(Asked::Other, None, &wrote, 1));
+            leave(&shared, false, true, Spend::default(), |_| held);
+            let taken = take_all(run);
+            assert!(
+                taken.is_some_and(|(record, unbuilt)| {
+                    record.withheld() == (held != Some(false)) && unbuilt.all() == "Rust"
+                }),
+                "it's held whatever was withheld"
+            );
+        }
     }
 }

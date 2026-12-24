@@ -47,6 +47,18 @@ pub enum Provider {
     OpenRouter,
 }
 
+impl Provider {
+    /// Its name, as the owner knows it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Anthropic => "Anthropic",
+            Self::OpenRouter => "OpenRouter",
+        }
+    }
+}
+
 /// The provider a call to `destination` (`host:port`, as the egress
 /// names it) goes to, when it's one that charges.
 #[must_use]

@@ -29,7 +29,7 @@ class FakeElement extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: () => null, querySelectorAll: () => [], activeElement: null, body: null };
-const { OTHER, programLines, reviewFields } = await import('../../dist/app/features/approvals/fields.js');
+const { otherLetters, programLines, reviewFields } = await import('../../dist/app/features/approvals/fields.js');
 const { renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
 const { openJobDetail } = await import('../../dist/app/features/context/schedules.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -96,15 +96,25 @@ test('the app boxes the letters that the broker counts, and no others (WO-079)',
     const [counted, eastAsian] = [ranges('look_alike'), ranges('east_asian')];
     assert.ok(counted.length > 10 && eastAsian.length > 10, 'the broker’s rule isn’t where it was');
     const within = (list, point) => list.some(([from, to]) => from <= point && point <= to);
+    const boxed = text => otherLetters(text).map(({ letters }) => letters).join('');
     const wrong = [];
-    for (let point = 0; point <= 0x10FFFF; point += 1) {
-        const letter = String.fromCodePoint(point);
-        const plain = point < 0x80 || (point >= 0xC0 && point <= 0x17E && point !== 0x131);
-        const broker = !plain && (within(counted, point) || (/\p{Alphabetic}/u.test(letter) && !within(eastAsian, point)));
-        if (broker !== (letter.search(OTHER) === 0))
-            wrong.push(point.toString(16));
+    // By themselves, and each beside a plain letter, where an East Asian one counts too.
+    for (let first = 0; first <= 0x10FFFF; first += 0x100) {
+        const points = Array.from({ length: 0x100 }, (_, at) => first + at);
+        const counts = point => {
+            const plain = point < 0x80 || (point >= 0xC0 && point <= 0x17E && point !== 0x131);
+            return !plain && (within(counted, point) || (/\p{Alphabetic}/u.test(String.fromCodePoint(point)) && !within(eastAsian, point)));
+        };
+        const letters = which => String.fromCodePoint(...points.filter(which));
+        const alone = points.map(point => String.fromCodePoint(point)).join(first === 0 ? ' ' : '');
+        const beside = points.map(point => `x${String.fromCodePoint(point)}`).join('');
+        if (boxed(alone) !== letters(counts) || boxed(beside) !== letters(point => counts(point) || within(eastAsian, point)))
+            wrong.push(first.toString(16));
     }
-    assert.deepEqual(wrong, []);
+    assert.deepEqual(wrong, [], 'somewhere from these on');
+    // A word ends where the broker's does.
+    for (const [line, letters] of [['x\u30FCy = 1', '\u30FC'], ['\u30CB\u5B9F 1', ''], ['\u5B9F_\u884C', ''], ['2026\u5E74', '\u5E74'], ['Python\u5B9F\u884C', '\u5B9F\u884C'], ['a.\u5B9F', ''], ['\u5B9F\uFF01a', ''], ['th\u1EDDi', '\u1EDD']])
+        assert.equal(boxed(line), letters, line);
 });
 test('Schedules says which file a script was taken from, and reads the approved copy back', async () => {
     const asked = [];

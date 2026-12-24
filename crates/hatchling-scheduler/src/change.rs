@@ -96,7 +96,7 @@ pub fn change(
         }
         changed.when.clone_from(&to.when);
     }
-    changed.task.clone_from(&to.task);
+    changed.call(&to.task);
     changed.ledger.revision = stored.ledger.revision.saturating_add(1);
     Ok(Some((changed, owed)))
 }
@@ -114,7 +114,7 @@ fn changeable(schedule: &Schedule, pages: &[&str]) -> bool {
 
 /// Whether `schedule` is what `plan` says.
 fn says(schedule: &Schedule, plan: &SchedulePlan) -> bool {
-    schedule.when == plan.when && schedule.task == plan.task && schedule.channel == plan.channel
+    schedule.when == plan.when && schedule.called() == plan.task && schedule.channel == plan.channel
 }
 
 /// Refuses while a fire of `schedule` isn't settled. Its answer goes to the

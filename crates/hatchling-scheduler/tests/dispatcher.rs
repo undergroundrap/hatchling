@@ -16,9 +16,9 @@ use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::dispatcher::PAUSED_BEFORE_START;
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
-    Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause,
-    Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo, Services, Store,
-    TickReport, Timestamp, WaitNotice, validate, validate_followup, validate_space_task,
+    Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, ModelHold, Occurrence, OccurrenceState,
+    Parked, Pause, Run, RunRequest, SCRIPT_FAILURES, Schedule, ScheduledScript, SentTo, Services,
+    Store, TickReport, Timestamp, WaitNotice, validate, validate_followup, validate_space_task,
 };
 
 /// An in-memory store.
@@ -113,6 +113,7 @@ impl Store for MemStore {
             missed,
             state: OccurrenceState::Claimed,
         });
+        stored.ledger.retried = false;
         match next_due {
             Some(next) => stored.next_due = next,
             None => stored.ledger.exhausted = true,
@@ -189,6 +190,18 @@ impl Store for MemStore {
         Ok(true)
     }
 
+    fn put_back(&self, id: &str, due: i64, retried: bool) -> Result<bool, String> {
+        if self.fails("put_back") {
+            return Err(String::from("the disk is full"));
+        }
+        Ok(self.change_fire(id, due, |stored| {
+            stored.ledger.occurrence = None;
+            stored.ledger.exhausted = false;
+            stored.ledger.retried = retried;
+            stored.next_due = due;
+        }))
+    }
+
     fn hold_in_flight(&self, _of: Option<&[String]>) -> Result<InFlight, String> {
         let mut held = Vec::new();
         for stored in self.schedules.borrow_mut().values_mut() {
@@ -261,6 +274,13 @@ impl FakeRun {
     fn stop(&self) {
         *self.ending.borrow_mut() = Some(Ending::Stopped(SentTo::Website));
         self.finish(Err("Hatchling stopped this run"));
+    }
+
+    /// Ends it as a run whose model's provider refused the key, once it had
+    /// `acted`, or before it did anything.
+    fn refuse(&self, acted: bool) {
+        *self.ending.borrow_mut() = Some(Ending::KeyRefused { acted });
+        self.finish(Err("the model's provider refused Hatchling's key"));
     }
 }
 
@@ -420,6 +440,7 @@ struct World {
     /// How many times the owner has paused.
     pauses: u64,
     memory_low: bool,
+    model: ModelHold,
 }
 
 impl World {
@@ -434,6 +455,7 @@ impl World {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         }
     }
 
@@ -458,6 +480,7 @@ impl World {
             paused: self.paused,
             pauses: self.pauses,
             memory_low: self.memory_low,
+            model: self.model,
         };
         self.dispatcher.tick(ts(now), &services)
     }
@@ -477,6 +500,7 @@ impl World {
             paused: self.paused,
             pauses: self.pauses,
             memory_low: self.memory_low,
+            model: self.model,
         };
         self.dispatcher.gather(ts(now), &services).unwrap()
     }
@@ -597,7 +621,7 @@ fn the_dispatcher_debugs_its_run_count() {
     let mut world = World::new();
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0 }"
+        "Dispatcher { active: 0, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0 }"
     );
     schedule(
         &world.store,
@@ -608,7 +632,7 @@ fn the_dispatcher_debugs_its_run_count() {
     world.tick("2026-09-21T13:00:00Z");
     assert_eq!(
         format!("{:?}", world.dispatcher),
-        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0 }"
+        "Dispatcher { active: 1, uncertain: 0, events: 0, pauses: 0, short: Short(None), waiting: 0, told: 0, refused: 0 }"
     );
 }
 
@@ -901,7 +925,9 @@ fn only_due_schedules_fire_and_a_cancel_mid_run_is_respected() {
 fn scripted(world: &World, failures: u32) {
     let hourly = cron("0 * * * *", "UTC");
     let mut made = schedule(&world.store, "s", hourly, "2026-09-21T12:00:00Z");
+    made.task_shown = true;
     made.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
         path: String::from("/workspace/rain.py"),
         sha256: String::from("abc"),
         bytes: 3,
@@ -935,6 +961,35 @@ fn a_scripts_schedule_runs_the_script_and_no_agent() {
     assert_eq!(world.dispatcher.active(), 0);
     assert!(fire_of(&world, "s").is_none(), "its fire isn't over");
     assert!(world.store.parked.borrow().is_empty(), "it was kept");
+}
+
+/// Its owner is told of a script by its name, when it had to wait for memory
+/// and when its run failed: never by what its record has for a task (WO-079).
+#[test]
+fn a_script_is_told_of_by_its_name() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    world.memory_low = true;
+    let waits = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(waits.waiting, ["s"]);
+    for minute in 1..=25 {
+        world.memory_low = minute < 25;
+        let _ = world.tick(&format!("2026-09-21T13:{minute:02}:00Z"));
+    }
+    let name = Some(String::from("Rain check"));
+    let told: Vec<_> = {
+        let waits = world.delivery.waits.borrow();
+        waits.iter().map(|(_, told)| told.task.clone()).collect()
+    };
+    assert_eq!(told, std::slice::from_ref(&name), "its wait");
+    *world.launcher.run(0).ending.borrow_mut() = Some(Ending::Paused);
+    world.launcher.run(0).finish(Err(PAUSED_BEFORE_START));
+    let _ = world.tick("2026-09-21T13:26:00Z");
+    let told: Vec<_> = {
+        let failures = world.delivery.failures.borrow();
+        failures.iter().map(|told| told.task.clone()).collect()
+    };
+    assert_eq!(told, [name], "its failure");
 }
 
 /// An agent's run that ends with nothing to say is delivered as before.
@@ -1065,6 +1120,7 @@ fn a_launcher_without_scripts_refuses_one() {
         paused: Pause::Off,
         pauses: 0,
         memory_low: false,
+        model: ModelHold::Off,
     };
     let report = world.dispatcher.tick(ts("2026-09-21T13:00:00Z"), &services);
     assert!(report.unwrap().launched.is_empty(), "something started");
@@ -2617,4 +2673,397 @@ fn a_fire_left_in_flight_and_not_held_stops_only_its_own_schedule() {
     assert_eq!(report.launched, [(String::from("t"), false)]);
     assert_eq!(report.skipped, ["s"]);
     assert!(world.dispatcher.runs("t") && !world.dispatcher.runs("s"));
+}
+
+/// While the model's provider refuses the key, what's due waits: unclaimed,
+/// however long, and not counted as a try. Once it's taken again each starts
+/// once, a one-off among them, and what the owner asked for never waited
+/// (#1444).
+#[test]
+fn what_is_due_waits_for_the_model_and_starts_once_after() {
+    let mut world = World::new();
+    schedule(
+        &world.store,
+        "sch-often",
+        cron("*/5 9 * * *", "UTC"),
+        "2026-09-05T08:59:00Z",
+    );
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:02"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "sch-once", once, "2026-09-05T08:59:00Z");
+    schedule(
+        &world.store,
+        "sch-asked",
+        cron("0 9 * * *", "UTC"),
+        "2026-09-05T08:59:00Z",
+    );
+    if let Some(asked) = world.store.schedules.borrow_mut().get_mut("sch-asked") {
+        asked.ledger.retried = true;
+    }
+    world.model = ModelHold::On;
+    let before = world.store.schedules.borrow().clone();
+    assert_eq!(
+        world.ticks(60, 90),
+        [(60, String::from("sch-asked"))],
+        "only what they asked for"
+    );
+    world.launcher.run(0).finish(Ok("done"));
+    let report = world.tick(&minute(90));
+    assert_eq!(report.model_waits, ["sch-often", "sch-once"]);
+    assert_eq!(report.tried, None);
+    for id in ["sch-often", "sch-once"] {
+        assert_eq!(
+            world.store.schedules.borrow().get(id),
+            before.get(id),
+            "as it was"
+        );
+    }
+    world.model = ModelHold::Off;
+    let mut after = world.ticks(91, 92);
+    after.sort();
+    assert_eq!(
+        after,
+        ["sch-often", "sch-once"].map(|id| (91, String::from(id)))
+    );
+    world.launcher.run(1).finish(Ok("done"));
+    world.launcher.run(2).finish(Ok("done"));
+    assert_eq!(world.ticks(92, 95), [], "once each");
+    assert!(!world.store.schedules.borrow().contains_key("sch-once"));
+    assert_eq!(*world.delivery.failures.borrow(), []);
+}
+
+/// A feed calls no model, so it isn't held back for one.
+#[test]
+fn a_feed_does_not_wait_for_the_model() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    if let Some(feed) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        feed.feed = Some(hatchling_core::FeedSpec {
+            goals: None,
+            tracking: true,
+            tracking_source: None,
+            memory_tags: Vec::new(),
+            lookback_hours: 24,
+            max_items: 20,
+        });
+    }
+    world.model = ModelHold::On;
+    assert_eq!(world.ticks(60, 62), [(60, String::from("sch-1"))]);
+}
+
+/// An approved script calls no model, so it runs on its time while the model
+/// can't be called, and is never the one try (WO-079, #1444).
+#[test]
+fn a_script_does_not_wait_for_the_model() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    let hourly = cron("0 * * * *", "UTC");
+    schedule(&world.store, "other", hourly, "2026-09-21T12:00:00Z");
+    world.model = ModelHold::On;
+    let report = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(report.launched, [(String::from("s"), false)]);
+    assert_eq!(report.model_waits, ["other"]);
+    world.launcher.run(0).finish(Ok(""));
+    let _ = world.tick("2026-09-21T13:01:00Z");
+    world.model = ModelHold::OneTry;
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert_eq!(world.launcher.scripts.borrow().len(), 2);
+    assert_eq!(
+        report.tried.as_deref(),
+        Some("other"),
+        "a script was the try"
+    );
+}
+
+/// Time for a try, the one due longest that can start is let through, alone,
+/// and named: not one whose last run is still out, nor one kept waiting for
+/// memory.
+#[test]
+fn one_try_is_the_one_due_longest_that_can_start() {
+    let mut world = World::new();
+    for (id, when) in [
+        ("sch-a", "0 8,9 * * *"),
+        ("sch-b", "2 9 * * *"),
+        ("sch-c", "1 9 * * *"),
+    ] {
+        schedule(&world.store, id, cron(when, "UTC"), "2026-09-05T00:00:00Z");
+    }
+    assert_eq!(world.ticks(0, 1), [(0, String::from("sch-a"))]);
+    world.model = ModelHold::OneTry;
+    world.memory_low = true;
+    let low = world.tick(&minute(62));
+    assert_eq!(
+        (low.launched.len(), low.tried),
+        (0, None),
+        "short of memory"
+    );
+    world.memory_low = false;
+    let report = world.tick(&minute(63));
+    assert_eq!(report.launched, [(String::from("sch-c"), true)]);
+    assert_eq!(report.tried.as_deref(), Some("sch-c"));
+    assert_eq!(report.model_waits, ["sch-a", "sch-b"]);
+}
+
+/// A run refused before it did anything is put back: due as it was, with
+/// nobody told of a failure and nothing fired by its finishing. A one-off
+/// isn't lost.
+#[test]
+fn a_run_refused_before_it_did_anything_is_put_back() {
+    let mut world = World::new();
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "sch-once", once, "2026-09-05T00:00:00Z");
+    schedule(
+        &world.store,
+        "sch-b",
+        cron("1 9 * * *", "UTC"),
+        "2026-09-05T00:00:00Z",
+    );
+    let finished = HookSource::ScheduleRunFinished {
+        schedule_id: String::from("sch-once"),
+    };
+    world.hook("hook-1", finished, vec![send("local")]);
+    assert_eq!(world.ticks(60, 61), [(60, String::from("sch-once"))]);
+    world.launcher.run(0).refuse(false);
+    world.model = ModelHold::On;
+    // The store can't yet: it's kept, and tried again.
+    *world.store.fail_next.borrow_mut() = Some("put_back");
+    assert_eq!(world.tick(&minute(61)).put_back, Vec::<String>::new());
+    let report = world.tick(&minute(62));
+    assert_eq!(report.put_back, ["sch-once"]);
+    assert_eq!(report.parked, Vec::<String>::new());
+    assert_eq!(
+        world.next_due("sch-once").as_deref(),
+        Some("2026-09-05T09:00:00Z")
+    );
+    assert_eq!(*world.delivery.failures.borrow(), []);
+    assert_eq!(*world.store.parked.borrow(), []);
+    // The other, not refused yet, is the next to try, though due after it.
+    world.model = ModelHold::OneTry;
+    assert_eq!(world.tick(&minute(63)).tried.as_deref(), Some("sch-b"));
+    world.launcher.run(1).finish(Ok("done"));
+    world.model = ModelHold::Off;
+    assert_eq!(world.ticks(64, 66), [(64, String::from("sch-once"))]);
+    world.launcher.run(2).finish(Ok("done"));
+    assert_eq!(world.ticks(66, 67), [(66, String::from("hook-1"))]);
+}
+
+/// Each that waits has its turn at the try, a hook as well: first those not
+/// refused yet, then whichever was refused longest ago. One refused for its
+/// own call takes no try from the rest.
+#[test]
+fn each_that_waits_has_its_turn_at_the_try() {
+    let mut world = World::new();
+    for (id, when) in [("sch-a", "0 9 * * *"), ("sch-b", "1 9 * * *")] {
+        schedule(&world.store, id, cron(when, "UTC"), "2026-09-05T00:00:00Z");
+    }
+    let local = || HookSource::ChannelMessage {
+        channel: String::from("local"),
+    };
+    world.hook("hook-1", local(), vec![send("local")]);
+    world.model = ModelHold::On;
+    let _ = world.tick_with(&minute(62), &[local()]);
+    let mut tried = Vec::new();
+    for turn in 0..7 {
+        world.model = ModelHold::OneTry;
+        let report = world.tick(&minute(63 + 2 * turn));
+        assert_eq!(report.launched.len(), 1, "one alone");
+        tried.extend(report.tried);
+        world.launcher.run(tried.len() - 1).refuse(false);
+        world.model = ModelHold::On;
+        assert_eq!(world.tick(&minute(64 + 2 * turn)).put_back.len(), 1);
+    }
+    assert_eq!(
+        tried,
+        [
+            "sch-a", "sch-b", "hook-1", "sch-a", "sch-b", "hook-1", "sch-a"
+        ]
+    );
+}
+
+/// A try goes to a hook something happened for, in the very tick it did.
+#[test]
+fn a_hook_nothing_happened_for_takes_no_try() {
+    let mut world = World::new();
+    world.hook("hook-a", message("other"), vec![send("local")]);
+    world.hook("hook-b", message("local"), vec![send("local")]);
+    world.model = ModelHold::OneTry;
+    let report = world.tick_with(&minute(0), &[message("local")]);
+    assert_eq!(report.tried.as_deref(), Some("hook-b"));
+    assert_eq!(report.launched, [(String::from("hook-b"), false)]);
+}
+
+/// A hook held for the owner takes no try, and keeps none from a schedule.
+#[test]
+fn a_held_hook_takes_no_turn_at_the_try() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-a", daily, "2026-09-05T00:00:00Z");
+    let local = || HookSource::ChannelMessage {
+        channel: String::from("local"),
+    };
+    world.hook("hook-1", local(), vec![send("local")]);
+    world.model = ModelHold::On;
+    let _ = world.tick_with(&minute(59), &[local()]);
+    for hook in world.store.hooks.borrow_mut().iter_mut() {
+        hook.held = true;
+    }
+    for (run, start) in [(0, 60), (1, 62)] {
+        world.model = ModelHold::OneTry;
+        let report = world.tick(&minute(start));
+        assert_eq!(report.tried.as_deref(), Some("sch-a"));
+        world.launcher.run(run).refuse(false);
+        world.model = ModelHold::On;
+        assert_eq!(world.tick(&minute(start + 1)).put_back, ["sch-a"]);
+    }
+}
+
+/// A fire the owner retried, whose claim failed and had landed, is started
+/// once that's settled: refused then, it's still theirs.
+#[test]
+fn a_retried_fire_settled_then_refused_is_still_the_owners() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    if let Some(kept) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        kept.ledger.retried = true;
+    }
+    *world.store.fail_next.borrow_mut() = Some("landed");
+    assert_eq!(world.ticks(60, 61), []);
+    assert!(world.dispatcher.unsettled());
+    assert_eq!(world.ticks(61, 62), [(61, String::from("sch-1"))]);
+    let retried = |world: &World| {
+        let schedules = world.store.schedules.borrow();
+        schedules.get("sch-1").unwrap().ledger.retried
+    };
+    assert!(!retried(&world), "claimed");
+    world.launcher.run(0).refuse(false);
+    world.model = ModelHold::On;
+    assert_eq!(world.tick(&minute(62)).put_back, ["sch-1"]);
+    assert!(retried(&world), "still the owner's");
+}
+
+/// A fire the owner retried starts though the key is refused, once: refused
+/// in its turn, it's still theirs, and waits with the rest.
+#[test]
+fn a_fire_the_owner_retried_waits_once_it_was_refused() {
+    let mut world = World::new();
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "sch-1", once.clone(), "2026-09-05T00:00:00Z");
+    let retried = |world: &World| {
+        let schedules = world.store.schedules.borrow();
+        schedules.get("sch-1").unwrap().ledger.retried
+    };
+    if let Some(kept) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        kept.ledger.retried = true;
+    }
+    world.model = ModelHold::On;
+    assert_eq!(world.ticks(60, 61), [(60, String::from("sch-1"))]);
+    world.launcher.run(0).refuse(false);
+    let report = world.tick(&minute(61));
+    assert_eq!(report.put_back, ["sch-1"]);
+    assert!(retried(&world), "still the owner's");
+    assert_eq!(world.ticks(62, 70), []);
+    // Its claim fails, and may have landed: it's theirs all the same.
+    world.model = ModelHold::OneTry;
+    *world.store.fail_next.borrow_mut() = Some("landed");
+    assert_eq!(world.ticks(70, 71), []);
+    world.model = ModelHold::On;
+    assert_eq!(world.ticks(71, 75), []);
+    assert!(retried(&world), "still the owner's");
+    // Tried and ended, it's no longer one that waits: retried again, it
+    // starts.
+    world.model = ModelHold::OneTry;
+    assert_eq!(world.ticks(75, 76), [(75, String::from("sch-1"))]);
+    world.launcher.run(1).finish(Ok("done"));
+    world.model = ModelHold::On;
+    assert_eq!(world.ticks(76, 77), []);
+    schedule(&world.store, "sch-1", once, "2026-09-05T00:00:00Z");
+    if let Some(kept) = world.store.schedules.borrow_mut().get_mut("sch-1") {
+        kept.ledger.retried = true;
+    }
+    assert_eq!(world.ticks(77, 78), [(77, String::from("sch-1"))]);
+}
+
+/// A run refused once it had done something isn't put back, as it would do
+/// it again: it failed, and the owner is told.
+#[test]
+fn a_run_refused_after_it_did_something_failed() {
+    let mut world = World::new();
+    let daily = cron("0 9 * * *", "UTC");
+    schedule(&world.store, "sch-1", daily, "2026-09-05T00:00:00Z");
+    assert_eq!(world.ticks(60, 61).len(), 1);
+    world.launcher.run(0).refuse(true);
+    let report = world.tick(&minute(61));
+    assert_eq!((report.put_back.len(), report.parked.len()), (0, 1));
+    assert_eq!(world.delivery.failures.borrow().len(), 1);
+    assert_eq!(
+        world.next_due("sch-1").as_deref(),
+        Some("2026-09-06T09:00:00Z")
+    );
+}
+
+/// What starts on an event waits for the model too, whichever hooks were on
+/// it, then starts once. One try starts one hook, and one refused is kept
+/// for that hook alone.
+#[test]
+fn a_hook_waits_for_the_model() {
+    let mut world = World::new();
+    let local = || HookSource::ChannelMessage {
+        channel: String::from("local"),
+    };
+    world.hook("hook-a", local(), vec![send("local")]);
+    world.hook("hook-b", local(), vec![send("local")]);
+    world.model = ModelHold::On;
+    let report = world.tick_with(&minute(0), &[local()]);
+    assert_eq!(report.model_waits, ["hook-a", "hook-b"]);
+    assert_eq!(world.ticks(1, 5), []);
+    world.model = ModelHold::OneTry;
+    let report = world.tick(&minute(5));
+    assert_eq!(report.tried.as_deref(), Some("hook-a"));
+    assert_eq!(report.launched, [(String::from("hook-a"), false)]);
+    assert_eq!(report.model_waits, ["hook-b"]);
+    // Between ticks none is tried: that's the tick's to give, which sees the
+    // schedules that wait too.
+    world.launcher.run(0).refuse(false);
+    let report = world.gather(&minute(6));
+    assert_eq!((report.tried, report.launched), (None, Vec::new()));
+    assert_eq!(report.put_back, ["hook-a"]);
+    assert_eq!(report.model_waits, ["hook-a", "hook-b"]);
+    assert_eq!(*world.delivery.failures.borrow(), []);
+    world.model = ModelHold::Off;
+    let started: Vec<String> = world.ticks(7, 9).into_iter().map(|(_, id)| id).collect();
+    assert_eq!(started, ["hook-a", "hook-b"]);
+}
+
+/// A claim that may have landed as the key was refused is taken back, not
+/// started: it's due as it was, and waits.
+#[test]
+fn a_landed_claim_is_taken_back_while_the_model_cannot_be_called() {
+    let mut world = World::new();
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "sch-1", once, "2026-09-05T00:00:00Z");
+    *world.store.fail_next.borrow_mut() = Some("landed");
+    assert_eq!(world.ticks(60, 61), []);
+    assert!(world.dispatcher.unsettled());
+    world.model = ModelHold::On;
+    assert_eq!(world.ticks(61, 64), []);
+    assert!(!world.dispatcher.unsettled());
+    assert_eq!(
+        world.next_due("sch-1").as_deref(),
+        Some("2026-09-05T09:00:00Z")
+    );
+    world.model = ModelHold::Off;
+    assert_eq!(world.ticks(64, 66), [(64, String::from("sch-1"))]);
 }

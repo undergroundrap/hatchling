@@ -282,6 +282,8 @@ const SYSCALL_TABLE: &[(&str, u32)] = &[
     ("dup3", 292),
     ("openat2", 437),
     ("sendfile", 40),
+    ("setfsuid", 122),
+    ("setfsgid", 123),
     ("capget", 125),
     ("rt_sigsuspend", 130),
     ("sync", 162),
@@ -689,7 +691,7 @@ const ROOM_TOOL_CALLS: [&str; 21] = [
 /// having. A call belongs here only when a program was seen making it and
 /// seen handling the answer.
 #[cfg(target_arch = "x86_64")]
-const ROOM_UNGRANTED: [(&str, u32); 9] = [
+const ROOM_UNGRANTED: [(&str, u32); 11] = [
     // Sets an extended attribute on a file already open, and no call
     // that sets one is allowed. `install` asks it of each file it copies.
     // Told the file system doesn't support it, as one with no extended
@@ -721,6 +723,14 @@ const ROOM_UNGRANTED: [(&str, u32); 9] = [
     // pipe, says it was refused, and goes on with one that has no name.
     // `mkfifo` says it isn't permitted.
     ("mknodat", EPERM),
+    // Has the kernel check files as another user or group, and no call
+    // that changes who a process is is allowed. The terminal library asks
+    // for its own, before and after it reads a terminal's description, to
+    // set aside a privilege it doesn't have here. It takes no notice of
+    // the answer. (`pytest` and all else that loads Python's `readline`,
+    // `tput`.)
+    ("setfsuid", EPERM),
+    ("setfsgid", EPERM),
     // `io_uring` asks the kernel for work through a queue this filter
     // can't see into, so there is none in the Room. Node asks as it
     // starts and goes on without.
@@ -1882,6 +1892,8 @@ mod tests {
             dup3 => SYS_dup3,
             openat2 => SYS_openat2,
             sendfile => SYS_sendfile,
+            setfsuid => SYS_setfsuid,
+            setfsgid => SYS_setfsgid,
             capget => SYS_capget,
             rt_sigsuspend => SYS_rt_sigsuspend,
             sync => SYS_sync,
@@ -2690,6 +2702,8 @@ mod tests {
                 ("linkat", 1),
                 ("sync", 38),
                 ("mknodat", 1),
+                ("setfsuid", 1),
+                ("setfsgid", 1),
                 ("io_uring_setup", 38)
             ]
         );
@@ -2724,6 +2738,8 @@ mod tests {
             ("linkat", libc::SYS_linkat),
             ("sync", libc::SYS_sync),
             ("mknodat", libc::SYS_mknodat),
+            ("setfsuid", libc::SYS_setfsuid),
+            ("setfsgid", libc::SYS_setfsgid),
             ("io_uring_setup", libc::SYS_io_uring_setup),
         ];
         assert_eq!(numbers.len(), ROOM_TOOL_CALLS.len() + ROOM_UNGRANTED.len());

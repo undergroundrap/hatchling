@@ -607,9 +607,12 @@ impl Cell<Ready> {
         // other run asks: the broker would give it nothing.
         // A chat's answer is held once when it says it kept something about
         // the owner that no memory call did (#811), once when the run changed
-        // a file and the owner set conditions (#1328), and once when a script
-        // was changed and not run since (#917). Another run's task holds
-        // words that aren't the owner's, and it has no computer.
+        // a file and the owner set conditions (#1328), once when a script was
+        // changed and not run since (#917), and once for each of the two kinds
+        // of code its computer can't run (#1452). With the two for a program
+        // still going that's seven at most, and one note has all it can.
+        // Another run's task holds words that aren't the owner's, and it has
+        // no computer.
         let asking = if self.config().run_chat {
             asking
                 .with_system_note(crate::chat::NOTE)
@@ -621,6 +624,8 @@ impl Cell<Ready> {
                 // Again after the conditions: what was changed to meet one
                 // may be unrun too.
                 .with_last_look(Box::new(|_| running.unrun.note()))
+                .with_last_look(Box::new(|_| running.unrun.code_note()))
+                .with_last_look(Box::new(|_| running.unrun.code_note()))
                 .with_answer_check(Box::new(|answer| {
                     crate::memory_claims::note(
                         answer,
@@ -1190,10 +1195,23 @@ mod tests {
         more: &str,
         calls: &[(&str, serde_json::Value)],
     ) -> (String, Option<String>) {
+        run_continuing(Vec::new(), answers, chat, request, more, calls)
+    }
+
+    /// [`run_calling`], for a run that continues those `records` are of.
+    fn run_continuing(
+        records: Vec<hatchling_core::run_record::RunRecord>,
+        answers: usize,
+        chat: bool,
+        request: &str,
+        more: &str,
+        calls: &[(&str, serde_json::Value)],
+    ) -> (String, Option<String>) {
         use hatchling_loop::{FakeModel, Message, ModelAction};
         let (broker, agent) = UnixStream::pair().unwrap();
         let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
         config.run_chat = chat;
+        config.run_records = records;
         config.run_history = vec![hatchling_core::conversation::ChatExchange {
             user: String::from("Never drop a row."),
             assistant: String::from("I ran out of time."),
@@ -1329,6 +1347,62 @@ mod tests {
         let (answer, note) = told(true, "Keep the names.", &calls);
         assert_eq!(answer, "Done.");
         assert!(note.unwrap().contains("You changed b.sh, "));
+    }
+
+    /// #1452, end to end: a chat is told of code its computer can't run by
+    /// holds of their own, one for each kind, and a script it then doesn't
+    /// run is told of all the same.
+    #[test]
+    fn code_that_cant_be_run_here_uses_up_no_other_hold() {
+        let write = |path: &str| ("write", serde_json::json!({ "path": path, "text": "x" }));
+        let say = || ("say", serde_json::Value::Null);
+        let rust = "changed Rust code. Your computer";
+        let tsx = "changed TSX code. TSX syntax";
+        for (calls, words) in [
+            (vec![write("a.rs")], rust),
+            (vec![write("a.rs"), say(), write("a.py")], "changed a.py, "),
+            (vec![write("a.py"), say(), write("a.rs")], rust),
+            (vec![write("a.rs"), say(), write("a.tsx")], tsx),
+            (
+                vec![write("a.tsx"), say(), write("a.rs"), say(), write("a.py")],
+                "changed a.py, ",
+            ),
+        ] {
+            let (answer, note) = run_calling(2, true, "Make it fast.", "", &calls);
+            assert!(answer == "Done.", "each is held for, and then it's taken");
+            assert!(
+                note.is_some_and(|note| note.contains(words)),
+                "the last one is told of"
+            );
+        }
+        let calls = [write("a.rs"), say(), write("b.rs")];
+        let (answer, note) = run_calling(2, true, "Make it fast.", "", &calls);
+        assert!(
+            answer == "Done, but for one case." && note.is_none(),
+            "it's held for once"
+        );
+        let (answer, _) = run_calling(2, false, "Make it fast.", "", &[write("a.rs")]);
+        assert!(answer == "Done, but for one case.", "no chat's isn't held");
+    }
+
+    /// #1452: what an earlier run changed holds no answer: the owner was told
+    /// of it, or its words stand before their message.
+    #[test]
+    fn code_an_earlier_run_changed_holds_no_answer() {
+        use hatchling_core::run_record::{Effect, RunRecord};
+        let mut record = RunRecord::new("run-1");
+        let wrote = Effect::RoomWrote {
+            path: String::from("/w/a.rs"),
+            bytes: 1,
+            replaced: false,
+        };
+        record.note(1, wrote);
+        let (answer, note) = run_continuing(vec![record], 2, true, "Keep going.", "", &[]);
+        assert!(
+            answer == "Done, but for one case.",
+            "the first answer is given"
+        );
+        assert!(note.is_none(), "with nothing asked of it");
     }
 
     /// A chat run asks its broker, before each of its model's turns, for

@@ -41,6 +41,11 @@ enum Out {
     NeverStarts,
     /// Its caller hangs up as it starts, and it runs all the same.
     StartsAsItGoes,
+    /// It's over by itself, so, having printed this, and its caller hung up
+    /// before it was told.
+    EndsUntold(Ended, &'static [u8]),
+    /// It's asked to stop as it ends, so, having printed this.
+    EndsAsked(Ended, &'static [u8]),
 }
 
 /// A stand-in for the agent's computer: it says how each script comes out,
@@ -54,6 +59,8 @@ struct Computer {
     wrote: Mutex<BTreeMap<(String, bool), Vec<u8>>>,
     /// The jobs it has started.
     known: Mutex<Vec<String>>,
+    /// How the job ended that was over by itself.
+    over: Mutex<Option<RoomJobState>>,
     /// Whose run a pause, or a removal, ends as its output is fetched.
     ends: Mutex<Option<(HeldHit, bool)>>,
 }
@@ -67,6 +74,7 @@ impl Computer {
             stopped: Mutex::new(Vec::new()),
             wrote: Mutex::new(BTreeMap::new()),
             known: Mutex::new(Vec::new()),
+            over: Mutex::new(None),
             ends: Mutex::new(None),
         }
     }
@@ -169,6 +177,18 @@ impl Alone for Computer {
                 gone(caller);
                 self.ended(job, how, None, (out, b""))
             }
+            Out::EndsAsked(how, out) => {
+                self.start(job);
+                gone(caller);
+                self.ended(job, how, Some(RoomJobStopped::Asked), (out, b""))
+            }
+            Out::EndsUntold(how, out) => {
+                let over = self.ended(job, how, None, (out, b""));
+                *self.over.lock().unwrap() = Some(over);
+                gone(caller);
+                self.start(job);
+                return Err(String::from("its caller hung up"));
+            }
             Out::NeverStarts => {
                 gone(caller);
                 return Err(String::from("its caller hung up"));
@@ -193,18 +213,19 @@ impl Alone for Computer {
         if !self.known.lock().unwrap().contains(&job.to_string()) {
             return Err(String::from(NO_JOB));
         }
-        let asked = Some(RoomJobStopped::Asked);
+        let over = self.over.lock().unwrap().clone();
+        let state = over.unwrap_or_else(|| RoomJobState::Ended {
+            how: Ended::Signaled(9),
+            stopped: Some(RoomJobStopped::Asked),
+            ran_ms: 1,
+            stdout: kept(b""),
+            stderr: kept(b""),
+        });
         Ok(RoomJobAnswer {
             started: false,
             job: RoomJob {
                 job: job.clone(),
-                state: RoomJobState::Ended {
-                    how: Ended::Signaled(9),
-                    stopped: asked,
-                    ran_ms: 1,
-                    stdout: kept(b""),
-                    stderr: kept(b""),
-                },
+                state,
             },
         })
     }
@@ -532,6 +553,42 @@ fn what_a_script_printed_is_in_no_later_runs_input() {
     assert!(given.earlier.is_empty(), "it's in what was said before");
     assert!(kept.records().unwrap().is_empty(), "it's in a run's record");
     assert!(kept.described().unwrap().is_empty(), "it's in a summary");
+}
+
+/// A script calls no model, so its run has nothing to do with a key that the
+/// model's provider refuses: it runs all the same, isn't the one try that's
+/// due, neither lets the key go nor notes it anew, and its owner isn't told
+/// of a key, however it ended (#1444).
+#[test]
+fn a_scripts_run_has_no_part_in_a_refused_key() {
+    use crate::model_hold::{Connection, Why, hold, hold_schedules, turned_away};
+    use hatchling_scheduler::ModelHold;
+    let mut world = World::new("refused-key");
+    let of = &mut world.config.scheduler;
+    of.model_endpoint = Some(String::from("https://script.refused.test/v1"));
+    of.model_name = Some(String::from("m"));
+    let server = Connection::of("https://script.refused.test/v1", "m").unwrap();
+    let first = world.stored().next_due;
+    turned_away(&server, Why::Key, first - 60, first - 60);
+    // An hour is over at the second of them, so a try is due from then on.
+    let outs = [DRY, FAILS, Out::Lost, Out::Refused(NO_COPY_FULL)];
+    for (hour, out) in (0_i64..).zip(outs) {
+        let due = first + hour * 3_600;
+        let computer = Computer::with(&[out]);
+        let after = world.due(&computer, &Agents::default(), due);
+        assert_eq!(computer.scripts().len(), 1, "{hour}: it waits for the key");
+        let of_a_key = |post: &String| post.contains("key") || post.contains("model");
+        assert!(!after.posts.is_empty(), "{hour}: it isn't told");
+        assert!(!after.posts.iter().any(of_a_key), "{hour}: it says why");
+        let noted = if hour == 0 {
+            ModelHold::On
+        } else {
+            ModelHold::OneTry
+        };
+        let of = &world.config.scheduler;
+        assert_eq!(hold(of, at(due + 2)), noted, "{hour}: noted otherwise");
+        assert_eq!(hold_schedules(of, at(due + 2)), noted, "{hour}");
+    }
 }
 
 /// One that ends well and prints nothing says nothing.
@@ -937,6 +994,40 @@ fn a_pause_after_a_script_ended_loses_nothing_it_printed() {
     }
 }
 
+/// One that was over by itself as the pause came is told as it ended, with
+/// what it printed: when only the asking for its stop says so, when it
+/// exited before the stop reached it, and when it died by a signal of its
+/// own. Stopped by the pause, it's the pause's.
+#[test]
+fn a_script_that_ended_by_itself_is_never_told_as_cut_off() {
+    let (well, badly, crashed) = (Ended::Exited(0), Ended::Exited(3), Ended::Signaled(11));
+    let exited = ScriptEnd::Exited { code: 3 };
+    let signaled = ScriptEnd::Signaled { signal: 11 };
+    for (name, out, end) in [
+        (
+            "untold-well",
+            Out::EndsUntold(well, b"dry\n"),
+            ScriptEnd::Done,
+        ),
+        ("untold-badly", Out::EndsUntold(badly, b"dry\n"), exited),
+        ("untold-crash", Out::EndsUntold(crashed, b"dry\n"), signaled),
+        ("crash", Out::EndsFirst(crashed, b"dry\n"), signaled),
+        ("as-asked", Out::EndsAsked(well, b"dry\n"), ScriptEnd::Done),
+    ] {
+        let world = World::new(&format!("by-itself-{name}"));
+        let computer = Computer::with(&[out]);
+        let said = paused_once_asked(&world, &computer).unwrap_or_default();
+        assert!(said.contains("dry"), "{name}: what it printed is lost");
+        assert_eq!(world.kept().0.map(|ran| ran.end), Some(end), "{name}");
+        assert_eq!(computer.scripts().len(), 1, "{name}: it ran again");
+    }
+    let world = World::new("by-the-pause");
+    let computer = Computer::with(&[Out::EndsAsked(Ended::Signaled(9), b"dry\n")]);
+    let ended = paused_once_asked(&world, &computer);
+    assert_eq!(ended, Err(String::from(PAUSED)));
+    assert_eq!(world.kept(), (None, 0), "it's kept as a failure");
+}
+
 /// The owner's pause reaches a script's run as it does any other, and the
 /// run says that's how it ended, or that it kept it from starting.
 #[test]
@@ -1100,7 +1191,7 @@ fn a_claimed_scripts_time_cannot_change() {
     let stored = world.stored();
     let plan = |when: &ScheduleSpec| hatchling_core::ui::SchedulePlan {
         when: when.clone(),
-        task: stored.task.clone(),
+        task: stored.called().to_owned(),
         channel: stored.channel.clone(),
     };
     let (was, to) = (plan(&stored.when), plan(&once()));

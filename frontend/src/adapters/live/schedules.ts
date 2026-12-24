@@ -488,13 +488,19 @@ export class LiveSchedules implements AttentionPort {
         const source = hook?.source;
         return source?.source === 'schedule-run-finished' && !this.#unread.schedules && !this.#summaries.some(summary => summary.id === source.schedule_id);
     }
+    /** When `summary` runs after "Run again" has run it: at its times, or at its one time while that's ahead. */
+    #thenAgain(summary: ScheduleSummary): string {
+        if (summary.when.every !== 'once')
+            return ', and then at its times';
+        return summary.next_due * 1000 > (this.#client.time() ?? Date.now()) ? ', and then at its time' : '';
+    }
     /** What can't be read, then runs held for the owner, cut short by a stop or stopped for a secret, then what's on hold that starts on an event, then results kept: each with what the owner can do. */
     items(): readonly AttentionItem[] {
         const title = (scheduleId: string): string => this.#jobs.find(job => job.id === scheduleId)?.title ?? 'Scheduled work';
         const held = this.#summaries.flatMap(summary => summary.held
             ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${takenOut(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
             : summary.script?.stopped === true
-                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `${stoppedDetail(summary.script.failures ?? 0)} Run again runs it now${summary.when.every === 'once' ? '' : ', and then at its times'}.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
+                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `${stoppedDetail(summary.script.failures ?? 0)} Run again runs it now${this.#thenAgain(summary)}.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
                 : []);
         const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title, this.#unlisted(hook)), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));

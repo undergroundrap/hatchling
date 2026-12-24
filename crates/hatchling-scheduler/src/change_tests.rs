@@ -83,7 +83,7 @@ fn hourly() -> Schedule {
 fn plan(schedule: &Schedule) -> SchedulePlan {
     SchedulePlan {
         when: schedule.when.clone(),
-        task: schedule.task.clone(),
+        task: schedule.called().to_owned(),
         channel: schedule.channel.clone(),
     }
 }
@@ -530,6 +530,7 @@ fn a_stopped_script_is_owed_no_run() {
     for (name, failures, restored) in [("failed", 3, false), ("restored", 0, true)] {
         let mut stored = hourly();
         stored.script = Some(ScheduledScript {
+            name: String::from("Rain check"),
             failures,
             restored,
             ..ScheduledScript::default()
@@ -544,7 +545,10 @@ fn a_stopped_script_is_owed_no_run() {
     }
     // One that isn't stopped still has its run.
     let mut stored = hourly();
-    stored.script = Some(ScheduledScript::default());
+    stored.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
+        ..ScheduledScript::default()
+    });
     let to = |to: &mut SchedulePlan| to.when = cron("30 * * * *");
     let (_, owed) = edited(&stored, Pause::Off, HOUR + 60, to).unwrap().unwrap();
     assert!(owed, "a run that's due is forgotten");
@@ -556,6 +560,7 @@ fn a_stopped_script_is_owed_no_run() {
 fn a_scripts_schedule_keeps_its_place() {
     let mut stored = hourly();
     stored.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
         path: String::from("/workspace/rain.py"),
         sha256: String::from("abc"),
         bytes: 3,
@@ -569,6 +574,46 @@ fn a_scripts_schedule_keeps_its_place() {
     assert_eq!(moved, no, "what it prints would go elsewhere");
     let renamed = edited(&stored, Pause::Off, NOW, |to| to.task = String::from("x"));
     let (changed, _) = renamed.unwrap().unwrap();
-    assert_eq!(changed.task, "x");
-    assert_eq!(changed.script, stored.script, "it runs something else");
+    assert_eq!(changed.called(), "x");
+    // The name is its record's own: what stands for a task there, which an
+    // older broker would give an agent, has no word of it.
+    assert_eq!(changed.task, stored.task, "the task has its name");
+    let script = |schedule: &Schedule| ScheduledScript {
+        name: String::new(),
+        ..schedule.script.clone().unwrap()
+    };
+    assert_eq!(script(&changed), script(&stored), "it runs something else");
+}
+
+/// What the owner's app shows a script by is its name, so that's what a
+/// change is made from: one made from the task its record has is stale.
+#[test]
+fn a_change_of_a_script_goes_by_its_name() {
+    let mut stored = hourly();
+    stored.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
+        ..ScheduledScript::default()
+    });
+    let from = |words: &str| {
+        let was = SchedulePlan {
+            when: stored.when.clone(),
+            task: words.to_owned(),
+            channel: stored.channel.clone(),
+        };
+        let to = SchedulePlan {
+            when: cron("30 * * * *"),
+            ..was.clone()
+        };
+        let now = Now {
+            held: &held(),
+            pages: &[],
+            paused: Pause::Off,
+            at: at(NOW),
+        };
+        change(&stored, &was, &to, now)
+    };
+    let (changed, _) = from("Rain check").unwrap().unwrap();
+    assert_eq!(changed.when, cron("30 * * * *"));
+    assert_eq!(changed.called(), "Rain check");
+    assert!(from(&stored.task).is_err(), "it's known by its task");
 }

@@ -121,6 +121,45 @@ fn an_approved_script_is_kept_sealed_and_whole() {
     );
 }
 
+/// What the record has as a task is one sentence of the broker's, whatever
+/// the agent called the script: that's all an older broker, which knows no
+/// scripts, would give an agent. The name is with the script. Changed by the
+/// owner, it's still so, and the list says the new one.
+#[test]
+fn a_scripts_name_is_never_in_its_record_as_a_task() {
+    let world = World::new("name");
+    let id = world.make();
+    let in_the_record = || {
+        let vault = world.store().vault().unwrap();
+        let record: serde_json::Value = read_json(&vault, &entry_name(&id)).unwrap().unwrap();
+        let words = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        let name = record.get("script").and_then(|script| script.get("name"));
+        (record.get("task").and_then(words), name.and_then(words))
+    };
+    let task = Some(String::from(TASK));
+    let named = Some(String::from("Rain check"));
+    assert_eq!(in_the_record(), (task.clone(), named), "as approved");
+    let stored = world.stored();
+    let plan = |words: &str| hatchling_core::ui::SchedulePlan {
+        when: stored.when.clone(),
+        task: words.to_owned(),
+        channel: stored.channel.clone(),
+    };
+    let (was, to) = (plan("Rain check"), plan("Umbrella"));
+    let (config, key) = (&world.config, &world.key);
+    let changed = crate::schedule_ops::change_schedule(config, key, &id, &was, &to, at(NOW));
+    let done = hatchling_core::ui::ScheduleChange::Changed { owed: false };
+    assert_eq!(changed, done);
+    let named = Some(String::from("Umbrella"));
+    assert_eq!(in_the_record(), (task, named), "as its owner changed it");
+    let list = hatchling_core::ScheduleOp::List { after: None };
+    let ScheduleResult::Listed { schedules, .. } = world.ask(&list, Creator::Owner) else {
+        unreachable!("no list")
+    };
+    let shown = schedules.first().and_then(|shown| shown.task.as_deref());
+    assert_eq!(shown, Some("Umbrella"), "the list says another");
+}
+
 /// A copy that was changed, or is gone, is never handed on, and the owner is
 /// told so when they look.
 #[test]
@@ -266,7 +305,9 @@ fn a_restored_script_is_stopped_until_its_owner_starts_it() {
     let ScheduleResult::Listed { schedules, .. } = world.ask(&list, Creator::Owner) else {
         unreachable!("no list")
     };
-    let shown = schedules.first().unwrap().script.clone().unwrap();
+    let shown = schedules.first().unwrap();
+    assert_eq!(shown.task.as_deref(), Some("Rain check"), "it has no name");
+    let shown = shown.script.clone().unwrap();
     assert_eq!((shown.failures, shown.stopped), (0, true));
     let retry = hatchling_core::ScheduleOp::Retry { id };
     assert_eq!(world.ask(&retry, Creator::Owner), ScheduleResult::Retried);

@@ -293,6 +293,10 @@ fn a_path_the_owner_cannot_be_shown_is_not_asked() {
         ("a step back", "jobs/../rain.py"),
         ("an empty step", "/workspace//rain.py"),
         ("an empty step at the end", "rain.py/"),
+        // Another file, that looks like one that may be there already.
+        ("a letter of another alphabet", "r\u{430}in.py"),
+        ("a folder with one", "/workspace/j\u{43e}bs/rain.py"),
+        ("a dotless i", "ra\u{131}n.py"),
     ] {
         let asked = propose_at(
             (&world.config, &world.key),
@@ -307,6 +311,37 @@ fn a_path_the_owner_cannot_be_shown_is_not_asked() {
     }
     assert!(good.asked.borrow().is_empty(), "its file was taken");
     assert!(world.cards().is_empty(), "the owner was asked");
+}
+
+/// A path all in another alphabet is somebody's language, so it's asked
+/// about, and the card says in the broker's words that it isn't plain. One
+/// that's plain, or East Asian text, has no such line.
+#[test]
+fn the_card_says_when_a_path_has_letters_to_look_at() {
+    for (name, path, says) in [
+        ("letters", "\u{441}\u{43e}\u{440}\u{443}.py", true),
+        ("accents", "th\u{1edd}i.py", true),
+        ("plain", "rain.py", false),
+        ("east-asian", "\u{5929}\u{6c17}.py", false),
+    ] {
+        let world = World::new(&format!("path-{name}"));
+        let asked = propose_at(
+            (&world.config, &world.key),
+            "task-1",
+            ("daily", "07:30"),
+            ("Rain", path),
+            None,
+            Some(&Computer::with(SCRIPT)),
+            (noon(), "UTC"),
+        );
+        assert!(matches!(asked, ScheduleResult::Proposed { .. }), "{name}");
+        let cards = world.cards();
+        let of_the_path = |field: &&ConfirmationField| field.label == "Letters in its path";
+        let said = cards.first().unwrap().fields.iter().find(of_the_path);
+        assert_eq!(said.is_some(), says, "{name}");
+        let ours = said.is_none_or(|field| field.source == FieldSource::Broker);
+        assert!(ours, "{name}: the agent says so");
+    }
 }
 
 /// The longest script there may be is on the card to its last byte.
@@ -507,7 +542,7 @@ fn a_yes_keeps_the_copy_that_was_on_the_card() {
     let told = crate::approval_board::run_next(&brokers, &key, &skills, None, Duration::ZERO);
     let store = SealedScheduleStore::new(&brokers.scheduler.root, &key);
     let made = store.load().unwrap().into_iter().next().unwrap();
-    assert_eq!(made.task, "Rain check");
+    assert_eq!(made.called(), "Rain check");
     assert!(told.unwrap().contains("Rain check"), "the owner isn't told");
     let read = crate::schedule_ops::script::read(&brokers, &key, &made.id);
     assert!(

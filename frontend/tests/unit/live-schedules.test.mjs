@@ -698,11 +698,16 @@ test('a script that came back from a backup says so, not that it failed (WO-079)
         assert.deepEqual(item.actions, ['retry']);
         assert.equal(schedules.script('sch-9'), undefined);
     }
-    // One that was to run once has no other times.
-    const { client, schedules } = surface([listed([scripted({ stopped: true }, { when: { every: 'once', at: '2026-10-01T09:00', tz: 'UTC' } })]), kept([]), heldHooks()]);
-    client.open();
-    await flush();
-    assert.match(schedules.items()[0].detail, /remove it\. Run again runs it now\.$/u);
+    // One that was to run once has no other times: but its own, while that's ahead, on the broker's clock when it's known.
+    const once = { when: { every: 'once', at: '2026-10-01T09:00', tz: 'UTC' } };
+    const [past, ahead] = [Math.floor(Date.now() / 1000) - 60, Math.floor(Date.now() / 1000) + 3600];
+    for (const [next_due, known, says] of [[past, null, /runs it now\.$/u], [ahead, null, /runs it now, and then at its time\.$/u], [ahead, (ahead + 1) * 1000, /runs it now\.$/u], [past, (past - 1) * 1000, /runs it now, and then at its time\.$/u]]) {
+        const { client, schedules } = surface([listed([scripted({ stopped: true }, { ...once, next_due })]), kept([]), heldHooks()]);
+        client.known = known;
+        client.open();
+        await flush();
+        assert.match(schedules.items()[0].detail, says);
+    }
 });
 test('a schedule’s script is read back as approved, and every other answer says why not (WO-079)', async () => {
     const answer = outcome => ({ kind: 'answered', result: { result: 'schedule_script', outcome } });

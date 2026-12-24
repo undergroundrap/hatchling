@@ -17,9 +17,12 @@
 //! Which letters look like which isn't listed here: a list of them always
 //! misses some. Every letter counts that isn't a plain one, one of Western
 //! and Central Europe's, or Chinese, Japanese or Korean ([`look_alike`]).
-//! A word all in such letters is somebody's language, so it's allowed. The
-//! card says on which lines there are any ([`ProposedScript::look_alikes`]),
-//! and the app marks each one.
+//! A word all in such letters is somebody's language, so it's allowed, and
+//! so is one whose only such letters are plain ones with an accent anyone
+//! sees ([`accented`]). The card says on which lines there are any
+//! ([`ProposedScript::look_alikes`]), and the app marks each one. An East
+//! Asian letter is marked where it shares a word with plain ones ([`marked`]):
+//! a `ー` or a `ニ` there passes for a sign.
 
 use hatchling_artifact::request::sha256_hex;
 use hatchling_sys::room_skills::APPROVED_BYTES;
@@ -96,12 +99,18 @@ impl ProposedScript {
         self.text.lines().count()
     }
 
-    /// The lines that have a letter which may be taken for a plain one, by
-    /// their numbers on the card.
+    /// The lines that have a letter which may be taken for a plain one
+    /// ([`marked`]), by their numbers on the card.
     #[must_use]
     pub fn look_alikes(&self) -> Vec<usize> {
-        let of = |(line, number): (&str, usize)| line.chars().any(look_alike).then_some(number);
+        let of = |(line, number): (&str, usize)| words(line).any(marked).then_some(number);
         self.text.split('\n').zip(1..).filter_map(of).collect()
+    }
+
+    /// Whether the path of its file has such a letter.
+    #[must_use]
+    pub fn path_looks_alike(&self) -> bool {
+        words(&self.path).any(marked)
     }
 }
 
@@ -245,10 +254,40 @@ const fn east_asian(c: char) -> bool {
     )
 }
 
-/// Whether `line` has a word with plain letters and look-alikes in it.
-fn two_alphabets(line: &str) -> bool {
-    line.split(|c: char| !(c.is_alphanumeric() || c == '_' || look_alike(c)))
-        .any(|word| word.contains(look_alike) && word.contains(|c: char| c.is_ascii_alphabetic()))
+/// Whether `c` is a plain letter with an accent that anyone sees: `ơ` and
+/// `ư`, Romanian's `ș` and `ț`, and the rest of Vietnamese's. They're marked
+/// like the others, and may be in a word with plain letters.
+const fn accented(c: char) -> bool {
+    matches!(
+        c,
+        '\u{1A0}'..='\u{1A1}'
+            | '\u{1AF}'..='\u{1B0}'
+            | '\u{218}'..='\u{21B}'
+            | '\u{1EA0}'..='\u{1EF9}'
+    )
+}
+
+/// The words of `line`: what's between the characters that are no part of
+/// one.
+fn words(line: &str) -> impl Iterator<Item = &str> {
+    let apart = |c: char| !(c.is_alphanumeric() || c == '_' || look_alike(c) || east_asian(c));
+    line.split(apart).filter(|word| !word.is_empty())
+}
+
+/// Whether `word` has a letter that the app marks: a [`look_alike`], or an
+/// East Asian one beside plain letters or digits.
+fn marked(word: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric();
+    word.contains(look_alike) || (word.contains(east_asian) && word.contains(plain))
+}
+
+/// Whether `line` has a word with plain letters and look-alikes in it, but
+/// for those that are plain ones with an accent ([`accented`]).
+pub(crate) fn two_alphabets(line: &str) -> bool {
+    words(line).any(|word| {
+        word.contains(|c| look_alike(c) && !accented(c))
+            && word.contains(|c: char| c.is_ascii_alphabetic())
+    })
 }
 
 /// Whether `line`, a script's first or second, names an encoding to Python
@@ -414,12 +453,66 @@ mod tests {
             assert!(refused.contains("line 2 has"), "{name}");
             assert!(refused.contains(why), "{name}");
         }
-        let words = "print('\u{fc}ber 20\u{2103}, \u{2116} 5')\nx = '\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}'\nprint('Python\u{5b9f}\u{884c}\u{ff01}')\n";
+        let words = "print('\u{fc}ber 20\u{2103}, \u{2116} 5')\nx = '\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}'\nprint('\u{5b9f}\u{884c}\u{ff01}')\n";
         assert_eq!(read(words).unwrap().look_alikes(), [2]);
         assert!(read("print(1)\n").unwrap().look_alikes().is_empty());
         // Letters that run right to left are among them.
         let copied = read("a = 1\ncopy('\u{5d0}', '\u{5d1}')\nprint('\u{633}')\n").unwrap();
         assert_eq!(copied.look_alikes(), [2, 3]);
+    }
+
+    /// A plain letter with an accent anyone sees may be in a word with plain
+    /// ones, as Vietnamese and Romanian have it, and is one to look at all
+    /// the same. One that's no such letter still makes no card.
+    #[test]
+    fn a_letter_with_an_accent_anyone_sees_is_marked_and_not_refused() {
+        for letter in ('\u{1a0}'..='\u{1a1}')
+            .chain('\u{1af}'..='\u{1b0}')
+            .chain('\u{218}'..='\u{21b}')
+            .chain('\u{1ea0}'..='\u{1ef9}')
+        {
+            let script = read(&format!("print(1)\nprint('t{letter}m')\n"));
+            let at = u32::from(letter);
+            assert!(script.is_ok(), "U+{at:04X} is refused");
+            assert_eq!(script.unwrap().look_alikes(), [2], "U+{at:04X}");
+        }
+        for beside in [
+            '\u{131}', '\u{19f}', '\u{1b1}', '\u{217}', '\u{21c}', '\u{1e9f}', '\u{1efa}',
+        ] {
+            let at = u32::from(beside);
+            let script = read(&format!("t{beside}m = 1\n"));
+            assert!(script.is_err(), "U+{at:04X} passes for a plain one");
+        }
+        let both = read("t\u{1ea1}\u{43e}m = 1\n");
+        assert!(both.is_err(), "one hides another");
+    }
+
+    /// An East Asian letter in a word with plain letters or digits may pass
+    /// for a sign, so it's one to look at, and never refused. Among its own,
+    /// it isn't one.
+    #[test]
+    fn an_east_asian_letter_beside_plain_ones_is_one_to_look_at() {
+        for (name, line) in [
+            ("a long vowel's", "a\u{30fc}b = 1"),
+            ("a syllable's", "x\u{30cb}1 = 1"),
+            ("beside a digit", "print('2026\u{5e74}')"),
+            ("a word that goes on", "print('Python\u{5b9f}\u{884c}')"),
+            ("a raised dot", "a\u{30fb}b = 1"),
+            ("a sound mark", "a\u{3099} = 1"),
+            ("Korean", "a\u{1175} = 1"),
+        ] {
+            let script = read(&format!("print(1)\n{line}\n"));
+            assert!(script.is_ok(), "{name}: refused");
+            assert_eq!(script.unwrap().look_alikes(), [2], "{name}");
+        }
+        for apart in [
+            "print('\u{5b9f}\u{884c}')",
+            "x = '\u{30cb}\u{30e5}\u{30fc}\u{30b9}'",
+            "print('\u{5b9f}\u{884c} 1')",
+        ] {
+            let lines = read(apart).unwrap().look_alikes();
+            assert!(lines.is_empty(), "East Asian text by itself counts");
+        }
     }
 
     /// Every letter there is counts, but for those that the module says

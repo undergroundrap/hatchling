@@ -272,6 +272,38 @@ fn away_past_the_setting_hatchling_pauses_itself_once() {
     ));
 }
 
+/// The computer was off as the owner had been away for the setting's days:
+/// Hatchling pauses itself as it starts, and what came due since those days
+/// were over is missed, as if it had been on. What was due before still runs
+/// once they're back.
+#[test]
+fn a_pause_that_came_late_holds_what_came_due_since_it_was_to_begin() {
+    let scratch = scratch("late");
+    let config = &scratch.config;
+    let key = MasterKey::generate().unwrap();
+    set(config, AwayAfter::Days(3)).unwrap();
+    seen(config, &key, at(T0));
+    let store = crate::SealedScheduleStore::new(&config.root, &key);
+    for (id, day) in [("sch-before", 28), ("sch-after", 30)] {
+        let once = crate::pause_ops::tests::once(id, &format!("2026-11-{day}T12:00"), T0);
+        assert!(store.insert(&once).unwrap());
+    }
+    // Three days after the 26th is the 29th.
+    assert!(check(config, &key, at(T0 + 10 * DAY)));
+    let since = crate::pause_ops::pause_here(config, &key).unwrap().since;
+    assert_eq!(
+        since,
+        Some(u64::try_from(T0 + 10 * DAY).unwrap()),
+        "as it began"
+    );
+    let missed = crate::pause_ops::resume(config, &key, at(T0 + 12 * DAY)).unwrap();
+    let missed: Vec<&str> = missed
+        .iter()
+        .map(|fire| fire.schedule_id.as_str())
+        .collect();
+    assert_eq!(missed, ["sch-after"]);
+}
+
 /// When the owner was last there can't be read: counted from now, so
 /// Hatchling doesn't pause at once on a spoiled entry, nor stays unpaused
 /// for good.

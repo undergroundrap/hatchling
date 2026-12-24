@@ -1084,6 +1084,20 @@ impl Run for CellRun<'_> {
                 self.ending = Some(hatchling_scheduler::Ending::Exited(code));
                 captured(output)
             }
+            // Its owner isn't there to be told, and it isn't begun again
+            // until the key is taken (#1444). The broker saw the refusal
+            // itself: the agent's status isn't asked. One the pause stopped
+            // after that keeps its turn too, unless it had done something.
+            RunEnd::Exited { .. } | RunEnd::Paused
+                if self.pausable.is_some()
+                    && self.hit.key_refused()
+                    && !(matches!(end, RunEnd::Paused) && self.hit.acted()) =>
+            {
+                let acted = self.hit.acted();
+                tracing::warn!(run = %self.token, acted, "the run ended as its model's provider refused Hatchling's key");
+                self.ending = Some(hatchling_scheduler::Ending::KeyRefused { acted });
+                Err(String::from(crate::chat_run::KEY_REFUSED))
+            }
             RunEnd::Exited { code, errors, .. } => {
                 self.ending = Some(hatchling_scheduler::Ending::Exited(code));
                 if model_failed(code) {
@@ -1708,19 +1722,7 @@ pub fn dispatch_forever<'scope, 'env>(
         hub,
         crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env)),
     );
-    let mut dispatcher = Dispatcher::default();
-    // Fires an earlier broker left claimed or running are of unknown
-    // outcome now: each holds its schedule until the owner resolves or
-    // retries it, and none is run again on its own (WO-025). What couldn't
-    // be held is tried again before each tick. None runs until it's known
-    // which were left; after that, only those not held yet don't (#1293).
-    let mut left = left_held(None, config, key, |_| false);
-    // Hatchling's own background loops (WO-054), after the owner's
-    // schedules on each tick: the memory loop (WO-058). The clock also
-    // records the broker's uptime.
-    let mut background =
-        hatchling_scheduler::background::Clock::new(crate::background_ops::loops());
-    let mut held = crate::held_notice::HeldNotice::default();
+    let mut minutes = Minutes::starting(config, key);
     loop {
         // A run's end is taken as it ends, not at the next tick: a restart
         // between would hold its schedule for the owner (#1281).
@@ -1728,7 +1730,7 @@ pub fn dispatch_forever<'scope, 'env>(
             until_next_tick(Timestamp::now()),
             GATHER_EVERY,
             || match gather_once(
-                &mut dispatcher,
+                &mut minutes.dispatcher,
                 config,
                 key,
                 hub,
@@ -1743,20 +1745,63 @@ pub fn dispatch_forever<'scope, 'env>(
                 }
             },
         );
+        minutes.each(config, key, hub, &launcher, &memory, Timestamp::now());
+    }
+}
+
+/// What the broker keeps from one minute's look at what's due to the next.
+struct Minutes<R, B> {
+    dispatcher: Dispatcher<R>,
+    /// The fires an earlier broker left that aren't held yet.
+    left: Option<Vec<String>>,
+    /// Hatchling's own background loops (WO-054): the memory loop (WO-058).
+    /// The clock also records the broker's uptime.
+    background: hatchling_scheduler::background::Clock<B>,
+    held: crate::held_notice::HeldNotice,
+    refused: crate::model_hold::Notice,
+}
+
+impl<R: Run, B: hatchling_scheduler::background::Run> Minutes<R, B> {
+    /// As the broker starts. Fires an earlier one left claimed or running are
+    /// of unknown outcome now: each holds its schedule until the owner
+    /// resolves or retries it, and none is run again on its own (WO-025).
+    /// What couldn't be held is tried again before each tick. None runs until
+    /// it's known which were left; after that, only those not held yet don't
+    /// (#1293).
+    fn starting(config: &Config, key: &dyn OpensStores) -> Self {
+        Self {
+            dispatcher: Dispatcher::default(),
+            left: left_held(None, config, key, |_| false),
+            background: hatchling_scheduler::background::Clock::new(crate::background_ops::loops()),
+            held: crate::held_notice::HeldNotice::default(),
+            refused: crate::model_hold::Notice::default(),
+        }
+    }
+
+    /// The minute at `now`: the owner's schedules and hooks, what they're to
+    /// be told, then Hatchling's own loops.
+    fn each<L, M>(
+        &mut self,
+        config: &Config,
+        key: &dyn OpensStores,
+        hub: Option<&LocalHub>,
+        launcher: &L,
+        memory: &M,
+        now: Timestamp,
+    ) where
+        L: Launcher<Run = R>,
+        M: hatchling_scheduler::background::Launcher<Run = B>,
+    {
         // Past the owner's away setting, Hatchling pauses itself, once,
         // before the tick reads the pause (WO-070).
-        crate::away::check(&config.scheduler, key, Timestamp::now());
-        left = left_held(left, config, key, |id| dispatcher.runs(id));
-        let ticked = left.is_some().then(|| {
-            dispatch_once(
-                &mut dispatcher,
-                config,
-                key,
-                hub,
-                &launcher,
-                Timestamp::now(),
-            )
-        });
+        crate::away::check(&config.scheduler, key, now);
+        let Self {
+            dispatcher, left, ..
+        } = self;
+        *left = left_held(left.take(), config, key, |id| dispatcher.runs(id));
+        let ticked = left
+            .is_some()
+            .then(|| dispatch_once(dispatcher, config, key, hub, launcher, now));
         match ticked.transpose() {
             Ok(None) => {}
             Ok(Some(report)) => {
@@ -1767,23 +1812,25 @@ pub fn dispatch_forever<'scope, 'env>(
             Err(error) => tracing::error!(%error, "scheduler tick failed"),
         }
         // Paused or not, the owner hears of what waits for them (#1281).
-        held.look(
+        self.held.look(
             config,
             key,
-            not_held(left.as_deref(), dispatcher.unsettled()),
-            Timestamp::now(),
+            not_held(self.left.as_deref(), self.dispatcher.unsettled()),
+            now,
         );
         match crate::background_ops::tick_once(
-            &mut background,
+            &mut self.background,
             &config.scheduler,
             key,
             hub,
-            &memory,
-            Timestamp::now(),
+            memory,
+            now,
         ) {
             Ok(report) => tracing::debug!(?report, "background tick"),
             Err(error) => tracing::error!(%error, "background tick failed"),
         }
+        // Once a refusal, whatever waits for it (#1444).
+        self.refused.look(config, now);
     }
 }
 
@@ -1932,7 +1979,8 @@ fn hand_over_connection(handoff: &UnixStream, connection: Option<UnixStream>) ->
 }
 
 #[cfg(test)]
-mod tests {
+#[allow(clippy::redundant_pub_crate)] // a run to wait on, shared with the memory seat's tests
+pub(crate) mod tests {
     use hatchling_isolation::IsolationBackend as _;
 
     use super::*;
@@ -2936,6 +2984,19 @@ mod tests {
         }
     }
 
+    /// A cell's run that exited with `code`, having written `output`, for the
+    /// tests of what waits on one.
+    pub(crate) fn exited_run<'scope>(tag: &str, code: i32, output: &str) -> CellRun<'scope> {
+        let dir = helper_dir(tag);
+        let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+        run.unheld = Some(RunEnd::Exited {
+            code,
+            output: output.as_bytes().to_vec(),
+            errors: Vec::new(),
+        });
+        run
+    }
+
     /// A helper started under the backend's supervision, polled
     /// to its end: `/bin/sh agent-run {}` finds no script called
     /// `agent-run` and exits non-zero. The end is taken once, and the run's
@@ -3260,6 +3321,165 @@ mod tests {
         assert!(
             run.egress_cut.is_cut(),
             "a model call in flight would be waited for"
+        );
+    }
+
+    /// A run nobody waits for whose key was refused ends as that, whatever
+    /// its agent exited with, and says whether it had acted (#1444). A chat's
+    /// ends as its agent says; and an agent that says so with no refusal the
+    /// broker saw is a run that failed.
+    #[test]
+    fn a_run_whose_key_was_refused_ends_as_that() {
+        use hatchling_scheduler::Ending;
+        let root = std::env::temp_dir().join("hatchling-key-refused");
+        let says = i32::from(hatchling_core::run_failure::RunFailure::KeyRefused.code());
+        let ended = |name: &str, code: i32, alone: bool, refused: bool, acted: bool| {
+            let dir = helper_dir(name);
+            let mut run = helper_run(Path::new("/bin/sh"), &dir, Duration::from_secs(30));
+            if alone {
+                run.pausable = Some(Pausable::new(&root, name, &run.hit, false));
+            }
+            run.hit.key_told(refused);
+            if acted {
+                run.hit.acts();
+            }
+            run.unheld = Some(RunEnd::Exited {
+                code,
+                output: b"this far".to_vec(),
+                errors: b"the provider's words".to_vec(),
+            });
+            let said = run.poll().unwrap();
+            (said, run.ending())
+        };
+        for (name, code, acted) in [("key-says", says, false), ("key-other", 1, true)] {
+            let (said, ending) = ended(name, code, true, true, acted);
+            assert_eq!(said, Err(String::from(crate::chat_run::KEY_REFUSED)));
+            assert_eq!(ending, Some(Ending::KeyRefused { acted }));
+        }
+        let (_, ending) = ended("key-chat", says, false, true, false);
+        assert_eq!(ending, Some(Ending::Exited(says)));
+        let (_, ending) = ended("key-claimed", says, true, false, false);
+        assert_eq!(ending, Some(Ending::Exited(says)), "the agent's word alone");
+        let (said, ending) = ended("key-answered", 0, true, true, false);
+        assert_eq!((said, ending), (Ok(String::from("this far")), None));
+        // Refused, then stopped by the pause, it keeps its turn: unless it
+        // had done something, or its key was never refused.
+        let paused = |name: &str, refused: bool, acted: bool| {
+            let mut run = exited_run(name, 1, "");
+            run.pausable = Some(Pausable::new(&root, name, &run.hit, false));
+            run.unheld = Some(RunEnd::Paused);
+            run.hit.key_told(refused);
+            if acted {
+                run.hit.acts();
+            }
+            let _ = run.poll().unwrap();
+            run.ending()
+        };
+        assert_eq!(
+            paused("key-paused", true, false),
+            Some(Ending::KeyRefused { acted: false })
+        );
+        assert_eq!(paused("key-paused-acted", true, true), Some(Ending::Paused));
+        assert_eq!(paused("paused-alone", false, false), Some(Ending::Paused));
+    }
+
+    /// The broker's own minute, whole: while the key is refused a schedule
+    /// waits and its owner is told, once, and once let go it starts and
+    /// they're told that too (#1444).
+    #[test]
+    fn a_minute_holds_what_is_due_and_tells_the_owner() {
+        use hatchling_core::ui::{ChatAuthor, UiEventBody};
+        use hatchling_core::{ScheduleGrant, ScheduleSpec};
+        /// Starts runs that end at once, and counts them.
+        #[derive(Default)]
+        struct Starts(std::cell::Cell<u32>);
+        struct Done;
+        impl Run for Done {
+            fn poll(&mut self) -> Option<Result<String, String>> {
+                Some(Ok(String::from("done")))
+            }
+        }
+        impl Launcher for Starts {
+            type Run = Done;
+            fn launch(&self, _: RunRequest) -> Result<Done, String> {
+                self.0.set(self.0.get().saturating_add(1));
+                Ok(Done)
+            }
+        }
+        let scratch = crate::api_auth::tests::scratch("minute-refused");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.scheduler = SchedulerConfig {
+            root: scratch.0.join("schedules"),
+            model_endpoint: Some(String::from("https://minute.refused.test/v1")),
+            model_name: Some(String::from("m")),
+            ..SchedulerConfig::disabled()
+        };
+        let key = MasterKey::generate().unwrap();
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let at = |second| Timestamp::from_second(second).unwrap();
+        let once = hatchling_scheduler::validate(
+            String::from("sch-once"),
+            ScheduleSpec::Once {
+                at: String::from("2026-10-01T09:00"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &std::collections::BTreeSet::from([send]),
+            at(1_790_000_000),
+        )
+        .unwrap();
+        let due = once.next_due;
+        let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
+        assert!(store.insert(&once).unwrap());
+        let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(Arc::clone(&bus));
+        let told = || {
+            bus.after(None)
+                .into_iter()
+                .filter_map(|event| {
+                    let UiEventBody::ChatMessage(message) = event.body else {
+                        return None;
+                    };
+                    (message.author == ChatAuthor::System).then_some(message.text)
+                })
+                .collect::<Vec<_>>()
+        };
+        let server =
+            crate::model_hold::Connection::of("https://minute.refused.test/v1", "m").unwrap();
+        crate::model_hold::turned_away(&server, crate::model_hold::Why::Key, due, due);
+        let starts = Starts::default();
+        let mut minutes = Minutes::starting(&config, &key);
+        let mut each = |second| {
+            let loops = crate::background_ops::NoLoops;
+            minutes.each(&config, &key, None, &starts, &loops, at(second));
+            (starts.0.get(), told())
+        };
+        let (started, said) = each(due + 60);
+        assert_eq!((started, said.len()), (0, 1), "{said:?}");
+        assert!(
+            said.iter()
+                .any(|text| text.contains("has refused Hatchling's key")),
+            "{said:?}"
+        );
+        assert_eq!(each(due + 120), (0, said.clone()));
+        // The schedules had the last try, and the background's work waits
+        // too: this one is left to it.
+        let whose = crate::model_hold::Tries::Schedules;
+        crate::model_hold::tried(&config.scheduler, at(due + 121), whose);
+        assert_eq!(each(due + 3721), (0, said));
+        crate::model_hold::answered(&server, due + 3730, due + 3731);
+        let (started, said) = each(due + 3780);
+        assert_eq!((started, said.len()), (1, 1), "not yet: {said:?}");
+        let (started, said) = each(due + 4380);
+        assert_eq!((started, said.len()), (1, 2), "{said:?}");
+        assert!(
+            said.iter().any(|text| text.ends_with("can run again.")),
+            "{said:?}"
         );
     }
 

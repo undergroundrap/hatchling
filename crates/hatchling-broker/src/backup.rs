@@ -1685,6 +1685,10 @@ mod tests {
                 .unwrap();
             assert!(said.starts_with(told), "they aren't told how many");
             let staged_store = staged.join("schedules");
+            let back = crate::SealedScheduleStore::new(&staged_store, &key);
+            let back = back.load().unwrap();
+            let named = back.iter().all(|back| back.called() == "Rain");
+            assert!(named, "one came back without its name");
             let due = |root: &Path| {
                 let store = crate::SealedScheduleStore::new(root, &key);
                 let kept = store.load().unwrap();

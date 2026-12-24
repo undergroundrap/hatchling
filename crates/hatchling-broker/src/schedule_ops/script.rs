@@ -27,6 +27,12 @@ use crate::{Config, Error};
 /// may ever do.
 const CHANNEL: &str = crate::schedule_proposals::CHANNEL;
 
+/// What the record of a script's schedule has as its task, whatever the
+/// script is called. No run of it is given this here. A Hatchling that
+/// doesn't know scripts would start an agent with it, so there are no words
+/// in it that an agent chose.
+const TASK: &str = "This schedule is for a script that its owner approved, and this version of Hatchling can't run it. Do nothing else: tell them so, and that a newer version can.";
+
 /// The entry that keeps the approved copy of the schedule `id`'s script.
 fn script_name(id: &str) -> String {
     format!("script-{id}")
@@ -389,8 +395,10 @@ pub fn create(
         Ok(schedule) => schedule,
         Err(reason) => return ScheduleResult::Refused { reason },
     };
+    schedule.task = String::from(TASK);
     schedule.task_shown = true;
     schedule.script = Some(ScheduledScript {
+        name: name.to_owned(),
         path: script.path().to_owned(),
         sha256: script.sha256().to_owned(),
         bytes: script.bytes(),

@@ -46,7 +46,7 @@ every process of the Room's user, the supervisor among them, and can only
 lower: a job can make the supervisor wait its turn, as it could by keeping
 the processor busy.
 
-Nine are not granted, and are answered with an error instead of ending
+Eleven are not granted, and are answered with an error instead of ending
 the process:
 
 - `fsetxattr`, `fgetxattr`, `getxattr` and `lgetxattr`, `ENOTSUP`: no
@@ -60,6 +60,10 @@ the process:
   isn't the Room's alone. `fsync` of a job's own file is allowed.
 - `mknodat`, `EPERM`: no device files or named pipes are made. `make -j`
   goes on with a pipe that has no name.
+- `setfsuid` and `setfsgid`, `EPERM`: no process changes who it is to the
+  kernel. The terminal library asks for the user it is already, before it
+  reads a terminal's description, and takes no notice of the answer.
+  `pytest`, `tput` and whatever loads Python's `readline` ask through it.
 - `io_uring_setup`, `ENOSYS`: `io_uring` asks the kernel for work through
   a queue the filter can't see into, so there is none. Node goes on
   without.
@@ -500,12 +504,15 @@ and no model is asked, before or after.
   plain letter that Python takes for that letter, or a word that has both
   plain letters and one that may be taken for a plain letter. Those are all
   letters but ASCII's, the accented ones of U+00C0–U+017E (less U+0131),
-  and Chinese, Japanese and Korean. A whole word of them is allowed: the
-  card names its line, and the app boxes each one, in words for a screen
-  reader too. The app lays every line out strictly left to right, so
+  and Chinese, Japanese and Korean. A whole word of them is allowed, and so
+  is a plain letter with an accent anyone sees (ơ, ư, ș, ț and U+1EA0–U+1EF9)
+  among plain ones: the card names the line, and the app boxes each one, in
+  words for a screen reader too. An East Asian letter in a word with plain
+  letters or digits is named and boxed as well, and never refused. The app lays every line out strictly left to right, so
   letters of a right-to-left alphabet can't change places on the screen. A
   path with a `.`, `..` or empty step is refused, so that a file has one
-  path. That copy is shown, hashed, sealed with the schedule on
+  path, and so is one with a word of two alphabets, which would look like
+  another file's; the card says when a path has other letters. That copy is shown, hashed, sealed with the schedule on
   a yes, and run. Its record is read and its hash checked right before
   every try, and the spawner holds it to the card's rule once more: one
   that's missing, changed, removed or another schedule's starts nothing.
@@ -518,6 +525,10 @@ and no model is asked, before or after.
 - **What the yes binds:** the bytes, the file's name, the command, the
   limit of two minutes, the time, and one grant, to post in the owner's
   chat. None of them can be changed later but the time.
+- **What it's called** is the agent's word, so it's kept with the script and
+  never as the schedule's task. That's one fixed sentence of the broker's: an
+  older broker, which drops the script it doesn't know, would start an agent
+  with it.
 - **Alone.** A due script waits while a chat's run is going. Then the
   Room's session is ended, a new one starts with the script as its only
   job, and that one is ended as the script ends, whatever files are being
@@ -536,8 +547,9 @@ and no model is asked, before or after.
   model is given it: it isn't in the conversation later runs are given.
 - **Three failures in a row stop it** until the owner runs it again. A
   pause ends one that's running: one that had ended by itself by then is
-  told as it ended, and one that only waited as not started. A stop half
-  way holds its schedule, as any run whose end isn't known.
+  told as it ended, with what it printed, and one that only waited as not
+  started. A stop half way holds its schedule, as any run whose end isn't
+  known.
 
 What this doesn't stop: the script reads the workspace as it is that day,
 and the agent can change those files. A script that runs code it finds

@@ -13,7 +13,7 @@ use hatchling_scheduler::{Schedule, ScheduledScript, Timestamp};
 use hatchling_vault::OpensStores;
 
 use crate::approval_board::{ScriptAsk, board};
-use crate::approved_script::ProposedScript;
+use crate::approved_script::{ProposedScript, two_alphabets};
 use crate::room_ops::Rooms;
 use crate::schedule_proposals::{Asked, timed, told, unasked};
 use crate::{Config, SealedScheduleStore};
@@ -169,6 +169,13 @@ fn taken(rooms: &dyn Rooms, path: &str) -> Result<ProposedScript, String> {
             "the owner is shown the script's path: rename the file, so it's one line with no hidden characters",
         ));
     }
+    if two_alphabets(&placed) {
+        // Another file than the one its owner reads, which would be on the
+        // schedule beside that one, and not in its place.
+        return Err(String::from(
+            "the script's path has a word with plain letters and one that may be taken for a plain letter: rename the file, so each word is in one alphabet",
+        ));
+    }
     ProposedScript::read(&placed, rooms.take(&placed)?)
 }
 
@@ -192,6 +199,9 @@ fn other_letters(lines: &[usize]) -> Option<String> {
         "{which} letters that aren't plain ones, and some letters look like those. A word there may not be the one it looks like."
     ))
 }
+
+/// What's said of a file whose path has such letters.
+const PATH_LETTERS: &str = "The path of its file has letters that aren't plain ones, and some letters look like those. It may not be the file it looks like.";
 
 /// The card's fields for `ask`: the broker's own first, then what the agent
 /// calls it, and its script, whole.
@@ -217,6 +227,9 @@ pub(crate) fn fields(ask: &ScriptAsk<'_>) -> Vec<ConfirmationField> {
     }
     if let Some(letters) = other_letters(&ask.script.look_alikes()) {
         fields.push(broker("Letters to look at", &letters));
+    }
+    if ask.script.path_looks_alike() {
+        fields.push(broker("Letters in its path", PATH_LETTERS));
     }
     fields.push(field(
         "What the agent calls it",

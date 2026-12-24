@@ -491,17 +491,9 @@ impl Turn<'_> {
         // had no part in how it ended.
         let ended = self.hit.over();
         match answer {
-            Ok(answer) => {
-                let came = self.came(rooms, &job, &answer.job.state);
-                let by_them = matches!(came.end, ScriptEnd::Signaled { .. } | ScriptEnd::Lost);
-                if ended && by_them {
-                    Asked::CutOff
-                } else {
-                    Asked::Came(came)
-                }
-            }
+            Ok(answer) => self.heard(rooms, &job, &answer.job.state, ended),
             Err(reason) if reason == IN_USE => Asked::NotStarted,
-            Err(_) if ended => Self::cut_off(rooms, &job),
+            Err(_) if ended => self.cut_off(rooms, &job),
             Err(reason) => {
                 tracing::error!(schedule = %self.request.schedule_id, %reason, "an approved script wasn't started");
                 let why = if reason == NO_COPY_FULL {
@@ -516,11 +508,34 @@ impl Turn<'_> {
 
     /// What became of `job`, whose caller hung up on it as its owner ended
     /// it: it never started only if the computer knows of no such job. One
-    /// that started all the same as its caller went is stopped by the asking.
-    fn cut_off(rooms: &dyn Alone, job: &JobId) -> Asked {
+    /// that started all the same as its caller went is stopped by the asking,
+    /// and one that was over by itself is told as it ended.
+    fn cut_off(&self, rooms: &dyn Alone, job: &JobId) -> Asked {
         match rooms.stop(job) {
+            Ok(answer) => self.heard(rooms, job, &answer.job.state, true),
             Err(reason) if reason == NO_JOB => Asked::NotStarted,
-            Ok(_) | Err(_) => Asked::CutOff,
+            Err(_) => Asked::CutOff,
+        }
+    }
+
+    /// What came of `job`, which the computer says is `state`, when its owner
+    /// had `ended` it or not. They cut it off only if it was stopped for
+    /// that, or went with its computer: one that died by its own signal, or
+    /// exited before it could be stopped, ended by itself.
+    fn heard(&self, rooms: &dyn Alone, job: &JobId, state: &RoomJobState, ended: bool) -> Asked {
+        let stopped = matches!(
+            state,
+            RoomJobState::Ended {
+                how: Ended::Signaled(_),
+                stopped: Some(RoomJobStopped::Asked),
+                ..
+            }
+        );
+        let came = self.came(rooms, job, state);
+        if ended && (stopped || came.end == ScriptEnd::Lost) {
+            Asked::CutOff
+        } else {
+            Asked::Came(came)
         }
     }
 
@@ -647,7 +662,7 @@ impl Turn<'_> {
         if came.end == ScriptEnd::Done && came.printed == 0 && file.is_none() {
             return String::new();
         }
-        let name = called(&self.request.task);
+        let name = called(&self.approved.name);
         let mut said = match came.end {
             ScriptEnd::Done if came.printed == 0 => {
                 format!("Your script “{name}” ran and printed nothing.")

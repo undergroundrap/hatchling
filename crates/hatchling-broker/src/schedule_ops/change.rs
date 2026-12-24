@@ -79,7 +79,7 @@ impl SealedScheduleStore<'_> {
         tracing::info!(
             schedule = %id,
             time = stored.when != changed.when,
-            words = stored.task != changed.task,
+            words = stored.called() != changed.called(),
             place = stored.channel != changed.channel,
             owed,
             "the owner changed a schedule"
