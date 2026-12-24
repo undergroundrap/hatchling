@@ -4410,7 +4410,8 @@ export type SaidResult = {
      */
     readonly since?: number | null;
     /**
-     * Whether some can't be read.
+     * Whether some may be there that aren't listed: they can't be read,
+     * or a deletion of all couldn't take them. `forget_all` deletes those too.
      */
     readonly unread?: boolean;
 } | {

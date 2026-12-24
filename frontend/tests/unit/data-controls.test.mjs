@@ -126,7 +126,7 @@ test('what they’ve said is counted, said to stay after a new conversation, and
     t.mock.timers.tick(120000);
     assert.deepEqual(asked, ['said'], 'and not each minute: all of it is read for that');
     const words = text(row(root, 'What you’ve said'));
-    assert.match(words, /40 messages, from Nov 1, 2026 on\. Some can’t be read\./u);
+    assert.match(words, /40 messages, from Nov 1, 2026 on\. Some may be there that can’t be listed\./u);
     assert.match(words, /Kept until you delete them, there’s no more room for the oldest, or you reset the conversation or the agent\./u);
     assert.match(text(row(root, 'Your conversation')), /What you wrote in it stays, below, unless you choose to delete that too\./u);
     page.focused.length = 0;

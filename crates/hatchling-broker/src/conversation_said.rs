@@ -26,6 +26,9 @@
 //! - **Deleting one reaches its copies in this store first**
 //!   ([`Said::forget`]): the exchange it was sent in, that the memory loop
 //!   hasn't read, and words of it held as somebody else's.
+//! - **Deleting them all is noted before any goes, until all went**
+//!   ([`super::going`]): whichever step of it fails, no later run is given
+//!   one of them or learns from it, and the owner can finish it.
 //! - **At most [`PAGES`] of them,** 32 MiB: past it the oldest goes, and the
 //!   owner's page says since when they're there.
 //! - **What can't be read is said to be unreadable,** never passed over in
@@ -589,20 +592,35 @@ impl<'k> Said<'k> {
         self.forget(|message| message.chat == chat)
     }
 
-    /// Whether words of an earlier conversation are still in the store,
-    /// which couldn't be cleared as it ended: [`Said::clear`] takes them
-    /// with it. So too when it can't be told.
+    /// Whether words are still in the store that [`Said::clear`] would take
+    /// though none is listed: what it couldn't take when it was last asked,
+    /// or of an earlier conversation that couldn't be cleared as it ended. So
+    /// too when it can't be told.
     #[must_use]
     pub fn leaves_some(&self) -> bool {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let left = self.0.vault().and_then(|vault| self.0.left_behind(&vault));
-        left.map_or_else(
-            |error| {
-                tracing::warn!(%error, "whether words of an earlier conversation are still there can't be told");
-                true
-            },
-            |left| !left.is_empty(),
-        )
+        let left = self.0.vault().and_then(|vault| {
+            let unfinished = ConversationStore::going(&vault)?.is_some();
+            Ok(unfinished || !self.0.left_behind(&vault)?.is_empty())
+        });
+        left.unwrap_or_else(|error| {
+            tracing::warn!(%error, "whether words that should have gone are still there can't be told");
+            true
+        })
+    }
+
+    /// Of `messages`, those a run may still be given: none that was to go
+    /// when the owner last deleted them all, though it's still there.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told: then a run is given none.
+    pub fn still_wanted(&self, mut messages: Vec<Message>) -> Result<Vec<Message>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(going) = ConversationStore::going(&self.0.vault()?)? {
+            messages.retain(|message| !going.covers(message.id));
+        }
+        Ok(messages)
     }
 
     /// Deletes them all, read or not, with every exchange the memory loop
@@ -610,22 +628,42 @@ impl<'k> Said<'k> {
     /// earlier conversation as it ended. What won't go keeps none of the
     /// rest here.
     ///
+    /// It's noted first, twice: that all is to go, until it went
+    /// ([`super::going`]), and which exchanges of the conversation still open
+    /// the memory loop passes over for good. When either can't be, nothing is
+    /// deleted.
+    ///
     /// # Errors
     ///
-    /// Why it couldn't all be done: some may have gone.
+    /// Why it couldn't all be done: some may have gone, and what's left is
+    /// given to no run.
     pub fn clear(&self) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.0.vault()?;
+        let noted = ConversationStore::begin_going(&vault, self.next_message(&vault));
+        // Tried all the same: it alone keeps the open conversation's out.
+        let passed = self.0.pass_over(&vault, &|_| true);
+        noted.and(passed)?;
         let left = self.0.left_behind(&vault);
         [
             left.and_then(|names| ConversationStore::remove_all(&vault, names)),
             ConversationStore::forget_aside_from(&vault, MAIN, Some(0), 0).map(drop),
-            self.0.forget_exchanges(&vault, &|_| true),
             ConversationStore::forget_held(&vault, MAIN, &|_| true),
             self.clear_pages(&vault),
         ]
         .into_iter()
-        .fold(Ok(()), Result::and)
+        .fold(Ok(()), Result::and)?;
+        ConversationStore::end_going(&vault)
+    }
+
+    /// A number past each message there is: none when that can't be told, and
+    /// past all its page can hold when the last page can't be read.
+    fn next_message(&self, vault: &SealedVault<'_>) -> Option<u64> {
+        let pages = self.pages().ok()?;
+        Some(pages.last().map_or(0, |last| {
+            let next = Self::page(vault, *last).map_or(NUMBERS, |page| page.next);
+            last * NUMBERS + next
+        }))
     }
 
     /// Deletes every page of messages, the store locked.

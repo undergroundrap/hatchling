@@ -217,6 +217,14 @@ test('all of them are deleted, and the page says none only then', async () => {
         assert.match(outcome.message, message);
         assert.deepEqual(words(live), ['a']);
     }
+    // All that's listed went, and Hatchling says that some may be left: so does what's read.
+    client.answers.unshift(said({ result: 'failed' }), first([], { unread: true }));
+    assert.equal((await live.forgetAll()).ok, false);
+    assert.deepEqual([live.keeping().count, live.keeping().isSomeUnread, words(live)], [0, true, []]);
+    client.answers.unshift(said({ result: 'failed' }), listed([], { on: false, count: 0, unread: true }));
+    assert.equal((await live.keep(false)).ok, false);
+    assert.deepEqual([live.keeping().isOn, live.keeping().isSomeUnread], [false, true]);
+    asked();
     client.answers.unshift(first([kept(1, 'a')]));
     await live.find('a');
     assert.deepEqual(await live.forgetAll(), { ok: true, message: 'Everything you’ve said is deleted for good.' });

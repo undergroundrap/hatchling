@@ -246,16 +246,21 @@ impl ConversationStore<'_> {
     /// so the loop never takes a new exchange for one it read. 0 when
     /// there are none, or the list doesn't read.
     pub(super) fn numbered_past(vault: &SealedVault<'_>) -> u64 {
-        match Self::read_aside(vault) {
-            Ok(Listed::Read(aside)) => aside
-                .held
-                .iter()
-                .map(|held| held.number)
-                .chain(aside.read_to)
-                .max()
-                .map_or(0, |last| last.saturating_add(1)),
-            Ok(Listed::Corrupt(_)) | Err(_) => 0,
-        }
+        Self::past_those_set_aside(vault).unwrap_or(0)
+    }
+
+    /// [`Self::numbered_past`], a list that can't be read for now an error.
+    ///
+    /// # Errors
+    ///
+    /// Why the store couldn't read the list.
+    pub(super) fn past_those_set_aside(vault: &SealedVault<'_>) -> Result<u64, String> {
+        let Listed::Read(aside) = Self::read_aside(vault)? else {
+            return Ok(0);
+        };
+        let numbers = aside.held.iter().map(|held| held.number);
+        let last = numbers.chain(aside.read_to).max();
+        Ok(last.map_or(0, |last| last.saturating_add(1)))
     }
 
     /// Sets aside `index`'s exchanges numbered in `numbers` that the loop
@@ -539,11 +544,29 @@ impl ConversationStore<'_> {
     ) -> Result<(), String> {
         // One set aside that won't go doesn't keep the rest from being noted.
         let aside = Self::let_go_aside(vault, |_, said| said.is_none_or(goes));
+        self.pass_over(vault, goes)?;
+        aside
+    }
+
+    /// Notes each exchange the conversation still holds of which `goes` says
+    /// so, and the one a run at work will make: the memory loop passes over
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told of one, or noted: what could be told is noted.
+    pub(super) fn pass_over(
+        &self,
+        vault: &SealedVault<'_>,
+        goes: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
         let index = Self::index_unless_lost(vault)?.unwrap_or_else(|| Index {
             next: Self::numbered_past(vault),
             ..Index::default()
         });
-        let noted = self.open_beside(vault, &index)?;
+        // What the entry itself says: a deletion of all under way covers them
+        // too, but only until it's done.
+        let noted = self.noted_beside(vault, &index)?;
         let mut open = noted.unwrap_or_else(|| Open::of(&index));
         let mut new = false;
         for number in index.next.saturating_sub(index.kept)..index.next {
@@ -554,8 +577,9 @@ impl ConversationStore<'_> {
             }
         }
         // Before the run's exchange is kept, only its note says what it's of.
-        match Self::read_json::<Note>(vault, IN_FLIGHT)? {
-            Some(Ok(note)) => {
+        let note = Self::read_json::<Note>(vault, IN_FLIGHT);
+        match &note {
+            Ok(Some(Ok(note))) => {
                 let mut said = std::iter::once(&note.said).chain(&note.given);
                 // One that doesn't say all of it may be of it too.
                 if note.may_say_more() || said.any(|said| goes(said)) {
@@ -564,13 +588,14 @@ impl ConversationStore<'_> {
             }
             // It may be of any: what the conversation holds by then isn't
             // read either.
-            Some(Err(_)) => new |= open.shut_below(index.next.saturating_add(1)),
-            None => {}
+            Ok(Some(Err(_))) => new |= open.shut_below(index.next.saturating_add(1)),
+            // Nothing goes then, so it's asked again.
+            Ok(None) | Err(_) => {}
         }
         if new {
             self.write_open(vault, &open)?;
         }
-        aside
+        note.map(drop)
     }
 
     /// Whether the memory loop would still read every exchange numbered in

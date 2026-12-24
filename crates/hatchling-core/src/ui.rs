@@ -2030,7 +2030,8 @@ pub enum SaidResult {
         /// Whether older ones went, to make room: said on the first page.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         full: bool,
-        /// Whether some can't be read.
+        /// Whether some may be there that aren't listed: they can't be read,
+        /// or a deletion of all couldn't take them. `forget_all` deletes those too.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unread: bool,
     },

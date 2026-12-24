@@ -298,13 +298,309 @@ fn answers(
     talk: &mut hatchling_core::conversation::Conversation,
     user: &str,
 ) {
+    answers_as(store, talk, user, None);
+}
+
+/// [`answers`], by the run `run`.
+fn answers_as(
+    store: &crate::conversation_store::ConversationStore<'_>,
+    talk: &mut hatchling_core::conversation::Conversation,
+    user: &str,
+    run: Option<&str>,
+) {
     use hatchling_core::conversation::{Bounds, ChatExchange};
     let exchange = ChatExchange {
         user: String::from(user),
         assistant: String::from("Yes."),
     };
     talk.push(exchange, &Bounds::LEAST);
-    assert!(store.keep_if(|| true, talk, None, None, None).unwrap());
+    assert!(store.keep_if(|| true, talk, run, None, None).unwrap());
+}
+
+/// Whichever step of deleting them all fails, once, for a moment or from
+/// then on, and whatever is answered: no later run learns from what was
+/// there, what a search looks through has none of it, the owner is shown that
+/// some may be left for as long as any is, and asked again it's done. What
+/// they say after is read, and kept.
+#[test]
+fn whichever_step_of_deleting_them_all_fails_nothing_is_learned_from_them() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    for (step, times, least) in [
+        (Step::TempWrite, 1, 4),
+        (Step::DirSync, 1, 4),
+        (Step::Remove, 1, 8),
+        (Step::Read, 1, 2),
+        (Step::Read, 3, 4),
+        (Step::Read, usize::MAX, 8),
+    ] {
+        let (mut nth, mut failed, mut went_on) = (0, 0, 0);
+        loop {
+            let at = format!("{step:?} {nth} {times}");
+            let owner = Owner::new(&format!("ops-step-{step:?}-{nth}-{times}"));
+            let (store, mut open) = has_all(&owner);
+            fail_from(step, nth, times);
+            let is_done = deletes_all(&owner);
+            if !fail_no_more() {
+                assert!(is_done, "{at}: nothing failed");
+                break;
+            }
+            nth += 1;
+            failed += usize::from(!is_done);
+            learns_nothing(&owner, &store, &at);
+            let some_left = !left_of_all(&owner).is_empty();
+            assert!(!(is_done && some_left), "{at}: it's said to be done");
+            let (count, _, _, may_be_left) = page(&owner, None, None);
+            assert!(may_be_left || !some_left, "{at}: it isn't shown");
+            assert!(!is_done || (count == Some(0) && !may_be_left), "{at}");
+            // The run at work ends, and the owner goes on.
+            answers_as(&store, &mut open, "The hall is free.", Some(AT_WORK));
+            learns_nothing(&owner, &store, &at);
+            answers(&store, &mut open, "My aunt is called Vera.");
+            owner.sends("later", "My aunt is called Vera.");
+            // Where it couldn't be told what there was, that waits too.
+            let after = (store.for_loop().unwrap().len(), given_to_runs(&owner));
+            assert!(after.0 <= 1 && after.1 <= 1, "{at}: only what came after");
+            let is_known = step != Step::Read || is_done;
+            assert!(after == (1, 1) || !is_known, "{at}: what came after");
+            went_on += usize::from(after == (1, 1));
+            assert!(deletes_all(&owner), "{at}: asked again, it's done");
+            learns_nothing(&owner, &store, &at);
+            assert!(left_of_all(&owner).is_empty(), "{at}");
+            assert!(!page(&owner, None, None).3, "{at}");
+        }
+        assert!(failed >= least && went_on > 0, "{step:?} {times}: {failed}");
+    }
+}
+
+/// Nor when the open conversation's index is lost: how far the deletion
+/// reaches is told by what's set aside, and is never taken for nothing.
+#[test]
+fn deleting_them_all_beside_a_lost_index_reaches_what_is_set_aside() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let mut failed = 0;
+    for nth in 0.. {
+        let owner = Owner::new(&format!("ops-no-index-{nth}"));
+        let (store, _open) = has_all(&owner);
+        std::fs::remove_file(owner.config.scheduler.conversation.join("index")).unwrap();
+        assert_eq!(store.for_loop().unwrap().len(), 2);
+        fail_from(Step::Read, nth, usize::MAX);
+        let is_done = deletes_all(&owner);
+        if !fail_no_more() {
+            assert!(is_done);
+            break;
+        }
+        failed += usize::from(!is_done);
+        learns_nothing(&owner, &store, &format!("{nth}"));
+    }
+    assert!(failed > 0);
+}
+
+/// When it can't be noted that all are to go, none goes: they're all still
+/// listed, and the owner isn't told that it's done.
+#[test]
+fn deleting_them_all_that_cant_be_noted_deletes_none() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    // That all are to go is tried twice; then what the open conversation holds.
+    for (nth, times) in [(0, 2), (0, 3), (1, 1)] {
+        let owner = Owner::new(&format!("ops-unnoted-{nth}-{times}"));
+        let _store = has_all(&owner);
+        let before = left_of_all(&owner);
+        fail_from(Step::TempWrite, nth, times);
+        assert!(!deletes_all(&owner), "it's said to be done");
+        assert!(fail_no_more());
+        assert!(left_of_all(&owner) == before, "{nth} {times}: some went");
+        assert_eq!(page(&owner, None, None).0, Some(1));
+        assert!(deletes_all(&owner), "asked again, it's done");
+    }
+    let owner = Owner::new("ops-noted-again");
+    let _store = has_all(&owner);
+    fail_from(Step::TempWrite, 0, 1);
+    assert!(deletes_all(&owner), "tried again, it's noted");
+    assert!(fail_no_more());
+}
+
+/// What says how far it reaches is damaged: all there is counts as deleted,
+/// until it's asked again.
+#[test]
+fn a_damaged_note_of_deleting_them_all_covers_all_there_is() {
+    for damaged in [b"{".as_slice(), br#"{"exchanges":0,"messages":0,"x":1}"#] {
+        let owner = Owner::new(&format!("ops-damaged-{}", damaged.len()));
+        let (store, _open) = has_all(&owner);
+        owner.plants("said-going", damaged);
+        learns_nothing(&owner, &store, "damaged");
+        assert!(page(&owner, None, None).3, "it isn't shown");
+        assert!(deletes_all(&owner));
+        assert!(!page(&owner, None, None).3);
+    }
+}
+
+/// Where nothing of the owner's messages was ever noted, deleting them all
+/// closes what the open conversation holds, and what says so can't be lost
+/// unseen.
+#[test]
+fn deleting_them_all_notes_what_is_open_where_nothing_was_noted_before() {
+    let owner = Owner::new("ops-first-noted");
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, &owner.key);
+    let store = store.unwrap();
+    let mut open = hatchling_core::conversation::Conversation::default();
+    answers(&store, &mut open, "The dentist is on Friday.");
+    let entries = || {
+        let there = std::fs::read_dir(&owner.config.scheduler.conversation).unwrap();
+        let names = there.filter_map(|entry| entry.unwrap().file_name().into_string().ok());
+        names.filter(|name| name.starts_with("said-")).count()
+    };
+    assert_eq!((entries(), store.for_loop().unwrap().len()), (0, 1));
+    assert!(deletes_all(&owner));
+    learns_nothing(&owner, &store, "noted");
+    let noted = owner.config.scheduler.conversation.join("said-open");
+    std::fs::remove_file(noted).unwrap();
+    learns_nothing(&owner, &store, "lost");
+}
+
+/// Deleted while there's nothing to delete, or only what an earlier
+/// conversation left, which won't go: what's said next is read for memory.
+#[test]
+fn deleting_them_all_where_none_were_kept_closes_nothing_after() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let mut failed = 0;
+    for nth in 0.. {
+        let owner = Owner::new(&format!("ops-none-{nth}"));
+        let store = sets_aside(&owner, &[]);
+        if nth > 0 {
+            owner.plants("user-7", b"Words.");
+            fail_nth(Step::Remove, nth - 1);
+        }
+        let off = handle(&owner.config, &owner.key, &SaidOp::Keep { on: false });
+        let fired = fail_no_more();
+        let is_done = off == SaidResult::Kept { on: false };
+        assert!(is_done || fired, "{nth}: nothing failed");
+        assert_eq!(page(&owner, None, None).3, !is_done, "{nth}");
+        let mut open = hatchling_core::conversation::Conversation::default();
+        answers(&store, &mut open, "My aunt is called Vera.");
+        assert_eq!(store.for_loop().unwrap().len(), 1, "{nth}");
+        failed += usize::from(!is_done);
+        if nth > 0 && !fired {
+            break;
+        }
+    }
+    assert!(failed > 0);
+}
+
+/// One message is deleted while what the run at work was given can't be read:
+/// it isn't done, the message is still listed, and its exchange in the open
+/// conversation is passed over all the same.
+#[test]
+fn a_deletion_that_cant_read_what_a_run_was_given_notes_the_rest() {
+    let owner = Owner::new("ops-one-unread");
+    let (store, _open) = has_all(&owner);
+    // A folder in its place: it's there, and can't be read.
+    let note = owner.config.scheduler.conversation.join("in-flight");
+    std::fs::remove_file(&note).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    let says = |said: &str| said.contains("dentist");
+    let gone = Said::of(&owner.config, &owner.key)
+        .unwrap()
+        .forget_what_says(|message| says(&message.text), &says);
+    assert!(gone.is_err(), "it's said to be done");
+    assert_eq!(owner.kept().len(), 1, "it's still listed");
+    let still = store.for_loop().unwrap();
+    assert_eq!(still.len(), 2);
+    let holds = still.iter().any(|(_, read)| says(&read.exchange.user));
+    assert!(!holds, "it's read");
+}
+
+/// Said twice, one of them set aside, which won't go: the one in the open
+/// conversation is passed over all the same.
+#[test]
+fn a_deletion_beside_one_set_aside_that_wont_go_notes_the_rest() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let mut failed = 0;
+    for nth in 0.. {
+        let owner = Owner::new(&format!("ops-one-aside-{nth}"));
+        let store = sets_aside(&owner, &["The hall is free."]);
+        let mut open = hatchling_core::conversation::Conversation::default();
+        answers(&store, &mut open, "The hall is free.");
+        // The one set aside is the first, and the open one the second.
+        let read = || -> Vec<u64> {
+            let all = store.for_loop().unwrap();
+            all.into_iter().map(|(number, _)| number).collect()
+        };
+        assert_eq!(read(), [0, 1]);
+        fail_nth(Step::Remove, nth);
+        let gone = Said::of(&owner.config, &owner.key)
+            .unwrap()
+            .forget_what_says(|_| false, &|said| said.contains("hall"));
+        if !fail_no_more() {
+            assert!(gone.is_ok());
+            break;
+        }
+        failed += usize::from(gone.is_err());
+        assert!(!read().contains(&1), "{nth}: it's read");
+    }
+    assert!(failed > 0);
+}
+
+/// The run [`has_all`] leaves at work.
+const AT_WORK: &str = "run-0123456789abcdef0123456789abcdef";
+
+/// An `owner` with something of each kind that deleting them all takes: a
+/// message, two exchanges set aside, one of the open conversation and one a
+/// run at work will make, words held, and what an earlier conversation left.
+/// The store, and the open conversation.
+fn has_all(
+    owner: &Owner,
+) -> (
+    crate::conversation_store::ConversationStore<'_>,
+    hatchling_core::conversation::Conversation,
+) {
+    let store = sets_aside(owner, &["Hello.", "The hall is free."]);
+    let mut open = hatchling_core::conversation::Conversation::default();
+    owner.sends("a", "The dentist is on Friday.");
+    answers(&store, &mut open, "The dentist is on Friday.");
+    let note = crate::in_flight::Note::new(AT_WORK, "The hall is free.", 100);
+    store.begin_in_flight(&note, || false).unwrap();
+    owner.plants("user-7", b"Words.");
+    owner.plants("held-words", br#"{"begun": true, "words": ["Words."]}"#);
+    assert_eq!(store.for_loop().unwrap().len(), 3);
+    (store, open)
+}
+
+/// Whether the owner, deleting them all, is told that it's done.
+fn deletes_all(owner: &Owner) -> bool {
+    handle(&owner.config, &owner.key, &SaidOp::ForgetAll) == SaidResult::Forgotten
+}
+
+/// The entries there are that deleting them all takes.
+fn left_of_all(owner: &Owner) -> Vec<String> {
+    let there = std::fs::read_dir(&owner.config.scheduler.conversation).unwrap();
+    let mut left: Vec<String> = there
+        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .filter(|name| {
+            let page = name.strip_prefix("said-");
+            page.is_some_and(|page| page.parse::<u64>().is_ok())
+                || name.starts_with("aside-")
+                || ["user-7", "held-words"].contains(&name.as_str())
+        })
+        .collect();
+    left.sort();
+    left
+}
+
+/// How many messages a run's search looks through.
+fn given_to_runs(owner: &Owner) -> usize {
+    let store = Said::of(&owner.config, &owner.key).unwrap();
+    let kept = store.read().unwrap().messages;
+    store.still_wanted(kept).unwrap().len()
+}
+
+/// Neither the memory loop nor a search is given anything there is.
+fn learns_nothing(
+    owner: &Owner,
+    store: &crate::conversation_store::ConversationStore<'_>,
+    at: &str,
+) {
+    assert_eq!(store.for_loop().unwrap().len(), 0, "{at}: it's read");
+    assert_eq!(given_to_runs(owner), 0, "{at}: it's found");
 }
 
 /// Of the messages an answer has room for beside the rest, the first ones:

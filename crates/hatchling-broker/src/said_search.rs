@@ -34,7 +34,7 @@ use hatchling_vault::OpensStores;
 
 use crate::Config;
 use crate::background_reads::Reader;
-use crate::conversation_store::said::{Message, Said};
+use crate::conversation_store::said::{Message, Read, Said};
 use crate::said::InRun;
 use crate::said_rank::{self, BEST, FOLLOWED, Hit};
 
@@ -138,7 +138,13 @@ pub fn search(
             ..SaidFound::default()
         });
     }
-    let read = match store.read() {
+    let read = store.read().and_then(|read| {
+        Ok(Read {
+            messages: store.still_wanted(read.messages)?,
+            ..read
+        })
+    });
+    let read = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(%error, "the owner's earlier messages couldn't be searched");
@@ -195,7 +201,8 @@ pub fn search(
 }
 
 /// Those of `hits` whose messages are kept still: the store isn't locked
-/// while they're ranked, and the owner may have deleted one since.
+/// while they're ranked, and the owner may have deleted one since, or asked
+/// for all to go.
 ///
 /// # Errors
 ///
@@ -207,7 +214,7 @@ fn still_there(store: &Said<'_>, messages: &[Message], hits: Vec<Hit>) -> Result
         .filter_map(had)
         .map(|message| message.id)
         .collect();
-    let there = store.get(&ids)?;
+    let there = store.still_wanted(store.get(&ids)?)?;
     let is_there = |hit: &Hit| had(hit).is_some_and(|message| there.contains(message));
     Ok(hits.into_iter().filter(is_there).collect())
 }

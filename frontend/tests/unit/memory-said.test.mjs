@@ -168,13 +168,33 @@ test('none, off, full and unreadable are each said as what they are', () => {
     assert.equal(id(off.root, 'said-forget-all'), undefined);
     // None can be read: they're there, and can only be deleted.
     const unread = page({ keeping: keeping({ count: 0, since: null, isSomeUnread: true }), found: found([]) });
-    assert.match(text(unread.root), /Some can’t be read, so they aren’t listed here\. “Delete everything” deletes those too\./u);
+    assert.match(text(unread.root), /Some may still be here that can’t be listed\. “Delete everything” deletes those too\./u);
     assert.doesNotMatch(text(unread.root), /Nothing yet/u);
     assert.ok(id(unread.root, 'said-forget-all'));
     assert.equal(id(unread.root, 'said-download'), undefined);
     assert.equal(keepingSaid(keeping({ isFull: true })), '2 messages, from Nov 1, 2026 on. There was no more room, so the oldest were deleted.');
     assert.equal(keepingSaid(keeping({ count: 1, since: null })), '1 message.');
-    assert.equal(keepingSaid(keeping({ count: null, isSomeUnread: true }), false), 'Some can’t be read.');
+    assert.equal(keepingSaid(keeping({ count: null, isSomeUnread: true }), false), 'Some may be there that can’t be listed.');
+});
+test('a deletion of all that wasn’t finished can be asked again, on and off', async () => {
+    for (const isOn of [true, false]) {
+        const made = page({ answer: { ok: false, message: 'Not all of it.' } });
+        id(made.root, 'said-forget-all').fire('click');
+        made.questions[0].yes();
+        await flush();
+        assert.deepEqual(made.toasts, [['Not all of it.', true]]);
+        // What's read again then, and after a reload: none listed, and some may be left.
+        Object.assign(made.state, { keeping: keeping({ isOn, count: 0, since: null, isSomeUnread: true }), found: found([]), answer: { ok: true, message: 'Done.' } });
+        const again = made.draw();
+        assert.doesNotMatch(text(again), /Nothing yet|Nothing is kept/u);
+        assert.match(text(again), /Some may still be here that can’t be listed\./u);
+        id(again, 'said-forget-all').fire('click');
+        assert.equal(made.questions.length, 2);
+        made.questions[1].yes();
+        await flush();
+        assert.deepEqual(made.asked.filter(([what]) => what === 'forget_all').length, 2);
+        assert.deepEqual(made.toasts[1], ['Done.', false]);
+    }
 });
 test('a list that wasn’t read is never said to be empty', async () => {
     const unread = text(page({ listed: 'unread', keeping: null, found: null }).root);

@@ -28,10 +28,13 @@
 //!   ([`Open::shut`]), and no later write makes it "nothing was deleted".
 //!   Those after are read: that ends by itself.
 //! - **One that can't be read for now** is an error, and nothing is read.
+//! - **Until a deletion of all is finished** ([`super::going`]), no exchange
+//!   it covers is read, whatever this entry says.
 
 use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
+use super::going::GOING;
 use super::said::Said;
 use super::{ConversationStore, IN_FLIGHT, Index};
 use crate::in_flight::Note;
@@ -166,13 +169,39 @@ impl Open {
 
 impl ConversationStore<'_> {
     /// What's noted beside `index`, the store locked: none when nothing ever
-    /// was. Changes nothing: one that's lost is as [`Open`]'s doc says each
-    /// time it's read, until it's written again.
+    /// was. What a deletion of all that isn't finished covers is passed over
+    /// too ([`super::going`]). Changes nothing.
     ///
     /// # Errors
     ///
     /// Why it can't be read, when that may pass.
     pub(super) fn open_beside(
+        &self,
+        vault: &SealedVault<'_>,
+        index: &Index,
+    ) -> Result<Option<Open>, String> {
+        let noted = self.noted_beside(vault, index)?;
+        let Some(going) = Self::going(vault)? else {
+            return Ok(noted);
+        };
+        let mut open = noted.unwrap_or_else(|| Open::of(index));
+        open.shut_below(match going.exchanges {
+            Some(end) => end,
+            None => Self::next_unkept(vault, index)?,
+        });
+        Ok(Some(open))
+    }
+
+    /// Past each exchange there is beside `index`, and the one a run at work
+    /// will make, which has the next number.
+    fn next_unkept(vault: &SealedVault<'_>, index: &Index) -> Result<u64, String> {
+        let at_work = Self::read_json::<Note>(vault, IN_FLIGHT)?.is_some();
+        Ok(index.next.saturating_add(u64::from(at_work)))
+    }
+
+    /// What the entry says beside `index`. One that's lost is as [`Open`]'s
+    /// doc says each time it's read, until it's written again.
+    pub(super) fn noted_beside(
         &self,
         vault: &SealedVault<'_>,
         index: &Index,
@@ -184,21 +213,20 @@ impl ConversationStore<'_> {
             Some(Err(error)) => error,
         };
         tracing::warn!(%error, "what the owner deleted of the open conversation can't be told: what they said in it until now isn't read for their memory");
-        // The exchange a run at work will make has the next number.
-        let at_work = Self::read_json::<Note>(vault, IN_FLIGHT)?.is_some();
-        let shut = index.next.saturating_add(u64::from(at_work));
         Ok(Some(Open {
-            shut: Some(shut),
+            shut: Some(Self::next_unkept(vault, index)?),
             ..Open::of(index)
         }))
     }
 
     /// Whether anything about the owner's messages was ever written: their
-    /// pages or list, one of which is there before this entry first is.
+    /// pages or list, one of which is there before this entry first is. That
+    /// all of them are to go is noted without either.
     fn ever_noted(&self) -> Result<bool, String> {
         let names = crate::vault_access::stored_names(self.root)
             .map_err(|_| String::from("the conversation's entries can't be listed"))?;
-        Ok(names.iter().any(|name| name.starts_with(ABOUT)))
+        let about = |name: &String| name.starts_with(ABOUT) && name != GOING;
+        Ok(names.iter().any(about))
     }
 
     /// Notes `open`, the store locked.

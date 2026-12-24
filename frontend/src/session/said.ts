@@ -27,7 +27,7 @@ export interface SaidKeeping {
     readonly since: string | null;
     /** Whether older ones went, to make room. */
     readonly isFull: boolean;
-    /** Whether some can't be read. */
+    /** Whether some may be there that aren't listed: they can't be read, or a deletion of all couldn't take them. */
     readonly isSomeUnread: boolean;
 }
 /** Those that were found, as far as they were read. */

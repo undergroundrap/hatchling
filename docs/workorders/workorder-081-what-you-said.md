@@ -40,7 +40,7 @@ Three slices, each released alone, in this order.
 
 ### Where, and for how long
 
-In the sealed conversation store, under new names: pages (`said-<n>`) of at most 32 KiB with many messages each, and a small list (`said-list`). Which conversation is open, and what was deleted of it, is in one more (`said-open`). None of it is a field more in an entry 0.13.0 reads: that version refuses those, and would start the conversation over. The same key, lock and sealing for each entry as the conversation has. No list of words is on the disk: a search opens the pages and reads them.
+In the sealed conversation store, under new names: pages (`said-<n>`) of at most 32 KiB with many messages each, and a small list (`said-list`). Which conversation is open, and what was deleted of it, is in one more (`said-open`). A last one (`said-going`) is there only from when the owner deletes all of it until all of it went. None of it is a field more in an entry 0.13.0 reads: that version refuses those, and would start the conversation over. The same key, lock and sealing for each entry as the conversation has. No list of words is on the disk: a search opens the pages and reads them.
 
 Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app is told since when there are messages.
 
@@ -77,6 +77,8 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 | Turning it off, or deleting all | All of them go, and every exchange waiting for the nightly run, and what couldn't be cleared of an earlier conversation when it ended. |
 
 **However a message is deleted, its copies go in the same step:** the exchange it was sent in where the nightly run hasn't read it, set aside or in the open conversation, and its words held as somebody else's (the conversation then counts as one that read from outside). A nightly run already reading it comes to nothing and starts again without it: a run that was stopped counts as not having read. When what was deleted can't be told any more (its entry is lost), nothing said by then is read at night. The Memory page's waiting forgets hold no message's words.
+
+**Deleting all of it is noted before any of it goes, until all of it went.** So a step that fails, or a stop, leaves nothing that's learned from: what's left is given to no run and read at no night, and the Memory page offers to delete it again. When that can't be noted, nothing is deleted, and the owner is told.
 
 **Two limits, said in the app:** a message that says the same in quite different words isn't recognised, and the open conversation still holds it until a new one starts, so a later answer there may repeat it and is read at night.
 
@@ -117,6 +119,7 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 - [ ] A memory of one or two terms takes only messages with a passage that says nothing else; each other that mentions it stays and is shown.
 - [ ] Going back to 0.13.0 keeps the open conversation and what waits to be read, and nothing deleted comes back on the return.
 - [ ] When what was deleted of the open conversation can't be told, nothing said by then is read at night, and what's said after is.
+- [ ] Whichever step of deleting them all fails, no later run or night is given any of what was there, the page offers to delete what's left, after a restart too, and asked again it's done.
 - [ ] Deleting a chat, "delete what I wrote in this one", turning it off, and each of the three resets leave none of the messages they name.
 - [ ] A backup restored to a new install returns the messages, readable.
 - [ ] Past 32 MiB the oldest go first, and the app is told since when.

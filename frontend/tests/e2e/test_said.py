@@ -20,12 +20,17 @@ SEVERE = """async () => (await axe.run(document, { resultTypes: ['violations'], 
 # The welcome is the one the unit tests use, so it's this version's.
 WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_WELCOME"
 # Keeps 60 messages, a page of 25 at a time, and one memory. What `fails` names isn't done, and what `silent` names is never answered.
+# A deletion of all that fails takes what's listed and leaves some behind, which stays so past a reload.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, DAY = 86400, order = [], fails = new Set(), silent = new Set();
     const TOLD = ['Anselm came by for the torque wrench and has it until the summer, so we had coffee, and the milk was off.', 'Dentist on Thursday at ten. Remind me the evening before.',
         'I moved the seedlings to the back porch; the front gets too much wind.', 'No lists in your answers, please. Whole sentences.', 'Booked the 7:40 train for the trip to my sister.'];
     let said = Array.from({ length: 60 }, (_, at) => ({ id: `said/${60 - at}`, at: 1798106400 - at * DAY, chat_id: 'local', text: TOLD[at] ?? `Note ${60 - at}: the garden needs water again.` }));
     said[5] = { ...said[5], text: '<img src=x onerror="window.__ran=1"> ' + 'Terms and conditions apply. '.repeat(40) + 'The deposit is 300.', pasted: true };
+    let isSomeLeft = sessionStorage.getItem('some-left') === 'yes';
+    if (isSomeLeft)
+        said = [];
+    const leaves = isSome => { isSomeLeft = isSome; sessionStorage.setItem('some-left', isSome ? 'yes' : 'no'); };
     let on = true, memories = [{ id: 'user/a', content: 'Anselm has the torque wrench.', kept_at: 1798106400, approved: true, from: { from: 'chat', chat: 'local' } }], socket, seq = 0;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: '2026-12-24T09:00:00Z', body });
@@ -34,9 +39,13 @@ BROKER = """(() => {
         const all = said.filter(({ text }) => has.every(word => text.toLowerCase().includes(word)));
         const rest = after == null ? all : all.filter(({ id }) => Number(id.slice(5)) < Number(after.slice(5)));
         const messages = rest.slice(0, 25);
-        return { result: 'listed', on, messages, ...(rest.length > 25 ? { next: messages.at(-1).id } : {}), ...(after == null ? { count: all.length, ...(said.length ? { since: said.at(-1).at } : {}) } : {}) };
+        return { result: 'listed', on, messages, ...(rest.length > 25 ? { next: messages.at(-1).id } : {}), ...(after == null ? { count: all.length, ...(said.length ? { since: said.at(-1).at } : {}), ...(isSomeLeft ? { unread: true } : {}) } : {}) };
     };
     const doSaid = op => {
+        if (fails.has(op.op) && op.op === 'forget_all') {
+            said = [];
+            leaves(true);
+        }
         if (fails.has(op.op))
             return { result: 'failed' };
         switch (op.op) {
@@ -46,7 +55,7 @@ BROKER = """(() => {
                 said = said.filter(({ id }) => id !== op.id);
                 return { result: said.length === was ? 'not_found' : 'forgotten' };
             }
-            case 'forget_all': said = []; return { result: 'forgotten' };
+            case 'forget_all': said = []; leaves(false); return { result: 'forgotten' };
             case 'keep': on = op.on; if (!on) said = []; return { result: 'kept', on };
         }
     };
@@ -269,6 +278,25 @@ class SaidTests(unittest.TestCase):
         self.page.evaluate("location.hash = '#chat'")
         expect(self.page.locator('#chat-new-conversation')).to_be_visible()
         expect(self.page.locator('#chat-new-ways')).to_have_count(0)
+
+    def test_198_a_deletion_of_all_that_failed_can_be_asked_again_after_a_reload_too(self):
+        self.open()
+        section, again = self.page.locator('.memory-said'), self.page.locator('#said-forget-all')
+        self.page.evaluate("window.__broker.fails.add('forget_all')")
+        again.click()
+        self.confirm('Delete everything')
+        for reloads in (False, True):
+            if reloads:
+                self.page.reload()
+                self.page.evaluate("location.hash = '#memory'")
+            expect(self.rows()).to_have_count(0)
+            expect(section).to_contain_text('Some may still be here that can’t be listed.')
+            expect(section).not_to_contain_text('Nothing yet.')
+            expect(again).to_be_visible()
+        again.click()
+        self.confirm('Delete everything')
+        expect(section).to_contain_text('Nothing yet.')
+        expect(again).to_have_count(0)
 
     def test_192_a_download_is_every_message_in_one_file(self):
         self.open(accept_downloads=True)

@@ -67,6 +67,8 @@ use crate::chat_run::Keeps;
 
 #[path = "conversation_aside.rs"]
 mod aside;
+#[path = "conversation_going.rs"]
+mod going;
 #[path = "conversation_open.rs"]
 mod open;
 pub use aside::{ASIDE_SLOTS, ForLoop};

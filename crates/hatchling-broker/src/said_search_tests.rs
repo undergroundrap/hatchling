@@ -157,6 +157,37 @@ fn what_went_to_another_server_is_held_back() {
     assert_eq!((ids(&found.own), found.held_back), (vec![0], 0));
 }
 
+/// The owner deleted all they wrote, and a message wouldn't go: no search
+/// gives it, though it's still listed. What they write after is found.
+#[test]
+fn a_message_that_was_to_go_with_all_the_others_isnt_given() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let mut kept = 0;
+    for nth in 0..40 {
+        let owner = Owner::new(&format!("search-all-{nth}"));
+        // As many as a search is given at most, that match better.
+        for _ in 0..BEST {
+            owner.sends("a", "Ines has gymnastics on Mondays.");
+        }
+        owner.new_conversation();
+        let cell = owner.sends("b", "Hello.");
+        fail_nth(Step::Remove, nth);
+        let gone = Said::of(&owner.config, &owner.key).unwrap().clear();
+        let _ = fail_no_more();
+        if owner.kept().is_empty() {
+            continue;
+        }
+        kept += 1;
+        assert!(gone.is_err(), "it's said to be done");
+        let query = "Ines gymnastics Mondays";
+        assert_eq!(searched(&owner, &cell, query).own.len(), 0, "{nth}");
+        owner.sends("c", "Ines gave up gymnastics.");
+        let cell = owner.sends("d", "Hello again.");
+        assert_eq!(searched(&owner, &cell, query).own.len(), 1, "{nth}");
+    }
+    assert!(kept > 0);
+}
+
 /// A message whose secret the owner saved after is deleted instead of
 /// given; one that can't be checked isn't given, and that's said.
 #[test]
@@ -278,7 +309,8 @@ fn a_search_is_one_line_in_the_access_log() {
     assert_eq!(lines(), before + 1);
 }
 
-/// One the owner deletes while a search ranks what it read isn't given.
+/// One the owner deletes while a search ranks what it read isn't given, nor
+/// one that was to go with all the others and is still there.
 #[test]
 fn a_message_deleted_meanwhile_isnt_given() {
     let owner = Owner::new("search-meanwhile");
@@ -301,6 +333,8 @@ fn a_message_deleted_meanwhile_isnt_given() {
     assert_eq!(places(), [1, 0]);
     store.forget(|message| message.id == 0).unwrap();
     assert_eq!(places(), [1]);
+    owner.plants("said-going", b"{}");
+    assert!(places().is_empty());
     owner.plants("said-0", b"{");
     assert!(still_there(&store, &messages, hits()).is_err());
 }

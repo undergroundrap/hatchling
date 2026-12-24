@@ -354,6 +354,44 @@ fn a_message_deleted_in_the_night_stops_only_the_run_given_it() {
     assert_eq!(handles(&marked), ["message:chat/1-owner"]);
 }
 
+/// WO-081: the owner deletes all they wrote, and a step of it fails: a run
+/// already reading it comes to nothing, and no later one, of either part, is
+/// given any of it, whatever they were told.
+#[test]
+fn deleting_all_that_fails_half_way_teaches_the_night_nothing() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let mut under_way = false;
+    for (step, times) in [(Step::Read, 3), (Step::Remove, 1), (Step::TempWrite, 1)] {
+        for nth in 0.. {
+            let mut owner = Owner::new(&format!("deleted-all-{step:?}-{nth}"));
+            owner.says("My cat is called Pepper.");
+            owner.reads_outside();
+            owner.new_conversation();
+            owner.says("My dog is called Rook.");
+            let mut reading = owner.run();
+            assert_eq!(handles(&reading), both_sides(1));
+            fail_from(step, nth, times);
+            let said =
+                crate::conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+            let is_done = said.clear().is_ok();
+            if !fail_no_more() {
+                assert!(is_done);
+                break;
+            }
+            if !is_done && !under_way {
+                under_way = true;
+                let ended = ends(&mut reading, "night-deleted-all", &line(&rook(1)));
+                assert_eq!(ended, Outcome::Stopped);
+            }
+            drop(reading);
+            let next = owner.run();
+            assert!(next.reads.nothing() && !next.more(), "{step:?} {nth}");
+            assert!(nth < 400);
+        }
+    }
+    assert!(under_way);
+}
+
 /// WO-081: the newest the first part read is deleted before the second: the
 /// second is given the marked ones alone, and nothing's read twice.
 #[test]

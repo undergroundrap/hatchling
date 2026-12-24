@@ -60,13 +60,13 @@ function hear(ctx: AppContext, words: string): HTMLElement {
     }
     return last.node;
 }
-/** How many there are, since when, and what isn't there, in a few short sentences. `isHere`: on the page that lists them, which can delete those that can't be read. */
+/** How many there are, since when, and what isn't there, in a few short sentences. `isHere`: on the page that lists them, which can delete those that can't be listed. */
 export function keepingSaid(keeping: SaidKeeping, isHere = true): string {
     const { count, since, isFull, isSomeUnread } = keeping;
     return [
         count === null || count === 0 ? '' : since === null ? `${messagesOf(count)}.` : `${messagesOf(count)}, from ${since} on.`,
         isFull ? 'There was no more room, so the oldest were deleted.' : '',
-        isSomeUnread ? isHere ? 'Some can’t be read, so they aren’t listed here. “Delete everything” deletes those too.' : 'Some can’t be read.' : '',
+        isSomeUnread ? isHere ? 'Some may still be here that can’t be listed. “Delete everything” deletes those too.' : 'Some may be there that can’t be listed.' : '',
     ].filter(words => words !== '').join(' ');
 }
 /** What a search found, in words. */
@@ -187,7 +187,7 @@ export function appendSaid(ctx: AppContext, page: HTMLElement): void {
     if (about !== '')
         section.append(h('p', { class: 'muted said-about' }, about));
     if (isNone) {
-        // What can't be read is there, though none is listed: it's said above, and can be deleted.
+        // What can't be read, or a deletion couldn't take, is there though none is listed: it's said above, and can be deleted.
         if (keeping.isSomeUnread)
             section.append(whatever(ctx, port, 0));
         else

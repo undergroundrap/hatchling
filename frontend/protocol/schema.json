@@ -10485,7 +10485,7 @@
               ]
             },
             "unread": {
-              "description": "Whether some can't be read.",
+              "description": "Whether some may be there that aren't listed: they can't be read,\nor a deletion of all couldn't take them. `forget_all` deletes those too.",
               "type": "boolean"
             }
           },
