@@ -2608,7 +2608,7 @@ fn a_run_refused_before_it_did_anything_is_put_back() {
 
 /// Each that waits has its turn at the try, a hook as well: first those not
 /// refused yet, then whichever was refused longest ago. One refused for its
-/// own call takes no try from the rest.
+/// own call takes no try from the rest, nor does a hook nothing happened for.
 #[test]
 fn each_that_waits_has_its_turn_at_the_try() {
     let mut world = World::new();
@@ -2618,6 +2618,7 @@ fn each_that_waits_has_its_turn_at_the_try() {
     let local = || HookSource::ChannelMessage {
         channel: String::from("local"),
     };
+    world.hook("hook-0", message("other"), vec![send("local")]);
     world.hook("hook-1", local(), vec![send("local")]);
     world.model = ModelHold::On;
     let _ = world.tick_with(&minute(62), &[local()]);
