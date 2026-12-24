@@ -730,7 +730,9 @@ impl<A: Clone> Ledger<A> {
             self.made.pop_front();
         }
         self.paused.retain(|_, until| now < *until);
-        self.paused_by.retain(|_, (_, until)| now < *until);
+        let paused = &self.paused;
+        self.paused_by
+            .retain(|task, (_, until)| paused.get(task) == Some(until));
         self.paused.contains_key(task) || self.made.len() >= MAX_REQUESTS_PER_HOUR
     }
 
@@ -1138,6 +1140,22 @@ mod tests {
         assert_eq!(closed, [waits.id], "the one with a card open");
         assert!(ledger.propose(proposal("else", "t1"), 1002).is_ok());
         claim.succeeded();
+    }
+
+    /// A pause a block made is still the block's to end after another task
+    /// has asked for something.
+    #[test]
+    fn lifting_a_block_ends_its_pause_though_others_asked_meanwhile() {
+        let ledger = Approvals::new();
+        ledger.propose(proposal("shop", "t1"), 1000).unwrap();
+        ledger.block("shop.example", |_| true, 1000);
+        ledger.propose(proposal("news", "t2"), 1001).unwrap();
+        assert_eq!(
+            ledger.propose(proposal("else", "t1"), 1002).unwrap_err(),
+            Refusal::Paused
+        );
+        ledger.lifted("shop.example");
+        assert!(ledger.propose(proposal("else", "t1"), 1003).is_ok());
     }
 
     /// Lifting a block ends its own pauses alone: one the owner's no on a

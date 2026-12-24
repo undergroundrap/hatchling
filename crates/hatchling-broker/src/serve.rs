@@ -5249,6 +5249,25 @@ mod run_record_tests {
         }
     }
 
+    /// While one broker serves on a socket, another isn't started there: it
+    /// says so, before it makes anything of its own.
+    #[test]
+    fn a_second_broker_on_a_socket_isnt_started() {
+        let dir = crate::api_auth::tests::scratch("second-broker");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.socket = dir.0.join("broker.sock").to_str().unwrap().parse().unwrap();
+        config.vault.root = dir.0.join("vault");
+        let _first = crate::sweep::take_lock(&config).unwrap();
+        // Through the capture, so the tests' own log is the process's.
+        let _ = crate::test_log::captured(|| {
+            assert!(
+                matches!(run_serve(&config), Err(Error::BrokerBusy { .. })),
+                "a second one was let start"
+            );
+        });
+        assert!(!config.vault.root.exists(), "nothing made");
+    }
+
     /// A run's session, served as the broker serves one, leaves the run's
     /// record for the chat: each effect as it happened, checked against the
     /// vault, so a message that held a secret is kept as withheld and one
