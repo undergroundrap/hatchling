@@ -146,13 +146,15 @@ class SaidTests(unittest.TestCase):
             self.context.close()
         self.assertEqual(self.errors, [])
 
-    def open(self, width=1280, height=844, theme='dark', to='memory', **more):
+    def open(self, width=1280, height=844, theme='dark', to='memory', clock=False, **more):
         if self.context:
             self.context.close()
         self.context = self.browser.new_context(viewport={'width': width, 'height': height}, reduced_motion='reduce', **more)
         self.page = self.context.new_page()
         self.page.set_default_timeout(6000)
         self.page.on('pageerror', lambda e: self.errors.append(str(e)))
+        if clock:
+            self.page.clock.install()
         self.page.goto(f'{self.site}/empty')
         self.page.evaluate("theme => localStorage.setItem('hatchling-preferences', JSON.stringify({ theme }))", theme)
         self.page.add_init_script(BROKER.replace('WELCOME_HERE', json.dumps(self.page.evaluate(WELCOME))))
@@ -368,20 +370,28 @@ class SaidTests(unittest.TestCase):
 
     def test_197_a_press_while_something_happens_is_not_lost(self):
         """A browser clicks only what was pressed and let go: one drawn anew in between never was (the page's `press.ts`)."""
+        def opened():
+            """The page, drawn, by a clock that's stopped."""
+            self.open(clock=True)
+            # The memories above it are there: they'd move it from under the pointer.
+            expect(self.page.locator('[id="memory-forget-user/a"]')).to_have_count(1)
+            expect(self.page.locator('#said-forget-all')).to_have_count(1)
+            self.page.clock.pause_at(self.page.evaluate('() => new Date(Date.now() + 60000).toISOString()'))
+            self.page.clock.run_for(1000)
+
         lost = []
         for control in ('switch', 'button'):
             for by in ('key', 'mouse'):
-                self.open()
+                opened()
                 pressed = self.page.get_by_role('switch', name='Keep what you write') if control == 'switch' else self.page.locator('#said-forget-all')
-                # The memories above it are there: they'd move it from under the pointer.
-                expect(self.page.locator('[id="memory-forget-user/a"]')).to_have_count(1)
                 pressed.focus()
                 if by == 'mouse':
                     pressed.hover()
                 self.page.keyboard.down('Space') if by == 'key' else self.page.mouse.down()
                 self.page.evaluate('() => window.__broker.happens()')
-                self.page.wait_for_timeout(300)
+                self.page.clock.run_for(300)
                 self.page.keyboard.up('Space') if by == 'key' else self.page.mouse.up()
+                self.page.clock.run_for(300)
                 try:
                     expect(self.dialog()).to_have_count(1, timeout=1500)
                 except AssertionError:
@@ -391,12 +401,13 @@ class SaidTests(unittest.TestCase):
                 expect(self.page.locator('.said-about')).to_contain_text('61 messages')
         self.assertEqual(lost, [])
         # Held for long, it isn't put off for ever.
-        self.open()
+        opened()
         self.page.locator('#said-forget-all').focus()
         self.page.keyboard.down('Space')
         self.page.evaluate('() => window.__broker.happens()')
-        self.page.wait_for_timeout(300)
+        self.page.clock.run_for(900)
         expect(self.page.locator('.said-about')).to_contain_text('60 messages')
+        self.page.clock.run_for(300)
         expect(self.page.locator('.said-about')).to_contain_text('61 messages')
         self.page.keyboard.up('Space')
 
