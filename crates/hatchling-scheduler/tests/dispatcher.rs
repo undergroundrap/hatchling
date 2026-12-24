@@ -2608,7 +2608,7 @@ fn a_run_refused_before_it_did_anything_is_put_back() {
 
 /// Each that waits has its turn at the try, a hook as well: first those not
 /// refused yet, then whichever was refused longest ago. One refused for its
-/// own call takes no try from the rest, nor does a hook nothing happened for.
+/// own call takes no try from the rest.
 #[test]
 fn each_that_waits_has_its_turn_at_the_try() {
     let mut world = World::new();
@@ -2618,7 +2618,6 @@ fn each_that_waits_has_its_turn_at_the_try() {
     let local = || HookSource::ChannelMessage {
         channel: String::from("local"),
     };
-    world.hook("hook-0", message("other"), vec![send("local")]);
     world.hook("hook-1", local(), vec![send("local")]);
     world.model = ModelHold::On;
     let _ = world.tick_with(&minute(62), &[local()]);
@@ -2638,6 +2637,18 @@ fn each_that_waits_has_its_turn_at_the_try() {
             "sch-a", "sch-b", "hook-1", "sch-a", "sch-b", "hook-1", "sch-a"
         ]
     );
+}
+
+/// A try goes to a hook something happened for, in the very tick it did.
+#[test]
+fn a_hook_nothing_happened_for_takes_no_try() {
+    let mut world = World::new();
+    world.hook("hook-a", message("other"), vec![send("local")]);
+    world.hook("hook-b", message("local"), vec![send("local")]);
+    world.model = ModelHold::OneTry;
+    let report = world.tick_with(&minute(0), &[message("local")]);
+    assert_eq!(report.tried.as_deref(), Some("hook-b"));
+    assert_eq!(report.launched, [(String::from("hook-b"), false)]);
 }
 
 /// A hook held for the owner takes no try, and keeps none from a schedule.
