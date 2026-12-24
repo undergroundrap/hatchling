@@ -22,6 +22,11 @@ const NOW: i64 = 1_790_000_000;
 /// The script every schedule here runs.
 const SCRIPT: &str = "print('dry')\n";
 
+/// The longest a run here can last, over what any test waits for one: past it
+/// the stand-in lets go, so a run that nothing ends fails its test, and holds
+/// neither that one nor another.
+const LONGEST: Duration = Duration::from_secs(60);
+
 /// How a job comes out in the stand-in.
 #[derive(Clone)]
 enum Out {
@@ -51,6 +56,7 @@ enum Out {
 /// A stand-in for the agent's computer: it says how each script comes out,
 /// the last as often as it's asked, and keeps what it was asked to run.
 struct Computer {
+    since: Instant,
     outs: Mutex<Vec<Out>>,
     /// What's in the file the script was taken from now.
     file: Mutex<Result<Vec<u8>, String>>,
@@ -68,6 +74,7 @@ struct Computer {
 impl Computer {
     fn with(outs: &[Out]) -> Self {
         Self {
+            since: Instant::now(),
             outs: Mutex::new(outs.to_vec()),
             file: Mutex::new(Ok(SCRIPT.as_bytes().to_vec())),
             ran: Mutex::new(Vec::new()),
@@ -125,7 +132,9 @@ impl Computer {
 }
 
 /// Waits until whoever is at the other end of `caller` hangs up.
+/// It waits for [`LONGEST`] at most.
 fn gone(caller: &UnixStream) {
+    caller.set_read_timeout(Some(LONGEST)).unwrap();
     let mut byte = [0_u8; 1];
     let _ = std::io::Read::read(&mut &*caller, &mut byte);
 }
@@ -152,6 +161,9 @@ impl Alone for Computer {
         script: &[u8],
         caller: &UnixStream,
     ) -> Result<RoomJobAnswer, String> {
+        if self.since.elapsed() > LONGEST {
+            return Err(String::from("this test's time is over"));
+        }
         self.ran
             .lock()
             .unwrap()
