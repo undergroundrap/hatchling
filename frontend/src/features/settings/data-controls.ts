@@ -12,6 +12,7 @@ import { whenBackInView } from '../../app/back-in-view.js';
 import { h } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, markdown } from '../../components/ui.js';
+import { unlessPressed } from '../../components/press.js';
 import { KEEP_COMMANDS, RESET_COMMANDS } from '../../session/data-commands.js';
 import { onThisMachine, throughOpenRouter, whereShort } from '../../session/model.js';
 import { roomDiskLines } from '../../session/room-disk.js';
@@ -203,6 +204,11 @@ function storeRow(kept: Kept): {
  * some without the app being told, but no oftener: it reads all of it.
  */
 function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = false): void {
+    // It can take a button away, or put another in its place: not while that's held down (#1462).
+    const again = (): void => {
+        if (root.isConnected)
+            show();
+    };
     /** Reads what `asked` asks for, unless its last answer is still to come or nobody is looking. */
     const reader = (asked: () => Promise<void> | undefined): (() => void) => {
         let reading = false;
@@ -212,8 +218,7 @@ function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = fal
             reading = true;
             void Promise.allSettled([asked()]).then(() => {
                 reading = false;
-                if (root.isConnected)
-                    show();
+                unlessPressed(again);
             });
         };
     };
@@ -240,7 +245,7 @@ function keepUp(ctx: AppContext, root: HTMLElement, show: () => void, kept = fal
             stopSeeing();
             return;
         }
-        show();
+        unlessPressed(again);
         seconds++;
         if (seconds % READ_EVERY === 0)
             readSetup();
