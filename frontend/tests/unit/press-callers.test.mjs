@@ -1,6 +1,7 @@
 // Whatever starts by itself, and not by the owner's hand, can draw a page under
-// something that's held down, and the press is lost (#1462). Each of them is
-// here, with how it doesn't. A new one has to be looked at, and added.
+// something that's held down, and the press is lost (#1462). Each that hears of
+// something or goes by the time is here, with how it doesn't. A new one has to
+// be looked at, and added. A late answer to a request (`.then`) isn't seen.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ts from 'typescript';

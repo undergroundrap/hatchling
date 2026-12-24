@@ -1,7 +1,7 @@
 // What the owner holds down: a pointer, or Space on a control. A browser makes
 // a click only of what's still there as they let go, so whatever draws a page
 // anew for something they didn't do waits for that (#766, #1462).
-/** The most a press puts anything off: a native list or menu can take the release. A key held for longer repeats, and so presses what's drawn then. */
+/** The most holding something down puts anything off: a native list or menu can take the release. A key held for longer repeats, and so presses what's drawn then. */
 const MOST_MS = 1000;
 /** How long after a finger's release its click can still come: a drag or a long press makes none. */
 const TAP_MS = 400;
@@ -30,13 +30,11 @@ function letGo(): void {
     clearTimeout(ending);
     ending = undefined;
     // What's clicked runs first: a mouse's click, and a key's, comes with the release, before any timer.
-    if (waiting.size > 0)
+    // Pressed again meanwhile, each waits for that release. Each has a timer of its own, so one that fails stops no other.
+    for (const run of waiting)
         setTimeout(() => {
-            const runs = [...waiting];
-            waiting.clear();
-            // Pressed again meanwhile, each waits for that one.
-            for (const run of runs)
-                unlessPressed(run);
+            if (!isPressed() && waiting.delete(run))
+                run();
         }, 0);
 }
 function press(): void {

@@ -122,6 +122,17 @@ test('pressed again at once, it waits for that press too, and what’s given up 
     tick(0);
     assert.deepEqual(runs, ['ran']);
 });
+test('one that fails keeps nothing else from running', (t) => {
+    const { tell, runs, run, tick } = setup(t);
+    const fails = () => { throw new Error('no page'); };
+    tell('pointerdown');
+    unlessPressed(fails);
+    unlessPressed(run);
+    tell('pointerup');
+    assert.throws(() => tick(0), /no page/u);
+    tick(0);
+    assert.deepEqual(runs, ['ran']);
+});
 test('watched no more, nothing is held, nothing waits and nothing listens', (t) => {
     const { ears, stop, tell, runs, run, tick } = setup(t);
     tell('pointerdown');
