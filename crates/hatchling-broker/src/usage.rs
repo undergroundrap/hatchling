@@ -1577,6 +1577,7 @@ pub enum NotSet {
 
 /// Sets a month's spend limit of `micro_usd` in `dir` when no spend limit,
 /// a day's or a month's, is set, keeping the token limits: whether it did.
+///
 /// Read and written at once, so a limit the owner sets meanwhile in the app
 /// isn't replaced.
 ///
