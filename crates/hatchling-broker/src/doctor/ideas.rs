@@ -27,9 +27,9 @@ fn said(page: &Path) -> Finding {
             ));
         }
         let mend = if path == page {
-            "Without one, move that file elsewhere: the page starts empty. Look first at what waits on your Memory page"
+            "Without one, move that file elsewhere: the page starts empty"
         } else {
-            "Without one, move that file elsewhere, or leave it: Hatchling sets it aside itself when your Ideas page next lets an old card go. Look first at what waits on your Memory page"
+            "Without one, leave it: Hatchling sets it aside itself when your Ideas page next lets an old card go, and what it finds waits until it has read what you said before that. Or move that file elsewhere"
         };
         return Finding::Waits {
             what: format!(
@@ -37,7 +37,7 @@ fn said(page: &Path) -> Finding {
                 path.display()
             ),
             fix: format!(
-                "If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. {mend}: an idea you sent that only that file held counts as your words from then on"
+                "If you have a backup, `hatchling-broker restore <backup>` puts back everything Hatchling kept, as it was then. {mend}. Look first at what waits on your Memory page: an idea you sent that only that file held counts as your words once it's moved"
             ),
         };
     }
@@ -45,11 +45,11 @@ fn said(page: &Path) -> Finding {
     if aside.symlink_metadata().is_ok() {
         return Finding::Note {
             what: format!(
-                "the record of old cards your Ideas page let go was damaged. It's set aside as {}, and a new one is begun, so an idea you sent that only the old one held may have been remembered as your words",
+                "the record of old cards your Ideas page let go was damaged. It's set aside as {}, and a new one is begun. An idea you sent that only the old one held can't be told from your words, so what the agent finds in your chats at night waits for you until it has read what you said before that. Then Hatchling deletes that file itself",
                 aside.display()
             ),
             fix: String::from(
-                "look through your Memory page for anything you didn't say, then delete that file",
+                "approve what you did say on your Memory page. Deleting that file yourself ends the wait at once: such an idea counts as your words from then on",
             ),
         };
     }
@@ -61,7 +61,7 @@ mod tests {
     use super::*;
 
     /// Each file that doesn't read is named with what to do, and one set
-    /// aside is said until it's deleted. None of it stops an update, and no
+    /// aside is said while it's there, and that finds wait. None of it stops an update, and no
     /// word of the owner's is in it.
     #[test]
     fn an_ideas_page_that_cannot_be_read_is_said() {
@@ -78,7 +78,7 @@ mod tests {
         std::fs::create_dir_all(&owner).unwrap();
         for (name, mends) in [
             ("ideas", "the page starts empty"),
-            ("ideas-let-go", "or leave it"),
+            ("ideas-let-go", "leave it"),
         ] {
             let file = owner.join(name);
             // A record of the wrong kind: its own words would be in the error.
@@ -107,6 +107,7 @@ mod tests {
             unreachable!("not said");
         };
         assert!(what.contains(&aside.display().to_string()), "{what}");
+        assert!(what.contains("waits for you until it has read"), "{what}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

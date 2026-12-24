@@ -683,7 +683,7 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
             "It would replace something you approved, so it's kept only if you approve it."
         }
         (_, Heard::IdeasUnread) => {
-            "Hatchling can't read your Ideas page's records, so it can't tell whether these are your words or an idea of the agent's: it's kept only if you approve it. `hatchling-broker doctor` says how to mend that."
+            "Hatchling can't read all of your Ideas page's records, so it can't tell whether these are your words or an idea of the agent's: it's kept only if you approve it. `hatchling-broker doctor` says more."
         }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."

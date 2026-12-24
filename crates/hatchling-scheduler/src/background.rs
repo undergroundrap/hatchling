@@ -139,14 +139,8 @@ pub struct LoopState {
     pub more: bool,
     /// How many of its runs have followed the last that new activity
     /// started (#1458).
-    #[serde(default, skip_serializing_if = "none_followed")]
+    #[serde(default)]
     pub followed: u32,
-}
-
-/// Whether no run has followed another: then it isn't written.
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
-const fn none_followed(followed: &u32) -> bool {
-    *followed == 0
 }
 
 impl LoopState {

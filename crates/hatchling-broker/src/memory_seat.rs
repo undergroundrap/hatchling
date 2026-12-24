@@ -171,6 +171,22 @@ fn release(config: &Config, key: &dyn OpensStores, state: &LoopState) {
     }
 }
 
+/// Removes the damaged record of the agent's ideas once `state`, as it's kept,
+/// has read all that was said before it was set aside (#1458), of `unread`,
+/// what hadn't been: from then on nothing waits for it.
+fn read_past(config: &Config, state: &LoopState, unread: impl IntoIterator<Item = u64>) {
+    let Some(lost) = state.lost else {
+        return;
+    };
+    let mut unread = unread.into_iter();
+    if unread.any(|number| number <= lost.to && state.hasnt_read(number)) {
+        return;
+    }
+    if let Err(error) = crate::suggestions::drop_set_aside(&config.scheduler, lost.when) {
+        tracing::warn!(%error, "the Ideas page's damaged record, read past, wasn't removed");
+    }
+}
+
 /// Seconds since the epoch.
 fn unix_now() -> u64 {
     SystemTime::now()
@@ -222,14 +238,19 @@ fn reads(
     model: &crate::model_choice::Server,
 ) -> Result<(LoopState, Reads), String> {
     let memories = crate::memory_keep::recalled(config, unix_now())?;
+    // Before the exchanges are listed: all said before it's among them. When
+    // it can't be told, what's found waits ([`MemoryRun::ideas_lost`]).
+    let lost = crate::suggestions::set_aside(&config.scheduler).unwrap_or_default();
     let exchanges = match crate::conversation_store::ConversationStore::of(config, key) {
         Some(store) => store.for_loop()?,
         None => Vec::new(),
     };
-    let state = state.of(&exchanges);
+    let newest = exchanges.last().map(|(number, _)| *number);
+    let state = state.of(&exchanges).beside(lost, newest);
     let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
-    let (readable, waiting): (Vec<_>, Vec<_>) = state
-        .unread(exchanges)
+    let unread = state.unread(exchanges);
+    read_past(config, &state, unread.iter().map(|(number, _)| *number));
+    let (readable, waiting): (Vec<_>, Vec<_>) = unread
         .into_iter()
         .partition(|(_, read)| reader.may_read(&read.server));
     if !waiting.is_empty() {
@@ -433,6 +454,31 @@ impl MemoryRun<'_, '_> {
             })
     }
 
+    /// Whether ideas of the agent's may stand unseen in what this night has to
+    /// read (#1458): a damaged record of them was set aside, and it hasn't yet
+    /// read all that was said before, but what went to another model server.
+    fn ideas_lost(&self) -> bool {
+        let lost = match crate::suggestions::set_aside(&self.config.scheduler) {
+            Ok(None) => return false,
+            Ok(lost) => lost,
+            Err(error) => {
+                tracing::warn!(%error, "whether the Ideas page's record was set aside can't be told");
+                None
+            }
+        };
+        // Set aside since the run started, it's all from before.
+        let Some(seen) = self.state.lost.filter(|seen| Some(seen.when) == lost) else {
+            return true;
+        };
+        self.reads
+            .unread
+            .iter()
+            .filter(|(_, could)| *could)
+            .map(|(number, _)| number)
+            .chain(&self.reads.next)
+            .any(|number| *number <= seen.to)
+    }
+
     /// What `said` comes to, judged with what the broker knows at `now`.
     fn judge_said(&self, said: &str, now: u64) -> Result<(Vec<Judged>, bool), NothingCame> {
         // Strictest when a store can't be read: a keep waits, and each
@@ -453,6 +499,13 @@ impl MemoryRun<'_, '_> {
                 tracing::warn!(%error, "the agent's ideas can't be told from the owner's words: what the memory loop finds waits, and doctor says how to mend it");
             })
             .ok();
+        let lost = self.ideas_lost();
+        if lost {
+            tracing::info!(
+                "some of the agent's ideas were lost with a damaged record: what the memory loop finds waits until it has read what was said before"
+            );
+        }
+        let ideas = ideas.filter(|_| !lost);
         let secrets = crate::artifact_ops::held_secrets(self.config, self.key);
         let holds_secret = |text: &str| {
             secrets
@@ -502,13 +555,20 @@ impl MemoryRun<'_, '_> {
             .after(read, &self.reads.unread, &self.reads.next, applied, now);
         match crate::memory_apply::keep_state(&self.config.scheduler, self.key, &state) {
             Ok(()) => {
-                release(self.config, self.key, &state);
+                self.let_go(&state);
                 self.more = state.more;
             }
             Err(error) => {
                 tracing::warn!(%error, "the memory loop's state wasn't kept: its next run reads this one's again");
             }
         }
+    }
+
+    /// Lets go of what `state`, now kept, has read past.
+    fn let_go(&self, state: &LoopState) {
+        release(self.config, self.key, state);
+        let unread = self.reads.unread.iter().map(|(number, _)| *number);
+        read_past(self.config, state, unread);
     }
 
     /// Applies `judged` as the loop's run `run`, keeps what the loop read
@@ -573,7 +633,7 @@ impl MemoryRun<'_, '_> {
                     read_to = ?state.read_to,
                     "the memory loop's run was refused for what it read: a window refused too often is skipped"
                 );
-                release(self.config, self.key, &state);
+                self.let_go(&state);
                 // Followed only once it's past the window.
                 self.more = state.failing.is_none() && state.more;
             }

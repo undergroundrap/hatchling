@@ -491,9 +491,8 @@ fn a_loop_with_nothing_new_moves_on_without_a_run() {
     let kept = &rig.kept("memory");
     assert_eq!(kept.outcome, Some(Outcome::NothingNew));
     assert_eq!(kept.due, Some(T0 + 2 * HOUR));
-    rig.clock
-        .activity(at(T0 + HOUR + 600), &*rig.store)
-        .unwrap();
+    // In the very second the run starts.
+    rig.clock.activity(at(T0 + 2 * HOUR), &*rig.store).unwrap();
     let report = rig.tick(T0 + 2 * HOUR, open());
     assert_eq!(report.started, Some((String::from("memory"), false)));
     rig.finish(Outcome::Done);
@@ -579,6 +578,19 @@ fn started_after_a_chat() -> Rig {
 /// The memory loop, started on time.
 fn memory_starts() -> (String, bool) {
     (String::from("memory"), false)
+}
+
+/// A run that can't say it left something left nothing.
+#[test]
+fn a_run_that_says_nothing_more_left_nothing() {
+    struct Quiet;
+    impl Run for Quiet {
+        fn poll(&mut self) -> Option<Outcome> {
+            Some(Outcome::Done)
+        }
+        fn stop(&mut self) {}
+    }
+    assert!(!Quiet.more());
 }
 
 /// A run that left something to read is followed by another at once, though

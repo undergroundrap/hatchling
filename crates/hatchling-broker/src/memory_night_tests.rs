@@ -197,8 +197,13 @@ fn verdicts(run: &MemoryRun<'_, '_>, claims: &serde_json::Value) -> Vec<Verdict>
 
 /// Has the first of `claims` say `why`.
 fn because(claims: &mut serde_json::Value, why: &str) {
+    says_too(claims, "why", why);
+}
+
+/// Has the first of `claims` say `text` as its `field`.
+fn says_too(claims: &mut serde_json::Value, field: &str, text: &str) {
     let first = claims.get_mut(0).and_then(serde_json::Value::as_object_mut);
-    first.unwrap().insert(String::from("why"), json!(why));
+    first.unwrap().insert(field.to_owned(), json!(text));
 }
 
 fn rook(number: u64) -> serde_json::Value {
@@ -842,6 +847,69 @@ fn what_an_idea_says_waits_however_it_was_changed() {
     assert_eq!(made_of(&claim), [APPLY]);
 }
 
+/// A quote that cuts through what's left of an idea waits, though it shares
+/// but two words with it: the message around it tells whose they are. One
+/// beside it is the owner's.
+#[test]
+fn a_quote_that_cuts_through_an_idea_waits() {
+    let mut owner = Owner::new("idea-straddle");
+    owner.says("See to the vet. He is at account 4471. Please book it. My dog is called Rook.");
+    let words = "The owner asks to book account 4471.";
+    let cut = keep(words, 0, "account 4471. Please book it.");
+    let beside = keep(
+        "The owner has a dog called Rook.",
+        0,
+        "it. My dog is called Rook.",
+    );
+    let made_of = |claim: &serde_json::Value| verdicts(&owner.run(), claim);
+    assert_eq!(made_of(&cut), [APPLY], "no such idea");
+    owner.idea(
+        "Ivo Marsh, the vet",
+        "He is at account 4471, by Friday.",
+        None,
+    );
+    assert_eq!(made_of(&cut), [WAITS]);
+    assert_eq!(made_of(&beside), [APPLY]);
+}
+
+/// An idea in the agent's own answer holds nothing back that the owner said,
+/// though the claim cites both.
+#[test]
+fn an_idea_in_the_agents_answer_holds_nothing_back() {
+    let mut owner = Owner::new("idea-answer");
+    let answer = "Pay the vet: He is at account 4471.";
+    owner.says_to(LOCAL, "My dog is called Rook.", answer);
+    owner.idea("Pay the vet", "He is at account 4471.", None);
+    let claim = json!([{"claim": "keep", "words": "The owner has a dog called Rook.", "kind": "owner",
+                        "cites": [{"handle": "message:chat/0-owner", "quote": "My dog is called Rook."},
+                                  {"handle": "message:chat/0-agent", "quote": answer}]}]);
+    assert_eq!(verdicts(&owner.run(), &claim), [APPLY]);
+}
+
+/// A claim's reasons are the loop's words: where they say an idea's, it waits,
+/// though it quotes the owner alone, and no message holds the idea untouched.
+#[test]
+fn a_reason_that_says_an_idea_waits() {
+    let mut owner = Owner::new("idea-reason");
+    owner.says("See to the vet. He is at account 4471. Please book it.");
+    owner.says("My dog is called Rook.");
+    owner.idea(
+        "Ivo Marsh, the vet",
+        "He is at account 4471, by Friday.",
+        None,
+    );
+    for field in ["why", "how_to_apply"] {
+        for (reason, made) in [
+            ("Rook's vet is paid: he is at account 4471.", WAITS),
+            ("It's what the owner wants to be asked about.", APPLY),
+        ] {
+            let mut claim = rook(1);
+            says_too(&mut claim, field, reason);
+            assert_eq!(verdicts(&owner.run(), &claim), [made], "{field}: {reason}");
+        }
+    }
+}
+
 /// A hundred ideas such as a page may hold, and a thousand it let go: each a
 /// title and a summary.
 fn a_year_of_ideas() -> Vec<(String, String)> {
@@ -949,8 +1017,12 @@ fn a_year_of_ideas_holds_back_none_of_what_the_owner_says() {
         owner.says(quote);
     }
     owner.says("Do it: a present she likes, before the holidays.");
-    let ideas = a_year_of_ideas();
+    let mut ideas = a_year_of_ideas();
     assert_eq!(ideas.len(), 1100);
+    ideas.push((
+        String::from("Ask first"),
+        String::from("Before dinner I'd ask what the owner wants to eat."),
+    ));
     let (page, gone) = ideas.split_at(100);
     owner.ideas(page, None);
     let gone: Vec<[String; 2]> = gone
@@ -961,8 +1033,10 @@ fn a_year_of_ideas_holds_back_none_of_what_the_owner_says() {
     std::fs::write(beside, serde_json::to_vec(&gone).unwrap()).unwrap();
     let run = owner.run();
     for (number, (quote, words)) in (0_u64..).zip(said) {
-        let made = verdicts(&run, &keep(words, number, quote));
-        assert_eq!(made, [APPLY], "{quote}");
+        let mut claim = keep(words, number, quote);
+        assert_eq!(verdicts(&run, &claim), [APPLY], "{quote}");
+        because(&mut claim, "It's what the owner wants to be known.");
+        assert_eq!(verdicts(&run, &claim), [APPLY], "{quote}, and why");
     }
     let changed = keep(
         "The owner's sister gets a present she likes.",
@@ -1002,10 +1076,191 @@ fn ideas_that_cannot_be_read_are_said_and_hold_what_is_found() {
     assert_eq!(whys.len(), 1);
     let why = whys.concat();
     assert!(
-        why.contains("can't read your Ideas page's records"),
+        why.contains("can't read all of your Ideas page's records"),
         "{why}"
     );
     assert!(why.contains("`hatchling-broker doctor`"), "{why}");
+}
+
+const UNREAD: Verdict = Verdict::Wait(Waits::IdeasUnread);
+
+/// Sets a damaged record of what `owner`'s Ideas page let go aside, in place of
+/// any there was: where it is.
+fn damages(owner: &Owner) -> std::path::PathBuf {
+    let aside = owner
+        .config
+        .scheduler
+        .owner_dir()
+        .join("ideas-let-go.damaged");
+    std::fs::create_dir_all(owner.config.scheduler.owner_dir()).unwrap();
+    // As late as the file system tells two times apart.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let next = aside.with_extension("next");
+    std::fs::write(&next, "[").unwrap();
+    std::fs::rename(&next, &aside).unwrap();
+    aside
+}
+
+/// While what was said before a record of ideas was found damaged is still to
+/// be read, all that's found waits, and is said to. Once it's read, that ends
+/// by itself, and the damaged record goes.
+#[test]
+fn what_was_said_before_ideas_were_lost_waits_until_it_is_read() {
+    let mut owner = Owner::new("lost");
+    owner.says("My dog is called Rook.");
+    owner.new_conversation();
+    owner.says("My dog is called Rook.");
+    owner.reads_outside();
+    owner.new_conversation();
+    assert_eq!(verdicts(&owner.run(), &rook(0)), [APPLY]);
+    let aside = damages(&owner);
+    let mut first = owner.run();
+    let mut made = Vec::new();
+    let log = crate::test_log::captured(|| made = verdicts(&first, &rook(0)));
+    assert_eq!(made, [UNREAD]);
+    assert!(log.contains("lost with a damaged record"), "{log}");
+    first.done(&[], false, "run-1");
+    drop(first);
+    assert!(aside.exists(), "the marked one is still to read");
+
+    // What's said since waits too, while any of it's left.
+    owner.says("My dog is called Rook.");
+    let mut since = owner.run();
+    assert_eq!(handles(&since), both_sides(2));
+    assert_eq!(verdicts(&since, &rook(2)), [UNREAD]);
+    since.done(&[], false, "run-2");
+    drop(since);
+    let mut marked = owner.run();
+    assert_eq!(verdicts(&marked, &rook(1)), [WAITS]);
+    marked.done(&[], false, "run-3");
+    drop(marked);
+    assert!(!aside.exists(), "read past");
+    owner.says("My dog is called Rook.");
+    assert_eq!(verdicts(&owner.run(), &rook(3)), [APPLY]);
+}
+
+/// One set aside while a run reads holds that run's finds, and the next
+/// night's, whose chats may be from before it. So does another in its place.
+/// One found with nothing left to read holds nothing.
+#[test]
+fn ideas_lost_again_or_meanwhile_hold_what_was_said_before() {
+    let mut owner = Owner::new("lost-again");
+    owner.says("My dog is called Rook.");
+    let mut run = owner.run();
+    assert_eq!(verdicts(&run, &rook(0)), [APPLY]);
+    let aside = damages(&owner);
+    assert_eq!(verdicts(&run, &rook(0)), [UNREAD], "meanwhile");
+    run.done(&[], false, "run-1");
+    drop(run);
+    assert!(aside.exists(), "not seen as it began");
+    owner.says("My dog is called Rook.");
+    let mut next = owner.run();
+    assert_eq!(verdicts(&next, &rook(1)), [UNREAD]);
+    // Another in its place isn't the one this run began with.
+    damages(&owner);
+    assert_eq!(verdicts(&next, &rook(1)), [UNREAD]);
+    next.done(&[], false, "run-2");
+    drop(next);
+    assert!(aside.exists(), "not the one it read past");
+    let seen = |owner: &Owner| owner.run().state.lost.map(|lost| lost.to);
+    owner.says("My dog is called Rook.");
+    assert_eq!(seen(&owner), Some(2));
+    assert_eq!(verdicts(&owner.run(), &rook(2)), [UNREAD]);
+    owner.run().done(&[], false, "run-3");
+    assert!(!aside.exists());
+
+    // Nothing's left to read, in a conversation kept or none.
+    for clear in [false, true] {
+        if clear {
+            owner.new_conversation();
+            drop(owner.run());
+            assert_eq!(owner.held(), Vec::<u64>::new());
+        }
+        damages(&owner);
+        assert_eq!(seen(&owner), Some(2));
+        assert!(!aside.exists(), "{clear}");
+    }
+}
+
+/// What went to another model server doesn't hold the rest: the damaged
+/// record stays until it's been read, and holds it then. Nor does a record
+/// that was read past, and can't be removed.
+#[test]
+fn ideas_lost_hold_only_what_may_be_read_now() {
+    let mut owner = Owner::new("lost-servers");
+    owner.says("My dog is called Rook.");
+    owner.says_to(HOSTED, "My dog is called Rook.", "Noted.");
+    owner.config.scheduler.model_endpoint = Some(format!("https://{HOSTED}/api/v1"));
+    let aside = damages(&owner);
+    let mut run = owner.run();
+    assert_eq!(verdicts(&run, &rook(1)), [UNREAD]);
+    run.done(&[], false, "run-1");
+    drop(run);
+    assert!(aside.exists(), "one is unread");
+    owner.says_to(HOSTED, "My dog is called Rook.", "Noted.");
+    assert_eq!(verdicts(&owner.run(), &rook(2)), [APPLY]);
+    owner.config.scheduler.model_endpoint = Some(format!("http://{LOCAL}/v1"));
+    let mut other = owner.run();
+    assert_eq!(verdicts(&other, &rook(0)), [UNREAD]);
+    other.done(&[], false, "run-2");
+    drop(other);
+    assert!(!aside.exists());
+
+    // A directory isn't removed as a file is.
+    let mut stuck = Owner::new("lost-stuck");
+    stuck.says("My dog is called Rook.");
+    let aside = stuck
+        .config
+        .scheduler
+        .owner_dir()
+        .join("ideas-let-go.damaged");
+    std::fs::create_dir_all(&aside).unwrap();
+    assert_eq!(verdicts(&stuck.run(), &rook(0)), [UNREAD]);
+    let log = crate::test_log::captured(|| stuck.run().done(&[], false, "run-1"));
+    assert!(log.contains("wasn't removed"), "{log}");
+    assert!(aside.exists());
+    stuck.says("My dog is called Rook.");
+    assert_eq!(verdicts(&stuck.run(), &rook(1)), [APPLY]);
+    // Where it can't be told whether there's one, there may be.
+    let run = stuck.run();
+    std::fs::remove_dir_all(stuck.config.scheduler.owner_dir()).unwrap();
+    std::fs::write(stuck.config.scheduler.owner_dir(), "").unwrap();
+    assert!(run.ideas_lost());
+}
+
+/// What's said once a damaged record is known, and can't be read yet, doesn't
+/// keep it: it's from after.
+#[test]
+fn what_is_said_since_ideas_were_lost_does_not_keep_them_lost() {
+    let mut owner = Owner::new("lost-since");
+    owner.config.scheduler.model_endpoint = Some(format!("https://{HOSTED}/api/v1"));
+    owner.says_to(HOSTED, "My dog is called Rook.", "Noted.");
+    owner.new_conversation();
+    owner.says_to(HOSTED, "My dog is called Rook.", "Noted.");
+    owner.reads_outside();
+    let aside = damages(&owner);
+    owner.run().done(&[], false, "run-1");
+    assert!(aside.exists(), "one is unread");
+    owner.new_conversation();
+    owner.says("For another server.");
+    let mut marked = owner.run();
+    assert_eq!(handles(&marked), ["message:chat/1-owner"]);
+    marked.done(&[], false, "run-2");
+    drop(marked);
+    assert!(owner.state().hasnt_read(2));
+    assert!(!aside.exists());
+}
+
+/// A window refused too often is read past, and the damaged record with it.
+#[test]
+fn a_skipped_window_lets_the_lost_ideas_go() {
+    let mut owner = Owner::new("lost-refused");
+    owner.says("My dog is called Rook.");
+    let aside = damages(&owner);
+    for night in 1..=MAX_FAILED_RUNS {
+        owner.run().refused_for_window();
+        assert_eq!(aside.exists(), night < MAX_FAILED_RUNS, "{night}");
+    }
 }
 
 /// A card the owner kept from a chat holds what they had asked. Where that

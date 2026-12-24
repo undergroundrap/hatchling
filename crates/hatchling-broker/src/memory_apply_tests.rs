@@ -675,6 +675,62 @@ fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
     assert_eq!(left.clone().of(&[(3, ())]), left, "not a cleared store");
 }
 
+/// What two runs of a night did is added up, each count by itself.
+#[test]
+fn what_two_runs_did_is_added_up() {
+    use hatchling_core::ui::LoopDropped;
+    let did = |by: usize| {
+        let why = u32::try_from(by).unwrap();
+        Applied {
+            merged: by,
+            corrected: 2 * by,
+            kept: 3 * by,
+            asked: 4 * by,
+            waiting: 5 * by,
+            held: 6 * by,
+            dropped: 7 * by,
+            reasons: LoopDropped {
+                not_theirs: why,
+                unsaid: 2 * why,
+                known: 3 * why,
+                refused: 4 * why,
+                secret: 5 * why,
+                unfit: 6 * why,
+                tidying: 7 * why,
+            },
+            stale: 8 * by,
+            failed: 9 * by,
+        }
+    };
+    assert_eq!(did(3).and(did(4)), did(7));
+}
+
+/// A damaged record of ideas is known by when it was set aside: the newest
+/// exchange there was as the loop first saw it stays, until another is set
+/// aside, or there's none.
+#[test]
+fn a_damaged_record_is_seen_once() {
+    let seen = |when, to| Some(Lost { when, to });
+    let start = LoopState {
+        read_to: Some(4),
+        ..LoopState::default()
+    };
+    let first = start.clone().beside(Some((9, 1)), Some(6));
+    assert_eq!(first.lost, seen((9, 1), 6));
+    let later = first.after(Some(5), &[(5, true)], &[], Applied::default(), 7);
+    assert_eq!(later.lost, first.lost, "a run keeps it");
+    let later = later.beside(Some((9, 1)), Some(8));
+    assert_eq!(later.lost, seen((9, 1), 6));
+    let another = later.beside(Some((9, 2)), Some(8));
+    assert_eq!(another.lost, seen((9, 2), 8));
+    assert_eq!(another.beside(None, Some(9)).lost, None);
+    assert_eq!(
+        start.beside(Some((9, 1)), None).lost,
+        seen((9, 1), 4),
+        "no exchange left"
+    );
+}
+
 /// #806: what a run passed over waits, and a later one that can reads it.
 #[test]
 fn what_the_loop_may_not_read_waits() {
@@ -739,6 +795,10 @@ fn the_loops_state_is_kept_sealed_and_none_without_a_store() {
             to: 3,
         }],
         more: true,
+        lost: Some(Lost {
+            when: (1_795_000_000, 7),
+            to: 6,
+        }),
     };
     keep_state(&config.scheduler, &key, &kept).unwrap();
     let read = state(&config.scheduler, &key).unwrap();

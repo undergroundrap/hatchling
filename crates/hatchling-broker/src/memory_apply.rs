@@ -151,6 +151,21 @@ pub struct LoopState {
     /// The windows it skipped, oldest first, at most [`MAX_SKIPPED`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
+    /// The damaged record of the agent's ideas set aside, until it has read
+    /// past it (#1458).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Lost>,
+}
+
+/// A damaged record of the agent's ideas, set aside (#1458): what only it
+/// held can't be told from the owner's own words in what was said before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lost {
+    /// When it was set aside: seconds, and nanoseconds past them.
+    pub when: (i64, i64),
+    /// The newest exchange there was as the loop first saw it: any said
+    /// before it was set aside is that one or an older one.
+    pub to: u64,
 }
 
 /// An exchange the loop hadn't read as a run started: its number, and
@@ -178,6 +193,21 @@ impl LoopState {
         } else {
             self
         }
+    }
+
+    /// As it is with a damaged record of ideas set aside at `lost`, none when
+    /// there's none, and `newest` the last exchange there is. One it hasn't
+    /// seen before may be from after any of those.
+    #[must_use]
+    pub fn beside(self, lost: Option<(i64, i64)>, newest: Option<u64>) -> Self {
+        let lost = lost.map(|when| match self.lost {
+            Some(seen) if seen.when == when => seen,
+            _ => Lost {
+                when,
+                to: newest.or(self.read_to).unwrap_or_default(),
+            },
+        });
+        Self { lost, ..self }
     }
 
     /// The `exchanges` the loop hasn't read: those after the last it did,
@@ -242,6 +272,7 @@ impl LoopState {
             more: false,
             failing,
             skipped: self.skipped.clone(),
+            lost: self.lost,
         };
         after.more = read.is_some() && after.leaves(unread, next);
         after

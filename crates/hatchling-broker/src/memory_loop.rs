@@ -374,8 +374,9 @@ fn holds_anothers(text: &str, facts: &Facts<'_>) -> bool {
 }
 
 /// Whether what `cites` quote as the owner's may be another's: out of a
-/// message that holds an idea of the agent's, what an idea says, however the
-/// owner changed it before they sent it, or a line quoting someone.
+/// message that holds an idea of the agent's, touching what the message shares
+/// with one, however the owner changed it before they sent it, or out of a
+/// line quoting someone.
 fn cites_anothers(
     cites: &[hatchling_core::seat::Cited],
     snapshot: &Snapshot,
@@ -390,9 +391,12 @@ fn cites_anothers(
             return false;
         }
         let said = cited.quote.as_deref();
-        if holds_idea(&record.text, facts)
-            || said.is_some_and(|quote| facts.ideas.is_some_and(|ideas| ideas.say(quote)))
-        {
+        let reaches = |quote: &str| {
+            facts
+                .ideas
+                .is_some_and(|ideas| ideas.reach(&record.text, quote))
+        };
+        if holds_idea(&record.text, facts) || said.is_some_and(reaches) {
             return true;
         }
         if !record.text.lines().any(quotes) {
@@ -1029,9 +1033,16 @@ fn judge_keep(
         .into_iter()
         .flatten(),
     );
+    // Nor may they say what an idea of the agent's does, whatever it's kept
+    // from: an idea the owner changed isn't seen beside their words.
+    let from_idea = [&proposal.why, &proposal.how_to_apply]
+        .into_iter()
+        .flatten()
+        .any(|reason| facts.ideas.is_some_and(|ideas| ideas.say(reason)));
     let verdict = if facts.tainted
         || reasons_pasted
         || from_description
+        || from_idea
         || cites_anothers(cites, snapshot, facts)
     {
         Verdict::Wait(Waits::ReadFromOutside)
