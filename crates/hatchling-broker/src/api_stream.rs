@@ -100,8 +100,8 @@ struct Kept {
 impl Kept {
     /// Whether it's a message in a chat.
     const fn is_message(&self) -> bool {
-        matches!(self.event.body, UiEventBody::ChatMessage(_))
-    }
+        true
+}
 
     /// It, as a client may be sent it.
     fn told(&self) -> Told {

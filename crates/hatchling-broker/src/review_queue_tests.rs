@@ -496,6 +496,8 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
         asks(Remember, &["run:r", "chat:b"]),
         asks(Forget, &["run:r"]),
         asks(Remember, &["chat:ab"]),
+        // It says nothing of who asked.
+        asks(Remember, &["message:c1/m1"]),
         asks(Remember, &in_a),
         asks(Forget, &in_a),
     ];
