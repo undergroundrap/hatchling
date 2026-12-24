@@ -114,7 +114,7 @@ build() {
         bash coreutils git ripgrep jq sqlite3 zip tar make diffutils libstdc++6
         python3 python3-pypdf python3-reportlab python3-openpyxl python3-docx
         python3-numpy python3-pandas python3-cryptography python3-charset-normalizer
-        python3-xlsxwriter python3-lxml python3-typing-extensions
+        python3-xlsxwriter python3-lxml python3-typing-extensions python3-pytest
     )
     local keyring=/usr/share/keyrings/debian-archive-keyring.gpg
     export SOURCE_DATE_EPOCH=$epoch

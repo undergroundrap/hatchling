@@ -1,12 +1,17 @@
 //! What the agent is told before its answer is taken.
 //!
-//! The scripts it changed and hasn't run since (#917), the tests it wrote and
-//! never saw fail (#922), and the tests that came out both ways
-//! ([`crate::flaky`]): an answer given with one left is held once. What counts
-//! as run is [`hatchling_core::unrun`]'s.
+//! The scripts it changed and hasn't run since (#917), the code it changed
+//! that its computer can't run (#1452), the tests it wrote and never saw fail
+//! (#922), and the tests that came out both ways ([`crate::flaky`]): an answer
+//! given with one left is held once. Code that can't be run here has holds of
+//! its own, one for each kind, so that being told of it doesn't use up the
+//! others'. What counts as run is
+//! [`hatchling_core::unrun`]'s, and what can't be is
+//! [`hatchling_core::unbuilt`]'s.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use hatchling_core::unbuilt::Unbuilt;
 use hatchling_core::unrun;
 
 use crate::flaky::Flaky;
@@ -21,10 +26,48 @@ const MOST: usize = 5;
 #[derive(Debug, Default)]
 pub struct Unrun {
     left: Mutex<Left>,
+    code: Mutex<Code>,
     /// The tests that came out both ways with no change between (#1381).
     pub flaky: Flaky,
     /// What nothing short has tried yet (#1391).
     pub quick: Quick,
+}
+
+/// The code a run changed that its computer can't run, and which of its two
+/// kinds the model was told of. Nothing the run does here changes that it
+/// can't be run, so each is told once.
+#[derive(Debug, Default)]
+struct Code {
+    changed: Unbuilt,
+    never_told: bool,
+    only_built_told: bool,
+}
+
+impl Code {
+    /// What the model is told of the kinds it wasn't told of yet; `None`
+    /// when there is none. In few words: every such run pays for them.
+    fn told(&mut self) -> Option<String> {
+        let mut told = Vec::new();
+        let never = self.changed.never();
+        if !never.is_empty() && !self.never_told {
+            self.never_told = true;
+            told.push(format!(
+                "You changed {} code. Your computer can't build, run or test {}. If your answer rests on that code, say in it that it wasn't built or tested.",
+                never.all(),
+                never.any()
+            ));
+        }
+        let only_built = self.changed.only_built();
+        if !only_built.is_empty() && !self.only_built_told {
+            self.only_built_told = true;
+            told.push(format!(
+                "You changed {} code. {} syntax runs here only through a build tool the project brings. If your answer rests on that code and you didn't run it that way, say in it that it wasn't run.",
+                only_built.all(),
+                only_built.any()
+            ));
+        }
+        (!told.is_empty()).then(|| told.join(" "))
+    }
 }
 
 /// What is left to do before an answer.
@@ -46,6 +89,13 @@ pub(crate) fn named(files: &[String], more: bool) -> Option<String> {
     }
 }
 
+/// `told` as Hatchling's own check, for a model that answered.
+fn check(told: &str) -> String {
+    format!(
+        "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. {told} Then give your answer again, whole, and don't mention this check."
+    )
+}
+
 impl Unrun {
     /// None changed.
     #[must_use]
@@ -54,6 +104,11 @@ impl Unrun {
             left: Mutex::new(Left {
                 unrun: unrun::Unrun::new(),
                 untried: Vec::new(),
+            }),
+            code: Mutex::new(Code {
+                changed: Unbuilt::new(),
+                never_told: false,
+                only_built_told: false,
             }),
             flaky: Flaky::new(),
             quick: Quick::new(),
@@ -64,9 +119,14 @@ impl Unrun {
         self.left.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn code(&self) -> MutexGuard<'_, Code> {
+        self.code.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Notes that the file at `path` was changed.
     pub fn changed(&self, path: &str) {
         self.quick.changed(path);
+        self.code().changed.changed(path);
         let mut left = self.lock();
         left.unrun.changed(path);
         let tests = is_test(path);
@@ -92,7 +152,7 @@ impl Unrun {
 
     /// What is left, in words for the model, each file once until it is
     /// changed again; `None` when nothing is.
-    pub fn told(&self) -> Option<String> {
+    fn left_undone(&self) -> Option<String> {
         let left = std::mem::take(&mut *self.lock());
         let unrun = named(left.unrun.files(), left.unrun.more()).map(|files| format!(
             "You changed {files}, and have run nothing since that could have used it. Looking at a file, as with cat or git diff, doesn't run it, and what you ran before ran without the change. Run it, or the tests that use it, and read what comes out. If something is wrong, fix it and run it again. If it can't be run here, or the owner asked you not to run it, say in your answer that it wasn't run."
@@ -108,13 +168,36 @@ impl Unrun {
         (!told.is_empty()).then(|| told.join(" "))
     }
 
+    /// What is left, and the code that can't be run here, each kind once;
+    /// `None` when there is neither.
+    pub fn told(&self) -> Option<String> {
+        let told: Vec<String> = self
+            .left_undone()
+            .into_iter()
+            .chain(self.code().told())
+            .collect();
+        (!told.is_empty()).then(|| told.join(" "))
+    }
+
     /// What a model that answers now is told; `None` when nothing it
-    /// changed is left unrun.
+    /// changed is left unrun. Code that can't be run here is told with it,
+    /// which saves a hold, but is no reason for this one: see
+    /// [`code_note`](Self::code_note).
     pub fn note(&self) -> Option<String> {
-        let told = self.told()?;
-        Some(format!(
-            "This is Hatchling's own check, not the owner's words. They haven't seen your last answer, and they won't see this. {told} Then give your answer again, whole, and don't mention this check."
-        ))
+        let mut told = self.left_undone()?;
+        let code = self.code().told();
+        if let Some(code) = code {
+            told.push(' ');
+            told.push_str(&code);
+        }
+        Some(check(&told))
+    }
+
+    /// What a model that answers now is told of code that can't be run
+    /// here, if it wasn't told yet: at most twice in a run, once for each
+    /// kind.
+    pub fn code_note(&self) -> Option<String> {
+        self.code().told().map(|told| check(&told))
     }
 }
 
@@ -153,6 +236,71 @@ mod tests {
         }
         let told = unrun.told().unwrap();
         assert!(told.contains(" and at least 251 more, and"), "{told}");
+    }
+
+    /// #1452: code that this computer can't build is told of once, however
+    /// much of it is changed after and whatever was run, and it never takes
+    /// the place of a script that wasn't run.
+    #[test]
+    fn code_that_cant_be_built_here_is_told_once() {
+        let unrun = Unrun::new();
+        for path in ["src/a.rs", "src/b.rs", "Cargo.toml", "a.h"] {
+            unrun.changed(path);
+        }
+        for line in [&["rm", "src/a.rs"][..], &["git", "checkout", "."]] {
+            let line: Vec<String> = line.iter().map(|word| (*word).to_owned()).collect();
+            unrun.started(&line);
+        }
+        assert!(unrun.note().is_none(), "no script is left unrun");
+        let words = "You changed Rust code. Your computer can't build, run or test Rust. If your answer rests on that code, say in it that it wasn't built or tested. Then give your answer again";
+        let note = unrun.code_note().unwrap_or_default();
+        assert!(note.contains(words), "it's told before its answer");
+        unrun.changed("src/a.rs");
+        unrun.changed("b.go");
+        assert!(unrun.code_note().is_none(), "it's told once");
+        unrun.changed("a.py");
+        let note = unrun.note().unwrap_or_default();
+        assert!(
+            note.contains("You changed a.py, and"),
+            "a script is still told of"
+        );
+        assert!(!note.contains("Rust"), "the code isn't told of again");
+    }
+
+    /// #1452: each of the two kinds is told of once, whichever comes first
+    /// and whichever note has it.
+    #[test]
+    fn each_kind_of_code_is_told_once() {
+        let tsx = "You changed TSX code. TSX syntax runs here only through a build tool the project brings. If your answer rests on that code and you didn't run it that way, say in it that it wasn't run.";
+        for (first, then, had, has) in [
+            ("a.tsx", "a.rs", tsx, "changed Rust code. "),
+            ("a.rs", "a.tsx", "changed Rust code. ", tsx),
+        ] {
+            let unrun = Unrun::new();
+            unrun.changed(first);
+            let note = unrun.code_note().unwrap_or_default();
+            assert!(note.contains(had), "the first is told");
+            assert!(!note.contains(has), "the other isn't there yet");
+            unrun.changed(then);
+            let note = unrun.code_note().unwrap_or_default();
+            assert!(note.contains(has), "the other is told once it's there");
+            assert!(!note.contains(had), "the first isn't told again");
+            unrun.changed("b.rs");
+            unrun.changed("b.tsx");
+            assert!(unrun.told().is_none(), "each is told once");
+        }
+        let both = Unrun::new();
+        for path in ["a.py", "a.rs", "a.tsx"] {
+            both.changed(path);
+        }
+        let note = both.note().unwrap_or_default();
+        assert!(
+            ["a.py, and", "changed Rust code. ", tsx]
+                .iter()
+                .all(|words| note.contains(words)),
+            "one note has them all"
+        );
+        assert!(both.code_note().is_none(), "and none is told again");
     }
 
     /// Tests that were written are told of until breaks are tried on them,

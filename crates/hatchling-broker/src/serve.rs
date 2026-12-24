@@ -7017,7 +7017,7 @@ mod recall_ask_tests {
     #[test]
     fn a_memory_the_owner_didnt_say_this_turn_waits() {
         let dir = crate::api_auth::tests::scratch("serve-earlier");
-        let run = "run-0000000000000000000000000000e865";
+        let run = "run-0000000000000000000033000000e865";
         crate::conversation_taint::began(run, false, false);
         let (answers, waiting) = served_in_chat_turn(
             &dir.0,
