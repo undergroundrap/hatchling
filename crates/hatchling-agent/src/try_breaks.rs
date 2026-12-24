@@ -702,6 +702,13 @@ GOES = os.name
                 "they ended with 3. No break was tried.\nno\n",
                 2,
             ),
+            // As the kernel ends one for a call the Room's profile lacks.
+            (
+                &["sh", "-c", "kill -31 $$"],
+                60,
+                "they ended with -31, most likely for asking the system for something this computer doesn't allow, so again they'd end the same way. No break was tried.",
+                2,
+            ),
             (&["sleep", "9"], 1, "they didn't end in time.", 2),
             (&["./none"], 60, "The tests' command didn't start", 2),
             (
