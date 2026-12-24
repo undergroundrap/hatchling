@@ -16,10 +16,10 @@ use std::sync::{Mutex, PoisonError};
 
 use hatchling_channel::LocalHub;
 use hatchling_core::ui::StoppedView;
-use hatchling_scheduler::Timestamp;
 use hatchling_scheduler::background::{
     Clock, Gate, Launcher, Loop, Outcome, Report, Run, State, Store,
 };
+use hatchling_scheduler::{ModelHold, Timestamp};
 use hatchling_vault::{OpensStores, SealedVault};
 
 use crate::schedule_ops::{read_json, write_json, write_json_quietly};
@@ -136,14 +136,17 @@ pub fn activity(
     Clock::<NoRun>::new(loops()).activity(now, &SealedBackgroundStore::new(&scheduler.root, key))
 }
 
-/// What holds background work back now: the owner's pause (WO-070), and a
-/// run in flight for the chat whose messages wait in `hub`. With no hub,
-/// there's no chat to wait for.
+/// What holds background work back now.
+///
+/// The owner's pause (WO-070), little memory free, a `model` that can't be
+/// called (#1444), and a run in flight for the chat whose messages wait in
+/// `hub`. With no hub, there's no chat to wait for.
 #[must_use]
-pub fn gate(hub: Option<&LocalHub>, paused: bool, memory_low: bool) -> Gate {
+pub fn gate(hub: Option<&LocalHub>, paused: bool, memory_low: bool, model: ModelHold) -> Gate {
     Gate {
         paused,
         memory_low,
+        model,
         chat_active: hub.is_some_and(crate::follow_ups::in_flight_for),
     }
 }
@@ -167,16 +170,22 @@ pub fn tick_once<L: Launcher>(
         return Ok(Report::default());
     }
     let store = SealedBackgroundStore::new(&scheduler.root, key);
-    clock.tick(
+    let model = crate::model_hold::hold(scheduler, now);
+    let report = clock.tick(
         now,
         gate(
             hub,
             crate::pause_ops::held(scheduler, key),
             scheduler.memory_low(),
+            model,
         ),
         &store,
         launcher,
-    )
+    )?;
+    if model == ModelHold::OneTry && report.started.is_some() {
+        crate::model_hold::tried(scheduler, now);
+    }
+    Ok(report)
 }
 
 /// The latest stretch the broker wasn't running, as the clock saw it, for
@@ -464,20 +473,29 @@ mod tests {
     fn a_run_in_flight_for_the_chat_holds_background_work() {
         let fresh = || LocalHub::new(hatchling_channel::OutputGate::disabled());
         let (mine, theirs) = (fresh(), fresh());
-        assert_eq!(gate(Some(&mine), false, false), Gate::default());
+        assert_eq!(
+            gate(Some(&mine), false, false, ModelHold::Off),
+            Gate::default()
+        );
         crate::follow_ups::began("cell-holding-background", &mine, mine.conversation());
-        let held = gate(Some(&mine), false, false);
-        let other = gate(Some(&theirs), false, false);
-        let none = gate(None, false, false);
+        let held = gate(Some(&mine), false, false, ModelHold::Off);
+        let other = gate(Some(&theirs), false, false, ModelHold::Off);
+        let none = gate(None, false, false, ModelHold::Off);
         let _ = crate::follow_ups::ended("cell-holding-background");
         assert!(held.chat_active);
         assert!(!held.paused);
         assert_eq!(other, Gate::default());
         assert_eq!(none, Gate::default());
-        assert_eq!(gate(Some(&mine), false, false), Gate::default());
+        assert_eq!(
+            gate(Some(&mine), false, false, ModelHold::Off),
+            Gate::default()
+        );
         // The owner's pause holds it, with a chat or none.
-        assert!(gate(Some(&mine), true, false).paused && gate(None, true, false).paused);
-        assert!(!gate(None, true, false).chat_active);
+        assert!(
+            gate(Some(&mine), true, false, ModelHold::Off).paused
+                && gate(None, true, false, ModelHold::Off).paused
+        );
+        assert!(!gate(None, true, false, ModelHold::Off).chat_active);
     }
 
     /// The owner's pause, as it's kept, holds the clock on each tick; lifted,
@@ -511,6 +529,37 @@ mod tests {
         config.memory = || None;
         let unread = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 300)).unwrap();
         assert_eq!(unread.held, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A model whose provider refuses the key holds a loop that's due, for
+    /// one try an hour (#1444).
+    #[test]
+    fn a_refused_key_holds_the_clock() {
+        use hatchling_scheduler::background::Held;
+        let root = root("refused");
+        let key = MasterKey::generate().unwrap();
+        let mut config = config(&root);
+        config.model_endpoint = Some(String::from("https://clock.refused.test/v1"));
+        config.model_name = Some(String::from("m"));
+        let server =
+            crate::model_hold::Connection::of("https://clock.refused.test/v1", "m").unwrap();
+        crate::model_hold::turned_away(&server, crate::model_hold::Why::Key, T0, T0);
+        let mut clock = Clock::new(loops());
+        let starts = Starts::default();
+        let mut tick =
+            |second| tick_once(&mut clock, &config, &key, None, &starts, at(second)).unwrap();
+        assert_eq!(tick(T0 + 60).held, Some(Held::Model));
+        let mut second = T0 + 3600;
+        // Its own quiet and activity gates aside, a loop asked for goes.
+        let once = tick(second);
+        assert_eq!(once.held, None, "one try");
+        if once.started.is_some() {
+            second += 60;
+            assert_eq!(tick(second).held, Some(Held::Model), "and one alone");
+        }
+        crate::model_hold::answered(&server, second + 1, second + 2);
+        assert_eq!(tick(second + 60).held, None);
         let _ = std::fs::remove_dir_all(&root);
     }
 

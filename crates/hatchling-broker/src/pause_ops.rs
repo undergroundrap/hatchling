@@ -212,8 +212,8 @@ fn keep(
 /// Each schedule due by then moves on to its first fire after `now`, and
 /// what each missed is answered, none of it run, but for a schedule the
 /// owner marked to keep running when it's the away pause that's lifted:
-/// that one ran on. Nothing moves when Hatchling wasn't paused, and the
-/// answer is empty.
+/// that one ran on. One that fires once and was due before the pause still
+/// runs. Nothing moves when Hatchling wasn't paused, and the answer is empty.
 ///
 /// The schedules move on before the pause is lifted, so a tick between
 /// never sees a missed fire due and unpaused.
@@ -235,15 +235,19 @@ pub fn resume(
     let vault = vault(&scheduler.root, key)?;
     // One that can't be read is a pause, and lifting it moves the
     // schedules on as for the owner's.
-    let by = read_json::<Kept>(&vault, PAUSE).map_or(Some(PausedBy::Unreadable), |kept| {
-        kept.and_then(|kept| kept.paused).map(|pause| pause.by)
+    let on = read_json::<Kept>(&vault, PAUSE).map_or(Some((PausedBy::Unreadable, None)), |kept| {
+        let pause = kept.and_then(|kept| kept.paused)?;
+        Some((pause.by, i64::try_from(pause.since).ok()))
     });
-    let Some(by) = by else {
+    let Some((by, since)) = on else {
         crate::run_launcher::resume_runs(&scheduler.root);
         return Ok(Vec::new());
     };
-    let missed =
-        SealedScheduleStore::new(&scheduler.root, key).move_on_from(now, by == PausedBy::Away)?;
+    let missed = SealedScheduleStore::new(&scheduler.root, key).move_on_from(
+        now,
+        since,
+        by == PausedBy::Away,
+    )?;
     // The board first: a tick that reads the pause lifted never launches
     // a run the board would stop. Were the write to fail, the store is
     // still paused, and no tick launches anything.
