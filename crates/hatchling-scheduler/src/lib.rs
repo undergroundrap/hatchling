@@ -26,6 +26,8 @@
 //!   sources the broker can authenticate.
 //! - [`background`]: the clock that wakes Hatchling's own background
 //!   loops (WO-054): catch up once, chat first, the pause, and off.
+//! - [`mod@model_hold`]: what waits while the model's provider turns
+//!   Hatchling away (#1444).
 //!
 //! Follow-ups are one-shot schedules a run asks for, bounded by
 //! [`MAX_FOLLOWUP_DEPTH`] and by the run's own grants
@@ -40,6 +42,7 @@ pub mod clock;
 pub mod cron;
 pub mod dispatcher;
 pub mod hook;
+pub mod model_hold;
 pub mod schedule;
 pub mod short_memory;
 
@@ -50,6 +53,7 @@ pub use dispatcher::{
 };
 pub use hook::{Hook, Sources, validate_hook};
 pub use jiff::Timestamp;
+pub use model_hold::ModelHold;
 pub use schedule::{
     Creator, FollowupParent, Ledger, MAX_FOLLOWUP_DELAY_SECS, MAX_FOLLOWUP_DEPTH, MAX_GRANTS,
     MAX_TASK_BYTES, Occurrence, OccurrenceState, Outcome, PeriodStart, Schedule, Timing,

@@ -45,6 +45,15 @@ fn schedule(id: &str, when: ScheduleSpec, made: i64) -> hatchling_scheduler::Sch
     .unwrap()
 }
 
+/// One made at `made` that fires once, `when` in UTC.
+pub(crate) fn once(id: &str, when: &str, made: i64) -> hatchling_scheduler::Schedule {
+    let spec = ScheduleSpec::Once {
+        at: String::from(when),
+        tz: String::from("UTC"),
+    };
+    schedule(id, spec, made)
+}
+
 /// Writes something that isn't a pause in the pause's entry.
 fn spoil(config: &SchedulerConfig, key: &dyn OpensStores) {
     write_json(&vault(&config.root, key).unwrap(), PAUSE, &"not a pause").unwrap();
@@ -200,6 +209,151 @@ fn resumed_each_schedule_moves_on_from_now_and_its_missed_fires_are_listed() {
     assert_eq!(next, [noon + 3 * 3600, later.next_due]);
     assert_eq!(resume(&config, &key, at(resumed_at + 60)).unwrap(), []);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// What fires once and was due before anything held it back still runs once
+/// the pause is lifted, and what came due after is missed, however one pause
+/// followed another. When the first began isn't known, both are missed.
+#[test]
+fn what_fires_once_is_missed_from_when_it_was_first_held_back() {
+    use PausedBy::{Away, Owner};
+    /// What happens to the pause, in minutes from `T0`.
+    #[derive(Debug, Clone, Copy)]
+    enum Then {
+        Pause(i64, PausedBy),
+        Resume(i64),
+        Spoil,
+        /// One an earlier version wrote.
+        Older(PausedBy),
+    }
+    use Then::{Older, Pause, Resume, Spoil};
+    // Made at 11:31, due at 12:00, 13:15 and 14:00, all but the last two
+    // before 14:31, 180 minutes in.
+    let cases: [(&str, &[Then], &[&str]); 12] = [
+        ("owner", &[Pause(60, Owner)], &["after", "kept"]),
+        // Begun in the second it was due: held back by it.
+        ("that-second", &[Pause(104, Away)], &["after"]),
+        ("away", &[Pause(60, Away)], &["after"]),
+        (
+            "away-owner",
+            &[Pause(60, Away), Pause(120, Owner)],
+            &["after", "kept"],
+        ),
+        (
+            "away-owner-late",
+            &[Pause(60, Away), Pause(170, Owner)],
+            &["after"],
+        ),
+        (
+            "away-away-owner",
+            &[Pause(60, Away), Pause(120, Away), Pause(170, Owner)],
+            &["after"],
+        ),
+        (
+            "owner-away-owner",
+            &[Pause(60, Owner), Pause(120, Away), Pause(170, Owner)],
+            &["after", "kept"],
+        ),
+        (
+            "resumed-between",
+            &[Pause(60, Away), Resume(61), Pause(62, Owner)],
+            &["after", "kept"],
+        ),
+        (
+            "unread-away",
+            &[Pause(60, Away), Spoil, Pause(170, Away)],
+            &["before", "after", "kept"],
+        ),
+        (
+            "unread-owner",
+            &[Pause(60, Away), Spoil, Pause(170, Owner)],
+            &["before", "after", "kept"],
+        ),
+        (
+            "older-owner",
+            &[Older(Away), Pause(170, Owner)],
+            &["before", "after", "kept"],
+        ),
+        ("older", &[Older(Owner)], &["before", "after", "kept"]),
+    ];
+    for (name, steps, missed) in cases {
+        let root = root(name);
+        let key = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&root, &key);
+        let mut kept = once("kept", "2026-11-26T14:00", T0);
+        kept.keeps_running = true;
+        for made in [
+            once("before", "2026-11-26T12:00", T0),
+            once("after", "2026-11-26T13:15", T0),
+            kept,
+        ] {
+            assert!(store.insert(&made).unwrap());
+        }
+        for step in steps {
+            // Read afresh each time, as by a broker started since.
+            let config = config(&root);
+            let minute = |minutes: i64| at(T0 + minutes * 60);
+            match *step {
+                Pause(minutes, by) => {
+                    let _ = pause(&config, &key, minute(minutes), by).unwrap();
+                }
+                Resume(minutes) => {
+                    let early = resume(&config, &key, minute(minutes)).unwrap();
+                    assert_eq!(early, [], "{name}");
+                }
+                Spoil => spoil(&config, &key),
+                Older(by) => {
+                    let since = u64::try_from(T0 + 60 * 60).unwrap();
+                    let entry = serde_json::json!({"paused": {"since": since, "by": by}});
+                    write_json(&vault(&root, &key).unwrap(), PAUSE, &entry).unwrap();
+                }
+            }
+        }
+        let answered = resume(&config(&root), &key, at(T0 + 180 * 60)).unwrap();
+        let answered: Vec<&str> = answered
+            .iter()
+            .map(|fire| fire.schedule_id.as_str())
+            .collect();
+        assert_eq!(answered, missed, "{name}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// A pause that began later than now, as the clock was set back since, says
+/// nothing of what was due before it: what fires once is missed, and none is
+/// taken to have been due before Hatchling held it back.
+#[test]
+fn a_pause_dated_later_than_now_spares_nothing() {
+    use PausedBy::{Away, Owner};
+    /// Each in minutes from `T0`, and who paused.
+    type Pauses = &'static [(i64, PausedBy)];
+    // Due at 12:00 and 12:30, lifted at 13:01, 90 minutes in.
+    let cases: [(&str, Pauses, &[&str]); 3] = [
+        ("late-both", &[(120, Owner)], &["once", "kept"]),
+        ("late-owner", &[(60, Away), (120, Owner)], &["kept"]),
+        ("late-none", &[(60, Away), (89, Owner)], &[]),
+    ];
+    for (name, pauses, missed) in cases {
+        let root = root(name);
+        let key = MasterKey::generate().unwrap();
+        let config = config(&root);
+        let store = SealedScheduleStore::new(&root, &key);
+        let mut kept = once("kept", "2026-11-26T12:30", T0);
+        kept.keeps_running = true;
+        for made in [once("once", "2026-11-26T12:00", T0), kept] {
+            assert!(store.insert(&made).unwrap());
+        }
+        for (minutes, by) in pauses {
+            let _ = pause(&config, &key, at(T0 + minutes * 60), *by).unwrap();
+        }
+        let answered = resume(&config, &key, at(T0 + 90 * 60)).unwrap();
+        let answered: Vec<&str> = answered
+            .iter()
+            .map(|fire| fire.schedule_id.as_str())
+            .collect();
+        assert_eq!(answered, missed, "{name}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// A held one-shot the owner retries while paused stays due across the

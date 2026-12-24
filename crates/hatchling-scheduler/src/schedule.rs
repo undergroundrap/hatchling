@@ -424,8 +424,9 @@ pub enum Outcome {
         /// Why.
         reason: String,
         /// How its run ended, when the run could say: what the person is
-        /// told. `None` in a record from before this was kept.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// told. `None` in a record from before this was kept. Stored so
+        /// that the version before this one reads it too.
+        #[serde(flatten, with = "kept_ending")]
         ending: Option<crate::dispatcher::Ending>,
     },
     /// It didn't start.
@@ -433,6 +434,74 @@ pub enum Outcome {
         /// Why.
         reason: String,
     },
+}
+
+/// How a failed run's ending is stored.
+///
+/// A version that finds an ending it doesn't know can't read the schedule,
+/// and one that can't be read stops them all: after a downgrade, none would
+/// fire. So `ending` holds only what v0.13.0 knows, and one that came since
+/// stands in `newer_ending` beside it, which that version skips.
+mod kept_ending {
+    use hatchling_core::run_failure::RunFailure;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::dispatcher::Ending;
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub(super) struct Kept {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(super) ending: Option<Ending>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub(super) newer_ending: Option<Ending>,
+    }
+
+    impl Kept {
+        /// `ending` as it's stored.
+        pub(super) fn of(ending: Option<Ending>) -> Self {
+            let known = match ending {
+                // Its agent says the same, as it exits.
+                Some(Ending::KeyRefused { .. }) => {
+                    Some(Ending::Exited(i32::from(RunFailure::KeyRefused.code())))
+                }
+                Some(Ending::OutOfMemory) | None => None,
+                Some(
+                    Ending::Exited(_)
+                    | Ending::TimedOut
+                    | Ending::Stopped(_)
+                    | Ending::OwnerStopped
+                    | Ending::Paused,
+                ) => return Self::known(ending),
+            };
+            Self {
+                ending: known,
+                newer_ending: ending,
+            }
+        }
+
+        const fn known(ending: Option<Ending>) -> Self {
+            Self {
+                ending,
+                newer_ending: None,
+            }
+        }
+    }
+
+    // As serde calls it: by reference, whatever it's of.
+    #[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)]
+    pub(super) fn serialize<S: Serializer>(
+        ending: &Option<Ending>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Kept::of(*ending).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Ending>, D::Error> {
+        let kept = Kept::deserialize(deserializer)?;
+        Ok(kept.newer_ending.or(kept.ending))
+    }
 }
 
 impl Outcome {
@@ -720,6 +789,55 @@ mod tests {
         ] {
             assert_eq!(state.is_held(), held, "{state:?}");
         }
+    }
+
+    /// An ending v0.13.0 doesn't know is stored beside one it does, or none,
+    /// and it's the newer that's read back.
+    #[test]
+    fn an_ending_is_stored_as_the_version_before_knows_it() {
+        use serde::de::value::{Error, MapDeserializer};
+        use serde::de::{Deserializer, IntoDeserializer, Visitor};
+        /// A field that's there, as JSON gives one.
+        struct Given(&'static str);
+        impl IntoDeserializer<'_, Error> for Given {
+            type Deserializer = Self;
+            fn into_deserializer(self) -> Self {
+                self
+            }
+        }
+        impl<'de> Deserializer<'de> for Given {
+            type Error = Error;
+            fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+                visitor.visit_some(self.0.into_deserializer())
+            }
+            serde::forward_to_deserialize_any! {
+                bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str
+                string bytes byte_buf option unit unit_struct newtype_struct seq
+                tuple tuple_struct map struct enum identifier ignored_any
+            }
+        }
+        let refused = Some(Ending::KeyRefused { acted: true });
+        let memory = Some(Ending::OutOfMemory);
+        for (ending, known, newer) in [
+            (refused, Some(Ending::Exited(68)), refused),
+            (memory, None, memory),
+            (Some(Ending::TimedOut), Some(Ending::TimedOut), None),
+            (None, None, None),
+        ] {
+            let kept = kept_ending::Kept::of(ending);
+            assert_eq!((kept.ending, kept.newer_ending), (known, newer));
+        }
+        let read = |entries: Vec<(&'static str, &'static str)>| {
+            let entries = entries
+                .into_iter()
+                .map(|(name, value)| (name, Given(value)));
+            let stored = MapDeserializer::<_, Error>::new(entries);
+            kept_ending::deserialize(stored).unwrap()
+        };
+        assert_eq!(read(vec![]), None);
+        assert_eq!(read(vec![("ending", "paused")]), Some(Ending::Paused));
+        let both = vec![("ending", "timed-out"), ("newer_ending", "out-of-memory")];
+        assert_eq!(read(both), memory);
     }
 
     /// Today and tomorrow are days on the zone's own calendar: the date

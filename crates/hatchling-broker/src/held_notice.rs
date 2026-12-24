@@ -281,7 +281,7 @@ fn left_words(left: usize) -> Option<String> {
 
 /// Says `text` in the owner's chat, as Hatchling. Whether an app could be
 /// told.
-fn tell(config: &Config, text: &str) -> bool {
+pub(crate) fn tell(config: &Config, text: &str) -> bool {
     match crate::approval::random_hex("held-") {
         Ok(message_id) => {
             crate::app_stream::stream(config).event(UiEventBody::ChatMessage(ChatMessage {
@@ -296,7 +296,7 @@ fn tell(config: &Config, text: &str) -> bool {
             }))
         }
         Err(error) => {
-            tracing::warn!(%error, "the owner couldn't be told of held schedules");
+            tracing::warn!(%error, "the owner couldn't be told of what waits");
             false
         }
     }
