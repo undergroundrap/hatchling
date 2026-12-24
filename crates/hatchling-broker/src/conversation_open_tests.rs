@@ -7,9 +7,10 @@ use hatchling_vault::fault::{Step, fail_nth};
 use hatchling_vault::{MasterKey, Secret, Store};
 
 use super::super::said::{Before, Said, tests::new};
-use super::super::{INDEX, SLOTS, slot, tests::kept};
+use super::super::{IN_FLIGHT, INDEX, SLOTS, slot, tests::kept};
 use super::*;
 use crate::Config;
+use crate::in_flight::Note;
 
 const GOES: &str = "The car is a Fiat.";
 const STAYS: &str = "The dentist is on Friday.";
@@ -320,21 +321,52 @@ fn an_entry_that_cant_be_read_for_now_gives_nothing() {
     assert_eq!(reads(&store, STAYS), (vec![0], 0));
 }
 
-/// A run's note that doesn't read may be of the message deleted: neither its
-/// exchange nor what the conversation holds is read, and the next one is.
+/// A run's note that doesn't read may be of the message deleted: its exchange
+/// isn't read, and the others are.
 #[test]
 fn a_deletion_beside_a_note_that_doesnt_read_closes_its_exchange() {
     let (config, _scratch, key) = kept("open-note");
     let store = ConversationStore::of(&config, &key).unwrap();
     let said = Said::of(&config, &key).unwrap();
     let mut talk = Conversation::default();
+    assert!(answered(&store, &mut talk, LATER, None));
     said.keep(&new(GOES), || true, || 0).unwrap();
+    store
+        .begin_in_flight(&Note::new(RUN, GOES, 100), || false)
+        .unwrap();
     plants(&config, &key, IN_FLIGHT, &serde_json::json!("broken"));
     said.forget(|message| message.text == GOES).unwrap();
     assert!(answered(&store, &mut talk, GOES, Some(RUN)));
-    assert_eq!(reads(&store, GOES), (vec![], 0));
+    assert_eq!(reads(&store, GOES), (vec![], 1));
     assert!(answered(&store, &mut talk, STAYS, None));
-    assert_eq!(reads(&store, STAYS), (vec![1], 0));
+    assert_eq!(reads(&store, STAYS), (vec![2], 1));
+}
+
+/// A run that makes no exchange takes nothing from the one after it: what the
+/// owner says next is read, though a deletion covered what that run was
+/// given, and whatever became of the entry since.
+#[test]
+fn a_run_that_makes_no_exchange_closes_none() {
+    for how in ["there", "gone", "damaged", "note damaged"] {
+        let (config, _scratch, key) = kept(&format!("open-none-made-{how}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = Conversation::default();
+        said.keep(&new(GOES), || true, || 0).unwrap();
+        store
+            .begin_in_flight(&Note::new(RUN, GOES, 100), || false)
+            .unwrap();
+        if how == "note damaged" {
+            plants(&config, &key, IN_FLIGHT, &serde_json::json!("broken"));
+        }
+        said.forget(|message| message.text == GOES).unwrap();
+        if LOST.contains(&how) {
+            loses(&config, &key, how);
+        }
+        store.end_in_flight(RUN).unwrap();
+        assert!(answered(&store, &mut talk, STAYS, None));
+        assert_eq!(reads(&store, STAYS), (vec![0], 0), "{how}");
+    }
 }
 
 /// Whatever write of keeping an exchange fails, one whose message the owner

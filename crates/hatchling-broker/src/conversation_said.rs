@@ -298,6 +298,11 @@ impl<'k> Said<'k> {
         let pages = self.pages()?;
         let mut list = self.list_or_new(&vault, &pages)?;
         let index = ConversationStore::index_or_new(&vault)?;
+        // One that can't be read is left as it is: the next message starts
+        // another.
+        let newest = pages.last().map(|at| (*at, Self::page(&vault, *at).ok()));
+        let next = Self::past_page(newest.as_ref());
+        ConversationStore::bound_going(&vault, &index, || Some(next))?;
         let noted = self.0.open_beside(&vault, &index)?;
         let mut open = noted.unwrap_or_else(|| Open::of(&index));
         let counted = open.talk;
@@ -322,13 +327,8 @@ impl<'k> Said<'k> {
             cut: new.cut,
             text: new.text.to_owned(),
         };
-        // One that can't be read is left as it is: the next message starts
-        // another.
-        let newest = pages.last().copied();
-        if let Some((number, mut page)) =
-            newest.and_then(|number| Some((number, Self::page(&vault, number).ok()?)))
-        {
-            let id = number * NUMBERS + page.next;
+        if let Some((number, Some(mut page))) = newest {
+            let id = next;
             page.said.push(message(id));
             page.next += 1;
             let bytes = Self::encoded(&page)?;
@@ -640,7 +640,7 @@ impl<'k> Said<'k> {
     pub fn clear(&self) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.0.vault()?;
-        let noted = ConversationStore::begin_going(&vault, self.next_message(&vault));
+        let noted = self.0.begin_going(&vault, self.next_message(&vault));
         // Tried all the same: it alone keeps the open conversation's out.
         let passed = self.0.pass_over(&vault, &|_| true);
         noted.and(passed)?;
@@ -656,14 +656,22 @@ impl<'k> Said<'k> {
         ConversationStore::end_going(&vault)
     }
 
-    /// A number past each message there is: none when that can't be told, and
-    /// past all its page can hold when the last page can't be read.
-    fn next_message(&self, vault: &SealedVault<'_>) -> Option<u64> {
-        let pages = self.pages().ok()?;
-        Some(pages.last().map_or(0, |last| {
-            let next = Self::page(vault, *last).map_or(NUMBERS, |page| page.next);
-            last * NUMBERS + next
-        }))
+    /// The number after the last there is: none when that can't be told, as
+    /// when its page can't be read. That may pass, and the page take more.
+    pub(super) fn next_message(&self, vault: &SealedVault<'_>) -> Option<u64> {
+        let Some(last) = self.pages().ok()?.last().copied() else {
+            return Some(0);
+        };
+        let page = Self::page(vault, last).ok()?;
+        Some(Self::past_page(Some(&(last, Some(page)))))
+    }
+
+    /// The number after the last of the newest page, `newest`: where that
+    /// doesn't read, the first one of the page after it.
+    fn past_page(newest: Option<&(u64, Option<Page>)>) -> u64 {
+        newest.map_or(0, |(number, page)| {
+            number * NUMBERS + page.as_ref().map_or(NUMBERS, |page| page.next)
+        })
     }
 
     /// Deletes every page of messages, the store locked.
@@ -870,6 +878,7 @@ impl ConversationStore<'_> {
         (before, ahead): (Before, Ahead),
     ) -> Result<Gone, String> {
         let said = self.said();
+        Self::bound_going(vault, last, || said.next_message(vault))?;
         let open = self.open_beside(vault, last)?;
         let counted = open.and_then(|open| open.talk);
         let mut talk = match counted {

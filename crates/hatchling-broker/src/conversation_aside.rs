@@ -44,7 +44,7 @@ use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
 use super::open::Open;
-use super::{ConversationStore, IN_FLIGHT, Index, STORE, slot};
+use super::{ConversationStore, IN_FLIGHT, Index, STORE, at_work, slot};
 use crate::in_flight::Note;
 
 /// The slots exchanges are set aside in: four conversations at the most.
@@ -578,19 +578,19 @@ impl ConversationStore<'_> {
         }
         // Before the run's exchange is kept, only its note says what it's of.
         let note = Self::read_json::<Note>(vault, IN_FLIGHT);
-        match &note {
-            Ok(Some(Ok(note))) => {
+        if let Some(run) = at_work::of(self.root) {
+            let told = match &note {
+                Ok(Some(Ok(note))) if note.run == run.id && !run.untold => Some(note),
+                _ => None,
+            };
+            // With none that says all of it, it may be of any.
+            let may_go = told.is_none_or(|note| {
                 let mut said = std::iter::once(&note.said).chain(&note.given);
-                // One that doesn't say all of it may be of it too.
-                if note.may_say_more() || said.any(|said| goes(said)) {
-                    new |= open.skip_run(&note.run);
-                }
+                note.may_say_more() || said.any(|said| goes(said))
+            });
+            if may_go {
+                new |= open.skip_run(&run.id);
             }
-            // It may be of any: what the conversation holds by then isn't
-            // read either.
-            Ok(Some(Err(_))) => new |= open.shut_below(index.next.saturating_add(1)),
-            // Nothing goes then, so it's asked again.
-            Ok(None) | Err(_) => {}
         }
         if new {
             self.write_open(vault, &open)?;

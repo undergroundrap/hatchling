@@ -1408,6 +1408,14 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 if let Some(cell) = run.cell_id() {
                     self.marks(&cell, sent_in, &said, earlier, files);
                     self.begun_for(&cell, sent_in);
+                    // Noted before what it was given is kept, so whoever
+                    // deletes that finds the run it was given to (WO-081).
+                    if !self
+                        .keeps
+                        .began(sent_in, &cell, &message.text, now.as_second())
+                    {
+                        self.unnoted = Some(cell.clone());
+                    }
                     self.keeps.said(
                         sent_in,
                         &crate::said::Sent {
@@ -1419,11 +1427,6 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                         },
                     );
                 }
-                self.unnoted = run.cell_id().filter(|cell| {
-                    !self
-                        .keeps
-                        .began(sent_in, cell, &message.text, now.as_second())
-                });
                 self.running = Some((run, message.text, sent_in, given));
                 Step::Started
             }
@@ -4906,6 +4909,51 @@ mod tests {
         // A step that took nothing keeps nothing.
         chat.step(|| None, 0, &launches, &answers, now);
         assert_eq!(seen.1.borrow().len(), 2);
+    }
+
+    /// A run is noted before what it was given is kept (WO-081): whoever
+    /// deletes a message finds the run that was given it.
+    #[test]
+    fn a_run_is_noted_before_what_it_was_given_is_kept() {
+        #[derive(Default)]
+        struct Order(RefCell<Vec<(&'static str, String)>>);
+        impl Keeps for &Order {
+            fn keep(
+                &self,
+                _sent_in: u64,
+                _kept: &Conversation,
+                _run: Option<&str>,
+                _record: Option<&RunRecord>,
+                _server: Option<&str>,
+            ) {
+            }
+
+            fn carried(&self, _: u64, _: &[RunRecord], _: bool, _: bool) {}
+
+            fn taint(&self, _sent_in: u64) {}
+
+            fn began(&self, _sent_in: u64, run: &str, _said: &str, _at: i64) -> bool {
+                self.0.borrow_mut().push(("noted", run.to_owned()));
+                true
+            }
+
+            fn said(&self, _sent_in: u64, sent: &crate::said::Sent<'_>) {
+                self.0.borrow_mut().push(("kept", sent.cell.to_owned()));
+            }
+        }
+        let order = Order::default();
+        let mut chat = Chat::resuming(vec![send_local()], 0, Conversation::default(), &order);
+        let launches = OneAnswersIn(RefCell::new(Some(AnswersIn("run-noted-first"))));
+        let step = chat.step(
+            || Some((message("first"), 0)),
+            0,
+            &launches,
+            &Answers::default(),
+            Timestamp::now(),
+        );
+        assert_eq!(step, Step::Started);
+        let run = String::from("run-noted-first");
+        assert_eq!(*order.0.borrow(), [("noted", run.clone()), ("kept", run)]);
     }
 
     /// Each turn keeps what waits, however it changed (#1193): sent

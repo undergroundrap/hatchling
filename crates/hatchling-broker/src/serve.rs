@@ -1332,11 +1332,7 @@ fn serve_session(
                 // chat named its cell, and any other gets none.
                 SessionRequest::Chat(hatchling_core::ChatOp::More {}) => {
                     let (messages, waited_in) = crate::follow_ups::more_held(cell_id.as_str());
-                    for message in &messages {
-                        crate::conversation_taint::given(cell_id.as_str(), message);
-                        crate::said::keep_more(config, key, cell_id.as_str(), message);
-                    }
-                    let noted = noting.as_mut().is_none_or(|noting| noting.given(&messages));
+                    let noted = given_more((config, key), cell_id, noting.as_mut(), &messages);
                     // Noted, they no longer wait (#1193); not noted, a stop
                     // shows them.
                     if let Some(hub) = waited_in.filter(|_| noted && !messages.is_empty()) {
@@ -1439,6 +1435,27 @@ fn stopped(
             tracing::warn!(%error, "the owner wasn't told of a stopped run");
         }
     }
+}
+
+/// The run in `cell` is given `messages`, the owner's further ones: whether
+/// its note has them.
+///
+/// They're noted before they're kept, so whoever deletes one finds the run it
+/// was given to (WO-081).
+fn given_more(
+    (config, key): (&Config, &dyn OpensStores),
+    cell: &CellId,
+    noting: Option<&mut crate::in_flight::Noting<'_>>,
+    messages: &[String],
+) -> bool {
+    for message in messages {
+        crate::conversation_taint::given(cell.as_str(), message);
+    }
+    let noted = noting.is_none_or(|noting| noting.given(messages));
+    for message in messages {
+        crate::said::keep_more(config, key, cell.as_str(), message);
+    }
+    noted
 }
 
 /// Puts what a session asks to have scheduled to the owner: `task`, or with
@@ -3268,6 +3285,61 @@ mod gate_scope_tests {
         assert_eq!(
             crate::model_hold::hold(&config.scheduler, hatchling_scheduler::Timestamp::now()),
             hatchling_scheduler::ModelHold::On
+        );
+    }
+
+    /// What a run is given as it works is noted before it's kept: with one
+    /// write that fails, it's the note that lacks it, and never the owner's
+    /// page. Deleted then, the exchange the run makes isn't learned from, and
+    /// the next is (WO-081).
+    #[test]
+    fn what_a_run_is_given_is_noted_before_it_is_kept() {
+        use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
+        use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+        let run = "run-000000000000000000000000000081a0";
+        let owner = crate::said::tests::Owner::new("given-more");
+        let (config, key) = (&owner.config, &owner.key);
+        let store = crate::conversation_store::ConversationStore::of(config, key).unwrap();
+        // So that nothing else is written with the first that's kept.
+        owner.sends("a", "Hello.");
+        let note = crate::in_flight::Note::new(run, "Hello.", 1);
+        store.begin_in_flight(&note, || false).unwrap();
+        crate::follow_ups::began(run, &owner.hub, owner.hub.conversation());
+        let root = &config.scheduler.conversation;
+        let at = crate::conversation_store::ConversationStore::at(root, key);
+        let mut noting = crate::in_flight::Noting::new(at, run);
+        let more = [String::from("The car is a Fiat.")];
+        fail_nth(Step::TempWrite, 0);
+        let noted = given_more(
+            (config, key),
+            &run.parse().unwrap(),
+            Some(&mut noting),
+            &more,
+        );
+        assert!(fail_no_more() && !noted, "its note has it");
+        assert!(
+            owner.has_kept(&["Hello.", "The car is a Fiat."]),
+            "it isn't on the owner's page"
+        );
+        let _ = crate::follow_ups::ended(run);
+        let said = crate::conversation_store::said::Said::of(config, key).unwrap();
+        let gone = said.forget(|message| message.text == more[0]).unwrap();
+        assert_eq!(gone.messages, 1);
+        let mut talk = Conversation::default();
+        for (user, by) in [("Hello.\n\nThe car is a Fiat.", Some(run)), ("Bye.", None)] {
+            let exchange = ChatExchange {
+                user: String::from(user),
+                assistant: String::from("Yes."),
+            };
+            talk.push(exchange, &Bounds::LEAST);
+            assert!(store.keep_if(|| true, &talk, by, None, None).unwrap());
+        }
+        let read = store.for_loop().unwrap();
+        let read: Vec<u64> = read.into_iter().map(|(number, _)| number).collect();
+        assert_eq!(
+            read,
+            [1],
+            "what was deleted is learned from, or what came after isn't"
         );
     }
 

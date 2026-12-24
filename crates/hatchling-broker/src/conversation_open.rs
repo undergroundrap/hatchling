@@ -36,8 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use super::going::GOING;
 use super::said::Said;
-use super::{ConversationStore, IN_FLIGHT, Index};
-use crate::in_flight::Note;
+use super::{ConversationStore, Index, at_work};
 
 /// The entry. Not one of the pages: it has no number.
 const OPEN: &str = "said-open";
@@ -185,18 +184,11 @@ impl ConversationStore<'_> {
             return Ok(noted);
         };
         let mut open = noted.unwrap_or_else(|| Open::of(index));
-        open.shut_below(match going.exchanges {
-            Some(end) => end,
-            None => Self::next_unkept(vault, index)?,
-        });
+        open.shut_below(going.exchanges.unwrap_or(index.next));
+        if let Some(run) = at_work::of(self.root).filter(|run| run.deleted) {
+            open.skip_run(&run.id);
+        }
         Ok(Some(open))
-    }
-
-    /// Past each exchange there is beside `index`, and the one a run at work
-    /// will make, which has the next number.
-    fn next_unkept(vault: &SealedVault<'_>, index: &Index) -> Result<u64, String> {
-        let at_work = Self::read_json::<Note>(vault, IN_FLIGHT)?.is_some();
-        Ok(index.next.saturating_add(u64::from(at_work)))
     }
 
     /// What the entry says beside `index`. One that's lost is as [`Open`]'s
@@ -214,7 +206,9 @@ impl ConversationStore<'_> {
         };
         tracing::warn!(%error, "what the owner deleted of the open conversation can't be told: what they said in it until now isn't read for their memory");
         Ok(Some(Open {
-            shut: Some(Self::next_unkept(vault, index)?),
+            shut: Some(index.next),
+            // Nor can it for the exchange a run at work will make.
+            run: at_work::of(self.root).map(|run| run.id),
             ..Open::of(index)
         }))
     }

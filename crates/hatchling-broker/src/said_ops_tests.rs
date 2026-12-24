@@ -333,7 +333,7 @@ fn whichever_step_of_deleting_them_all_fails_nothing_is_learned_from_them() {
         (Step::Read, 3, 4),
         (Step::Read, usize::MAX, 8),
     ] {
-        let (mut nth, mut failed, mut went_on) = (0, 0, 0);
+        let (mut nth, mut failed) = (0, 0);
         loop {
             let at = format!("{step:?} {nth} {times}");
             let owner = Owner::new(&format!("ops-step-{step:?}-{nth}-{times}"));
@@ -357,18 +357,14 @@ fn whichever_step_of_deleting_them_all_fails_nothing_is_learned_from_them() {
             learns_nothing(&owner, &store, &at);
             answers(&store, &mut open, "My aunt is called Vera.");
             owner.sends("later", "My aunt is called Vera.");
-            // Where it couldn't be told what there was, that waits too.
             let after = (store.for_loop().unwrap().len(), given_to_runs(&owner));
-            assert!(after.0 <= 1 && after.1 <= 1, "{at}: only what came after");
-            let is_known = step != Step::Read || is_done;
-            assert!(after == (1, 1) || !is_known, "{at}: what came after");
-            went_on += usize::from(after == (1, 1));
+            assert_eq!(after, (1, 1), "{at}: what came after, and only that");
             assert!(deletes_all(&owner), "{at}: asked again, it's done");
             learns_nothing(&owner, &store, &at);
             assert!(left_of_all(&owner).is_empty(), "{at}");
             assert!(!page(&owner, None, None).3, "{at}");
         }
-        assert!(failed >= least && went_on > 0, "{step:?} {times}: {failed}");
+        assert!(failed >= least, "{step:?} {times}: {failed}");
     }
 }
 
@@ -432,6 +428,164 @@ fn a_damaged_note_of_deleting_them_all_covers_all_there_is() {
         assert!(deletes_all(&owner));
         assert!(!page(&owner, None, None).3);
     }
+}
+
+/// A deletion of all that can't say how far it reaches, or whose note is
+/// damaged, never hides what the owner says after: the first that's kept then
+/// gives it its end, whichever that is, and past a restart. What was there
+/// stays unread, and the owner is still shown that some may be left.
+#[test]
+fn a_deletion_without_an_end_hides_nothing_said_after_it() {
+    for (which, note) in [b"{}".as_slice(), b"{"].into_iter().enumerate() {
+        for first in ["message", "exchange", "conversation"] {
+            let owner = Owner::new(&format!("ops-endless-{which}-{first}"));
+            let store = sets_aside(&owner, &["The hall is free."]);
+            let mut open = hatchling_core::conversation::Conversation::default();
+            owner.sends("a", "The dentist is on Friday.");
+            answers(&store, &mut open, "The dentist is on Friday.");
+            owner.plants("said-going", note);
+            learns_nothing(&owner, &store, first);
+            let mut after = (1, 1);
+            match first {
+                "message" => {
+                    owner.sends("b", "My aunt is called Vera.");
+                    assert_eq!(given_to_runs(&owner), 1, "{which}: a message");
+                    after.0 = 0;
+                }
+                "exchange" => {
+                    answers(&store, &mut open, "My aunt is called Vera.");
+                    assert_eq!(store.for_loop().unwrap().len(), 1, "{which}: an exchange");
+                    after.1 = 0;
+                }
+                _ => {
+                    store.start_new(|| {}).unwrap();
+                    learns_nothing(&owner, &store, first);
+                    open = hatchling_core::conversation::Conversation::default();
+                    after = (0, 0);
+                }
+            }
+            // The broker starts again.
+            store.hold_interrupted(0, |_| {}).unwrap();
+            let there = || (store.for_loop().unwrap().len(), given_to_runs(&owner));
+            assert_eq!(there(), after, "{which} {first}: it's hidden again");
+            owner.sends("c", "The car is a Fiat.");
+            answers(&store, &mut open, "The car is a Fiat.");
+            assert_eq!(there(), (after.0 + 1, after.1 + 1), "{which} {first}");
+            assert!(page(&owner, None, None).3, "it isn't shown any more");
+            assert!(deletes_all(&owner));
+            learns_nothing(&owner, &store, first);
+            assert!(!page(&owner, None, None).3);
+        }
+    }
+}
+
+/// A page that never reads is among what all covers, and what the owner says
+/// next, on a page after it, isn't.
+#[test]
+fn a_deletion_without_an_end_beside_a_damaged_page_hides_nothing_after() {
+    let owner = Owner::new("ops-endless-page");
+    let store = sets_aside(&owner, &[]);
+    owner.sends("a", "The dentist is on Friday.");
+    owner.plants("said-0", b"{");
+    owner.plants("said-going", b"{}");
+    // An exchange first, which can't tell where the messages end.
+    let mut open = hatchling_core::conversation::Conversation::default();
+    answers(&store, &mut open, "The car is a Fiat.");
+    owner.sends("b", "My aunt is called Vera.");
+    owner.sends("c", "The hall is free.");
+    let there = (store.for_loop().unwrap().len(), given_to_runs(&owner));
+    assert_eq!(there, (1, 2));
+}
+
+/// While its end can't be written, what comes isn't kept as if it were there:
+/// nobody is told of words that a later look would take for deleted ones.
+#[test]
+fn what_would_be_covered_too_isnt_kept() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("ops-endless-unwritten");
+    let store = sets_aside(&owner, &[]);
+    owner.sends("a", "The dentist is on Friday.");
+    owner.plants("said-going", b"{}");
+    fail_from(Step::TempWrite, 0, 2);
+    owner.sends("b", "My aunt is called Vera.");
+    assert!(fail_no_more());
+    assert_eq!(owner.kept().len(), 1);
+    fail_from(Step::TempWrite, 0, 1);
+    owner.sends("b", "My aunt is called Vera.");
+    assert!(fail_no_more(), "tried again, it's written");
+    assert_eq!((owner.kept().len(), given_to_runs(&owner)), (2, 1));
+    let mut open = hatchling_core::conversation::Conversation::default();
+    answers(&store, &mut open, "My aunt is called Vera.");
+    assert_eq!(store.for_loop().unwrap().len(), 1);
+}
+
+/// A run whose note was never written, or lacks what it was given since, is
+/// known to be at work all the same: when all is deleted, or that message,
+/// its exchange is never read. The one after it is, and so is the first when
+/// the run makes none.
+#[test]
+fn a_run_without_a_note_is_known_to_be_at_work() {
+    use hatchling_vault::fault::{Step, fail_no_more, fail_nth};
+    let text = "The dentist is on Friday.";
+    for all in [true, false] {
+        for unwritten in ["note", "more"] {
+            for makes_one in [true, false] {
+                let at = format!("{all}-{unwritten}-{makes_one}");
+                let owner = Owner::new(&format!("ops-unnoted-run-{at}"));
+                let store = sets_aside(&owner, &[]);
+                let first = if unwritten == "note" { text } else { "Hello." };
+                let note = crate::in_flight::Note::new(AT_WORK, first, 100);
+                let begins = || store.begin_in_flight(&note, || false);
+                if unwritten == "note" {
+                    fail_nth(Step::TempWrite, 0);
+                    assert!(begins().is_err());
+                } else {
+                    begins().unwrap();
+                    fail_nth(Step::TempWrite, 0);
+                    let more = [String::from(text)];
+                    let given = store.update_in_flight(AT_WORK, |note| note.give(&more));
+                    assert!(given.is_err());
+                }
+                assert!(fail_no_more());
+                owner.sends("a", text);
+                assert_eq!(page(&owner, None, None).1, [0], "{at}");
+                let op = if all {
+                    SaidOp::ForgetAll
+                } else {
+                    SaidOp::Forget {
+                        id: String::from("said/0"),
+                    }
+                };
+                let done = handle(&owner.config, &owner.key, &op);
+                assert!(done == SaidResult::Forgotten, "{at}: it isn't deleted");
+                let mut open = hatchling_core::conversation::Conversation::default();
+                if makes_one {
+                    answers_as(&store, &mut open, text, Some(AT_WORK));
+                }
+                store.end_in_flight(AT_WORK).unwrap();
+                learns_nothing(&owner, &store, &at);
+                answers(&store, &mut open, "My aunt is called Vera.");
+                assert_eq!(store.for_loop().unwrap().len(), 1, "{at}: what came after");
+            }
+        }
+    }
+}
+
+/// A deletion of all that isn't done, beside a run that then makes no
+/// exchange: what the owner says next takes no covered number.
+#[test]
+fn an_unfinished_deletion_covers_no_exchange_a_run_never_made() {
+    use hatchling_vault::fault::{Step, fail_from, fail_no_more};
+    let owner = Owner::new("ops-none-made");
+    let (store, mut open) = has_all(&owner);
+    fail_from(Step::Remove, 0, usize::MAX);
+    assert!(!deletes_all(&owner));
+    assert!(fail_no_more());
+    store.end_in_flight(AT_WORK).unwrap();
+    learns_nothing(&owner, &store, "unfinished");
+    answers(&store, &mut open, "My aunt is called Vera.");
+    assert_eq!(store.for_loop().unwrap().len(), 1, "it's lost");
+    assert!(deletes_all(&owner));
 }
 
 /// Where nothing of the owner's messages was ever noted, deleting them all
