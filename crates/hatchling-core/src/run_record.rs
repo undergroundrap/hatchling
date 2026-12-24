@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::RoomStopped;
 use crate::subagent::ToolUse;
+use crate::unbuilt::Unbuilt;
 use crate::unrun::Unrun;
 
 /// The most entries a record keeps.
@@ -399,6 +400,8 @@ pub struct Tally {
     /// Each command, and whether it's known to have failed.
     commands: BTreeMap<u64, bool>,
     unrun: Unrun,
+    /// What it changed that the Room can't run (#1452).
+    unbuilt: Unbuilt,
     did: Did,
 }
 
@@ -408,6 +411,7 @@ impl Tally {
         match effect {
             Effect::RoomWrote { path, .. } | Effect::RoomEdited { path, .. } => {
                 self.unrun.changed(path);
+                self.unbuilt.changed(path);
                 let file = self.hashes.hash_one(plain(path));
                 if self.files.len() < MAX_COUNTED {
                     self.files.insert(file);
@@ -438,6 +442,13 @@ impl Tally {
     /// was changed before may have been run by it.
     pub fn started(&mut self, argv: &[String]) {
         self.unrun.started(argv);
+    }
+
+    /// What it changed that the Room can't build or run (#1452),
+    /// whatever the record had room for, and whatever it ran after.
+    #[must_use]
+    pub const fn unbuilt(&self) -> &Unbuilt {
+        &self.unbuilt
     }
 
     /// The command `job` is now `state`, if it's one of those counted.

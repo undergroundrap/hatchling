@@ -291,6 +291,13 @@ mod proof {
             "python3 files.py",
             Ends::Well,
         ),
+        // Each reads a terminal's description, as `pytest` does.
+        (
+            "python3, readline",
+            "TERM=xterm python3 -c 'import readline, curses; curses.setupterm()'",
+            Ends::Well,
+        ),
+        ("tput", "TERM=xterm tput cols", Ends::Well),
         ("python3, numpy and pandas", "python3 data.py", Ends::Well),
         ("python3, documents", "python3 documents.py", Ends::Well),
         (
@@ -303,9 +310,49 @@ mod proof {
             "echo '{\"a\": 1}' | python3 -m json.tool",
             Ends::Well,
         ),
+        // It keeps what failed in the project's folder, and makes each test's
+        // own folder in the session. The project's `conftest.py` is loaded.
+        (
+            "pytest",
+            "pytest test_tried.py && test -d .pytest_cache && python3 -m pytest -q test_tried.py",
+            Ends::Well,
+        ),
+        (
+            "pytest, a test that fails",
+            "BREAK=1 python3 -m pytest -q test_tried.py",
+            Ends::Refused(1, "1 failed, 4 passed"),
+        ),
+        (
+            "pytest, a name no test has",
+            "python3 -m pytest -q -k none_has_this test_tried.py",
+            Ends::Refused(5, "5 deselected"),
+        ),
         ("node --version", "node --version", Ends::Well),
         ("node, files and processes", "node files.js", Ends::Well),
         ("node, watching", "node watch.js", Ends::Well),
+        // What the owner and the agent are told can't be run here
+        // (hatchling-core's unbuilt.rs).
+        (
+            "node, types",
+            "echo 'const a: number = 1; console.log(a)' > typed.ts && node typed.ts",
+            Ends::Well,
+        ),
+        (
+            "node, JSX",
+            "echo 'console.log(typeof <b>a</b>)' > a.jsx && node a.jsx",
+            Ends::Refused(1, "SyntaxError"),
+        ),
+        (
+            "node, TSX",
+            "echo 'const a: number = 1; console.log(typeof <b>{a}</b>)' > a.tsx && node a.tsx",
+            Ends::Refused(1, "SyntaxError"),
+        ),
+        (
+            "no compiler, and no other language's program",
+            "for one in cc c++ gcc g++ clang tcc rustc cargo go java javac dotnet mcs kotlinc \
+             kotlin swift swiftc scala scalac dart ruby php; do ! command -v $one || exit 1; done",
+            Ends::Well,
+        ),
         ("git init", git!("git init -q repo"), Ends::Well),
         (
             "git add",
@@ -361,6 +408,11 @@ mod proof {
         (
             "documents.py",
             include_str!("room_image_tools/documents.py"),
+        ),
+        ("conftest.py", include_str!("room_image_tools/conftest.py")),
+        (
+            "test_tried.py",
+            include_str!("room_image_tools/test_tried.py"),
         ),
         ("files.js", include_str!("room_image_tools/files.js")),
         ("watch.js", include_str!("room_image_tools/watch.js")),

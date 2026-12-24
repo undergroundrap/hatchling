@@ -263,6 +263,7 @@ const { openSettings } = await load('features/settings/settings');
 const { searchWorkspace } = await load('features/search/search-model');
 const { FileTray } = await load('features/chat/file-tray');
 const { App } = await load('app/controller');
+const { watchPresses } = await load('components/press');
 const { outboxRow } = await load('features/chat/reliability-ui');
 const { openGoal } = await load('features/goals/goals');
 /** The page's context over the live `adapter`: what it opens is kept in `opened`, by its title. */
@@ -617,6 +618,87 @@ test('the app has the files go on as it hears of them, and warns before one is l
     adapter.conversations.start = async () => { order.push(app.delivery.count('main'), app.ui.draft); return { ok: true, message: '' }; };
     await app.conversations.start('main');
     assert.deepEqual(order.slice(3), [0, 'For the old one']);
+});
+test('what’s held down isn’t drawn anew under it, whatever asks for that: the page, a run’s window, a browser’s or Settings, and nothing is once they’re closed (#1462)', async (t) => {
+    const { adapter } = await live();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = new EventTarget(), stop = watchPresses(page);
+    const held = (what, change, draws) => {
+        const before = draws();
+        page.dispatchEvent(new Event('pointerdown'));
+        change();
+        assert.equal(draws(), before, `${what}: put off`);
+        page.dispatchEvent(new Event('pointerup'));
+        t.mock.timers.tick(0);
+        assert.ok(draws() > before, `${what}: drawn once it’s let go`);
+    };
+    const frames = globalThis.requestAnimationFrame;
+    try {
+        const root = new FakeElement('div'), fill = root.replaceChildren;
+        let pages = 0;
+        root.replaceChildren = (...nodes) => { pages++; fill.apply(root, nodes); };
+        const app = new App(adapter, root, new FakeElement('div'), new FakeElement('div'));
+        globalThis.requestAnimationFrame = (run) => { run(); return 0; };
+        held('the page', () => app.render(), () => pages);
+    }
+    finally {
+        globalThis.requestAnimationFrame = frames;
+    }
+    const ctx = contextOf(adapter);
+    const ears = new Set();
+    let title = 0;
+    adapter.subscribe = (run) => { ears.add(run); return () => { ears.delete(run); }; };
+    const heard = () => { [...ears].forEach(run => run()); };
+    // Each time it's looked at, a run and a browser's task have another name, and a skill another version: there's always something new to draw.
+    Object.defineProperty(ctx, 'state', { get: () => { const state = adapter.getSnapshot(); return { ...state, threads: state.threads.map(thread => ({ ...thread, title: `${++title}` })), browserTasks: state.browserTasks.map(task => ({ ...task, title: `${++title}` })), skills: state.skills.map(skill => ({ ...skill, version: `${++title}` })) }; } });
+    for (const [what, open] of [['a run', () => openActivity(ctx, ctx.state.threads[0].id)], ['a browser', () => openBrowserSession(ctx, ctx.state.browserTasks[0].id)], ['skills', () => openSettings(ctx, 'skills')], ['permissions', () => openSettings(ctx, 'permissions')]]) {
+        open();
+        const [, element] = ctx.opened.at(-1);
+        let last = new Set(elements(element)), draws = 0;
+        const drawn = () => {
+            const now = elements(element);
+            draws += now.every(each => last.has(each)) ? 0 : 1;
+            last = new Set(now);
+            return draws;
+        };
+        held(what, () => heard(), drawn);
+        // Closed with something held down, by Escape: what waited isn't drawn any more.
+        page.dispatchEvent(new Event('pointerdown'));
+        heard();
+        const before = drawn();
+        for (const run of element.listeners.get('close') ?? [])
+            run();
+        page.dispatchEvent(new Event('pointerup'));
+        t.mock.timers.tick(0);
+        assert.deepEqual([drawn(), ears.size], [before, 0], `${what}: closed`);
+    }
+    stop();
+});
+test('a message that comes under a press isn’t said to be read till it’s drawn (#1462)', async (t) => {
+    const { adapter } = await live();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = new EventTarget(), stop = watchPresses(page);
+    const app = new App(adapter, new FakeElement('div'), new FakeElement('div'), new FakeElement('div'));
+    const read = [], { visibilityState, createRange } = document;
+    Object.defineProperty(app, 'state', { get: () => ({ ...adapter.getSnapshot(), chats: adapter.getSnapshot().chats.map(chat => ({ ...chat, unread: 1 })) }) });
+    app.run = (command) => { read.push(command.type); return Promise.resolve({ ok: true, message: '' }); };
+    const looked = async () => { await Promise.resolve(); return read.splice(0); };
+    // On the screen, and the chat at its end.
+    Object.assign(document, { visibilityState: 'visible', createRange: () => ({}) });
+    try {
+        app.acknowledgeVisible();
+        assert.deepEqual(await looked(), ['chat.read']);
+        page.dispatchEvent(new Event('pointerdown'));
+        app.acknowledgeVisible();
+        assert.deepEqual(await looked(), []);
+        page.dispatchEvent(new Event('pointerup'));
+        t.mock.timers.tick(0);
+        assert.deepEqual(await looked(), ['chat.read']);
+    }
+    finally {
+        Object.assign(document, { visibilityState, createRange });
+        stop();
+    }
 });
 test('the caret stays by the letters it\'s at, and what\'s selected, as words come back above them', async () => {
     const { adapter } = await live();
