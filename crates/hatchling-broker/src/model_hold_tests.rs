@@ -111,8 +111,21 @@ fn a_call_answered_since_lets_it_go() {
     assert_eq!(hold(&config.scheduler, at(T0 + 6)), ModelHold::On);
     answered(&of("answered.other.test"), T0 + 10, T0 + 11);
     assert_eq!(hold(&config.scheduler, at(T0 + 12)), ModelHold::On);
+    // Sent and answered in the second of the refusal, it may be the older.
+    answered(&server, T0, T0);
+    assert_eq!(hold(&config.scheduler, at(T0 + 12)), ModelHold::On);
     answered(&server, T0 + 10, T0 + 12);
     assert_eq!(hold(&config.scheduler, at(T0 + 13)), ModelHold::Off);
+    // Answered before the refusal, by a clock set back since: it's newer.
+    turned_away(&server, Why::Key, T0 + 20, T0 + 20);
+    answered(&server, T0 - 3, T0 - 2);
+    assert_eq!(hold(&config.scheduler, at(T0 + 21)), ModelHold::Off);
+    // Why each went is kept for each.
+    let other = of("answered.second.test");
+    turned_away(&other, Why::Key, T0, T0);
+    answered(&other, T0 + 1, T0 + 1);
+    assert!(answers().contains_key(&server));
+    assert!(answers().contains_key(&other));
 }
 
 /// A key the owner changes since lets it go, at the next look; one changed
@@ -147,6 +160,9 @@ fn a_changed_key_lets_it_go() {
     // With no schedules nothing waits, so nothing is written.
     let none = SchedulerConfig::disabled();
     key_changed(&none, None, at(T0)).unwrap();
+    // Nor before the broker has made its folder: that isn't a failure.
+    std::fs::remove_dir_all(config.scheduler.owner_dir()).unwrap();
+    key_changed(&config.scheduler, None, at(T0)).unwrap();
 }
 
 /// The owner choosing the model or its server lets go what runs call now.
