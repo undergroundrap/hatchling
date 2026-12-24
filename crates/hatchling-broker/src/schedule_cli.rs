@@ -401,17 +401,7 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
                 let tz = match &schedule.when {
                     ScheduleSpec::Cron { tz, .. } | ScheduleSpec::Once { tz, .. } => tz,
                 };
-                let next = match schedule.held {
-                    Some(held) if held.stopped && !held.started => {
-                        String::from("held: a run that asked for this was stopped")
-                    }
-                    Some(held) if held.stopped => String::from(
-                        "held: Hatchling stopped a run that tried to send a saved secret",
-                    ),
-                    Some(_) => String::from("held: a run was cut short when Hatchling stopped"),
-                    None => hatchling_scheduler::local_time(schedule.next_due, tz)
-                        .map_or_else(|| String::from("not scheduled"), |at| format!("next {at}")),
-                };
+                let next = next_of(schedule, tz);
                 let task = schedule
                     .task
                     .as_deref()
@@ -441,6 +431,26 @@ pub fn report(command: &Command, outcome: ScheduleResult) -> Result<Vec<String>,
             "the broker couldn't change its schedules: `sudo hatchling-broker doctor` checks the install",
         )),
         (_, _) => Err(String::from("the broker answered with something else")),
+    }
+}
+
+/// When `schedule` runs next, on the clock of the zone `tz`, or why it waits
+/// for the owner instead.
+fn next_of(schedule: &hatchling_core::ScheduleSummary, tz: &str) -> String {
+    match schedule.held {
+        Some(held) if held.stopped && !held.started => {
+            String::from("held: a run that asked for this was stopped")
+        }
+        Some(held) if held.stopped => {
+            String::from("held: Hatchling stopped a run that tried to send a saved secret")
+        }
+        Some(_) => String::from("held: a run was cut short when Hatchling stopped"),
+        None if schedule.script.as_ref().is_some_and(|it| it.stopped) => format!(
+            "stopped: its script kept failing (`hatchling-broker schedule retry {}` starts it)",
+            short(&schedule.id)
+        ),
+        None => hatchling_scheduler::local_time(schedule.next_due, tz)
+            .map_or_else(|| String::from("not scheduled"), |at| format!("next {at}")),
     }
 }
 
@@ -890,6 +900,7 @@ mod tests {
             }),
             task: task.map(str::to_owned),
             keeps_running: false,
+            script: None,
         }
     }
 
@@ -946,9 +957,9 @@ mod tests {
         );
         let hidden = report(&Command::List, listed(vec![summary(None, true)])).unwrap();
         assert!(
-            hidden
-                .first()
-                .is_some_and(|line| line.contains("held:") && line.contains("isn't shown")),
+            hidden.first().is_some_and(|line| line
+                .contains("held: a run was cut short when Hatchling stopped")
+                && line.contains("isn't shown")),
             "{hidden:?}"
         );
         let mut asked = held_for(None, Some(true));
@@ -1019,6 +1030,32 @@ mod tests {
         ] {
             assert_eq!(describe(&cron(expr)), format!("{words} ({ZONE})"), "{expr}");
         }
+    }
+
+    /// A script that kept failing is listed as stopped, with what starts it
+    /// (WO-079), not with a time that won't come.
+    #[test]
+    fn a_stopped_script_is_listed_as_stopped() {
+        let mut script = summary(Some("Rain check"), false);
+        script.script = Some(hatchling_core::ScriptSummary {
+            path: String::from("/workspace/rain.py"),
+            sha256: String::from("ab"),
+            bytes: 9,
+            limit_secs: 120,
+            last: None,
+            failures: 3,
+            stopped: true,
+        });
+        let listed = ScheduleResult::Listed {
+            schedules: vec![script],
+            next: None,
+        };
+        let kept = report(&Command::List, listed).unwrap();
+        let says = "stopped: its script kept failing (`hatchling-broker schedule retry sch-1` starts it)  Rain check";
+        assert!(
+            kept.first().is_some_and(|line| line.ends_with(says)),
+            "it isn't said to be stopped"
+        );
     }
 
     #[test]

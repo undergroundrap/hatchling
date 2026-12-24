@@ -14,6 +14,8 @@ import { describeWhen, NOT_GRANTED, OFF, REFUSED, UNCONFIRMED, whenSpec, whenTex
 const CHANGED = 'Changed.';
 /** A run that was due when the time changed is still to come. */
 const OWED = 'Changed. A run of it was due, so that one happens now, with what you changed. The new times follow.';
+/** A script that failed too often, or came back from a backup: a new time starts nothing. */
+const STILL_STOPPED = 'Changed. It’s still stopped, so it doesn’t run at that time yet: Run again starts it.';
 const NOTHING_TO_CHANGE = 'You changed nothing, so it stays as it was.';
 /** Paused, its one run was due: resuming would count that as missed and let it go, so it isn't told to wait for that. */
 const ONE_RUN_DUE = 'Hatchling is paused and the one run of this was due, so it can’t be made to repeat. Give it a new date and time instead, or make a new schedule. Nothing was changed.';
@@ -67,14 +69,15 @@ export class ScheduleEdits implements ScheduleEditPort {
         if (summary.held)
             return { kind: 'waits', why: WAITS };
         const held = this.#client.grants().flatMap(grant => grant.grant === 'channel-send' ? [grant.channel] : []);
-        const places = [...new Set([opened.channel, ...held])].filter(channel => channel !== FEED_PAGE && channel !== IDEAS_PAGE);
+        // What a script prints is for the chat it was approved for: the broker moves it nowhere else.
+        const places = summary.script ? [opened.channel] : [...new Set([opened.channel, ...held])].filter(channel => channel !== FEED_PAGE && channel !== IDEAS_PAGE);
         const form: FormPlan = { task: opened.task, when: whenText(opened.when), channel: opened.channel };
         // What the owner has last been told it says: a change is made from that.
         let was = opened;
         // Whether it may say something else by now: a change of it failed, or wasn't answered.
         let unsure = false;
         return {
-            kind: 'form', ...form, zone: opened.when.tz, channels: places.map(channel => ({ id: channel, label: placeName(channel) })),
+            kind: 'form', ...form, zone: opened.when.tz, isScript: Boolean(summary.script), channels: places.map(channel => ({ id: channel, label: placeName(channel) })),
             save: async (change) => {
                 // A timing left alone is sent as it was, not as the form reads it.
                 const when = change.when === form.when ? opened.when : whenSpec(change.when, opened.when.tz);
@@ -112,7 +115,7 @@ export class ScheduleEdits implements ScheduleEditPort {
         await this.#schedules.refresh();
         switch (outcome.result) {
             case 'changed':
-                return { said: { ok: true, message: outcome.owed ? OWED : CHANGED } };
+                return { said: { ok: true, message: this.#listed(id)?.script?.stopped === true ? STILL_STOPPED : outcome.owed ? OWED : CHANGED } };
             case 'refused':
                 return no(`${this.#refused(outcome.reason, to)} ${NOTHING_CHANGED}`);
             case 'stale': {

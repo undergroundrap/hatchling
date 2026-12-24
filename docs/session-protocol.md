@@ -1,6 +1,6 @@
 # Hatchling session protocol
 
-**Status:** v46 (current). This doc is the human-readable reference
+**Status:** v47 (current). This doc is the human-readable reference
 for the broker session wire protocol. The Rust types live in
 `crates/hatchling-core/src/messages.rs` (op families). The
 authoritative version history is the doc comment on
@@ -62,7 +62,7 @@ holding a secret. An owner invoking a harness themselves is only refused.
 | Skill | `SkillOp` | `SkillResult` | v5 |
 | Goals | `GoalsOp` | `GoalsResult` | v6 |
 | Query | `QueryOp` | `QueryResult` | v6 |
-| Schedule | `ScheduleOp` | `ScheduleResult` | v7; `Propose` v19, `KeepRunning` v45, `ListHeldHooks` v46 |
+| Schedule | `ScheduleOp` | `ScheduleResult` | v7; `Propose` v19, `KeepRunning` v45, `ListHeldHooks` v46, `Propose`'s `script` v47 |
 | Hook | `HookOp` | `HookResult` | v8 |
 | Artifact | `ArtifactOp` | `ArtifactResult` | v9 |
 | Space | `SpaceOp` | `SpaceResult` | v10 |
@@ -870,6 +870,13 @@ same commit.
 - **It's kept in the item's `record`** (`description`) with the memory, and its words are among those a recall's search finds the memory by.
 - **A run's index line** gives it in place of the memory's first words, marked `described:`, on one line with the block's markers made inert. A run whose index has one is told once that a description is a run's words about the memory, not the memory's, and to rely on the memory's own words. What it's told counts against the index's room.
 - **A memory without one** keeps its first words in the index, as before: the owner's own, the memory loop's, and any whose words a correction changed.
+
+## v47 — A script on a schedule
+
+- **`ScheduleOp::Propose` gains `script`** (WO-079, #1453): the path of one Python file under `/workspace`, from a chat's run whose computer the broker can ask. Left out, it's a task for an agent, as before. The broker takes the file once and shows it whole on the card. On a yes it runs that copy by itself at the time given, alone in a fresh Room, with no agent and no model. A yes for a file that has a script on the schedule already replaces that one, and the card says so.
+- **`Unasked` with a reason** when it can't be put to the owner: no such file, more than 16 KiB, text the owner wouldn't see as what Python runs, or a session that isn't a chat's own.
+- **A listing says what an approved one is:** `ScheduleSummary` gains `script` (`ScriptSummary`): the file's `path`, the approved copy's `sha256` and `bytes`, `limit_secs`, how its last run went (`last`), its `failures` in a row and whether it's `stopped`. What it printed, and its text, are never in it.
+- **A stopped one** has failed three times in a row, or came back from a backup. It isn't due until the owner's `Retry`.
 
 ## v46 — A cell asks the vault for nothing
 

@@ -6,12 +6,14 @@
 // browser's own time zone, and a schedule is given the grants this connection
 // holds: the ones a chat message's run gets, which the welcome named.
 import type { CommandResult, ScheduledJob } from '../../protocol/models.js';
-import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, ScheduleListView } from '../../session/attention.js';
+import type { AttentionAction, AttentionItem, AttentionPort, AttentionView, NextRun, ScheduledScript, ScheduleListView, ScriptText } from '../../session/attention.js';
 import { HIDDEN_HOOK, HIDDEN_TASK, SCHEDULES_LIST, SCHEDULES_UNREAD_ID } from '../../session/attention.js';
 import { KEEPS_RUNNING, PAUSES_WHEN_AWAY } from '../../session/setup.js';
 import { siteShown } from '../../session/site.js';
 import type { LiveClient } from './client.js';
 import { Reading } from './reading.js';
+import { endWords, failuresWords, NOT_SHOWN, STOPS_AFTER } from './scripts.js';
+import { count } from './text.js';
 import type { HeldFire, HeldHook, ParkedSummary, ScheduleGrant, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec, ScheduleSummary } from './protocol/generated.js';
 const CREATED = 'Scheduled. Its results arrive in this chat.';
 const CANCELLED = 'Removed. It won’t run again.';
@@ -215,6 +217,8 @@ function takenOut(summary: ScheduleSummary): string {
 /** What a run of `summary` may do, in words, and how much of it was taken out since. */
 function limitOf(summary: ScheduleSummary): string {
     const taken = takenOut(summary);
+    if (summary.script)
+        return `Runs a script you approved, with no AI, for ${summary.script.limit_secs} seconds at most. ${grantsInWords(summary.grants)}${taken === '' ? '' : `.${taken}`}`;
     return taken === '' ? grantsInWords(summary.grants) : `${grantsInWords(summary.grants)}.${taken}`;
 }
 /** What each memory action does, as a verb. */
@@ -263,6 +267,20 @@ function heldBriefly(held: HeldFire): string {
         ? 'Hatchling stopped a run that tried to send a saved secret: it waits for you'
         : 'A run that asked for this was stopped: it waits for you';
 }
+/** What the card says of a script's last run: when it was over, how it ended, and how many failed in a row. */
+function lastRan(summary: ScheduleSummary): string {
+    const script = summary.script;
+    if (!script?.last)
+        return '';
+    const failures = failuresWords(script.failures ?? 0);
+    return `${localTime(script.last.at)} · ${endWords(script.last)}${failures === '' ? '' : ` · ${failures}`}`;
+}
+/** Why a script is stopped, by its `failures` in a row: with too few of them to stop it, it came back from a backup. */
+const stoppedDetail = (failures: number): string => failures < STOPS_AFTER
+    ? 'It came back from a backup, and you may have removed it since, so it’s stopped. If you don’t want it, remove it.'
+    : `Its script failed ${count(failures, 'time', 'times')} in a row, so it’s stopped. Your chat has what each run said.`;
+/** Whether `summary` waits for the owner: held, or a script that’s stopped. */
+const waitsForOwner = (summary: ScheduleSummary): boolean => Boolean(summary.held) || summary.script?.stopped === true;
 /** A listed schedule as the app's card shows it. */
 export function jobOf(summary: ScheduleSummary): ScheduledJob {
     return {
@@ -275,12 +293,17 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         source: '',
         event: '',
         goalId: null,
-        health: summary.held ? 'errored' : 'ok',
-        // The broker doesn't say when one last ran: nothing is shown for it.
-        lastRun: summary.held ? heldBriefly(summary.held) : '',
-        nextRun: summary.held ? 'Held' : localTime(summary.next_due),
+        health: waitsForOwner(summary) ? 'errored' : 'ok',
+        // The broker says when one last ran for a script alone: nothing is shown for any other.
+        lastRun: summary.held ? heldBriefly(summary.held) : lastRan(summary),
+        nextRun: summary.held ? 'Held' : summary.script?.stopped === true ? 'Stopped' : localTime(summary.next_due),
     };
 }
+/** Why a run didn't start, where that's no fault of the install, by the broker's own words for it. Any other of its reasons isn't shown: it may have an error's words in it. */
+const NOT_STARTED: ReadonlyMap<string, string> = new Map([
+    ['Hatchling was paused before this run started.', 'It didn’t start: Hatchling was paused.'],
+    ["It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.", 'It ran a script, and an older Hatchling lost which. So it’s off your schedule: to have it run again, ask the agent to put the script on the schedule.'],
+]);
 /** What a kept result's reason means, in words; the record's own words otherwise. */
 function parkedDetail(parked: ParkedSummary): {
     detail: string;
@@ -289,7 +312,7 @@ function parkedDetail(parked: ParkedSummary): {
     if (parked.reason === 'the run failed')
         return { detail: 'It didn’t finish. The chat said why when it happened.', result: null };
     if (parked.reason === 'the run did not start')
-        return { detail: 'It didn’t start. `hatchling-broker doctor`, run as root, checks the install.', result: null };
+        return { detail: NOT_STARTED.get(parked.text) ?? 'It didn’t start. `hatchling-broker doctor`, run as root, checks the install.', result: null };
     if (parked.reason.startsWith('delivery failed'))
         return { detail: 'Its result couldn’t be delivered when it finished. Here it is.', result: parked.text };
     // Anything else was kept with what the run answered: it's the owner's to read.
@@ -465,12 +488,20 @@ export class LiveSchedules implements AttentionPort {
         const source = hook?.source;
         return source?.source === 'schedule-run-finished' && !this.#unread.schedules && !this.#summaries.some(summary => summary.id === source.schedule_id);
     }
+    /** When `summary` runs after "Run again" has run it: at its times, or at its one time while that's ahead. */
+    #thenAgain(summary: ScheduleSummary): string {
+        if (summary.when.every !== 'once')
+            return ', and then at its times';
+        return summary.next_due * 1000 > (this.#client.time() ?? Date.now()) ? ', and then at its time' : '';
+    }
     /** What can't be read, then runs held for the owner, cut short by a stop or stopped for a secret, then what's on hold that starts on an event, then results kept: each with what the owner can do. */
     items(): readonly AttentionItem[] {
         const title = (scheduleId: string): string => this.#jobs.find(job => job.id === scheduleId)?.title ?? 'Scheduled work';
         const held = this.#summaries.flatMap(summary => summary.held
             ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${takenOut(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
-            : []);
+            : summary.script?.stopped === true
+                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `${stoppedDetail(summary.script.failures ?? 0)} Run again runs it now${this.#thenAgain(summary)}.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
+                : []);
         const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title, this.#unlisted(hook)), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));
         return [...(this.#unread.schedules ? [SCHEDULES_UNREAD] : []), ...(this.#unread.hooks ? [HOOKS_UNREAD] : []), ...held, ...hooks, ...kept];
@@ -478,7 +509,7 @@ export class LiveSchedules implements AttentionPort {
     /** Do `action` about the item `id`: run a held fire again, resolve it or what starts on an event, or dismiss a kept result. */
     async act(id: string, action: AttentionAction): Promise<CommandResult> {
         const [kind, target] = [id.slice(0, id.indexOf(':')), id.slice(id.indexOf(':') + 1)];
-        const op: ScheduleOp | undefined = kind === 'held' && action === 'retry' ? { op: 'retry', id: target }
+        const op: ScheduleOp | undefined = (kind === 'held' || kind === 'stopped') && action === 'retry' ? { op: 'retry', id: target }
             : (kind === 'held' || kind === 'hook') && action === 'resolve' ? { op: 'resolve', id: target }
                 : kind === 'parked' && action === 'dismiss' ? { op: 'dismiss', id: target }
                     : undefined;
@@ -504,6 +535,8 @@ export class LiveSchedules implements AttentionPort {
     #dealtWith(kind: string, target: string): void {
         if (kind === 'held')
             this.#summaries = this.#summaries.map(summary => summary.id === target ? { ...summary, held: null } : summary);
+        if (kind === 'stopped')
+            this.#summaries = this.#summaries.map(summary => summary.id === target && summary.script ? { ...summary, script: { ...summary.script, stopped: false, failures: 0 } } : summary);
         this.#hooks = this.#hooks.filter(hook => kind !== 'hook' || hook.id !== target);
         this.#parked = this.#parked.filter(parked => kind !== 'parked' || parked.id !== target);
     }
@@ -543,7 +576,7 @@ export class LiveSchedules implements AttentionPort {
     }
     nextRun(id: string): NextRun | undefined {
         const summary = this.#listed === 'read' ? this.#summaries.find(listed => listed.id === id) : undefined;
-        if (summary === undefined || summary.held || !isPlanned(summary.next_due))
+        if (summary === undefined || waitsForOwner(summary) || !isPlanned(summary.next_due))
             return undefined;
         const at = summary.next_due * 1000;
         // The page's count may stand still while the device sleeps, and the device's clock may be set back: the longer of the two is the time since.
@@ -558,6 +591,22 @@ export class LiveSchedules implements AttentionPort {
             heardAt,
             once: summary.when.every === 'once',
         };
+    }
+    script(id: string): ScheduledScript | undefined {
+        const script = this.#summaries.find(listed => listed.id === id)?.script;
+        return script ? { file: script.path, isStopped: script.stopped ?? false } : undefined;
+    }
+    async readScript(id: string): Promise<ScriptText> {
+        const reply = await this.#client.request(this.#nextId(), { action: 'read_schedule_script', id });
+        const none = (why: string): ScriptText => ({ kind: 'none', why });
+        if (reply.kind !== 'answered')
+            return none(reply.detail);
+        if (reply.result.result === 'refused')
+            return none(reply.result.reason === 'not_granted' ? 'Only you can read a script back, from your own app.' : 'Hatchling couldn’t answer that. Try again.');
+        if (reply.result.result !== 'schedule_script')
+            return none('Hatchling answered with something else. Try again.');
+        const { outcome } = reply.result;
+        return outcome.result === 'script' ? { kind: 'script', text: outcome.text } : none(NOT_SHOWN[outcome.result]);
     }
     /** Whether the schedule `id` keeps running while the owner is away: none when it isn't listed, or its task isn't the owner's, so it can't be marked. */
     keepsRunning(id: string): boolean | undefined {

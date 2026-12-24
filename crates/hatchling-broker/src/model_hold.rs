@@ -435,7 +435,7 @@ impl Notice {
 fn refused_words(who: &str, since: i64, now: i64, zone: Option<&str>) -> String {
     let when = said_time(since, now, zone);
     format!(
-        "{who} has refused Hatchling's key since {when}. What runs on its own waits until the key is taken again: what you scheduled, what starts on an event, and keeping your memory. Look at the key, or its spending limit, at {who}. Hatchling tries again once an hour, and at once when you give it a new key. You can go on trying in the chat."
+        "{who} has refused Hatchling's key since {when}. What runs on its own waits until the key is taken again: what you scheduled, what starts on an event, and keeping your memory. A script you approved needs no model, and still runs. Look at the key, or its spending limit, at {who}. Hatchling tries again once an hour, and at once when you give it a new key. You can go on trying in the chat."
     )
 }
 

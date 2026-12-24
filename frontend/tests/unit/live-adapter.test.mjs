@@ -701,6 +701,39 @@ test('a call that ended is a thread of its own, with how long it was and never w
     const [row] = last.lanes[0].rows;
     assert.deepEqual([last.lanes.length, last.lanes[0].rows.length, row.id, row.title, row.status, row.report, row.startedAt], [1, 1, 'c-4', 'The call ended', 'success', last.summary, sampleTime(4)]);
 });
+test('a script\'s run on a schedule is a thread of its own, with how it went and never what it printed (WO-079)', () => {
+    const { transport, adapter } = connected();
+    const script = (seq, id, end, printed = 0) => sampleEvent(seq, seq, { kind: 'activity', state: 'success', event: { event: 'script_ran', event_id: id, run_id: 'sch-1', ts: sampleTime(seq), schedule_id: 'sch-1', sha256: 'ab', ran: { at: 1790000000, end, ran_ms: 1200, printed } } });
+    replay(transport, [
+        script(1, 's-1', { how: 'done' }, 40), script(2, 's-2', { how: 'exited', code: 1 }), script(3, 's-3', { how: 'busy' }),
+        // The same line seen again changes nothing.
+        script(4, 's-1', { how: 'lost' }),
+        script(5, 's-5', { how: 'lost' }), script(6, 's-6', { how: 'not-started' }),
+    ]);
+    const threads = adapter.getSnapshot().threads;
+    assert.deepEqual(threads.map(item => [item.id, item.state, item.statusTitle, item.subtitle]), [
+        ['s-6:script', 'failed', 'Script didn’t run', 'Didn’t start, so it did nothing'],
+        ['s-5:script', 'failed', 'Script failed', 'Cut short: the agent’s computer stopped'],
+        ['s-3:script', 'interrupted', 'Script didn’t run', 'Didn’t run: the agent’s computer was busy for an hour'],
+        ['s-2:script', 'failed', 'Script failed', 'Failed with exit code 1 and printed nothing'],
+        ['s-1:script', 'completed', 'Script ran', 'Ran and printed 40 bytes'],
+    ]);
+    for (const thread of threads)
+        assert.ok(validThreadCopy(thread.name, thread.subtitle, thread.statusTitle), thread.subtitle);
+    const [row] = threads[4].lanes[0].rows;
+    assert.deepEqual([row.id, row.status, row.outputFailed, row.durationMs, row.report], ['s-1', 'success', false, 1200, threads[4].summary]);
+    assert.match(row.report, /with no AI\. Ran and printed 40 bytes\. What it printed is in your chat\. The copy that ran has the SHA-256 ab\./u);
+    const [failed] = threads[3].lanes[0].rows;
+    assert.deepEqual([failed.status, failed.outputFailed, failed.icon], ['failed', true, 'warning']);
+    assert.match(failed.report, /and printed nothing\. The copy that ran/u);
+    // What never started isn't told as a run. Busy is no failure, and no success either, as the event contract says.
+    for (const [index, status, failure] of [[0, 'failed', true], [2, 'interrupted', false]]) {
+        const [idle] = threads[index].lanes[0].rows;
+        assert.deepEqual([idle.title, idle.status, idle.outputFailed], ['The script didn’t run', status, failure]);
+        assert.match(idle.report, /^A script you approved for a schedule was due\. Didn’t/u);
+        assert.doesNotMatch(idle.report, /ran a script|copy that ran/u);
+    }
+});
 test('a message said in a call says so, and a typed one says nothing', () => {
     const { transport, adapter } = connected();
     const sent = (seq, fields) => sampleEvent(seq, seq, { kind: 'chat_message', chat_id: 'local', message_id: `m-${seq}`, author: 'user', text: 'hello', ...fields });

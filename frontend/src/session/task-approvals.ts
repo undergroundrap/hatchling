@@ -10,6 +10,8 @@ export interface ReviewField {
     readonly label: string;
     readonly value: string;
     readonly source: 'broker' | 'agent';
+    /** Whether it's a program: shown whole, in lines with their numbers. */
+    readonly code?: boolean;
 }
 /** One thing a request asks for, followed from one revision to the next by its words. */
 export interface ItemOrigin {
@@ -67,7 +69,7 @@ export interface ApprovalResult {
     /** This answer was rejected because the request was decided before it came: something may have been done for that decision. */
     readonly isDecided?: true;
 }
-export type ApprovalScenario = 'network' | 'multiple' | 'batch' | 'expired' | 'failed' | 'unknown' | 'lapsed';
+export type ApprovalScenario = 'network' | 'multiple' | 'batch' | 'script' | 'expired' | 'failed' | 'unknown' | 'lapsed';
 export interface TaskApprovalPort {
     getSnapshot(): readonly TaskApproval[];
     subscribe(listener: () => void): () => void;

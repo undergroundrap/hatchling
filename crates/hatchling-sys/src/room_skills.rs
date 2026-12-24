@@ -43,6 +43,20 @@ const DEPTH: usize = 8;
 /// Where a skill's digest is kept, in its directory.
 pub const DIGEST: &str = ".digest";
 
+/// The folder that holds the copy of the script a schedule runs (WO-079):
+/// one at a time. No skill can be named so ([`is_name`]), so no skill takes
+/// its place, and what keeps the skills to those enabled never sees it.
+const APPROVED: &str = ".approved";
+
+/// The copy's own name in [`APPROVED`].
+const APPROVED_FILE: &str = "script.py";
+
+/// Where the Room sees that copy: read-only, as the skills are.
+pub const APPROVED_PATH: &str = "/workspace/skills/.approved/script.py";
+
+/// The most bytes that copy has.
+pub const APPROVED_BYTES: usize = 16 * 1024;
+
 /// What a skill being written is named, before its own name.
 const NEW: &str = ".new-";
 
@@ -56,6 +70,9 @@ const MODE: u32 = 0o755;
 /// A file of a skill's: read-only to everyone, root included but for
 /// root's override.
 const FILE_MODE: u32 = 0o444;
+
+/// Why nothing was put in the Room whose disk has no room left.
+pub const DISK_FULL: &str = "the room disk is full";
 
 /// Why a skill wasn't put in the Room.
 #[derive(Debug, thiserror::Error)]
@@ -353,30 +370,97 @@ fn put_as(
     if others >= SKILLS {
         return Err(PutError::Refused("the Room holds 64 skills already"));
     }
+    replace(&skills, name, Some(digest), files)
+}
+
+/// Writes `files`, and `digest` when there is one, as the directory `name`
+/// under `skills`, in place of any there: whole, then named.
+fn replace(
+    skills: &OwnedFd,
+    name: &str,
+    digest: Option<&str>,
+    files: &[SkillFile<'_>],
+) -> Result<(), PutError> {
     let new = format!("{NEW}{name}");
-    write_skill(&skills, &new, digest, files)?;
+    write_skill(skills, &new, digest, files)?;
     let old = format!("{OLD}{name}");
-    match rustix::fs::renameat(&skills, name, &skills, old.as_str()) {
+    match rustix::fs::renameat(skills, name, skills, old.as_str()) {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(errno) => return Err(failed("set aside a skill in the room")(errno).into()),
     }
-    rustix::fs::renameat_with(&skills, new.as_str(), &skills, name, RenameFlags::NOREPLACE)
+    rustix::fs::renameat_with(skills, new.as_str(), skills, name, RenameFlags::NOREPLACE)
         .map_err(failed("name a skill in the room"))?;
-    remove_tree(&skills, &old, 0)?;
-    rustix::fs::fsync(&skills).map_err(failed("sync the room skills"))?;
+    remove_tree(skills, &old, 0)?;
+    rustix::fs::fsync(skills).map_err(failed("sync the room skills"))?;
     Ok(())
 }
 
-/// Writes `files` and `digest` into a new directory `new` under `skills`,
-/// root's alone until it is whole, then the Room's to read.
+/// Puts `script`, the copy of a script its owner approved, where the Room
+/// can only read it ([`APPROVED_PATH`]), in place of any there (WO-079).
+///
+/// It is written whole, read-only and synced before it has its name, as a
+/// skill is. The caller holds the room disk's turn, as for [`put`].
+///
+/// # Errors
+///
+/// [`PutError::Refused`]: more than [`APPROVED_BYTES`], or a disk that is
+/// full. [`PutError::Failed`]: a volume or a skills directory that isn't
+/// root's, or a write that failed.
+pub fn put_approved(volume: BorrowedFd<'_>, script: &[u8]) -> Result<(), PutError> {
+    put_approved_as(volume, script, 0)
+}
+
+/// [`put_approved`], held to the volume and the skills directory being
+/// `trusted`'s.
+fn put_approved_as(volume: BorrowedFd<'_>, script: &[u8], trusted: u32) -> Result<(), PutError> {
+    if script.len() > APPROVED_BYTES {
+        return Err(PutError::Refused(
+            "a schedule's script holds at most 16 KiB",
+        ));
+    }
+    let skills = skills_dir(volume, trusted)?;
+    tidy(&skills)?;
+    let file = SkillFile {
+        path: APPROVED_FILE,
+        bytes: script,
+    };
+    replace(&skills, APPROVED, None, &[file])
+}
+
+/// Takes the copy [`put_approved`] made out of the Room, if it is there, and
+/// what a put that didn't finish left of one.
+///
+/// The caller holds the room disk's turn, as for [`put`].
+///
+/// # Errors
+///
+/// A volume or a skills directory that isn't root's, or a removal that
+/// failed.
+pub fn remove_approved(volume: BorrowedFd<'_>) -> Result<(), Error> {
+    remove_approved_as(volume, 0)
+}
+
+/// [`remove_approved`], held to the volume and the skills directory being
+/// `trusted`'s.
+fn remove_approved_as(volume: BorrowedFd<'_>, trusted: u32) -> Result<(), Error> {
+    let skills = skills_dir(volume, trusted)?;
+    remove_tree(&skills, APPROVED, 0)?;
+    // A kill in the middle of a put leaves it under another name.
+    tidy(&skills)?;
+    rustix::fs::fsync(&skills).map_err(failed("sync the room skills"))
+}
+
+/// Writes `files`, and `digest` when there is one, into a new directory
+/// `new` under `skills`, root's alone until it is whole, then the Room's to
+/// read.
 fn write_skill(
     skills: &OwnedFd,
     new: &str,
-    digest: &str,
+    digest: Option<&str>,
     files: &[SkillFile<'_>],
 ) -> Result<(), PutError> {
     rustix::fs::mkdirat(skills, new, Mode::from_raw_mode(0o700))
-        .map_err(failed("make a skill in the room"))?;
+        .map_err(|errno| written("make a skill in the room", errno.into()))?;
     let root = open_beneath(skills.as_fd(), new, OFlags::RDONLY.union(OFlags::DIRECTORY))
         .map_err(failed("open a skill in the room"))?;
     let mut directories = vec![root];
@@ -405,7 +489,9 @@ fn write_skill(
     let first = directories
         .first()
         .ok_or(PutError::Refused("a skill wasn't made"))?;
-    write_file(first, DIGEST, digest.as_bytes())?;
+    if let Some(digest) = digest {
+        write_file(first, DIGEST, digest.as_bytes())?;
+    }
     for directory in &directories {
         rustix::fs::fchmod(directory, Mode::from_raw_mode(MODE))
             .map_err(failed("let the room read a skill"))?;
@@ -426,7 +512,7 @@ fn write_file(directory: &OwnedFd, name: &str, bytes: &[u8]) -> Result<(), PutEr
             .union(OFlags::CLOEXEC),
         Mode::from_raw_mode(0o600),
     )
-    .map_err(failed("make a file in a skill"))?;
+    .map_err(|errno| written("make a file in a skill", errno.into()))?;
     let mut file = std::fs::File::from(made);
     file.write_all(bytes)
         .map_err(|source| written("write a file in a skill", source))?;
@@ -445,7 +531,7 @@ fn written(operation: &'static str, source: std::io::Error) -> PutError {
     ]
     .contains(&source.raw_os_error());
     if full {
-        PutError::Refused("the room disk is full")
+        PutError::Refused(DISK_FULL)
     } else {
         PutError::Failed(Error::Mount { operation, source })
     }

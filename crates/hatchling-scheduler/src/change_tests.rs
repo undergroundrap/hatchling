@@ -4,7 +4,7 @@ use hatchling_core::FeedSpec;
 
 use super::*;
 use crate::dispatcher::{Ending, SentTo};
-use crate::schedule::{Occurrence, Outcome, validate};
+use crate::schedule::{Occurrence, Outcome, SCRIPT_FAILURES, validate};
 
 /// 2026-09-21T14:13:20Z.
 const NOW: i64 = 1_790_000_000;
@@ -83,7 +83,7 @@ fn hourly() -> Schedule {
 fn plan(schedule: &Schedule) -> SchedulePlan {
     SchedulePlan {
         when: schedule.when.clone(),
-        task: schedule.task.clone(),
+        task: schedule.called().to_owned(),
         channel: schedule.channel.clone(),
     }
 }
@@ -520,5 +520,116 @@ fn what_the_owner_did_not_write_is_not_changeable() {
             no,
             "{what}"
         );
+    }
+}
+
+/// A stopped script has no run to come: its time changes whatever it was,
+/// paused or not, none is said to be on its way, and it's still stopped.
+#[test]
+fn a_stopped_script_is_owed_no_run() {
+    for (name, failures, restored) in [("failed", 3, false), ("restored", 0, true)] {
+        let mut stored = hourly();
+        stored.script = Some(ScheduledScript {
+            name: String::from("Rain check"),
+            failures,
+            restored,
+            ..ScheduledScript::default()
+        });
+        let to = |to: &mut SchedulePlan| to.when = cron("30 * * * *");
+        for paused in [Pause::Off, Pause::On] {
+            let (changed, owed) = edited(&stored, paused, HOUR + 60, to).unwrap().unwrap();
+            assert!(!owed, "{name}: a run is said to come");
+            assert_eq!(changed.next_due, HOUR + 1_800, "{name}");
+            assert_eq!(changed.due(), None, "{name}: it's started");
+        }
+    }
+    // One that isn't stopped still has its run.
+    let mut stored = hourly();
+    stored.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
+        ..ScheduledScript::default()
+    });
+    let to = |to: &mut SchedulePlan| to.when = cron("30 * * * *");
+    let (_, owed) = edited(&stored, Pause::Off, HOUR + 60, to).unwrap().unwrap();
+    assert!(owed, "a run that's due is forgotten");
+}
+
+/// A script's schedule keeps its place, whatever the owner holds; its time
+/// and its name may change, and what it runs stays (WO-079).
+#[test]
+fn a_scripts_schedule_keeps_its_place() {
+    let mut stored = hourly();
+    stored.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
+        path: String::from("/workspace/rain.py"),
+        sha256: String::from("abc"),
+        bytes: 3,
+        limit_secs: 120,
+        ..ScheduledScript::default()
+    });
+    let no = Err(ScheduleChange::Refused {
+        reason: ScheduleRefusal::ChannelNotGranted,
+    });
+    let moved = edited(&stored, Pause::Off, NOW, to_place("signal"));
+    assert_eq!(moved, no, "what it prints would go elsewhere");
+    let renamed = edited(&stored, Pause::Off, NOW, |to| to.task = String::from("x"));
+    let (changed, _) = renamed.unwrap().unwrap();
+    assert_eq!(changed.called(), "x");
+    // The name is its record's own: what stands for a task there, which an
+    // older broker would give an agent, has no word of it.
+    assert_eq!(changed.task, stored.task, "the task has its name");
+    let script = |schedule: &Schedule| ScheduledScript {
+        name: String::new(),
+        ..schedule.script.clone().unwrap()
+    };
+    assert_eq!(script(&changed), script(&stored), "it runs something else");
+}
+
+/// What the owner's app shows a script by is its name, so that's what a
+/// change is made from: one made from the task its record has is stale.
+#[test]
+fn a_change_of_a_script_goes_by_its_name() {
+    let mut stored = hourly();
+    stored.script = Some(ScheduledScript {
+        name: String::from("Rain check"),
+        ..ScheduledScript::default()
+    });
+    let from = |words: &str| {
+        let was = SchedulePlan {
+            when: stored.when.clone(),
+            task: words.to_owned(),
+            channel: stored.channel.clone(),
+        };
+        let to = SchedulePlan {
+            when: cron("30 * * * *"),
+            ..was.clone()
+        };
+        let now = Now {
+            held: &held(),
+            pages: &[],
+            paused: Pause::Off,
+            at: at(NOW),
+        };
+        change(&stored, &was, &to, now)
+    };
+    let (changed, _) = from("Rain check").unwrap().unwrap();
+    assert_eq!(changed.when, cron("30 * * * *"));
+    assert_eq!(changed.called(), "Rain check");
+    assert!(from(&stored.task).is_err(), "it's known by its task");
+}
+
+/// The owner's start takes back all that stopped a script: its failures, and
+/// that it came from a backup.
+#[test]
+fn a_script_its_owner_starts_is_stopped_no_more() {
+    for (failures, restored) in [(SCRIPT_FAILURES, false), (0, true), (SCRIPT_FAILURES, true)] {
+        let mut script = ScheduledScript {
+            failures,
+            restored,
+            ..ScheduledScript::default()
+        };
+        assert!(script.stopped());
+        script.start();
+        assert!(!script.stopped() && script.failures == 0);
     }
 }

@@ -118,6 +118,12 @@ fn only_what_the_owner_does_counts_as_being_there() {
             }),
             true,
         ),
+        (
+            UiAction::ReadScheduleScript {
+                id: String::from("s"),
+            },
+            false,
+        ),
         (schedule(ScheduleOp::List { after: None }), false),
         (schedule(ScheduleOp::ListParked { after: None }), false),
         (schedule(ScheduleOp::ListHeldHooks { after: None }), false),

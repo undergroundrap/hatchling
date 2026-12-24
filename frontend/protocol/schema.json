@@ -615,6 +615,34 @@
             "seconds"
           ],
           "type": "object"
+        },
+        {
+          "description": "An approved script was run on its schedule by the broker, with no\nagent, or couldn't be (v50, WO-079). Never its text, its name, or\nwhat it printed.",
+          "properties": {
+            "event": {
+              "const": "script_ran",
+              "type": "string"
+            },
+            "ran": {
+              "$ref": "#/$defs/ScriptRan",
+              "description": "How it went."
+            },
+            "schedule_id": {
+              "description": "Its schedule.",
+              "type": "string"
+            },
+            "sha256": {
+              "description": "The SHA-256 of the approved copy.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "schedule_id",
+            "sha256",
+            "ran"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -817,7 +845,7 @@
         },
         {
           "const": "manage_schedule",
-          "description": "[`UiAction::ManageSchedule`], and [`UiAction::ChangeSchedule`].",
+          "description": "[`UiAction::ManageSchedule`], [`UiAction::ChangeSchedule`] and\n[`UiAction::ReadScheduleScript`].",
           "type": "string"
         },
         {
@@ -3209,6 +3237,10 @@
     "ConfirmationField": {
       "description": "One field of what a confirmation asks.",
       "properties": {
+        "code": {
+          "description": "Whether the value is a program's text (v50, WO-079): shown line by\nline, as it's written.",
+          "type": "boolean"
+        },
         "label": {
           "description": "What the field is, in the broker's words.",
           "type": "string"
@@ -10480,7 +10512,7 @@
           "type": "object"
         },
         {
-          "description": "A scheduled run finished.",
+          "description": "A scheduled run finished. A script's (WO-079) may have failed, or not\nhave run: its `script_ran` event says how it went, and so does\n`last` in its schedule's listing.",
           "properties": {
             "outcome": {
               "const": "completed",
@@ -10813,6 +10845,13 @@
             "op": {
               "const": "propose",
               "type": "string"
+            },
+            "script": {
+              "description": "The Python file the broker runs by itself then, in the agent's\ncomputer, with no agent (v47, WO-079): the owner is shown the\nwhole of it, and `task` is only what it's called. For a run with\nits person there alone.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "task": {
               "description": "What should happen. Untrusted text: shown to the owner as the\nagent's words.",
@@ -11201,6 +11240,68 @@
         }
       ]
     },
+    "ScheduleScript": {
+      "description": "The script a schedule runs, as the owner's to read back (v50, WO-079).",
+      "oneOf": [
+        {
+          "description": "It.",
+          "properties": {
+            "result": {
+              "const": "script",
+              "type": "string"
+            },
+            "text": {
+              "description": "The approved copy, whole: what the next run runs.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No schedule has that id, or it's no script's.",
+          "properties": {
+            "result": {
+              "const": "not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The copy kept isn't the one the owner approved, so it isn't shown,\nand it doesn't run.",
+          "properties": {
+            "result": {
+              "const": "changed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The broker couldn't read it, and its log says why.",
+          "properties": {
+            "result": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ScheduleSpec": {
       "description": "When a schedule fires. Every form names an IANA timezone explicitly:\nthere is no server-local default that shifts when the host moves.\n\n`tz` is required, in the type and in the published schema. A\nrequest that leaves it out or sends `null` still decodes, with an empty\nname, so the broker refuses it by name (`missing-timezone`) instead of\nfailing the whole frame; nothing is ever defaulted.",
       "oneOf": [
@@ -11302,6 +11403,17 @@
           "format": "int64",
           "type": "integer"
         },
+        "script": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScriptSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The script the owner approved, when its runs are one (v50, WO-079)."
+        },
         "task": {
           "description": "The task text, for a schedule the owner created; `None` for any\nother (an agent's, a space's, a feed's, or one stored before\nthe broker recorded this).",
           "type": [
@@ -11321,6 +11433,204 @@
         "channel",
         "grants",
         "next_due"
+      ],
+      "type": "object"
+    },
+    "ScriptEnd": {
+      "description": "How a run of an approved script ended (v50, WO-079).",
+      "oneOf": [
+        {
+          "description": "It ended well.",
+          "properties": {
+            "how": {
+              "const": "done",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It ended with an exit code that says it failed.",
+          "properties": {
+            "code": {
+              "description": "The code.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "how": {
+              "const": "exited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how",
+            "code"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something ended it: this signal.",
+          "properties": {
+            "how": {
+              "const": "signaled",
+              "type": "string"
+            },
+            "signal": {
+              "description": "The signal.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "how",
+            "signal"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was still running at its limit, and was stopped.",
+          "properties": {
+            "how": {
+              "const": "out-of-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The computer it ran in stopped before it was over.",
+          "properties": {
+            "how": {
+              "const": "lost",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It wasn't started.",
+          "properties": {
+            "how": {
+              "const": "not-started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It wasn't started, as something else had the computer all the while:\nthat's no failure of its own.",
+          "properties": {
+            "how": {
+              "const": "busy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScriptRan": {
+      "description": "One run of an approved script (v50, WO-079).",
+      "properties": {
+        "at": {
+          "description": "When it was over, in Unix seconds, broker clock.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "end": {
+          "$ref": "#/$defs/ScriptEnd",
+          "description": "How it ended."
+        },
+        "printed": {
+          "description": "How many bytes it printed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ran_ms": {
+          "description": "How long it ran, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "end",
+        "ran_ms",
+        "printed"
+      ],
+      "type": "object"
+    },
+    "ScriptSummary": {
+      "description": "What a schedule list shows of a script its owner approved (v50, WO-079):\nwhat the yes was for, and how it has gone since. Its text is the owner's\nto read back by itself.",
+      "properties": {
+        "bytes": {
+          "description": "How many bytes the approved copy has.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failures": {
+          "description": "How many of its runs in a row have failed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScriptRan"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How its last run went, once it has had one."
+        },
+        "limit_secs": {
+          "description": "The longest a run of it may take, in seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The file it was taken from. What runs is the approved copy, whatever\nthat file is now.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of the approved copy, in lowercase hex.",
+          "type": "string"
+        },
+        "stopped": {
+          "description": "Whether it's stopped: it isn't due again until the owner runs it\nagain, with `Retry`. Three failures in a row stop it. With fewer, it\ncame back from a backup, and they may have removed it since.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "bytes",
+        "limit_secs"
       ],
       "type": "object"
     },
@@ -12436,6 +12746,13 @@
                 "op": {
                   "const": "propose",
                   "type": "string"
+                },
+                "script": {
+                  "description": "The Python file the broker runs by itself then, in the agent's\ncomputer, with no agent (v47, WO-079): the owner is shown the\nwhole of it, and `task` is only what it's called. For a run with\nits person there alone.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "task": {
                   "description": "What should happen. Untrusted text: shown to the owner as the\nagent's words.",
@@ -16862,6 +17179,24 @@
           "type": "object"
         },
         {
+          "description": "Read back the script a schedule runs, as the owner approved it (v50,\nWO-079): the owner's alone. No session has it.",
+          "properties": {
+            "action": {
+              "const": "read_schedule_script",
+              "type": "string"
+            },
+            "id": {
+              "description": "The schedule.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Invoke a skill.",
           "properties": {
             "action": {
@@ -17954,6 +18289,24 @@
             },
             "result": {
               "const": "schedule_change",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to a [`UiAction::ReadScheduleScript`] (v50).",
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/ScheduleScript",
+              "description": "The result."
+            },
+            "result": {
+              "const": "schedule_script",
               "type": "string"
             }
           },
@@ -20565,7 +20918,7 @@
       "backend_newer": "broker v{backend} needs frontend ≥ v{backend}; frontend is v{frontend} — reload the frontend to update",
       "frontend_newer": "frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update"
     },
-    "session_protocol": 46,
+    "session_protocol": 47,
     "ui_schema_version": 50
   },
   "x-roots": {

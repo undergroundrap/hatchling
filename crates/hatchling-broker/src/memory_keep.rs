@@ -880,6 +880,7 @@ pub(crate) fn waiting_fields(
                 "Hatchling couldn't read the rest of what approving this keeps. Open the page again, or reject it.",
             ),
             source: hatchling_core::ui::FieldSource::Broker,
+            code: false,
         }];
     };
     crate::approval_board::memory_fields(&crate::memory_proposal::Checked {
