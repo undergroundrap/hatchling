@@ -82,6 +82,9 @@ pub enum NothingCame {
     RefusedTwice(Broke),
     /// It never handed anything back.
     Unfinished,
+    /// Its model's provider refused Hatchling's key, as the broker saw it
+    /// (#1444).
+    KeyRefused,
 }
 
 impl NothingCame {
@@ -92,6 +95,29 @@ impl NothingCame {
     #[must_use]
     pub const fn the_windows(self) -> bool {
         matches!(self, Self::Refused(_) | Self::RefusedTwice(_))
+    }
+
+    /// Why its run came to nothing, once the broker's own sight of its model
+    /// calls is counted in: `key_refused` when the last was turned away for
+    /// the key. A step whose output was judged came to that, all the same.
+    #[must_use]
+    pub const fn seen(self, key_refused: bool) -> Self {
+        if key_refused && matches!(self, Self::Unsaid | Self::Unfinished) {
+            Self::KeyRefused
+        } else {
+            self
+        }
+    }
+
+    /// How the clock takes it: a run whose key was refused is no try, and
+    /// runs again once the key is taken.
+    const fn outcome(self) -> Outcome {
+        match self {
+            Self::KeyRefused => Outcome::KeyRefused,
+            Self::Unsaid | Self::Refused(_) | Self::RefusedTwice(_) | Self::Unfinished => {
+                Outcome::Failed
+            }
+        }
     }
 }
 
@@ -106,6 +132,7 @@ impl std::fmt::Display for NothingCame {
                 write!(f, "its output was refused twice: it broke {broke}")
             }
             Self::Unfinished => f.write_str("it never handed anything back"),
+            Self::KeyRefused => f.write_str("the model's provider refused Hatchling's key"),
         }
     }
 }
@@ -646,10 +673,11 @@ impl MemoryRun<'_, '_> {
 
 impl background::Run for MemoryRun<'_, '_> {
     fn poll(&mut self) -> Option<Outcome> {
-        let Some((cell, _)) = self.cell.as_mut() else {
+        let Some((cell, hit)) = self.cell.as_mut() else {
             return Some(Outcome::NothingNew);
         };
         let ended = hatchling_scheduler::Run::poll(cell)?;
+        let key_refused = hit.key_refused();
         let run =
             hatchling_scheduler::Run::cell_id(cell).unwrap_or_else(|| format!("background-{LOOP}"));
         // Stopped as it ended: what it said, if anything, isn't applied.
@@ -659,8 +687,9 @@ impl background::Run for MemoryRun<'_, '_> {
         let ending = hatchling_scheduler::Run::ending(cell);
         Some(ended.map_or_else(
             |_| {
-                tracing::warn!(?ending, "the memory loop's seat failed");
-                Outcome::Failed
+                let reason = NothingCame::Unsaid.seen(key_refused);
+                tracing::warn!(?ending, %reason, "the memory loop's seat failed");
+                reason.outcome()
             },
             |said| match self.judge_said(&said, unix_now()) {
                 Ok((judged, repaired)) => {
@@ -668,11 +697,12 @@ impl background::Run for MemoryRun<'_, '_> {
                     Outcome::Done
                 }
                 Err(reason) => {
+                    let reason = reason.seen(key_refused);
                     tracing::warn!(%reason, "the memory loop's run came to nothing");
                     if reason.the_windows() {
                         self.refused_for_window();
                     }
-                    Outcome::Failed
+                    reason.outcome()
                 }
             },
         ))

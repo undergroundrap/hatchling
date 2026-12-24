@@ -119,6 +119,7 @@ const fn open() -> Gate {
         paused: false,
         chat_active: false,
         memory_low: false,
+        model: ModelHold::Off,
     }
 }
 
@@ -406,6 +407,34 @@ fn the_pause_holds_every_loop_and_each_catches_up_once() {
         assert_eq!(rig.tick(T0 + 6 * HOUR + minute * 60, open()).started, None);
     }
     assert_eq!(rig.starts.count(), 2);
+}
+
+/// A run the pause stopped had read nothing to the end, so what's new is
+/// still new: it runs again once resumed, with no more activity (#1457). One
+/// that finished waits for some.
+#[test]
+fn a_run_the_pause_stopped_runs_again_with_nothing_newer() {
+    let mut rig = Rig::new(vec![Loop {
+        name: "memory",
+        cadence: Cadence::AfterActivity { quiet_secs: HOUR },
+        needs_activity: true,
+    }]);
+    rig.clock.activity(at(T0), &*rig.store).unwrap();
+    assert!(rig.tick(T0 + HOUR, open()).started.is_some());
+    let paused = Gate {
+        paused: true,
+        ..Gate::default()
+    };
+    let stopping = rig.tick(T0 + HOUR + 60, paused).stopping;
+    assert_eq!(stopping, Some(String::from("memory")));
+    rig.finish(Outcome::Stopped);
+    let _ = rig.tick(T0 + HOUR + 120, paused);
+    let resumed = rig.tick(T0 + 2 * HOUR, open());
+    assert!(resumed.started.is_some(), "{resumed:?}");
+    rig.finish(Outcome::Done);
+    for hour in 3..6 {
+        assert_eq!(rig.tick(T0 + hour * HOUR, open()).started, None);
+    }
 }
 
 /// A loop turned off doesn't run and its cadence moves on: turned back
@@ -805,4 +834,63 @@ fn only_real_gaps_are_kept_and_only_the_newest() {
     let gaps = rig.state().gaps;
     assert_eq!(gaps.len(), MAX_GAPS);
     assert_eq!(gaps.last().unwrap().to, now);
+}
+
+/// While the model can't be called a loop due waits, all but one the owner
+/// asked for; time for a try, it starts (#1444).
+#[test]
+fn a_loop_due_waits_for_the_model() {
+    let gate = |model| Gate {
+        model,
+        ..Gate::default()
+    };
+    let mut rig = Rig::new(vec![hourly("memory")]);
+    let _ = rig.tick(T0, open());
+    let due = T0 + HOUR;
+    for at in 0..90 {
+        let report = rig.tick(due + at * 60, gate(ModelHold::On));
+        assert_eq!((report.held, report.started), (Some(Held::Model), None));
+    }
+    assert_eq!(rig.kept("memory").due, Some(due), "still due");
+    let tried = rig.tick(due + 90 * 60, gate(ModelHold::OneTry));
+    assert_eq!(tried.started, Some((String::from("memory"), true)));
+    rig.finish(Outcome::Done);
+    let _ = rig.tick(due + 91 * 60, gate(ModelHold::On));
+    let _ = rig.store.update(&mut |state| {
+        if let Some(kept) = state.loops.get_mut("memory") {
+            kept.due = Some(T0);
+            kept.asked = true;
+        }
+    });
+    let asked = rig.tick(due + 92 * 60, gate(ModelHold::On));
+    assert!(asked.started.is_some(), "the owner asked for it");
+}
+
+/// A loop's run whose key was refused is due again at once, and what it
+/// would have read is still new: it runs once the hold is over.
+#[test]
+fn a_run_whose_key_was_refused_runs_again_after() {
+    let mut rig = Rig::new(vec![Loop {
+        name: "memory",
+        cadence: Cadence::AfterActivity { quiet_secs: HOUR },
+        needs_activity: true,
+    }]);
+    rig.clock.activity(at(T0), &*rig.store).unwrap();
+    let ran = rig.tick(T0 + HOUR, open());
+    assert!(ran.started.is_some());
+    rig.finish(Outcome::KeyRefused);
+    let held = Gate {
+        model: ModelHold::On,
+        ..Gate::default()
+    };
+    let ended = rig.tick(T0 + HOUR + 60, held);
+    assert_eq!(
+        ended.ended,
+        Some((String::from("memory"), Outcome::KeyRefused))
+    );
+    assert_eq!((ended.started, ended.held), (None, Some(Held::Model)));
+    assert_eq!(rig.kept("memory").started, None, "as if it hadn't");
+    assert_eq!(rig.kept("memory").outcome, Some(Outcome::Stopped));
+    let again = rig.tick(T0 + 5 * HOUR, open());
+    assert_eq!(again.started, Some((String::from("memory"), true)));
 }

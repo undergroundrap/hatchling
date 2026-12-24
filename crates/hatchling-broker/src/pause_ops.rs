@@ -19,7 +19,7 @@ use hatchling_scheduler::{Pause as Holds, Timestamp};
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
-use crate::schedule_ops::{SealedScheduleStore, read_json, write_json};
+use crate::schedule_ops::{HeldFrom, SealedScheduleStore, read_json, write_json};
 use crate::{Error, SchedulerConfig};
 
 /// The pause's entry in the schedule store.
@@ -46,6 +46,12 @@ struct Kept {
 struct Pause {
     since: u64,
     by: PausedBy,
+    /// Since when schedules have been held back: before `since`, when the
+    /// owner's pause took the place of an away one. None when it isn't
+    /// known, as after a pause that couldn't be read, or in one an earlier
+    /// version wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_from: Option<u64>,
 }
 
 impl Pause {
@@ -151,11 +157,27 @@ pub fn pause(
     now: Timestamp,
     by: PausedBy,
 ) -> Result<PauseView, Error> {
+    pause_due(scheduler, key, now, by, now)
+}
+
+/// [`pause`] at `now`, that was to begin at `from`: earlier when Hatchling
+/// wasn't running then. What came due since `from` the pause holds back.
+///
+/// # Errors
+///
+/// As [`pause`].
+pub(crate) fn pause_due(
+    scheduler: &SchedulerConfig,
+    key: &dyn OpensStores,
+    now: Timestamp,
+    by: PausedBy,
+    from: Timestamp,
+) -> Result<PauseView, Error> {
     if !scheduler.enabled() {
         return Err(no_store());
     }
     let _serial = UPDATE.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = keep(scheduler, key, now, by);
+    let kept = keep(scheduler, key, now, by, from);
     let stopped = match &kept {
         Ok(pause) => crate::run_launcher::pause_runs(&scheduler.root, pause.by == PausedBy::Away),
         Err(_) if by == PausedBy::Owner => crate::run_launcher::stop_runs(&scheduler.root),
@@ -170,13 +192,14 @@ pub fn pause(
     Ok(pause.view())
 }
 
-/// Writes the pause at `now`, `by` whom, as [`pause`] says: the pause as it
-/// then stands.
+/// Writes the pause at `now`, `by` whom, that was to begin at `from`, as
+/// [`pause_due`] says: the pause as it then stands.
 fn keep(
     scheduler: &SchedulerConfig,
     key: &dyn OpensStores,
     now: Timestamp,
     by: PausedBy,
+    from: Timestamp,
 ) -> Result<Pause, Error> {
     let vault = vault(&scheduler.root, key)?;
     let since = u64::try_from(now.as_second()).unwrap_or(0);
@@ -189,13 +212,24 @@ fn keep(
             Some(Pause {
                 since,
                 by: PausedBy::Owner,
+                held_from: None,
             })
         },
         |kept| kept.and_then(|kept| kept.paused),
     );
     let pause = match kept {
         Some(on) if on.by == by || on.by == PausedBy::Owner => on,
-        Some(_) | None => Pause { since, by },
+        // What was held back while they were away is held back still.
+        Some(on) => Pause {
+            since,
+            by,
+            held_from: on.held_from,
+        },
+        None => Pause {
+            since,
+            by,
+            held_from: u64::try_from(from.min(now).as_second()).ok(),
+        },
     };
     write_json(
         &vault,
@@ -212,7 +246,8 @@ fn keep(
 /// Each schedule due by then moves on to its first fire after `now`, and
 /// what each missed is answered, none of it run, but for a schedule the
 /// owner marked to keep running when it's the away pause that's lifted:
-/// that one ran on. Nothing moves when Hatchling wasn't paused, and the
+/// that one ran on. One that fires once and was due before Hatchling held it
+/// back still runs. Nothing moves when Hatchling wasn't paused, and the
 /// answer is empty.
 ///
 /// The schedules move on before the pause is lifted, so a tick between
@@ -235,15 +270,30 @@ pub fn resume(
     let vault = vault(&scheduler.root, key)?;
     // One that can't be read is a pause, and lifting it moves the
     // schedules on as for the owner's.
-    let by = read_json::<Kept>(&vault, PAUSE).map_or(Some(PausedBy::Unreadable), |kept| {
-        kept.and_then(|kept| kept.paused).map(|pause| pause.by)
+    let on = read_json::<Kept>(&vault, PAUSE).map_or(Some((PausedBy::Unreadable, None)), |kept| {
+        let pause = kept.and_then(|kept| kept.paused)?;
+        // One later than now, as after the clock was set back, isn't known
+        // either: nothing was due before the first moment there is.
+        let known = |from: u64| {
+            let from = i64::try_from(from).ok();
+            from.filter(|from| *from <= now.as_second())
+                .unwrap_or(i64::MIN)
+        };
+        let began = pause.held_from.map(|from| HeldFrom {
+            all: known(from),
+            kept_running: known(pause.since),
+        });
+        Some((pause.by, began))
     });
-    let Some(by) = by else {
+    let Some((by, began)) = on else {
         crate::run_launcher::resume_runs(&scheduler.root);
         return Ok(Vec::new());
     };
-    let missed =
-        SealedScheduleStore::new(&scheduler.root, key).move_on_from(now, by == PausedBy::Away)?;
+    let missed = SealedScheduleStore::new(&scheduler.root, key).move_on_from(
+        now,
+        began,
+        by == PausedBy::Away,
+    )?;
     // The board first: a tick that reads the pause lifted never launches
     // a run the board would stop. Were the write to fail, the store is
     // still paused, and no tick launches anything.
@@ -259,4 +309,5 @@ fn no_store() -> Error {
 }
 
 #[cfg(test)]
-mod tests;
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) mod tests;

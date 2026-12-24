@@ -1362,6 +1362,26 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The page is read up to its largest, and not past it.
+    #[test]
+    fn the_largest_page_is_read_and_one_larger_is_not() {
+        let dir = scratch("largest-page");
+        let path = config(&dir, Some("local")).scheduler.ideas_log();
+        write::<Suggestion>(&path, &[]).unwrap();
+        // An empty page, and spaces up to the size.
+        let page = |len: u64| {
+            let mut text = vec![b' '; usize::try_from(len).unwrap()];
+            text.splice(..2, *b"[]");
+            std::fs::write(&path, text).unwrap();
+            read(&path)
+        };
+        assert!(page(MAX_FILE_BYTES).unwrap().is_empty());
+        let over = page(MAX_FILE_BYTES + 1).unwrap_err().to_string();
+        assert!(over.contains("too large to read"), "{over}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// When what the page lets go reads and can't be written, a new idea of
     /// the agent's is refused, in words it can read, and nothing on the page
     /// goes. What the owner keeps is kept past the page's end, so many, and
