@@ -3,6 +3,7 @@ import type { BrowserKey, BrowserTask, DeepReadonly } from '../../protocol/model
 import { h, replacePreservingFocus } from '../../components/dom.js';
 import { onlyWhenMeant } from '../../components/settled.js';
 import { icon } from '../../components/icons.js';
+import { forgetWaiting, unlessPressed } from '../../components/press.js';
 import { button, iconButton } from '../../components/ui.js';
 import { resizeHandle } from '../../components/resize.js';
 import { isConnected } from '../connection/standing.js';
@@ -205,6 +206,6 @@ export function openBrowserSession(ctx: AppContext, id: string): void {
         replacePreservingFocus(content, tabs, viewport, controls);
     };
     draw();
-    const unsubscribe = ctx.adapter.subscribe(draw);
-    ref.element.addEventListener('close', unsubscribe, { once: true });
+    const unsubscribe = ctx.adapter.subscribe(() => { unlessPressed(draw); });
+    ref.element.addEventListener('close', () => { unsubscribe(); forgetWaiting(draw); }, { once: true });
 }
