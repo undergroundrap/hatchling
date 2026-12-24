@@ -47,9 +47,8 @@ function wayTo(label: string, id: string, what: string, go: () => void): HTMLEle
 /** What the message in the open chat waits for, as one chat's run goes at a time: whose, and the way there, where it can be stopped or answered. */
 export function waitingWords(ctx: AppContext, forChat: string): HTMLElement {
     const [request] = ctx.approvals.pending(forChat);
-    // Most of what it asks holds no run up, as something to remember or to schedule: only what the broker says is held waits for the answer.
-    const isHeld = request !== undefined && chatTurn(ctx, forChat) === 'awaiting';
-    const words = isHeld ? `Waiting for your answer in ${chatName(ctx, forChat)}` : `Waiting for the agent to finish in ${chatName(ctx, forChat)}${request === undefined ? '' : '. It asks you something there too.'}`;
+    // The broker doesn't say whether that run waits for the answer: most of what it asks holds none up, as something to remember. So it's said as it's so either way.
+    const words = request === undefined ? `Waiting for the agent to finish in ${chatName(ctx, forChat)}` : `The agent asks you something in ${chatName(ctx, forChat)}. Your message goes once it’s done there.`;
     return h('div', { class: 'turn-state', id: 'waits-for-chat', role: 'status' }, icon('clock', 14), h('span', { class: 'waits-for' }, words),
     // One that was just deleted has no page: its run ends by itself.
     ctx.state.chats.some(chat => chat.id === forChat) ? wayTo(request === undefined ? 'Open that chat' : 'Review', 'open-waited-chat', `waited-${forChat}-${request?.id ?? ''}`, () => {
@@ -138,6 +137,12 @@ export function unknownChat(ctx: AppContext): HTMLElement {
         body.append(h('div', { class: 'history-state-actions' }, isFailed ? button('Try again', () => { void ctx.sideChats?.refresh(); }, { icon: 'refresh', variant: 'primary', disabled: ctx.delivery.connection.kind !== 'ready', id: 'retry-side-chat' }) : null, button('Open Main chat', () => ctx.navigate('chat', MAIN), { variant: 'ghost', id: 'open-main-chat' })));
     return h('div', { class: 'chat-scroll has-history-state' }, h('div', { class: 'chat-column' }, body));
 }
+/** The boxes with what the owner hadn't sent in chats that were deleted, in each app: until each is copied whole, or let go of. */
+const unsentIn = new WeakMap<object, Set<HTMLElement>>();
+/** Whether leaving `ctx` would lose what's only in one of them. */
+export function holdsUnsent(ctx: object): boolean {
+    return (unsentIn.get(ctx)?.size ?? 0) > 0;
+}
 /** Tells the owner that a chat was deleted, on another device or (`isOwn`) as they asked here with no answer heard, with what they hadn't sent in it, to copy: it's nowhere else, so it stays until it's copied or they discard it. */
 export function deletedElsewhere(ctx: Pick<AppContext, 'dialogs' | 'toast'>, title: string, unsent: string, isOwn: boolean): void {
     if (unsent.trim() === '') {
@@ -147,14 +152,21 @@ export function deletedElsewhere(ctx: Pick<AppContext, 'dialogs' | 'toast'>, tit
     // The keyboard goes here, where the owner may have been typing: nothing they press on changes it, or closes this.
     const box = h('textarea', { rows: 6, readonly: true, autofocus: true, 'aria-label': 'What you hadn’t sent' });
     box.value = unsent;
+    const held = unsentIn.get(ctx) ?? new Set();
+    unsentIn.set(ctx, held.add(box));
     const copy = button('Copy', () => {
         box.select();
-        void navigator.clipboard.writeText(unsent).then(() => { ref.hold(false); ctx.toast('Copied'); }, () => ctx.toast('Select the text and copy it.', true));
+        void navigator.clipboard.writeText(unsent).then(() => { release(); ctx.toast('Copied'); }, () => ctx.toast('Select the text and copy it.', true));
     }, { icon: 'copy', variant: 'primary' });
-    const actions = h('div', { class: 'dialog-actions' }, button('Discard', () => ref.close(), { variant: 'ghost' }), copy);
+    const actions = h('div', { class: 'dialog-actions' }, button('Discard', () => { release(); ref.close(); }, { variant: 'ghost' }), copy);
     // It comes by itself, under whatever the owner was about to press.
     onlyWhenMeant(actions, `deleted-${title}`);
     const ref = ctx.dialogs.open(`“${title}” was deleted`, h('div', { class: 'stack' }, h('p', {}, `It was deleted${isOwn ? ', as you asked' : ' on another device'}. What you hadn’t sent in it is only here now. Copy it if you want to keep it.`), box, actions));
     ref.hold(true);
-    box.addEventListener('copy', () => ref.hold(false));
+    const release = (): void => { ref.hold(false); held.delete(box); };
+    box.addEventListener('copy', () => {
+        // Copied by the owner's own keys: a part of it isn't it.
+        if (box.selectionStart === 0 && box.selectionEnd === box.value.length)
+            release();
+    });
 }

@@ -4,6 +4,7 @@ use hatchling_vault::MasterKey;
 
 use super::*;
 use crate::Config;
+use crate::conversation_store::tests::running;
 
 fn store(name: &str) -> (Config, crate::api_auth::tests::Scratch, MasterKey) {
     let scratch = crate::api_auth::tests::scratch(&format!("trace-store-{name}"));
@@ -598,7 +599,8 @@ fn with_tracing_off_there_is_no_store_and_none_is_left() {
     // Nothing there is nothing to do.
     assert_eq!(remove_left(&config), Ok(()));
     let (config, _scratch, key, left) = turned_off("off-chat");
-    assert_eq!(forget_chat(&config, &key, "chat-other", 0), Ok(()));
+    let keys = running(&config, &key);
+    assert_eq!(forget_chat(&config, &keys, "chat-other", 0), Ok(()));
     assert!(!left.exists());
 }
 
@@ -713,7 +715,8 @@ fn what_another_broker_traces_is_left_while_it_serves() {
     for one in serving {
         assert!(remove_left(&off).is_err());
         remove_left_at_start(&off);
-        assert!(forget_chat(&off, &key, "chat-a", i64::MAX).is_err());
+        let keys = running(&off, &key);
+        assert!(forget_chat(&off, &keys, "chat-a", i64::MAX).is_err());
         assert_eq!(names(&TraceStore::of(&on, &key).unwrap()).len(), 1);
         drop(one);
     }
@@ -756,14 +759,16 @@ fn a_broker_that_waited_for_a_removal_holds_what_is_there_after() {
 
 /// A deleted chat waits for a later start only while one may find traces of
 /// its: a list that can't be looked at for now may have some, and one that's
-/// damaged, or names none of its runs, doesn't.
+/// damaged, or names none of its runs, doesn't. With tracing off none waits:
+/// what's left is said to be tracing's.
 #[test]
 fn a_deleted_chat_waits_only_for_traces_a_later_start_may_find() {
     let scratch = crate::api_auth::tests::scratch("trace-may-hold");
     let mut config = crate::api_auth::tests::owner_config(None);
     config.scheduler.root = scratch.0.join("schedules");
     config.scheduler.trace = scratch.0.join("schedules.trace");
-    let key = MasterKey::generate().unwrap();
+    let master = MasterKey::generate().unwrap();
+    let key = running(&config, &master);
     let traces = TraceStore::of(&config, &key).unwrap();
     assert!(!traces.may_hold("chat-1"), "an empty store");
     let calls = recorded(&[("ask", Some("said"))], 10);
@@ -779,7 +784,26 @@ fn a_deleted_chat_waits_only_for_traces_a_later_start_may_find() {
     std::fs::rename(&aside, &config.scheduler.trace).unwrap();
     spoil_the_index(&config);
     assert!(!traces.may_hold("chat-1"), "a damaged list");
-    assert_eq!(forget_deleted_chat(&config, &key, "chat-1"), Ok(()));
+    assert_eq!(
+        forget_deleted_chat(&config, &key, "chat-1"),
+        Ok(Forgotten::Whole)
+    );
+    // Tracing off since, that broker has no key to look with, and doesn't.
+    let left = std::mem::take(&mut config.scheduler.trace);
+    let key = running(&config, &master);
+    let serving = hatchling_sys::claim_dir(&left).unwrap();
+    for chat in ["chat-1", "chat-2"] {
+        assert_eq!(
+            forget_deleted_chat(&config, &key, chat),
+            Ok(Forgotten::TracingLeft)
+        );
+    }
+    drop(serving);
+    assert_eq!(
+        forget_deleted_chat(&config, &key, "chat-2"),
+        Ok(Forgotten::Whole)
+    );
+    assert!(!left.exists());
 }
 
 /// The trace store is reached from four places alone: the session's end,
@@ -855,7 +879,7 @@ fn only_the_sessions_end_and_the_owners_api_reach_the_store() {
     }
     let sides = shipped("side_chats.rs");
     assert_eq!(sides.matches("trace_store::").count(), 1);
-    assert!(sides.contains("trace_store::forget_deleted_chat("));
+    assert!(sides.contains("trace_store::{Forgotten, forget_deleted_chat};"));
     // The API forgets a conversation's traces, and reads them only for
     // the owner: in `owned`, past its refusal of anyone else. Whose are
     // forgotten is tested by what's left of them (`chat_ops_tests.rs`).

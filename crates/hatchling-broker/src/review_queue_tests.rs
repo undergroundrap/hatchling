@@ -1,6 +1,7 @@
 use hatchling_vault::MasterKey;
 
 use super::*;
+use crate::conversation_store::tests::running;
 
 /// 2026-11-26T11:31:00Z.
 const T0: i64 = 1_795_692_660;
@@ -26,6 +27,13 @@ fn store(name: &str) -> (Root, SchedulerConfig) {
     let mut scheduler = SchedulerConfig::disabled();
     scheduler.root = root.clone();
     (Root(root), scheduler)
+}
+
+/// A broker's config with `scheduler`: what it has the keys for.
+fn with(scheduler: &SchedulerConfig) -> Config {
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.scheduler = scheduler.clone();
+    config
 }
 
 fn evidence() -> Vec<String> {
@@ -467,7 +475,7 @@ fn only_a_rejected_forget_is_recorded() {
 fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
     use ReviewKind::{Forget, Remember, Unresolved};
     let (root, scheduler) = store("chat-goes");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
     let asked_of = std::cell::Cell::new(0);
     let asks = |kind, cited: &[&str]| {
         let cited: Vec<String> = cited.iter().map(|one| (*one).to_owned()).collect();
@@ -534,7 +542,7 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
 #[test]
 fn an_item_that_cant_be_read_is_left_and_the_rest_goes() {
     let (root, scheduler) = store("chat-goes-damaged");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
     let asks = |words: &str, chat: &str| {
         let cited = [format!("chat:{chat}")];
         let asked = Proposal {
@@ -569,6 +577,53 @@ fn an_item_that_cant_be_read_is_left_and_the_rest_goes() {
     );
     assert!(logged.contains(&damaged), "the log doesn't name the item");
     assert!(!logged.contains("private"), "the log has its words");
+}
+
+/// An index that can't be read holds up no deleted chat, now or later, and
+/// nothing's changed by it: once it's whole again, so is the page.
+#[test]
+fn an_index_that_cant_be_read_holds_up_no_chat_and_loses_nothing() {
+    let (root, scheduler) = store("chat-goes-index");
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
+    for (words, chat) in [("tea", "a"), ("a private thing", "b")] {
+        let cited = [format!("chat:{chat}")];
+        let asked = Proposal {
+            kind: ReviewKind::Remember,
+            ..proposal(words, &cited)
+        };
+        let _item = queued(propose(&scheduler, &key, &asked, at(T0)).unwrap());
+    }
+    let files = || -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(&root.0)
+            .unwrap()
+            .map(|file| file.unwrap())
+            .filter(|file| file.file_type().unwrap().is_file())
+            .map(|file| {
+                let name = file.file_name().into_string().unwrap();
+                (name, std::fs::read(file.path()).unwrap())
+            })
+            .collect()
+    };
+    let index = root.0.join(INDEX);
+    let whole = std::fs::read(&index).unwrap();
+    std::fs::write(&index, b"unread").unwrap();
+    let before = files();
+    let logged = crate::test_log::captured(|| {
+        let_go_of_chat(&scheduler, &key, "a").unwrap();
+    });
+    assert!(files() == before, "something was written or removed");
+    assert!(logged.contains("Memory page"), "the log doesn't say so");
+    assert!(!logged.contains("private"), "the log has its words");
+    // One that can't be looked at for now is tried again.
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    assert!(let_go_of_chat(&scheduler, &key, "a").is_err());
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::write(&index, whole).unwrap();
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    let left = list(&scheduler, &key).unwrap();
+    let left: Vec<&str> = left.iter().map(|item| item.change.as_str()).collect();
+    assert!(left == ["a private thing"], "the wrong items are left");
 }
 
 /// Who asked is read from an item's handles as they were written: a chat's
@@ -607,7 +662,7 @@ fn who_asked_is_read_back_from_the_handles() {
 #[test]
 fn what_several_asked_goes_with_the_last_of_them() {
     let (_root, scheduler) = store("several");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&with(&scheduler), &MasterKey::generate().unwrap());
     let from = |run: &str, chat: Option<&str>| ProposedIn {
         run: Some(run.to_owned()),
         chat: chat.map(str::to_owned),

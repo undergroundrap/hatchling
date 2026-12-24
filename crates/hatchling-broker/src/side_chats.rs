@@ -28,6 +28,7 @@ use super::{
 };
 use crate::Config;
 use crate::schedule_ops::SealedScheduleStore;
+use crate::trace_store::{Forgotten, forget_deleted_chat};
 
 /// What of a deleted chat couldn't all be removed, for now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -44,6 +45,9 @@ struct Stayed {
     asked: bool,
     /// What its runs' models were sent (#1427).
     traces: bool,
+    /// What tracing, now off, had kept of runs: not said to be this chat's,
+    /// and no reason for its line to stay.
+    left: bool,
 }
 
 impl Stayed {
@@ -53,10 +57,11 @@ impl Stayed {
         messages: true,
         asked: true,
         traces: true,
+        left: false,
     };
 
     /// What the owner is told of it in the main chat, each part that may
-    /// still be there by name: nothing when all went.
+    /// still be there by name, and what tracing left: nothing when all went.
     fn told(self) -> Option<String> {
         let parts: Vec<&str> = [
             (self.name, "its name"),
@@ -67,14 +72,30 @@ impl Stayed {
         .into_iter()
         .filter_map(|(stayed, part)| stayed.then_some(part))
         .collect();
-        let (last, first) = parts.split_last()?;
-        let and = if first.is_empty() { "" } else { " and " };
-        Some(format!(
-            "The chat you deleted isn't all gone: {}{and}{last} may still be on this computer. Hatchling tries again when it next starts, and its log says why.",
-            first.join(", ")
-        ))
+        let mut said = Vec::new();
+        if let Some((last, first)) = parts.split_last() {
+            let and = if first.is_empty() { "" } else { " and " };
+            said.push(format!(
+                "The chat you deleted isn't all gone: {}{and}{last} may still be on this computer.",
+                first.join(", ")
+            ));
+        }
+        if self.left {
+            said.push(String::from(TRACING_LEFT));
+        }
+        if said.is_empty() {
+            return None;
+        }
+        said.push(String::from(TRIES_AGAIN));
+        Some(said.join(" "))
     }
 }
+
+/// What the owner is told of what tracing left, as a chat was deleted.
+pub const TRACING_LEFT: &str = "Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer.";
+
+/// What comes after what couldn't go.
+const TRIES_AGAIN: &str = "Hatchling tries again when it next starts, and its log says why.";
 
 /// The most side chats there are, less those being removed.
 pub const MOST: usize = 32;
@@ -550,12 +571,13 @@ impl<'k> SideChats<'k> {
                 .and_then(|store| Ok(store.remove_side_chat()?));
             let scheduler = &self.config.scheduler;
             let waiting = crate::review_queue::let_go_of_chat(scheduler, self.keys, id);
-            let traces = crate::trace_store::forget_deleted_chat(self.config, self.keys, id);
+            let traces = forget_deleted_chat(self.config, self.keys, id);
             stayed = Stayed {
                 name: true,
                 messages: entries.is_err(),
                 asked: waiting.is_err(),
                 traces: traces.is_err(),
+                left: traces == Ok(Forgotten::TracingLeft),
             };
             entries?;
             waiting.map_err(|error| error.to_string())?;

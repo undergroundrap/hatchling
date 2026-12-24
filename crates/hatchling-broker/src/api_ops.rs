@@ -5989,12 +5989,13 @@ mod tests {
     /// says so, and the next one, once they could, doesn't (#1427).
     #[test]
     fn a_new_conversation_says_when_traces_are_left() {
+        use crate::conversation_store::tests::running;
         use crate::trace_store::{TraceStore, run_name, tests::Stuck};
         let dir = scratch("api-traces-left");
         let mut config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
         config.goals.grants = Vec::new();
         config.scheduler.trace = dir.0.join("schedules.trace");
-        let key = MasterKey::generate().unwrap();
+        let key = running(&config, &MasterKey::generate().unwrap());
         let skills = Skills::load(&SkillConfig::disabled()).unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         let bus = Arc::new(Bus::starting_at(1));

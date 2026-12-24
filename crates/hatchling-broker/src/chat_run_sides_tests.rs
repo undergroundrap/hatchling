@@ -5,10 +5,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use hatchling_channel::{IngressEvent, OutputGate, SenderId};
-use hatchling_vault::MasterKey;
+use hatchling_vault::StoreKeys;
 
 use super::*;
-use crate::conversation_store::tests::kept;
+use crate::conversation_store::tests::kept_running as kept;
 use crate::held_check::HeldHit;
 use crate::run_launcher::Stoppable;
 
@@ -94,7 +94,7 @@ type Kept<'k> = Served<Echo, Option<SealedConversation<'k>>>;
 /// The owner's chats, as a broker that just started holds them.
 struct Broker<'k> {
     config: &'k crate::Config,
-    key: &'k MasterKey,
+    key: &'k StoreKeys,
     main: LocalHub,
     sides: SideChats<'k>,
     chats: Vec<Kept<'k>>,
@@ -115,7 +115,7 @@ fn show(hub: &LocalHub, id: &str, shown: &Shown) {
 }
 
 impl<'k> Broker<'k> {
-    fn started(config: &'k crate::Config, key: &'k MasterKey) -> Self {
+    fn started(config: &'k crate::Config, key: &'k StoreKeys) -> Self {
         let main = LocalHub::new(OutputGate::disabled());
         let sides = SideChats::at_start(config, key, &main);
         let start = AtStart::read(&ConversationStore::of(config, key).unwrap(), config);

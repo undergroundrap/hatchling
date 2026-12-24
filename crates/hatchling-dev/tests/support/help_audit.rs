@@ -135,10 +135,29 @@ impl<'ast> Visit<'ast> for Definitions<'ast> {
     }
 }
 
+/// What a local name stands for, where the audit follows it.
+#[derive(Clone, Copy)]
+enum Bound<'ast> {
+    Value(&'ast Expr),
+    /// An entry of the crate's own `ENVIRONMENT`, which help prints.
+    Setting,
+    /// Such an entry's name: whichever it is, help lists it.
+    SettingName,
+}
+
+impl<'ast> Bound<'ast> {
+    const fn value(self) -> Option<&'ast Expr> {
+        if let Self::Value(value) = self {
+            return Some(value);
+        }
+        None
+    }
+}
+
 fn block_keys(
     block: &Block,
     defs: &Definitions<'_>,
-    locals: &BTreeMap<String, Option<&Expr>>,
+    locals: &BTreeMap<String, Option<Bound<'_>>>,
     depth: usize,
 ) -> Option<BTreeSet<String>> {
     if block.stmts.len() != 1 {
@@ -153,7 +172,7 @@ fn block_keys(
 fn keys(
     value: &Expr,
     defs: &Definitions<'_>,
-    locals: &BTreeMap<String, Option<&Expr>>,
+    locals: &BTreeMap<String, Option<Bound<'_>>>,
     depth: usize,
 ) -> Option<BTreeSet<String>> {
     if depth > 16 {
@@ -178,7 +197,7 @@ fn keys(
         Expr::Path(path) => {
             let name = path.path.segments.last()?.ident.to_string();
             if let Some(value) = locals.get(&name) {
-                return keys((*value)?, defs, locals, depth + 1);
+                return keys((*value)?.value()?, defs, locals, depth + 1);
             }
             let mut found = BTreeSet::new();
             for value in defs.constants.get(&name)? {
@@ -269,7 +288,7 @@ fn descriptor_key(value: &Expr) -> Option<BTreeSet<String>> {
 fn function_keys(
     name: &str,
     defs: &Definitions<'_>,
-    locals: &BTreeMap<String, Option<&Expr>>,
+    locals: &BTreeMap<String, Option<Bound<'_>>>,
     depth: usize,
 ) -> Option<BTreeSet<String>> {
     let mut found = BTreeSet::new();
@@ -399,7 +418,7 @@ fn lookup_type(value: &Type) -> bool {
 struct Reader<'defs, 'ast> {
     defs: &'defs Definitions<'ast>,
     audit: Audit,
-    locals: BTreeMap<String, Option<&'ast Expr>>,
+    locals: BTreeMap<String, Option<Bound<'ast>>>,
     delegated: BTreeSet<String>,
     function: String,
     lookups: BTreeSet<String>,
@@ -409,7 +428,7 @@ struct Reader<'defs, 'ast> {
     module_name: String,
 }
 
-impl Reader<'_, '_> {
+impl<'ast> Reader<'_, 'ast> {
     fn environment_reader(&self, name: &str) -> bool {
         matches!(name, "var" | "var_os")
             || self.defs.raw_reads.contains(name)
@@ -458,7 +477,37 @@ impl Reader<'_, '_> {
             self.invalidate_condition(&value.expr);
         }
     }
+    fn local(&self, value: &Expr) -> Option<Bound<'ast>> {
+        let Expr::Path(path) = value else {
+            return None;
+        };
+        let name = path.path.get_ident()?.to_string();
+        self.locals.get(&name).copied().flatten()
+    }
+    /// The list help is printed from: `env::ENVIRONMENT`, which its macro
+    /// writes. One written out in the crate isn't it.
+    fn lists_settings(&self, value: &Expr) -> bool {
+        let Expr::Path(path) = value else {
+            return false;
+        };
+        let mut names = path.path.segments.iter().rev().map(|part| &part.ident);
+        names.next().is_some_and(|name| name == "ENVIRONMENT")
+            && names
+                .next()
+                .is_some_and(|name| name == "env" || name == "environment")
+            && !self.defs.constants.contains_key("ENVIRONMENT")
+    }
+    fn setting_name(&self, value: &Expr) -> bool {
+        if let Expr::Field(field) = value {
+            return matches!(&field.member, Member::Named(name) if name == "name")
+                && matches!(self.local(&field.base), Some(Bound::Setting));
+        }
+        matches!(self.local(value), Some(Bound::SettingName))
+    }
     fn record(&mut self, value: &Expr, operation: &str) {
+        if self.setting_name(value) {
+            return;
+        }
         if let Expr::Path(path) = value {
             if let Some(segment) = path.path.segments.last() {
                 let name = segment.ident.to_string();
@@ -565,14 +614,21 @@ impl<'ast> Visit<'ast> for Reader<'_, 'ast> {
         // The initializer resolves before the new binding enters scope.
         visit::visit_local(self, local);
         self.known_callable = known;
+        let bound = local.init.as_ref().map(|init| {
+            if self.setting_name(&init.expr) {
+                Bound::SettingName
+            } else {
+                Bound::Value(&init.expr)
+            }
+        });
         for (name, _) in bindings(&local.pat) {
             self.delegated.remove(&name);
             self.locals.insert(name, None);
         }
-        if let (Pat::Ident(name), Some(init)) = (&local.pat, &local.init) {
+        if let (Pat::Ident(name), Some(bound)) = (&local.pat, bound) {
             self.locals.insert(
                 name.ident.to_string(),
-                name.mutability.is_none().then_some(&*init.expr),
+                name.mutability.is_none().then_some(bound),
             );
         }
     }
@@ -647,6 +703,12 @@ impl<'ast> Visit<'ast> for Reader<'_, 'ast> {
         let locals = self.locals.clone();
         let delegated = self.delegated.clone();
         self.invalidate_bindings(&loop_.pat);
+        if let Pat::Ident(name) = &*loop_.pat {
+            if name.mutability.is_none() && self.lists_settings(&loop_.expr) {
+                self.locals
+                    .insert(name.ident.to_string(), Some(Bound::Setting));
+            }
+        }
         self.visit_block(&loop_.body);
         self.locals = locals;
         self.delegated = delegated;
@@ -862,5 +924,67 @@ mod tests {
         let result =
             audit(&[syn::parse_file(r"fn f() { values.map(|key| std::env::var(key)); }").unwrap()]);
         assert!(!result.unsupported.is_empty());
+    }
+
+    /// Every entry of `ENVIRONMENT` is in help, so its name may be read
+    /// whichever it is. Nothing else that's worked out may be.
+    #[test]
+    fn audit_allows_the_names_of_listed_settings_and_no_other_worked_out_key() {
+        let read = |list: &str, body: &str| {
+            let source = format!(
+                "fn f(get: &impl Fn(&str) -> Option<String>) {{ for setting in {list} {{ {body} }} }}"
+            );
+            audit(&[syn::parse_file(&source).unwrap()])
+        };
+        let listed = "env::ENVIRONMENT";
+        for list in [listed, "crate::environment::ENVIRONMENT"] {
+            for body in [
+                "let key = setting.name; if key == other { continue; } get(key);",
+                "get(setting.name);",
+            ] {
+                let result = read(list, body);
+                assert!(result.unsupported.is_empty(), "{list}, {body}: {result:?}");
+                assert!(result.keys.is_empty(), "{list}, {body}: {result:?}");
+            }
+        }
+        for list in [
+            "env::RETIRED",
+            "ENVIRONMENT",
+            "other::ENVIRONMENT",
+            "names",
+            "[one, two]",
+            "env::ENVIRONMENT.iter().chain(more)",
+            "more(env::ENVIRONMENT)",
+        ] {
+            let result = read(list, "let key = setting.name; get(key);");
+            assert!(!result.unsupported.is_empty(), "{list}: {result:?}");
+        }
+        for body in [
+            "get(setting);",
+            "get(setting.help);",
+            "get(setting.name.trim());",
+            "get(&format!(\"{}_FILE\", setting.name));",
+            "let mut key = setting.name; key = other; get(key);",
+            "let key = setting.name; let key = other; get(key);",
+            "let key = setting.name; for key in names { get(key); }",
+            "let setting = other; get(setting.name);",
+            "if let Some(setting) = other { get(setting.name); }",
+            "get(other.name);",
+            "fn inner(setting: Other) { std::env::var(setting.name); }",
+        ] {
+            let result = read(listed, body);
+            assert!(!result.unsupported.is_empty(), "{body}: {result:?}");
+        }
+        for source in [
+            // Its own list, by the same name.
+            "const ENVIRONMENT: &[Setting] = &[]; fn f() { for setting in env::ENVIRONMENT { std::env::var(setting.name); } }",
+            "fn f() { for mut setting in env::ENVIRONMENT { setting = other; std::env::var(setting.name); } }",
+            // The loop's name is gone after it, and a key bound before it isn't the loop's.
+            "fn f(setting: Other) { for setting in env::ENVIRONMENT {} std::env::var(setting.name); }",
+            "fn f(setting: Other) { let key = setting.name; for setting in env::ENVIRONMENT { std::env::var(key); } }",
+        ] {
+            let result = audit(&[syn::parse_file(source).unwrap()]);
+            assert!(!result.unsupported.is_empty(), "{source}: {result:?}");
+        }
     }
 }

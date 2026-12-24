@@ -1,9 +1,9 @@
 use hatchling_channel::{ChannelId, IngressEvent, Message, OutputGate, SenderId};
 use hatchling_core::conversation::{ChatExchange, Conversation};
 use hatchling_vault::fault::{Step, fail_next};
-use hatchling_vault::{MasterKey, Secret};
+use hatchling_vault::{MasterKey, Secret, StoreKeys};
 
-use super::super::tests::kept;
+use super::super::tests::{kept_running as kept, running};
 use super::*;
 use crate::in_flight::Note;
 
@@ -29,7 +29,7 @@ fn titles(store: &ConversationStore<'_>) -> Vec<String> {
 }
 
 /// The store of the side chat `id`.
-fn of<'k>(config: &'k Config, key: &'k MasterKey, id: &str) -> ConversationStore<'k> {
+fn of<'k>(config: &'k Config, key: &'k StoreKeys, id: &str) -> ConversationStore<'k> {
     ConversationStore::of(config, key)
         .unwrap()
         .in_chat(Some(id.to_owned()))
@@ -522,7 +522,7 @@ fn a_list_that_says_more_is_read() {
 #[test]
 fn with_no_store_there_are_no_side_chats() {
     let config = crate::api_auth::tests::owner_config(None);
-    let key = MasterKey::generate().unwrap();
+    let key = running(&config, &MasterKey::generate().unwrap());
     let chats = SideChats::at_start(&config, &key, &hub());
     assert!(matches!(chats.open("a"), Err(Refused::Off)));
     assert_eq!(ids(&chats), [""; 0]);

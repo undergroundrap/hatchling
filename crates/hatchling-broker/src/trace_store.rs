@@ -280,12 +280,22 @@ pub fn forget_chat(
     )
 }
 
+/// What a deleted chat leaves where runs' traces are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forgotten {
+    /// Nothing that a later try would find.
+    Whole,
+    /// Tracing is off, and some of what it kept while it was on is still
+    /// there. Whose isn't known, as a broker with tracing off has no key of
+    /// it, and each start tries again, whatever chats there are.
+    TracingLeft,
+}
+
 /// Forgets the traces of the runs of the side chat `chat`, which was deleted
 /// (WO-078), as [`forget_chat`] does.
 ///
-/// What another try couldn't help is logged, and holds up nothing: a list of
-/// them that's damaged, and what tracing left that can't go, with nothing of
-/// this chat's in it.
+/// What a later try for this chat couldn't help is logged, and holds up
+/// nothing: a list of them that's damaged, and what tracing left.
 ///
 /// # Errors
 ///
@@ -294,17 +304,23 @@ pub fn forget_deleted_chat(
     config: &crate::Config,
     keys: &dyn OpensStores,
     chat: &str,
-) -> Result<(), String> {
-    let Err(error) = forget_chat(config, keys, chat, i64::MAX) else {
-        return Ok(());
+) -> Result<Forgotten, String> {
+    let Some(traces) = TraceStore::of(config, keys) else {
+        return Ok(match remove_left(config) {
+            Ok(()) => Forgotten::Whole,
+            Err(error) => {
+                tracing::error!(%error, "tracing is off, but some of what it had kept is still there");
+                Forgotten::TracingLeft
+            }
+        });
     };
-    let left = config.scheduler.traces_left();
-    let root = left.as_deref().unwrap_or(&config.scheduler.trace);
-    if (TraceStore { root, keys }).may_hold(chat) {
-        return Err(error);
+    if let Err(error) = traces.forget_chat_before(chat, i64::MAX) {
+        if traces.may_hold(chat) {
+            return Err(error);
+        }
+        tracing::warn!(%error, "a deleted chat isn't held up by the runs' traces that are still there");
     }
-    tracing::warn!(%error, "a deleted chat isn't held up by the runs' traces that are still there");
-    Ok(())
+    Ok(Forgotten::Whole)
 }
 
 /// How long one try at removing what tracing left may take. What's still

@@ -252,9 +252,8 @@ test('what the agent does is each chat’s own, with the chat a message waits fo
     live.status('working', { detail: 'And this' });
     assert.deepEqual(turns(), [['working', null], ['idle', null]]);
     assert.deepEqual(doing().map(([chatId, state]) => [chatId, state]), [['chat-taxes', 'completed'], ['main', 'running'], ['chat-taxes', 'completed']], 'the run’s own record is its chat’s too');
-    live.status('awaiting_approval');
     live.status('working', { chat_id: 'chat-taxes', waits_for: 'local' });
-    assert.deepEqual([turns(), live.state().turn], [[['awaiting', null], ['working', 'main']], 'awaiting'], 'the main chat’s first');
+    assert.deepEqual([turns(), live.state().turn], [[['working', null], ['working', 'main']], 'working']);
     // Messages that joined a run are of its chat.
     live.said('chat-taxes', 'm4', { author: 'user', text: 'One' });
     live.said('chat-taxes', 'm5', { author: 'user', text: 'Two' });
@@ -420,9 +419,9 @@ test('after a reconnect a chat that worked may still, until it’s heard of', ()
     work.step('chat-a');
     assert.deepEqual([work.turn('chat-a'), work.turn('main')], ['working', 'idle'], 'only a run that’s on takes a step');
     assert.deepEqual([work.turn('chat-b'), work.waitsFor('chat-b')], ['working', 'chat-a'], 'the end of a wait would have been said');
-    work.status('chat-a', 'awaiting_approval', null);
+    work.status('chat-a', 'idle', null);
     work.step('chat-a');
-    assert.equal(work.turn('chat-a'), 'awaiting', 'a status heard since counts for more than a step');
+    assert.equal(work.turn('chat-a'), 'idle', 'a status heard since counts for more than a step');
     work.step(null);
     assert.equal(work.turn('main'), 'working');
     // The connection goes twice before the run is heard of, by its status this time.

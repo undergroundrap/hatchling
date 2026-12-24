@@ -5864,6 +5864,7 @@ mod run_record_tests {
         let (mut config, dir, key) = crate::conversation_store::tests::kept("title-nowhere");
         config.vault.root = dir.0.join("vault");
         config.web.credentials = dir.0.join("sign-ins");
+        let key = crate::conversation_store::tests::running(&config, &key);
         let skills = Skills::default();
         let hub = LocalHub::new(OutputGate::disabled());
         let mut opened = String::new();

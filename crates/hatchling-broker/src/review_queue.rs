@@ -573,7 +573,8 @@ pub fn also_asked(
 /// Each item goes before what it needs to be applied, and its place in the
 /// index last: what a stop in between leaves is removed the next time. One
 /// that can't be read is logged and stays, and holds up nothing else: whose it
-/// was isn't known, and the next try would read no more of it.
+/// was isn't known, and the next try would read no more of it. Nor would it of
+/// an index that's damaged: that's logged too, and nothing is changed.
 ///
 /// # Errors
 ///
@@ -588,7 +589,15 @@ pub fn let_go_of_chat(
     }
     let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let vault = vault(scheduler, key)?;
-    let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
+    let index: Vec<String> = match read_json(&vault, INDEX) {
+        Err(error) if crate::schedule_ops::damaged(&error) => {
+            tracing::error!(
+                "the list of what waits on the Memory page is damaged: what a deleted chat asked may still be there"
+            );
+            return Ok(());
+        }
+        index => index?.unwrap_or_default(),
+    };
     let asked_here = asked_in(chat);
     let mut stay = Vec::with_capacity(index.len());
     for id in &index {

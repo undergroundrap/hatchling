@@ -156,7 +156,7 @@ class SideChatTests(unittest.TestCase):
             expect(self.names).to_have_count(len(chats))
 
     def go(self, name):
-        # What a chat is at is in its button's name too, so it isn't found by that alone.
+        # How many messages wait to be sent is in its button's name too, so it isn't found by that alone.
         (self.page.locator('.main-chat-link') if name == 'Main chat' else self.names.filter(has_text=name)).first.click()
 
     def row(self, name):
@@ -257,7 +257,7 @@ class SideChatTests(unittest.TestCase):
         expect(self.box).to_have_value('')
         expect(self.words).not_to_contain_text('Sort these')
         expect(self.row('Taxes').locator('.chat-mark.is-working')).to_be_visible()
-        expect(self.names).to_have_accessible_name('Taxes, Hatchling is working')
+        expect(self.page.get_by_role('button', name='Taxes', exact=True)).to_have_attribute('aria-description', 'Hatchling is working.')
         expect(self.page.locator('.turn-state')).to_have_count(0)
         # One run goes at a time: this one waits, and there's nothing here to stop.
         self.send('And this')
@@ -284,18 +284,52 @@ class SideChatTests(unittest.TestCase):
         expect(self.words).to_contain_text('All done.')
         expect(self.page.locator('.main-chat-link').get_by_role('img', name='Unread')).to_have_count(0)
 
+    def unread(self):
+        # Found by the chat's own name, which what's new in it doesn't change.
+        named = self.page.get_by_role('button', name='Taxes', exact=True)
+        return self.page.locator('.chat-nav-row').filter(has=named).locator('.unread-dot')
+
+    def test_what_is_said_below_what_is_in_sight_is_unread_until_the_end_is_seen(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.broker("for (let at = 0; at < 40; at++) broker.chat('chat-taxes', `m${at}`, 'user', `Line ${at}`);")
+        expect(self.words).to_contain_text('Line 39')
+        # The list's own row shows its menu in the dot's place, while the owner is there.
+        self.box.click()
+        self.words.evaluate('node => { node.scrollTop = 0; }')
+        self.broker("broker.chat('chat-taxes', 'answer', 'agent', 'All sorted.');")
+        expect(self.words).to_contain_text('All sorted.')
+        expect(self.unread()).to_be_visible()
+        expect(self.page.get_by_role('button', name='Taxes', exact=True)).to_have_attribute('aria-description', 'Unread.')
+        self.words.evaluate('node => { node.scrollTop = node.scrollHeight; }')
+        expect(self.unread()).to_have_count(0)
+
+    def test_what_is_said_behind_a_dialog_is_unread_until_the_dialog_is_gone(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.manage('Taxes', 'Rename chat')
+        expect(self.dialog).to_have_count(1)
+        self.broker("broker.chat('chat-taxes', 'answer', 'agent', 'All sorted.');")
+        expect(self.words).to_contain_text('All sorted.')
+        # What's behind a dialog has no role for who looks: only the dot itself is asked for.
+        expect(self.row('Taxes').locator('.unread-dot')).to_have_count(1)
+        self.page.keyboard.press('Escape')
+        expect(self.dialog).to_have_count(0)
+        expect(self.unread()).to_have_count(0)
+        expect(self.page.get_by_role('button', name='Taxes', exact=True)).not_to_have_attribute('aria-description', 'Unread.')
+
     def test_what_the_agent_asks_is_answered_in_its_chat_and_said_in_the_others(self):
         self.open(TAXES, GARDEN)
-        self.broker("broker.chat('chat-taxes', 'm1', 'user', 'Look it up'); broker.status('working', 'chat-taxes'); broker.ask('ask-1', 'chat-taxes'); broker.status('awaiting_approval', 'chat-taxes');")
+        self.broker("broker.chat('chat-taxes', 'm1', 'user', 'Look it up'); broker.status('working', 'chat-taxes'); broker.ask('ask-1', 'chat-taxes');")
         expect(self.row('Taxes').locator('.chat-mark.is-asking')).to_be_visible()
-        expect(self.names.filter(has_text='Taxes')).to_have_accessible_name('Taxes, Waiting for your answer')
+        expect(self.page.get_by_role('button', name='Taxes', exact=True)).to_have_attribute('aria-description', 'Waiting for your answer.')
         hint = self.page.locator('#asked-elsewhere')
         expect(hint).to_contain_text('Hatchling needs your answer in “Taxes”.')
         self.broker("broker.ask('ask-2', 'chat-garden');")
         expect(hint).to_contain_text('Hatchling needs your answer in “Garden” and one more chat.')
         self.send('Meanwhile')
         self.broker("broker.status('working', 'local', 'chat-taxes');")
-        expect(self.page.locator('#waits-for-chat')).to_contain_text('Waiting for your answer in “Taxes”')
+        expect(self.page.locator('#waits-for-chat')).to_contain_text('The agent asks you something in “Taxes”. Your message goes once it’s done there.')
         expect(hint).to_contain_text('Hatchling needs your answer in “Garden”.')
         self.settle()
         self.page.locator('#waits-for-chat').get_by_role('button', name='Review').click()
@@ -347,11 +381,18 @@ class SideChatTests(unittest.TestCase):
         expect(kept).to_be_focused()
         for key in ('Enter', 'x', 'Escape', 'Escape'):
             self.page.keyboard.press(key)
-        self.dialog.get_by_role('button', name='Close “Taxes” was deleted').click()
+        self.dialog.get_by_role('button', name='Close “Taxes” was deleted').click(force=True)
         expect(kept).to_have_value('And then')
+        # Nor by closing the app, though a part of it was copied.
+        leaves = "() => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))"
+        copied = "(to) => { const box = document.querySelector('dialog textarea'); box.setSelectionRange(0, to); box.dispatchEvent(new Event('copy', { bubbles: true })); }"
+        self.assertFalse(self.page.evaluate(leaves), 'leaving would lose what was not sent')
+        self.page.evaluate(copied, 3)
+        self.assertFalse(self.page.evaluate(leaves), 'a part of it is not it')
         self.settle()
         self.dialog.get_by_role('button', name='Discard').click()
         expect(self.dialog).to_have_count(0)
+        self.assertTrue(self.page.evaluate(leaves), 'the owner let it go')
         expect(self.names).to_have_text(['Garden'])
         self.assertTrue(self.page.url.endswith('#chat/main'))
         expect(self.box).to_have_value('')
@@ -434,7 +475,7 @@ class SideChatTests(unittest.TestCase):
         self.page.evaluate("() => { location.hash = '#chat/chat-taxes'; }")
         expect(self.words).to_contain_text('A conversation of its own')
         self.broker("broker.chat('local', 'm1', 'user', 'x'); broker.status('working', 'local'); broker.chat('chat-taxes', 'm2', 'user', 'Next'); broker.status('working', 'chat-taxes', 'local'); broker.ask('ask-1', 'chat-taxes'); broker.ask('ask-2', 'local');")
-        expect(self.page.locator('#waits-for-chat')).to_contain_text('Waiting for the agent to finish in the main chat. It asks you something there too.')
+        expect(self.page.locator('#waits-for-chat')).to_contain_text('The agent asks you something in the main chat. Your message goes once it’s done there.')
         way = self.page.locator('#open-waited-chat')
         way.scroll_into_view_if_needed()
         expect(way).to_be_in_viewport()

@@ -38,7 +38,7 @@ import { ChatPlaces } from './chat-place.js';
 import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
-import { deletedElsewhere } from '../features/chat/side-chats.js';
+import { deletedElsewhere, holdsUnsent } from '../features/chat/side-chats.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
 import { animateChatNavigation } from '../features/chat/navigation-motion.js';
 import { openBrowserSession } from '../features/browser/session.js';
@@ -968,7 +968,7 @@ export class App implements AppContext {
             window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
     private beforeUnload = (event: BeforeUnloadEvent): void => {
-        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || hasUnsavedNotes(this)) {
+        if (this.approvals.pending().length > 0 || this.delivery.hasUnsent || this.delivery.hasDrafts || this.ui.fileImports.size > 0 || this.ui.preparingChats.size > 0 || this.tray?.holds === true || holdsUnsent(this) || hasUnsavedNotes(this)) {
             event.preventDefault();
             event.returnValue = '';
         }

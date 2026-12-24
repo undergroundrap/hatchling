@@ -10,10 +10,11 @@ use hatchling_core::ui::{
     ReviewResult, ReviewState, UiEventBody,
 };
 use hatchling_memory::{MemoryItem, MemoryPrincipal, MemoryScope, SessionId};
-use hatchling_vault::MasterKey;
+use hatchling_vault::{MasterKey, OpensStores};
 
 use super::*;
 use crate::config::MemoryGrant;
+use crate::conversation_store::tests::running;
 use crate::memory_keep::{RECALL_TAG, propose_in};
 use crate::memory_proposal::Asked as Asking;
 
@@ -71,7 +72,7 @@ fn in_background() -> ProposedIn {
 }
 
 /// Keeps `content` at the owner's word: its id.
-fn keep(config: &Config, key: &MasterKey, content: &str) -> String {
+fn keep(config: &Config, key: &dyn OpensStores, content: &str) -> String {
     let kept = propose_in(
         config,
         Some(key),
@@ -148,7 +149,7 @@ fn told(bus: &crate::api_stream::Bus) -> Vec<String> {
         .collect()
 }
 
-fn review(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
+fn review(config: &Config, key: &dyn OpensStores) -> Vec<ReviewItem> {
     let ReviewResult::Listed { items } = crate::review_queue::handle(config, key, &ReviewOp::List)
     else {
         return Vec::new();
@@ -156,7 +157,7 @@ fn review(config: &Config, key: &MasterKey) -> Vec<ReviewItem> {
     items
 }
 
-fn decide(config: &Config, key: &MasterKey, item: &ReviewItem, approve: bool) {
+fn decide(config: &Config, key: &dyn OpensStores, item: &ReviewItem, approve: bool) {
     let decided = crate::review_queue::handle(
         config,
         key,
@@ -1676,7 +1677,7 @@ fn a_memory_turned_as_its_forget_was_asked_stales_it_and_frees_its_place() {
 #[test]
 fn a_forget_asked_in_a_side_chat_is_told_there() {
     let (config, dir, bus) = broker("side-chat", "Please forget my parking spot.");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&config, &MasterKey::generate().unwrap());
     let (parking, cat) = (keep(&config, &key, PARKING), keep(&config, &key, CAT));
     let side = format!("chat-{}", "0b".repeat(32));
     board(&config).chat_opened(&side);
@@ -1719,7 +1720,7 @@ fn a_forget_asked_in_a_side_chat_is_told_there() {
 #[test]
 fn what_a_deleted_chat_asked_goes_while_it_waits() {
     let (config, dir, _bus) = broker("chat-gone", "What's on today?");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&config, &MasterKey::generate().unwrap());
     let (parking, cat) = (keep(&config, &key, PARKING), keep(&config, &key, CAT));
     let given = given(&config);
     let [gone, other] = ["0a", "0b"].map(|byte| format!("chat-{}", byte.repeat(32)));
@@ -1786,7 +1787,7 @@ fn said_in(bus: &crate::api_stream::Bus, before: usize) -> Vec<(String, String)>
 #[test]
 fn what_two_chats_asked_waits_until_both_are_deleted() {
     let (config, dir, bus) = broker("chats-both", "What's on today?");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&config, &MasterKey::generate().unwrap());
     let parking = keep(&config, &key, PARKING);
     let given = given(&config);
     let [first, second] = ["0a", "0b"].map(|byte| format!("chat-{}", byte.repeat(32)));
@@ -1841,7 +1842,7 @@ fn what_two_chats_asked_waits_until_both_are_deleted() {
 #[test]
 fn what_a_deleted_chats_run_asks_is_not_kept_and_not_said() {
     let (config, dir, bus) = broker("chat-late", "Forget my parking spot. My bike is red.");
-    let key = MasterKey::generate().unwrap();
+    let key = running(&config, &MasterKey::generate().unwrap());
     let parking = keep(&config, &key, PARKING);
     let given = given(&config);
     let gone = format!("chat-{}", "0c".repeat(32));

@@ -8,7 +8,7 @@ use hatchling_core::ui::{
 };
 use hatchling_core::{ScheduleGrant, ScheduleSpec};
 use hatchling_scheduler::{Schedule, Store as _};
-use hatchling_vault::MasterKey;
+use hatchling_vault::{MasterKey, OpensStores, StoreKeys};
 
 use super::*;
 use crate::Config;
@@ -17,7 +17,7 @@ use crate::api_ops::{Ops, Replies, keep_for_the_app};
 use crate::approval_board::board;
 use crate::approvals::State;
 use crate::conversation_store::ConversationStore;
-use crate::conversation_store::tests::kept;
+use crate::conversation_store::tests::{kept, running};
 use crate::schedule_ops::{SealedScheduleStore, held_grants};
 use crate::skills::Skills;
 use crate::trace_store::tests::{Stuck, names, recorded, spoil_the_index};
@@ -27,7 +27,8 @@ use hatchling_channel::LocalHub;
 /// A broker with an app attached: the owner's chats, and what reaches them.
 struct World<'a> {
     config: &'a Config,
-    key: &'a MasterKey,
+    key: &'a StoreKeys,
+    master: &'a MasterKey,
     skills: &'a Skills,
     hub: &'a LocalHub,
     sides: &'a SideChats<'a>,
@@ -38,10 +39,11 @@ struct World<'a> {
 /// Has `act` use a broker that just started, named `name`, with `config`'s
 /// settings changed by `set` first.
 fn world_set(name: &str, set: impl FnOnce(&mut Config), act: impl FnOnce(&World<'_>)) {
-    let (mut config, scratch, key) = kept(name);
+    let (mut config, scratch, master) = kept(name);
     // Its own board and stream, which are found by it.
     config.vault.root = scratch.0.join("vault");
     set(&mut config);
+    let key = running(&config, &master);
     let skills = Skills::load(&crate::SkillConfig::disabled()).unwrap();
     let hub = LocalHub::new(OutputGate::disabled());
     let sides = SideChats::at_start(&config, &key, &hub);
@@ -53,6 +55,7 @@ fn world_set(name: &str, set: impl FnOnce(&mut Config), act: impl FnOnce(&World<
     act(&World {
         config: &config,
         key: &key,
+        master: &master,
         skills: &skills,
         hub: &hub,
         sides: &sides,
@@ -77,6 +80,11 @@ fn text(chat_id: &str, text: &str) -> UiAction {
 }
 
 impl World<'_> {
+    /// The keys the broker has once it's started again with `config`.
+    fn keys_with(&self, config: &Config) -> StoreKeys {
+        running(config, self.master)
+    }
+
     /// What the owner is answered.
     fn does(&self, action: &UiAction) -> UiActionResult {
         let owner = Caller::new(String::from("uid 1000"), held_grants(self.config));
@@ -438,6 +446,7 @@ fn without_a_list_to_read_the_main_chat_still_works() {
         let after = World {
             config: world.config,
             key: world.key,
+            master: world.master,
             skills: world.skills,
             hub: world.hub,
             sides: &again,
@@ -977,7 +986,8 @@ fn what_stayed_of_a_deleted_chat_is_said_and_only_that() {
             }
             if stuck.contains(&asked) {
                 let page = world.config.scheduler.root.join("review-index");
-                std::fs::write(page, b"unread").unwrap();
+                // Not one that's damaged, which a later start couldn't help.
+                std::fs::create_dir(page).unwrap();
             }
             if stuck.contains(&traces) {
                 let _stuck = Stuck::request_of(world.config, &side);
@@ -993,12 +1003,12 @@ fn what_stayed_of_a_deleted_chat_is_said_and_only_that() {
 }
 
 /// The runs whose traces are kept in these tests, each by its cell and chat.
-fn traced(config: &Config, key: &MasterKey, side: &str) -> [String; 3] {
+fn traced(config: &Config, key: &dyn OpensStores, side: &str) -> [String; 3] {
     traced_at(config, key, side, now() - 10)
 }
 
 /// [`traced`], the runs having `started` then: a run is known by that too.
-fn traced_at(config: &Config, key: &MasterKey, side: &str, started: i64) -> [String; 3] {
+fn traced_at(config: &Config, key: &dyn OpensStores, side: &str, started: i64) -> [String; 3] {
     let traces = TraceStore::of(config, key).unwrap();
     let runs = [
         ("run-main", Some(LOCAL_CHAT)),
@@ -1024,6 +1034,13 @@ fn untraced(config: &Config) -> Config {
     off
 }
 
+/// Makes the directory `path`, as Hatchling makes a store's: its user's alone.
+fn make_private(path: &std::path::Path) {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.mode(0o700).create(path).unwrap();
+}
+
 /// Whether anything is where `config` traces.
 fn is_traced(config: &Config) -> bool {
     config.scheduler.trace.symlink_metadata().is_ok()
@@ -1044,7 +1061,8 @@ fn a_deleted_chats_traces_go_and_no_others() {
             } else {
                 world.config.clone()
             };
-            let sides = SideChats::at_start(&config, world.key, world.hub);
+            let keys = world.keys_with(&config);
+            let sides = SideChats::at_start(&config, &keys, world.hub);
             let id = if off {
                 sides.open("Mine").unwrap().id
             } else {
@@ -1062,23 +1080,25 @@ fn a_deleted_chats_traces_go_and_no_others() {
     });
 }
 
-/// With tracing off, what's left that can't go yet is said, in the main chat,
-/// where a chat was deleted and where a conversation starts; the deleted chat
-/// keeps its line until a later start. Once it can go, it does, and nothing
-/// more is said of it.
+/// With tracing off, what's left that can't go yet holds up no deleted chat,
+/// whether its runs' traces are in it or not: a broker with tracing off has no
+/// key to tell. It's said in the main chat as tracing's, and not as the
+/// chat's, where a chat was deleted and where a conversation starts. Once it
+/// can go, it does, and nothing more is said of it.
 #[test]
-fn what_tracing_left_and_cant_go_is_said_and_tried_again() {
+fn what_tracing_left_and_cant_go_is_said_and_holds_up_no_chat() {
     world_set("ops-traces-left", tracing, |world| {
-        let id = world.open("Mine");
+        let id = world.open("Traced");
         let _runs = traced(world.config, world.key, &id);
         // Another store of Hatchling's in the folder: it's kept, whole.
         let within = world.config.scheduler.trace.join("artifacts");
-        std::fs::create_dir(&within).unwrap();
+        make_private(&within);
         let mut held = untraced(world.config);
         held.artifacts.root.clone_from(&within);
         let new = |config: &Config| {
             let bus = Arc::clone(&world.bus);
-            let ops = Ops::new(config, world.key, world.skills, Some(world.hub), bus);
+            let keys = world.keys_with(config);
+            let ops = Ops::new(config, &keys, world.skills, Some(world.hub), bus);
             let owner = Caller::new(String::from("uid 1000"), held_grants(config));
             let begin = UiAction::NewConversation {
                 chat_id: String::from(LOCAL_CHAT),
@@ -1087,23 +1107,24 @@ fn what_tracing_left_and_cant_go_is_said_and_tried_again() {
             let done = ops.handle(&owner, &begin, &mut Replies::default());
             assert_eq!(done.1, ApiOutcome::Served);
         };
-        let sides = SideChats::at_start(&held, world.key, world.hub);
-        sides.remove(&id).unwrap();
-        sides.finish(&id);
+        let keys = world.keys_with(&held);
+        let sides = SideChats::at_start(&held, &keys, world.hub);
+        let since = sides.open("Since").unwrap().id;
+        let store = ConversationStore::of(world.config, world.key).unwrap();
+        for id in [&id, &since] {
+            sides.remove(id).unwrap();
+            sides.finish(id);
+            let lines = store.side_chats().unwrap();
+            assert!(lines.iter().all(|line| line.id != *id), "it has its line");
+        }
         new(&held);
         assert!(within.is_dir());
-        let store = ConversationStore::of(world.config, world.key).unwrap();
-        let line = store.side_chats().unwrap();
-        assert!(matches!(&line[..], [one] if one.id == id && one.going));
-        // A start says nothing: it was said when the chat was deleted.
-        assert_eq!(
-            SideChats::at_start(&held, world.key, world.hub).all().len(),
-            0
-        );
         let begun = crate::api_ops::NEW_CONVERSATION;
         let main = |text: String| (String::from(LOCAL_CHAT), ChatAuthor::System, text);
+        let left = "Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer. Hatchling tries again when it next starts, and its log says why.";
         let said = [
-            main(stayed("its name and what its runs' models were sent")),
+            main(String::from(left)),
+            main(String::from(left)),
             main(format!("{begun} {}", crate::api_ops::TRACES_STAYED)),
         ];
         assert_eq!(world.said(), said);
@@ -1111,14 +1132,6 @@ fn what_tracing_left_and_cant_go_is_said_and_tried_again() {
         new(&freed);
         assert!(!is_traced(world.config));
         assert_eq!(world.said().last(), Some(&main(String::from(begun))));
-        assert_eq!(
-            SideChats::at_start(&freed, world.key, world.hub)
-                .all()
-                .len(),
-            0
-        );
-        assert_eq!(store.side_chats().unwrap(), []);
-        assert_eq!(world.said().len(), 3);
     });
 }
 
@@ -1157,7 +1170,9 @@ fn a_deleted_chats_waiting_memories_go_with_it() {
         stuck.frees();
         let page = scheduler.root.join("review-index");
         let was = std::fs::read(&page).unwrap();
-        std::fs::write(&page, b"unread").unwrap();
+        // Not one that's damaged, which another try couldn't help.
+        std::fs::remove_file(&page).unwrap();
+        std::fs::create_dir(&page).unwrap();
         world.delete(&other);
         world.sides.finish(&other);
         let store = ConversationStore::of(world.config, world.key).unwrap();
@@ -1167,6 +1182,7 @@ fn a_deleted_chats_waiting_memories_go_with_it() {
         };
         let both = [&id, &other].map(String::as_str).join(" ");
         assert_eq!(going().join(" "), both);
+        std::fs::remove_dir(&page).unwrap();
         std::fs::write(&page, was).unwrap();
         let started = SideChats::at_start(world.config, world.key, world.hub);
         assert_eq!(started.all().len(), 0);
@@ -1177,8 +1193,8 @@ fn a_deleted_chats_waiting_memories_go_with_it() {
 }
 
 /// What doesn't read holds up no deleted chat: a damaged item on the Memory
-/// page, which was another chat's, and a damaged list of traces. The log says
-/// so, and names no chat by its title.
+/// page, which was another chat's, a damaged list of traces, and a damaged
+/// list of what waits there. The log says so, and names no chat by its title.
 #[test]
 fn what_doesnt_read_holds_up_no_deleted_chat() {
     use hatchling_core::ui::ReviewKind;
@@ -1217,42 +1233,45 @@ fn what_doesnt_read_holds_up_no_deleted_chat() {
         assert_eq!(world.said(), []);
         assert!(logged.contains("traces"), "the log doesn't say so");
         assert!(!logged.contains("Zanzibar"), "the log has the title");
+        // Nor does the list of what waits there, once it's damaged.
+        let page = scheduler.root.join("review-index");
+        std::fs::write(&page, b"unread").unwrap();
+        let logged = crate::test_log::captured(|| {
+            world.delete(&other);
+            world.sides.finish(&other);
+        });
+        assert_eq!(store.side_chats().unwrap(), []);
+        assert_eq!(world.said(), []);
+        assert_eq!(std::fs::read(&page).unwrap(), b"unread");
+        assert!(logged.contains("Memory page"), "the log doesn't say so");
     });
 }
 
-/// With tracing off, what it left and can't go holds up only a chat that has
-/// something in it: one with no trace there goes, and nothing is said.
+/// What of a deleted chat couldn't go comes before what tracing left, and
+/// that it's tried again is said once.
 #[test]
-fn what_tracing_left_holds_up_only_a_chat_thats_in_it() {
-    world_set("ops-traces-none", tracing, |world| {
-        let traced_chat = world.open("Traced");
-        let _runs = traced(world.config, world.key, &traced_chat);
+fn what_stayed_of_a_chat_is_said_before_what_tracing_left() {
+    world_set("ops-both-left", tracing, |world| {
+        let _runs = traced(world.config, world.key, "chat-other");
         let within = world.config.scheduler.trace.join("artifacts");
-        std::fs::create_dir(&within).unwrap();
+        make_private(&within);
         let mut held = untraced(world.config);
         held.artifacts.root.clone_from(&within);
-        let sides = SideChats::at_start(&held, world.key, world.hub);
-        let since = sides.open("Since").unwrap().id;
-        for id in [&since, &traced_chat] {
-            sides.remove(id).unwrap();
-            sides.finish(id);
-        }
-        let store = ConversationStore::of(world.config, world.key).unwrap();
-        let listed = store.side_chats().unwrap();
-        assert!(
-            matches!(&listed[..], [one] if one.id == traced_chat && one.going),
-            "the wrong chats still have a line"
+        make_private(&held.scheduler.root);
+        let keys = world.keys_with(&held);
+        let sides = SideChats::at_start(&held, &keys, world.hub);
+        let id = sides.open("Mine").unwrap().id;
+        let page = held.scheduler.root.join("review-index");
+        std::fs::create_dir(page).unwrap();
+        sides.remove(&id).unwrap();
+        sides.finish(&id);
+        let left = "The chat you deleted isn't all gone: its name and what it asked to remember or forget may still be on this computer. Tracing is off, but some of what it kept of earlier runs couldn't be removed, and is still on this computer. Hatchling tries again when it next starts, and its log says why.";
+        let said = (
+            String::from(LOCAL_CHAT),
+            ChatAuthor::System,
+            String::from(left),
         );
-        assert_eq!(world.said().len(), 1, "said of the one with traces alone");
-        assert!(is_traced(world.config));
-        // Nor does one hold up the other once the list there doesn't read.
-        spoil_the_index(world.config);
-        assert_eq!(
-            SideChats::at_start(&held, world.key, world.hub).all().len(),
-            0
-        );
-        assert_eq!(store.side_chats().unwrap(), []);
-        assert!(is_traced(world.config));
+        assert_eq!(world.said(), [said]);
     });
 }
 
@@ -1345,7 +1364,8 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
         assert!(names(&traces).contains(&scheduled));
         let off = untraced(world.config);
         let bus = Arc::clone(&world.bus);
-        let ops = Ops::new(&off, world.key, world.skills, Some(world.hub), bus);
+        let keys = world.keys_with(&off);
+        let ops = Ops::new(&off, &keys, world.skills, Some(world.hub), bus);
         let owner = Caller::new(String::from("uid 1000"), held_grants(&off));
         let begin = UiAction::NewConversation {
             chat_id: String::from(LOCAL_CHAT),

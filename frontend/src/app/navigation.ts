@@ -119,10 +119,10 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
                 entry.setAttribute('aria-current', 'page');
             const unsent = ctx.delivery.count(chat.id);
             const at = chatIsAt(ctx, chat.id);
-            // Its marks stand beside the button. Whoever hears the list hears them with the chat they're of.
-            const marks = [unsent ? `${unsent} unsent messages` : '', at === null ? '' : AT[at], chat.unread ? 'Unread' : ''].filter(mark => mark !== '');
+            // Its marks stand beside the button, which keeps the chat's name: they're heard after it, as what it is now.
+            const marks = [at === null ? '' : `${AT[at]}.`, chat.unread ? 'Unread.' : ''].filter(mark => mark !== '');
             if (marks.length > 0)
-                entry.setAttribute('aria-label', [chat.title, ...marks].join(', '));
+                entry.setAttribute('aria-description', marks.join(' '));
             if (unsent)
                 entry.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention(chat.id) ? ' needs-attention' : ''}`, role: 'img', 'aria-label': `${unsent} unsent messages` }, icon(ctx.delivery.attention(chat.id) ? 'warning' : 'clock', 12), String(unsent)));
             entry.title = chat.title;

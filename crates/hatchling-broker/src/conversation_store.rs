@@ -2003,6 +2003,27 @@ pub(crate) mod tests {
         (config, scratch, MasterKey::generate().unwrap())
     }
 
+    /// The keys a broker running with `config` has: its own stores' alone. The
+    /// master key, which it doesn't have, would open what it can't.
+    pub(crate) fn running(config: &Config, master: &MasterKey) -> hatchling_vault::StoreKeys {
+        let stores = crate::vault_ops::broker_stores(config, None);
+        let stores: Vec<_> = stores.iter().map(|(of, root)| (*of, &**root)).collect();
+        hatchling_vault::StoreKeys::unwrap(master, &stores).unwrap()
+    }
+
+    /// [`kept`], with the keys a broker running with that config has.
+    pub(crate) fn kept_running(
+        name: &str,
+    ) -> (
+        Config,
+        crate::api_auth::tests::Scratch,
+        hatchling_vault::StoreKeys,
+    ) {
+        let (config, scratch, master) = kept(name);
+        let keys = running(&config, &master);
+        (config, scratch, keys)
+    }
+
     fn exchange(user: &str, assistant: &str) -> ChatExchange {
         ChatExchange {
             user: user.to_owned(),

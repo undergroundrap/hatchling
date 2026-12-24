@@ -79,18 +79,24 @@ test('the list says whether there are none, they’re on their way, there can’
     const offers = list => { const { isShown, canOpen } = chats.offersSideChats({ ...app(), sideChats: list && { list: () => list } }); return [isShown, canOpen]; };
     assert.deepEqual([undefined, { kind: 'read' }, { kind: 'unread' }, { kind: 'failed', why: 'x' }, { kind: 'none', why: 'x' }, { kind: 'none', why: '' }].map(offers), [[true, true], [true, true], [true, true], [true, true], [true, false], [false, false]]);
 });
-test('a chat that isn’t open says by its own button that it waits for the owner, or works; one that only waits its turn doesn’t', () => {
-    const marks = more => labels(renderSidebar(app(more))).filter(label => /Waiting for your answer|is working|Unread/u.test(label));
-    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working', 'chat-garden': 'working' }, waiting: { 'chat-garden': 'chat-taxes' } }), ['Taxes, Hatchling is working']);
-    assert.deepEqual(marks({ turns: { 'chat-taxes': 'awaiting' }, pending: [asks('a', 'chat-taxes')] }), ['Taxes, Waiting for your answer']);
+test('a chat that isn’t open says with its own button that it waits for the owner, or works; one that only waits its turn doesn’t, and each keeps its name', () => {
+    const named = list => everything(list).filter(one => one.getAttribute?.('class')?.includes('chat-nav-title'));
+    const marks = more => {
+        const list = renderSidebar(app(more));
+        assert.deepEqual(named(list).map(one => [words(one), one.getAttribute('aria-label')]), [['Taxes', null], ['Garden', null]], 'a chat is found by its name, whatever is new in it');
+        return named(list).filter(one => one.getAttribute('aria-description')).map(one => [words(one), one.getAttribute('aria-description')]);
+    };
+    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working', 'chat-garden': 'working' }, waiting: { 'chat-garden': 'chat-taxes' } }), [['Taxes', 'Hatchling is working.']]);
+    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working' }, pending: [asks('a', 'chat-taxes')] }), [['Taxes', 'Waiting for your answer.']]);
     assert.deepEqual(marks({ chatId: 'chat-taxes', turns: { 'chat-taxes': 'working' } }), []);
     // The mark is seen beside the button, and said once.
     const unread = CHATS.map(chat => chat.id === 'chat-taxes' ? { ...chat, unread: true } : chat);
-    assert.deepEqual(marks({ sides: unread, pending: [asks('a', 'chat-taxes')] }), ['Taxes, Waiting for your answer, Unread']);
+    assert.deepEqual(marks({ sides: unread, pending: [asks('a', 'chat-taxes')] }), [['Taxes', 'Waiting for your answer. Unread.']]);
     const waits = app({ sides: unread });
     waits.delivery.count = id => id === 'chat-taxes' ? 2 : 0;
     const list = renderSidebar(waits);
-    assert.deepEqual(labels(list).filter(label => label.startsWith('Taxes')), ['Taxes, 2 unsent messages, Unread']);
+    assert.equal(named(list)[0].getAttribute('aria-description'), 'Unread.');
+    assert.ok(labels(list).includes('2 unsent messages'), 'which are in the button itself');
     assert.equal(everything(list).filter(one => one.getAttribute?.('class') === 'unread-dot').length, 1);
 });
 test('a message says which chat it waits for, with the way to what it waits on', () => {
@@ -99,10 +105,9 @@ test('a message says which chat it waits for, with the way to what it waits on',
     assert.equal(words(line), 'Waiting for the agent to finish in “Taxes”Open that chat');
     press(line, 'Open that chat');
     assert.deepEqual(waiting.did, [['navigate', 'chat', 'chat-taxes']]);
-    // Asked to remember or schedule something, the owner holds nothing up: that run goes on, and only its end is waited for.
-    assert.equal(words(chats.waitingWords(app({ pending: [asks('a', 'main')], turns: { main: 'working' } }), 'main')), 'Waiting for the agent to finish in the main chat. It asks you something there too.Review');
-    assert.equal(words(chats.waitingWords(app({ pending: [asks('a', 'main')], turns: { main: 'awaiting' } }), 'main')), 'Waiting for your answer in the main chatReview');
-    assert.equal(words(chats.waitingWords(app({ turns: { main: 'awaiting' } }), 'main')), 'Waiting for the agent to finish in the main chatOpen that chat', 'the card isn’t here yet');
+    // Whether that run waits for the answer isn't known: what's said is so either way.
+    for (const [id, name] of [['main', 'the main chat'], ['chat-taxes', '“Taxes”']])
+        assert.equal(words(chats.waitingWords(app({ pending: [asks('a', id)], turns: { [id]: 'working' } }), id)), `The agent asks you something in ${name}. Your message goes once it’s done there.Review`);
     // Its chat was deleted, and its run is on its way out: there's nowhere to go.
     assert.equal(words(chats.waitingWords(app(), 'chat-gone')), 'Waiting for the agent to finish in a side chat');
 });
@@ -141,21 +146,33 @@ test('one deleted on another device is told, with what wasn’t sent in it held 
     assert.equal(some.did[0][1], '“Taxes” was deleted');
     assert.match(some.did[0][2], /^It was deleted on another device\. What you hadn’t sent in it is only here now/u);
     assert.deepEqual(some.did.slice(1), [['held', true]]);
+    // Leaving the page would lose them, and nothing in the other app.
+    assert.deepEqual([some, none].map(chats.holdsUnsent), [true, false]);
     const box = everything(body).find(one => one.tagName === 'textarea');
     assert.deepEqual([box.value, box.getAttribute('autofocus')], ['And then', ''], 'what’s still being typed goes there, and changes nothing');
     box.select = () => { some.did.push(['selected']); };
     press(body, 'Copy');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual([taken, ...some.did.slice(2).map(([what]) => what)], ['And then', 'selected', 'toast'], 'not copied, it stays held');
+    // Copied by the owner's own keys, a part of it isn't it.
+    for (const [from, to] of [[0, 3], [4, 8], [3, 3]]) {
+        Object.assign(box, { selectionStart: from, selectionEnd: to });
+        box.handlers.get('copy')({});
+    }
+    assert.deepEqual([some.did.length, chats.holdsUnsent(some)], [4, true]);
     isRefused = false;
     press(body, 'Copy');
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(some.did.slice(4), [['selected'], ['held', false], ['toast', 'Copied']], 'the words stay in sight until the owner closes them');
-    // Copied by the owner's own keys.
-    box.handlers.get('copy')({});
-    assert.deepEqual(some.did.at(-1), ['held', false]);
-    press(body, 'Discard');
-    assert.deepEqual(some.did.at(-1), ['closed']);
+    assert.equal(chats.holdsUnsent(some), false);
+    // Two chats' words at once, each let go by itself: one copied whole by the owner's keys, one discarded.
+    const boxes = ['One', 'Two'].map(said => { chats.deletedElsewhere(some, said, said, false); return body; });
+    const first = everything(boxes[0]).find(one => one.tagName === 'textarea');
+    Object.assign(first, { selectionStart: 0, selectionEnd: 3 });
+    first.handlers.get('copy')({});
+    assert.deepEqual([some.did.at(-1), chats.holdsUnsent(some)], [['held', false], true]);
+    press(boxes[1], 'Discard');
+    assert.deepEqual([some.did.at(-1), chats.holdsUnsent(some)], [['closed'], false]);
 });
 test('one the owner deleted here, though nothing answered, isn’t blamed on another device', () => {
     const none = app(), some = app();
