@@ -614,8 +614,8 @@ impl Cell<Ready> {
                 // Again after the conditions: what was changed to meet one
                 // may be unrun too.
                 .with_last_look(Box::new(|_| running.unrun.note()))
-                .with_last_word(Box::new(|_| running.unrun.code_note()))
-                .with_last_word(Box::new(|_| running.unrun.code_note()))
+                .with_last_look(Box::new(|_| running.unrun.code_note()))
+                .with_last_look(Box::new(|_| running.unrun.code_note()))
                 .with_answer_check(Box::new(|answer| {
                     crate::memory_claims::note(
                         answer,
@@ -1185,10 +1185,23 @@ mod tests {
         more: &str,
         calls: &[(&str, serde_json::Value)],
     ) -> (String, Option<String>) {
+        run_continuing(Vec::new(), answers, chat, request, more, calls)
+    }
+
+    /// [`run_calling`], for a run that continues those `records` are of.
+    fn run_continuing(
+        records: Vec<hatchling_core::run_record::RunRecord>,
+        answers: usize,
+        chat: bool,
+        request: &str,
+        more: &str,
+        calls: &[(&str, serde_json::Value)],
+    ) -> (String, Option<String>) {
         use hatchling_loop::{FakeModel, Message, ModelAction};
         let (broker, agent) = UnixStream::pair().unwrap();
         let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
         config.run_chat = chat;
+        config.run_records = records;
         config.run_history = vec![hatchling_core::conversation::ChatExchange {
             user: String::from("Never drop a row."),
             assistant: String::from("I ran out of time."),
@@ -1362,15 +1375,24 @@ mod tests {
         assert!(answer == "Done, but for one case.", "no chat's isn't held");
     }
 
-    /// #1452: an answer held for such code alone is the run's when the model
-    /// then does more and its server fails.
+    /// #1452: what an earlier run changed holds no answer: the owner was told
+    /// of it, or its words stand before their message.
     #[test]
-    fn an_answer_held_for_such_code_is_not_lost_with_the_model() {
-        let write = |path: &str| ("write", serde_json::json!({ "path": path, "text": "x" }));
-        let say = || ("say", serde_json::Value::Null);
-        let calls = [write("a.rs"), say(), write("a.md")];
-        let (answer, _) = run_calling(0, true, "Make it fast.", "", &calls);
-        assert!(answer == "So far.", "it was good as it was");
+    fn code_an_earlier_run_changed_holds_no_answer() {
+        use hatchling_core::run_record::{Effect, RunRecord};
+        let mut record = RunRecord::new("run-1");
+        let wrote = Effect::RoomWrote {
+            path: String::from("/w/a.rs"),
+            bytes: 1,
+            replaced: false,
+        };
+        record.note(1, wrote);
+        let (answer, note) = run_continuing(vec![record], 2, true, "Keep going.", "", &[]);
+        assert!(
+            answer == "Done, but for one case.",
+            "the first answer is given"
+        );
+        assert!(note.is_none(), "with nothing asked of it");
     }
 
     /// A chat run asks its broker, before each of its model's turns, for
