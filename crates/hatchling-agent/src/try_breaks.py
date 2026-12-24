@@ -141,15 +141,24 @@ def parses(file):
     return subprocess.run([*checks[ending], file], stdin=quiet, stdout=quiet, stderr=quiet).returncode == 0
 
 
+def group_of(process):
+    """The group `process` is in. The agent's computer ends a program that asks
+    the kernel (`os.getpgid`), so it's read in `/proc` (#1468)."""
+    with open(f"/proc/{process}/stat", "rb") as about:
+        # After the program's name, which may hold anything: its state, what
+        # started it, and its group.
+        return int(about.read().rpartition(b")")[2].split()[2])
+
+
 def end_the_rest():
     """Ends what the tests left going, so it isn't in the next ones' way."""
     if os.getpgrp() != os.getpid():
         return
     for name in os.listdir("/proc"):
         try:
-            if name.isdigit() and int(name) != os.getpid() and os.getpgid(int(name)) == os.getpgrp():
+            if name.isdigit() and int(name) != os.getpid() and group_of(name) == os.getpgrp():
                 os.kill(int(name), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+        except (ProcessLookupError, FileNotFoundError, PermissionError):
             pass
 
 
