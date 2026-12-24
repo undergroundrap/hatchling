@@ -19,7 +19,7 @@ const NOT_SET: Readonly<Record<Refusal, string>> = {
 /** Why a switch didn't happen, by the broker's refusal. */
 const NOT_SWITCHED: Readonly<Record<Refusal, string>> = {
     bad_request: 'That server isn’t set up to switch to, or it changed since you were shown it: refresh, and look again before you switch.',
-    unavailable: 'Hatchling couldn’t switch: its settings don’t let it reach that server, scheduling is off, or no spending limit could be set. The chat says if it was the limit. If not, `hatchling-broker doctor`, run as root, says which.',
+    unavailable: 'Hatchling couldn’t switch: its settings don’t let it reach that server, scheduling is off, a write failed, or no spending limit could be set. The chat says if it was the limit. If not, `hatchling-broker doctor`, run as root, or its log says which.',
     not_granted: 'This connection may not switch the model.',
     not_connected: 'Not connected.',
 };

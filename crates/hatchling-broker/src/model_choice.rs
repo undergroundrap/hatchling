@@ -725,7 +725,10 @@ pub fn switch_to(
     // server in use would run its operator's model, which may be charged
     // for when the owner's choice isn't.
     let (choice, aside) = (dir.join(MODEL_FILE), dir.join(MODEL_ASIDE));
-    unless_missing(std::fs::rename(&choice, &aside)).map_err(|error| unkept(error, limited))?;
+    // One an earlier switch left behind isn't this one's to put back.
+    unless_missing(std::fs::remove_file(&aside))
+        .and_then(|()| unless_missing(std::fs::rename(&choice, &aside)))
+        .map_err(|error| unkept(error, limited))?;
     let switched = if target.is_some() {
         std::fs::rename(
             dir.join(format!("{SERVER_FILE}.next")),
@@ -740,7 +743,7 @@ pub fn switch_to(
         }
         return Err(unkept(error, limited));
     }
-    // One left behind is read by nothing, and the next switch replaces it.
+    // One left behind is read by nothing, and the next switch removes it.
     let _ = std::fs::remove_file(&aside);
     Ok(limited)
 }
@@ -1528,6 +1531,14 @@ mod tests {
         switch(&config, true, &granted).unwrap();
         switch(&config, false, &granted).unwrap();
         assert_eq!(server(&config).name, config.model_name);
+        // One left aside by a broker that stopped halfway is never put back.
+        let left = config.owner_dir().join(MODEL_ASIDE);
+        std::fs::write(&left, r#"{"name":"openai/gpt-6.2-sol"}"#).unwrap();
+        let at = config.owner_dir().join(SERVER_FILE);
+        std::fs::create_dir_all(at.join("in the way")).unwrap();
+        assert!(switch(&config, true, &granted).is_err());
+        assert_eq!(server(&config).name, config.model_name);
+        std::fs::remove_dir_all(&at).unwrap();
         assert!(!config.owner_dir().join(MODEL_ASIDE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
