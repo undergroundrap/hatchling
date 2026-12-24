@@ -49,7 +49,26 @@ export interface NextRun {
     /** Whether it runs only once: Hatchling still gives that time while it runs, so past it, it may be running. */
     readonly once: boolean;
 }
+/** What a schedule that runs a script shows of it (WO-079). */
+export interface ScheduledScript {
+    /** The file it was taken from: what runs is the copy the owner approved. */
+    readonly file: string;
+    /** That it's stopped until its owner starts it: enough of its runs failed in a row, or it came back from a backup. */
+    readonly isStopped: boolean;
+}
+/** The approved copy of a script, whole, or why it can't be shown. */
+export type ScriptText = {
+    readonly kind: 'script';
+    readonly text: string;
+} | {
+    readonly kind: 'none';
+    readonly why: string;
+};
 export interface AttentionPort {
+    /** The script the schedule `id` runs: none for one an agent does. */
+    script?(id: string): ScheduledScript | undefined;
+    /** Read that script back, as the owner approved it. */
+    readScript?(id: string): Promise<ScriptText>;
     /** When the schedule `id` runs next: none for one that's held or isn't planned, or while the list isn't read. */
     nextRun?(id: string): NextRun | undefined;
     /** Whether the schedules were read, as last asked. */

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use hatchling_core::{FeedSpec, ScheduleGrant, ScheduleRefusal, ScheduleSpec};
+use hatchling_core::{FeedSpec, ScheduleGrant, ScheduleRefusal, ScheduleSpec, ScriptRan};
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
@@ -29,6 +29,10 @@ pub const MAX_FOLLOWUP_DEPTH: u32 = 5;
 
 /// Longest delay a follow-up may ask for, in seconds: one day.
 pub const MAX_FOLLOWUP_DELAY_SECS: u64 = 24 * 60 * 60;
+
+/// How many failures in a row stop a script's schedule (WO-079): it isn't
+/// due again until its owner runs it again.
+pub const SCRIPT_FAILURES: u32 = 3;
 
 /// A schedule's timing, parsed and resolved.
 #[derive(Debug, Clone)]
@@ -234,6 +238,66 @@ impl Creator {
     }
 }
 
+/// The script that a schedule's runs are, by what its owner's yes was for
+/// (WO-079). Its bytes are the store's to keep, apart from this.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledScript {
+    /// What its schedule is called: the agent's word for it, which the owner
+    /// saw on the card, or their own since ([`Schedule::called`]).
+    pub name: String,
+    /// The file it was taken from, by its whole path in the agent's
+    /// computer.
+    pub path: String,
+    /// The SHA-256 of its bytes, in lowercase hex.
+    pub sha256: String,
+    /// How many bytes it has.
+    pub bytes: u32,
+    /// The longest a run of it may take, in seconds.
+    pub limit_secs: u32,
+    /// How many runs in a row have failed.
+    #[serde(default)]
+    pub failures: u32,
+    /// How its last run went, once it has had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<ScriptRan>,
+    /// When its owner approved it, in Unix seconds, broker clock.
+    #[serde(default)]
+    pub approved_at: i64,
+    /// Whether it came back from a backup, and its owner hasn't started it
+    /// since: they may have removed it after that backup was made.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restored: bool,
+    /// What its owner was last told that the file it was taken from has
+    /// become, so each change is told once: none while it's as approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_told: Option<FileNow>,
+}
+
+/// What has become of the file that an approved script was taken from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FileNow {
+    /// It has other bytes: their SHA-256, in lowercase hex.
+    Other(String),
+    /// It's gone, or can't be read.
+    Gone,
+}
+
+impl ScheduledScript {
+    /// Whether it's stopped until its owner starts it: it has failed too
+    /// often ([`SCRIPT_FAILURES`]), or it came back from a backup.
+    #[must_use]
+    pub const fn stopped(&self) -> bool {
+        self.failures >= SCRIPT_FAILURES || self.restored
+    }
+
+    /// Its owner started it again: nothing counts against it any more.
+    pub const fn start(&mut self) {
+        self.failures = 0;
+        self.restored = false;
+    }
+}
+
 /// One stored schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
@@ -241,7 +305,9 @@ pub struct Schedule {
     pub id: String,
     /// When it fires, as created.
     pub when: ScheduleSpec,
-    /// The task a run is given.
+    /// The task a run is given. A script's is one sentence of the broker's,
+    /// never its name: an older broker, which doesn't know scripts, would
+    /// give an agent what's here.
     pub task: String,
     /// The grants a run may use, as created.
     pub grants: Vec<ScheduleGrant>,
@@ -281,6 +347,11 @@ pub struct Schedule {
     /// for the owner. Broker-set; never on the wire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_by: Option<String>,
+    /// The script its owner approved, when its runs are one: the broker
+    /// runs that by itself, and no agent (WO-079). Broker-set; never on the
+    /// wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScheduledScript>,
     /// Its claimed fire, until that fire is resolved (WO-025). Broker-set;
     /// never on the wire.
     #[serde(default)]
@@ -289,13 +360,31 @@ pub struct Schedule {
 
 impl Schedule {
     /// The next fire as a timestamp: none once a one-shot's fire is
-    /// claimed.
+    /// claimed, and none of a script that has been stopped.
     #[must_use]
     pub fn due(&self) -> Option<Timestamp> {
-        if self.ledger.exhausted {
+        let stopped = self.script.as_ref().is_some_and(ScheduledScript::stopped);
+        if self.ledger.exhausted || stopped {
             return None;
         }
         Timestamp::from_second(self.next_due).ok()
+    }
+
+    /// What its owner is shown it by: a script's name, or the task.
+    #[must_use]
+    pub fn called(&self) -> &str {
+        self.script
+            .as_ref()
+            .map_or(self.task.as_str(), |script| script.name.as_str())
+    }
+
+    /// Makes `words` what its owner is shown it by.
+    pub(crate) fn call(&mut self, words: &str) {
+        let kept = self
+            .script
+            .as_mut()
+            .map_or(&mut self.task, |script| &mut script.name);
+        words.clone_into(kept);
     }
 
     /// Whether its next fire is one the owner asked for by itself: a run
@@ -555,6 +644,7 @@ pub fn validate(
         task_shown: false,
         keeps_running: false,
         asked_by: None,
+        script: None,
         ledger: Ledger::default(),
     })
 }

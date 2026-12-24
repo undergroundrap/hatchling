@@ -240,8 +240,9 @@ impl HeldHit {
         cells.iter().for_each(kill);
     }
 
-    /// Ends the run: its owner stopped it, from the app (WO-051). As for a
-    /// hit, every cell held is killed before this returns.
+    /// Ends the run: its owner stopped it, from the app (WO-051), or removed
+    /// the schedule whose script it is (WO-079). As for a hit, every cell
+    /// held is killed before this returns.
     pub fn stop(&self) {
         let cells = {
             let mut tree = self.tree();

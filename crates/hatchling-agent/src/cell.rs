@@ -412,6 +412,15 @@ impl Cell<Ready> {
             .is_none_or(|on| on.contains(&group))
     }
 
+    /// Whether the broker says that the run has a computer, which a script
+    /// for a schedule is taken out of (WO-079).
+    fn has_computer(&self) -> bool {
+        self.config()
+            .run_tools
+            .as_ref()
+            .is_some_and(|on| on.contains(&hatchling_core::run_tools::ToolGroup::Room))
+    }
+
     fn offer_groups<'s>(
         &'s self,
         registry: &mut hatchling_loop::ToolRegistry<'s>,
@@ -440,8 +449,9 @@ impl Cell<Ready> {
             )));
         }
         if on(hatchling_core::run_tools::ToolGroup::Schedule) {
-            registry.register(Box::new(crate::tools::SchedulePropose::new(
+            registry.register(Box::new(crate::tools::SchedulePropose::with_scripts(
                 self.connection(),
+                self.has_computer(),
             )));
         }
         if on(hatchling_core::run_tools::ToolGroup::Memory) {

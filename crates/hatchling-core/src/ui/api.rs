@@ -65,7 +65,8 @@ pub enum ApiRequest {
     KeepGoing,
     /// [`UiAction::Decide`].
     Decide,
-    /// [`UiAction::ManageSchedule`], and [`UiAction::ChangeSchedule`].
+    /// [`UiAction::ManageSchedule`], [`UiAction::ChangeSchedule`] and
+    /// [`UiAction::ReadScheduleScript`].
     ManageSchedule,
     /// [`UiAction::ManageGrants`]. Activity kept before v9 named it
     /// `manage_sites`.
@@ -191,9 +192,9 @@ impl ApiRequest {
             UiAction::StopRun { .. } => Self::StopRun,
             UiAction::KeepGoing { .. } => Self::KeepGoing,
             UiAction::Decide { .. } => Self::Decide,
-            UiAction::ManageSchedule { .. } | UiAction::ChangeSchedule { .. } => {
-                Self::ManageSchedule
-            }
+            UiAction::ManageSchedule { .. }
+            | UiAction::ChangeSchedule { .. }
+            | UiAction::ReadScheduleScript { .. } => Self::ManageSchedule,
             UiAction::ManageGrants { .. } => Self::ManageGrants,
             UiAction::InvokeSkill { .. } => Self::InvokeSkill,
             UiAction::OpenArtifact { .. } => Self::OpenArtifact,
@@ -345,6 +346,10 @@ mod tests {
                     was: Box::new(plan()),
                     to: Box::new(plan()),
                 }),
+                ApiRequest::ManageSchedule,
+            ),
+            (
+                action(UiAction::ReadScheduleScript { id: id() }),
                 ApiRequest::ManageSchedule,
             ),
             (

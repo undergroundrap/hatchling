@@ -43,7 +43,7 @@ test('the form is given the schedule as it is: its task, its timing in its own z
         assert.equal(typeof saved, 'function');
         return form;
     };
-    assert.deepEqual(given([send('local'), MODEL]), { kind: 'form', ...FORM, zone: ZONE, channels: [{ id: 'local', label: 'This chat' }] });
+    assert.deepEqual(given([send('local'), MODEL]), { kind: 'form', ...FORM, zone: ZONE, isScript: false, channels: [{ id: 'local', label: 'This chat' }] });
     assert.deepEqual(given([send('local'), send('signal'), send('feed'), send('ideas'), MODEL]).channels, [{ id: 'local', label: 'This chat' }, { id: 'signal', label: 'signal' }], 'a page is no place for another’s results');
 });
 test('one whose task isn’t told can’t be changed, a page’s own is changed on its page, and one that waits for the owner says so', () => {
@@ -187,5 +187,19 @@ test('one changed elsewhere that is gone, or can’t be read, isn’t said to sa
         await form.save({ ...FORM, when: 'daily 09:30' });
         assert.equal((await form.save(FORM)).ok, false);
         assert.equal(it.sent.length, 2);
+    }
+});
+test('a script posts in the chat it was approved for, so no other place is offered (WO-079)', () => {
+    const script = { ...OLD, script: { path: '/workspace/rain.py', sha256: 'ab', bytes: 9, limit_secs: 120 } };
+    const form = app({ list: [script], held: [send('local'), send('signal')] }).edits.editing('sch-old');
+    assert.deepEqual(form.channels, [{ id: 'local', label: 'This chat' }]);
+    assert.equal(form.isScript, true);
+    assert.equal(app({}).edits.editing('sch-old').isScript, false);
+});
+test('a new time for a stopped script starts nothing, and it says so (WO-079)', async () => {
+    const script = stopped => ({ ...OLD, script: { path: '/workspace/rain.py', sha256: 'ab', bytes: 9, limit_secs: 120, ...(stopped ? { stopped } : {}) } });
+    for (const [stopped, says] of [[true, 'Changed. It’s still stopped, so it doesn’t run at that time yet: Run again starts it.'], [false, 'Changed.']]) {
+        const form = app({ list: [script(stopped)] }).edits.editing('sch-old');
+        assert.deepEqual(await form.save({ task: form.task, channel: form.channel, when: 'daily 09:30' }), { ok: true, message: says });
     }
 });

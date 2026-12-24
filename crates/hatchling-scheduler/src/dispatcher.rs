@@ -95,7 +95,9 @@ use jiff::Timestamp;
 
 use crate::hook::Hook;
 use crate::model_hold::ModelHold;
-use crate::schedule::{Occurrence, OccurrenceState, Outcome, Schedule, Timing, effective_grants};
+use crate::schedule::{
+    Occurrence, OccurrenceState, Outcome, Schedule, ScheduledScript, Timing, effective_grants,
+};
 use crate::short_memory::{Short, Waited};
 
 /// How late a fire may be and still count as on time, in seconds. The
@@ -105,6 +107,10 @@ pub const MISSED_GRACE_SECS: i64 = 60;
 
 /// Why a claim settled while paused never ran (WO-070).
 pub const PAUSED_BEFORE_START: &str = "Hatchling was paused before this run started.";
+
+/// Why a run didn't start whose record lost the script it was (WO-079): an
+/// older Hatchling wrote the record, and dropped what it didn't know.
+pub const LOST_SCRIPT: &str = "It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.";
 
 /// Why an answer with no place to wait was parked while paused.
 const PAUSED_BEFORE_DELIVERY: &str = "Hatchling was paused before it was delivered";
@@ -396,6 +402,28 @@ pub trait Launcher {
     ///
     /// Returns why it could not start.
     fn launch(&self, request: RunRequest) -> Result<Self::Run, String>;
+
+    /// Whether a script could start now (WO-079). One that's due while it
+    /// couldn't waits, not claimed, and is looked at again on the next tick.
+    fn script_may_start(&self) -> bool {
+        true
+    }
+
+    /// Starts one run of `script`, which its owner approved, in place of an
+    /// agent's run of the request's task. A launcher that knows no scripts
+    /// refuses: a script's name is never given to an agent as a task.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it could not start.
+    fn launch_script(
+        &self,
+        request: RunRequest,
+        script: &ScheduledScript,
+    ) -> Result<Self::Run, String> {
+        let _ = (request, script);
+        Err(String::from("this launcher runs no scripts"))
+    }
 }
 
 /// Delivers a run's output to a channel.
@@ -527,6 +555,12 @@ pub struct FailureNotice {
     pub started: bool,
     /// How the run ended, when it could say.
     pub ending: Option<Ending>,
+    /// Whether it didn't start as its record had lost the script it was
+    /// ([`LOST_SCRIPT`]): nothing is wrong with the install then.
+    pub lost_script: bool,
+    /// Whether it was a script that was to run once: its schedule goes with
+    /// this run, so it won't run again by itself.
+    pub last: bool,
 }
 
 /// What one tick did, for the broker's logs and for tests.
@@ -581,6 +615,8 @@ struct Active<R> {
     channel: String,
     due: Timestamp,
     kind: Kind,
+    /// Whether it's an approved script's (WO-079).
+    script: bool,
     /// What it came to, once it ended: a schedule run's result stays here
     /// until the store has it.
     ended: Option<Outcome>,
@@ -616,6 +652,7 @@ struct Start<'a> {
     event: Option<HookSource>,
     space: Option<&'a str>,
     feed: Option<&'a FeedSpec>,
+    script: Option<&'a ScheduledScript>,
     kind: Kind,
     keeps_running: bool,
     /// Whether the owner had retried this fire.
@@ -864,14 +901,16 @@ impl<R: Run> Dispatcher<R> {
     }
 
     /// Whether `schedule`, its fire `retried` by the owner or not, waits
-    /// while the model can't be called (#1444). A feed's calls none, and one
-    /// they retried starts, once.
+    /// while the model can't be called (#1444). A feed's and an approved
+    /// script's call none, and one they retried starts, once.
     fn waits_out_a_refusal(&self, schedule: &Schedule, retried: bool) -> bool {
-        schedule.feed.is_none() && (!retried || self.refused.contains_key(&schedule.id))
+        schedule.feed.is_none()
+            && schedule.script.is_none()
+            && (!retried || self.refused.contains_key(&schedule.id))
     }
 
     /// What of the schedules `due` may start under `hold` (#1444): each one
-    /// the owner asked for again, and each feed's, which calls no model. The
+    /// the owner asked for again, and each feed's and script's, which call no model. The
     /// rest wait, unclaimed. When it's time for one try, one that can start is
     /// let through too, and named: of those not refused yet, the one due
     /// longest, then whichever was refused longest ago. It gives way to
@@ -923,6 +962,7 @@ impl<R: Run> Dispatcher<R> {
         report: &mut TickReport,
     ) {
         let mut waited = std::mem::take(&mut self.waiting);
+        let due = &self.scripts_waiting(due, &mut waited, services.launcher, report);
         let turn = due
             .iter()
             .filter_map(|(schedule, _)| Some((waited.get(&schedule.id)?.secs(), &schedule.id)))
@@ -959,6 +999,34 @@ impl<R: Run> Dispatcher<R> {
             // Nor does one that wasn't come to lose its wait.
             self.waiting.extend(waited);
         }
+    }
+
+    /// The schedules of `due` that can fire now: all, but for the scripts
+    /// while none may start (WO-079). Those wait, not claimed, with what they
+    /// had `waited` for memory already.
+    fn scripts_waiting<'s, L: Launcher<Run = R>>(
+        &mut self,
+        due: &[(&'s Schedule, Timestamp)],
+        waited: &mut HashMap<String, Waited>,
+        launcher: &L,
+        report: &mut TickReport,
+    ) -> Vec<(&'s Schedule, Timestamp)> {
+        let scripts = due.iter().any(|(schedule, _)| schedule.script.is_some());
+        if !scripts || launcher.script_may_start() {
+            return due.to_vec();
+        }
+        let (wait, now): (Vec<_>, Vec<_>) = due
+            .iter()
+            .copied()
+            .partition(|(schedule, _)| schedule.script.is_some());
+        for (schedule, _) in wait {
+            tracing::info!(schedule = %schedule.id, "a script is due, and waits: the computer is in use");
+            if let Some(before) = waited.remove(&schedule.id) {
+                self.waiting.insert(schedule.id.clone(), before);
+            }
+            report.waiting.push(schedule.id.clone());
+        }
+        now
     }
 
     /// Keeps the events `services` brings for their hooks, each once. One
@@ -1104,6 +1172,7 @@ impl<R: Run> Dispatcher<R> {
                         event: Some(source.clone()),
                         space: None,
                         feed: None,
+                        script: None,
                         kind: Kind::Hook,
                         keeps_running: false,
                         retried: false,
@@ -1400,12 +1469,17 @@ impl<R: Run> Dispatcher<R> {
                 due: *due,
                 reason,
             };
-            let task = schedule.task_shown.then_some(schedule.task.as_str());
-            if !told.contains_key(id) && tell_failed(id, outcome, &schedule.channel, task, services)
-            {
+            let task = schedule.task_shown.then_some(schedule.called());
+            let last = schedule.script.is_some() && schedule.ledger.exhausted;
+            let channel = &schedule.channel;
+            if !told.contains_key(id) && tell_failed(id, outcome, channel, (task, last), services) {
                 told.insert(id.clone(), *due);
             }
-            let undelivered = undelivered(outcome, &schedule.channel, services, &parked);
+            let undelivered = if nothing_said(outcome, schedule.script.is_some()) {
+                None
+            } else {
+                undelivered(outcome, &schedule.channel, services, &parked)
+            };
             if outcome.stopped_for_a_secret() {
                 match hold_stopped(services.store, id, *due, undelivered.as_ref()) {
                     Ok(true) => {
@@ -1546,6 +1620,7 @@ impl<R: Run> Dispatcher<R> {
                     event: None,
                     space: schedule.space.as_deref(),
                     feed: schedule.feed.as_ref(),
+                    script: schedule.script.as_ref(),
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
                     retried: schedule.ledger.retried,
@@ -1629,6 +1704,7 @@ impl<R: Run> Dispatcher<R> {
                             event: None,
                             space: schedule.space.as_deref(),
                             feed: schedule.feed.as_ref(),
+                            script: schedule.script.as_ref(),
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
                             retried,
@@ -1736,7 +1812,10 @@ impl<R: Run> Dispatcher<R> {
         };
         // It has its turn: one they retry after this starts again.
         self.refused.remove(&id);
-        let launched = services.launcher.launch(request);
+        let launched = match start.script {
+            Some(script) => services.launcher.launch_script(request, script),
+            None => services.launcher.launch(request),
+        };
         let (run, ended) = match launched {
             Ok(run) => {
                 if start.kind == Kind::Schedule {
@@ -1763,6 +1842,7 @@ impl<R: Run> Dispatcher<R> {
                 channel: start.channel.to_owned(),
                 due: start.due,
                 kind: start.kind,
+                script: start.script.is_some(),
                 ended,
                 event: start.event.clone(),
                 retried: start.retried,
@@ -1789,7 +1869,7 @@ impl<'a> Waiter<'a> {
         Self {
             id: &schedule.id,
             channel: &schedule.channel,
-            task: schedule.task_shown.then_some(schedule.task.as_str()),
+            task: schedule.task_shown.then_some(schedule.called()),
         }
     }
 }
@@ -1873,13 +1953,14 @@ fn hold_stopped<S: Store>(
 
 /// Tells the person on `channel` that the run of `id` failed, or didn't
 /// start, naming `task`, the owner's own text, when there is one: no
-/// scheduled run fails silently. An output isn't told of: it's delivered.
-/// Returns whether the notice went out.
+/// scheduled run fails silently. `last` says it was a script that was to run
+/// once. An output isn't told of: it's delivered. Returns whether the notice
+/// went out.
 fn tell_failed<S, L, D: Delivery>(
     id: &str,
     outcome: &Outcome,
     channel: &str,
-    task: Option<&str>,
+    (task, last): (Option<&str>, bool),
     services: &Services<'_, S, L, D>,
 ) -> bool {
     let (started, ending) = match outcome {
@@ -1901,12 +1982,20 @@ fn tell_failed<S, L, D: Delivery>(
         task: task.map(str::to_owned),
         started,
         ending,
+        lost_script: matches!(outcome, Outcome::NotStarted { reason } if reason == LOST_SCRIPT),
+        last,
     };
     let told = services.delivery.notify_failure(channel, &notice);
     if let Err(error) = &told {
         tracing::warn!(schedule = %notice.schedule_id, %error, "a failed run's notice wasn't delivered");
     }
     told.is_ok()
+}
+
+/// Whether `outcome` is that of a `script` which printed nothing and ended
+/// well (WO-079): then there's nothing to say, and nothing is posted.
+fn nothing_said(outcome: &Outcome, script: bool) -> bool {
+    matches!(outcome, Outcome::Output { text, .. } if script && text.is_empty())
 }
 
 /// What becomes of `outcome`: `None` once delivered on `channel`, or the
@@ -1959,7 +2048,10 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
         due: active.due.as_second(),
         reason,
     };
-    let _ = tell_failed(id, outcome, &active.channel, None, services);
+    if nothing_said(outcome, active.script) {
+        return;
+    }
+    let _ = tell_failed(id, outcome, &active.channel, (None, false), services);
     match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {
@@ -2232,6 +2324,7 @@ mod tests {
             event: None,
             space: Some("garden"),
             feed: None,
+            script: None,
             kind: Kind::Schedule,
             keeps_running: true,
             retried: false,
@@ -2561,15 +2654,23 @@ mod tests {
             "sch-1",
             &failed,
             "local",
-            Some("Stretch"),
+            (Some("Stretch"), false),
             &telling
         ));
-        assert!(tell_failed("sch-1", &unstarted, "local", None, &telling));
+        assert!(tell_failed(
+            "sch-1",
+            &unstarted,
+            "local",
+            (None, false),
+            &telling
+        ));
         let first = FailureNotice {
             schedule_id: String::from("sch-1"),
             task: Some(String::from("Stretch")),
             started: true,
             ending: Some(Ending::Exited(69)),
+            lost_script: false,
+            last: false,
         };
         assert_eq!(
             *told.0.borrow(),
@@ -2582,12 +2683,20 @@ mod tests {
                         task: None,
                         started: false,
                         ending: None,
+                        lost_script: false,
+                        last: false,
                     }
                 ),
             ]
         );
         // Not on a channel the schedule may no longer send on.
-        assert!(!tell_failed("sch-1", &failed, "elsewhere", None, &telling));
+        assert!(!tell_failed(
+            "sch-1",
+            &failed,
+            "elsewhere",
+            (None, false),
+            &telling
+        ));
         assert_eq!(told.0.borrow().len(), 2);
         // A path with no words of its own tells no one, and keeps it.
         assert!(Plain.notify_failure("local", &first).is_err());
@@ -2624,13 +2733,25 @@ mod tests {
             reason: String::from("stopped"),
             ending: Some(Ending::Stopped(SentTo::Harness)),
         };
-        assert!(tell_failed("sch-1", &stopped, "local", None, &telling));
+        assert!(tell_failed(
+            "sch-1",
+            &stopped,
+            "local",
+            (None, false),
+            &telling
+        ));
         assert_eq!(told.0.borrow().len(), 1, "told, with no send held");
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
             ending: Some(Ending::TimedOut),
         };
-        assert!(!tell_failed("sch-1", &failed, "local", None, &telling));
+        assert!(!tell_failed(
+            "sch-1",
+            &failed,
+            "local",
+            (None, false),
+            &telling
+        ));
         assert_eq!(told.0.borrow().len(), 1, "anything else isn't");
     }
 
@@ -2691,6 +2812,7 @@ mod tests {
             channel: String::from("local"),
             due: due_at(),
             kind: Kind::Hook,
+            script: false,
             ended: None,
             event: None,
             retried: false,
@@ -2717,6 +2839,7 @@ mod tests {
                 channel: String::from("local"),
                 due: due_at(),
                 kind: Kind::Schedule,
+                script: false,
                 ended: Some(output),
                 event: None,
                 retried: false,
@@ -2884,6 +3007,7 @@ mod tests {
                     channel: String::from("local"),
                     due: due_at(),
                     kind: Kind::Hook,
+                    script: false,
                     ended: Some(Outcome::Output {
                         text: String::from("the answer"),
                         run: None,

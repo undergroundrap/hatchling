@@ -410,7 +410,7 @@ fn a_refusal_over_before_it_was_told_is_not_told() {
 fn the_owners_words_say_who_when_and_what_to_look_at() {
     assert_eq!(
         refused_words("OpenRouter", T0, T0 + 60, Some("America/New_York")),
-        "OpenRouter has refused Hatchling's key since 09:05. What runs on its own waits until the key is taken again: what you scheduled, what starts on an event, and keeping your memory. Look at the key, or its spending limit, at OpenRouter. Hatchling tries again once an hour, and at once when you give it a new key. You can go on trying in the chat."
+        "OpenRouter has refused Hatchling's key since 09:05. What runs on its own waits until the key is taken again: what you scheduled, what starts on an event, and keeping your memory. A script you approved needs no model, and still runs. Look at the key, or its spending limit, at OpenRouter. Hatchling tries again once an hour, and at once when you give it a new key. You can go on trying in the chat."
     );
     assert_eq!(
         said_time(T0, T0 + 86_400, Some("America/New_York")),

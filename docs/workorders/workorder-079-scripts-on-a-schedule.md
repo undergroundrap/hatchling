@@ -1,6 +1,6 @@
 # WO-079: A schedule runs a script its owner approved
 
-**Status:** QUEUED
+**Status:** IN-PROGRESS
 **Area:** `crates/hatchling-core` (the proposal's file, what a schedule's summary says of its script, one read action), `crates/hatchling-scheduler` (a schedule that is a script's), `crates/hatchling-broker` (the card, the sealed copy, the run by itself in a fresh Room, what's posted), `crates/hatchling-sys` (the copy's place in the Room), `crates/hatchling-agent` (the proposal tool), `frontend/` (the card, and Schedules)
 **Issue:** [#1453](https://github.com/undergroundrap/hatchling/issues/1453)
 **Trust boundary:** yes <!-- a program runs in the Room with nobody there, on a yes given earlier -->

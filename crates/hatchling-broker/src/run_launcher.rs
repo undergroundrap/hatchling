@@ -803,6 +803,20 @@ fn end_paused(runs: Vec<(String, HeldHit)>) -> Vec<String> {
         .collect()
 }
 
+/// The schedule `id` is gone: the run of its script that waits for the
+/// computer, or goes on in it, is ended there and then (WO-079).
+///
+/// Such a run is known here by its schedule's id, from before it first reads
+/// what it's to run. So one that read that before the schedule went is ended
+/// by this, and one that reads it after finds nothing.
+pub(crate) fn end_removed(id: &str) {
+    let board = pausable();
+    let of_it = board.runs.iter().filter(|(_, run, _, _)| run == id);
+    let runs: Vec<HeldHit> = of_it.map(|(_, _, hit, _)| hit.clone()).collect();
+    drop(board);
+    runs.iter().for_each(HeldHit::stop);
+}
+
 /// How many times the owner of the store at `root` has paused since this
 /// broker started (WO-070).
 pub(crate) fn pauses_of(root: &Path) -> u64 {
@@ -1700,8 +1714,14 @@ pub fn dispatch_forever<'scope, 'env>(
         config,
         key,
     );
-    let launcher =
-        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env));
+    // A script its owner approved is the broker's to run too (WO-079).
+    let launcher = crate::script_run::ScriptLauncher::new(
+        scope,
+        config,
+        key,
+        hub,
+        crate::feed_run::FeedLauncher::new(config, CellLauncher::new(scope, config, key, env)),
+    );
     let mut minutes = Minutes::starting(config, key);
     loop {
         // A run's end is taken as it ends, not at the next tick: a restart

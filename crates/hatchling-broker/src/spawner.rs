@@ -613,6 +613,15 @@ enum Request {
     RoomMount,
     /// Run a command as a job in the installed Room, after admission.
     RoomRun { run: RoomRun },
+    /// Run the script an owner approved as a job, alone in a Room started
+    /// for it (WO-079). The command is the spawner's own
+    /// ([`crate::room_job::approved_run`]): the script's bytes are all the
+    /// broker says of it.
+    RoomScript {
+        job: JobId,
+        #[serde(with = "hatchling_core::room::b64")]
+        script: Vec<u8>,
+    },
     /// Say how a Room job is, waiting up to `wait_secs` for it to end.
     RoomJob { job: JobId, wait_secs: u32 },
     /// Stop a Room job, and say how it came out.
@@ -1380,6 +1389,28 @@ impl Spawner {
             run.wait_secs,
             caller,
         )
+    }
+
+    /// Runs `script`, which its owner approved, as the job `job`, alone in
+    /// a Room started for it (WO-079), and says how it came out once it is
+    /// over. For whoever is at the other end of `caller`, as
+    /// [`Self::room_run_for`] is.
+    ///
+    /// # Errors
+    ///
+    /// Why it wasn't started, a Room in use among the reasons, or that the
+    /// spawner can't be asked.
+    pub fn room_script(
+        &self,
+        job: &JobId,
+        script: &[u8],
+        caller: &UnixStream,
+    ) -> Result<RoomJobAnswer, String> {
+        let request = Request::RoomScript {
+            job: job.clone(),
+            script: script.to_vec(),
+        };
+        self.room_job_asked(&request, JOB_CEILING_SECS, Some(caller))
     }
 
     /// Says how the Room job `job` is, waiting up to `wait_secs` for it
@@ -2248,6 +2279,10 @@ fn serve_connection(
             send(stream, &done_or_refused(probed))
         }
         Request::RoomRun { run } => send(stream, &room_job_reply(sessions.run(&run, stream))),
+        Request::RoomScript { job, script } => {
+            let ran = sessions.script(&job, &script, stream);
+            send(stream, &room_job_reply(ran))
+        }
         Request::RoomJob { job, wait_secs } => {
             let wait = Duration::from_secs(u64::from(wait_secs.min(JOB_CEILING_SECS)));
             send(stream, &room_job_reply(sessions.job(&job, wait, stream)))
@@ -3326,6 +3361,34 @@ pub(crate) mod tests {
         Spawner::over(ours)
     }
 
+    /// A stand-in for a spawner that answers each ask for a job's output, or
+    /// for a file, with what was asked.
+    pub(crate) fn saying_what_is_asked() -> Spawner {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            while let Ok(asked) = hatchling_sys::net::recv_fd(theirs.as_fd()) {
+                let stream = UnixStream::from(asked);
+                let request = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                if let Request::RoomOutput {
+                    job,
+                    stream: of,
+                    end,
+                } = request
+                {
+                    let bytes = format!("{} {of:?} {end:?}", job.as_str()).into_bytes();
+                    send(&stream, &Reply::RoomOutput { bytes }).unwrap();
+                } else if let Request::RoomTake { path } = request {
+                    let size = path.len();
+                    send(&stream, &Reply::RoomTook { size }).unwrap();
+                    write_frame(&stream, path.as_bytes()).unwrap();
+                } else {
+                    unreachable!("asked {request:?}");
+                }
+            }
+        });
+        Spawner::over(ours)
+    }
+
     /// A spawner serving `program` as every helper, over a pair, and the
     /// broker's end.
     fn serving(program: &str) -> (Spawner, std::thread::JoinHandle<()>) {
@@ -3972,6 +4035,19 @@ sleep 30 </dev/null >/dev/null 2>&1 &
         Policy::of(&CellConfig::skill("policy").unwrap(), agent, paths(), None)
     }
 
+    /// A script an owner approved reaches session 1 of `spawner` whole, with
+    /// the command the spawner makes for it (WO-079).
+    fn a_script_reaches_the_session(spawner: &Spawner) {
+        let (_caller, waits) = UnixStream::pair().unwrap();
+        let job = crate::room_job::tests::job("s-1");
+        assert_eq!(
+            spawner.room_script(&job, b"print(1)\n", &waits),
+            Err(String::from(
+                "session 1 given s-1 of 9 bytes, waited for 10 minutes, for python3 -I -B -u /workspace/skills/.approved/script.py"
+            ))
+        );
+    }
+
     /// Every request about the Room and its disk reaches the spawner's
     /// one session: done directly while there is none, answered by it once
     /// a command has started it. A command that isn't valid starts
@@ -4054,6 +4130,7 @@ sleep 30 </dev/null >/dev/null 2>&1 &
             Err(String::from("session 1 asked of j for 0ns"))
         );
         assert_eq!(spawner.check_room_mount(), Ok(()));
+        a_script_reaches_the_session(&spawner);
         // A file for the inbox reaches the session whole, in its frames.
         reaches_the_session_whole(&spawner, 1);
         assert_eq!(

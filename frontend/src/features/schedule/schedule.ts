@@ -5,6 +5,7 @@ import { icon } from '../../components/icons.js';
 import { button, emptyState, field, infoRow, menu, pill, selectField, tabs, textareaField, toggle } from '../../components/ui.js';
 import type { ScheduleEditing } from '../../session/schedule-edit.js';
 import { attentionSection, attentionUnread, healthPill, isUnreadSaid, schedulerOff } from '../context/schedules.js';
+import { programLines, revealedRun } from '../approvals/fields.js';
 import { nextRunNote } from './next-run.js';
 import { liveNotifications } from '../notifications/notifications.js';
 /** What a schedule marked to keep running while the owner is away says on its card (WO-070). */
@@ -49,6 +50,22 @@ export function editItem(ctx: AppContext, id: string): {
 export function keepsRunningNote(ctx: AppContext, id: string): HTMLElement | null {
     return ctx.attention?.keepsRunning?.(id) === true ? h('p', { class: 'text-small muted' }, KEEPS_RUNNING_SAID) : null;
 }
+/** What a schedule that runs a script says of it, with the way to read it back: none for one an agent does (WO-079). `where` tells the same schedule's two apart. */
+export function scriptNote(ctx: AppContext, id: string, where: 'page' | 'detail' = 'page'): HTMLElement | null {
+    const port = ctx.attention;
+    const script = port?.script?.(id);
+    if (port?.readScript === undefined || script === undefined)
+        return null;
+    const read = port.readScript.bind(port);
+    return h('div', { class: 'split-row' }, h('p', { class: 'text-small muted' }, 'Runs the copy you approved of ', h('code', {}, revealedRun(script.file)), '.'), button('Show script', () => {
+        void read(id).then((shown) => {
+            if (shown.kind === 'none')
+                ctx.toast(shown.why, true);
+            else
+                ctx.dialogs.open('The script you approved', h('div', { class: 'stack' }, h('p', { class: 'muted text-small' }, 'This is what runs, whatever its file in the agent’s computer says now.'), programLines(shown.text, 'The script')));
+        });
+    }, { icon: 'file', variant: 'ghost', id: `show-script-${where}-${id}` }));
+}
 export function renderSchedule(ctx: AppContext): HTMLElement {
     // Said of now: without a connection the page says that instead.
     const off = isConnected(ctx) ? schedulerOff(ctx) : null;
@@ -67,7 +84,7 @@ export function renderSchedule(ctx: AppContext): HTMLElement {
     if (unread)
         page.append(unread);
     for (const job of jobs)
-        page.append(h('article', { class: 'job-card', 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), healthPill(job), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }], `schedule-menu-${job.id}`)), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun, nextRunNote(ctx, job.id))))));
+        page.append(h('article', { class: 'job-card', 'data-motion': `job-${job.id}` }, h('header', {}, h('span', { class: 'feature-icon' }, icon(job.kind === 'hook' ? 'link' : 'clock', 22)), h('div', { class: 'row-copy' }, h('h2', {}, job.title), h('p', { class: 'muted text-small' }, job.schedule)), healthPill(job), menu(`Manage ${job.title}`, [...editItem(ctx, job.id), ...(ctx.state.mode === 'live' ? [] : [{ label: job.health === 'disabled' ? 'Enable schedule' : 'Pause schedule', icon: job.health === 'disabled' ? 'play' as const : 'pause' as const, action: () => { void ctx.run({ type: 'job.toggle', id: job.id }); } }, { label: 'Run sample now', icon: 'play' as const, disabled: job.health !== 'ok', action: () => ctx.dialogs.confirm('Run this sample job?', 'This creates a local demonstration result and records its delivery. A one-shot job then disables itself.', () => { void ctx.run({ type: 'job.run', id: job.id }); }, { label: 'Run sample' }) }]), ...keepRunningItem(ctx, job.id), { label: 'Remove schedule', icon: 'trash', danger: true, action: () => ctx.dialogs.confirm('Remove scheduled work?', ctx.state.mode === 'live' ? 'Future runs stop. Earlier results stay in your chat.' : 'Future runs stop. Previously delivered results stay in the delivery ledger.', () => { void ctx.run({ type: 'job.delete', id: job.id }); }, { danger: true, label: 'Remove schedule' }) }], `schedule-menu-${job.id}`)), h('p', { class: 'job-limit' }, icon('shield', 14), job.limit), scriptNote(ctx, job.id), keepsRunningNote(ctx, job.id), job.kind === 'hook' ? h('p', { class: 'text-small muted' }, `${job.source} → ${job.event}`) : null, h('div', { class: 'job-dates' }, job.lastRun === '' ? null : h('div', {}, h('span', { class: 'eyebrow' }, 'Last run'), h('p', {}, job.lastRun)), h('div', {}, h('span', { class: 'eyebrow' }, 'Next'), h('p', {}, job.nextRun, nextRunNote(ctx, job.id))))));
     // Beside something that needs the owner, it isn't said that there's none.
     const isNone = listed === 'read' && !jobs.length && !attention;
     if (isNone && ctx.ui.scheduleFilter !== 'all')
@@ -174,10 +191,12 @@ export function createJob(ctx: AppContext, id?: string, editing?: Extract<Schedu
     const render = (): void => {
         const repeats = (): boolean => kind === 'time' ? repeat !== 'once' : recurring;
         const approvalLabel = (): string => saving ? 'Saving…' : repeats() ? (existing ? 'Save and approve this recurrence' : 'Create and approve this recurrence') : (existing ? 'Save one run only' : 'Create one run only');
+        // What a script does was settled when it was approved: only its name can change here.
+        const what = editing?.isScript === true ? 'Name' : 'What should happen?';
         const form = h('form', { class: 'stack' }, ctx.state.mode === 'live' ? null : tabs([{ id: 'time', label: 'At a time' }, { id: 'hook', label: 'When something changes' }], kind, (next) => { kind = next; render(); }), draft.title.includes('\n')
             // A line of its own can't keep the lines of a longer task.
-            ? textareaField('What should happen?', 'title', draft.title, 4, true, true)
-            : field('What should happen?', 'title', draft.title, { required: true, autofocus: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
+            ? textareaField(what, 'title', draft.title, 4, true, true)
+            : field(what, 'title', draft.title, { required: true, autofocus: true, placeholder: kind === 'time' ? 'Check the disk is under 90% full and tell me if not' : 'Prepare a reading shortlist' }));
         const approval = h('button', { class: 'button primary', type: 'submit' }, approvalLabel());
         if (kind === 'time') {
             const repeatField = selectField('Repeat', 'repeat', REPEATS, repeat);

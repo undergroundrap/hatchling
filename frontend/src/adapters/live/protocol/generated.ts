@@ -4,7 +4,7 @@
 /** The frontend protocol version this build speaks. */
 export const UI_SCHEMA_VERSION = 50;
 /** The broker session protocol version the schema was generated at. */
-export const SESSION_PROTOCOL_VERSION = 46;
+export const SESSION_PROTOCOL_VERSION = 47;
 /** The mismatch sentence when this frontend is the newer side. */
 export const INCOMPATIBLE_FRONTEND_NEWER = 'frontend v{frontend} needs broker ≥ v{frontend}; broker is v{backend} — restart the broker to update';
 /** The mismatch sentence when the backend is the newer side. */
@@ -373,6 +373,20 @@ export type ActivityEvent = {
      * Its length, in seconds.
      */
     readonly seconds: number;
+} | {
+    readonly event: 'script_ran';
+    /**
+     * How it went.
+     */
+    readonly ran: ScriptRan;
+    /**
+     * Its schedule.
+     */
+    readonly schedule_id: string;
+    /**
+     * The SHA-256 of the approved copy.
+     */
+    readonly sha256: string;
 });
 /**
  * The state the activity feed shows for an event. `Interrupted` is a
@@ -1273,6 +1287,11 @@ export type ConfirmationClosure = 'expired' | 'withdrawn';
  * One field of what a confirmation asks.
  */
 export type ConfirmationField = {
+    /**
+     * Whether the value is a program's text (v50, WO-079): shown line by
+     * line, as it's written.
+     */
+    readonly code?: boolean;
     /**
      * What the field is, in the broker's words.
      */
@@ -3165,7 +3184,7 @@ export type MemoryResult = {
     readonly result: 'recalled';
     /**
      * What a search found of what the owner sent in earlier
-     * conversations (v46, WO-081): none when it was no search, or they
+     * conversations (v47, WO-081): none when it was no search, or they
      * aren't kept.
      */
     readonly said?: SaidFound | null;
@@ -4666,6 +4685,13 @@ export type ScheduleOp = {
 } | {
     readonly op: 'propose';
     /**
+     * The Python file the broker runs by itself then, in the agent's
+     * computer, with no agent (v47, WO-079): the owner is shown the
+     * whole of it, and `task` is only what it's called. For a run with
+     * its person there alone.
+     */
+    readonly script?: string | null;
+    /**
      * What should happen. Untrusted text: shown to the owner as the
      * agent's words.
      */
@@ -4784,6 +4810,22 @@ export type ScheduleResult = {
     readonly result: 'unasked';
 };
 /**
+ * The script a schedule runs, as the owner's to read back (v50, WO-079).
+ */
+export type ScheduleScript = {
+    readonly result: 'script';
+    /**
+     * The approved copy, whole: what the next run runs.
+     */
+    readonly text: string;
+} | {
+    readonly result: 'not_found';
+} | {
+    readonly result: 'changed';
+} | {
+    readonly result: 'failed';
+};
+/**
  * When a schedule fires. Every form names an IANA timezone explicitly:
  * there is no server-local default that shifts when the host moves.
  *
@@ -4860,6 +4902,10 @@ export type ScheduleSummary = {
      */
     readonly next_due: number;
     /**
+     * The script the owner approved, when its runs are one (v50, WO-079).
+     */
+    readonly script?: ScriptSummary | null;
+    /**
      * The task text, for a schedule the owner created; `None` for any
      * other (an agent's, a space's, a feed's, or one stored before
      * the broker recorded this).
@@ -4869,6 +4915,91 @@ export type ScheduleSummary = {
      * When it fires.
      */
     readonly when: ScheduleSpec;
+};
+/**
+ * How a run of an approved script ended (v50, WO-079).
+ */
+export type ScriptEnd = {
+    readonly how: 'done';
+} | {
+    /**
+     * The code.
+     */
+    readonly code: number;
+    readonly how: 'exited';
+} | {
+    readonly how: 'signaled';
+    /**
+     * The signal.
+     */
+    readonly signal: number;
+} | {
+    readonly how: 'out-of-time';
+} | {
+    readonly how: 'lost';
+} | {
+    readonly how: 'not-started';
+} | {
+    readonly how: 'busy';
+};
+/**
+ * One run of an approved script (v50, WO-079).
+ */
+export type ScriptRan = {
+    /**
+     * When it was over, in Unix seconds, broker clock.
+     */
+    readonly at: number;
+    /**
+     * How it ended.
+     */
+    readonly end: ScriptEnd;
+    /**
+     * How many bytes it printed.
+     */
+    readonly printed: number;
+    /**
+     * How long it ran, in milliseconds.
+     */
+    readonly ran_ms: number;
+};
+/**
+ * What a schedule list shows of a script its owner approved (v50, WO-079):
+ * what the yes was for, and how it has gone since. Its text is the owner's
+ * to read back by itself.
+ */
+export type ScriptSummary = {
+    /**
+     * How many bytes the approved copy has.
+     */
+    readonly bytes: number;
+    /**
+     * How many of its runs in a row have failed.
+     */
+    readonly failures?: number;
+    /**
+     * How its last run went, once it has had one.
+     */
+    readonly last?: ScriptRan | null;
+    /**
+     * The longest a run of it may take, in seconds.
+     */
+    readonly limit_secs: number;
+    /**
+     * The file it was taken from. What runs is the approved copy, whatever
+     * that file is now.
+     */
+    readonly path: string;
+    /**
+     * The SHA-256 of the approved copy, in lowercase hex.
+     */
+    readonly sha256: string;
+    /**
+     * Whether it's stopped: it isn't due again until the owner runs it
+     * again, with `Retry`. Three failures in a row stop it. With fewer, it
+     * came back from a backup, and they may have removed it since.
+     */
+    readonly stopped?: boolean;
 };
 /**
  * A post-handshake session request: an egress op, a channel op, and so
@@ -5359,6 +5490,13 @@ export type SessionRequest = {
     readonly op: 'dismiss';
 } | {
     readonly op: 'propose';
+    /**
+     * The Python file the broker runs by itself then, in the agent's
+     * computer, with no agent (v47, WO-079): the owner is shown the
+     * whole of it, and `task` is only what it's called. For a run with
+     * its person there alone.
+     */
+    readonly script?: string | null;
     /**
      * What should happen. Untrusted text: shown to the owner as the
      * agent's words.
@@ -7116,6 +7254,12 @@ export type UiAction = {
      */
     readonly was: SchedulePlan;
 } | {
+    readonly action: 'read_schedule_script';
+    /**
+     * The schedule.
+     */
+    readonly id: string;
+} | {
     readonly action: 'invoke_skill';
     /**
      * The skill operation, as the session protocol defines it.
@@ -7528,6 +7672,12 @@ export type UiActionResult = {
      */
     readonly outcome: ScheduleChange;
     readonly result: 'schedule_change';
+} | {
+    /**
+     * The result.
+     */
+    readonly outcome: ScheduleScript;
+    readonly result: 'schedule_script';
 } | {
     /**
      * The result.

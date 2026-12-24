@@ -1080,17 +1080,33 @@ impl Tool for IdeaSuggestTool<'_> {
     }
 }
 
+/// What a run with a computer is told of proposing a script (WO-079).
+const SCRIPT_ARGUMENT: &str = "For work that is the same each time and needs no thinking: one Python file under /workspace, run by itself, with no model, once the owner has read all of it and approved it. Then task is only its name, one line. It takes no arguments, runs from /workspace with no network for two minutes at most, and can import only the standard library. What it prints is posted in this chat; printing nothing posts nothing. At most 16 KiB of plain text. Test it as it will run, with python3 -I, where a module beside it can't be imported. You never see what its scheduled runs print, or that one failed: only the owner does. The copy they approve is what runs: to change it, ask again, and once they approve, it replaces the one from the same file.";
+
 /// Asks the owner to schedule work (v19): nothing is scheduled unless they
 /// approve it, in the app.
 pub struct SchedulePropose<'s> {
     stream: &'s UnixStream,
+    /// Whether it may name a script: the run has a computer to take one
+    /// from (WO-079).
+    scripts: bool,
 }
 
 impl<'s> SchedulePropose<'s> {
     /// Build over the broker session.
     #[must_use]
     pub const fn new(stream: &'s UnixStream) -> Self {
-        Self { stream }
+        Self {
+            stream,
+            scripts: false,
+        }
+    }
+
+    /// Build over the broker session, for a run that may name a script of
+    /// its computer's when `scripts` (WO-079).
+    #[must_use]
+    pub const fn with_scripts(stream: &'s UnixStream, scripts: bool) -> Self {
+        Self { stream, scripts }
     }
 
     /// Sends `op`, and reads the broker's answer.
@@ -1123,7 +1139,7 @@ impl Tool for SchedulePropose<'_> {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "timing": {
@@ -1142,7 +1158,18 @@ impl Tool for SchedulePropose<'_> {
             },
             "required": ["timing", "value", "task"],
             "additionalProperties": false
-        })
+        });
+        if let Some(properties) = schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .filter(|_| self.scripts)
+        {
+            properties.insert(
+                String::from("script"),
+                json!({ "type": "string", "description": SCRIPT_ARGUMENT }),
+            );
+        }
+        schema
     }
 
     fn execute(&self, arguments: Value) -> Result<ToolOutput, LoopError> {
@@ -1160,6 +1187,10 @@ impl Tool for SchedulePropose<'_> {
             timing: text("timing")?,
             value: text("value")?,
             task: text("task")?,
+            script: match arguments.get("script") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(text("script")?),
+            },
         };
         Ok(match self.ask(op) {
             Ok(hatchling_core::ScheduleResult::Proposed { when }) => ToolOutput::Ok(json!({
@@ -6257,6 +6288,53 @@ pub(crate) mod tests {
             .windows(4)
             .any(|run| run.starts_with(b"20") && run.iter().all(u8::is_ascii_digit));
         assert!(!a_year, "an example date is a date to count from: {said}");
+    }
+
+    /// A run with a computer may name a script, and it's asked for by its
+    /// path; one without isn't told it could (WO-079).
+    #[test]
+    fn schedule_propose_names_a_script_where_there_is_a_computer() {
+        let (a, _b) = socket_pair();
+        let offers = |tool: &SchedulePropose<'_>| {
+            tool.parameters_schema()
+                .pointer("/properties/script/type")
+                .is_some_and(|kind| kind == "string")
+        };
+        assert!(!offers(&SchedulePropose::new(&a)));
+        assert!(!offers(&SchedulePropose::with_scripts(&a, false)));
+        let tool = SchedulePropose::with_scripts(&a, true);
+        assert!(offers(&tool));
+        // It can't learn these from a run it never hears of.
+        for told in [
+            "Test it as it will run, with python3 -I",
+            "You never see what its scheduled runs print, or that one failed",
+            "it replaces the one from the same file",
+        ] {
+            assert!(SCRIPT_ARGUMENT.contains(told), "it isn't told all of it");
+        }
+        assert_eq!(
+            tool.parameters_schema().get("required"),
+            Some(&json!(["timing", "value", "task"]))
+        );
+        let args = json!({"timing": "daily", "value": "07:30", "task": "Rain check",
+            "script": "rain.py"});
+        let (agent, broker) = scheduled(hatchling_core::ScheduleResult::Proposed {
+            when: String::from("Every day at 07:30 (UTC)"),
+        });
+        let output = SchedulePropose::with_scripts(&agent, true)
+            .execute(args)
+            .unwrap();
+        drop(agent);
+        assert!(matches!(output, ToolOutput::Ok(_)), "it wasn't asked");
+        assert_eq!(
+            broker.join().unwrap(),
+            Some(
+                json!({"kind": "schedule", "op": "propose", "timing": "daily", "value": "07:30",
+                    "task": "Rain check", "script": "rain.py"})
+            )
+        );
+        let wrong = json!({"timing": "daily", "value": "07:30", "task": "x", "script": 1});
+        assert!(tool.execute(wrong).is_err(), "a path is text");
     }
 
     #[test]

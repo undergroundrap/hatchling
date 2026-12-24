@@ -257,6 +257,39 @@ impl hatchling_loop::Model for Offered {
     }
 }
 
+/// A script for a schedule is taken out of the run's computer, so only a run
+/// that has one hears of it (WO-079).
+#[test]
+fn a_script_is_offered_only_to_a_run_with_a_computer() {
+    for (case, groups, offered) in [
+        (
+            "with",
+            Some(vec![ToolGroup::Schedule, ToolGroup::Room]),
+            true,
+        ),
+        ("without", Some(vec![ToolGroup::Schedule]), false),
+        ("untold", None, false),
+    ] {
+        let broker =
+            FixtureBroker::spawn(&format!("loop-script-{case}"), BrokerBehavior::Real).unwrap();
+        let groups = groups.map(|groups| groups.into_iter().collect());
+        let cell = ready_cell_offering(&broker, groups).unwrap();
+        let model = Offered::default();
+        cell.run_loop(
+            hatchling_agent::PromptKind::Chat,
+            &model,
+            String::from("hello"),
+            LoopBudget { max_steps: 3 },
+        )
+        .unwrap();
+        let tools = model.0.into_inner().unwrap();
+        let tool = tools.iter().find(|tool| tool.name == "schedule_propose");
+        let schema = &tool.unwrap().parameters_schema;
+        let named = schema.pointer("/properties/script").is_some();
+        assert_eq!(named, offered, "{case}");
+    }
+}
+
 /// How many lists `schema` describes, and how many of them don't say what
 /// they hold.
 fn lists(schema: &serde_json::Value) -> (usize, usize) {

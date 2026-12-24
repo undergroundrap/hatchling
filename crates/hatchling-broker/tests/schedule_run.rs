@@ -373,6 +373,7 @@ fn a_stored_schedule_naming_a_vault_grant_runs_without_it() {
         task_shown: false,
         keeps_running: false,
         asked_by: None,
+        script: None,
         ledger: hatchling_scheduler::Ledger::default(),
     };
     assert!(

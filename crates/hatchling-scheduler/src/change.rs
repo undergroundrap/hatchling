@@ -14,7 +14,7 @@ use hatchling_core::{ScheduleGrant, ScheduleRefusal, ScheduleSpec};
 use jiff::Timestamp;
 
 use crate::dispatcher::Pause;
-use crate::schedule::{Creator, OccurrenceState, Schedule, Timing, check_task};
+use crate::schedule::{Creator, OccurrenceState, Schedule, ScheduledScript, Timing, check_task};
 
 /// What a change is decided by, beside the record.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +59,10 @@ pub fn change(
         return Err(ScheduleChange::Stale);
     }
     let retimed = stored.when != to.when;
-    let due = stored.ledger.retried || stored.next_due <= now.at.as_second();
+    // A script that's stopped has no run to come: a new time starts nothing
+    // before its owner does (WO-079).
+    let stopped = stored.script.as_ref().is_some_and(ScheduledScript::stopped);
+    let due = !stopped && (stored.ledger.retried || stored.next_due <= now.at.as_second());
     // One time changed for another moves its one run, which starts nothing:
     // paused too, and there a resume would count that run as missed and let
     // the schedule go.
@@ -73,6 +76,10 @@ pub fn change(
     check_task(&to.task, &[]).map_err(refused)?;
     let mut changed = stored.clone();
     if stored.channel != to.channel {
+        if stored.script.is_some() {
+            // What a script prints is for the owner's chat alone (WO-079).
+            return Err(refused(ScheduleRefusal::ChannelNotGranted));
+        }
         changed.grants = moved(stored, &to.channel, now).map_err(refused)?;
         changed.channel.clone_from(&to.channel);
     }
@@ -89,7 +96,7 @@ pub fn change(
         }
         changed.when.clone_from(&to.when);
     }
-    changed.task.clone_from(&to.task);
+    changed.call(&to.task);
     changed.ledger.revision = stored.ledger.revision.saturating_add(1);
     Ok(Some((changed, owed)))
 }
@@ -107,7 +114,7 @@ fn changeable(schedule: &Schedule, pages: &[&str]) -> bool {
 
 /// Whether `schedule` is what `plan` says.
 fn says(schedule: &Schedule, plan: &SchedulePlan) -> bool {
-    schedule.when == plan.when && schedule.task == plan.task && schedule.channel == plan.channel
+    schedule.when == plan.when && schedule.called() == plan.task && schedule.channel == plan.channel
 }
 
 /// Refuses while a fire of `schedule` isn't settled. Its answer goes to the

@@ -76,6 +76,8 @@ enum Owned<'a> {
     /// A change of one of their schedules (WO-076): which, the plan as their
     /// app showed it, and as they want it.
     Edit(&'a str, &'a SchedulePlan, &'a SchedulePlan),
+    /// The script one of their schedules runs (WO-079): which.
+    Script(&'a str),
     /// Their goals.
     Goals(&'a GoalOp),
     /// What the agent is given from their memory.
@@ -368,16 +370,12 @@ impl<'a> Ops<'a> {
             UiAction::InvokeSkill { op } => self.skill(owns, op),
             UiAction::ManageSchedule { op } => self.schedule(caller, owns, &owner, op),
             UiAction::ChangeSchedule { id, was, to } => self.owned(owns, Owned::Edit(id, was, to)),
+            UiAction::ReadScheduleScript { id } => self.owned(owns, Owned::Script(id)),
             UiAction::ManageGrants { op } => self.owned(owns, Owned::Grants(op)),
             UiAction::ManageProfiles { op } => self.owned(owns, Owned::Profiles(op)),
             UiAction::ManageSignIns { op } => self.owned(owns, Owned::SignIns(op)),
             UiAction::ReadUsage {} => self.owned(owns, Owned::Usage),
-            UiAction::SetUsageLimits { limits } => {
-                if !owns {
-                    return refused(ActionRefusal::NotGranted);
-                }
-                self.set_limits(limits)
-            }
+            UiAction::SetUsageLimits { limits } => self.set_limits(owns, limits),
             UiAction::ReadSetup {} => read_setup(owns, || Upkeep::here(self.config, self.key)),
             UiAction::Pause {} => self.pause(owns),
             UiAction::Resume {} => self.resume(owns),
@@ -503,6 +501,9 @@ impl<'a> Ops<'a> {
             Owned::Edit(id, was, to) => UiActionResult::ScheduleChange {
                 outcome: change_schedule(self.config, self.key, id, was, to, Timestamp::now()),
             },
+            Owned::Script(id) => UiActionResult::ScheduleScript {
+                outcome: crate::schedule_ops::script::read(self.config, self.key, id),
+            },
             Owned::Goals(op) => UiActionResult::Goals {
                 outcome: crate::goal_ops::handle_goal_op(self.config, op),
             },
@@ -575,8 +576,15 @@ impl<'a> Ops<'a> {
 
     /// Sets the owner's usage limits, answered with the usage as it now
     /// stands.
-    fn set_limits(&self, limits: &hatchling_core::ui::UsageLimits) -> (UiActionResult, ApiOutcome) {
+    fn set_limits(
+        &self,
+        owner: bool,
+        limits: &hatchling_core::ui::UsageLimits,
+    ) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
+        if !owner {
+            return refused(ActionRefusal::NotGranted);
+        }
         match crate::usage::set_limits(&self.config.scheduler.usage, limits) {
             Ok(()) => self.owned(true, Owned::Usage),
             Err(crate::usage::NotSet::Invalid) => refused(ActionRefusal::BadRequest),
@@ -2842,6 +2850,7 @@ mod tests {
             task_shown: false,
             keeps_running: false,
             asked_by: None,
+            script: None,
             ledger: hatchling_scheduler::Ledger::default(),
         };
         let store = crate::SealedScheduleStore::new(&config.scheduler.root, &key);
@@ -2857,7 +2866,7 @@ mod tests {
                 outcome: ScheduleResult::Listed { schedules, .. },
             } = listed
             else {
-                unreachable!("not listed: {listed:?}");
+                unreachable!("the schedules aren't listed");
             };
             let grants = schedules.into_iter().map(|shown| shown.grants);
             grants.collect::<Vec<_>>()
@@ -2927,6 +2936,7 @@ mod tests {
                 task_shown: false,
                 keeps_running: false,
                 asked_by: None,
+                script: None,
                 ledger,
             };
             assert!(store.insert(&made).unwrap());
@@ -5030,6 +5040,54 @@ mod tests {
         assert_eq!(task().as_deref(), Some("Summarize my week."));
     }
 
+    /// A schedule's script is read back by the whole owner alone (WO-079):
+    /// a caller with all that the schedule may do is refused it.
+    #[test]
+    fn only_the_whole_owner_reads_a_schedules_script() {
+        use hatchling_core::ui::ScheduleScript;
+        let dir = scratch("read-script");
+        let config = owner_config(Some(&dir.0.join("schedules").to_string_lossy()));
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let ops = Ops::new(&config, &key, &skills, None, Arc::new(Bus::starting_at(1)));
+        let text = b"print('dry')\n".to_vec();
+        let script = crate::approved_script::ProposedScript::read("/workspace/a.py", text).unwrap();
+        let when = ScheduleSpec::Cron {
+            expr: String::from("0 8 * * *"),
+            tz: String::from("UTC"),
+        };
+        let now = Timestamp::now();
+        let made = crate::schedule_ops::script::create(&config, &key, &when, "Rain", &script, now);
+        let ScheduleResult::Created { id } = made else {
+            unreachable!("no schedule was made");
+        };
+        let read = UiAction::ReadScheduleScript { id };
+        let mut replies = Replies::default();
+        for less in [caller(&[local_send()]), caller(&[])] {
+            let refused = matches!(
+                ops.handle(&less, &read, &mut replies),
+                (
+                    UiActionResult::Refused {
+                        reason: ActionRefusal::NotGranted
+                    },
+                    ApiOutcome::Refused
+                )
+            );
+            assert!(refused, "less than the whole owner read it");
+        }
+        let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+        let shown = matches!(
+            ops.handle(&caller(&held), &read, &mut replies),
+            (
+                UiActionResult::ScheduleScript {
+                    outcome: ScheduleScript::Script { text },
+                },
+                ApiOutcome::Served,
+            ) if text == "print('dry')\n"
+        );
+        assert!(shown, "the owner wasn't shown the script");
+    }
+
     /// Only the owner manages their goals.
     #[test]
     fn only_the_owner_manages_the_goals() {
@@ -6252,6 +6310,7 @@ mod tests {
                         label: String::from("What it would remember"),
                         value: "v".repeat(8000),
                         source: FieldSource::Agent,
+                        code: false,
                     };
                     crate::approval_board::MAX_BATCH
                 ],

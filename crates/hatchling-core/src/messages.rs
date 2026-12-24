@@ -259,7 +259,7 @@ pub enum MemoryResult {
         /// as many as fit the index's room.
         subjects_json: Vec<String>,
         /// What a search found of what the owner sent in earlier
-        /// conversations (v46, WO-081): none when it was no search, or they
+        /// conversations (v47, WO-081): none when it was no search, or they
         /// aren't kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<SaidFound>,
@@ -706,6 +706,12 @@ pub enum ScheduleOp {
         /// What should happen. Untrusted text: shown to the owner as the
         /// agent's words.
         task: String,
+        /// The Python file the broker runs by itself then, in the agent's
+        /// computer, with no agent (v47, WO-079): the owner is shown the
+        /// whole of it, and `task` is only what it's called. For a run with
+        /// its person there alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<String>,
     },
 }
 
@@ -1135,6 +1141,87 @@ pub struct ScheduleSummary {
     /// paused for their being away (v45, WO-070).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keeps_running: bool,
+    /// The script the owner approved, when its runs are one (v50, WO-079).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<ScriptSummary>,
+}
+
+/// What a schedule list shows of a script its owner approved (v50, WO-079):
+/// what the yes was for, and how it has gone since. Its text is the owner's
+/// to read back by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScriptSummary {
+    /// The file it was taken from. What runs is the approved copy, whatever
+    /// that file is now.
+    pub path: String,
+    /// The SHA-256 of the approved copy, in lowercase hex.
+    pub sha256: String,
+    /// How many bytes the approved copy has.
+    pub bytes: u32,
+    /// The longest a run of it may take, in seconds.
+    pub limit_secs: u32,
+    /// How its last run went, once it has had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<ScriptRan>,
+    /// How many of its runs in a row have failed.
+    #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+    pub failures: u32,
+    /// Whether it's stopped: it isn't due again until the owner runs it
+    /// again, with `Retry`. Three failures in a row stop it. With fewer, it
+    /// came back from a backup, and they may have removed it since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+}
+
+/// One run of an approved script (v50, WO-079).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ScriptRan {
+    /// When it was over, in Unix seconds, broker clock.
+    pub at: i64,
+    /// How it ended.
+    pub end: ScriptEnd,
+    /// How long it ran, in milliseconds.
+    pub ran_ms: u64,
+    /// How many bytes it printed.
+    pub printed: u64,
+}
+
+/// How a run of an approved script ended (v50, WO-079).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "how", rename_all = "kebab-case")]
+pub enum ScriptEnd {
+    /// It ended well.
+    Done,
+    /// It ended with an exit code that says it failed.
+    Exited {
+        /// The code.
+        code: u8,
+    },
+    /// Something ended it: this signal.
+    Signaled {
+        /// The signal.
+        signal: u8,
+    },
+    /// It was still running at its limit, and was stopped.
+    OutOfTime,
+    /// The computer it ran in stopped before it was over.
+    Lost,
+    /// It wasn't started.
+    NotStarted,
+    /// It wasn't started, as something else had the computer all the while:
+    /// that's no failure of its own.
+    Busy,
+}
+
+impl ScriptEnd {
+    /// Whether it failed: this is what stops a schedule when it goes on.
+    #[must_use]
+    pub const fn failed(self) -> bool {
+        !matches!(self, Self::Done | Self::Busy)
+    }
 }
 
 /// What a schedule's runs are.
@@ -3971,6 +4058,7 @@ mod tests {
                 held: None,
                 task: None,
                 keeps_running: false,
+                script: None,
             }],
             next: Some(String::from("sch-1")),
         };
@@ -4046,7 +4134,7 @@ mod tests {
             serde_json::from_str::<ScheduleResult>(&json).unwrap(),
             answered
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 
     /// v50 of the local API: the hooks on hold, listed for the owner.
@@ -5788,7 +5876,7 @@ mod room_tests {
             serde_json::from_str::<SessionResponse>(&json).unwrap(),
             none
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 
     /// A write, an edit and what they come to go as the protocol document
@@ -5893,7 +5981,7 @@ mod room_tests {
             },
             r#"{"kind":"room","result":"no-change","reason":"the Room has no such file"}"#,
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 
     /// A hand-over and its results go on the wire as written, and a field
@@ -5972,7 +6060,7 @@ mod room_tests {
         assert!(
             serde_json::from_str::<LeftOut>(r#"{"links":0,"mounts":0,"others":0,"x":1}"#).is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 
     /// A suggested idea says what it needs and the goal it comes from
@@ -6031,7 +6119,7 @@ mod room_tests {
         ] {
             assert!(asked(&format!("{start}{rest}")).is_err(), "{why}");
         }
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 
     /// v40 (WO-057): a proposal kept at once is answered `kept`, with the
@@ -6045,7 +6133,7 @@ mod room_tests {
         assert_eq!(json, r#"{"result":"kept","id":"kept-0a1b"}"#);
         assert_eq!(serde_json::from_str::<MemoryResult>(&json).unwrap(), kept);
         assert!(serde_json::from_str::<MemoryResult>(r#"{"result":"kept"}"#).is_err());
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 
     /// v41 (WO-068): a recall says which of what it gives has a correction
@@ -6075,7 +6163,84 @@ mod room_tests {
             )
             .is_err()
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
+    }
+
+    /// v47 (WO-079): a chat may name a script with the work it proposes. One
+    /// that names none is asked for as before, word for word.
+    #[test]
+    fn a_proposed_schedule_may_name_a_script() {
+        let propose = |script: Option<&str>| {
+            SessionRequest::Schedule(ScheduleOp::Propose {
+                timing: String::from("daily"),
+                value: String::from("07:30"),
+                task: String::from("Rain check"),
+                script: script.map(str::to_owned),
+            })
+        };
+        let before = r#"{"kind":"schedule","op":"propose","timing":"daily","value":"07:30","task":"Rain check"}"#;
+        let named = r#"{"kind":"schedule","op":"propose","timing":"daily","value":"07:30","task":"Rain check","script":"rain.py"}"#;
+        for (asked, json) in [(propose(None), before), (propose(Some("rain.py")), named)] {
+            assert_eq!(serde_json::to_string(&asked).unwrap(), json);
+            assert_eq!(serde_json::from_str::<SessionRequest>(json).unwrap(), asked);
+        }
+    }
+
+    /// v50 (WO-079): a schedule's summary says which script it runs and how
+    /// that has gone, and what hasn't happened yet isn't in it.
+    #[test]
+    fn a_scripts_summary_says_how_it_has_gone() {
+        let new = ScriptSummary {
+            path: String::from("/workspace/rain.py"),
+            sha256: String::from("ab"),
+            bytes: 13,
+            limit_secs: 120,
+            last: None,
+            failures: 0,
+            stopped: false,
+        };
+        let json = serde_json::to_string(&new).unwrap();
+        assert_eq!(
+            json,
+            r#"{"path":"/workspace/rain.py","sha256":"ab","bytes":13,"limit_secs":120}"#
+        );
+        assert_eq!(serde_json::from_str::<ScriptSummary>(&json).unwrap(), new);
+        for (end, how, failed) in [
+            (ScriptEnd::Done, r#"{"how":"done"}"#, false),
+            (
+                ScriptEnd::Exited { code: 3 },
+                r#"{"how":"exited","code":3}"#,
+                true,
+            ),
+            (
+                ScriptEnd::Signaled { signal: 9 },
+                r#"{"how":"signaled","signal":9}"#,
+                true,
+            ),
+            (ScriptEnd::OutOfTime, r#"{"how":"out-of-time"}"#, true),
+            (ScriptEnd::Lost, r#"{"how":"lost"}"#, true),
+            (ScriptEnd::NotStarted, r#"{"how":"not-started"}"#, true),
+            (ScriptEnd::Busy, r#"{"how":"busy"}"#, false),
+        ] {
+            assert_eq!(end.failed(), failed, "{how}");
+            let ran = ScriptSummary {
+                last: Some(ScriptRan {
+                    at: 1_790_000_000,
+                    end,
+                    ran_ms: 5,
+                    printed: 7,
+                }),
+                failures: 3,
+                stopped: true,
+                ..new.clone()
+            };
+            let json = serde_json::to_string(&ran).unwrap();
+            let last = format!(
+                r#""last":{{"at":1790000000,"end":{how},"ran_ms":5,"printed":7}},"failures":3,"stopped":true}}"#
+            );
+            assert!(json.ends_with(&last), "{how}");
+            assert_eq!(serde_json::from_str::<ScriptSummary>(&json).unwrap(), ran);
+        }
     }
 
     /// v42 (WO-068): a run asks to forget a memory by its id, and hears
@@ -6096,6 +6261,6 @@ mod room_tests {
             serde_json::from_str::<MemoryResult>(&json).unwrap(),
             MemoryResult::Forgotten
         );
-        assert_eq!(crate::PROTOCOL_VERSION, 46);
+        assert_eq!(crate::PROTOCOL_VERSION, 47);
     }
 }

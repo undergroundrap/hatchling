@@ -70,9 +70,11 @@ fn new_rig(limits: Limits) -> (Rig, Kept<Disk, Put>) {
         Ok(match op {
             InboxOp::Put { stem, .. } => InboxAnswer::Placed(format!("{count:04}-{stem}")),
             InboxOp::List => InboxAnswer::Listed(Vec::new()),
-            InboxOp::Remove { .. } | InboxOp::SkillPut { .. } | InboxOp::SkillRemove { .. } => {
-                InboxAnswer::Removed
-            }
+            InboxOp::Remove { .. }
+            | InboxOp::SkillPut { .. }
+            | InboxOp::SkillRemove { .. }
+            | InboxOp::ApprovedPut { .. }
+            | InboxOp::ApprovedRemove => InboxAnswer::Removed,
             InboxOp::SkillsHeld => InboxAnswer::SkillsHeld(Vec::new()),
         })
     });
@@ -273,6 +275,8 @@ fn op_said(op: &InboxOp) -> String {
         InboxOp::SkillsHeld => String::from("skills held"),
         InboxOp::SkillPut { name, files, .. } => format!("put skill {name} {}", files.len()),
         InboxOp::SkillRemove { name } => format!("remove skill {name}"),
+        InboxOp::ApprovedPut { script } => format!("put a script of {}", script.len()),
+        InboxOp::ApprovedRemove => String::from("remove the script"),
     }
 }
 
@@ -2467,6 +2471,22 @@ fn a_job_never_given_to_the_supervisor_is_not_lost() {
     assert!(opened(&rig.ledger).get(&job("ungiven")).is_none());
 }
 
+/// A spawner that was killed under a script left its copy on the disk. It's
+/// taken out before another Room starts; one that can't be stops no Room.
+#[test]
+fn a_copy_left_by_a_crash_is_gone_before_the_next_room() {
+    let (rig, mut kept) = new_rig(limits());
+    let (_broker, _answer) = ask_run(&rig.door, "c-1");
+    assert_eq!(kept.begin(), Ok(()));
+    assert_eq!(*rig.puts.lock().unwrap(), [InboxOp::ApprovedRemove]);
+    let refuse: Put = Box::new(|_| Err(String::from("stuck")));
+    let mut kept = Kept {
+        inbox: refuse,
+        ..kept
+    };
+    assert_eq!(kept.begin(), Ok(()), "a copy left behind stops the Room");
+}
+
 /// Before anything is launched: a job whose caller has already gone
 /// launches nothing, and hears why the launch didn't happen; so does a
 /// session whose disk is being closed.
@@ -2851,6 +2871,23 @@ fn stand_in(generation: usize, seat: &Seat) {
                     let _ = reply.send(Ok(stood_in(generation, name)));
                 }
             },
+            Message::Script {
+                run,
+                script,
+                until,
+                reply,
+                ..
+            } => {
+                let left = until.saturating_duration_since(Instant::now());
+                let said = format!(
+                    "session {generation} given {} of {} bytes, waited for {} minutes, for {}",
+                    run.0.job,
+                    script.len(),
+                    left.as_secs().div_ceil(60),
+                    run.0.argv.join(" ")
+                );
+                let _ = reply.send(Err(said));
+            }
             Message::Job {
                 job, wait, reply, ..
             } => {
@@ -3047,7 +3084,8 @@ fn output_is_read_once_a_job_is_over() {
                     Message::Job { job, reply, .. } | Message::Stop { job, reply, .. } => {
                         (job, reply)
                     }
-                    Message::Page { .. }
+                    Message::Script { .. }
+                    | Message::Page { .. }
                     | Message::Search { .. }
                     | Message::Change { .. }
                     | Message::Take { .. }
@@ -5541,4 +5579,329 @@ fn an_older_image_is_named_with_how_to_update_it() {
         closed_on("read a file"),
         "the Room supervisor closed when asked to read a file: its Room image is older than the broker, and may not know how; update it by installing Hatchling from a release"
     );
+}
+
+/// Asks the session to run a script alone: the broker's end of the
+/// connection it is asked on, and where its answer comes.
+fn ask_script(door: &Door, name: &str) -> (UnixStream, Receiver<JobReply>) {
+    let (broker, requester) = UnixStream::pair().unwrap();
+    let (reply, answer) = mpsc::channel();
+    let asked = Instant::now();
+    let sent = door.send(Message::Script {
+        run: Box::new((crate::room_job::approved_run(job(name)), ordinary())),
+        script: b"print(1)\n".to_vec(),
+        requester,
+        asked,
+        until: asked + LONG,
+        reply,
+    });
+    assert!(sent.is_ok(), "the session had ended");
+    (broker, answer)
+}
+
+/// What the owner's yes was for: this one command, in the workspace, with
+/// no input, for two minutes.
+#[test]
+fn an_approved_script_has_one_command_and_it_is_held_to_the_ordinary_limit() {
+    let run = crate::room_job::approved_run(job("s-1"));
+    assert_eq!(
+        run.argv,
+        [
+            "python3",
+            "-I",
+            "-B",
+            "-u",
+            "/workspace/skills/.approved/script.py"
+        ]
+    );
+    let checked = crate::room_job::check(&run).unwrap();
+    assert_eq!(checked.dir, "/workspace");
+    assert_eq!(checked.limit, Duration::from_secs(120));
+    assert!(run.stdin.is_empty(), "it is given no input");
+}
+
+/// A script that starts a session has it to itself. Its copy is laid
+/// before it starts and taken out once the Room is down; a job asked for
+/// meanwhile isn't started beside it, nor after it in its session, but is
+/// asked for again of the next one.
+#[test]
+fn a_script_runs_alone_and_its_session_ends_with_it() {
+    let (rig, mut kept) = new_rig(limits());
+    let (_script_broker, script) = ask_script(&rig.door, "s-1");
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+        say_ready(&rig.room);
+        starts(&rig.room, "s-1");
+        assert_eq!(
+            *rig.puts.lock().unwrap(),
+            [InboxOp::ApprovedPut {
+                script: b"print(1)\n".to_vec()
+            }],
+            "its copy wasn't laid before it started"
+        );
+        let (_chat_broker, chat) = ask_run(&rig.door, "c-1");
+        assert!(unasked(&rig.room, SHORT), "a job was started beside it");
+        ends(&rig.room, "s-1", Ended::Exited(0), b"out\n");
+        assert_eq!(outcome(&answered(&script).1).0, Ended::Exited(0));
+        seen_out(held, &rig.room);
+        assert_eq!(
+            chat.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "the job was answered before the Room was down"
+        );
+    });
+    assert_eq!(rig.puts.lock().unwrap().len(), 1, "taken out too early");
+    kept.settle(&mut || Ok(()));
+    assert_eq!(
+        rig.puts.lock().unwrap().last(),
+        Some(&InboxOp::ApprovedRemove),
+        "its copy stays"
+    );
+    assert_eq!(kept.owed.len(), 1);
+    assert!(
+        matches!(kept.owed.first(), Some(Owed::Again(_))),
+        "the job in line isn't asked for again"
+    );
+}
+
+/// The end of a script is what ends its session, at once: nothing it left
+/// running is there until the session would have been idle long enough.
+#[test]
+fn a_scripts_session_is_over_when_the_script_is() {
+    let (rig, mut kept) = new_rig(limits());
+    let (_broker, script) = ask_script(&rig.door, "s-1");
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| {
+            kept.keep(&rig.supervisor, rig.launcher.as_fd())
+                .unwrap_err()
+        });
+        say_ready(&rig.room);
+        starts(&rig.room, "s-1");
+        ends(&rig.room, "s-1", Ended::Exited(0), b"");
+        assert_eq!(outcome(&answered(&script).1).0, Ended::Exited(0));
+        assert_eq!(seen_out(held, &rig.room), ALONE_OVER);
+    });
+}
+
+/// A caller that waited its whole wait behind a script hears of the script,
+/// and its job never starts.
+#[test]
+fn a_job_that_waits_out_a_script_is_told_why() {
+    let (rig, mut kept) = new_rig(limits());
+    let _script = ask_script(&rig.door, "s-1");
+    let (_broker, chat) = ask_held(
+        &rig.door,
+        "c-1",
+        Checked {
+            wait: SHORT,
+            ..ordinary()
+        },
+    );
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+        say_ready(&rig.room);
+        starts(&rig.room, "s-1");
+        assert_eq!(wait(&chat), Err(String::from(SCRIPT_RUNS)));
+        ends(&rig.room, "s-1", Ended::Exited(0), b"");
+        seen_out(held, &rig.room);
+    });
+    assert_eq!(
+        for_the_agent(String::from(SCRIPT_RUNS)),
+        SCRIPT_RUNS,
+        "the agent isn't told those words"
+    );
+}
+
+/// A file asked for while the script ends doesn't keep its session: what the
+/// script left running goes at once, however many files are read. Each is
+/// asked for again of the next session. A change that was being made may have
+/// been, so its caller is told that instead.
+#[test]
+fn a_file_asked_for_as_a_script_ends_does_not_keep_its_session() {
+    let (rig, mut kept) = new_rig(limits());
+    let (_script_broker, script) = ask_script(&rig.door, "s-1");
+    let asked = std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+        say_ready(&rig.room);
+        starts(&rig.room, "s-1");
+        let (page_broker, page) = ask_page(&rig.door, "/workspace/a", 1, 9);
+        let _ = page_asked(&rig.room);
+        let (next_broker, next) = ask_page(&rig.door, "/workspace/b", 1, 9);
+        ends(&rig.room, "s-1", Ended::Exited(0), b"");
+        let _ = answered(&script);
+        let from = Instant::now();
+        while !held.is_finished() && from.elapsed() < LONG {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let over = held.is_finished();
+        seen_out(held, &rig.room);
+        assert!(over, "a file that's read keeps the script's session");
+        [(page_broker, page), (next_broker, next)]
+    });
+    kept.finish(Ok(()), |_| unreachable!());
+    for (_broker, asked) in asked {
+        assert_eq!(asked.recv(), Err(mpsc::RecvError), "it's told it failed");
+    }
+}
+
+/// What a session that ended with its script owes: a change it was making is
+/// told as one that may have been made, one it never began is asked for
+/// again, and if no session can come after it, each hears why.
+#[test]
+fn a_change_asked_for_as_a_script_ends_is_told_or_asked_again() {
+    for (name, down, told) in [
+        ("asked again", true, Err(mpsc::RecvError)),
+        ("refused", false, Ok(Err(String::from("stuck")))),
+    ] {
+        let (_rig, mut kept) = new_rig(limits());
+        let (making, made) = mpsc::channel();
+        let (never, begun) = mpsc::channel();
+        let (_broker, requester) = UnixStream::pair().unwrap();
+        kept.changing = Some((making, Expect::Edit { all: false }));
+        kept.changers.push_back(Changer {
+            change: Change::Write {
+                path: String::from("/workspace/a"),
+                bytes: Vec::new(),
+                replace: false,
+            },
+            requester,
+            reply: never,
+        });
+        kept.leave_files(ALONE_OVER);
+        if down {
+            kept.finish(Ok(()), |_| unreachable!());
+            let answer = made.recv().unwrap();
+            let unheard = answer.is_err_and(|why| why.ends_with(UNHEARD));
+            assert!(unheard, "{name}: a change that may be made is told as not");
+        } else {
+            for owed in std::mem::take(&mut kept.owed) {
+                owed.refuse("stuck");
+            }
+        }
+        assert_eq!(begun.recv(), told, "{name}");
+    }
+}
+
+/// A session that is in use goes on, and the script is told; it starts
+/// nothing there.
+#[test]
+fn a_script_is_not_started_beside_a_job() {
+    let (rig, mut kept) = new_rig(limits());
+    let _chat = ask_run(&rig.door, "c-1");
+    let (_broker, script) = ask_script(&rig.door, "s-1");
+    let (_other, second) = ask_script(&rig.door, "s-2");
+    kept.intake().unwrap();
+    assert_eq!(wait(&script), Err(String::from(IN_USE)));
+    assert_eq!(wait(&second), Err(String::from(IN_USE)));
+    assert!(kept.alone.is_none(), "the session was taken for the script");
+    assert!(!kept.flights.contains_key(&job("s-1")), "it has a place");
+}
+
+/// Two scripts never share a Room either.
+#[test]
+fn a_script_is_not_started_beside_a_script() {
+    let (rig, mut kept) = new_rig(limits());
+    let _first = ask_script(&rig.door, "s-1");
+    let (_broker, second) = ask_script(&rig.door, "s-2");
+    kept.intake().unwrap();
+    assert_eq!(wait(&second), Err(String::from(IN_USE)));
+    assert!(
+        kept.flights.contains_key(&job("s-1")),
+        "the first was let go"
+    );
+}
+
+/// An idle session ends for a script, which is asked for again of the next
+/// one: a fresh Room, with nothing left in it.
+#[test]
+fn an_idle_session_makes_way_for_a_script() {
+    let (rig, mut kept) = new_rig(limits());
+    let (_first_broker, first) = ask_run(&rig.door, "c-1");
+    let mut script = None;
+    std::thread::scope(|scope| {
+        let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+        let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+        say_ready(&rig.room);
+        serves(&rig.room, "c-1", 0, b"");
+        let _ = answered(&first);
+        script = Some(ask_script(&rig.door, "s-1"));
+        seen_out(held, &rig.room);
+    });
+    let (_broker, answer) = script.unwrap();
+    assert_eq!(answer.try_recv(), Err(mpsc::TryRecvError::Empty));
+    kept.finish(Ok(()), |_| unreachable!());
+    assert_eq!(
+        answer.try_recv(),
+        Err(mpsc::TryRecvError::Disconnected),
+        "the script isn't asked for again"
+    );
+    assert!(rig.puts.lock().unwrap().is_empty(), "laid in the old Room");
+}
+
+/// A copy the disk has no room for starts nothing, and is told as that.
+/// Any other failure is told without its detail.
+#[test]
+fn a_script_whose_copy_cannot_be_laid_is_not_started() {
+    for (failure, told) in [
+        (hatchling_sys::room_skills::DISK_FULL, NO_COPY_FULL),
+        ("/var/lib/hatchling/room: Input/output error", NO_COPY),
+    ] {
+        let (rig, kept) = new_rig(limits());
+        let refuse: Put = Box::new(move |_| Err(String::from(failure)));
+        let mut kept = Kept {
+            inbox: refuse,
+            ..kept
+        };
+        let (_broker, script) = ask_script(&rig.door, "s-1");
+        std::thread::scope(|scope| {
+            let _closed = ClosedAtEnd(rig.room.try_clone().unwrap());
+            let held = scope.spawn(|| kept.hold(&rig.supervisor, rig.launcher.as_fd()));
+            say_ready(&rig.room);
+            assert_eq!(wait(&script), Err(String::from(told)));
+            seen_out(held, &rig.room);
+        });
+        assert!(
+            opened(&rig.ledger).get(&job("s-1")).is_none(),
+            "it is kept as a job that ran"
+        );
+    }
+}
+
+/// Through the sessions: the script's bytes, how long it's waited for and
+/// the one command reach a session started for it.
+#[test]
+fn a_script_reaches_a_session_whole() {
+    let (sessions, started, _ended) = stand_ins();
+    let (_broker, requester) = UnixStream::pair().unwrap();
+    assert_eq!(
+        sessions.script(&job("s-1"), b"print(1)\n", &requester),
+        Err(String::from(
+            "session 1 given s-1 of 9 bytes, waited for 10 minutes, for python3 -I -B -u /workspace/skills/.approved/script.py"
+        ))
+    );
+    assert_eq!(started.load(Atomic::SeqCst), 1);
+}
+
+/// Whoever asks, a script that Python would read as something else than it
+/// shows starts no session.
+#[test]
+fn a_script_that_is_not_what_it_shows_starts_no_session() {
+    let (sessions, started, _ended) = stand_ins();
+    let (_broker, requester) = UnixStream::pair().unwrap();
+    for (name, script) in [
+        ("another encoding", "# coding: utf-7\n# +AAo-print(1)\n"),
+        ("another line end", "# one\rprint(1)\n"),
+        ("nothing", ""),
+    ] {
+        let refused = sessions.script(&job("s-1"), script.as_bytes(), &requester);
+        assert!(
+            refused.is_err_and(|why| why.starts_with("nothing ran: ")),
+            "{name}"
+        );
+    }
+    assert_eq!(started.load(Atomic::SeqCst), 0, "a session was started");
 }

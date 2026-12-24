@@ -98,11 +98,6 @@ fn only_what_the_owner_does_counts_as_being_there() {
     };
     let memory = |op| UiAction::ManageMemory { op };
     let goals = |op| UiAction::ManageGoals { op };
-    let said = |op| UiAction::ManageSaid { op };
-    let list = SaidOp::List {
-        find: Some(String::from("w")),
-        after: None,
-    };
     for (action, there) in [
         (send, true),
         (UiAction::Pause {}, true),
@@ -123,13 +118,16 @@ fn only_what_the_owner_does_counts_as_being_there() {
             }),
             true,
         ),
+        (
+            UiAction::ReadScheduleScript {
+                id: String::from("s"),
+            },
+            false,
+        ),
         (schedule(ScheduleOp::List { after: None }), false),
         (schedule(ScheduleOp::ListParked { after: None }), false),
         (schedule(ScheduleOp::ListHeldHooks { after: None }), false),
         (memory(KeptOp::List { after: None }), false),
-        (said(list), false),
-        (said(SaidOp::ForgetAll), true),
-        (said(SaidOp::Keep { on: false }), true),
         (memory(KeptOp::Mode), false),
         (goals(GoalOp::List), false),
         (
@@ -179,6 +177,23 @@ fn only_what_the_owner_does_counts_as_being_there() {
         (UiAction::ManageRuns { op: RunsOp::List }, false),
     ] {
         assert_eq!(counts(&action), there, "{action:?}");
+    }
+}
+
+/// Deleting what they wrote before, or turning keeping it off, is the
+/// owner's being there; the app reading the list isn't (WO-081).
+#[test]
+fn deleting_what_was_said_counts_as_being_there_and_the_list_does_not() {
+    let list = SaidOp::List {
+        find: Some(String::from("w")),
+        after: None,
+    };
+    for (op, there) in [
+        (list, false),
+        (SaidOp::ForgetAll, true),
+        (SaidOp::Keep { on: false }, true),
+    ] {
+        assert_eq!(counts(&UiAction::ManageSaid { op }), there);
     }
 }
 
