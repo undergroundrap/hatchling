@@ -141,15 +141,24 @@ def parses(file):
     return subprocess.run([*checks[ending], file], stdin=quiet, stdout=quiet, stderr=quiet).returncode == 0
 
 
+def group_of(process):
+    """The group `process` is in. The agent's computer ends a program that asks
+    the kernel (`os.getpgid`), so it's read in `/proc` (#1468)."""
+    with open(f"/proc/{process}/stat", "rb") as about:
+        # After the program's name, which may hold anything: its state, what
+        # started it, and its group.
+        return int(about.read().rpartition(b")")[2].split()[2])
+
+
 def end_the_rest():
     """Ends what the tests left going, so it isn't in the next ones' way."""
     if os.getpgrp() != os.getpid():
         return
     for name in os.listdir("/proc"):
         try:
-            if name.isdigit() and int(name) != os.getpid() and os.getpgid(int(name)) == os.getpgrp():
+            if name.isdigit() and int(name) != os.getpid() and group_of(name) == os.getpgrp():
                 os.kill(int(name), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+        except (ProcessLookupError, FileNotFoundError, PermissionError):
             pass
 
 
@@ -578,6 +587,8 @@ def try_all(project, breaks, kept, until):
     again = 2 * took + 5
     if code != 0:
         how = "didn't end in time" if code is None else f"ended with {code}"
+        if code in (-31, 159):
+            how += ", most likely for asking the system for something this computer doesn't allow, so again they'd end the same way"
         stop(f"Without any break, on a copy of the folder, the tests don't pass: they {how}. No break was tried.\n{said}")
     print(f"Without a break the tests pass, in {took:.1f} s. They said last:\n{said}")
     enough = 3 * took + 5
