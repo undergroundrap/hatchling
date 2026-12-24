@@ -188,11 +188,14 @@ fn a_site_is_blocked_listed_and_lifted() {
             at,
         )
     };
+    assert!(any(&config), "not read yet: none can say");
     assert_eq!(listed(&config, &keys), []);
+    assert!(!any(&config), "read, and none");
     assert_eq!(
         block("https://www.shop.example:8443", T),
         is_blocked("shop.example")
     );
+    assert!(any(&config), "one");
     assert_eq!(
         block("https://shop.example", T + 60),
         is_blocked("shop.example")
@@ -224,6 +227,24 @@ fn a_site_is_blocked_listed_and_lifted() {
     assert_eq!(lifts(&config, &keys, "shop.example"), GrantResult::NotFound);
     assert_eq!(look(&config, &keys, "shop.example"), None);
     assert_eq!(look(&config, &keys, "news.example"), Some(OWNER_BLOCKED));
+}
+
+/// What `doctor` is told of the list is there or it isn't. A note that can't
+/// be read or taken away is an error, and never good news.
+#[test]
+fn a_note_for_doctor_that_cant_be_read_isnt_good_news() {
+    let scratch = crate::api_auth::tests::scratch("blocks-note");
+    let dir = scratch.0.join("owner");
+    assert!(noted(&dir, LastRead::Fine).is_ok(), "no note to take away");
+    assert_eq!(last_read_in(&dir).unwrap(), LastRead::Fine);
+    noted(&dir, LastRead::Damaged).unwrap();
+    assert_eq!(last_read_in(&dir).unwrap(), LastRead::Damaged);
+    noted(&dir, LastRead::Fine).unwrap();
+    assert_eq!(last_read_in(&dir).unwrap(), LastRead::Fine);
+    // A directory in its place is neither read nor taken away.
+    std::fs::create_dir(dir.join(UNREAD_FILE)).unwrap();
+    assert!(noted(&dir, LastRead::Fine).is_err());
+    assert!(last_read_in(&dir).is_err());
 }
 
 /// A name with two `www.` in front keeps one, and the list still reads.
@@ -401,6 +422,43 @@ fn a_damaged_list_refuses_every_site_until_its_mended() {
         assert_eq!(look(&config, &keys, "other.example"), None);
         assert_eq!(last_read_in(&owner).unwrap(), LastRead::Fine, "mended");
     }
+}
+
+/// Once read, the list holds whatever becomes of its store: the blocked site
+/// stays blocked, and no other is refused for it.
+#[test]
+fn a_list_once_read_stands_though_its_store_cant_be_opened_since() {
+    let (mut config, scratch, keys) = kept("stands");
+    config.scheduler.root = scratch.0.join("schedules");
+    blocks(&config, &keys, "https://shop.example");
+    let stranger = MasterKey::generate().unwrap();
+    assert_eq!(
+        as_owner(&config, &stranger, &GrantOp::ListBlocked),
+        GrantResult::Failed
+    );
+    // As the proxy asks, which reads nothing again.
+    assert!(of(&config).refuses("shop.example:443"));
+    assert!(!of(&config).refuses("other.example:443"));
+    assert_eq!(
+        last_read_in(&config.scheduler.owner_dir()).unwrap(),
+        LastRead::Fine
+    );
+}
+
+/// A damaged list is said once, not again with each visit it refuses.
+#[test]
+fn a_damaged_list_is_said_once() {
+    let (mut config, scratch, keys) = kept("said-once");
+    config.scheduler.root = scratch.0.join("schedules");
+    let owner = config.scheduler.owner_dir();
+    blocks(&config, &keys, "https://shop.example");
+    std::fs::write(config.web.grants.join(ENTRY), b"nothing sealed").unwrap();
+    restarted(&config);
+    assert_eq!(look(&config, &keys, "other.example"), Some(UNREADABLE));
+    assert_eq!(last_read_in(&owner).unwrap(), LastRead::Damaged);
+    noted(&owner, LastRead::Fine).unwrap();
+    assert_eq!(look(&config, &keys, "other.example"), Some(UNREADABLE));
+    assert_eq!(last_read_in(&owner).unwrap(), LastRead::Fine, "not again");
 }
 
 /// A key that can't open the store closes the web only when a list is there:
