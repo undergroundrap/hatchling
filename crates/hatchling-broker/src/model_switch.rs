@@ -970,7 +970,7 @@ impl Defaulted {
 /// Sets the owner's spend limit in the usage directory `dir` to
 /// [`DEFAULT_SPEND_MICRO_USD`] a month when no spend limit, a day's or a
 /// month's, is set, keeping their token limits.
-fn default_spend_limit(dir: &Path) -> Defaulted {
+pub(crate) fn default_spend_limit(dir: &Path) -> Defaulted {
     let Ok(limits) = crate::usage::read_limits(dir) else {
         return Defaulted::Unreadable;
     };
