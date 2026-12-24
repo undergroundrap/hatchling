@@ -46,7 +46,7 @@ every process of the Room's user, the supervisor among them, and can only
 lower: a job can make the supervisor wait its turn, as it could by keeping
 the processor busy.
 
-Nine are not granted, and are answered with an error instead of ending
+Eleven are not granted, and are answered with an error instead of ending
 the process:
 
 - `fsetxattr`, `fgetxattr`, `getxattr` and `lgetxattr`, `ENOTSUP`: no
@@ -60,6 +60,10 @@ the process:
   isn't the Room's alone. `fsync` of a job's own file is allowed.
 - `mknodat`, `EPERM`: no device files or named pipes are made. `make -j`
   goes on with a pipe that has no name.
+- `setfsuid` and `setfsgid`, `EPERM`: no process changes who it is to the
+  kernel. The terminal library asks for the user it is already, before it
+  reads a terminal's description, and takes no notice of the answer.
+  `pytest`, `tput` and whatever loads Python's `readline` ask through it.
 - `io_uring_setup`, `ENOSYS`: `io_uring` asks the kernel for work through
   a queue the filter can't see into, so there is none. Node goes on
   without.

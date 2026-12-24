@@ -291,6 +291,13 @@ mod proof {
             "python3 files.py",
             Ends::Well,
         ),
+        // Each reads a terminal's description, as `pytest` does.
+        (
+            "python3, readline",
+            "TERM=xterm python3 -c 'import readline, curses; curses.setupterm()'",
+            Ends::Well,
+        ),
+        ("tput", "TERM=xterm tput cols", Ends::Well),
         ("python3, numpy and pandas", "python3 data.py", Ends::Well),
         ("python3, documents", "python3 documents.py", Ends::Well),
         (
