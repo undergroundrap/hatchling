@@ -74,7 +74,7 @@ export const YOUR_SECURITY = [
     "",
     "**Malware running as you.** On Windows, any program running as you can run `wsl -u root` with no password, so it can reach the Keeper's memory while the vault is unlocked, and change Hatchling's programs to catch your next unlock. Hatchling doesn't protect against that. On any install, a program running as you can also open the app as you and say yes to what it asks.",
     "",
-    "**Other people on the machine.** The app listens on this computer only, and anyone who can read its address, which holds its token, can open it. That address also goes in the system's log.",
+    "**Other people on the machine.** The app listens on this computer only, and anyone who can read its address, which holds its token, can open it. When the app starts, it prints that address only to a terminal, so the system's log doesn't hold it.",
     "",
     "**Losing every way in.** With a security key, if you lose every key and every backup code, nobody can open the vault. Register a second key, and keep your codes somewhere safe.",
     "",

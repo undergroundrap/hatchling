@@ -1532,14 +1532,16 @@ pub const AS_USER_MOST: u8 = 252;
 ///
 /// What root does in a directory another user owns, done as that user,
 /// so that a link planted there reaches only what the user may, never
-/// what root may. The child allocates: call it while this process has one
-/// thread.
+/// what root may. The child isn't dumpable, whatever the machine makes of a
+/// process that changes its user ([`set_not_dumpable`]): it has a copy of this
+/// process's memory, and it's now the user's. The child allocates: call it
+/// while this process has one thread.
 ///
 /// # Errors
 ///
 /// [`Error::Process`] when the fork fails, the child couldn't become the
-/// user (as when this process isn't root, or `uid` or `gid` is root's),
-/// `work` panicked or answered more than [`AS_USER_MOST`], or the child
+/// user (as when this process isn't root, or `uid` or `gid` is root's) or
+/// keep its memory to itself, `work` panicked or answered more than [`AS_USER_MOST`], or the child
 /// ended by a signal, without an answer; [`Error::ProcessTimeout`] when it
 /// hasn't ended by `deadline`, and is killed.
 pub fn as_user(
@@ -1550,7 +1552,7 @@ pub fn as_user(
 ) -> Result<u8, Error> {
     match fork()? {
         ForkResult::Child => {
-            let code = if drop_to(uid, gid).is_err() {
+            let code = if drop_to(uid, gid).is_err() || set_not_dumpable().is_err() {
                 NOT_BECOME
             } else {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_or(

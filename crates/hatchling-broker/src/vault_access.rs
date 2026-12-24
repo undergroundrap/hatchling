@@ -6,7 +6,8 @@
 //! root: when, which caller (an agent session, by its kernel uid and the
 //! cell id it gave, the broker or the egress authority reading for its own
 //! purpose, or the spawner asking for a room disk's key), the action, the
-//! names, and the outcome. Names only, never a value. The
+//! names, and the outcome. Names only, never a value. A secret the operator
+//! adds or replaces at a terminal has its line too ([`record_added`]). The
 //! leading dot keeps the log out of the store: no secret name can collide
 //! with it, and migration and rekeying skip it.
 //!
@@ -62,8 +63,9 @@ pub enum Caller {
     Broker {
         /// What for: `egress`, `channel-account`, `artifact-gate`,
         /// `output-gate`, `browser-fill`, a sign-in's secrets for the
-        /// browser to fill (WO-031), or a check of whether a text holds a
-        /// secret ([`crate::held_check::CheckFor::purpose`]). Lines from
+        /// browser to fill (WO-031), a check of whether a text holds a
+        /// secret ([`crate::held_check::CheckFor::purpose`]), or
+        /// [`ADDING`], the operator's own command. Lines from
         /// before those purposes say `harness-check` for every check.
         purpose: String,
     },
@@ -102,8 +104,8 @@ pub struct Access {
     /// Who.
     #[serde(flatten)]
     pub caller: Caller,
-    /// `fetch`, `store`, `remove`, `read` for the broker's own reads, or
-    /// [`CHECK_ACTION`].
+    /// `fetch`, `store`, `remove`, `read` for the broker's own reads, `add`
+    /// or `replace` for [`ADDING`], or [`CHECK_ACTION`].
     pub action: String,
     /// The secret names touched.
     pub names: Vec<String>,
@@ -313,6 +315,77 @@ pub fn record(
             last: None,
         },
     )
+}
+
+/// What the operator's `secret add` is recorded as.
+///
+/// It's a purpose of the broker's program, not a [`Caller`] of its own, so a
+/// release from before it (0.13.0) reads the line as any other, rather than
+/// counting it among those it can't read.
+pub const ADDING: &str = "secret add";
+
+/// How long the vault's user is given to write one line.
+const ADDING_WITHIN: Duration = Duration::from_secs(30);
+
+/// Records that the operator added the secret `name` to the vault under
+/// `root`, or `replaced` the one there: its name, and what came of it,
+/// nothing of what it holds.
+///
+/// The log is the vault's user's, and the keeper answers no read it can't
+/// record. So root writes the line as that user ([`hatchling_sys::as_user`]):
+/// a log it makes is the keeper's to write, and a link planted at its name
+/// reaches only what that user may. Call it while this process has one
+/// thread.
+///
+/// # Errors
+///
+/// As [`record`], or when it can't be written as that user.
+pub fn record_added(
+    root: &Path,
+    name: &SecretName,
+    replaced: bool,
+    outcome: Outcome,
+) -> Result<(), Error> {
+    use std::os::unix::fs::MetadataExt as _;
+    let write = || {
+        let action = if replaced { "replace" } else { "add" };
+        let caller = Caller::Broker {
+            purpose: ADDING.to_owned(),
+        };
+        record(
+            root,
+            caller,
+            action,
+            vec![name.as_str().to_owned()],
+            outcome,
+        )
+    };
+    let theirs = std::fs::symlink_metadata(root)
+        .ok()
+        .filter(|vault| for_another(vault.uid(), hatchling_sys::euid()));
+    let Some(vault) = theirs else {
+        return write();
+    };
+    let done = hatchling_sys::as_user(vault.uid(), vault.gid(), ADDING_WITHIN, || {
+        u8::from(write().is_err())
+    });
+    written_by_another(done, &root.join(ACCESS_LOG))
+}
+
+/// Whether a process run as `me` writes a log in `owner`'s vault for them:
+/// root does, in a vault that isn't its own.
+const fn for_another(owner: u32, me: u32) -> bool {
+    owner != 0 && me == 0
+}
+
+/// What the vault's user `done` with a line for `log` comes to: 0 is written.
+fn written_by_another(done: Result<u8, hatchling_sys::Error>, log: &Path) -> Result<(), Error> {
+    let reason = match done {
+        Ok(0) => return Ok(()),
+        Ok(_) => format!("{} couldn't be written as the vault's user", log.display()),
+        Err(error) => error.to_string(),
+    };
+    Err(Error::VaultAccessLog { reason })
 }
 
 /// Records one check of a text of `size` bytes in the log under `root`:
@@ -665,6 +738,29 @@ mod tests {
             uid: 1000,
             cell: String::from("cell-a"),
         }
+    }
+
+    /// Root writes a line for the vault's user, when that's another; and
+    /// anything but that user's line written is an error that says so.
+    #[test]
+    fn a_line_written_for_the_vaults_user_is_written_or_said() {
+        assert!(for_another(4343, 0));
+        assert!(!for_another(0, 0), "root's own vault");
+        assert!(!for_another(4343, 4343), "the vault's user");
+        assert!(!for_another(0, 4343));
+        let log = Path::new("/srv/vault/.access.log");
+        written_by_another(Ok(0), log).unwrap();
+        assert!(
+            written_by_another(Ok(1), log)
+                .unwrap_err()
+                .to_string()
+                .contains("/srv/vault/.access.log couldn't be written as the vault's user")
+        );
+        let timed_out = hatchling_sys::Error::Process {
+            operation: "act as another user",
+            source: std::io::Error::other("no answer"),
+        };
+        assert!(written_by_another(Err(timed_out), log).is_err());
     }
 
     /// Accesses that moved to the log's older copy are read, before the

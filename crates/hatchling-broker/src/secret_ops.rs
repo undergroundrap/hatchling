@@ -15,7 +15,12 @@
 //! (`rekey-vault`, `migrate-vault`, a guided setup) is refused meanwhile,
 //! and one running refuses it, so no secret is sealed under a key that's
 //! being replaced.
+//!
+//! What it adds or replaces has a line in the vault's access log, as each
+//! read has: the secret's name, and which it was
+//! ([`crate::vault_access::record_added`]).
 
+use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal as _, Read, Write};
 use std::path::Path;
 
@@ -23,6 +28,7 @@ use hatchling_vault::{MAX_SECRET_BYTES, MasterKey, SealedVault, Secret, SecretNa
 use zeroize::Zeroizing;
 
 use crate::hidden_input::{self, Mark};
+use crate::vault_access::Outcome;
 use crate::{Config, Error};
 
 /// How `secret` is used.
@@ -44,8 +50,9 @@ enum Taken {
 /// # Errors
 ///
 /// [`Error::Usage`] for arguments it doesn't take, [`Error::Secret`] for
-/// a name that's taken (without `--replace`) or a secret that isn't one
-/// line, and the vault's errors.
+/// a name that's taken (without `--replace`), a secret that isn't one
+/// line, or one that could be neither sealed nor recorded, and the vault's
+/// errors.
 pub fn run_secret(config: &Config, args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     let args: Vec<String> = args.into_iter().collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -131,8 +138,11 @@ fn egress_name(destination: &str) -> Option<String> {
         .then(|| crate::serve::destination_to_secret_name(destination))
 }
 
-/// Seals what `read` gives as `name` in the vault at `root`. A name
-/// already there is refused before anything is read, unless `replace`.
+/// Seals what `read` gives as `name` in the vault at `root`, and records it
+/// in the access log. A name already there is refused before anything is
+/// read, unless `replace`. One that's sealed and can't be recorded is in use
+/// all the same, so that succeeds, and says the log has no line of it. When
+/// neither can be done, the error says both.
 fn add(
     root: &Path,
     key: &MasterKey,
@@ -161,11 +171,29 @@ fn add(
         "The secret for {} (each character shows as *, never itself; Enter when done):",
         name.as_str()
     ))?;
-    vault
-        .store(name, &secret)
-        .map_err(|source| Error::Vault { source })?;
+    let stored = vault.store(name, &secret);
+    drop(secret);
+    let outcome = if stored.is_ok() {
+        Outcome::Allowed
+    } else {
+        Outcome::Failed
+    };
+    let recorded = crate::vault_access::record_added(root, name, had, outcome);
+    if let Err(source) = stored {
+        return Err(match recorded {
+            Ok(()) => Error::Vault { source },
+            Err(error) => refused(format!(
+                "{} couldn't be sealed in the vault: {source}. The vault's access log has no line of it either: {error}",
+                name.as_str()
+            )),
+        });
+    }
     let done = if had { "Replaced" } else { "Sealed" };
-    Ok(format!("{done} {} in the vault.", name.as_str()))
+    let mut said = format!("{done} {} in the vault.", name.as_str());
+    if let Err(error) = recorded {
+        let _ = write!(said, " The vault's access log has no line of it: {error}");
+    }
+    Ok(said)
 }
 
 /// The secret: at a prompt that doesn't show it, when stdin is a
@@ -510,6 +538,148 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// What `secret add` adds or replaces has a line in the vault's access
+    /// log: its name and which it was, in the fields and the kinds that
+    /// 0.13.0 reads, and nothing of what it holds. One refused or kept as it
+    /// is has none.
+    #[test]
+    fn a_secret_added_or_replaced_has_a_line_in_the_access_log() {
+        let (root, key) = vault("logged");
+        let name: SecretName = "search-brave".parse().unwrap();
+        let give = |bytes: &'static [u8]| move |_: &str| Ok(secret(bytes));
+        add(
+            &root,
+            &key,
+            &name,
+            Taken::Refuse,
+            give(b"first-key-of-17.."),
+        )
+        .unwrap();
+        assert!(add(&root, &key, &name, Taken::Refuse, give(b"unused")).is_err());
+        add(&root, &key, &name, Taken::Keep, give(b"unused")).unwrap();
+        add(&root, &key, &name, Taken::Replace, give(b"second")).unwrap();
+        let text = std::fs::read_to_string(root.join(crate::vault_access::ACCESS_LOG)).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let expected: Vec<serde_json::Value> = ["add", "replace"]
+            .iter()
+            .zip(&lines)
+            .map(|(action, line)| {
+                serde_json::json!({
+                    "at": line.get("at").unwrap(),
+                    "caller": "broker",
+                    "purpose": "secret add",
+                    "action": action,
+                    "names": ["search-brave"],
+                    "outcome": "allowed",
+                })
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "one line for each of the two");
+        assert!(lines == expected, "a line isn't what it should be");
+        let config = {
+            let mut config = crate::api_auth::tests::owner_config(None);
+            config.vault.root.clone_from(&root);
+            config
+        };
+        let shown = crate::vault_access::command(&config, &["log"]).unwrap();
+        assert!(
+            shown.contains("broker (secret add) add allowed: search-brave")
+                && shown.ends_with("broker (secret add) replace allowed: search-brave"),
+            "vault-audit doesn't say it"
+        );
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// A secret that can't be sealed is recorded as that; one that's sealed
+    /// and can't be recorded is in use, and what's said says so.
+    #[test]
+    fn what_came_of_an_added_secret_is_recorded_or_said() {
+        let (root, key) = vault("unlogged");
+        let name: SecretName = "search-brave".parse().unwrap();
+        let log = root.join(crate::vault_access::ACCESS_LOG);
+        // A directory where its file goes: it can't be sealed.
+        let blocked = add(&root, &key, &name, Taken::Refuse, |_| {
+            std::fs::create_dir(root.join(name.as_str())).unwrap();
+            Ok(secret(b"key"))
+        });
+        assert!(matches!(blocked, Err(Error::Vault { .. })));
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.contains(r#""action":"add""#) && text.contains(r#""outcome":"failed""#),
+            "what failed isn't recorded as failed"
+        );
+        std::fs::remove_dir(root.join(name.as_str())).unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let told = add(&root, &key, &name, Taken::Refuse, |_| Ok(secret(b"key"))).unwrap();
+        assert!(
+            told.starts_with(
+                "Sealed search-brave in the vault. The vault's access log has no line of it: "
+            ),
+            "it isn't said that the log has no line"
+        );
+        // Neither can be done: both are said.
+        let other: SecretName = "search-other".parse().unwrap();
+        let neither = add(&root, &key, &other, Taken::Refuse, |_| {
+            std::fs::create_dir(root.join(other.as_str())).unwrap();
+            Ok(secret(b"key"))
+        });
+        let why = neither.unwrap_err().to_string();
+        assert!(
+            why.contains("search-other couldn't be sealed in the vault: ")
+                && why.contains("The vault's access log has no line of it either: "),
+            "one of the two isn't said"
+        );
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// Run as root on a vault that's another user's, the log is that user's
+    /// too: the keeper, who answers no read it can't record, can write it.
+    #[test]
+    fn root_records_an_added_secret_as_the_vaults_user() {
+        use std::os::unix::fs::MetadataExt as _;
+        /// A user and group no account has, as the other root tests use.
+        const OTHER: u32 = 4343;
+        let name = "secret_ops::tests::root_records_an_added_secret_as_the_vaults_user";
+        if !rustix::process::geteuid().is_root() {
+            return;
+        }
+        // In a process of its own: it forks.
+        if let Some(code) = crate::own_processes::tests::in_its_own_process(name) {
+            assert_eq!(code, 0, "in its own process, it failed");
+            return;
+        }
+        let (root, _key) = vault("theirs");
+        let dir = root.parent().unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o711)).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::chown(&root, Some(OTHER), Some(OTHER)).unwrap();
+        let record = || {
+            crate::vault_access::record_added(
+                &root,
+                &"search-brave".parse().unwrap(),
+                false,
+                Outcome::Allowed,
+            )
+        };
+        record().unwrap();
+        let log = root.join(crate::vault_access::ACCESS_LOG);
+        let meta = std::fs::metadata(&log).unwrap();
+        assert_eq!((meta.uid(), meta.gid()), (OTHER, OTHER));
+        // A link planted at its name reaches only what that user may.
+        let roots = dir.join("roots");
+        std::fs::write(&roots, b"").unwrap();
+        std::fs::remove_file(&log).unwrap();
+        std::os::unix::fs::symlink(&roots, &log).unwrap();
+        assert!(record().is_err());
+        assert_eq!(std::fs::metadata(&roots).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

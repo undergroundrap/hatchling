@@ -77,6 +77,16 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
     let owner = |path: &Path| std::fs::symlink_metadata(path).unwrap().uid();
     assert_eq!(owner(&made), OTHER);
 
+    // Its memory, a copy of root's, isn't the user's to read.
+    let closed = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || {
+        u8::from(!matches!(
+            rustix::process::dumpable_behavior(),
+            Ok(rustix::process::DumpableBehavior::NotDumpable)
+        ))
+    })
+    .unwrap();
+    assert_eq!(closed, 0, "the child is dumpable");
+
     // Its answer is the work's, up to the most it may be. Past that, a
     // panic, or an end by a signal, isn't one, and each is told apart.
     assert_eq!(
