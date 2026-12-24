@@ -140,6 +140,52 @@ fn the_owner_deletes_one_or_all() {
     assert!(!page(&owner, None, None).3);
 }
 
+/// What couldn't be cleared of an earlier conversation as it ended is said
+/// to be there, and deleting them all takes it with them, whether or not a
+/// message is kept. What the open conversation holds stays.
+#[test]
+fn deleting_them_all_takes_what_an_earlier_conversation_left() {
+    use hatchling_core::conversation::{Bounds, ChatExchange, Conversation};
+    let owner = Owner::new("ops-left");
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, &owner.key);
+    let mut talk = Conversation::default();
+    let exchange = ChatExchange {
+        user: String::from("Hello."),
+        assistant: String::from("Yes."),
+    };
+    talk.push(exchange, &Bounds::LEAST);
+    let store = store.unwrap();
+    assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+    let left = ["user-7", "user-7-1", "assistant-24", "record-3"];
+    let there = |name: &str| owner.config.scheduler.conversation.join(name).exists();
+    for sends in [false, true] {
+        if sends {
+            owner.sends("a", "The car is a Fiat.");
+        }
+        assert!(!page(&owner, None, None).3);
+        for name in left {
+            owner.plants(name, b"Words.");
+            assert!(page(&owner, None, None).3, "{name}");
+        }
+        assert!(
+            handle(&owner.config, &owner.key, &SaidOp::ForgetAll) == SaidResult::Forgotten,
+            "it differs"
+        );
+        assert!(!page(&owner, None, None).3);
+        assert!(left.iter().all(|name| !there(name)));
+        assert!(store.resume().unwrap() == talk, "it differs");
+    }
+    // With an index that will never read, none of them is held.
+    owner.sends("b", "The dentist is on Friday.");
+    owner.plants("index", b"{");
+    assert!(page(&owner, None, None).3);
+    assert!(
+        handle(&owner.config, &owner.key, &SaidOp::ForgetAll) == SaidResult::Forgotten,
+        "it differs"
+    );
+    assert!(owner.kept().is_empty() && !there("user-0"));
+}
+
 /// Of the messages an answer has room for beside the rest, the first ones:
 /// never one after one left out.
 #[test]

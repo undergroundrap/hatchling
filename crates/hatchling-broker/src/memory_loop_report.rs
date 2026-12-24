@@ -177,14 +177,17 @@ fn elsewhere(
     let Some(store) = crate::conversation_store::ConversationStore::of(config, key) else {
         return Some(0);
     };
-    let exchanges = match store.for_loop() {
-        Ok(exchanges) => exchanges,
+    let read = store
+        .for_loop()
+        .and_then(|exchanges| Ok((exchanges, store.last_number()?)));
+    let (exchanges, last) = match read {
+        Ok(read) => read,
         Err(error) => {
             tracing::error!(%error, "what the memory loop hasn't read couldn't be counted");
             return None;
         }
     };
-    let unread = state.clone().of(&exchanges).unread(exchanges);
+    let unread = state.clone().of(last).unread(exchanges);
     Some(
         unread
             .iter()

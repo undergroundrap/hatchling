@@ -400,6 +400,19 @@ impl ConversationStore<'_> {
         Ok(read.into_iter().collect())
     }
 
+    /// The last number an exchange was given, whatever became of it: none
+    /// when none was. The memory loop tells a store that was cleared by it.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told.
+    pub fn last_number(&self) -> Result<Option<u64>, String> {
+        let _serial = STORE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Self::index_or_new(&self.vault()?)?.next.checked_sub(1))
+    }
+
     /// Lets go of the exchanges set aside that the memory loop has read,
     /// those numbered up to `read_to` but for the ones `waiting`, and keeps
     /// that it read them, so none of them is set aside again. A list that
@@ -511,7 +524,8 @@ impl ConversationStore<'_> {
         match Self::read_json::<Note>(vault, IN_FLIGHT)? {
             Some(Ok(note)) => {
                 let mut said = std::iter::once(&note.said).chain(&note.given);
-                if said.any(|said| goes(said)) {
+                // One that doesn't say all of it may be of it too.
+                if note.may_say_more() || said.any(|said| goes(said)) {
                     new |= open.skip_run(&note.run);
                 }
             }

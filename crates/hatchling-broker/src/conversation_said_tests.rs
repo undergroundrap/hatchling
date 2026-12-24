@@ -284,6 +284,58 @@ fn a_message_deleted_never_reaches_the_memory_loop() {
     }
 }
 
+/// The note of a run at work may not say all the owner wrote to it: its
+/// message isn't noted yet, or was cut to fit, or so was one it was given
+/// after, or one is only counted. A deletion then takes the exchange it will
+/// make for its own, and one beside a note that says all of it doesn't.
+#[test]
+fn a_run_whose_note_may_say_more_goes_too() {
+    let long = format!("{}{GOES}", "word ".repeat(12_000));
+    let given = |messages: &[&str]| {
+        let mut note = Note::new(RUN, "Hello.", 100);
+        note.give(
+            &messages
+                .iter()
+                .map(|text| String::from(*text))
+                .collect::<Vec<_>>(),
+        );
+        note
+    };
+    let notes = [
+        ("unplaced", Note::unplaced(RUN), false),
+        ("cut", Note::new(RUN, &long, 100), false),
+        ("given, cut", given(&[&long]), false),
+        // The first takes all the room there is.
+        (
+            "counted",
+            given(&[&"w".repeat(48 * 1024 - 10), GOES]),
+            false,
+        ),
+        ("whole", given(&["And then?"]), true),
+    ];
+    for (how, note, stays) in notes {
+        let said_it = std::iter::once(&note.said)
+            .chain(&note.given)
+            .any(|said| said.contains(GOES));
+        assert!(!said_it, "{how}");
+        assert_eq!(note.ungiven > 0, how == "counted", "{how}");
+        let (config, _scratch, key) = kept(&format!("said-note-{how}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        keep(&said, &new(GOES));
+        store.begin_in_flight(&note, || false).unwrap();
+        said.forget(|message| message.text == GOES).unwrap();
+        answered(&store, &mut talk, STAYS, Some(RUN));
+        let expected: &[&str] = if stays { &[STAYS] } else { &[] };
+        assert!(loop_reads(&store, expected), "{how}");
+        // It's that one alone.
+        answered(&store, &mut talk, GOES, None);
+        let expected: &[&str] = if stays { &[STAYS, GOES] } else { &[GOES] };
+        assert!(loop_reads(&store, expected), "{how}: after");
+    }
+}
+
 /// An exchange that can't be read as a message is deleted may be its: the
 /// loop reads it at no time after either, should it read again.
 #[test]
@@ -501,6 +553,138 @@ fn a_message_sent_while_a_deletion_looks_isnt_missed() {
         assert_eq!(gone.unwrap().messages, 2);
     });
     assert_eq!(ids(&said.read().unwrap()), [1, 3]);
+}
+
+/// What's looked at before the store is locked isn't read again once it is,
+/// and what came meanwhile is looked at then: of the conversation deleted
+/// each message goes, and the one after an unnoted one is still counted past
+/// all.
+#[test]
+fn what_was_looked_at_ahead_is_whole_with_what_came_since() {
+    let ends = |store: &ConversationStore<'_>, opened: &SealedVault<'_>, ahead: Ahead| {
+        let last = ConversationStore::index_or_new(opened).unwrap();
+        let next = last.next + 1;
+        let going = (Before::Goes, ahead);
+        store
+            .another_said(opened, MAIN, &last, next, going)
+            .unwrap()
+    };
+    for noted in [true, false] {
+        for early in [true, false] {
+            let how = format!("noted: {noted}, early: {early}");
+            let (config, _scratch, key) = kept(&format!("said-ahead-{noted}-{early}"));
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let said = Said::of(&config, &key).unwrap();
+            for _ in 0..2 {
+                keep(&said, &new(&long()));
+            }
+            store.start_new(|| {}).unwrap();
+            keep(&said, &new(&long()));
+            keep(&said, &new(GOES));
+            assert_eq!(said.pages().unwrap(), [0, 1]);
+            let opened = vault(&config, &key);
+            let open = config.scheduler.conversation.join("said-open");
+            if !noted {
+                std::fs::remove_file(&open).unwrap();
+            }
+            let ahead = said.ahead(MAIN, true);
+            assert_eq!(ahead.of, noted.then_some(1), "{how}");
+            assert_eq!(ahead.last, Some(1), "{how}");
+            if !early {
+                // One more comes, and with nothing noted it's counted.
+                keep(&said, &new(GOES));
+                // And one sent in the one before, which stays.
+                said.keep(&new(STAYS), || true, || 1).unwrap();
+                // So does one of another chat.
+                let side = New {
+                    chat: "side",
+                    ..new(STAYS)
+                };
+                keep(&said, &side);
+            }
+            // Read again, the page of the first would be one that can't be.
+            plant(&config, &key, "said-0", b"{");
+            let gone = ends(&store, &opened, ahead);
+            let went = match (noted, early) {
+                (true, true) => 2,
+                (true, false) => 3,
+                (false, true) => 0,
+                (false, false) => 1,
+            };
+            assert_eq!((gone.messages, gone.unread), (went, false), "{how}");
+        }
+    }
+}
+
+/// Which conversation is open, when that isn't noted, is counted past each
+/// message looked at ahead and each that came since.
+#[test]
+fn a_conversation_not_noted_is_counted_past_what_came_since() {
+    let (config, _scratch, key) = kept("said-ahead-counted");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..2 {
+        keep(&said, &new(&long()));
+    }
+    // The newest page has none of this chat's.
+    let text = long();
+    let side = New {
+        chat: "side",
+        ..new(&text)
+    };
+    keep(&said, &side);
+    std::fs::remove_file(config.scheduler.conversation.join("said-open")).unwrap();
+    let ahead = said.ahead(MAIN, false);
+    let opened = vault(&config, &key);
+    let counted = |pages: &[u64]| Said::first_talk(&opened, pages, MAIN, &ahead).number;
+    assert_eq!(counted(&said.pages().unwrap()), 1);
+    keep(&said, &new(GOES));
+    assert_eq!(said.pages().unwrap(), [0, 1]);
+    assert_eq!(counted(&[0, 1]), 2);
+}
+
+/// What was looked at of one conversation says nothing of the next, begun
+/// meanwhile: all is looked at again.
+#[test]
+fn what_was_looked_at_ahead_is_of_its_conversation_alone() {
+    let (config, _scratch, key) = kept("said-ahead-other");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    keep(&said, &new(STAYS));
+    let ahead = said.ahead(MAIN, true);
+    assert_eq!(ahead.found.go.len(), 1);
+    store.start_new(|| {}).unwrap();
+    // A page that came since, and can't be read, is told.
+    plant(&config, &key, "said-1", b"{");
+    keep(&said, &new(GOES));
+    let opened = vault(&config, &key);
+    let last = ConversationStore::index_or_new(&opened).unwrap();
+    let going = (Before::Goes, ahead);
+    let gone = store
+        .another_said(&opened, MAIN, &last, last.next + 1, going)
+        .unwrap();
+    assert_eq!((gone.messages, gone.unread), (1, true));
+    assert!(
+        said.read()
+            .unwrap()
+            .messages
+            .iter()
+            .all(|kept| kept.text == STAYS)
+    );
+    let of = |ended| {
+        let found = Found {
+            go: said.read().unwrap().messages,
+            next: 9,
+            unread: false,
+        };
+        let ahead = Ahead {
+            of: Some(3),
+            last: Some(5),
+            found,
+        };
+        let found = ahead.found_of(ended);
+        (found.go.len(), found.next)
+    };
+    assert_eq!([of(3), of(4), of(6)], [(1, 9), (0, 0), (0, 9)]);
 }
 
 /// A page that goes while a deletion looks through them isn't one that

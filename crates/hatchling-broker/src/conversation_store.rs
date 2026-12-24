@@ -622,14 +622,43 @@ impl<'k> ConversationStore<'k> {
         }
     }
 
+    /// The names slot `slot`'s entries have: its sides', every part, and
+    /// its record's.
+    fn slot_entries(slot: u64) -> impl Iterator<Item = String> {
+        Self::sides(slot)
+            .into_iter()
+            .flat_map(|side| (0..PARTS).map(move |part| Self::part(&side, part)))
+            .chain(std::iter::once(Self::record_entry(slot)))
+    }
+
     /// Removes slot `slot`'s sides, every part: one already gone is fine.
     fn clear_slot(vault: &SealedVault<'_>, slot: u64) -> Result<(), String> {
-        for side in Self::sides(slot) {
-            for part in 0..PARTS {
-                Self::remove(vault, &Self::part(&side, part))?;
-            }
-        }
-        Self::remove(vault, &Self::record_entry(slot))
+        Self::slot_entries(slot).try_for_each(|name| Self::remove(vault, &name))
+    }
+
+    /// The names of the entries that are there of exchanges the open
+    /// conversation doesn't hold: an earlier one's, that couldn't be cleared
+    /// when it ended. With an index that will never read, all of them are.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told.
+    fn left_behind(&self, vault: &SealedVault<'_>) -> Result<Vec<String>, String> {
+        let index = Self::index_unless_lost(vault)?.unwrap_or_default();
+        let held: std::collections::BTreeSet<u64> = (index.next.saturating_sub(index.kept)
+            ..index.next)
+            .map(|number| slot(number, index.slots))
+            .collect();
+        let there: std::collections::BTreeSet<String> =
+            crate::vault_access::stored_names(self.root)
+                .map_err(|_| String::from("the conversation's entries can't be listed"))?
+                .into_iter()
+                .collect();
+        Ok((0..SLOTS)
+            .filter(|slot| !held.contains(slot))
+            .flat_map(Self::slot_entries)
+            .filter(|name| there.contains(name))
+            .collect())
     }
 
     /// Keeps `text` as side `side`: in as many parts as it needs, and
@@ -1594,9 +1623,10 @@ impl<'k> ConversationStore<'k> {
         before: said::Before,
         held: &[String],
     ) -> Result<said::Gone, String> {
+        let stays = before == said::Before::Stays;
+        let ahead = self.said().ahead(said::MAIN, !stays);
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        let stays = before == said::Before::Stays;
         let read = Self::read_index(&vault);
         let unreadable = read.is_err();
         let index = match read {
@@ -1622,7 +1652,8 @@ impl<'k> ConversationStore<'k> {
                 .saturating_add(u64::from(last.kept == 0 && !unreadable)),
             ..Index::default()
         };
-        let mut gone = self.another_said(&vault, said::MAIN, &last, empty.next, before)?;
+        let going = (before, ahead);
+        let mut gone = self.another_said(&vault, said::MAIN, &last, empty.next, going)?;
         // What its runs did goes before it does: a stop between the two
         // gives the new conversation none of it.
         Self::remove_side(&vault, CARRIED)?;

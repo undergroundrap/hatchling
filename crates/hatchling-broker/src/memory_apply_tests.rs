@@ -631,18 +631,21 @@ fn with_no_store_every_write_fails_and_drops_stay_drops() {
 
 #[test]
 fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
-    let unread = |numbers: &[u64], read_to, waiting: &[u64]| {
+    let unread_of = |numbers: &[u64], last: Option<u64>, read_to, waiting: &[u64]| {
         let exchanges: Vec<_> = numbers.iter().map(|n| (*n, ())).collect();
         LoopState {
             read_to,
             waiting: waiting.to_vec(),
             ..LoopState::default()
         }
-        .of(&exchanges)
+        .of(last)
         .unread(exchanges)
         .into_iter()
         .map(|(n, ())| n)
         .collect::<Vec<_>>()
+    };
+    let unread = |numbers: &[u64], read_to, waiting: &[u64]| {
+        unread_of(numbers, numbers.last().copied(), read_to, waiting)
     };
     let none = Vec::<u64>::new();
     assert_eq!(unread(&[3, 4, 5], None, &[]), [3, 4, 5]);
@@ -653,13 +656,19 @@ fn the_loop_reads_only_what_is_new_and_all_when_numbers_start_again() {
     // Those it passed over are still to read (#806).
     assert_eq!(unread(&[3, 4, 5, 6], Some(5), &[2, 4]), [4, 6]);
     assert_eq!(unread(&[3, 4, 5], Some(5), &[3]), [3]);
-    assert_eq!(unread(&[3], Some(5), &[3]), [3], "all that's left");
+    assert_eq!(
+        unread_of(&[3], Some(5), Some(5), &[3]),
+        [3],
+        "all that's left"
+    );
+    assert_eq!(unread_of(&[3, 4], Some(5), Some(5), &[]), none, "deleted");
     let left = LoopState {
         read_to: Some(5),
         waiting: vec![3],
         ..LoopState::default()
     };
-    assert_eq!(left.clone().of(&[(3, ())]), left, "not a cleared store");
+    assert_eq!(left.clone().of(Some(5)), left, "not a cleared store");
+    assert_eq!(left.clone().of(None), left, "nor one with none yet");
 }
 
 /// #806: what a run passed over waits, and a later one that can reads it.

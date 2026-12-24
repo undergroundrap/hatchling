@@ -74,13 +74,13 @@ Until the owner deletes it, up to 32 MiB. Then the oldest go first, and the app 
 | New conversation | They stay, unless the owner chooses beside it to delete what they wrote in this one. That also drops its exchanges waiting for the nightly run. |
 | Backup and restore | They're in the backup, sealed. |
 | `reset conversation`, `agent`, `everything` | All of them go. |
-| Turning it off, or deleting all | All of them go, and every exchange waiting for the nightly run. |
+| Turning it off, or deleting all | All of them go, and every exchange waiting for the nightly run, and what couldn't be cleared of an earlier conversation when it ended. |
 
 **However a message is deleted, its copies go in the same step:** the exchange it was sent in where the nightly run hasn't read it, set aside or in the open conversation, and its words held as somebody else's (the conversation then counts as one that read from outside). A nightly run already reading it comes to nothing and starts again without it: a run that was stopped counts as not having read. When what was deleted can't be told any more (its entry is lost), nothing said by then is read at night. The Memory page's waiting forgets hold no message's words.
 
 **Two limits, said in the app:** a message that says the same in quite different words isn't recognised, and the open conversation still holds it until a new one starts, so a later answer there may repeat it and is read at night.
 
-**Known limits, rare:** when a forget waits for the owner, it names the newest six messages that asked for it, and those go with it; when it names six, they're told that others may still be there. And when somebody goes back to 0.13.0 and starts a new conversation there while the last one held no answer yet, that can't be seen afterwards: what they wrote in the two counts as one conversation, so "delete what I wrote in this one" takes both.
+**Known limits, rare:** when a forget waits for the owner, it names the newest six messages that asked for it, and those go with it; when it names six, they're told that others may still be there. In Chinese, Japanese or Thai, which put no space between words, a whole clause counts as one term: a forget there usually finds no message that says it, and reports none. The owner can delete it on the Memory page. And when somebody goes back to 0.13.0 and starts a new conversation there while the last one held no answer yet, that can't be seen afterwards: what they wrote in the two counts as one conversation, so "delete what I wrote in this one" takes both.
 
 ## Threat model
 

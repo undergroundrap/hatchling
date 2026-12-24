@@ -125,7 +125,7 @@ const TITLE_ID = 'memory-title';
 const forgetId = (id: string): string => `memory-forget-${id}`;
 /** Forgets one memory, once the owner confirms. The keyboard goes on to `next`'s button, or the heading when there's none. */
 function forgetButton(ctx: AppContext, entry: DeepReadonly<MemoryEntry>, next: DeepReadonly<MemoryEntry> | undefined): HTMLElement {
-    const forget = button('Forget', () => ctx.dialogs.confirm(`Forget “${opening(entry.body)}”?`, 'The agent isn’t given it from the next chat on, and your messages that say all of it are deleted too. This can’t be undone.', () => { void forgetting(ctx, ctx.memoryDetails, [entry.id], () => ctx.run({ type: 'memory.delete', id: entry.id })); }, { label: 'Forget', danger: true }), { variant: 'ghost', id: forgetId(entry.id) });
+    const forget = button('Forget', () => ctx.dialogs.confirm(`Forget “${opening(entry.body)}”?`, 'The agent isn’t given it from the next chat on, and your messages that say all of it are deleted for good. This can’t be undone.', () => { void forgetting(ctx, ctx.memoryDetails, [entry.id], () => ctx.run({ type: 'memory.delete', id: entry.id })); }, { label: 'Forget', danger: true }), { variant: 'ghost', id: forgetId(entry.id) });
     forget.setAttribute('data-focus-next', next ? `${forgetId(next.id)} ${TITLE_ID}` : TITLE_ID);
     forget.setAttribute('aria-label', `Forget: ${revealedText(entry.title)}`);
     return forget;

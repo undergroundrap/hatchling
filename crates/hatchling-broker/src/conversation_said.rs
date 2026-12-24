@@ -224,6 +224,37 @@ struct Found {
     unread: bool,
 }
 
+/// What was looked at before the store is locked to count conversations, or
+/// to delete what was written in one.
+#[derive(Default)]
+pub(super) struct Ahead {
+    /// The conversation open, when that's noted.
+    of: Option<u64>,
+    /// The last one a message looked at was sent in.
+    last: Option<u64>,
+    /// The messages of the one open, and how far it looked.
+    found: Found,
+}
+
+impl Ahead {
+    /// The messages it looked at that go with conversation `ended`: as if
+    /// it had looked at none, when it can't tell which those are.
+    fn found_of(self, ended: u64) -> Found {
+        // One past each it looked at has no message among them.
+        let past = self.last.is_none_or(|last| last < ended);
+        if self.of == Some(ended) {
+            self.found
+        } else if past {
+            Found {
+                go: Vec::new(),
+                ..self.found
+            }
+        } else {
+            Found::default()
+        }
+    }
+}
+
 /// The owner's own messages, in the conversation's sealed store.
 #[derive(Debug)]
 pub struct Said<'k>(ConversationStore<'k>);
@@ -255,6 +286,7 @@ impl<'k> Said<'k> {
         may: impl FnOnce() -> bool,
         ago: impl FnOnce() -> u64,
     ) -> Result<Option<u64>, String> {
+        let ahead = self.ahead(new.chat, false);
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         if !may() {
             return Ok(None);
@@ -266,7 +298,7 @@ impl<'k> Said<'k> {
         let noted = self.0.open_beside(&vault, &index)?;
         let mut open = noted.unwrap_or_else(|| Open::of(&index));
         let counted = open.talk;
-        let talk = counted.unwrap_or_else(|| Self::first_talk(&vault, &pages, new.chat));
+        let talk = counted.unwrap_or_else(|| Self::first_talk(&vault, &pages, new.chat, &ahead));
         let conversation = talk.number.saturating_sub(ago());
         if talk.gone.is_some_and(|gone| conversation <= gone) {
             return Ok(None);
@@ -513,6 +545,39 @@ impl<'k> Said<'k> {
         Ok(found)
     }
 
+    /// What keeping a message of `chat`, or a new conversation in it, has to
+    /// look through every message for, looked at before the store is locked:
+    /// 32 MiB of them would keep the chat waiting. That's which conversation
+    /// is open, when it isn't noted, and what was written in it, when that
+    /// `goes`. What came meanwhile is looked at once it's locked, and all of
+    /// it when this couldn't.
+    pub(super) fn ahead(&self, chat: &str, goes: bool) -> Ahead {
+        let Ok(vault) = self.0.vault() else {
+            return Ahead::default();
+        };
+        let noted = {
+            let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+            ConversationStore::index_or_new(&vault)
+                .and_then(|index| self.0.open_beside(&vault, &index))
+        };
+        let Ok(noted) = noted else {
+            return Ahead::default();
+        };
+        let of = noted.and_then(|open| open.talk).map(|talk| talk.number);
+        if of.is_some() && !goes {
+            return Ahead::default();
+        }
+        let mut last = None;
+        let found = self.look(&vault, &mut |message| {
+            if message.chat != chat {
+                return false;
+            }
+            last = last.max(Some(message.conversation));
+            of == Some(message.conversation)
+        });
+        found.map_or_else(|_| Ahead::default(), |found| Ahead { of, last, found })
+    }
+
     /// Deletes every message of the chat `chat`: what deleting a chat does
     /// with what the owner wrote in it. Called once its last run has ended,
     /// since a run may still be given one until then.
@@ -524,33 +589,62 @@ impl<'k> Said<'k> {
         self.forget(|message| message.chat == chat)
     }
 
+    /// Whether words of an earlier conversation are still in the store,
+    /// which couldn't be cleared as it ended: [`Said::clear`] takes them
+    /// with it. So too when it can't be told.
+    #[must_use]
+    pub fn leaves_some(&self) -> bool {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = self.0.vault().and_then(|vault| self.0.left_behind(&vault));
+        left.map_or_else(
+            |error| {
+                tracing::warn!(%error, "whether words of an earlier conversation are still there can't be told");
+                true
+            },
+            |left| !left.is_empty(),
+        )
+    }
+
     /// Deletes them all, read or not, with every exchange the memory loop
-    /// hasn't read, and every word held.
+    /// hasn't read, every word held, and what couldn't be cleared of an
+    /// earlier conversation as it ended.
     ///
     /// # Errors
     ///
     /// Why it couldn't be done: some may have gone.
     pub fn clear(&self) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let pages = self.pages()?;
         let vault = self.0.vault()?;
-        ConversationStore::forget_aside_from(&vault, MAIN, Some(0), 0)?;
-        self.0.forget_exchanges(&vault, &|_| true)?;
-        ConversationStore::forget_held(&vault, MAIN, &|_| true)?;
-        let mut list = self.list_or_new(&vault, &pages)?;
+        // What won't go doesn't keep the messages here.
+        let left = self.0.left_behind(&vault).and_then(|names| {
+            let gone = |name: &String| ConversationStore::remove(&vault, name);
+            names.iter().map(gone).fold(Ok(()), Result::and)
+        });
+        self.clear_messages(&vault)?;
+        left
+    }
+
+    /// [`Said::clear`], but for what an earlier conversation left, the store
+    /// locked.
+    fn clear_messages(&self, vault: &SealedVault<'_>) -> Result<(), String> {
+        let pages = self.pages()?;
+        ConversationStore::forget_aside_from(vault, MAIN, Some(0), 0)?;
+        self.0.forget_exchanges(vault, &|_| true)?;
+        ConversationStore::forget_held(vault, MAIN, &|_| true)?;
+        let mut list = self.list_or_new(vault, &pages)?;
         if pages.is_empty() && !list.full {
             return Ok(());
         }
         // Numbers go on from where they were, and that's kept before a page
         // goes: a message asked for by its number is never another.
         list.next = Self::after(&pages, &list);
-        Self::write_list(&vault, &list)?;
+        Self::write_list(vault, &list)?;
         for page in pages {
-            ConversationStore::remove(&vault, &page_name(page))?;
+            ConversationStore::remove(vault, &page_name(page))?;
         }
         if list.full {
             list.full = false;
-            Self::write_list(&vault, &list)?;
+            Self::write_list(vault, &list)?;
         }
         Ok(())
     }
@@ -627,15 +721,18 @@ impl<'k> Said<'k> {
 
     /// Which conversation of `chat` the one open is, when that was never
     /// noted, or is lost: past each a message is kept of, and none is kept
-    /// late for those. Where it began isn't known.
-    fn first_talk(vault: &SealedVault<'_>, pages: &[u64], chat: &str) -> Talk {
+    /// late for those. Where it began isn't known. The messages `ahead`
+    /// looked at aren't read again.
+    fn first_talk(vault: &SealedVault<'_>, pages: &[u64], chat: &str, ahead: &Ahead) -> Talk {
         let last = pages
             .iter()
+            .filter(|page| **page >= ahead.found.next / NUMBERS)
             .filter_map(|page| Self::page(vault, *page).ok())
             .flat_map(|page| page.said)
             .filter(|message| message.chat == chat)
             .map(|message| message.conversation)
-            .max();
+            .max()
+            .max(ahead.last);
         Talk {
             number: last.map_or(0, |last| last.saturating_add(1)),
             from: None,
@@ -704,6 +801,15 @@ pub enum Before {
 }
 
 impl ConversationStore<'_> {
+    /// The owner's own messages, in this store.
+    pub(super) const fn said(&self) -> Said<'_> {
+        Said(ConversationStore {
+            root: self.root,
+            keys: self.keys,
+            aside: self.aside,
+        })
+    }
+
     /// The conversation of `chat` that `last` is the index of ends, its store
     /// locked: notes which one the next is, whose first exchange is numbered
     /// `next`, before the index that starts it ([`super::open`]). Counted
@@ -711,7 +817,8 @@ impl ConversationStore<'_> {
     /// is of that one, not of all before it.
     ///
     /// With [`Before::Goes`], the messages of the one that ends are deleted,
-    /// with what's set aside of it for the memory loop.
+    /// with what's set aside of it for the memory loop. `ahead` is what was
+    /// looked at of them before the store was locked ([`Said::ahead`]).
     ///
     /// # Errors
     ///
@@ -724,25 +831,21 @@ impl ConversationStore<'_> {
         chat: &str,
         last: &Index,
         next: u64,
-        before: Before,
+        (before, ahead): (Before, Ahead),
     ) -> Result<Gone, String> {
-        let said = Said(Self {
-            root: self.root,
-            keys: self.keys,
-            aside: self.aside,
-        });
+        let said = self.said();
         let open = self.open_beside(vault, last)?;
         let counted = open.and_then(|open| open.talk);
         let mut talk = match counted {
             Some(talk) => talk,
-            None => Said::first_talk(vault, &said.pages()?, chat),
+            None => Said::first_talk(vault, &said.pages()?, chat, &ahead),
         };
         let mut gone = Gone::default();
         if before == Before::Goes {
             let ended = talk.number;
             let mut of_it =
                 |message: &Message| message.chat == chat && message.conversation == ended;
-            gone = said.forget_found(vault, Found::default(), &mut of_it, &|_| false)?;
+            gone = said.forget_found(vault, ahead.found_of(ended), &mut of_it, &|_| false)?;
             let first = last.next.saturating_sub(last.kept);
             let left = Self::forget_aside_from(vault, chat, talk.from, first)?;
             // Those kept of the one before may be of it too, then.

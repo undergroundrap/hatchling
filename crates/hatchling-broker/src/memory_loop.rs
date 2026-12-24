@@ -414,7 +414,8 @@ pub(crate) fn mentions_all(said: &str, words: &str) -> bool {
 
 /// What each term of `words` begins with, however it ends: a text without
 /// it says that term nowhere. Empty, as in every text, for a number, which
-/// a word may say as well.
+/// a word may say as well. None for what an apostrophe leaves, which
+/// [`has_all`] doesn't look for either: "I got a cat" says "I've got a cat".
 pub(crate) fn begins_of(words: &str) -> Vec<String> {
     let begins = |term: &String| {
         if number(term).is_some() {
@@ -422,7 +423,11 @@ pub(crate) fn begins_of(words: &str) -> Vec<String> {
         }
         crate::said_rank::without_ending(term).to_owned()
     };
-    terms(words).iter().map(begins).collect()
+    terms(words)
+        .iter()
+        .filter(|term| !LEFT_BY_APOSTROPHES.contains(&term.as_str()))
+        .map(begins)
+        .collect()
 }
 
 /// A memory of fewer terms than this is said only by a passage that says

@@ -563,7 +563,7 @@ test('forgetting a memory says beforehand that the messages that say all of it g
     const questions = [];
     made.ctx.dialogs.confirm = (title, body) => questions.push(body);
     buttonNamed(made.root, 'Forget').fire('click');
-    assert.deepEqual(questions, ['The agent isn’t given it from the next chat on, and your messages that say all of it are deleted too. This can’t be undone.']);
+    assert.deepEqual(questions, ['The agent isn’t given it from the next chat on, and your messages that say all of it are deleted for good. This can’t be undone.']);
     const candidates = [{ words: 'Sam is vegetarian.', why: 'Not used.', outcome: '' }];
     const review = { current: () => ({ kind: 'read', entries: [{ id: 'z', kind: 'Memory', state: 'waiting', change: 'Tidy', why: '', date: '', fields: [], candidates }] }), decide: () => Promise.resolve({ ok: true, message: '' }), tidy: () => Promise.resolve({ ok: true, message: '' }), opened() { } };
     const tidy = page({ review });

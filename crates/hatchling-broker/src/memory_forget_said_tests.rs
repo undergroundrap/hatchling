@@ -615,6 +615,53 @@ fn an_approved_deletion_that_cant_be_made_says_so() {
     assert!(told.starts_with("Approved, but that message couldn't be read"));
 }
 
+/// One they approve that can't be read isn't said to be gone either when
+/// the one that asked for it went; and one that went is, whatever else
+/// can't be read.
+#[test]
+fn only_a_message_that_went_is_said_to_be_gone() {
+    for lost in ["said-0", "said-1"] {
+        let owner = Owner::new(&format!("mf-half-unread-{lost}"));
+        remembers(&owner, "The owner likes tea.");
+        owner.sends("a", SAID);
+        // Two pages full, so those that ask are in another.
+        let mut message = owner.kept().pop().unwrap();
+        for (page, text) in [(0, SAID), (1, "The dentist is on Friday.")] {
+            message.id = page * 1024;
+            message.text = String::from(text);
+            let whole = serde_json::json!({"next": 1024, "said": [message]});
+            owner.plants(&format!("said-{page}"), whole.to_string().as_bytes());
+        }
+        owner.new_conversation();
+        let cell = owner.sends("c", ASK);
+        crate::conversation_taint::unheld(&cell);
+        finds(&owner, &cell, "B14 level");
+        assert_eq!(
+            forgets(&owner, &cell, ASK, "said/0"),
+            MemoryResult::Proposed
+        );
+        owner.plants(lost, b"{");
+        let items = waiting(&owner);
+        decides(&owner, items.first().unwrap(), true);
+        let told = owner.told().pop().unwrap();
+        let store = crate::conversation_store::said::Said::of(&owner.config, &owner.key).unwrap();
+        let left: Vec<u64> = store
+            .read()
+            .unwrap()
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect();
+        if lost == "said-0" {
+            assert!(told.starts_with("Approved, but that message couldn't be read"));
+            assert_eq!(left, [1024]);
+        } else {
+            assert!(told.starts_with("Deleted the message you wrote, for good"));
+            assert!(left.is_empty());
+        }
+    }
+}
+
 /// A long message is shown on the Review page by its start, within what
 /// the page takes, at whole characters.
 #[test]

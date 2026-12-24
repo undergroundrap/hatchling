@@ -919,20 +919,25 @@ fn reviewed_message(
     number: u64,
     asking: &[u64],
 ) -> String {
-    let store = crate::conversation_store::said::Said::of(config, key);
-    let gone = store
+    let gone = crate::conversation_store::said::Said::of(config, key)
         .ok_or_else(|| String::from("there's no place they're kept"))
         .and_then(|store| {
-            store.forget(|message| message.id == number || asking.contains(&message.id))
+            let goes = |message: &crate::conversation_store::said::Message| {
+                message.id == number || asking.contains(&message.id)
+            };
+            let gone = store.forget(goes)?;
+            // Those that asked may have gone without it.
+            let still = gone.unread && !store.get(&[number]).is_ok_and(|left| left.is_empty());
+            Ok((gone, still))
         });
     match gone {
-        Ok(gone) if gone.messages == 0 && gone.unread => {
+        Ok((_, true)) => {
             tracing::error!("a message of the owner's to delete couldn't be read");
             String::from(
                 "Approved, but that message couldn't be read, so it may still be there. Deleting them all on your Memory page removes it.",
             )
         }
-        Ok(gone) => deleted("", gone),
+        Ok((gone, false)) => deleted("", gone),
         Err(error) => {
             tracing::error!(%error, "a message of the owner's wasn't deleted");
             String::from("Approved, but that message wasn't deleted. The broker's log says why.")

@@ -313,7 +313,7 @@ class SaidTests(unittest.TestCase):
     def test_194_a_memory_forgotten_says_what_went_with_it_and_shows_what_stayed(self):
         self.open()
         self.page.locator('[id="memory-forget-user/a"]').click()
-        expect(self.dialog()).to_contain_text('your messages that say all of it are deleted too')
+        expect(self.dialog()).to_contain_text('your messages that say all of it are deleted for good')
         self.confirm('Forget')
         expect(self.page.locator('.toast')).to_contain_text('One message of yours went too, for good. One other mentions it or a part of it and is still kept')
         stayed = self.page.locator('.said-alike')

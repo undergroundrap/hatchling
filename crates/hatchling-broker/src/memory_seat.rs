@@ -78,6 +78,10 @@ pub enum NothingCame {
     /// The owner deleted what they said in one of the exchanges it was
     /// given, while it read them (WO-081): the rest is read again, without.
     Deleted,
+    /// Whether they did can't be told: the store can't be read. A failure,
+    /// as any is: one that lasts would have it read, and paid for, again at
+    /// once each time.
+    Untold,
 }
 
 impl NothingCame {
@@ -88,6 +92,18 @@ impl NothingCame {
     #[must_use]
     pub const fn the_windows(self) -> bool {
         matches!(self, Self::Refused(_) | Self::RefusedTwice(_))
+    }
+
+    /// How a run ends for it: one whose words the owner deleted as if it
+    /// hadn't started, so it runs again at once with what's left, and any
+    /// other as a failure, which waits for its time.
+    #[must_use]
+    pub const fn ends(self) -> Outcome {
+        if matches!(self, Self::Deleted) {
+            Outcome::Stopped
+        } else {
+            Outcome::Failed
+        }
     }
 }
 
@@ -103,6 +119,9 @@ impl std::fmt::Display for NothingCame {
             }
             Self::Unfinished => f.write_str("it never handed anything back"),
             Self::Deleted => f.write_str("the owner deleted some of what it was given"),
+            Self::Untold => {
+                f.write_str("whether the owner deleted any of what it was given can't be read")
+            }
         }
     }
 }
@@ -196,11 +215,11 @@ fn reads(
     model: &crate::model_choice::Server,
 ) -> Result<(LoopState, Reads), String> {
     let memories = crate::memory_keep::recalled(config, unix_now())?;
-    let exchanges = match crate::conversation_store::ConversationStore::of(config, key) {
-        Some(store) => store.for_loop()?,
-        None => Vec::new(),
+    let (exchanges, last) = match crate::conversation_store::ConversationStore::of(config, key) {
+        Some(store) => (store.for_loop()?, store.last_number()?),
+        None => (Vec::new(), None),
     };
-    let state = state.of(&exchanges);
+    let state = state.of(last);
     let reader = crate::background_reads::Reader::at(&config.scheduler, model.endpoint.as_deref());
     let (readable, waiting): (Vec<_>, Vec<_>) = state
         .unread(exchanges)
@@ -388,11 +407,13 @@ impl MemoryRun<'_, '_> {
             .filter(|(_, read)| *read)
             .map(|(at, _)| *at)
             .collect();
-        if store
-            .as_ref()
-            .is_some_and(|store| !store.loop_still_has(&read).unwrap_or_default())
-        {
-            return Err(NothingCame::Deleted);
+        match store.as_ref().map(|store| store.loop_still_has(&read)) {
+            Some(Ok(false)) => return Err(NothingCame::Deleted),
+            Some(Err(reason)) => {
+                tracing::warn!(%reason, "what the owner deleted can't be told");
+                return Err(NothingCame::Untold);
+            }
+            Some(Ok(true)) | None => {}
         }
         // The skill descriptions held (WO-069): unreadable, every keep
         // waits, as from a conversation that read from outside.
@@ -546,13 +567,7 @@ impl background::Run for MemoryRun<'_, '_> {
                     if reason.the_windows() {
                         self.refused_for_window();
                     }
-                    // Not a failure: it's as if it hadn't started, so it runs
-                    // again, with what's left.
-                    if reason == NothingCame::Deleted {
-                        Outcome::Stopped
-                    } else {
-                        Outcome::Failed
-                    }
+                    reason.ends()
                 }
             },
         ))

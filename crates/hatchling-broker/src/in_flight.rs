@@ -143,6 +143,18 @@ impl Note {
         }
     }
 
+    /// Whether the run may have been given more of the owner's words than
+    /// this says: its message isn't noted yet, one was cut to fit, or some
+    /// are only counted.
+    #[must_use]
+    pub fn may_say_more(&self) -> bool {
+        self.unplaced
+            || self.ungiven > 0
+            || std::iter::once(&self.said)
+                .chain(&self.given)
+                .any(|said| said.ends_with(CUT_SHORT))
+    }
+
     /// Keeps `messages`, the owner's further messages the run was given,
     /// within what [`MAX_SAID_BYTES`] leaves: one past it is cut, and
     /// those after it are counted.

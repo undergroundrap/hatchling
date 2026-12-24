@@ -124,7 +124,9 @@ fn list(
         next,
         since: since.filter(|_| first),
         full: first && store.full()?,
-        unread: read.unread,
+        // What an earlier conversation left can't be listed either, and
+        // deleting them all takes it too.
+        unread: read.unread || (first && store.leaves_some()),
     })
 }
 

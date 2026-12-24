@@ -358,7 +358,7 @@ test('a save says what it would do, is confirmed, forgetting on its own, and the
     assert.deepEqual(saved, [[EDITED, 'v1', false], [EDITED, 'v1', true]]);
     assert.deepEqual(confirms, [
         ['Save your memory?', 'Keep 1, change 1, forget 1. Hatchling makes every change at once, or none.', 'Save', false],
-        ['Forget 1 memory?', 'The agent won’t be given it any more, and Hatchling won’t ask to keep the same words again. Your messages that say all of it are deleted too. This can’t be undone.', 'Forget 1 memory', true],
+        ['Forget 1 memory?', 'The agent won’t be given it any more, and Hatchling won’t ask to keep the same words again. Your messages that say all of it are deleted for good. This can’t be undone.', 'Forget 1 memory', true],
     ]);
     assert.deepEqual(toasts, [['Saved: keep 1, change 1, forget 1. One message of yours went too, for good.', undefined]]);
     assert.equal(area(), undefined, 'saved, it reads again');

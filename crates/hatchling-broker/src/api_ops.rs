@@ -1354,7 +1354,7 @@ pub const NEW_CONVERSATION_FORGOTTEN: &str =
 
 /// What comes after [`NEW_CONVERSATION_FORGOTTEN`] when that isn't sure of
 /// all of it.
-pub const MESSAGES_UNREAD: &str = "Some of your earlier messages can't be read, so one of it may still be there: delete them all on your Memory page to be sure.";
+pub const MESSAGES_UNREAD: &str = "Some of your earlier messages couldn't be read or deleted, so one of it may still be there: delete them all on your Memory page to be sure.";
 
 /// What comes after it when where the last conversation began isn't known,
 /// and what's kept of an earlier one may be of it.

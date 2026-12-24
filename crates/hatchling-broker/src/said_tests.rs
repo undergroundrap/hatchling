@@ -523,6 +523,7 @@ fn looking_for_how_a_term_begins_misses_nothing() {
         "They have three invoices from Ines.",
         "Their code is 3.",
         "They like the ΟΔΟΣ café.",
+        "I've got a cat named Tom.",
         "It is.",
     ];
     let texts = [
@@ -534,6 +535,8 @@ fn looking_for_how_a_term_begins_misses_nothing() {
         "My code is three.",
         "I like the ΟΔΟΣ'Α CAFÉ.",
         "Οδος café, I like it.",
+        "I got a cat named Tom.",
+        "I've had enough of it.",
         "It is what it is.",
         "",
     ];
@@ -552,6 +555,10 @@ fn looking_for_how_a_term_begins_misses_nothing() {
         }
     }
     assert!(found > 12, "{found}");
+    // What an apostrophe leaves is no word they share.
+    let looked = Looked::of("I've smoked.");
+    let other = folded("I've had enough of it.");
+    assert!(!looked.near("I've had enough of it.", &other));
 }
 
 /// The choice is made for the owner only where they made none: one they
