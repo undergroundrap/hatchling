@@ -11,7 +11,8 @@
 //!   isn't claimed. One claimed as something else took the computer asks
 //!   again for [`WAIT`].
 //! - **A pause ends it,** as it does any run without its owner: its caller
-//!   hangs up and its job is stopped.
+//!   hangs up and its job is stopped. One that was over by then is told as it
+//!   ended, and one that only waited is told as never started.
 //! - **So does its removal,** and nothing is said of it. What it's to run is
 //!   read again before each try, and the store ends the run of a schedule
 //!   that goes, so there's no moment in which a removed script starts.
@@ -35,6 +36,7 @@ use hatchling_channel::LocalHub;
 use hatchling_core::room::{Captured, Ended, JobId};
 use hatchling_core::subagent::{ActivityEvent, SubagentEvent};
 use hatchling_core::{ScriptEnd, ScriptRan};
+use hatchling_scheduler::dispatcher::{LOST_SCRIPT, PAUSED_BEFORE_START};
 use hatchling_scheduler::{
     Ending, FileNow, Launcher, Run, RunRequest, SCRIPT_FAILURES, ScheduledScript, Timestamp,
 };
@@ -42,8 +44,9 @@ use hatchling_vault::OpensStores;
 
 use crate::held_check::HeldHit;
 use crate::room_job::{End, RoomJobAnswer, RoomJobState, RoomJobStopped, Stream};
-use crate::room_session::{IN_USE, NO_COPY_FULL};
+use crate::room_session::{IN_USE, NO_COPY_FULL, NO_JOB};
 use crate::run_launcher::Pausable;
+use crate::schedule_ops::RAN_ONCE;
 use crate::schedule_ops::script::{Found, KeptScript, Next};
 use crate::{Config, SealedScheduleStore};
 
@@ -69,11 +72,8 @@ const LOOK: Duration = Duration::from_millis(100);
 /// a job's name is at most 64 bytes long.
 const JOB_NAME: usize = 39;
 
-/// Why a schedule whose record lost its script didn't run, and is gone.
-const LOST: &str = "It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.";
-
-/// Why a run ended that the owner's pause stopped.
-const PAUSED: &str = "the owner paused Hatchling while the script ran, or before it could";
+/// Why a run ended that the owner's pause cut off.
+const PAUSED: &str = "the owner paused Hatchling while the script ran";
 
 /// Why a run ended whose thread went without a word.
 const UNHEARD: &str = "the script's run ended, and it isn't known how";
@@ -182,7 +182,7 @@ impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
                     if let Err(error) = store.end_lost(&request.schedule_id) {
                         tracing::error!(schedule = %request.schedule_id, %error, "a schedule that lost its script couldn't be taken off the clock");
                     }
-                    return Err(String::from(LOST));
+                    return Err(String::from(LOST_SCRIPT));
                 }
                 Err(error) => return Err(format!("the schedule store can't be read: {error}")),
             }
@@ -337,12 +337,20 @@ const FULL: &str = "The disk of the agent's computer is full, so nothing was run
 const NO_ROOM: &str = "The agent's computer couldn't start it, so nothing was run. `sudo hatchling-broker doctor` checks the install.";
 /// Something else had the computer.
 const TAKEN: &str = "Something else had the agent's computer for an hour, so nothing was run.";
-/// What's said, after all else, of a script that was to run once, and failed
-/// or didn't start: its schedule goes with that run.
-const ONCE: &str = "\n\nIt was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again.";
 /// The computer stopped.
 const STOPPED: &str =
     "The agent's computer stopped before it was over. What it had done by then may be half done.";
+
+/// What came of asking for the computer once.
+enum Asked {
+    /// It's over, however it ended, or it can't be started.
+    Came(Came),
+    /// Nothing: something else has the computer, or its owner ended it
+    /// before it started.
+    NotStarted,
+    /// Its owner ended it while it ran.
+    CutOff,
+}
 
 /// What there is to run, as the store has it now.
 enum Copy {
@@ -374,21 +382,6 @@ impl Turn<'_> {
                 Copy::Unfit(UNREAD)
             }
         }
-    }
-
-    /// Whether its owner ended it: `Ok(true)` when its schedule is gone.
-    ///
-    /// # Errors
-    ///
-    /// That they paused.
-    fn ended(&self) -> Result<bool, String> {
-        if self.hit.stopped() {
-            return Ok(true);
-        }
-        if self.hit.over() {
-            return Err(String::from(PAUSED));
-        }
-        Ok(false)
     }
 
     /// Runs the script, keeps how it went, and says what the owner is told:
@@ -425,12 +418,16 @@ impl Turn<'_> {
     ///
     /// # Errors
     ///
-    /// That the owner paused first, or while it ran.
+    /// That the owner paused first ([`PAUSED_BEFORE_START`]), or cut it off
+    /// ([`PAUSED`]). One that was over by then is told as it ended.
     fn run(&self) -> Result<Option<Came>, String> {
         let from = Instant::now();
         while from.elapsed() < WAIT {
-            if self.ended()? {
+            if self.hit.stopped() {
                 return Ok(None);
+            }
+            if self.hit.over() {
+                return Err(String::from(PAUSED_BEFORE_START));
             }
             let bytes = match self.copy() {
                 Copy::Whole(bytes) => bytes,
@@ -441,12 +438,14 @@ impl Turn<'_> {
                 return Ok(Some(Came::nowhere(ScriptEnd::NotStarted, NO_ROOM)));
             };
             if !answering(self.hub) {
-                let came = self.once(rooms, &bytes);
-                if self.ended()? {
+                let asked = self.once(rooms, &bytes);
+                if self.hit.stopped() {
                     return Ok(None);
                 }
-                if came.is_some() {
-                    return Ok(came);
+                match asked {
+                    Asked::Came(came) => return Ok(Some(came)),
+                    Asked::CutOff => return Err(String::from(PAUSED)),
+                    Asked::NotStarted => {}
                 }
             }
             self.rest();
@@ -463,9 +462,8 @@ impl Turn<'_> {
         }
     }
 
-    /// Asks for the computer once: `None` when it's in use. Whether its owner
-    /// ended it meanwhile is for the caller to look at.
-    fn once(&self, rooms: &dyn Alone, bytes: &[u8]) -> Option<Came> {
+    /// Asks for the computer once.
+    fn once(&self, rooms: &dyn Alone, bytes: &[u8]) -> Asked {
         let unnamed = Came::nowhere(ScriptEnd::NotStarted, NO_ROOM);
         // A name of its own: one that was asked for is never asked for again.
         let Some(job) = crate::approval::random_hex("script-")
@@ -473,13 +471,13 @@ impl Turn<'_> {
             .and_then(|name| name.get(..JOB_NAME)?.parse::<JobId>().ok())
         else {
             tracing::error!("no name for a script's job");
-            return Some(unnamed);
+            return Asked::Came(unnamed);
         };
         let (caller, watched) = match UnixStream::pair() {
             Ok(pair) => pair,
             Err(error) => {
                 tracing::error!(%error, "no connection for a script's job");
-                return Some(unnamed);
+                return Asked::Came(unnamed);
             }
         };
         let over = AtomicBool::new(false);
@@ -489,9 +487,21 @@ impl Turn<'_> {
             over.store(true, Ordering::Release);
             answer
         });
+        // Looked at before its output is fetched: a pause that comes later
+        // had no part in how it ended.
+        let ended = self.hit.over();
         match answer {
-            Ok(answer) => Some(self.came(rooms, &job, &answer.job.state)),
-            Err(reason) if reason == IN_USE || self.hit.over() => None,
+            Ok(answer) => {
+                let came = self.came(rooms, &job, &answer.job.state);
+                let by_them = matches!(came.end, ScriptEnd::Signaled { .. } | ScriptEnd::Lost);
+                if ended && by_them {
+                    Asked::CutOff
+                } else {
+                    Asked::Came(came)
+                }
+            }
+            Err(reason) if reason == IN_USE => Asked::NotStarted,
+            Err(_) if ended => Self::cut_off(rooms, &job),
             Err(reason) => {
                 tracing::error!(schedule = %self.request.schedule_id, %reason, "an approved script wasn't started");
                 let why = if reason == NO_COPY_FULL {
@@ -499,8 +509,18 @@ impl Turn<'_> {
                 } else {
                     NO_ROOM
                 };
-                Some(Came::nowhere(ScriptEnd::NotStarted, why))
+                Asked::Came(Came::nowhere(ScriptEnd::NotStarted, why))
             }
+        }
+    }
+
+    /// What became of `job`, whose caller hung up on it as its owner ended
+    /// it: it never started only if the computer knows of no such job. One
+    /// that started all the same as its caller went is stopped by the asking.
+    fn cut_off(rooms: &dyn Alone, job: &JobId) -> Asked {
+        match rooms.stop(job) {
+            Err(reason) if reason == NO_JOB => Asked::NotStarted,
+            Ok(_) | Err(_) => Asked::CutOff,
         }
     }
 
@@ -674,7 +694,9 @@ impl Turn<'_> {
                     "\n\nThat's {SCRIPT_FAILURES} failures in a row, so it's stopped. “Run again” in Schedules starts it."
                 );
             }
-            Next::Over if came.end != ScriptEnd::Done => said.push_str(ONCE),
+            Next::Over if came.end != ScriptEnd::Done => {
+                let _ = write!(said, "\n\n{RAN_ONCE}");
+            }
             Next::Over | Next::GoesOn | Next::Removed => {}
         }
         said

@@ -427,7 +427,8 @@ fn put_approved_as(volume: BorrowedFd<'_>, script: &[u8], trusted: u32) -> Resul
     replace(&skills, APPROVED, None, &[file])
 }
 
-/// Takes the copy [`put_approved`] made out of the Room, if it is there.
+/// Takes the copy [`put_approved`] made out of the Room, if it is there, and
+/// what a put that didn't finish left of one.
 ///
 /// The caller holds the room disk's turn, as for [`put`].
 ///
@@ -444,6 +445,8 @@ pub fn remove_approved(volume: BorrowedFd<'_>) -> Result<(), Error> {
 fn remove_approved_as(volume: BorrowedFd<'_>, trusted: u32) -> Result<(), Error> {
     let skills = skills_dir(volume, trusted)?;
     remove_tree(&skills, APPROVED, 0)?;
+    // A kill in the middle of a put leaves it under another name.
+    tidy(&skills)?;
     rustix::fs::fsync(&skills).map_err(failed("sync the room skills"))
 }
 

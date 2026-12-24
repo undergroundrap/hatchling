@@ -497,9 +497,15 @@ and no model is asked, before or after.
   a copy is refused that has a control character (a carriage return too),
   an invisible one or one that turns the reading direction, a first or
   second line that names an encoding other than `utf-8`, another form of a
-  plain letter that Python takes for that letter, or a word that mixes
-  alphabets. A whole word of look-alike letters is allowed, and the card
-  names its line. That copy is shown, hashed, sealed with the schedule on
+  plain letter that Python takes for that letter, or a word that has both
+  plain letters and one that may be taken for a plain letter. Those are all
+  letters but ASCII's, the accented ones of U+00C0–U+017E (less U+0131),
+  and Chinese, Japanese and Korean. A whole word of them is allowed: the
+  card names its line, and the app boxes each one, in words for a screen
+  reader too. The app lays every line out strictly left to right, so
+  letters of a right-to-left alphabet can't change places on the screen. A
+  path with a `.`, `..` or empty step is refused, so that a file has one
+  path. That copy is shown, hashed, sealed with the schedule on
   a yes, and run. Its record is read and its hash checked right before
   every try, and the spawner holds it to the card's rule once more: one
   that's missing, changed, removed or another schedule's starts nothing.
@@ -523,14 +529,15 @@ and no model is asked, before or after.
   Room mounts read-only, under `.approved`, a name no skill can have, and
   makes the command itself. The broker names neither. It takes the copy out
   when the Room is down, or, if it was killed before it could, before the
-  next Room starts. Python runs it in isolated mode, so neither the
+  next Room starts, with whatever a write that was cut off left of one. Python runs it in isolated mode, so neither the
   workspace nor the script's own folder is searched for modules.
 - **What it printed** goes through the output gate and into the owner's
   chat, at most 8 KiB, as plain text under a line of the broker's. No
   model is given it: it isn't in the conversation later runs are given.
 - **Three failures in a row stop it** until the owner runs it again. A
-  pause ends one that's running, and a stop half way holds its schedule,
-  as any run whose end isn't known.
+  pause ends one that's running: one that had ended by itself by then is
+  told as it ended, and one that only waited as not started. A stop half
+  way holds its schedule, as any run whose end isn't known.
 
 What this doesn't stop: the script reads the workspace as it is that day,
 and the agent can change those files. A script that runs code it finds

@@ -299,6 +299,11 @@ export function jobOf(summary: ScheduleSummary): ScheduledJob {
         nextRun: summary.held ? 'Held' : summary.script?.stopped === true ? 'Stopped' : localTime(summary.next_due),
     };
 }
+/** Why a run didn't start, where that's no fault of the install, by the broker's own words for it. Any other of its reasons isn't shown: it may have an error's words in it. */
+const NOT_STARTED: ReadonlyMap<string, string> = new Map([
+    ['Hatchling was paused before this run started.', 'It didn’t start: Hatchling was paused.'],
+    ["It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.", 'It ran a script, and an older Hatchling lost which. So it’s off your schedule: to have it run again, ask the agent to put the script on the schedule.'],
+]);
 /** What a kept result's reason means, in words; the record's own words otherwise. */
 function parkedDetail(parked: ParkedSummary): {
     detail: string;
@@ -307,7 +312,7 @@ function parkedDetail(parked: ParkedSummary): {
     if (parked.reason === 'the run failed')
         return { detail: 'It didn’t finish. The chat said why when it happened.', result: null };
     if (parked.reason === 'the run did not start')
-        return { detail: 'It didn’t start. `hatchling-broker doctor`, run as root, checks the install.', result: null };
+        return { detail: NOT_STARTED.get(parked.text) ?? 'It didn’t start. `hatchling-broker doctor`, run as root, checks the install.', result: null };
     if (parked.reason.startsWith('delivery failed'))
         return { detail: 'Its result couldn’t be delivered when it finished. Here it is.', result: parked.text };
     // Anything else was kept with what the run answered: it's the owner's to read.
@@ -489,7 +494,7 @@ export class LiveSchedules implements AttentionPort {
         const held = this.#summaries.flatMap(summary => summary.held
             ? [{ id: `held:${summary.id}`, title: jobOf(summary).title, detail: `${heldDetail(summary.held)}${takenOut(summary)}`, when: localTime(summary.held.due), result: null, actions: ['retry', 'resolve'] } satisfies AttentionItem]
             : summary.script?.stopped === true
-                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `${stoppedDetail(summary.script.failures ?? 0)} Run again runs it now, and then at its times.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
+                ? [{ id: `stopped:${summary.id}`, title: jobOf(summary).title, detail: `${stoppedDetail(summary.script.failures ?? 0)} Run again runs it now${summary.when.every === 'once' ? '' : ', and then at its times'}.`, when: '', result: null, actions: ['retry'] } satisfies AttentionItem]
                 : []);
         const hooks = this.#hooks.map(hook => ({ id: `hook:${hook.id}`, title: HIDDEN_HOOK, detail: hookDetail(hook, title, this.#unlisted(hook)), when: '', result: null, actions: ['resolve'] } satisfies AttentionItem));
         const kept = this.#parked.map(parked => ({ id: `parked:${parked.id}`, title: title(parked.schedule_id), ...parkedDetail(parked), when: localTime(parked.due), actions: ['dismiss'] } satisfies AttentionItem));

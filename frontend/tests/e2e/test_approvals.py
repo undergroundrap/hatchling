@@ -166,6 +166,39 @@ class ApprovalTests(unittest.TestCase):
         approve.click()
         expect(self.page.locator('.task-approval-card')).to_have_count(0)
 
+    def test_05d_a_script_is_laid_out_in_the_order_it_runs(self):
+        self.scenario('script')
+        program = self.page.locator('.task-approval-card .program-lines')
+        expect(program.locator('> li')).to_have_count(4)
+        # Where each character of the third line is on the screen, in the order the script has them.
+        placed = program.locator('> li').nth(2).evaluate('''line => {
+            const texts = document.createTreeWalker(line.querySelector('code'), NodeFilter.SHOW_TEXT);
+            const places = [];
+            for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+                if (node.parentElement.closest('.sr-only')) continue;
+                for (let at = 0; at < node.length; at += 1) {
+                    const range = document.createRange();
+                    range.setStart(node, at);
+                    range.setEnd(node, at + 1);
+                    const { left, top } = range.getBoundingClientRect();
+                    places.push([node.data[at], top, left]);
+                }
+            }
+            return places;
+        }''')
+        self.assertEqual(''.join(character for character, _, _ in placed), 'shutil.copy("\u05d0", "\u05d1")')
+        tops = [top for _, top, _ in placed]
+        self.assertLess(max(tops) - min(tops), 9, 'the line is on more than one row, so its order is not measured')
+        lefts = [left for _, _, left in placed]
+        self.assertEqual(lefts, sorted(lefts), 'the script is out of order on the screen')
+        # The letters that may be taken for plain ones are boxed, each of them.
+        boxes = program.locator('.program-other')
+        expect(boxes).to_have_count(3)
+        for at in range(3):
+            self.assertGreaterEqual(float(boxes.nth(at).evaluate('box => parseFloat(getComputedStyle(box).borderTopWidth)')), 1)
+        self.capture('06d-script-card')
+        self.assert_no_overflow()
+
     def test_06_failed_decision_is_visible_and_retryable(self):
         self.scenario('failed')
         self.page.locator('[id^="approval-once-"]').click()

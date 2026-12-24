@@ -152,6 +152,18 @@ fn named(name: &str) -> Result<&str, &'static str> {
 fn taken(rooms: &dyn Rooms, path: &str) -> Result<ProposedScript, String> {
     let placed = crate::room_ops::placed(path);
     hatchling_core::room::check_take(&placed, 0).map_err(String::from)?;
+    // One file has one path here, so a second script of it replaces the
+    // first whatever it was called.
+    let plain = |path: &str| {
+        path.split('/')
+            .skip(1)
+            .all(|step| hatchling_core::room::is_name(step.as_bytes()))
+    };
+    if !plain(&placed) {
+        return Err(String::from(
+            "name the script's file by its plain path: no `.`, `..` or empty step in it",
+        ));
+    }
     if !on_a_line(&placed) {
         return Err(String::from(
             "the owner is shown the script's path: rename the file, so it's one line with no hidden characters",
@@ -160,9 +172,10 @@ fn taken(rooms: &dyn Rooms, path: &str) -> Result<ProposedScript, String> {
     ProposedScript::read(&placed, rooms.take(&placed)?)
 }
 
-/// What's said of `lines`, those of a script with letters that can look like
-/// Latin ones: it may be somebody's language, and the owner is to look. Of
-/// many the first [`LINES_NAMED`] are named.
+/// What's said of `lines`, those of a script with letters that may be taken
+/// for plain ones: it may be somebody's language, and the owner is to look.
+/// Of many the first [`LINES_NAMED`] are named: the app marks each letter in
+/// the script itself, so none is out of sight.
 fn other_letters(lines: &[usize]) -> Option<String> {
     let named: Vec<String> = lines
         .iter()
@@ -176,7 +189,7 @@ fn other_letters(lines: &[usize]) -> Option<String> {
         (many, more) => format!("Lines {} and {more} more have", many.join(", ")),
     };
     Some(format!(
-        "{which} letters of another alphabet, some of which look like Latin ones. A word there may not be the one it looks like."
+        "{which} letters that aren't plain ones, and some letters look like those. A word there may not be the one it looks like."
     ))
 }
 

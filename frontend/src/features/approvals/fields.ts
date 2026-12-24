@@ -56,31 +56,60 @@ export function reviewOrder(fields: readonly ReviewField[]): readonly ReviewFiel
 export function revealedText(text: string): string {
     return revealSegments(text).map(segment => 'hidden' in segment ? `⟨${segment.hidden}⟩` : segment.text).join('');
 }
+/** A hidden character, `point`, as its code point. */
+const hiddenMark = (point: string): HTMLElement => h('span', { class: 'task-approval-hidden', title: `Hidden character ${point}` }, `⟨${point}⟩`);
 /** `text` as it runs in a line, each hidden character shown as its code point. */
 export function revealedRun(text: string): DocumentFragment {
     const fragment = document.createDocumentFragment();
     for (const segment of revealSegments(text))
-        fragment.append('hidden' in segment
-            ? h('span', { class: 'task-approval-hidden', title: `Hidden character ${segment.hidden}` }, `⟨${segment.hidden}⟩`)
-            : document.createTextNode(segment.text));
+        fragment.append('hidden' in segment ? hiddenMark(segment.hidden) : document.createTextNode(segment.text));
     return fragment;
 }
 /** A value as inert text in an isolated direction, each hidden character shown as its code point. */
 export function revealedValue(value: string): HTMLElement {
-    const parts = revealSegments(value).map(segment => 'hidden' in segment
-        ? h('span', { class: 'task-approval-hidden', title: `Hidden character ${segment.hidden}` }, `⟨${segment.hidden}⟩`)
-        : segment.text);
+    const parts = revealSegments(value).map(segment => 'hidden' in segment ? hiddenMark(segment.hidden) : segment.text);
     return h('bdi', { dir: 'auto', class: 'task-approval-value' }, ...parts);
+}
+/**
+ * Letters in a program that may be taken for plain ones, or for others: each
+ * that isn't plain, one of Western and Central Europe's, or Chinese, Japanese
+ * or Korean, and whatever else Python takes in a name. The broker counts the
+ * same ones (`look_alike` in its `approved_script.rs`), and a test holds the
+ * two together.
+ */
+export const OTHER = /(?:[\u{B7}\u{131}\u{180}-\u{10FF}\u{1200}-\u{1FFF}\u{203F}-\u{2040}\u{2054}\u{20D0}-\u{20F0}\u{2118}\u{212E}\u{2C00}-\u{2DFF}\u{302A}-\u{302F}\u{A000}-\u{A95F}\u{A980}-\u{ABFF}\u{FB00}-\u{FDFF}\u{FE20}-\u{FE2F}\u{FE70}-\u{FEFE}\u{10000}-\u{1AFFF}\u{1B170}-\u{1EFFF}]|(?![A-Za-z\u{C0}-\u{17E}\u{1100}-\u{11FF}\u{3005}-\u{3007}\u{3021}-\u{3029}\u{3031}-\u{303C}\u{3041}-\u{318E}\u{31A0}-\u{31BF}\u{31F0}-\u{31FF}\u{3400}-\u{4DBF}\u{4E00}-\u{9FFF}\u{A960}-\u{A97C}\u{AC00}-\u{D7FB}\u{F900}-\u{FAFF}\u{FF65}-\u{FF9F}\u{1B000}-\u{1B16F}\u{20000}-\u{3FFFF}])\p{Alphabetic})+/gu;
+/** `letters`, all of them [[OTHER]]: in a box, with what they are for a screen reader. */
+function boxed(letters: string): HTMLElement {
+    const all = [...letters];
+    const points = all.map(codePoint).join(' ');
+    return h('mark', { class: 'program-other', title: `Not plain letters: ${points}` }, h('span', { class: 'sr-only' }, all.length === 1 ? `Not a plain letter, ${points}: ` : `${all.length} letters that aren’t plain: `), letters);
+}
+/** A line of a program: its hidden characters as code points, and each letter that may be taken for a plain one in a box. */
+function programLine(line: string): (HTMLElement | string)[] {
+    return revealSegments(line).flatMap(segment => {
+        if ('hidden' in segment)
+            return [hiddenMark(segment.hidden)];
+        const parts: (HTMLElement | string)[] = [];
+        let from = 0;
+        for (const run of segment.text.matchAll(OTHER)) {
+            parts.push(segment.text.slice(from, run.index), boxed(run[0]));
+            from = run.index + run[0].length;
+        }
+        return [...parts, segment.text.slice(from)].filter(part => part !== '');
+    });
 }
 /**
  * A program as the owner reads it before a yes, or reads it back (WO-079):
  * every line of it, numbered, none folded away or cut, a long one going on
- * below itself. Hidden characters are shown as everywhere here.
+ * below itself. Hidden characters are shown as everywhere here. Letters are
+ * laid out left to right in the order the program has them, whatever
+ * alphabet they're of, and each that may be taken for a plain one is boxed.
  */
 export function programLines(text: string, name: string): HTMLElement {
     // The end of the last line is no line of its own.
     const lines = text.replace(/\n$/u, '').split('\n');
-    return h('ol', { class: 'program-lines', role: 'list', dir: 'ltr', 'aria-label': name }, ...lines.map(line => h('li', {}, h('code', {}, revealedRun(line)))));
+    const legend = text.search(OTHER) < 0 ? null : h('p', { class: 'program-legend' }, 'A letter in a box isn’t a plain one. It may look like one, and make a word that isn’t the one you read.');
+    return h('div', { class: 'program' }, legend, h('ol', { class: 'program-lines', role: 'list', dir: 'ltr', 'aria-label': name }, ...lines.map(line => h('li', {}, h('code', {}, ...programLine(line))))));
 }
 /** Which of a batch's items are kept, and how to change that: the card's Keep boxes (WO-055). */
 export interface ItemChoice {

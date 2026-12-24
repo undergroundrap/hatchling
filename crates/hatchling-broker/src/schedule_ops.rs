@@ -50,6 +50,7 @@ use hatchling_core::{
     ScheduleGrant, ScheduleKind, ScheduleOp, ScheduleRefusal, ScheduleResult, ScheduleSpec,
     ScheduleSummary, ScriptSummary, SecretName,
 };
+use hatchling_scheduler::dispatcher::LOST_SCRIPT;
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
     Launcher, Occurrence, OccurrenceState, Parked, Schedule, Services, Sources, Store, TickReport,
@@ -1967,6 +1968,10 @@ const NOTICE_TASK_CHARS: usize = 80;
 const STOPPED_HELD: &str =
     "It won't run again until you look: it's held, and kept for you to review.";
 
+/// What's said of a script that was to run once, and failed or didn't start:
+/// its schedule goes with that run (WO-079).
+pub(crate) const RAN_ONCE: &str = "It was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again.";
+
 /// What a notice calls a scheduled run: by the start of `task`, the owner's
 /// own words for it, when there are any.
 fn scheduled_work(task: Option<&str>) -> String {
@@ -2013,6 +2018,11 @@ pub fn failure_notice(
 ) -> String {
     let stopped = matches!(failure.ending, Some(Ending::Stopped(_)));
     let what = scheduled_work(failure.task.as_deref().filter(|_| !stopped));
+    let kept = if failure.last {
+        format!("{RAN_ONCE} It's kept for you to review.")
+    } else {
+        String::from("It's kept for you to review.")
+    };
     if stopped {
         format!(
             "{what} didn't finish. {} {STOPPED_HELD}",
@@ -2020,16 +2030,16 @@ pub fn failure_notice(
         )
     } else if failure.started {
         format!(
-            "{what} didn't finish. {} It's kept for you to review.",
+            "{what} didn't finish. {} {kept}",
             crate::chat_run::failed_with(failure.ending, model, reached, false)
         )
     } else if failure.ending == Some(Ending::Paused) {
-        format!(
-            "{what} didn't run: you paused Hatchling before it started. It's kept for you to review."
-        )
+        format!("{what} didn't run: you paused Hatchling before it started. {kept}")
+    } else if failure.lost_script {
+        format!("{what} didn't run. {LOST_SCRIPT} {kept}")
     } else {
         format!(
-            "{what} didn't run: Hatchling couldn't start it. `sudo hatchling-broker doctor` checks the install. It's kept for you to review."
+            "{what} didn't run: Hatchling couldn't start it. `sudo hatchling-broker doctor` checks the install. {kept}"
         )
     }
 }
@@ -2476,6 +2486,41 @@ mod tests {
         );
     }
 
+    /// A script that lost what it was to run says so, and not that the
+    /// install needs a look. One that was to run once says what then happens,
+    /// whether the pause cut it off or kept it from starting (WO-079).
+    #[test]
+    fn a_scripts_notice_says_why_and_what_then_happens() {
+        let told = |started: bool, ending, lost_script: bool, last: bool| {
+            let failure = FailureNotice {
+                schedule_id: String::from("sch-1"),
+                task: Some(String::from("Rain check")),
+                started,
+                ending,
+                lost_script,
+                last,
+            };
+            failure_notice(&failure, None, None)
+        };
+        assert_eq!(
+            told(false, None, true, false),
+            "Your scheduled work “Rain check” didn't run. It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule. It's kept for you to review."
+        );
+        let paused = Some(Ending::Paused);
+        assert_eq!(
+            told(false, paused, false, true),
+            "Your scheduled work “Rain check” didn't run: you paused Hatchling before it started. It was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again. It's kept for you to review."
+        );
+        assert_eq!(
+            told(true, paused, false, true),
+            "Your scheduled work “Rain check” didn't finish. You paused Hatchling, so it stopped this run. It was set to run once, so it won't run again by itself. To have it run, ask the agent to put it on the schedule again. It's kept for you to review."
+        );
+        assert!(
+            told(false, None, false, true).contains("doctor` checks the install. It was set"),
+            "one that couldn't be started leaves out what happens"
+        );
+    }
+
     /// A failed delivery's reason is the owner's to read on a parked
     /// result: a fixed sentence, never the channel's error, which can carry
     /// an OS error's text.
@@ -2489,6 +2534,8 @@ mod tests {
             task: task.map(str::to_owned),
             started,
             ending,
+            lost_script: false,
+            last: false,
         };
         let model = failure_notice(
             &failed(
@@ -2635,6 +2682,8 @@ mod tests {
             task: Some(String::from("t")),
             started: true,
             ending: Some(Ending::Exited(RunFailure::ModelUnavailable.code().into())),
+            lost_script: false,
+            last: false,
         };
         let told = |endpoint: &str| {
             let server = crate::model_choice::Server {
@@ -2706,6 +2755,8 @@ mod tests {
                 task: Some(String::from(task)),
                 started: true,
                 ending: Some(Ending::TimedOut),
+                lost_script: false,
+                last: false,
             };
             let posts = crate::feed_page::list(&feed).len();
             delivery.notify_failure(page, &failure).unwrap();
@@ -2742,6 +2793,8 @@ mod tests {
             task: Some(String::from("Log in with hunter2-sesame")),
             started: true,
             ending: Some(Ending::Stopped(SentTo::Search)),
+            lost_script: false,
+            last: false,
         };
         // Another channel's other notices don't come here.
         for channel in ["local", "signal"] {

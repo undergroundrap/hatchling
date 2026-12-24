@@ -3,6 +3,7 @@
 // minimal DOM.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 class FakeNode {
     childNodes = [];
     append(...nodes) { this.childNodes.push(...nodes.map(node => typeof node === 'string' ? new FakeText(node) : node)); }
@@ -28,7 +29,7 @@ class FakeElement extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.requestAnimationFrame = () => 0;
 globalThis.document = { createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: () => null, querySelectorAll: () => [], activeElement: null, body: null };
-const { programLines, reviewFields } = await import('../../dist/app/features/approvals/fields.js');
+const { OTHER, programLines, reviewFields } = await import('../../dist/app/features/approvals/fields.js');
 const { renderSchedule } = await import('../../dist/app/features/schedule/schedule.js');
 const { openJobDetail } = await import('../../dist/app/features/context/schedules.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
@@ -70,6 +71,40 @@ test('a program on a card is every line of it, numbered, and what is hidden in i
     assert.deepEqual(lines(programLines('a\n\n', 'x')), ['a', ''], 'only the end of the last line is no line');
     const long = Array.from({ length: 1000 }, (_, at) => `print(${at})`);
     assert.deepEqual(lines(programLines(long.join('\n'), 'x')), long, 'a long one is cut');
+});
+test('each letter of a program that may be taken for a plain one is boxed, in words too (WO-079)', () => {
+    const boxes = node => findAll(node, element => element.tagName === 'mark');
+    const said = node => findAll(node, element => element.getAttribute('class') === 'sr-only').map(text);
+    const page = programLines('t\u043Etal = 1\nprint("\u043F\u0440\u0438", "\u05D0", "\u00FCber", "\u5B9F")\npa\u0261e(l\u0131)\n', 'x');
+    assert.deepEqual(said(page), ['Not a plain letter, U+043E: ', '3 letters that aren’t plain: ', 'Not a plain letter, U+05D0: ', 'Not a plain letter, U+0261: ', 'Not a plain letter, U+0131: ']);
+    assert.equal(boxes(page)[1].getAttribute('title'), 'Not plain letters: U+043F U+0440 U+0438');
+    assert.deepEqual(lines(page)[0], 'tNot a plain letter, U+043E: \u043Etal = 1', 'the rest of its line is lost');
+    assert.match(text(page), /^A letter in a box isn’t a plain one\./u);
+    const plain = programLines('print("\u00FCber 20\u2103")\n', 'x');
+    assert.deepEqual([boxes(plain).length, text(plain)], [0, 'print("\u00FCber 20\u2103")'], 'it says there are boxes, and there are none');
+    // On the card and read back, it's the same list, which the page lays out left to right.
+    for (const shown of [reviewFields([{ label: 'x', value: '\u043E', source: 'agent', code: true }]), page])
+        assert.equal(findAll(shown, element => element.getAttribute('class') === 'program-lines' && element.getAttribute('dir') === 'ltr').length, 1);
+});
+test('the app boxes the letters that the broker counts, and no others (WO-079)', () => {
+    const source = readFileSync('../crates/hatchling-broker/src/approved_script.rs', 'utf8');
+    const ranges = name => {
+        const body = source.slice(source.indexOf(`fn ${name}(c: char)`)).split('\n}\n')[0];
+        const counted = name === 'look_alike' ? body.slice(body.indexOf("'\\u{B7}'"), body.indexOf('=> true')) : body;
+        return [...counted.matchAll(/'\\u\{([0-9A-F]+)\}'(?:\.\.='\\u\{([0-9A-F]+)\}')?/gu)].map(([, from, to]) => [Number.parseInt(from, 16), Number.parseInt(to ?? from, 16)]);
+    };
+    const [counted, eastAsian] = [ranges('look_alike'), ranges('east_asian')];
+    assert.ok(counted.length > 10 && eastAsian.length > 10, 'the broker’s rule isn’t where it was');
+    const within = (list, point) => list.some(([from, to]) => from <= point && point <= to);
+    const wrong = [];
+    for (let point = 0; point <= 0x10FFFF; point += 1) {
+        const letter = String.fromCodePoint(point);
+        const plain = point < 0x80 || (point >= 0xC0 && point <= 0x17E && point !== 0x131);
+        const broker = !plain && (within(counted, point) || (/\p{Alphabetic}/u.test(letter) && !within(eastAsian, point)));
+        if (broker !== (letter.search(OTHER) === 0))
+            wrong.push(point.toString(16));
+    }
+    assert.deepEqual(wrong, []);
 });
 test('Schedules says which file a script was taken from, and reads the approved copy back', async () => {
     const asked = [];

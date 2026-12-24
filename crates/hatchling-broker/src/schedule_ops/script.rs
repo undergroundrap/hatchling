@@ -326,6 +326,17 @@ impl SealedScheduleStore<'_> {
         write_json(&vault, &entry_name(id), &stored).unwrap();
     }
 
+    /// Puts `record` in the store as the schedule `id`, as whoever wrote it
+    /// did.
+    #[cfg(test)]
+    pub(crate) fn put_as_written(&self, id: &str, record: &serde_json::Value) {
+        let vault = self.vault().unwrap();
+        let mut index: Vec<String> = read_json(&vault, INDEX).unwrap().unwrap_or_default();
+        index.push(id.to_owned());
+        write_json(&vault, &entry_name(id), record).unwrap();
+        write_json(&vault, INDEX, &index).unwrap();
+    }
+
     /// Starts the schedule `id` again, whose script was stopped
     /// ([`ScheduledScript::stopped`]): it's due `now`, and then at its own
     /// times. Returns whether it was such a one.

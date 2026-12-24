@@ -263,7 +263,7 @@ fn the_card_says_where_letters_may_mislead() {
         .unwrap();
     assert!(
         said.value
-            .starts_with("Lines 1, 3 have letters of another alphabet")
+            .starts_with("Lines 1, 3 have letters that aren't plain ones")
     );
     assert!(said.source == FieldSource::Broker, "the agent says so");
     assert_eq!(other_letters(&[]), None);
@@ -287,6 +287,12 @@ fn a_path_the_owner_cannot_be_shown_is_not_asked() {
         ("nothing seen", "rain\u{200b}.py"),
         ("another line end", "rain\u{2028}.py"),
         ("a blank that isn't one", "rain\u{a0}.py"),
+        // Another path to a file that may be on the schedule already.
+        ("a step that goes nowhere", "./rain.py"),
+        ("one within", "/workspace/./rain.py"),
+        ("a step back", "jobs/../rain.py"),
+        ("an empty step", "/workspace//rain.py"),
+        ("an empty step at the end", "rain.py/"),
     ] {
         let asked = propose_at(
             (&world.config, &world.key),

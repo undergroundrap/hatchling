@@ -14,9 +14,12 @@
 //! - Letters dressed as others ([`stand_in`], [`two_alphabets`]): Python takes
 //!   a wide `a` for an `a`, and a Cyrillic one for another name.
 //!
-//! A word all in an alphabet with letters like these is somebody's language,
-//! so it's allowed, and the card says on which lines there are any
-//! ([`ProposedScript::look_alikes`]).
+//! Which letters look like which isn't listed here: a list of them always
+//! misses some. Every letter counts that isn't a plain one, one of Western
+//! and Central Europe's, or Chinese, Japanese or Korean ([`look_alike`]).
+//! A word all in such letters is somebody's language, so it's allowed. The
+//! card says on which lines there are any ([`ProposedScript::look_alikes`]),
+//! and the app marks each one.
 
 use hatchling_artifact::request::sha256_hex;
 use hatchling_sys::room_skills::APPROVED_BYTES;
@@ -93,8 +96,8 @@ impl ProposedScript {
         self.text.lines().count()
     }
 
-    /// The lines that have a letter of an alphabet whose letters can be
-    /// taken for Latin ones, by their numbers on the card.
+    /// The lines that have a letter which may be taken for a plain one, by
+    /// their numbers on the card.
     #[must_use]
     pub fn look_alikes(&self) -> Vec<usize> {
         let of = |(line, number): (&str, usize)| line.chars().any(look_alike).then_some(number);
@@ -119,7 +122,7 @@ fn unfit(line: &str, number: u32) -> Option<String> {
     }
     if two_alphabets(line) {
         return Some(String::from(
-            "has a word with letters of two alphabets that look alike: write each word in one",
+            "has a word with plain letters and one that may be taken for a plain letter: write each word in one alphabet, or that letter as an escape",
         ));
     }
     if number <= 2 && other_encoding(line) {
@@ -188,26 +191,63 @@ const fn stand_in(c: char) -> bool {
     )
 }
 
-/// Whether `c` is of an alphabet with letters that are drawn as Latin ones
-/// are: Greek and Coptic, Cyrillic, Armenian, Cherokee, Lisu.
-const fn look_alike(c: char) -> bool {
+/// Whether `c` is a letter that may be taken for a plain one, or for another:
+/// each that isn't plain, one of Western and Central Europe's (`À` to `ž`,
+/// but not the dotless `ı`), or Chinese, Japanese or Korean. So is whatever
+/// else Python takes in a name, an accent that stands by itself among them.
+///
+/// The app marks the same ones on the card (`OTHER` in the app's
+/// `fields.ts`).
+fn look_alike(c: char) -> bool {
+    match c {
+        '\0'..='\u{7F}' => false,
+        '\u{C0}'..='\u{17E}' => c == '\u{131}',
+        '\u{B7}'
+        | '\u{180}'..='\u{10FF}'
+        | '\u{1200}'..='\u{1FFF}'
+        | '\u{203F}'..='\u{2040}'
+        | '\u{2054}'
+        | '\u{20D0}'..='\u{20F0}'
+        | '\u{2118}'
+        | '\u{212E}'
+        | '\u{2C00}'..='\u{2DFF}'
+        | '\u{302A}'..='\u{302F}'
+        | '\u{A000}'..='\u{A95F}'
+        | '\u{A980}'..='\u{ABFF}'
+        | '\u{FB00}'..='\u{FDFF}'
+        | '\u{FE20}'..='\u{FE2F}'
+        | '\u{FE70}'..='\u{FEFE}'
+        | '\u{10000}'..='\u{1AFFF}'
+        | '\u{1B170}'..='\u{1EFFF}' => true,
+        _ => c.is_alphabetic() && !east_asian(c),
+    }
+}
+
+/// Whether `c` is a Chinese, Japanese or Korean letter.
+const fn east_asian(c: char) -> bool {
     matches!(
         c,
-        '\u{370}'..='\u{58F}'
-            | '\u{13A0}'..='\u{13FF}'
-            | '\u{1C80}'..='\u{1C8F}'
-            | '\u{1F00}'..='\u{1FFF}'
-            | '\u{2C80}'..='\u{2CFF}'
-            | '\u{2DE0}'..='\u{2DFF}'
-            | '\u{A4D0}'..='\u{A4FF}'
-            | '\u{A640}'..='\u{A69F}'
-            | '\u{AB70}'..='\u{ABBF}'
+        '\u{1100}'..='\u{11FF}'
+            | '\u{3005}'..='\u{3007}'
+            | '\u{3021}'..='\u{3029}'
+            | '\u{3031}'..='\u{303C}'
+            | '\u{3041}'..='\u{318E}'
+            | '\u{31A0}'..='\u{31BF}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{A960}'..='\u{A97C}'
+            | '\u{AC00}'..='\u{D7FB}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF65}'..='\u{FF9F}'
+            | '\u{1B000}'..='\u{1B16F}'
+            | '\u{20000}'..='\u{3FFFF}'
     )
 }
 
 /// Whether `line` has a word with plain letters and look-alikes in it.
 fn two_alphabets(line: &str) -> bool {
-    line.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+    line.split(|c: char| !(c.is_alphanumeric() || c == '_' || look_alike(c)))
         .any(|word| word.contains(look_alike) && word.contains(|c: char| c.is_ascii_alphabetic()))
 }
 
@@ -344,8 +384,26 @@ mod tests {
             ("a long s", "import o\u{17f}", "plain letter"),
             ("a wide digit", "a\u{ff11} = 1", "plain letter"),
             ("a ligature", "\u{fb01}le = 1", "plain letter"),
-            ("one Cyrillic letter", "t\u{43e}tal = 1", "two alphabets"),
-            ("one Greek letter", "\u{3bf}s = 1", "two alphabets"),
+            (
+                "one Cyrillic letter",
+                "t\u{43e}tal = 1",
+                "taken for a plain",
+            ),
+            ("one Greek letter", "\u{3bf}s = 1", "taken for a plain"),
+            ("a small capital", "t\u{1d0f}tal = 1", "taken for a plain"),
+            ("a script g", "pa\u{261}e = 1", "taken for a plain"),
+            ("an alpha", "tot\u{251}l = 1", "taken for a plain"),
+            ("a dotless i", "l\u{131}ne = 1", "taken for a plain"),
+            ("an apostrophe", "it\u{2bc}s = 1", "taken for a plain"),
+            ("a click", "stop\u{1c3} = 1", "taken for a plain"),
+            (
+                "an accent by itself",
+                "line\u{307} = 1",
+                "taken for a plain",
+            ),
+            ("a tie", "a\u{203f}b = 1", "taken for a plain"),
+            ("a middle dot", "a\u{b7}b = 1", "taken for a plain"),
+            ("a Hebrew letter", "x\u{5d5} = 1", "taken for a plain"),
             ("a no-break blank", "x = 'a\u{a0}b'", "wouldn't see"),
             ("a wide blank", "x = 'a\u{3000}b'", "wouldn't see"),
             ("an empty braille cell", "x = '\u{2800}'", "wouldn't see"),
@@ -359,6 +417,32 @@ mod tests {
         let words = "print('\u{fc}ber 20\u{2103}, \u{2116} 5')\nx = '\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}'\nprint('Python\u{5b9f}\u{884c}\u{ff01}')\n";
         assert_eq!(read(words).unwrap().look_alikes(), [2]);
         assert!(read("print(1)\n").unwrap().look_alikes().is_empty());
+        // Letters that run right to left are among them.
+        let copied = read("a = 1\ncopy('\u{5d0}', '\u{5d1}')\nprint('\u{633}')\n").unwrap();
+        assert_eq!(copied.look_alikes(), [2, 3]);
+    }
+
+    /// Every letter there is counts, but for those that the module says
+    /// don't: none is left out for not being on a list.
+    #[test]
+    fn every_other_letter_is_one_to_look_at() {
+        let europes = ('\u{c0}'..='\u{17e}').filter(|c| *c != '\u{131}');
+        assert!(!europes.clone().any(look_alike), "one of Europe's counts");
+        assert!(!('\0'..='\u{7f}').any(look_alike), "a plain one counts");
+        for c in ['\u{4e00}', '\u{3042}', '\u{30ab}', '\u{d55c}', '\u{1100}'] {
+            assert!(!look_alike(c), "one that's East Asian counts");
+        }
+        let missed = ('\u{80}'..=char::MAX)
+            .filter(|c| c.is_alphabetic() && !east_asian(*c) && !look_alike(*c))
+            .find(|c| !europes.clone().any(|europes| europes == *c));
+        assert_eq!(missed, None, "a letter is missed");
+        // What Python takes in a name besides letters, and what it doesn't.
+        for c in ['\u{300}', '\u{b7}', '\u{2054}', '\u{20dd}', '\u{fe20}'] {
+            assert!(look_alike(c), "a part of a name is missed");
+        }
+        for c in ['\u{b0}', '\u{2014}', '\u{2019}', '\u{2103}', '\u{1f600}'] {
+            assert!(!look_alike(c), "what's no letter counts");
+        }
     }
 
     /// Bytes that are no text, and a file with nothing in it, make no card.

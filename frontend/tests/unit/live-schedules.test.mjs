@@ -2,6 +2,7 @@
 // specs, listings read back in words, and every broker answer as a sentence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { LiveSchedules, browserTimeZone, describeWhen, grantsInWords, jobOf, plannedBefore, whenSpec } from '../../dist/app/adapters/live/schedules.js';
 import { SCHEDULES_UNREAD_ID } from '../../dist/app/session/attention.js';
 import { dueWords } from '../../dist/app/features/schedule/next-run.js';
@@ -676,6 +677,17 @@ test('a script that’s stopped waits for the owner, who runs it again (WO-079)'
     assert.equal((await schedules.act('stopped:sch-1', 'resolve')).ok, false);
     assert.equal(client.sent.length, again);
 });
+test('a kept run that never started says why where the broker does, and names the install’s check for any other (WO-079)', async () => {
+    const source = readFileSync('../crates/hatchling-scheduler/src/dispatcher.rs', 'utf8');
+    const says = name => new RegExp(`pub const ${name}: &str =\\s*"([^"]+)";`, 'u').exec(source)[1];
+    const parked = (id, text) => ({ id, schedule_id: 'sch-1', channel: 'local', due: 1790000000, reason: 'the run did not start', text });
+    const { schedules } = surface([listed([]), kept([parked('parked-1', says('PAUSED_BEFORE_START')), parked('parked-2', says('LOST_SCRIPT')), parked('parked-3', 'no cell: <b>x</b>')]), heldHooks()]);
+    await schedules.refresh();
+    const details = schedules.items().map(item => item.detail);
+    assert.equal(details[0], 'It didn’t start: Hatchling was paused.');
+    assert.match(details[1], /^It ran a script, and an older Hatchling lost which\. So it’s off your schedule/u);
+    assert.match(details[2], /^It didn’t start\. `hatchling-broker doctor`/u);
+});
 test('a script that came back from a backup says so, not that it failed (WO-079)', async () => {
     for (const failures of [undefined, 2]) {
         const { client, schedules } = surface([listed([scripted({ stopped: true, ...(failures ? { failures } : {}) }), summary('sch-9')]), kept([]), heldHooks()]);
@@ -686,6 +698,11 @@ test('a script that came back from a backup says so, not that it failed (WO-079)
         assert.deepEqual(item.actions, ['retry']);
         assert.equal(schedules.script('sch-9'), undefined);
     }
+    // One that was to run once has no other times.
+    const { client, schedules } = surface([listed([scripted({ stopped: true }, { when: { every: 'once', at: '2026-10-01T09:00', tz: 'UTC' } })]), kept([]), heldHooks()]);
+    client.open();
+    await flush();
+    assert.match(schedules.items()[0].detail, /remove it\. Run again runs it now\.$/u);
 });
 test('a schedule’s script is read back as approved, and every other answer says why not (WO-079)', async () => {
     const answer = outcome => ({ kind: 'answered', result: { result: 'schedule_script', outcome } });

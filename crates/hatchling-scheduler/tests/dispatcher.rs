@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use hatchling_core::{HookSource, ScheduleGrant, ScheduleSpec};
+use hatchling_scheduler::dispatcher::PAUSED_BEFORE_START;
 use hatchling_scheduler::{
     Claim, Creator, Delivery, Dispatcher, Ending, FailureNotice, FollowupParent, Hook, InFlight,
     Launcher, MAX_FOLLOWUP_DEPTH, MISSED_GRACE_SECS, Occurrence, OccurrenceState, Parked, Pause,
@@ -977,6 +978,68 @@ fn a_script_that_keeps_failing_is_due_no_more() {
     assert!(world.tick("2026-09-21T15:00:00Z").launched.is_empty());
     scripted(&world, SCRIPT_FAILURES - 1);
     assert_eq!(world.tick("2026-09-21T15:00:00Z").launched.len(), 1);
+}
+
+/// A broker that dies under a script holds it, of unknown outcome: it's never
+/// run a second time by itself, at that time or a later one, until its owner
+/// says so.
+#[test]
+fn a_script_left_in_flight_is_held_and_never_run_again_by_itself() {
+    let mut world = World::new();
+    scripted(&world, 0);
+    let _ = world.tick("2026-09-21T13:00:00Z");
+    assert_eq!(world.launcher.scripts.borrow().len(), 1, "it never ran");
+    world.dispatcher = Dispatcher::default();
+    assert_eq!(world.store.hold_in_flight(None).unwrap().held, ["s"]);
+    assert_eq!(
+        fire_of(&world, "s").map(|fire| fire.state),
+        Some(OccurrenceState::Unknown { started: true })
+    );
+    let early = world.tick("2026-09-21T13:01:00Z");
+    assert!(early.launched.is_empty(), "it's run again by itself");
+    let report = world.tick("2026-09-21T14:00:00Z");
+    assert!(
+        report.launched.is_empty(),
+        "it's run again at its next time"
+    );
+    assert_eq!(report.held, ["s"], "that time isn't held");
+    assert_eq!(world.launcher.scripts.borrow().len(), 1);
+    assert!(world.requests().is_empty(), "an agent was given its name");
+}
+
+/// A script that was to run once goes with its run, and a notice that it
+/// failed says that. One that's due again says nothing of it, and neither
+/// does an agent's work (WO-079).
+#[test]
+fn a_failed_scripts_notice_says_whether_that_was_its_last() {
+    let once = || ScheduleSpec::Once {
+        at: String::from("2026-09-21T13:00"),
+        tz: String::from("UTC"),
+    };
+    for (name, is_script, when, last) in [
+        ("a script once", true, once(), true),
+        ("a script each hour", true, cron("0 * * * *", "UTC"), false),
+        ("an agent's once", false, once(), false),
+    ] {
+        let mut world = World::new();
+        let mut made = schedule(&world.store, "s", when, "2026-09-21T12:00:00Z");
+        made.script = is_script.then(ScheduledScript::default);
+        world
+            .store
+            .schedules
+            .borrow_mut()
+            .insert(String::from("s"), made);
+        let _ = world.tick("2026-09-21T13:00:00Z");
+        *world.launcher.run(0).ending.borrow_mut() = Some(Ending::Paused);
+        world.launcher.run(0).finish(Err(PAUSED_BEFORE_START));
+        let _ = world.tick("2026-09-21T13:01:00Z");
+        let failures = world.delivery.failures.borrow();
+        let told: Vec<_> = failures
+            .iter()
+            .map(|told| (told.started, told.last, told.lost_script))
+            .collect();
+        assert_eq!(told, [(false, last, false)], "{name}");
+    }
 }
 
 /// A launcher that knows no scripts refuses one, rather than give an agent

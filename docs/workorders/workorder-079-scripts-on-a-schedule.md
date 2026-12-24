@@ -11,8 +11,9 @@
 |---|---|---|
 | The agent changes the script after the yes | The approved bytes are a sealed copy, hashed before every run, and run from a folder the Room can only read | Nothing known |
 | A page steers the agent into proposing a bad script | The owner's yes, the whole text on the card, and what the chat had read from outside | An owner who can't read Python goes by the agent's description |
-| The script shown isn't the one that runs | One copy is checked, shown, hashed, kept and run. Refused: control characters, invisible ones, those that turn the reading direction, every line end but a line feed, a byte order mark, a first or second line that names an encoding other than `utf-8`, other forms of plain letters that Python takes for those, and a word that mixes alphabets | A whole word in letters that look like Latin ones. The card says on which lines there are any |
+| The script shown isn't the one that runs | One copy is checked, shown, hashed, kept and run. Refused: control characters, invisible ones, those that turn the reading direction, every line end but a line feed, a byte order mark, a first or second line that names an encoding other than `utf-8`, other forms of plain letters that Python takes for those, and a word that has both plain letters and one that may be taken for a plain letter. The lines are laid out strictly left to right, so letters of a right-to-left alphabet can't change places on the screen, and each letter that may be taken for a plain one is boxed where it stands, in words for a screen reader too | A whole word in letters that look like plain ones: the owner has to see the box |
 | Its file's path poses as Hatchling's words on the card or in the chat | The path is held to the same rule as the script's name: one line, nothing hidden | Nothing known |
+| The same file under another path (`./rain.py`) goes on the schedule beside the first | A path with a `.`, `..` or empty step in it is refused | Nothing known |
 | It runs after the owner removed it, or replaced it | The schedule's record is read again right before each try. A removal, a new approval of the same file, a reset and a restore all end one that's running | Nothing known |
 | A second approval of the same file leaves the first one running too | The new one takes its place in the same write, and the card says so before the yes | The same script under another file name |
 | A restored backup brings back a script the owner had removed, and runs it late | Every script comes back stopped, before the restored store is in place. The restore says how many, and **Needs you** has each | Nothing known |
@@ -20,7 +21,7 @@
 | A module planted in the workspace is imported | Python's isolated mode: the script's folder and the workspace aren't searched | A script that adds the folder to its own path, or runs what it finds there |
 | A file it reads changes what it does | No network, no keys, and its output reaches the owner alone | **Open:** the agent can change the files, and the script can spoil them. The card says so each time |
 | A process left by a chat meddles with the script, or one of the script's with a chat | A fresh Room before, with no other job in it, and its end as soon as the script ends, whatever files are being read | Files left in the workspace |
-| A spawner that's killed leaves the copy where a chat finds it | It's taken out before the next Room starts | Nothing known |
+| A spawner that's killed leaves the copy where a chat finds it | It's taken out before the next Room starts, with whatever a write that was cut off left of one | Nothing known |
 | Its output steers a run, or poses as Hatchling | No model gets it. It's posted under a line of the broker's, as plain text | The owner may believe what it says |
 | Its output holds a secret Hatchling keeps | The output gate, as for every scheduled answer | Only what that gate looks for |
 | It fails for ever, and what's kept of that blocks other schedules | Three failures in a row stop it | Nothing known |
@@ -40,7 +41,7 @@ The agent can write a script with its owner in a chat, and can't run it on Monda
 - **What the yes binds:** the script's bytes by hash and length, the command, the folder, the limit of two minutes, the time, and the one permission: to post in the owner's chat.
 - **Alone in a fresh Room.** The Room's session is ended first, the script runs as its only job, and the session is ended after. It waits while a chat's run or a command is going. A command a chat asks for meanwhile waits in line.
 - **What it printed goes to the owner's chat,** at most 8 KiB, under a line of the broker's. Nothing printed and ended well posts nothing.
-- **Three failures in a row stop it** until the owner runs it again. Pause stops it while it runs. A stop half way holds it, as any schedule's run of unknown outcome. A time missed while Hatchling was off runs once, late. One that was to run once and failed isn't kept: the owner is told that it won't run again, and how to have it run.
+- **Three failures in a row stop it** until the owner runs it again. Pause stops it while it runs. One that had ended by itself when the pause came is told as it ended, and one that only waited is told as not started. A stop half way holds it, as any schedule's run of unknown outcome. A time missed while Hatchling was off runs once, late. One that was to run once and failed, or was paused, isn't kept: the owner is told that it won't run again, and how to have it run.
 - **In the app:** the card with the whole script; in Schedules, which are scripts, the last result, the script to read, **Run again** when it has stopped, and **Remove**.
 
 **Not in scope:** arguments, several files, other languages, a model that reads the output, hooks and subagents, a command that wasn't approved, which files a run changed, and a new version of a script on the same schedule. The way to change a script is to propose it again.
@@ -50,6 +51,7 @@ The agent can write a script with its owner in a chat, and can't run it on Monda
 - [ ] An approved script runs at its time with no app open, and what it printed is in the owner's chat. No model is called and no agent cell is started.
 - [ ] The bytes on the card, in the store and in the Room are the same.
 - [ ] A script with a control character, an invisible one, one that turns the reading direction, bytes that aren't UTF-8, or 16,385 bytes makes no card. Nor does one that Python would read by another encoding, or one with letters dressed as others.
+- [ ] The card and **Show script** lay every line out left to right, whatever its letters, and box each letter that may be taken for a plain one.
 - [ ] A card for a file that has a script on the schedule says so, and the yes leaves one of them.
 - [ ] A script removed, replaced or reset while it waits never runs, and one that's running ends.
 - [ ] After a restore every script is stopped until the owner starts it.
@@ -61,7 +63,7 @@ The agent can write a script with its owner in a chat, and can't run it on Monda
 - [ ] No other job is in the Room while the script runs. A process left by a chat's command isn't there when it starts, and one the script leaves isn't there for the next chat.
 - [ ] No job in the Room can write, rename or remove the approved copy, and a chat that starts meanwhile doesn't take it away.
 - [ ] While a chat's run is going, a due script waits, unclaimed, and then runs once. Something else in the Room holds it up for an hour at most: then it isn't run that time, which is no failure. While a script runs, a chat's command waits, is told why, and runs after it.
-- [ ] A pause ends a script that's running. A broker stopped half way holds the schedule and doesn't run it again by itself.
+- [ ] A pause ends a script that's running. What one printed that had ended by then isn't lost, and one that hadn't started is told as that. A broker stopped half way holds the schedule and doesn't run it again by itself.
 - [ ] With the Room's disk full, nothing starts and the owner is told.
 - [ ] The third failure in a row stops the schedule. The owner's **Run again** starts it.
 - [ ] Nothing a script printed is in a later run's input.
@@ -92,7 +94,7 @@ Filled in at close.
 - **Why the workspace's copy isn't refused when it's different:** then any later edit, or a page that talks the agent into one, costs the owner their Monday. The yes was for the bytes, and those run.
 - **Where the copy runs from:** the Room's skills folder, which root writes and the Room mounts read-only. It has one place, `.approved`, a name no skill can have, so the skills' own clean-up never touches it. The spawner writes it once the Room is up and takes it out when the Room is down.
 - **Why the card doesn't scan the script for calls that run other code:** a scan would miss some and make the rest look safe. The card has one fixed line instead.
-- **An older broker** that reads a script's schedule drops the field it doesn't know. It would give a model the schedule's name as a task, with permission to post to the chat and nothing more. So the permissions stay that small. The newer broker, back again, finds a sealed script whose schedule names none: it runs nothing, tells the owner once, and takes the schedule off.
+- **An older broker** that reads a script's schedule drops the field it doesn't know. It would give a model the schedule's name as a task, with permission to post to the chat and nothing more. So the permissions stay that small. It doesn't know that a script was stopped either: one that failed three times, or came back from a backup, is due there at once, as such a task. (0.13.0's source was read for this: the store opens, the sealed script stays in it unread, and Activity skips the lines of scripts' runs.) The newer broker, back again, finds a sealed script whose schedule names none: it runs nothing, tells the owner once, and takes the schedule off.
 - **What Python reads differently** was tried with Python 3.13, file by file: a coding line it honours (`utf-7`, `unicode_escape` and `raw_unicode_escape` make code of a comment), a carriage return as a line end, a byte order mark, names it compares in another form (NFKC), and a zip archive behind the text. Each that made the file run as something other than what's shown is refused.
 - **`-u`:** Python holds back what it prints to a pipe, and a script stopped at its limit would lose it.
 - **The spawner looks at the script too,** by the same rule as the card, as the last before it's in a Room.

@@ -99,6 +99,10 @@ pub const MISSED_GRACE_SECS: i64 = 60;
 /// Why a claim settled while paused never ran (WO-070).
 pub const PAUSED_BEFORE_START: &str = "Hatchling was paused before this run started.";
 
+/// Why a run didn't start whose record lost the script it was (WO-079): an
+/// older Hatchling wrote the record, and dropped what it didn't know.
+pub const LOST_SCRIPT: &str = "It ran a script, and an older Hatchling lost which. So it's off your schedule: to have it run again, ask the agent to put the script on the schedule.";
+
 /// Why an answer with no place to wait was parked while paused.
 const PAUSED_BEFORE_DELIVERY: &str = "Hatchling was paused before it was delivered";
 
@@ -524,6 +528,12 @@ pub struct FailureNotice {
     pub started: bool,
     /// How the run ended, when it could say.
     pub ending: Option<Ending>,
+    /// Whether it didn't start as its record had lost the script it was
+    /// ([`LOST_SCRIPT`]): nothing is wrong with the install then.
+    pub lost_script: bool,
+    /// Whether it was a script that was to run once: its schedule goes with
+    /// this run, so it won't run again by itself.
+    pub last: bool,
 }
 
 /// What one tick did, for the broker's logs and for tests.
@@ -1208,8 +1218,9 @@ impl<R: Run> Dispatcher<R> {
                 reason,
             };
             let task = schedule.task_shown.then_some(schedule.task.as_str());
-            if !told.contains_key(id) && tell_failed(id, outcome, &schedule.channel, task, services)
-            {
+            let last = schedule.script.is_some() && schedule.ledger.exhausted;
+            let channel = &schedule.channel;
+            if !told.contains_key(id) && tell_failed(id, outcome, channel, (task, last), services) {
                 told.insert(id.clone(), *due);
             }
             let undelivered = if nothing_said(outcome, schedule.script.is_some()) {
@@ -1651,13 +1662,14 @@ fn hold_stopped<S: Store>(
 
 /// Tells the person on `channel` that the run of `id` failed, or didn't
 /// start, naming `task`, the owner's own text, when there is one: no
-/// scheduled run fails silently. An output isn't told of: it's delivered.
-/// Returns whether the notice went out.
+/// scheduled run fails silently. `last` says it was a script that was to run
+/// once. An output isn't told of: it's delivered. Returns whether the notice
+/// went out.
 fn tell_failed<S, L, D: Delivery>(
     id: &str,
     outcome: &Outcome,
     channel: &str,
-    task: Option<&str>,
+    (task, last): (Option<&str>, bool),
     services: &Services<'_, S, L, D>,
 ) -> bool {
     let (started, ending) = match outcome {
@@ -1679,6 +1691,8 @@ fn tell_failed<S, L, D: Delivery>(
         task: task.map(str::to_owned),
         started,
         ending,
+        lost_script: matches!(outcome, Outcome::NotStarted { reason } if reason == LOST_SCRIPT),
+        last,
     };
     let told = services.delivery.notify_failure(channel, &notice);
     if let Err(error) = &told {
@@ -1746,7 +1760,7 @@ fn deliver_now<R, S: Store, L, D: Delivery>(
     if nothing_said(outcome, active.script) {
         return;
     }
-    let _ = tell_failed(id, outcome, &active.channel, None, services);
+    let _ = tell_failed(id, outcome, &active.channel, (None, false), services);
     match undelivered(outcome, &active.channel, services, &parked) {
         None => report.delivered.push(id.to_owned()),
         Some(parked) => {
@@ -2327,15 +2341,23 @@ mod tests {
             "sch-1",
             &failed,
             "local",
-            Some("Stretch"),
+            (Some("Stretch"), false),
             &telling
         ));
-        assert!(tell_failed("sch-1", &unstarted, "local", None, &telling));
+        assert!(tell_failed(
+            "sch-1",
+            &unstarted,
+            "local",
+            (None, false),
+            &telling
+        ));
         let first = FailureNotice {
             schedule_id: String::from("sch-1"),
             task: Some(String::from("Stretch")),
             started: true,
             ending: Some(Ending::Exited(69)),
+            lost_script: false,
+            last: false,
         };
         assert_eq!(
             *told.0.borrow(),
@@ -2348,12 +2370,20 @@ mod tests {
                         task: None,
                         started: false,
                         ending: None,
+                        lost_script: false,
+                        last: false,
                     }
                 ),
             ]
         );
         // Not on a channel the schedule may no longer send on.
-        assert!(!tell_failed("sch-1", &failed, "elsewhere", None, &telling));
+        assert!(!tell_failed(
+            "sch-1",
+            &failed,
+            "elsewhere",
+            (None, false),
+            &telling
+        ));
         assert_eq!(told.0.borrow().len(), 2);
         // A path with no words of its own tells no one, and keeps it.
         assert!(Plain.notify_failure("local", &first).is_err());
@@ -2389,13 +2419,25 @@ mod tests {
             reason: String::from("stopped"),
             ending: Some(Ending::Stopped(SentTo::Harness)),
         };
-        assert!(tell_failed("sch-1", &stopped, "local", None, &telling));
+        assert!(tell_failed(
+            "sch-1",
+            &stopped,
+            "local",
+            (None, false),
+            &telling
+        ));
         assert_eq!(told.0.borrow().len(), 1, "told, with no send held");
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
             ending: Some(Ending::TimedOut),
         };
-        assert!(!tell_failed("sch-1", &failed, "local", None, &telling));
+        assert!(!tell_failed(
+            "sch-1",
+            &failed,
+            "local",
+            (None, false),
+            &telling
+        ));
         assert_eq!(told.0.borrow().len(), 1, "anything else isn't");
     }
 

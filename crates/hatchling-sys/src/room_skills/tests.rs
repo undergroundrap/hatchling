@@ -378,6 +378,38 @@ fn an_approved_script_is_put_whole_read_only_and_no_skill_is_touched() {
     assert_eq!(volume.entries(), ["notes"], "taken out, and only it");
 }
 
+/// A chat that starts while the copy is there brings the skills up to date:
+/// that lists, puts and takes out skills, and the copy stays as it was.
+#[test]
+fn an_approved_script_survives_a_refresh_of_the_skills() {
+    let volume = Volume::new("approved-refresh");
+    let copy = volume.skills().join(".approved/script.py");
+    put_approved_as(volume.pinned.as_fd(), b"print(1)\n", crate::euid()).unwrap();
+    volume.put("a", DIGEST_A, &[file("x", b"x")]).unwrap();
+    volume.put("a", DIGEST_B, &[file("x", b"y")]).unwrap();
+    assert_eq!(volume.held().len(), 1);
+    assert!(volume.remove("a").unwrap(), "the skill wasn't there");
+    assert!(volume.held().is_empty());
+    assert_eq!(volume.entries(), [".approved"], "the copy went");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"print(1)\n");
+    assert_eq!(mode(&copy), 0o444, "it can be written");
+}
+
+/// A kill in the middle of a put leaves the script under another name, whole
+/// or in part: taking the copy out takes that too.
+#[test]
+fn a_put_that_did_not_finish_leaves_no_copy_behind() {
+    let volume = Volume::new("approved-killed");
+    put_approved_as(volume.pinned.as_fd(), b"print(1)\n", crate::euid()).unwrap();
+    for left in [".new-7", ".old-.approved"] {
+        let left = volume.skills().join(left);
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("script.py"), b"print(0)\n").unwrap();
+    }
+    remove_approved_as(volume.pinned.as_fd(), crate::euid()).unwrap();
+    assert!(volume.entries().is_empty(), "a copy of a script is left");
+}
+
 #[test]
 fn an_approved_script_past_its_bound_is_refused_and_at_it_put() {
     let volume = Volume::new("approved-bound");
