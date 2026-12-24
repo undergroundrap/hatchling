@@ -1637,7 +1637,7 @@ fn answer(
         BrowserOp::Read {} => browser.command(&BrowserCommand::Snapshot),
         BrowserOp::Act { element, action } => {
             if let PageAction::Type { text } = action {
-                if let Some(refusal) = typed_secret(config, keys, web, text) {
+                if let Some(refusal) = why_not_typed(config, keys, web, text) {
                     return refusal;
                 }
             }
@@ -2253,7 +2253,7 @@ fn cell_id() -> Result<String, String> {
 /// code are filled by their own commands and don't come here, and neither
 /// does the owner's own typing under Take control, which goes to the
 /// browser from the board; nor is any frame checked.
-fn typed_secret(
+fn why_not_typed(
     config: &Config,
     keys: &dyn OpensStores,
     web: &WebSession,
@@ -6508,6 +6508,88 @@ mod tests {
         assert!(!sessions.1.sites().holds("idp.example:443"));
     }
 
+    /// The sites a card to browse signed in would name change as it waits:
+    /// the owner's no stands, and so does their silence. They aren't asked
+    /// again on another card.
+    #[test]
+    fn a_no_to_browse_signed_in_stands_as_a_block_is_lifted() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        for says_no in [true, false] {
+            let (mut config, scratch, keys, _) = profiled(
+                &format!("block-lifted-{says_no}"),
+                &["a.example:443", "idp.example:443"],
+                Vec::new(),
+            );
+            config.web.grants = scratch.0.join("sites");
+            let keys = Arc::new(keys);
+            blocks(&config, keys.as_ref(), "https://idp.example");
+            let cards = watch_cards(&config);
+            let fake = Fake::default();
+            let fetcher: crate::web_ops::Fetcher =
+                Arc::new(|_| Err(hatchling_egress::web::FetchError::Failed));
+            let waits = Duration::from_secs(3);
+            let web = WebSession::with("t", waits, Duration::from_secs(5), fetcher);
+            let browser = BrowserSession::new(&config, Some(Arc::new(fake.clone())));
+            let (theirs, lifting) = (config.clone(), Arc::clone(&keys));
+            let owner = std::thread::spawn(move || {
+                let board = crate::approval_board::board(&theirs);
+                for _ in 0..140 {
+                    if let Some(id) = board.approvals().find_run("t", State::Pending, |_| true) {
+                        lifts(&theirs, lifting.as_ref(), "idp.example");
+                        let asked = board.approvals().get(&id).unwrap();
+                        let at = hatchling_scheduler::Timestamp::now().as_second();
+                        let no = Decision::Deny;
+                        return !says_no
+                            || board
+                                .decide(&id, asked.revision, &asked.digest, no, at)
+                                .is_ok();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                false
+            });
+            let goes = open("https://a.example/");
+            let (_, answer) = ask_keyed(&config, &keys, (web, browser), &goes);
+            assert!(owner.join().unwrap(), "the card never came");
+            let told = if says_no {
+                matches!(answer, BrowserResult::Denied { .. })
+            } else {
+                matches!(answer, BrowserResult::Waiting { .. })
+            };
+            assert!(told, "not what the owner did");
+            assert_eq!(cards_sent(&cards).len(), 1, "asked once");
+            assert!(fake.log.lock().unwrap().started.is_empty(), "no browser");
+        }
+    }
+
+    /// A browser holds the sites the owner let it browse signed in as its own
+    /// profile, and that the profile still has: neither another profile's yes
+    /// for one of them nor a yes for a site it lost gives it one.
+    #[test]
+    fn a_browser_holds_only_what_its_own_profile_was_allowed() {
+        let (config, _scratch, _keys, profile) = profiled(
+            "held-by-profile",
+            &["a.example:443", "b.example:443"],
+            Vec::new(),
+        );
+        let fake = Fake::default();
+        let (_web, mut browser) = session_under(&config, "t", &fake);
+        browser.allowed_signed.extend([
+            (String::from("another"), String::from("a.example:443")),
+            (profile.id.clone(), String::from("gone.example:443")),
+        ]);
+        browser.hold_kept(Some(&profile));
+        assert!(browser.kept.is_empty(), "neither is its own");
+        assert!(!browser.sites().holds("a.example:443"));
+        assert!(!browser.sites().holds("gone.example:443"));
+        browser
+            .allowed_signed
+            .insert((profile.id.clone(), String::from("b.example:443")));
+        browser.hold_kept(Some(&profile));
+        assert!(browser.sites().holds("b.example:443"));
+        assert!(!browser.sites().holds("a.example:443"));
+    }
+
     /// A browser moved to another profile, with a new set of sites, still
     /// refuses what's blocked.
     #[test]
@@ -7883,12 +7965,12 @@ mod tests {
         assert!(fake.log.lock().unwrap().commands.is_empty());
         // The check itself: a secret anywhere in the text, or none.
         assert_eq!(
-            typed_secret(&config, &keys, &web, "hunter2-sesame"),
+            why_not_typed(&config, &keys, &web, "hunter2-sesame"),
             Some(refused(
                 "the text holds a secret the broker keeps: it isn't typed"
             ))
         );
-        assert_eq!(typed_secret(&config, &keys, &web, "hunter2"), None);
+        assert_eq!(why_not_typed(&config, &keys, &web, "hunter2"), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
