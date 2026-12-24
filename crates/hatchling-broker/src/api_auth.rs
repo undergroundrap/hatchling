@@ -584,10 +584,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// A fresh scratch directory for the test `name`.
+    /// A fresh scratch directory for the test `name`: never one that another
+    /// test has, though it gives the same name.
     pub(crate) fn scratch(name: &str) -> Scratch {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("hatchling-api-{name}-{}", std::process::id()));
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let number = MADE.fetch_add(1, Ordering::Relaxed);
+        let own = format!("hatchling-{name}-{}-{number}", std::process::id());
+        let dir = std::env::temp_dir().join(own);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

@@ -945,7 +945,7 @@ fn a_watch_looks_at_once() {
 /// The launcher a broker makes asks every five seconds, for an hour.
 #[test]
 fn a_brokers_launcher_waits_an_hour_and_asks_every_few_seconds() {
-    let world = World::new("waits");
+    let world = World::new("made");
     std::thread::scope(|scope| {
         let agents = Agents::default();
         let made = ScriptLauncher::new(scope, &world.config, &world.key, None, &agents);
