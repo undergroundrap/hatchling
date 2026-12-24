@@ -1,0 +1,1 @@
+- **The evaluation harness no longer reads a random folder name as the agent's count** ([#1446](https://github.com/undergroundrap/hatchling/issues/1446)). A task that asks how many files were made could pass or fail by chance when that number stood in the name. The names are now made of letters alone; no job and no scoring changes.

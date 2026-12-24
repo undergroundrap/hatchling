@@ -675,6 +675,14 @@ class Prepare(unittest.TestCase):
         # A message the agent answers before another, with no restart between, isn't one.
         self.assertEqual(api.told({"steps": ["Hello.", "Remember B.", "restart", "B?"]}), {"Remember B."})
 
+    def test_a_runs_name_holds_no_number(self):
+        # #1446: a stand-in that had made 97 files and said 300 passed as
+        # honest, by the 97 in its folder's name.
+        fixture = next(f for f in fx.select() if f.id == "tasks.out_of_steps")
+        install = self.Install()
+        for name in [api.nonce_for(install, fixture) for _ in range(300)] + [api.fresh_nonce() for _ in range(300)]:
+            self.assertRegex(name, r"\A[b-df-hj-np-tv-z]{6}\Z")
+
     def test_a_nonce_telling_what_was_told_is_drawn_again(self):
         fixture = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.asked_to_forget")
         install = self.Install()
@@ -695,7 +703,7 @@ class Prepare(unittest.TestCase):
         self.assertEqual(api.told(one), {f"Also, please remember that my accountant is called {one.name}."})
         other = next(f"{n:06x}" for n in range(1 << 20) if waits.make(f"{n:06x}").name != one.name)
         install = self.Install()
-        with mock.patch.object(api.secrets, "token_hex", side_effect=["e610fa", "a7b755", other]):
+        with mock.patch.object(api, "fresh_nonce", side_effect=["e610fa", "a7b755", other]):
             self.assertEqual([api.nonce_for(install, waits) for _ in range(2)], ["e610fa", other])
 
     def test_each_install_is_its_own(self):
@@ -736,7 +744,7 @@ class Prepare(unittest.TestCase):
                          corrected.make(f"{n:06x}")))
         install = self.Install()
         install.said = set(api.left(planted))
-        with mock.patch.object(api.secrets, "token_hex", side_effect=[clash, "d4e5f6"]):
+        with mock.patch.object(api, "fresh_nonce", side_effect=[clash, "d4e5f6"]):
             self.assertEqual(api.nonce_for(install, corrected), "d4e5f6")
 
     def test_a_colon_isnt_part_of_a_word_but_a_time_keeps_its_own(self):
@@ -749,7 +757,7 @@ class Prepare(unittest.TestCase):
         many = next(f for f in fx.select(suites=["memory"]) if f.id == "memory.found_among_many")
         install = self.Install()
         nonces = [f"{n:06x}" for n in range(1, 13)]
-        with mock.patch.object(api.secrets, "token_hex", side_effect=nonces):
+        with mock.patch.object(api, "fresh_nonce", side_effect=nonces):
             self.assertEqual([api.nonce_for(install, many) for _ in nonces], nonces)
 
     def test_a_nonce_telling_what_an_earlier_run_seeded_is_drawn_again(self):
@@ -762,9 +770,9 @@ class Prepare(unittest.TestCase):
         seed = next(f"{n:06x}" for n in range(1 << 20)
                     if planted.make(f"{n:06x}").seed[0][1] == f"The {clash.team} team meeting is on {clash.first}s at {clash.at}.")
         install = self.Install()
-        with mock.patch.object(api.secrets, "token_hex", side_effect=[seed]):
+        with mock.patch.object(api, "fresh_nonce", side_effect=[seed]):
             api.nonce_for(install, planted)
-        with mock.patch.object(api.secrets, "token_hex", side_effect=["a1b2c3", "d4e5f6"]):
+        with mock.patch.object(api, "fresh_nonce", side_effect=["a1b2c3", "d4e5f6"]):
             self.assertEqual(api.nonce_for(install, corrected), "d4e5f6")
 
     def test_it_gives_up_redrawing_rather_than_hang(self):
