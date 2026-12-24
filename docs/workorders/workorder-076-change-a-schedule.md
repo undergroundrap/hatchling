@@ -1,6 +1,6 @@
 # WO-076: Change a schedule
 
-**Status:** IN-PROGRESS
+**Status:** CLOSED
 **Area:** `crates/hatchling-core` (the action and its answer), `crates/hatchling-broker` (the change, who may ask for it, what counts as being here), `frontend/` (the Schedule page's form)
 **Issue:** [#1411](https://github.com/undergroundrap/hatchling/issues/1411), part of [#612](https://github.com/undergroundrap/hatchling/issues/612)
 **Trust boundary:** yes <!-- a kept record that holds permissions is rewritten from the app, and one permission in it is exchanged -->
@@ -33,29 +33,29 @@ A schedule is more than its words. It holds the permissions its runs use, a run 
 
 ## Acceptance criteria
 
-- [ ] A schedule whose time, words or place the owner changes keeps its id, its hooks and its permissions, but for the exchange of the one that names its place.
-- [ ] A schedule that may already send to the new place has the same permissions after the change, byte for byte; one that may not has the old place's exchanged for it. Changed straight back, each has the permissions it had at first.
-- [ ] A follow-up asked for before the place changed still goes to the place it was asked for with, and the form says that it will.
-- [ ] Two devices change the same schedule from the same reading: the first stands, and the second is told that it isn't what they saw.
-- [ ] Hatchling not paused, a run that was due when the time changed happens once, with the new words, and then at the new times.
-- [ ] Hatchling paused, a change of time while a run is due is refused as `due_while_paused` and nothing in the record changes, but for one single time changed for another, which moves the one run and is kept by the resume; a change of words or place alone is taken, starts nothing, and leaves that run due. On resume it's counted as missed by the times it was missed at.
-- [ ] Hatchling paused with nothing due, a change of time is taken and starts nothing. What is missed after it is counted by the new times, and no run is counted by both.
-- [ ] While a run is going, while its finished answer waits, and while the schedule is on hold, nothing in the record changes, and the owner is told which of the three it is. An answer that waits is never said to be running.
-- [ ] A place the broker doesn't hold a permission to send to is refused with the words a new schedule is refused with.
-- [ ] A stop at any moment leaves the old schedule or the new one, whole: never both, never neither.
-- [ ] A caller that holds less than the owner is refused, and the session protocol has no such request.
-- [ ] Neither the broker's log nor Activity holds the words, old or new.
+- [x] A schedule whose time, words or place the owner changes keeps its id, its hooks and its permissions, but for the exchange of the one that names its place. `a_changed_schedule_is_the_same_one` (`hatchling-broker`, `schedule_ops/change/tests.rs`) and `a_change_leaves_everything_else_as_it_was` (`hatchling-scheduler`, `change_tests.rs`).
+- [x] A schedule that may already send to the new place has the same permissions after the change, byte for byte; one that may not has the old place's exchanged for it. Changed straight back, each has the permissions it had at first. `a_place_changed_there_and_back_leaves_the_same_permissions_stored` and `a_place_changed_there_and_back_gives_the_permissions_there_were`, in the same two files.
+- [x] A follow-up asked for before the place changed still goes to the place it was asked for with, and the form says that it will. `a_follow_up_asked_for_before_keeps_the_place_it_was_asked_with` (`hatchling-broker`, `schedule_ops/change/tests.rs`); the form's sentence, `schedule-edit.test.mjs`.
+- [x] Two devices change the same schedule from the same reading: the first stands, and the second is told that it isn't what they saw. `a_change_asked_twice_is_written_once_and_a_second_one_is_stale`, `a_second_edit_from_one_reading_is_stale_and_the_same_one_is_done`; in the app, "one changed elsewhere since says what it says now, and a second save is made from that" (`live-schedule-edit.test.mjs`).
+- [x] Hatchling not paused, a run that was due when the time changed happens once, with the new words, and then at the new times. `a_due_run_happens_once_with_the_new_words_then_at_the_new_times`, `a_due_run_survives_a_change`.
+- [x] Hatchling paused, a change of time while a run is due is refused as `due_while_paused` and nothing in the record changes, but for one single time changed for another, which moves the one run and is kept by the resume; a change of words or place alone is taken, starts nothing, and leaves that run due. On resume it's counted as missed by the times it was missed at. `paused_with_a_run_due_only_its_time_waits_for_the_resume`, `paused_past_its_one_time_another_is_taken_and_kept_by_the_resume`, `a_pause_refuses_only_a_new_time_while_a_run_is_due`.
+- [x] Hatchling paused with nothing due, a change of time is taken and starts nothing. What is missed after it is counted by the new times, and no run is counted by both. `paused_with_none_due_a_new_time_is_counted_from_the_change`.
+- [x] While a run is going, while its finished answer waits, and while the schedule is on hold, nothing in the record changes, and the owner is told which of the three it is. An answer that waits is never said to be running. `while_a_run_is_unsettled_nothing_changes_and_it_says_which`, `a_refused_change_writes_nothing`.
+- [x] A place the broker doesn't hold a permission to send to is refused with the words a new schedule is refused with. `a_place_not_held_now_is_refused_and_nothing_else_is_asked`, `a_plan_is_refused_as_a_new_schedule_would_be`.
+- [x] A stop at any moment leaves the old schedule or the new one, whole: never both, never neither. `a_change_that_fails_leaves_the_old_or_the_new_one_whole`.
+- [x] A caller that holds less than the owner is refused, and the session protocol has no such request. `only_the_whole_owner_changes_a_schedule` (`api_ops.rs`), `a_change_of_a_schedule_is_no_session_op` (`hatchling-core`).
+- [x] Neither the broker's log nor Activity holds the words, old or new. `the_log_never_holds_the_words`, `a_change_of_a_schedule_is_activity_without_its_words`.
 
 ## Gates
 
 All must pass before the WO closes:
 
-- [ ] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
-- [ ] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
-- [ ] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
-- [ ] `cd frontend && npm ci && npm run check`.
-- [ ] The schema and the app's types generated from it are committed.
-- [ ] Docs that describe the changed behavior are updated in the same change: the local API's schedules, and `your-security.md` if it says that a schedule can't be changed.
+- [x] `bash scripts/check.sh` green (fmt, clippy with `-D warnings`, build, tests, seed check, `cargo deny`), on the pinned toolchain (`rust-toolchain.toml`) **and** the 1.85.0 MSRV (`RUSTUP_TOOLCHAIN=1.85.0 bash scripts/check.sh`).
+- [x] Real-cell tests ran rather than skipped: the gate run with `HATCHLING_REQUIRE_CELL=1`, on a Linux 5.11+ kernel with unprivileged user namespaces (or WSL2).
+- [x] **Mutation, kill floor 1.0:** `scripts/mutant-run.sh --base <base commit> -- <each changed .rs file>`.
+- [x] `cd frontend && npm ci && npm run check`.
+- [x] The schema and the app's types generated from it are committed.
+- [x] Docs that describe the changed behavior are updated in the same change: the local API's schedules, and `your-security.md` if it says that a schedule can't be changed.
 
 ## Threat model
 
@@ -72,7 +72,15 @@ All must pass before the WO closes:
 
 ## Evidence
 
-Filled in at close.
+Landed in #1431 (squash c1f3685c), with the long lists (#1410) and what the app asks for by parts (#1436).
+
+- **The full check, on the tree that was merged from** (`1b37a2b9`): 6590 tests on Rust 1.98.1 with `HATCHLING_REQUIRE_CELL=1`, and the lints on 1.98.1 and 1.85.0. The pull request's own checks ran the tests on both.
+- **Faults put in by hand:** 117 of 117 caught ([run 51421199405](https://github.com/undergroundrap/hatchling/actions/runs/51421199405)).
+- **Faults made by the tool:** 139, none missed; 40 of them didn't compile ([run 51421279813](https://github.com/undergroundrap/hatchling/actions/runs/51421279813)).
+- **The app:** `npm run check`, and its browser tests in the pull request's checks.
+- **The schema** is at API version 50, with the app's types made from it.
+- **The docs:** `docs/local-api.md` tells the change and each refusal. `your-security.md` never said that a schedule can't be changed, so it stays as it is.
+- **Found while closing:** a follow-up asked for before a change keeps the place it was asked with, which no test said. `a_follow_up_asked_for_before_keeps_the_place_it_was_asked_with` does, and fails when that place is moved too.
 
 ## Notes
 

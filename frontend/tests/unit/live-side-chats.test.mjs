@@ -322,6 +322,26 @@ test('a decision made in a side chat is that chat’s', async () => {
     await live.result(live.last('list_decisions'), { result: 'decisions', decisions: [record('a'), record('b', { chat_id: 'chat-taxes' })] });
     assert.deepEqual(live.adapter.taskApprovals.getSnapshot().map(({ chatId }) => chatId).sort(), ['chat-taxes', 'main']);
 });
+test('a block ends what waits in a side chat there: the site’s own request is declined, one that names it is withdrawn, and nothing waits for the owner any more', async () => {
+    const live = await stand(TAXES);
+    const ask = (confirmation_id, chat_id, more = {}) => live.event({ kind: 'confirmation', confirmation_id, revision: 1, chat_id, summary: 'Let the agent open a site', expires_at: sampleTime(900), digest: 'd', fields: [], grant_key: null, scopes: ['once', 'task'], ...more });
+    const cards = () => Object.fromEntries(live.adapter.taskApprovals.getSnapshot().map(({ id, chatId, status }) => [id, `${chatId}: ${status}`]));
+    const asking = () => ['main', 'chat-taxes'].map(chat => live.adapter.usage.isAsking(chat));
+    const listings = () => live.transport.sent.filter(frame => frame.action?.op?.op === 'list_blocked').length;
+    live.status('working', { chat_id: 'chat-taxes' });
+    ask('main-other', 'local');
+    ask('site', 'chat-taxes', { grant_key: 'web.visit:https://shop.example' });
+    ask('signed-in', 'chat-taxes');
+    assert.deepEqual(cards(), { 'main-other': 'main: pending', site: 'chat-taxes: pending', 'signed-in': 'chat-taxes: pending' });
+    assert.equal(asking()[1], true);
+    const before = listings();
+    live.event({ kind: 'confirmation_decided', confirmation_id: 'site', revision: 1, decision: 'deny' });
+    assert.equal(asking()[1], true, 'the other still waits');
+    live.event({ kind: 'confirmation_closed', confirmation_id: 'signed-in', revision: 1, reason: 'withdrawn' });
+    assert.deepEqual(cards(), { 'main-other': 'main: pending', site: 'chat-taxes: denied', 'signed-in': 'chat-taxes: cancelled' });
+    assert.equal(asking()[1], false);
+    assert.equal(listings(), before + 1, 'what is blocked is read again');
+});
 const back = async (live) => { live.transport.handlers.closed('Gone.'); live.adapter.chatSession.reconnect(); live.transport.open({ kept_to: 1 }); await flush(); };
 test('a chat opened or named here takes nothing from one the app doesn’t know yet', async () => {
     const live = await stand();

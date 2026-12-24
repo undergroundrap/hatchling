@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use hatchling_core::ui::PausedBy;
-use hatchling_core::{HookSource, ScheduleGrant, ScheduleRefusal, ScheduleSpec};
+use hatchling_core::{HookSource, ScheduleGrant, ScheduleRefusal, ScheduleResult, ScheduleSpec};
 use hatchling_scheduler::{
     Dispatcher, Hook, Launcher, Occurrence, OccurrenceState, Outcome, Run, RunRequest, Schedule,
     Store as _, validate,
@@ -276,6 +276,50 @@ fn a_changed_schedule_is_still_of_the_chat_it_was_asked_in() {
     kept.store().chat_deleted("chat-1", "Taxes").unwrap();
     assert_eq!(kept.edit(NOW, time), DONE);
     assert_eq!(asked(), in_chat(Some("Taxes")));
+}
+
+/// A follow-up that a run asked for before the place changed is a record of
+/// its own: a change of the schedule writes nothing in it, so it still goes
+/// where the schedule went then, with the permissions it was given.
+#[test]
+fn a_follow_up_asked_for_before_keeps_the_place_it_was_asked_with() {
+    let kept = Kept::new("follow-up");
+    let run = format!("run-change-follow-up-{}", std::process::id());
+    let scope = crate::config::FollowupScope {
+        root: kept.config.scheduler.root.clone(),
+        run: run.clone(),
+        grants: vec![send("local")],
+        channel: String::from("local"),
+        depth: 0,
+        ask: String::new(),
+    };
+    let asked = crate::schedule_ops::request_followup(
+        (&scope, None),
+        &kept.key,
+        "look again",
+        60,
+        &[send("local")],
+        at(NOW),
+    );
+    crate::schedule_ops::release_followup(&run);
+    assert!(matches!(asked, ScheduleResult::Created { .. }));
+    let read = |own: bool| {
+        let all = kept.store().load().unwrap();
+        let mut of = all.into_iter().filter(|one| (one.id == "sch-1") == own);
+        of.next().unwrap()
+    };
+    let (was, before) = (plan(&read(true)), read(false));
+    let mut to = was.clone();
+    place(&mut to);
+    words(&mut to);
+    assert_eq!(kept.change(&was, &to, NOW + 1), DONE);
+    let changed = read(true);
+    assert_eq!(changed.channel, "signal");
+    assert_eq!(changed.grants, vec![send("signal")]);
+    let after = read(false);
+    assert_eq!(after, before);
+    assert_eq!(after.channel, "local");
+    assert_eq!(after.grants, vec![send("local")]);
 }
 
 /// Two devices change it from one reading: the first stands. The same

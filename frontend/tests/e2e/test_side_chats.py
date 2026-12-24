@@ -74,6 +74,11 @@ BROKER = """(() => {
         later: hours => { clock += hours * 3600000; },
         // What another device did.
         elsewhere: change => { change(chats); tell({ kind: 'chats_changed' }); },
+        // What a block does: the request for the site itself is decided no, and one that only names the site is taken back.
+        blocked: (own, named) => {
+            tell({ kind: 'confirmation_decided', confirmation_id: own, decision: 'deny', revision: 1 });
+            tell({ kind: 'confirmation_closed', confirmation_id: named, reason: 'withdrawn', revision: 1 });
+        },
         // What a run waits `minutes` for, or nothing does.
         ask: (confirmation_id, chat_id, minutes = 1440) => tell({ kind: 'confirmation', confirmation_id, revision: 1, chat_id, summary: 'Let the agent read a site', expires_at: new Date(clock + (seq + 1) * 1000 + minutes * 60000).toISOString(), digest: 'd'.repeat(64), grant_key: 'web.visit:https://a.example', scopes: ['once'], fields: [{ label: 'Site', value: 'https://a.example', source: 'broker' }] }),
     };
@@ -344,6 +349,25 @@ class SideChatTests(unittest.TestCase):
         expect(self.page.locator('#approval-once-ask-1')).to_have_count(0)
         self.assertEqual(self.asked()[-1], ['decide', 'ask-1', 'approve'])
         expect(self.row('Garden').locator('.chat-mark.is-asking')).to_be_visible()
+
+    def test_a_block_made_elsewhere_ends_what_waits_in_a_side_chat_there(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.send('Look it up')
+        self.broker("broker.status('working', 'chat-taxes'); broker.ask('ask-1', 'local'); broker.ask('ask-2', 'chat-taxes', 15); broker.ask('ask-3', 'chat-taxes', 15);")
+        line, card = self.page.locator('#waits-for-owner'), self.page.locator('[id^="approval-once-ask-"]')
+        expect(line).to_have_text('Waiting for your answer')
+        expect(card).to_have_count(1)
+        self.broker("broker.blocked('ask-2', 'ask-3');")
+        expect(card).to_have_count(0)
+        expect(line).to_have_count(0)
+        self.page.locator('#context-tab-approvals').click()
+        for asked, said in (('ask-1', 'Pending approval'), ('ask-2', 'Declined'), ('ask-3', 'Cancelled')):
+            expect(self.page.locator(f'#approval-record-{asked} .approval-meta')).to_contain_text(said)
+        # What it doesn't cover waits on in its own chat.
+        self.go('Main chat')
+        expect(self.page.locator('#approval-once-ask-1')).to_be_visible()
+        self.assertEqual([one for one in self.asked() if one[0] == 'decide'], [])
 
     def stands_alike(self, many):
         # Each in the middle of its line, all under each other.

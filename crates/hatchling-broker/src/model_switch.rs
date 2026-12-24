@@ -16,7 +16,8 @@
 //!    `OpenRouter` charges for, it sets a spend limit of $100 a month when
 //!    none is set ([`DEFAULT_SPEND_MICRO_USD`]), as the broker's user, and
 //!    says what one chat run could cost at the model's price.
-//! 3. It backs the file up, beside it, and writes it whole, the model's
+//! 3. It writes any server on this machine named as `127.0.0.1` as
+//!    `localhost` ([`crate::model_mend`]), and backs the file up, beside it, and writes it whole, the model's
 //!    and egress's lines changed and every other line as it was. The old
 //!    server stays allowed, so switching back is this command again.
 //! 4. It forgets a model the owner chose in the app ([`crate::model_choice`]),
@@ -31,7 +32,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -190,20 +191,7 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
     }
     let local = command == USE_LOCAL;
     let add = server_label(add, label, preset, local)?;
-    let endpoint = match (preset, endpoint) {
-        (Some(preset), Some(_)) => {
-            return Err(format!("{} names its endpoint already", preset.name));
-        }
-        (Some(preset), None) => String::from(preset.endpoint),
-        (None, Some(endpoint)) => endpoint,
-        (None, None) if local => String::from(OLLAMA),
-        (None, None) => {
-            return Err(String::from(
-                "say which: openrouter, openai, anthropic, or --endpoint",
-            ));
-        }
-    };
-    let destination = destination_of(&endpoint, local)?;
+    let (endpoint, destination) = endpoint_of(preset, endpoint, local)?;
     let model = match (preset, model) {
         (_, Some(model)) => model,
         (Some(preset), None) => String::from(preset.model),
@@ -247,6 +235,51 @@ pub fn target(command: &str, args: &[&str]) -> Result<Target, String> {
     })
 }
 
+/// The endpoint to write down, and its `host:port`: `preset`'s, or `given`
+/// (`--endpoint`), or Ollama's for a `local` server with none. It's one the
+/// agent takes, by the agent's own rule, so every run can use it (#1422).
+fn endpoint_of(
+    preset: Option<&Preset>,
+    given: Option<String>,
+    local: bool,
+) -> Result<(String, String), String> {
+    let endpoint = match (preset, given) {
+        (Some(preset), Some(_)) => {
+            return Err(format!("{} names its endpoint already", preset.name));
+        }
+        (Some(preset), None) => String::from(preset.endpoint),
+        (None, Some(given)) => as_localhost(&given).unwrap_or(given),
+        (None, None) if local => String::from(OLLAMA),
+        (None, None) => {
+            return Err(String::from(
+                "say which: openrouter, openai, anthropic, or --endpoint",
+            ));
+        }
+    };
+    let destination = destination_of(&endpoint, local)?;
+    hatchling_model::Endpoint::parse(&endpoint).map_err(|error| error.to_string())?;
+    Ok((endpoint, destination))
+}
+
+/// `endpoint`, a server at `http://127.0.0.1`, by the one name the agent and
+/// egress take this machine's by, `localhost`. None for any other.
+pub(crate) fn as_localhost(endpoint: &str) -> Option<String> {
+    let rest = endpoint.strip_prefix("http://127.0.0.1")?;
+    (rest.is_empty() || rest.starts_with([':', '/'])).then(|| format!("http://localhost{rest}"))
+}
+
+/// What's said when `target`'s endpoint isn't written down as it was given
+/// in `words`: none when it is.
+fn renamed(words: &[&str], target: &Target) -> Option<String> {
+    let given = words
+        .iter()
+        .find(|word| as_localhost(word).as_ref() == Some(&target.endpoint))?;
+    Some(format!(
+        "{given} is written down as {}: the same server, by the name Hatchling uses for this machine.",
+        target.endpoint
+    ))
+}
+
 /// The name a server `--add` sets up goes by: `label` (`--name`), else
 /// `preset`'s, else `local` for a local server. Only with `--add`.
 fn server_label(
@@ -271,9 +304,19 @@ fn server_label(
     Ok(Some(label))
 }
 
+/// Whether `one` and `other` are one server, by the agent's own reading.
+pub(crate) fn same_server(one: &str, other: &str) -> bool {
+    use hatchling_model::Endpoint;
+    one == other
+        || matches!((Endpoint::parse(one), Endpoint::parse(other)), (Ok(one), Ok(other)) if one == other)
+}
+
 /// The `host:port` of `endpoint`: `https` for a hosted server (port 443
 /// unless it says), plain `http` on this machine for a local one. Its
 /// characters are a URL's plain ones, so it's written as it is.
+///
+/// Settings from before #1422 may name this machine as `127.0.0.1`: they're
+/// read, so the broker starts, and [`crate::model_mend`] puts them right.
 pub(crate) fn destination_of(endpoint: &str, local: bool) -> Result<String, String> {
     let plain = endpoint
         .bytes()
@@ -331,8 +374,15 @@ fn with_item(list: Option<&String>, item: &str, same: impl Fn(&str) -> bool) -> 
     items.join(",")
 }
 
+/// Whether `item`, an allowlist entry or a grant, is for `127.0.0.1`.
+/// Egress takes this machine as `localhost` alone, and an allowlist with
+/// such an entry allows nothing at all (#1422).
+pub(crate) fn by_number(item: &str) -> bool {
+    allowed(item.strip_prefix("egress:").unwrap_or(item)).starts_with("127.0.0.1:")
+}
+
 /// An allowlist entry's `host:port`, its qualifier taken off.
-fn allowed(entry: &str) -> &str {
+pub(crate) fn allowed(entry: &str) -> &str {
     ["public:", "local:", "local-keyless:", "internal:"]
         .iter()
         .find_map(|qualifier| entry.strip_prefix(qualifier))
@@ -341,11 +391,17 @@ fn allowed(entry: &str) -> &str {
 
 /// The settings to change, from `settings`, to switch to `target`: each
 /// key's new value, or `None` to take its line out.
+///
+/// A server the settings name as `127.0.0.1` is written as `localhost`
+/// first ([`crate::model_mend`]), so the one switched from is kept as one
+/// the owner can switch back to (#1422).
 #[must_use]
 pub fn changes(
     settings: &BTreeMap<String, String>,
     target: &Target,
 ) -> Vec<(&'static str, Option<String>)> {
+    let mended = crate::model_mend::mended(settings);
+    let settings = &mended.settings;
     let mut changes = vec![
         (
             env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name,
@@ -376,12 +432,37 @@ pub fn changes(
     changes.extend(reaching(settings, target));
     // The server switched from stays set up, as the other one the owner
     // may switch back to from the app ([`crate::model_choice::switch`]).
-    changes.extend(
-        switched_from(settings, target).map_or_else(Vec::new, |(endpoint, name)| {
-            moved_to_other(settings, endpoint, name)
-        }),
+    let other = switched_from(settings, target).map_or_else(
+        || crate::model_mend::second_taken_out(&with(settings, &changes)),
+        |(endpoint, name)| moved_to_other(settings, endpoint, name),
     );
-    changes
+    changes.extend(other);
+    with_mended(mended.changes, changes)
+}
+
+/// `settings` with `changes` made.
+fn with(
+    settings: &BTreeMap<String, String>,
+    changes: &[(&'static str, Option<String>)],
+) -> BTreeMap<String, String> {
+    let mut after = settings.clone();
+    for (key, value) in changes {
+        match value {
+            Some(value) => after.insert((*key).to_owned(), value.clone()),
+            None => after.remove(*key),
+        };
+    }
+    after
+}
+
+/// `changes`, after those of `mended` to settings they leave alone.
+pub(crate) fn with_mended(
+    mut mended: Vec<(&'static str, Option<String>)>,
+    changes: Vec<(&'static str, Option<String>)>,
+) -> Vec<(&'static str, Option<String>)> {
+    mended.retain(|(key, _)| !changes.iter().any(|(changed, _)| changed == key));
+    mended.extend(changes);
+    mended
 }
 
 /// The settings to change, from `settings`, so the service reaches
@@ -464,8 +545,8 @@ fn moved_to_other(
 }
 
 /// The server, and model, `settings` use, when a switch to `target` moves
-/// off it: its endpoint and model's name. None when there's none, or it's
-/// the server switched to.
+/// off it: its endpoint and model's name. None when there's none, it's the
+/// server switched to, or it's at an address no run can use.
 fn switched_from(settings: &BTreeMap<String, String>, target: &Target) -> Option<(String, String)> {
     let set = |key: &str| {
         settings
@@ -475,8 +556,10 @@ fn switched_from(settings: &BTreeMap<String, String>, target: &Target) -> Option
     };
     let endpoint = set(env::HATCHLING_SCHEDULER_MODEL_ENDPOINT.name)?;
     let name = set(env::HATCHLING_SCHEDULER_MODEL_NAME.name)?;
-    (endpoint != target.endpoint && crate::model_choice::valid_name(&name))
-        .then_some((endpoint, name))
+    (!same_server(&endpoint, &target.endpoint)
+        && crate::model_choice::valid_name(&name)
+        && hatchling_model::Endpoint::parse(&endpoint).is_ok())
+    .then_some((endpoint, name))
 }
 
 /// The API `target` speaks, when it's a server `settings` already set up:
@@ -565,7 +648,12 @@ pub fn switch_main(program: &str, args: &[String]) -> ExitCode {
     };
     drop(err);
     match switch(&target, Path::new(crate::doctor::SERVICE_SETTINGS)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if let Some(said) = renamed(rest, &target) {
+                let _ = writeln!(std::io::stdout().lock(), "{said}");
+            }
+            ExitCode::SUCCESS
+        }
         Err(why) => {
             let _ = writeln!(std::io::stderr().lock(), "{program} {command}: {why}");
             ExitCode::FAILURE
@@ -622,7 +710,9 @@ pub(crate) fn switch_with(
     }
     let text = crate::service_settings::read_trusted_text(path, steps.owner)
         .map_err(|unread| format!("{}\n{}", unread.what, unread.fix))?;
-    let settings = crate::doctor::parse_settings(&text);
+    let given = crate::doctor::parse_settings(&text);
+    let mended = crate::model_mend::mended(&given);
+    let settings = mended.settings;
     let paid = paid(target)
         .map(|provider| usage_dir(&settings, target).map(|usage| (provider, usage)))
         .transpose()?;
@@ -635,7 +725,10 @@ pub(crate) fn switch_with(
     if let Some((provider, usage)) = paid {
         limit_spend(target, provider, &usage, steps, out)?;
     }
-    let backup = rewrite(path, &text, &changes(&settings, target))?;
+    let backup = rewrite(path, &text, &changes(&given, target))?;
+    for said in &mended.said {
+        let _ = writeln!(out, "{said}");
+    }
     let _ = writeln!(
         out,
         "Hatchling uses {} at {}{}{}. The old settings are in {}.",
@@ -1035,18 +1128,54 @@ pub(crate) fn rewrite(
     Ok(backup)
 }
 
-/// Makes `text` the settings at `path`, whole or not at all: written
-/// beside it, private, and moved into place.
+/// The mode of a file only its owner reads.
+const PRIVATE: u32 = 0o600;
+
+/// Makes `text` the settings at `path`, private, as [`put_whole`] does.
 fn put(path: &Path, text: &str) -> std::io::Result<()> {
     let next = path.with_extension("env.next");
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&next)?
-        .write_all(text.as_bytes())?;
-    std::fs::rename(&next, path)
+    put_whole(&next, path, text.as_bytes(), PRIVATE)
+}
+
+/// Makes `bytes` the file at `path`, of `mode`, whole or not at all.
+///
+/// They're written to `next`, a new file on the same disk, and synced there
+/// before it's moved into place: power lost at any moment leaves the old
+/// file or the new one, never an empty or a cut-off one. An error leaves
+/// `path` as it was, and nothing at `next`.
+pub(crate) fn put_whole(next: &Path, path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    let folder = |of: &Path| std::fs::File::open(of.parent().unwrap_or(of));
+    let folders = [folder(next)?, folder(path)?];
+    // The folder may be reached by a link, which the write wouldn't follow.
+    let next = &std::fs::canonicalize(next.parent().unwrap_or(next))?
+        .join(next.file_name().unwrap_or_default());
+    let written = hatchling_sys::replace_file(next, bytes, None)
+        .map_err(std::io::Error::other)
+        .and_then(|()| std::fs::File::open(next))
+        .and_then(|file| {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(next, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(next);
+    }
+    written?;
+    // It's in place already, so this is no failed write: only power lost in
+    // the next seconds could still bring the old file back.
+    for folder in folders {
+        folder_synced(path, Ok(folder));
+    }
+    Ok(())
+}
+
+/// Syncs `folder`, which holds the file at `path`. That file is whole and
+/// synced by then, so a folder that can't be is a warning, never a failed
+/// write.
+fn folder_synced(path: &Path, folder: std::io::Result<std::fs::File>) {
+    if let Err(error) = folder.and_then(|folder| folder.sync_all()) {
+        tracing::warn!(path = %path.display(), %error, "a folder couldn't be synced");
+    }
 }
 
 /// Puts the settings at `path` back as `text`, what they were before a
@@ -1059,11 +1188,12 @@ pub(crate) fn restore(path: &Path, text: &str) -> Result<(), String> {
 /// The most backups made in one second: past that, something's wrong.
 const MAX_BACKUPS_A_SECOND: u32 = 100;
 
-/// Keeps `text`, the settings at `path` as they were, in a new file
+/// Keeps `text`, the file at `path` as it was, in a new file
 /// beside it, named for the time (UTC) as the installer names its own,
 /// and never one already there: a second switch in the same second gets
-/// `-2`, and so on. Answers its path.
-fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
+/// `-2`, and so on. Answers its path once it's synced. One that can't be
+/// written whole isn't left there, where it would pass for a good one.
+pub(crate) fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
     let stamp: String = hatchling_scheduler::Timestamp::now()
         .to_string()
         .chars()
@@ -1075,22 +1205,24 @@ fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
         })
         .collect();
     let failed = |err: std::io::Error| format!("can't back up {}: {err}", path.display());
+    let kind = path.extension().unwrap_or_default().to_string_lossy();
     for attempt in 1..=MAX_BACKUPS_A_SECOND {
         let name = if attempt == 1 {
-            format!("env.before-{stamp}")
+            format!("{kind}.before-{stamp}")
         } else {
-            format!("env.before-{stamp}-{attempt}")
+            format!("{kind}.before-{stamp}-{attempt}")
         };
         let backup = path.with_extension(name);
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(PRIVATE)
             .open(&backup)
         {
-            Ok(mut file) => {
-                file.write_all(text.as_bytes()).map_err(failed)?;
-                return Ok(backup);
+            Ok(file) => {
+                return filled(&backup, file, |file| file.write_all(text.as_bytes()))
+                    .map(|()| backup)
+                    .map_err(failed);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(failed(err)),
@@ -1102,9 +1234,110 @@ fn back_up(path: &Path, text: &str) -> Result<std::path::PathBuf, String> {
     ))
 }
 
+/// Fills `file`, just made at `path`, with `write`, and syncs it: all of
+/// it, or no file at all. Its folder is synced as [`folder_synced`] does.
+fn filled(
+    path: &Path,
+    mut file: std::fs::File,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    write(&mut file)
+        .and_then(|()| file.sync_all())
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(path);
+        })?;
+    folder_synced(path, std::fs::File::open(path.parent().unwrap_or(path)));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backup that can't be written whole, as on a full disk, isn't left
+    /// for one: nothing is, and the error says so.
+    #[test]
+    fn a_backup_cut_off_isnt_left() {
+        let dir = std::env::temp_dir().join(format!("hatchling-cut-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hatchling.env.before-now");
+        let make = || std::fs::File::create_new(&path).unwrap();
+        let full = filled(&path, make(), |file| {
+            file.write_all(b"A=")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert!(!path.exists());
+        filled(&path, make(), |file| file.write_all(b"A=1")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "A=1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Words that name no switch are refused as a wrong use, before any
+    /// setting is read.
+    #[test]
+    fn a_switch_to_nothing_is_a_wrong_use() {
+        for words in [&[USE_HOSTED][..], &[USE_LOCAL, "--model"], &[]] {
+            let args: Vec<String> = words.iter().map(|word| s(word)).collect();
+            assert_eq!(
+                switch_main("hatchling-broker", &args),
+                ExitCode::from(EX_USAGE),
+                "{words:?}"
+            );
+        }
+    }
+
+    /// A folder that can't be synced loses no file that was written whole,
+    /// and is said in the log: here it's moved away before its turn, so it
+    /// isn't found.
+    #[test]
+    fn a_folder_that_cant_be_synced_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("hatchling-unsynced-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (before, after) = (dir.join("before"), dir.join("after"));
+        std::fs::create_dir_all(&before).unwrap();
+        let path = before.join("hatchling.env.before-now");
+        let file = std::fs::File::create_new(&path).unwrap();
+        let logged = crate::test_log::captured(|| {
+            filled(&path, file, |file| {
+                file.write_all(b"A=1")?;
+                std::fs::rename(&before, &after)
+            })
+            .unwrap();
+        });
+        assert!(logged.contains("a folder couldn't be synced"), "{logged}");
+        assert!(logged.contains(path.to_str().unwrap()), "{logged}");
+        let kept = after.join("hatchling.env.before-now");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), "A=1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file is put in place whole, of its mode, over what a stopped write
+    /// left, also in a folder reached by a link. One that can't be leaves
+    /// the old file, and nothing beside it.
+    #[test]
+    fn a_file_is_put_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("hatchling-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real").join("in")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("linked")).unwrap();
+        let from = dir.join("linked");
+        let (next, path) = (from.join("next"), from.join("in").join("file"));
+        std::fs::write(&next, "left by a write that stopped").unwrap();
+        for (text, mode) in [("one", 0o600), ("two", 0o644)] {
+            put_whole(&next, &path, text.as_bytes(), mode).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            let is = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(is & 0o777, mode);
+            assert!(!next.exists());
+        }
+        // A directory where it goes: the move fails.
+        assert!(put_whole(&next, &from.join("in"), b"three", 0o600).is_err());
+        assert!(!next.exists(), "what couldn't be moved is left");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Each backup is a new file, named for the time, holding the
     /// settings as they were: one made in the same second never takes
@@ -1262,6 +1495,254 @@ mod tests {
         ] {
             assert!(target(command, args).is_err(), "{command} {args:?}");
         }
+    }
+
+    /// Every address a switch takes is one the agent takes, as it's written
+    /// down (#1422): 127.0.0.1 is written as localhost, and said to be.
+    #[test]
+    fn every_address_taken_is_one_the_agent_takes() {
+        let given = |command: &str, endpoint: &str| {
+            target(command, &["--endpoint", endpoint, "--model", "m"])
+        };
+        for (address, written, destination) in [
+            (
+                "http://127.0.0.1:11434/v1",
+                "http://localhost:11434/v1",
+                "localhost:11434",
+            ),
+            (
+                "http://127.0.0.1:8080",
+                "http://localhost:8080",
+                "localhost:8080",
+            ),
+            (
+                "http://localhost:8080/v1",
+                "http://localhost:8080/v1",
+                "localhost:8080",
+            ),
+        ] {
+            let local = given(USE_LOCAL, address).unwrap();
+            assert_eq!(
+                (local.endpoint.as_str(), local.destination.as_str()),
+                (written, destination)
+            );
+            let agent = hatchling_model::Endpoint::parse(&local.endpoint).unwrap();
+            assert!(agent.is_local(), "{address}");
+            assert_eq!(agent.destination(), destination);
+            let said = renamed(&["--model", "m", "--endpoint", address], &local);
+            assert_eq!(said.is_some(), address != written, "{said:?}");
+            if let Some(said) = said {
+                assert_eq!(
+                    said,
+                    format!(
+                        "{address} is written down as {written}: the same server, by the name Hatchling uses for this machine."
+                    )
+                );
+            }
+        }
+        for address in [
+            "http://127.0.0.1/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:70000/v1",
+            "http://127.0.0.1.example.com:11434/v1",
+            "http://127.0.0.11:11434/v1",
+            "http://127.0.0.2:11434/v1",
+            "http://user@127.0.0.1:11434/v1",
+            "http://127.0.0.1:11434/v1?x=1",
+            "https://127.0.0.1:11434/v1",
+        ] {
+            assert!(given(USE_LOCAL, address).is_err(), "{address}");
+        }
+        // Plain HTTP is never a hosted model's.
+        assert!(given(USE_HOSTED, "http://127.0.0.1:11434/v1").is_err());
+        for other in [
+            "https://127.0.0.1:1/v1",
+            "http://127.0.0.1.example.com:1/v1",
+            "http://127.0.0.11:1/v1",
+            "http://localhost:1/v1",
+        ] {
+            assert_eq!(as_localhost(other), None, "{other}");
+        }
+        assert_eq!(
+            as_localhost("http://127.0.0.1").as_deref(),
+            Some("http://localhost")
+        );
+        assert_eq!(
+            as_localhost("http://127.0.0.1/v1").as_deref(),
+            Some("http://localhost/v1")
+        );
+    }
+
+    /// A service whose settings name its model's server as 127.0.0.1 is put
+    /// right by a switch: the server is found, though it listens on that
+    /// address alone, nothing keeps the name no run can use, and egress
+    /// allows the server where it is.
+    #[test]
+    fn a_switch_puts_right_settings_no_run_could_use() {
+        let (dir, path) = service("by-number");
+        let (address, served) = crate::model_window::answering(vec![String::from(
+            "HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"qwen3.5:9b\"}]}",
+        )]);
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("localhost:11434", &address);
+        put(
+            &path,
+            &(text + &format!("HATCHLING_API_GRANTS=channel-send:local,egress:{address}\n")),
+        )
+        .unwrap();
+        let steps = Steps {
+            owner: hatchling_sys::euid(),
+            ask_key: &|_| Err(String::from("a local model needs no key")),
+            spend_limit: &|_| Err(String::from("a local model sets no spend limit")),
+            restart: &|| Ok(()),
+        };
+        let given = format!("http://{address}/v1");
+        let args = ["--model", "qwen3.5:9b", "--endpoint", given.as_str()];
+        let local = target(USE_LOCAL, &args).unwrap();
+        switch_with(&local, &path, &steps, &mut Vec::new()).unwrap();
+        served.join().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("127.0.0.1"), "{written}");
+        let port = address.rsplit_once(':').unwrap().1;
+        let settings = crate::doctor::parse_settings(&written);
+        let setting = |key: &str| settings.get(key).cloned().unwrap_or_default();
+        assert_eq!(
+            setting("HATCHLING_SCHEDULER_MODEL_ENDPOINT"),
+            format!("http://localhost:{port}/v1")
+        );
+        assert_eq!(setting("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT"), "");
+        assert_eq!(
+            setting("HATCHLING_EGRESS_GRANTS"),
+            format!("localhost:{port}")
+        );
+        assert_eq!(
+            setting("HATCHLING_API_GRANTS"),
+            format!("channel-send:local,egress:localhost:{port}")
+        );
+        let allowlist =
+            hatchling_egress::Allowlist::parse(&setting("HATCHLING_EGRESS_ALLOWLIST")).unwrap();
+        let reached = allowlist.local(&format!("localhost:{port}")).unwrap();
+        assert!(
+            reached
+                .addrs()
+                .iter()
+                .any(|reached| reached.to_string() == address)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hosted model instead of a server named as 127.0.0.1 keeps that
+    /// server to switch back to, by its name, with its window and its
+    /// grants, and says so (#1422).
+    #[test]
+    fn a_server_by_number_switched_from_is_kept_by_name() {
+        let (dir, path) = service("kept-by-name");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("localhost:11434", "127.0.0.1:11434");
+        let more = "HATCHLING_SCHEDULER_MODEL_CONTEXT_WINDOW=65536\nHATCHLING_API_GRANTS=channel-send:local,egress:127.0.0.1:11434\n";
+        put(&path, &(text + more)).unwrap();
+        let steps = Steps {
+            owner: hatchling_sys::euid(),
+            ask_key: &|_| Ok(()),
+            spend_limit: &|_| Err(String::from("a free model sets no spend limit")),
+            restart: &|| Ok(()),
+        };
+        let hosted = target(USE_HOSTED, &["openrouter"]).unwrap();
+        let mut said = Vec::new();
+        switch_with(&hosted, &path, &steps, &mut said).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("qwen3.5:9b at http://localhost:11434/v1 stays set up"),
+            "{said}"
+        );
+        assert!(
+            said.contains("http://127.0.0.1:11434/v1 is now http://localhost:11434/v1"),
+            "{said}"
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("127.0.0.1"), "{written}");
+        let settings = crate::doctor::parse_settings(&written);
+        for (key, value) in [
+            ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", OPENROUTER),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", OLLAMA),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "qwen3.5:9b"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW", "65536"),
+            (
+                "HATCHLING_EGRESS_ALLOWLIST",
+                "local-keyless:localhost:11434,openrouter.ai:443",
+            ),
+            (
+                "HATCHLING_EGRESS_GRANTS",
+                "localhost:11434,openrouter.ai:443",
+            ),
+            (
+                "HATCHLING_API_GRANTS",
+                "channel-send:local,egress:localhost:11434,egress:openrouter.ai:443",
+            ),
+        ] {
+            assert_eq!(settings.get(key).map(String::as_str), Some(value), "{key}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server in use is never the other one too, whichever name either
+    /// had: switched to again, or put right by hand beside what was there.
+    #[test]
+    fn a_switch_never_makes_the_pair_one_server_twice() {
+        let (name, number) = (OLLAMA, "http://127.0.0.1:11434/v1");
+        let local = target(USE_LOCAL, &["--model", "qwen3.5:9b"]).unwrap();
+        for (first, other) in [
+            (number, None),
+            (number, Some(name)),
+            (name, Some(number)),
+            (number, Some(number)),
+            ("http://localhost:11434/v1/", Some(name)),
+        ] {
+            let mut pairs = vec![
+                ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", first),
+                ("HATCHLING_SCHEDULER_MODEL_NAME", "qwen3.5:9b"),
+            ];
+            if let Some(other) = other {
+                pairs.push(("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", other));
+                pairs.push(("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "qwen3.5:9b"));
+            }
+            let lines: Vec<String> = pairs
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            let text = lines.join("\n");
+            let written = edited(&text, &changes(&settings(&pairs), &local));
+            let after = crate::doctor::parse_settings(&written);
+            assert_eq!(
+                after
+                    .get("HATCHLING_SCHEDULER_MODEL_ENDPOINT")
+                    .map(String::as_str),
+                Some(name)
+            );
+            assert!(!written.contains("_OTHER_"), "{first} {other:?}: {written}");
+        }
+        // Used another way, it's one to switch to: it stays as it was set.
+        let another_way = settings(&[
+            ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", name),
+            ("HATCHLING_SCHEDULER_MODEL_NAME", "qwen3.5:9b"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", name),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "qwen3.5:9b"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_CONTEXT_WINDOW", "16384"),
+        ]);
+        assert!(other_of(&changes(&another_way, &local)).is_empty());
+        // Another model on it is one to switch back to, by its name.
+        let other = settings(&[
+            ("HATCHLING_SCHEDULER_MODEL_ENDPOINT", name),
+            ("HATCHLING_SCHEDULER_MODEL_NAME", "qwen3.5:9b"),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT", number),
+            ("HATCHLING_SCHEDULER_MODEL_OTHER_NAME", "llama3.2"),
+        ]);
+        assert_eq!(
+            other_of(&changes(&other, &local)),
+            [(s("HATCHLING_SCHEDULER_MODEL_OTHER_ENDPOINT"), Some(s(name)))]
+        );
     }
 
     #[test]

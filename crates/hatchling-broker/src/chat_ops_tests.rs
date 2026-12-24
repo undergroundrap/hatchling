@@ -905,6 +905,68 @@ fn a_block_answers_each_chats_card_in_its_chat() {
     });
 }
 
+/// A card to browse signed in that waits in a side chat, for another page,
+/// is taken back by a block of a site it names (WO-077). That's said as of its
+/// chat, and as nothing the owner decided; the main chat's card for a site the
+/// block doesn't cover waits on.
+#[test]
+fn a_block_takes_back_a_side_chats_card_that_names_the_site() {
+    let sites = |config: &mut Config| {
+        config.web.grants = config.vault.root.with_file_name("sites");
+    };
+    world_set("ops-block-named", sites, |world| {
+        let id = world.open("Mine");
+        std::fs::create_dir_all(world.config.scheduler.owner_dir()).unwrap();
+        board(world.config).keep_decisions(world.config.scheduler.decisions_log());
+        let asks = |profile: &str, also: &str, task: &str| {
+            let ask = crate::approval_board::SignedAsk {
+                profile: profile.to_owned(),
+                action: serde_json::json!({"browse": profile}),
+                fingerprint: serde_json::json!({"browse": profile}),
+                summary: String::from("Browse signed in"),
+                fields: Vec::new(),
+                scopes: vec![hatchling_core::ui::GrantScope::Task],
+                browsing: true,
+                site: String::from("https://mail.example"),
+                sites: vec![String::from("mail.example:443"), also.to_owned()],
+            };
+            let asked = board(world.config).propose_signed(ask, task, now());
+            asked.unwrap().id
+        };
+        let main = asks("other", "cdn.example:443", "main-task");
+        let _of_side = board(world.config).of_chat("side-task", &id);
+        let aside = asks("mine", "login.shop.example:443", "side-task");
+        crate::site_blocks::tests::blocks(world.config, world.key, "https://shop.example");
+        let state = |id: &str| board(world.config).approvals().get(id).unwrap().state;
+        assert_eq!(state(&aside), State::Withdrawn);
+        assert_eq!(state(&main), State::Pending);
+        let ended: Vec<(String, bool)> = world
+            .bus
+            .wait_told(None, Duration::ZERO)
+            .into_iter()
+            .filter_map(|told| {
+                if let UiEventBody::ConfirmationClosed {
+                    confirmation_id, ..
+                }
+                | UiEventBody::ConfirmationDecided {
+                    confirmation_id, ..
+                } = told.event.body
+                {
+                    Some((confirmation_id, told.side))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(ended, [(aside, true)]);
+        let listed = world.does(&UiAction::ListDecisions { side_chats: true });
+        let UiActionResult::Decisions { decisions } = listed else {
+            unreachable!("the decisions aren't given")
+        };
+        assert!(decisions.is_empty(), "the owner answered none");
+    });
+}
+
 /// What the owner asked in a side chat, whose answer ran out of steps, can be
 /// kept for later from there too, once. One deleted since offers nothing.
 #[test]

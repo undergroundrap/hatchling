@@ -1563,6 +1563,7 @@ fn schedules_page(
         .filter(|schedule| after.is_none_or(|after| schedule.id.as_str() > after))
         .map(|schedule| {
             let mut shown = summary(schedule);
+            shown.grants = hatchling_scheduler::stored_grants(&shown.grants, grants);
             let all = shown.grants.len();
             shown.grants.retain(|grant| grants.contains(grant));
             let left_out = all.saturating_sub(shown.grants.len());
@@ -4344,6 +4345,67 @@ mod tests {
         let id = String::from("sch-again");
         assert_eq!(ask(&ScheduleOp::Resolve { id }), ScheduleResult::Resolved);
         assert_eq!(shown("sch-again"), None);
+    }
+
+    /// What was stored while the settings named this machine as `127.0.0.1`
+    /// is on the lists by the name they have since (#1422), for a caller
+    /// holding that server and no other, and asking for the number now is
+    /// still refused.
+    #[test]
+    fn a_schedule_stored_by_number_is_listed_by_name() {
+        let (mut config, _dir, master) = claimed_then_died("by-number");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let egress = |destination: &str| ScheduleGrant::Egress {
+            destination: destination.to_owned(),
+        };
+        let mut schedule = store.load().unwrap().into_iter().next().unwrap();
+        schedule.id = String::from("sch-number");
+        schedule.grants.push(egress("127.0.0.1:18089"));
+        assert!(store.insert(&schedule).unwrap());
+        config.egress.grants = vec![String::from("localhost:18089")];
+        let held = owner_schedule_grants(&config);
+        let without = BTreeSet::from([ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        }]);
+        let grants = |listed: ScheduleResult| {
+            let ScheduleResult::Listed { schedules, .. } = listed else {
+                unreachable!("{listed:?}");
+            };
+            schedules
+                .into_iter()
+                .find(|shown| shown.id == "sch-number")
+                .map(|shown| shown.grants)
+        };
+        let by_name = |shown: Option<Vec<ScheduleGrant>>| {
+            shown.is_some_and(|grants| {
+                grants.contains(&egress("localhost:18089")) && grants.len() == 2
+            })
+        };
+        assert!(by_name(grants(list_for_the_owner(
+            &config, &master, &held, None
+        ))));
+        let shown = |held| grants(list_schedules(&config, &master, held, None, Creator::Owner));
+        assert!(by_name(shown(&held)));
+        assert_eq!(shown(&without), None, "to a caller without the server");
+        let create = ScheduleOp::Create {
+            when: schedule.when.clone(),
+            task: String::from("t"),
+            grants: schedule.grants.clone(),
+            channel: String::from("local"),
+        };
+        let now = Timestamp::from_second(1_790_010_000).unwrap();
+        assert_eq!(
+            handle_schedule_op(&config, &master, &create, now, Creator::Owner),
+            ScheduleResult::Refused {
+                reason: ScheduleRefusal::ExceedsGrants
+            }
+        );
+        // The owner takes it out by its id, as any other.
+        let cancel = ScheduleOp::Cancel { id: schedule.id };
+        assert_eq!(
+            handle_schedule_op(&config, &master, &cancel, now, Creator::Owner),
+            ScheduleResult::Cancelled
+        );
     }
 
     /// A page goes on after the schedule the last one ended with.

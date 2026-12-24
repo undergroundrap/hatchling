@@ -24,10 +24,7 @@
 //! 5. The settings are backed up and written, naming the directory and
 //!    reaching the server, and the broker restarted.
 
-use std::io::Write as _;
-use std::os::unix::fs::{
-    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::config::OtherModel;
@@ -91,7 +88,9 @@ pub fn server_text(target: &Target) -> String {
 
 /// The directory of servers `settings` name, a trailing slash taken off,
 /// or [`DEFAULT_SERVERS`].
-fn servers_dir(settings: &std::collections::BTreeMap<String, String>) -> Result<PathBuf, String> {
+pub(crate) fn servers_dir(
+    settings: &std::collections::BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
     let Some(named) = settings
         .get(crate::model_servers::SERVERS_KEY)
         .map(|dir| dir.trim())
@@ -129,17 +128,17 @@ fn settings_changes(
     changes
 }
 
-/// The servers in `dir` already, as the broker will read them, or none
-/// when there's no directory yet. The directory holding it, where a file
-/// is written before it's moved in, must be the operator's alone, as the
-/// directory itself must be; and each file readable by all, as each of
-/// the service's processes reads them under its own user.
-fn set_up_in(dir: &Path) -> Result<Option<Vec<OtherModel>>, String> {
-    let unread = |path: &Path, err: std::io::Error| {
-        format!("can't read {}: {err}; nothing was changed", path.display())
-    };
+/// Why the file or directory at `path` can't be read.
+fn unread(path: &Path, err: &std::io::Error) -> String {
+    format!("can't read {}: {err}; nothing was changed", path.display())
+}
+
+/// Refuses `dir`, a directory of servers, when the directory holding it,
+/// where a server's file is written before it's moved in, isn't the
+/// operator's alone.
+pub(crate) fn beside_is_ours(dir: &Path) -> Result<(), String> {
     let parent = dir.parent().unwrap_or(dir);
-    let meta = std::fs::symlink_metadata(parent).map_err(|err| unread(parent, err))?;
+    let meta = std::fs::symlink_metadata(parent).map_err(|err| unread(parent, &err))?;
     // A link there is everyone's to write, as its mode says.
     if !crate::model_servers::trusted(meta.uid(), meta.mode(), hatchling_sys::euid()) {
         return Err(format!(
@@ -148,10 +147,20 @@ fn set_up_in(dir: &Path) -> Result<Option<Vec<OtherModel>>, String> {
             parent.display()
         ));
     }
+    Ok(())
+}
+
+/// The servers in `dir` already, as the broker will read them, or none
+/// when there's no directory yet. The directory holding it, where a file
+/// is written before it's moved in, must be the operator's alone, as the
+/// directory itself must be; and each file readable by all, as each of
+/// the service's processes reads them under its own user.
+fn set_up_in(dir: &Path) -> Result<Option<Vec<OtherModel>>, String> {
+    beside_is_ours(dir)?;
     match std::fs::symlink_metadata(dir) {
         Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(unread(dir, err)),
+        Err(err) => return Err(unread(dir, &err)),
     }
     let servers = crate::model_servers::load(Some(&dir.to_string_lossy()))
         .map_err(|error| format!("{error}: fix that first; nothing was changed"))?;
@@ -165,13 +174,13 @@ fn set_up_in(dir: &Path) -> Result<Option<Vec<OtherModel>>, String> {
     let mode = |path: &Path| {
         std::fs::symlink_metadata(path)
             .map(|meta| meta.mode())
-            .map_err(|err| unread(path, err))
+            .map_err(|err| unread(path, &err))
     };
     if mode(dir)? & 0o005 != 0o005 {
         return Err(unreadable(dir));
     }
-    for entry in std::fs::read_dir(dir).map_err(|err| unread(dir, err))? {
-        let path = entry.map_err(|err| unread(dir, err))?.path();
+    for entry in std::fs::read_dir(dir).map_err(|err| unread(dir, &err))? {
+        let path = entry.map_err(|err| unread(dir, &err))?.path();
         if mode(&path)? & 0o004 == 0 {
             return Err(unreadable(&path));
         }
@@ -200,28 +209,14 @@ enum Before {
     Held(Vec<u8>),
 }
 
-/// Makes `bytes` the server file `name` in `dir`, whole or not at all:
-/// written beside the directory, in a file made new, and moved in.
-fn place(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+/// Makes `bytes` the server file `name` in `dir`, whole or not at all
+/// ([`crate::model_switch::put_whole`]): written beside the directory, where
+/// every file must be a server, and moved in.
+pub(crate) fn place(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let parent = dir.parent().unwrap_or(dir);
     let next = parent.join(format!(".hatchling-server-{name}.next"));
-    // One left by a write that stopped, never opened: a link there would
-    // be followed. Anything there that can't be removed fails the write,
-    // as the file is made new.
-    let _ = std::fs::remove_file(&next);
-    let put = || -> std::io::Result<()> {
-        let mut written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .open(&next)?;
-        written.write_all(bytes)?;
-        written.set_permissions(std::fs::Permissions::from_mode(FILE_MODE))?;
-        std::fs::rename(&next, dir.join(format!("{name}.json")))
-    };
-    put().inspect_err(|_| {
-        let _ = std::fs::remove_file(&next);
-    })
+    let file = dir.join(format!("{name}.json"));
+    crate::model_switch::put_whole(&next, &file, bytes, FILE_MODE)
 }
 
 /// Writes `text` as the server file `name` in `dir`, with `found` the
@@ -289,7 +284,9 @@ pub(crate) fn add_with(
         .ok_or_else(|| String::from("a server set up beside the one in use needs its name"))?;
     let text = crate::service_settings::read_trusted_text(path, steps.owner)
         .map_err(|unread| format!("{}\n{}", unread.what, unread.fix))?;
-    let settings = crate::doctor::parse_settings(&text);
+    // A server named as 127.0.0.1 is written as localhost with this.
+    let mended = crate::model_mend::mended(&crate::doctor::parse_settings(&text));
+    let settings = mended.settings;
     if let Some(which) = already(&settings, target) {
         let _ = writeln!(
             out,
@@ -337,7 +334,10 @@ pub(crate) fn add_with(
     let backup = match crate::model_switch::rewrite(
         path,
         &text,
-        &settings_changes(&settings, target, &dir_text),
+        &crate::model_switch::with_mended(
+            mended.changes,
+            settings_changes(&settings, target, &dir_text),
+        ),
     ) {
         Ok(backup) => backup,
         Err(why) => {
@@ -345,6 +345,9 @@ pub(crate) fn add_with(
             return Err(format!("{why} {undone}").trim_end().to_owned());
         }
     };
+    for said in &mended.said {
+        let _ = writeln!(out, "{said}");
+    }
     let _ = writeln!(
         out,
         "{label}: {} at {} is {} beside the server in use, in {}. The old settings are in {}.",

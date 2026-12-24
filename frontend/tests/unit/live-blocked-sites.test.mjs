@@ -97,7 +97,7 @@ test('every other answer is told as what it is, and none as done', async () => {
                 [{ result: 'blocks_full' }, /100 blocked sites.*was not blocked\. Unblock one first/],
                 [{ result: 'not_a_site' }, /isn't a website's address, so nothing was blocked/],
                 [{ result: 'off' }, /has not given it a place to/],
-                [{ result: 'failed' }, /couldn't block this site\. Its log/],
+                [{ result: 'failed' }, /couldn't block this site, or couldn't be sure of it\. Check the list/],
                 [{ result: 'store_shut' }, /couldn't block this site: it can't open the store.*hatchling-broker doctor/],
                 ...[{ result: 'listed', grants: [] }, { result: 'revoked' }, { result: 'not_found' }, { result: 'unblocked' }, { result: 'blocked_sites', sites: [] }].map(outcome => [outcome, unsure]),
             ]],

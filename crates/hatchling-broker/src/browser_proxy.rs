@@ -1419,6 +1419,52 @@ mod tests {
         let _ = proxy.finish();
     }
 
+    /// A block closes the tunnels to the site in every session that has one
+    /// open, not in one alone.
+    #[test]
+    fn a_block_closes_the_tunnels_of_every_session() {
+        let scratch = crate::api_auth::tests::scratch("proxy-block-every");
+        let mut config = crate::api_auth::tests::owner_config(None);
+        config.vault.root = scratch.0.join("vault");
+        config.web.grants = scratch.0.join("sites");
+        let keys = hatchling_vault::MasterKey::generate().unwrap();
+        // Read: until then every site is refused.
+        assert_eq!(crate::site_blocks::look(&config, &keys, "site.test"), None);
+        let (site, _) = echo_site();
+        let mut running: Vec<_> = ["first", "second", "third"]
+            .into_iter()
+            .map(|name| {
+                let sites = Sites::under(crate::site_blocks::of(&config));
+                sites.grant("site.test:443");
+                let reach = crate::grant_reach::join(&config).unwrap();
+                reach.watch(sites.clone(), BTreeSet::new());
+                let cell = format!("browser-proxy-every-{name}");
+                let (proxy, addr) = proxy_holding(site, &cell, sites);
+                let (status, mut stream) = ask(addr, b"CONNECT site.test:443 HTTP/1.1\r\n\r\n");
+                assert_eq!(status, "HTTP/1.1 200 Connection Established", "{name}");
+                stream.write_all(b"ping").unwrap();
+                let mut echoed = [0u8; 4];
+                stream.read_exact(&mut echoed).unwrap();
+                (name, reach, proxy, stream)
+            })
+            .collect();
+        crate::site_blocks::tests::blocks(&config, &keys, "https://site.test");
+        for (name, _reach, _proxy, stream) in &mut running {
+            let _ = stream.write_all(b"pong");
+            let mut rest = Vec::new();
+            let ended = stream.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "{name}: {rest:?}");
+            let quiet = matches!(&ended, Err(error) if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ));
+            assert!(!quiet, "{name}: closed, not just quiet: {ended:?}");
+        }
+        for (_, _, proxy, _) in running {
+            let _ = proxy.finish();
+        }
+    }
+
     /// A block made as a tunnel is opening closes it: the site was held as
     /// it was asked for, and isn't once it's connected.
     #[test]
