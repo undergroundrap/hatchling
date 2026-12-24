@@ -1514,6 +1514,12 @@ fn goes_on_with<'a>(open: u64, kept: impl FnOnce() -> Option<&'a Resumed>) -> Co
     }
 }
 
+/// What was `kept` of a chat as the broker started: given while the owner has
+/// opened no other conversation in it since.
+fn as_started<T>(open: u64, kept: impl FnOnce() -> Option<T>) -> Option<T> {
+    if open == 0 { kept() } else { None }
+}
+
 /// One of the owner's chats, as the loop answers it (WO-078).
 struct Served<R, K> {
     /// The side chat it is: none for the main one.
@@ -1596,10 +1602,10 @@ pub fn chat_forever<'scope, 'env>(
     // Read before what's kept is: one started since isn't given it. What was
     // kept at the start may have been read already, before a new one.
     let open = hub.conversation();
-    let start = store
-        .as_ref()
-        .filter(|_| open == 0)
-        .map(|store| conversation_store::main_at_start(store, config));
+    let start = as_started(open, || {
+        let store = store.as_ref()?;
+        Some(conversation_store::main_at_start(store, config))
+    });
     // The skill descriptions the broker held before it stopped (WO-069):
     // unreadable, none is, and every run told of a skill is tainted.
     crate::conversation_taint::hold_described(store.as_ref().map_or_else(
@@ -1624,7 +1630,7 @@ pub fn chat_forever<'scope, 'env>(
     loop {
         follow(&mut chats, sides, |side| {
             let open = side.hub.conversation();
-            let start = (open == 0).then_some(&*side.start);
+            let start = as_started(open, || Some(&*side.start));
             served(
                 (config, key),
                 Some(&side.id),
@@ -3710,6 +3716,15 @@ mod tests {
         go("run-000000000000000000005ea6", Some(ran_out()));
         go("run-000000000000000000005ea7", None);
         assert_eq!(last_given(), [], "none, since one held a secret");
+    }
+
+    /// What was kept as the broker started is for a chat still in its first
+    /// conversation, and isn't read for another.
+    #[test]
+    fn what_was_kept_at_the_start_is_for_the_first_conversation() {
+        assert_eq!(as_started(0, || Some("kept")), Some("kept"));
+        assert_eq!(as_started(0, || None::<&str>), None);
+        assert_eq!(as_started(1, || Some("kept")), None);
     }
 
     /// The chat goes on with what was kept before the broker started, and

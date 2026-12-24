@@ -514,7 +514,18 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
         .into_iter()
         .find(|name| name.contains(&half) && !name.contains("detail"));
     std::fs::remove_file(root.0.join(half_file.unwrap())).unwrap();
+    let cites = || -> Vec<(String, Vec<String>)> {
+        let mut items = list(&scheduler, &key).unwrap();
+        items.retain(|item| stays.contains(&item.item_id));
+        items
+            .into_iter()
+            .map(|item| (item.item_id, item.evidence))
+            .collect()
+    };
+    let before = cites();
     let_go_of_chat(&scheduler, &key, "a").unwrap();
+    assert!(cites() == before, "what stays cites something else now");
+
     let ids: Vec<String> = list(&scheduler, &key)
         .unwrap()
         .into_iter()
@@ -533,6 +544,11 @@ fn a_deleted_chat_takes_only_what_it_asked_and_still_waits() {
         .unwrap()
         .unwrap();
     assert_eq!(index, stays);
+    // Once more there's nothing to take, so nothing is written.
+    let as_written = || std::fs::read(root.0.join(INDEX)).unwrap();
+    let before = as_written();
+    let_go_of_chat(&scheduler, &key, "a").unwrap();
+    assert!(as_written() == before, "the list was written for nothing");
     // With scheduling off there's no page, and none is made.
     let_go_of_chat(&SchedulerConfig::disabled(), &key, "a").unwrap();
 }
@@ -577,6 +593,10 @@ fn an_item_that_cant_be_read_is_left_and_the_rest_goes() {
     );
     assert!(logged.contains(&damaged), "the log doesn't name the item");
     assert!(!logged.contains("private"), "the log has its words");
+    // One that can't be looked at for now is tried again.
+    std::fs::remove_file(&spoilt).unwrap();
+    std::fs::create_dir(&spoilt).unwrap();
+    assert!(let_go_of_chat(&scheduler, &key, "a").is_err());
 }
 
 /// An index that can't be read holds up no deleted chat, now or later, and

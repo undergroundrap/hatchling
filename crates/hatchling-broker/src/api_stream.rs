@@ -479,12 +479,11 @@ impl Bus {
     pub(crate) fn forget_chat(&self, id: &str) {
         let mut state = self.state();
         state.gone.insert(id.to_owned());
-        while let Some(at) = state
-            .events
-            .iter()
-            .rposition(|kept| kept.side.as_deref() == Some(id))
-        {
-            state.let_go(at);
+        for at in (0..state.events.len()).rev() {
+            let its = |kept: &Kept| kept.side.as_deref() == Some(id);
+            if state.events.get(at).is_some_and(its) {
+                state.let_go(at);
+            }
         }
         state.messages.remove(&Some(id.to_owned()));
         drop(state);
@@ -1024,6 +1023,43 @@ mod tests {
             assert!(count(&bus, &id) >= MESSAGES_LEAST);
         }
         assert_eq!(bus.after(None).len(), MAX_RETAINED);
+    }
+
+    /// What else is said in a chat doesn't stand for its messages: a quiet
+    /// chat's one message stays, whatever came after it.
+    #[test]
+    fn files_take_the_place_of_no_message() {
+        let bus = Bus::starting_at(1);
+        bus.push(String::new(), chat_in("local", "said"));
+        many(&bus, 2 * MESSAGES_LEAST, || files_in("local"));
+        many(&bus, 2 * MAX_RETAINED, || chat_in("chat-1", "busy"));
+        assert_eq!(said_in(&bus, "local"), ["said"]);
+    }
+
+    /// Each of a side chat's cards is known to be its, however many were
+    /// asked after it, until there are too many: then the one asked longest
+    /// ago is known no more.
+    #[test]
+    fn each_card_is_known_by_its_chat_until_there_are_too_many() {
+        let bus = Bus::starting_at(1);
+        let ask = |id: &str| {
+            bus.push(String::new(), card(id, Some("chat-1")));
+        };
+        let known = |id: &str| {
+            bus.push(String::new(), decided(id));
+            let told = bus.wait_told(None, Duration::ZERO);
+            told.last().is_some_and(|told| told.side)
+        };
+        for number in 0..MOST_THINGS {
+            ask(&format!("card-{number}"));
+        }
+        assert!(known("card-0"));
+        // Asked again, it's the newest; and then one too many.
+        ask("card-0");
+        ask("one-more");
+        assert!(known("card-0"));
+        assert!(!known("card-1"));
+        assert!(known("card-2"));
     }
 
     fn card(id: &str, chat: Option<&str>) -> UiEventBody {

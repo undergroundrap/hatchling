@@ -633,6 +633,17 @@ fn what_tracing_left_goes_whatever_became_of_it() {
     }
 }
 
+/// Only what isn't there counts as nothing to remove: what can't be looked at
+/// is said, for the next try.
+#[test]
+fn what_cant_be_looked_at_isnt_taken_for_gone() {
+    let scratch = crate::api_auth::tests::scratch("trace-look");
+    assert_eq!(own_directory(scratch.0.join("none")), Ok(None));
+    let file = scratch.0.join("file");
+    std::fs::write(&file, b"a file").unwrap();
+    assert!(own_directory(file.join("traces")).is_err());
+}
+
 /// What's where traces were and isn't a folder of Hatchling's own is left as
 /// it is, and stops nothing: a link, whose target is untouched, and a file. A
 /// link in the folder goes, and not what it names.
@@ -782,6 +793,23 @@ fn a_deleted_chat_waits_only_for_traces_a_later_start_may_find() {
     assert!(forget_deleted_chat(&config, &key, "chat-2").is_err());
     std::fs::remove_file(&config.scheduler.trace).unwrap();
     std::fs::rename(&aside, &config.scheduler.trace).unwrap();
+    // Nor while a folder stands where the list's own file was.
+    let index = index_key();
+    let mut parts = std::fs::read_dir(&config.scheduler.trace).unwrap();
+    let head = parts
+        .find_map(|part| {
+            let part = part.unwrap().path();
+            part.to_string_lossy()
+                .contains(&format!("h{index}"))
+                .then_some(part)
+        })
+        .unwrap();
+    std::fs::rename(&head, &aside).unwrap();
+    std::fs::create_dir(&head).unwrap();
+    assert!(traces.may_hold("chat-2"), "the list can't be read now");
+    std::fs::remove_dir(&head).unwrap();
+    std::fs::rename(&aside, &head).unwrap();
+    assert!(!traces.may_hold("chat-2"), "another chat's again");
     spoil_the_index(&config);
     assert!(!traces.may_hold("chat-1"), "a damaged list");
     assert_eq!(

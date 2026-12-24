@@ -84,7 +84,7 @@ fn say_changed(
         .map(|(id, _)| id.clone());
     for (id, chat) in chats.iter_mut() {
         let does: Does = chat.now.as_ref().map(|(text, taken)| {
-            let waits_for = runs.clone().filter(|runs| !taken && runs != id);
+            let waits_for = runs.clone().filter(|_| !taken);
             (text.clone(), waits_for)
         });
         if chat.told.as_ref() != Some(&does) {

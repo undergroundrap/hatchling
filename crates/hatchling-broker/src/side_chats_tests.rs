@@ -398,6 +398,23 @@ fn a_start_with_no_chat_finishes_a_removal_too() {
     assert_eq!(serve.matches("SideChats::at_start(").count(), 0);
 }
 
+/// The note doctor reads goes once the list can be read. That there's none is
+/// no fault, and one that can't go is logged.
+#[test]
+fn a_note_for_doctor_that_stays_is_logged_and_none_to_take_away_isnt() {
+    let (config, _scratch, key) = kept("side-doctor-note");
+    let said = "whether the side chats could be read wasn't kept for doctor";
+    let start = || {
+        crate::test_log::captured(|| {
+            let _ = SideChats::at_start(&config, &key, &hub());
+        })
+    };
+    assert!(!start().contains(said), "there was no note to take away");
+    let note = config.scheduler.owner_dir().join(UNREAD_FILE);
+    std::fs::create_dir_all(note).unwrap();
+    assert!(start().contains(said), "a note that stayed wasn't logged");
+}
+
 /// A removal that can't write its last step isn't served on, and the next
 /// start does the rest. One whose mark can't be written changes nothing.
 #[test]

@@ -189,6 +189,30 @@ fn blocking_a_site_counts_as_being_there_and_the_list_does_not() {
     }
 }
 
+/// Opening, naming and deleting a chat are the owner's being there; the app
+/// reading the list isn't (WO-078).
+#[test]
+fn what_the_owner_does_with_chats_counts_as_being_there() {
+    use hatchling_core::ui::SideChatOp;
+    let title = || String::from("Taxes");
+    let chat_id = || String::from("chat-1");
+    let ops = [
+        (SideChatOp::Open { title: title() }, true),
+        (
+            SideChatOp::Rename {
+                chat_id: chat_id(),
+                title: title(),
+            },
+            true,
+        ),
+        (SideChatOp::Delete { chat_id: chat_id() }, true),
+        (SideChatOp::List, false),
+    ];
+    for (op, there) in ops {
+        assert_eq!(counts(&UiAction::ManageChats { op }), there);
+    }
+}
+
 /// Seen is kept sealed, at most every ten minutes from one broker: a
 /// sighting sooner isn't written.
 #[test]

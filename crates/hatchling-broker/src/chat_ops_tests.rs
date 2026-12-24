@@ -742,6 +742,23 @@ fn a_notice_is_said_in_the_chat_its_about() {
     });
 }
 
+/// What the owner approved and something else took back, in a chat that's
+/// still there, is said not to have run: only a deleted chat's isn't.
+#[test]
+fn what_was_taken_back_in_a_chat_thats_there_is_said() {
+    world("ops-taken-back", |world| {
+        let side = world.open("Mine");
+        let _asks = board(world.config).of_chat("task-side", &side);
+        for task in ["task-main", "task-side"] {
+            let id = world.asks_to_schedule(task, "read the news");
+            world.approves(&id);
+            assert!(board(world.config).approvals().withdraw(&id));
+            let said = world.works().unwrap();
+            assert!(said.ends_with("it is no longer approved."));
+        }
+    });
+}
+
 /// Deleting a chat leaves nothing of it to happen later: its queued message
 /// goes, its run is stopped, what that run asked to do later is held, a card
 /// waiting is taken back, a yes nothing used yet does nothing, and what comes
