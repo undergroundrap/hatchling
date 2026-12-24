@@ -192,7 +192,7 @@ pub const fn counts(action: &UiAction) -> bool {
                 | ScheduleOp::ListParked { .. }
                 | ScheduleOp::ListHeldHooks { .. }
         ),
-        UiAction::ManageGrants { op } => !matches!(op, GrantOp::List),
+        UiAction::ManageGrants { op } => !matches!(op, GrantOp::List | GrantOp::ListBlocked),
         UiAction::ManageProfiles { op } => !matches!(op, ProfileOp::List),
         UiAction::ManageSignIns { op } => !matches!(op, SignInOp::List),
         UiAction::ManageGoals { op } => !matches!(op, GoalOp::List),

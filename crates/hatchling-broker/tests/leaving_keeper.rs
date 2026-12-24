@@ -575,8 +575,8 @@ impl Browsers for NoBrowsers {
 }
 
 /// A browser session with none open.
-fn browsing() -> BrowserSession {
-    BrowserSession::new(Some(Arc::new(NoBrowsers)))
+fn browsing(config: &Config) -> BrowserSession {
+    BrowserSession::new(config, Some(Arc::new(NoBrowsers)))
 }
 
 fn typing(text: &str) -> BrowserOp {
@@ -704,7 +704,7 @@ fn a_check_the_keeper_refuses_sends_nothing() -> Result<(), String> {
 fn a_key_no_cell_has_had_is_never_typed() -> Result<(), String> {
     let install = install()?;
     let (mut web, _) = counting("typing");
-    let mut browser = browsing();
+    let mut browser = browsing(&install.config);
     let mut act = |op: &BrowserOp| {
         handle_browser_op(&install.config, &install.keys, &mut web, &mut browser, op)
     };
@@ -747,7 +747,7 @@ fn a_key_no_cell_has_had_is_never_typed() -> Result<(), String> {
 fn a_key_no_cell_has_had_is_never_gone_to() -> Result<(), String> {
     let install = install()?;
     let (mut web, _) = counting("going");
-    let mut browser = browsing();
+    let mut browser = browsing(&install.config);
     let mut open = |url: &str| {
         let op = BrowserOp::Open {
             url: url.to_owned(),
@@ -815,7 +815,7 @@ fn a_hit_ends_the_run_each_way_out_and_nothing_else_does() -> Result<(), String>
         let hit = HeldHit::default();
         let (web, _) = counting("each-way");
         let mut web = web.searching(Arc::clone(&searcher)).in_run(hit.clone());
-        let mut browser = browsing();
+        let mut browser = browsing(&install.config);
         way.go(&install, &mut web, &mut browser);
         assert_eq!(hit.seen(), Some(to), "{way:?}");
         install.last_check_found(check, true)?;
@@ -824,7 +824,7 @@ fn a_hit_ends_the_run_each_way_out_and_nothing_else_does() -> Result<(), String>
     let hit = HeldHit::default();
     let (web, _) = counting("clean");
     let mut web = web.searching(Arc::clone(&searcher)).in_run(hit.clone());
-    let mut browser = browsing();
+    let mut browser = browsing(&install.config);
     let length = usize::try_from(MAX_CHECK_BYTES + 1).map_err(|e| e.to_string())?;
     for way in [
         WaySent::Web(reading("https://a.example/?k=nothing-held")),

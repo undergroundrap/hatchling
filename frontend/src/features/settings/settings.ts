@@ -29,7 +29,7 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
         top: number;
     }[] = [];
     const rootScroll = new Map<string, number>();
-    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', ...DATA_TITLES };
+    const titles: Record<string, string> = { 'credential-add': 'Secure credentials store', 'websites': ctx.state.mode === 'live' ? 'Websites' : "Websites you've allowed", 'network': 'Direct network protocols', 'signed-in': 'Signed-in sites', 'permission-connectors': 'Connector permissions', 'permission-artifacts': 'Artifact permissions', 'permission-scheduled': 'Scheduled task permissions', 'permission-advanced': 'Advanced approval settings', 'wallet-examples': 'Sample wallets', ...DATA_TITLES };
     const selectSection = (id: string): void => {
         if (!detail)
             rootScroll.set(active, layout.querySelector('.settings-pane')?.scrollTop ?? 0);
@@ -56,7 +56,10 @@ export function openSettings(ctx: AppContext, initial = 'general'): void {
     ref.element.addEventListener('close', stopWatching);
     const refresh = (top?: number): void => {
         const scroll = top ?? layout.querySelector('.settings-pane')?.scrollTop ?? 0;
-        const nested: SettingsNavigation = { detail, id: detailId,
+        // Where Settings is now, for what comes back after it has moved on.
+        const nested: SettingsNavigation = {
+            get detail() { return detail; },
+            get id() { return detailId; },
             refresh: () => refresh(),
             open: (next, id = '') => {
                 history.push({ detail, id: detailId, top: layout.querySelector('.settings-pane')?.scrollTop ?? 0 });

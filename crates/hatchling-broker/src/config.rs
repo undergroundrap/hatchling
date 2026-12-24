@@ -695,12 +695,9 @@ impl WebConfig {
     /// host.
     #[must_use]
     pub fn refuses(&self, host: &str) -> bool {
-        self.refused.iter().any(|refused| {
-            host == refused
-                || host
-                    .strip_suffix(refused.as_str())
-                    .is_some_and(|under| under.ends_with('.'))
-        })
+        self.refused
+            .iter()
+            .any(|refused| crate::site_blocks::is_or_under(host, refused))
     }
 }
 

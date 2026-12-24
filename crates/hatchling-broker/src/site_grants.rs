@@ -23,6 +23,9 @@
 //! - **Revoking one** takes effect at the next read, for every session, the
 //!   one that asked included. Only a session the owner allowed the site for
 //!   its task keeps it until it ends.
+//! - **A site the owner blocked** ([`crate::site_blocks`]) has none: making
+//!   one is refused under the lock a block is written under, and a block
+//!   removes those there were.
 //! - **Kept before WO-036** as one list of sites: each becomes an always
 //!   grant, and the old list is removed, before anything else the store
 //!   does, so nothing is ever read from both.
@@ -30,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hatchling_core::SecretName;
 use hatchling_core::ui::{GrantKind, GrantOp, GrantResult, GrantScope, GrantState, StandingGrant};
@@ -50,7 +53,7 @@ pub const DAY_SECS: i64 = 24 * 60 * 60;
 
 /// The latest time a grant is made at, in Unix seconds: the end of the year
 /// 9999. A store that says later can't be one this broker wrote.
-const LATEST: i64 = 253_402_300_799;
+pub(crate) const LATEST: i64 = 253_402_300_799;
 
 /// The store's one entry: every grant, in the order made.
 const ENTRY: &str = "grants";
@@ -60,6 +63,12 @@ const SITES_ENTRY: &str = "allowed-sites";
 
 /// Serializes the store's writers within a broker.
 static STORE: Mutex<()> = Mutex::new(());
+
+/// Holds the store's lock: what's read and written in one hold is one
+/// change, of the grants and of the sites blocked beside them alike.
+pub(crate) fn serial() -> MutexGuard<'static, ()> {
+    STORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The latest time this broker has seen its clock say, in Unix seconds,
 /// by the store it was seen for.
@@ -258,7 +267,9 @@ impl<'k> SiteGrants<'k> {
         (!root.as_os_str().is_empty()).then_some(Self { root, keys })
     }
 
-    fn vault(&self) -> Result<SealedVault<'_>, String> {
+    /// The store, opened. Read or changed only with its lock held
+    /// ([`serial`]).
+    pub(crate) fn vault(&self) -> Result<SealedVault<'k>, String> {
         SealedVault::open_in(self.root, self.keys, Store::SITES)
             .map_err(|error| format!("the grants can't be opened: {error}"))
     }
@@ -307,7 +318,7 @@ impl<'k> SiteGrants<'k> {
         &self,
         then: impl FnOnce(&SealedVault<'_>, Kept) -> Result<T, String>,
     ) -> Result<T, String> {
-        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let _serial = serial();
         let vault = self.vault()?;
         let kept = Self::moved_in(&vault)?;
         then(&vault, kept)
@@ -472,10 +483,12 @@ impl<'k> SiteGrants<'k> {
     ///
     /// # Errors
     ///
-    /// Why it can't be kept: the store's failure, or [`MAX_SITES`] in force.
+    /// Why it can't be kept: the store's failure, [`MAX_SITES`] in force, or
+    /// the owner blocked the site.
     pub fn grant(&self, key: &GrantKey, scope: Scope, now: i64) -> Result<(), String> {
         let now = now.clamp(0, LATEST);
         self.opened(|vault, mut kept| {
+            crate::site_blocks::grantable(self.root, vault, key.target())?;
             Self::tidy(&mut kept, now);
             if kept
                 .grants
@@ -498,6 +511,26 @@ impl<'k> SiteGrants<'k> {
             });
             Self::write(vault, &kept)
         })
+    }
+
+    /// Removes from `vault`, at `now`, every grant of a site a block of
+    /// `host` covers (WO-077), called with the store's lock held. With none,
+    /// nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Why the store can't be read or changed.
+    pub(crate) fn drop_under(vault: &SealedVault<'_>, host: &str, now: i64) -> Result<(), String> {
+        let mut kept = Self::moved_in(vault)?;
+        let before = kept.grants.len();
+        kept.grants.retain(|grant| match grant.kind {
+            Kind::WebVisit => !crate::site_blocks::covers_site(host, &grant.target),
+        });
+        if kept.grants.len() == before {
+            return Ok(());
+        }
+        Self::tidy(&mut kept, now.clamp(0, LATEST));
+        Self::write(vault, &kept)
     }
 
     /// Drops the day grants that ended by `now`, or by the latest time the
@@ -538,7 +571,7 @@ impl<'k> SiteGrants<'k> {
 }
 
 /// `at`, seconds since the epoch, as RFC 3339.
-fn rfc3339(at: i64) -> String {
+pub(crate) fn rfc3339(at: i64) -> String {
     Timestamp::from_second(at)
         .map(|at| at.to_string())
         .unwrap_or_default()
@@ -600,6 +633,9 @@ pub fn handle_grant_op(
             crate::grant_reach::revoke(config, key.target());
             revoked
         }
+        GrantOp::Block { site } => crate::site_blocks::block(config, keys, site, now),
+        GrantOp::Unblock { host } => crate::site_blocks::unblock(config, keys, host, now),
+        GrantOp::ListBlocked => crate::site_blocks::list(config, keys),
     };
     answer.unwrap_or_else(|error| {
         tracing::error!(%error, "a grants operation failed");

@@ -236,6 +236,7 @@ pub use schedule_ops::{
 };
 pub mod serve;
 pub mod service_settings;
+pub mod site_blocks;
 pub mod site_grants;
 pub mod skill_cell;
 pub mod skill_enablement;

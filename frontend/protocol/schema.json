@@ -1762,6 +1762,24 @@
         }
       ]
     },
+    "BlockedSite": {
+      "description": "A site the owner blocked for good (WO-077).",
+      "properties": {
+        "blocked_at": {
+          "description": "When the owner blocked it, RFC 3339.",
+          "type": "string"
+        },
+        "host": {
+          "description": "What's blocked: this host, every name under it, and every port.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "blocked_at"
+      ],
+      "type": "object"
+    },
     "BrokerMessage": {
       "description": "A message the broker may send in reply.\n\nPublic for the same reason as [`AgentMessage`].",
       "oneOf": [
@@ -3452,6 +3470,11 @@
         {
           "const": "stale_frame",
           "description": "The frame the user returned control from is not the latest.",
+          "type": "string"
+        },
+        {
+          "const": "site_blocked",
+          "description": "The owner blocked a site the browser had been allowed, so it's\nclosed.",
           "type": "string"
         }
       ]
@@ -5347,6 +5370,55 @@
             "key"
           ],
           "type": "object"
+        },
+        {
+          "description": "Block a site for good (WO-077): its host, every name under it, and\nevery port. The agent can't reach it from then on, isn't asked about\nit, and what it holds there is let go, in running tasks too.",
+          "properties": {
+            "op": {
+              "const": "block",
+              "type": "string"
+            },
+            "site": {
+              "description": "The site, as its card shows it: `https://host[:port]`. A leading\n`www.` is dropped when two labels remain.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "site"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Lift a block (WO-077). It gives nothing back: the next visit asks.",
+          "properties": {
+            "host": {
+              "description": "The host, as listed.",
+              "type": "string"
+            },
+            "op": {
+              "const": "unblock",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "host"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "List the sites blocked.",
+          "properties": {
+            "op": {
+              "const": "list_blocked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5418,6 +5490,97 @@
           "properties": {
             "result": {
               "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The site is blocked (WO-077).",
+          "properties": {
+            "host": {
+              "description": "What is blocked now: this host, every name under it, and every\nport.",
+              "type": "string"
+            },
+            "result": {
+              "const": "blocked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "host"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The block was lifted: the next visit asks.",
+          "properties": {
+            "result": {
+              "const": "unblocked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sites blocked, by host.",
+          "properties": {
+            "result": {
+              "const": "blocked_sites",
+              "type": "string"
+            },
+            "sites": {
+              "description": "The sites.",
+              "items": {
+                "$ref": "#/$defs/BlockedSite"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "result",
+            "sites"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "As many sites are blocked as the broker keeps: lift one first.",
+          "properties": {
+            "result": {
+              "const": "blocks_full",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What was to be blocked isn't a site's `https` address.",
+          "properties": {
+            "result": {
+              "const": "not_a_site",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It wasn't blocked: the store for blocked sites can't be opened. It\nkeeps no list, so nothing is blocked.",
+          "properties": {
+            "result": {
+              "const": "store_shut",
               "type": "string"
             }
           },
