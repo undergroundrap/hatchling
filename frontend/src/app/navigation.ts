@@ -221,12 +221,14 @@ function chatForm(ctx: AppContext, id?: string): void {
         problem.textContent = why;
         problem.hidden = false;
     };
-    const form = h('form', { class: 'stack' }, field('Chat name', 'title', chat?.title ?? '', { placeholder: 'A thought worth keeping', required: true, autofocus: true }), problem, h('button', { class: 'button primary', type: 'submit' }, chat ? 'Save name' : 'Create side chat'));
+    const form = h('form', { class: 'stack' }, field('Chat name', 'title', chat?.title ?? '', { placeholder: 'A thought worth keeping', required: true }), problem, h('button', { class: 'button primary', type: 'submit' }, chat ? 'Save name' : 'Create side chat'));
     const ref = ctx.dialogs.open(chat ? 'Rename side chat' : 'New side chat', form);
     // As long as Hatchling keeps one.
     const name = form.querySelector('input');
     if (ctx.sideChats !== undefined && name)
         name.maxLength = 60;
+    // Not by `autofocus`: a browser refuses that in a page shown inside another.
+    name?.focus({ preventScroll: true });
     let isAsked = false;
     form.addEventListener('submit', (event) => {
         event.preventDefault();
