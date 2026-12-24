@@ -3,7 +3,7 @@
 //! (`crate::room_session`, `crate::spawner`).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hatchling_channel::{Cleared, OutputGate};
@@ -22,10 +22,14 @@ const NOW: i64 = 1_790_000_000;
 /// The script every schedule here runs.
 const SCRIPT: &str = "print('dry')\n";
 
-/// The longest a run here can last, over what any test waits for one: past it
-/// the stand-in lets go, so a run that nothing ends fails its test, and holds
+/// The longest the stand-in waits for its caller to hang up, which it does
+/// within a second or so: a run that nothing ends fails its test, and holds
 /// neither that one nor another.
-const LONGEST: Duration = Duration::from_secs(60);
+const LONGEST: Duration = Duration::from_secs(10);
+
+/// How long a run here waits for the computer, in place of an hour: more
+/// than any needs, and a run that never has it still ends.
+const WAITS: Duration = Duration::from_secs(5);
 
 /// How a job comes out in the stand-in.
 #[derive(Clone)]
@@ -51,12 +55,13 @@ enum Out {
     EndsUntold(Ended, &'static [u8]),
     /// It's asked to stop as it ends, so, having printed this.
     EndsAsked(Ended, &'static [u8]),
+    /// Its caller hangs up, and the computer says nothing of it from then on.
+    Unreached,
 }
 
 /// A stand-in for the agent's computer: it says how each script comes out,
 /// the last as often as it's asked, and keeps what it was asked to run.
 struct Computer {
-    since: Instant,
     outs: Mutex<Vec<Out>>,
     /// What's in the file the script was taken from now.
     file: Mutex<Result<Vec<u8>, String>>,
@@ -67,6 +72,8 @@ struct Computer {
     known: Mutex<Vec<String>>,
     /// How the job ended that was over by itself.
     over: Mutex<Option<RoomJobState>>,
+    /// Whether it can't be asked any more.
+    away: AtomicBool,
     /// Whose run a pause, or a removal, ends as its output is fetched.
     ends: Mutex<Option<(HeldHit, bool)>>,
 }
@@ -74,7 +81,6 @@ struct Computer {
 impl Computer {
     fn with(outs: &[Out]) -> Self {
         Self {
-            since: Instant::now(),
             outs: Mutex::new(outs.to_vec()),
             file: Mutex::new(Ok(SCRIPT.as_bytes().to_vec())),
             ran: Mutex::new(Vec::new()),
@@ -82,6 +88,7 @@ impl Computer {
             wrote: Mutex::new(BTreeMap::new()),
             known: Mutex::new(Vec::new()),
             over: Mutex::new(None),
+            away: AtomicBool::new(false),
             ends: Mutex::new(None),
         }
     }
@@ -161,9 +168,6 @@ impl Alone for Computer {
         script: &[u8],
         caller: &UnixStream,
     ) -> Result<RoomJobAnswer, String> {
-        if self.since.elapsed() > LONGEST {
-            return Err(String::from("this test's time is over"));
-        }
         self.ran
             .lock()
             .unwrap()
@@ -205,6 +209,11 @@ impl Alone for Computer {
                 gone(caller);
                 return Err(String::from("its caller hung up"));
             }
+            Out::Unreached => {
+                gone(caller);
+                self.away.store(true, Ordering::SeqCst);
+                return Err(String::from("the spawner can't be asked"));
+            }
             Out::StartsAsItGoes => {
                 gone(caller);
                 self.start(job);
@@ -222,6 +231,9 @@ impl Alone for Computer {
 
     fn stop(&self, job: &JobId) -> Result<RoomJobAnswer, String> {
         self.stopped.lock().unwrap().push(job.to_string());
+        if self.away.load(Ordering::SeqCst) {
+            return Err(String::from("the spawner can't be asked"));
+        }
         if !self.known.lock().unwrap().contains(&job.to_string()) {
             return Err(String::from(NO_JOB));
         }
@@ -274,6 +286,9 @@ impl Alone for Computer {
 #[derive(Debug, Default)]
 struct Agents(AtomicU32);
 
+/// Why [`Agents`] start none.
+const NO_AGENT: &str = "no agent in this test";
+
 #[derive(Debug)]
 struct Never;
 
@@ -288,7 +303,7 @@ impl Launcher for &Agents {
 
     fn launch(&self, _: RunRequest) -> Result<Never, String> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Err(String::from("no agent in this test"))
+        Err(String::from(NO_AGENT))
     }
 }
 
@@ -388,6 +403,7 @@ impl World {
             key: &self.key,
             hub: None,
             rooms: computer,
+            wait: WAITS,
             again: Duration::from_millis(1),
             hit: HeldHit::default(),
             approved: stored.script.unwrap(),
@@ -467,6 +483,7 @@ impl World {
     ) -> ScriptLauncher<'scope, 'env, &'env Agents> {
         ScriptLauncher {
             rooms: Some(computer),
+            wait: WAITS,
             again: Duration::from_millis(1),
             ..ScriptLauncher::new(scope, &self.config, &self.key, hub, agents)
         }
@@ -838,6 +855,105 @@ fn a_script_waits_for_the_computer_and_then_runs_once() {
     assert_eq!(world.kept().1, 0, "waiting counted as a failure");
 }
 
+/// The computer is asked for again only after a rest, and not for ever: a
+/// script that never has it in its time is told as that. A pause ends the
+/// rest there and then.
+#[test]
+fn a_script_asks_again_after_a_rest_and_only_for_its_time() {
+    let world = World::new("rests");
+    let computer = Computer::with(&[Out::Refused(IN_USE)]);
+    let turn = Turn {
+        wait: Duration::from_millis(250),
+        again: Duration::from_millis(100),
+        ..world.turn(Some(&computer), false)
+    };
+    let said = std::thread::scope(|scope| {
+        let (run, from) = (scope.spawn(|| turn.take()), Instant::now());
+        while !run.is_finished() && from.elapsed() < LONGEST {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Ended in any case, so the test fails and doesn't hang.
+        turn.hit.pause();
+        run.join().unwrap()
+    });
+    let told = format!("Your script “Rain check” didn't run. {TAKEN}");
+    assert_eq!(said, Ok(told), "it isn't told as out of time");
+    // At most at its start and after 100 and 200 ms, and once as its time
+    // ends: the last rest is only as long as what's left.
+    let tries = computer.scripts().len();
+    assert!((1..=4).contains(&tries), "it asked without a rest");
+    let computer = Computer::with(&[Out::Refused(IN_USE)]);
+    let turn = Turn {
+        wait: LONGEST,
+        again: LONGEST,
+        ..world.turn(Some(&computer), false)
+    };
+    let ended = paused_once_asked(&turn, &computer);
+    assert_eq!(ended, Err(String::from(PAUSED_BEFORE_START)));
+    assert_eq!(computer.scripts().len(), 1, "it asked again");
+}
+
+/// An owner who removed or paused it as its last wait ended isn't told that
+/// the computer was busy.
+#[test]
+fn a_script_ended_as_its_time_ends_is_not_told_as_busy() {
+    let world = World::new("last-moment");
+    let computer = Computer::with(&[Out::Refused(IN_USE)]);
+    let none_left = |ended: fn(&HeldHit)| {
+        let turn = Turn {
+            wait: Duration::ZERO,
+            ..world.turn(Some(&computer), false)
+        };
+        ended(&turn.hit);
+        turn.take()
+    };
+    assert_eq!(none_left(HeldHit::stop), Ok(String::new()));
+    let paused = none_left(|hit| {
+        hit.pause();
+    });
+    assert_eq!(paused, Err(String::from(PAUSED_BEFORE_START)));
+    let busy = none_left(|_| {});
+    let told = format!("Your script “Rain check” didn't run. {TAKEN}");
+    assert_eq!(busy, Ok(told), "nobody ended it");
+    assert!(computer.scripts().is_empty(), "it asked with no time left");
+}
+
+/// A run that was ended before its watch began is stopped at once, and not
+/// at the watch's second look.
+#[test]
+fn a_watch_looks_at_once() {
+    let world = World::new("looks");
+    let computer = Computer::with(&[]);
+    let turn = world.turn(Some(&computer), false);
+    turn.hit.stop();
+    let (caller, _spawner) = UnixStream::pair().unwrap();
+    let (_running, over) = mpsc::channel();
+    let looked = || {
+        let from = Instant::now();
+        turn.watch(
+            &computer,
+            &crate::room_job::tests::job("s-1"),
+            &caller,
+            &over,
+        );
+        from.elapsed()
+    };
+    // More than once, for a computer that's busy with something else.
+    assert!((0..20).any(|_| looked() < LOOK), "it waited first");
+}
+
+/// The launcher a broker makes asks every five seconds, for an hour.
+#[test]
+fn a_brokers_launcher_waits_an_hour_and_asks_every_few_seconds() {
+    let world = World::new("waits");
+    std::thread::scope(|scope| {
+        let agents = Agents::default();
+        let made = ScriptLauncher::new(scope, &world.config, &world.key, None, &agents);
+        assert_eq!(made.wait, Duration::from_secs(3_600));
+        assert_eq!(made.again, Duration::from_secs(5));
+    });
+}
+
 /// While a chat's run is on, a due script isn't claimed; once it's over, it
 /// runs, once.
 #[test]
@@ -902,6 +1018,7 @@ fn a_claimed_script_waits_for_a_chat_that_began_since() {
     let turn = Turn {
         hub: Some(&hub),
         key: &key,
+        wait: LONGEST,
         ..world.turn(Some(&computer), false)
     };
     crate::follow_ups::began("script-claimed-first", &hub, hub.conversation());
@@ -923,13 +1040,12 @@ fn a_claimed_script_waits_for_a_chat_that_began_since() {
     assert_eq!(computer.scripts().len(), 1, "it didn't run once");
 }
 
-/// What a run of `world`'s script in `computer` comes to, which its owner
-/// pauses once it has asked for the computer.
-fn paused_once_asked(world: &World, computer: &Computer) -> Result<String, String> {
-    let turn = world.turn(Some(computer), false);
+/// What `turn`, a run in `computer`, comes to, which its owner pauses once
+/// it has asked for the computer. It's over soon after that.
+fn paused_once_asked(turn: &Turn<'_>, computer: &Computer) -> Result<String, String> {
     std::thread::scope(|scope| {
         let hit = turn.hit.clone();
-        scope.spawn(move || {
+        let paused = scope.spawn(move || {
             // It's paused in the end in any case, so a run that never starts
             // fails the test instead of holding it.
             for _ in 0..5_000 {
@@ -939,22 +1055,29 @@ fn paused_once_asked(world: &World, computer: &Computer) -> Result<String, Strin
                 std::thread::sleep(Duration::from_millis(1));
             }
             hit.pause();
+            Instant::now()
         });
-        turn.take()
+        let ended = turn.take();
+        let took = paused.join().unwrap().elapsed();
+        assert!(took < LONGEST / 2, "the pause didn't reach it");
+        ended
     })
 }
 
 /// A pause ends a script that's running: its caller hangs up, its job is
 /// stopped, nothing is posted, and it doesn't count as the script's failure.
+/// So it is when nothing can say any more whether it had started: it's never
+/// told as one that hadn't.
 #[test]
 fn a_pause_ends_a_running_script() {
     for (name, out) in [
         ("running", Out::Stays),
         ("started as it was let go", Out::StartsAsItGoes),
+        ("nobody says", Out::Unreached),
     ] {
         let world = World::new("pause");
         let computer = Computer::with(&[out]);
-        let ended = paused_once_asked(&world, &computer);
+        let ended = paused_once_asked(&world.turn(Some(&computer), false), &computer);
         assert_eq!(ended, Err(String::from(PAUSED)), "{name}");
         let asked = computer.ran.lock().unwrap().first().cloned().unwrap().0;
         let stopped = computer.stopped.lock().unwrap().last().cloned();
@@ -975,7 +1098,8 @@ fn a_script_paused_before_it_started_is_told_as_that() {
         ("asked for", Out::NeverStarts),
     ] {
         let computer = Computer::with(&[out]);
-        assert_eq!(paused_once_asked(&world, &computer), never, "{name}");
+        let ended = paused_once_asked(&world.turn(Some(&computer), false), &computer);
+        assert_eq!(ended, never, "{name}");
         assert_eq!(world.kept(), (None, 0), "{name}: kept as a failure");
     }
     let computer = Computer::with(&[DRY]);
@@ -1000,7 +1124,7 @@ fn a_pause_after_a_script_ended_loses_nothing_it_printed() {
     ] {
         let world = World::new(&format!("pause-after-{name}"));
         let computer = Computer::with(&[Out::EndsFirst(how, b"dry\n")]);
-        let said = paused_once_asked(&world, &computer).unwrap();
+        let said = paused_once_asked(&world.turn(Some(&computer), false), &computer).unwrap();
         assert!(said.contains("dry"), "{name}: what it printed is lost");
         assert_eq!(world.kept().0.map(|ran| ran.end), Some(end), "{name}");
     }
@@ -1039,14 +1163,15 @@ fn a_script_that_ended_by_itself_is_never_told_as_cut_off() {
     ] {
         let world = World::new(&format!("by-itself-{name}"));
         let computer = Computer::with(&[out]);
-        let said = paused_once_asked(&world, &computer).unwrap_or_default();
+        let turn = world.turn(Some(&computer), false);
+        let said = paused_once_asked(&turn, &computer).unwrap_or_default();
         assert!(said.contains("dry"), "{name}: what it printed is lost");
         assert_eq!(world.kept().0.map(|ran| ran.end), Some(end), "{name}");
         assert_eq!(computer.scripts().len(), 1, "{name}: it ran again");
     }
     let world = World::new("by-the-pause");
     let computer = Computer::with(&[Out::EndsAsked(Ended::Signaled(9), b"dry\n")]);
-    let ended = paused_once_asked(&world, &computer);
+    let ended = paused_once_asked(&world.turn(Some(&computer), false), &computer);
     assert_eq!(ended, Err(String::from(PAUSED)));
     assert_eq!(world.kept(), (None, 0), "it's kept as a failure");
 }
@@ -1176,7 +1301,10 @@ fn a_script_removed_as_it_waits_never_runs() {
     for way in ["removed", "stopped"] {
         let world = World::new(&format!("waiting-{way}"));
         let computer = Computer::with(&[Out::Refused(IN_USE)]);
-        let turn = world.turn(Some(&computer), false);
+        let turn = Turn {
+            wait: Duration::from_secs(60),
+            ..world.turn(Some(&computer), false)
+        };
         let (said, tries) = std::thread::scope(|scope| {
             let run = scope.spawn(|| turn.take());
             let from = Instant::now();
@@ -1300,6 +1428,84 @@ fn a_record_that_lost_its_script_starts_no_agent() {
     assert!(computer.scripts().is_empty());
 }
 
+/// Only a schedule's own run is looked at for a script it lost: a chat's
+/// starts whatever its name is, and any does where nothing is scheduled.
+#[test]
+fn a_run_that_is_no_schedules_starts_as_it_did() {
+    for (name, chat) in [("chat", true), ("unscheduled", false)] {
+        let mut world = World::new(&format!("plain-{name}"));
+        let request = RunRequest {
+            chat,
+            ..world.turn(None, false).request
+        };
+        world.store().forget_script(&world.id);
+        if !chat {
+            world.config.scheduler = crate::SchedulerConfig::disabled();
+        }
+        let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+        std::thread::scope(|scope| {
+            let launcher = world.launcher(scope, None, &computer, &agents);
+            let started = launcher.launch(request).map(|_| ());
+            assert_eq!(started, Err(String::from(NO_AGENT)), "{name}");
+        });
+        assert_eq!(agents.0.load(Ordering::SeqCst), 1, "{name}: not started");
+    }
+}
+
+/// A run in a cell of its own, with a server it was given.
+#[derive(Debug)]
+struct InACell;
+
+impl Run for InACell {
+    fn poll(&mut self) -> Option<Result<String, String>> {
+        None
+    }
+
+    fn cell_id(&self) -> Option<String> {
+        Some(String::from("cell-7"))
+    }
+
+    fn server(&self) -> Option<String> {
+        Some(String::from("server-7"))
+    }
+}
+
+/// Another run's cell and server are said as that run says them, and a
+/// script's run, which has the computer, has neither.
+#[test]
+fn a_runs_cell_and_server_are_its_own() {
+    let other = ScriptRun::Other(InACell);
+    assert_eq!(other.cell_id().as_deref(), Some("cell-7"));
+    assert_eq!(other.server().as_deref(), Some("server-7"));
+    let world = World::new("cell");
+    let (computer, agents) = (Computer::with(&[DRY]), Agents::default());
+    std::thread::scope(|scope| {
+        let launcher = world.launcher(scope, None, &computer, &agents);
+        let turn = world.turn(None, false);
+        let run = launcher.launch_script(turn.request, &turn.approved);
+        let run = run.unwrap();
+        assert_eq!((run.cell_id(), run.server()), (None, None));
+    });
+}
+
+/// What the broker's spawner is asked for a script is asked as it is, and
+/// what it answers is handed on.
+#[test]
+fn the_brokers_spawner_is_a_scripts_computer() {
+    assert!(here().is_none(), "there's a computer without a spawner");
+    crate::spawner::tests::stand_in_here(crate::spawner::tests::saying_what_is_asked());
+    let rooms = here().unwrap();
+    let job = crate::room_job::tests::job("s-1");
+    assert_eq!(
+        rooms.output(&job, Stream::Stderr, End::Tail),
+        Ok(b"s-1 Stderr Tail".to_vec())
+    );
+    assert_eq!(
+        rooms.take("/workspace/rain.py"),
+        Ok(b"/workspace/rain.py".to_vec())
+    );
+}
+
 /// A run after its time says so, with when it was due.
 #[test]
 fn a_late_run_is_told_as_late() {
@@ -1348,6 +1554,16 @@ fn a_long_output_is_cut_in_the_middle() {
         );
         assert!(said.len() < 8_192 + 200, "{cut}");
     }
+}
+
+/// Of a long error its end is told, which says what went wrong.
+#[test]
+fn a_long_error_is_told_by_its_end() {
+    let world = World::new("long-error");
+    let mut wrote = vec![b'a'; PIECE_BYTES];
+    wrote.extend_from_slice(b"\nKeyError: 'rain'\n");
+    let said = world.told(Out::Ends(Ended::Exited(1), b"", wrote.leak()));
+    assert!(said.contains("KeyError: 'rain'"), "its end isn't told");
 }
 
 /// The log and Activity have how it went and how much it printed, and not

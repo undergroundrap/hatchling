@@ -26,8 +26,7 @@
 use std::fmt::Write as _;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::Scope;
 use std::time::{Duration, Instant};
 
@@ -126,6 +125,7 @@ pub struct ScriptLauncher<'scope, 'env, L> {
     key: &'env dyn OpensStores,
     hub: Option<&'env LocalHub>,
     rooms: Option<&'env dyn Alone>,
+    wait: Duration,
     again: Duration,
     inner: L,
 }
@@ -156,6 +156,7 @@ impl<'scope, 'env, L> ScriptLauncher<'scope, 'env, L> {
             key,
             hub,
             rooms: here(),
+            wait: WAIT,
             again: AGAIN,
             inner,
         }
@@ -212,6 +213,7 @@ impl<L: Launcher> Launcher for ScriptLauncher<'_, '_, L> {
             key: self.key,
             hub: self.hub,
             rooms: self.rooms,
+            wait: self.wait,
             again: self.again,
             hit: hit.clone(),
             approved: script.clone(),
@@ -291,6 +293,9 @@ struct Turn<'env> {
     key: &'env dyn OpensStores,
     hub: Option<&'env LocalHub>,
     rooms: Option<&'env dyn Alone>,
+    /// How long it waits for the computer, [`WAIT`].
+    wait: Duration,
+    /// How long it waits before it asks again, [`AGAIN`].
     again: Duration,
     hit: HeldHit,
     /// What the owner approved, as the schedule was when it was claimed.
@@ -422,13 +427,17 @@ impl Turn<'_> {
     /// ([`PAUSED`]). One that was over by then is told as it ended.
     fn run(&self) -> Result<Option<Came>, String> {
         let from = Instant::now();
-        while from.elapsed() < WAIT {
+        loop {
             if self.hit.stopped() {
                 return Ok(None);
             }
             if self.hit.over() {
                 return Err(String::from(PAUSED_BEFORE_START));
             }
+            // Asked last, so an owner who ended it isn't told that it waited.
+            let Some(left) = self.wait.checked_sub(from.elapsed()) else {
+                return Ok(Some(Came::nowhere(ScriptEnd::Busy, TAKEN)));
+            };
             let bytes = match self.copy() {
                 Copy::Whole(bytes) => bytes,
                 Copy::Gone => return Ok(None),
@@ -448,17 +457,19 @@ impl Turn<'_> {
                     Asked::NotStarted => {}
                 }
             }
-            self.rest();
+            self.rest(self.again.min(left));
         }
-        Ok(Some(Came::nowhere(ScriptEnd::Busy, TAKEN)))
     }
 
-    /// Waits before the computer is asked for again, or until its owner ends
-    /// it.
-    fn rest(&self) {
+    /// Waits for `time` before the computer is asked for again, or until its
+    /// owner ends it.
+    fn rest(&self, time: Duration) {
         let from = Instant::now();
-        while from.elapsed() < self.again && !self.hit.over() {
-            std::thread::sleep(LOOK.min(self.again));
+        while let Some(left) = time.checked_sub(from.elapsed()) {
+            if self.hit.over() {
+                return;
+            }
+            std::thread::sleep(LOOK.min(left));
         }
     }
 
@@ -480,11 +491,12 @@ impl Turn<'_> {
                 return Asked::Came(unnamed);
             }
         };
-        let over = AtomicBool::new(false);
+        let (running, over) = mpsc::channel();
         let answer = std::thread::scope(|scope| {
-            scope.spawn(|| self.watch(rooms, &job, &caller, &over));
-            let answer = rooms.run(&job, bytes, &watched);
-            over.store(true, Ordering::Release);
+            let (job, caller) = (&job, &caller);
+            scope.spawn(move || self.watch(rooms, job, caller, &over));
+            let answer = rooms.run(job, bytes, &watched);
+            drop(running);
             answer
         });
         // Looked at before its output is fetched: a pause that comes later
@@ -540,10 +552,16 @@ impl Turn<'_> {
     }
 
     /// Ends `job` if its owner pauses, or removes its schedule, before it's
-    /// `over`: hangs up on it, so it isn't started any more, and stops it if
-    /// it was.
-    fn watch(&self, rooms: &dyn Alone, job: &JobId, caller: &UnixStream, over: &AtomicBool) {
-        while !over.load(Ordering::Acquire) {
+    /// `over`, which is when that channel's other end goes: hangs up on it,
+    /// so it isn't started any more, and stops it if it was.
+    fn watch(&self, rooms: &dyn Alone, job: &JobId, caller: &UnixStream, over: &Receiver<()>) {
+        // At once first: it may have gone since the run last looked.
+        let mut next = Duration::ZERO;
+        loop {
+            match over.recv_timeout(next) {
+                Err(RecvTimeoutError::Timeout) => next = LOOK,
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+            }
             if self.hit.over() {
                 if let Err(error) = rooms.stop(job) {
                     tracing::debug!(%error, "a paused script had no job to stop");
@@ -551,7 +569,6 @@ impl Turn<'_> {
                 let _ = caller.shutdown(Shutdown::Both);
                 return;
             }
-            std::thread::sleep(LOOK);
         }
     }
 

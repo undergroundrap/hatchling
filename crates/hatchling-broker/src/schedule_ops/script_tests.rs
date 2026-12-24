@@ -346,6 +346,31 @@ fn a_restored_store_that_cannot_be_read_is_said() {
     assert_eq!(world.store().stop_restored().unwrap(), None);
 }
 
+/// One that can't be read just now may still run once it's in place: that
+/// isn't said as damage, neither of a record nor of the list. So the store
+/// isn't put in place.
+#[test]
+fn a_restored_store_that_is_not_read_now_is_not_called_damaged() {
+    for list in [false, true] {
+        let world = World::new(&format!("restored-unread-{list}"));
+        let id = world.make();
+        let name = if list {
+            String::from(INDEX)
+        } else {
+            entry_name(&id)
+        };
+        let names = std::fs::read_dir(&world.config.scheduler.root).unwrap();
+        let mut paths = names.filter_map(|entry| Some(entry.ok()?.path()));
+        let path = paths
+            .find(|path| path.to_string_lossy().ends_with(&name))
+            .unwrap();
+        // A folder where the file was: reading it fails, and says no more.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(world.store().stop_restored().is_err(), "{list}: it goes on");
+    }
+}
+
 const fn ran(end: ScriptEnd) -> ScriptRan {
     ScriptRan {
         at: NOW,

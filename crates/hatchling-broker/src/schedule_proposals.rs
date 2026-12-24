@@ -76,11 +76,12 @@ fn propose_at(
     told(put, words)
 }
 
-/// Whether a run may post in the owner's chat, where scheduled work answers.
+/// Whether a run may post in the owner's chat, where scheduled work answers:
+/// only where the broker has that channel is there a grant for it.
 pub(crate) fn posts(config: &Config) -> bool {
     crate::held_grants(config).contains(&ScheduleGrant::ChannelSend {
         channel: String::from(CHANNEL),
-    }) && config.channels.iter().any(|channel| channel == CHANNEL)
+    })
 }
 
 /// When proposed work runs.
@@ -448,6 +449,19 @@ mod tests {
             fields.last().map(|f| (f.1, f.2)),
             Some(("Stretch for five minutes.", FieldSource::Agent))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A run may post in the chat only where the broker has it: another
+    /// channel is no chat.
+    #[test]
+    fn a_run_posts_only_where_there_is_a_chat() {
+        let (mut config, dir) = config("posts", &[]);
+        assert!(posts(&config), "it may not");
+        config.channels = vec![String::from("elsewhere")];
+        assert!(!posts(&config), "another channel was taken for it");
+        config.channels.clear();
+        assert!(!posts(&config), "there's no channel at all");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

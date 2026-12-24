@@ -2872,12 +2872,18 @@ fn stand_in(generation: usize, seat: &Seat) {
                 }
             },
             Message::Script {
-                run, script, reply, ..
+                run,
+                script,
+                until,
+                reply,
+                ..
             } => {
+                let left = until.saturating_duration_since(Instant::now());
                 let said = format!(
-                    "session {generation} given {} of {} bytes, for {}",
+                    "session {generation} given {} of {} bytes, waited for {} minutes, for {}",
                     run.0.job,
                     script.len(),
+                    left.as_secs().div_ceil(60),
                     run.0.argv.join(" ")
                 );
                 let _ = reply.send(Err(said));
@@ -5865,8 +5871,8 @@ fn a_script_whose_copy_cannot_be_laid_is_not_started() {
     }
 }
 
-/// Through the sessions: the script's bytes and the one command reach a
-/// session started for it.
+/// Through the sessions: the script's bytes, how long it's waited for and
+/// the one command reach a session started for it.
 #[test]
 fn a_script_reaches_a_session_whole() {
     let (sessions, started, _ended) = stand_ins();
@@ -5874,7 +5880,7 @@ fn a_script_reaches_a_session_whole() {
     assert_eq!(
         sessions.script(&job("s-1"), b"print(1)\n", &requester),
         Err(String::from(
-            "session 1 given s-1 of 9 bytes, for python3 -I -B -u /workspace/skills/.approved/script.py"
+            "session 1 given s-1 of 9 bytes, waited for 10 minutes, for python3 -I -B -u /workspace/skills/.approved/script.py"
         ))
     );
     assert_eq!(started.load(Atomic::SeqCst), 1);

@@ -367,6 +367,9 @@ fn what_cannot_be_shown_or_run_is_not_asked() {
         assert!(said.contains("one line, at most 200 bytes"), "it was asked");
     }
     assert!(good.asked.borrow().is_empty(), "the file was taken first");
+    // The longest one is asked.
+    let longest = "x".repeat(NAME_BYTES);
+    assert_eq!(named(&longest), Ok(longest.as_str()), "it's too long");
     let hidden = Computer::with("print(1)\u{202e}\n");
     let said = world.refused(&hidden, "Rain");
     assert!(said.contains("a character the owner wouldn't see"), "asked");

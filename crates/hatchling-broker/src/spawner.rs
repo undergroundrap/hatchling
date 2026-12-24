@@ -3361,6 +3361,34 @@ pub(crate) mod tests {
         Spawner::over(ours)
     }
 
+    /// A stand-in for a spawner that answers each ask for a job's output, or
+    /// for a file, with what was asked.
+    pub(crate) fn saying_what_is_asked() -> Spawner {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            while let Ok(asked) = hatchling_sys::net::recv_fd(theirs.as_fd()) {
+                let stream = UnixStream::from(asked);
+                let request = serde_json::from_slice(&read_frame(&stream).unwrap()).unwrap();
+                if let Request::RoomOutput {
+                    job,
+                    stream: of,
+                    end,
+                } = request
+                {
+                    let bytes = format!("{} {of:?} {end:?}", job.as_str()).into_bytes();
+                    send(&stream, &Reply::RoomOutput { bytes }).unwrap();
+                } else if let Request::RoomTake { path } = request {
+                    let size = path.len();
+                    send(&stream, &Reply::RoomTook { size }).unwrap();
+                    write_frame(&stream, path.as_bytes()).unwrap();
+                } else {
+                    unreachable!("asked {request:?}");
+                }
+            }
+        });
+        Spawner::over(ours)
+    }
+
     /// A spawner serving `program` as every helper, over a pair, and the
     /// broker's end.
     fn serving(program: &str) -> (Spawner, std::thread::JoinHandle<()>) {
