@@ -4091,7 +4091,7 @@ mod tests {
         let chosen = |action: &UiAction| {
             let mut replies = Replies::default();
             let (result, outcome) = ops.handle(&owner, action, &mut replies);
-            assert_eq!(outcome, ApiOutcome::Served, "{result:?}");
+            assert_eq!(outcome, ApiOutcome::Served);
             if let UiActionResult::Model { model } = result {
                 assert_eq!(model.configured.as_deref(), Some("qwen3.5:9b"));
                 assert_eq!(model.endpoint.as_deref(), Some("https://models.example/v1"));

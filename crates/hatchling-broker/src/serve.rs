@@ -3211,7 +3211,7 @@ mod gate_scope_tests {
                 ttl_secs: 60,
             });
             let SessionResponse::Egress(EgressResult::Surrogate { surrogate_b64 }) = minted else {
-                unreachable!("no surrogate: {minted:?}");
+                unreachable!("no surrogate");
             };
             let answered = ask(EgressOp::Egress {
                 method: String::from("POST"),
@@ -3225,7 +3225,7 @@ mod gate_scope_tests {
             agent.shutdown(std::net::Shutdown::Both).unwrap();
             served.join().unwrap().unwrap();
             let SessionResponse::Egress(EgressResult::Ok { status, .. }) = answered else {
-                unreachable!("not a reply: {answered:?}");
+                unreachable!("not a reply");
             };
             status
         });
