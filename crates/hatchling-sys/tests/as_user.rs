@@ -28,7 +28,7 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
         let error = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || 0).unwrap_err();
         assert!(
             error.to_string().contains("couldn't become the user"),
-            "{error}"
+            "one who isn't root is told why not"
         );
         return;
     }
@@ -36,7 +36,7 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
         let error = hatchling_sys::as_user(uid, gid, DEADLINE, || 0).unwrap_err();
         assert!(
             error.to_string().contains("couldn't become the user"),
-            "{which}: {error}"
+            "{which} is told why not"
         );
     }
 
@@ -97,7 +97,7 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
         let error = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || past).unwrap_err();
         assert!(
             error.to_string().contains("answered more than it may"),
-            "{past}: {error}"
+            "{past} is told as past the most"
         );
     }
     let panicked = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || {
