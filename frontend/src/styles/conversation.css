@@ -1,6 +1,7 @@
 /* Revision 7 — native 100% CSS-pixel sizing. No page zoom or scaled app container. */
 .main-chat-link.active { background: var(--nav-selected); }
-.navigation-panel { position: relative; }
+/* The handle on its edge is placed in it. On a narrow screen it's over the chat, which places the handle too. */
+@media (min-width: 801px) { .navigation-panel { position: relative; } }
 .side-chat-heading { padding-top: 0; padding-bottom: 0; height: 36px; }
 .side-chat-disclosure { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 0; background: transparent; color: var(--context-muted); font-size: calc(15px * var(--ui-scale, 1)); line-height: calc(28px * var(--ui-scale, 1)); }
 .disclosure-arrow { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; transition: background 160ms; }
@@ -13,7 +14,7 @@
 .side-chat-list { min-height: 0; flex: 1; }
 .chat-recency { display: none; font: calc(12px * var(--ui-scale, 1))/calc(20px * var(--ui-scale, 1)) var(--font-ui); color: var(--context-muted); flex-shrink: 0; margin-right: 29px; white-space: nowrap; }
 .chat-nav-row:hover .chat-recency, .chat-nav-row:focus-within .chat-recency { display: block; }
-.chat-nav-row:hover .unread-dot, .chat-nav-row:focus-within .unread-dot { display: none; }
+.chat-nav-row:hover .chat-mark, .chat-nav-row:focus-within .chat-mark { display: none; }
 .chat-nav-title { padding-right: 3px; }
 .chat-nav-row { gap: 5px; }
 .chat-nav-row > .menu { z-index: 2; }

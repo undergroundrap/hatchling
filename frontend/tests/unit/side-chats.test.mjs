@@ -20,6 +20,7 @@ class FakeElement extends FakeNode {
     constructor(tag) { super(); this.tagName = tag; }
     get children() { return this.childNodes.filter(node => node instanceof FakeElement); }
     get textContent() { return words(this); }
+    set textContent(said) { this.childNodes = [new FakeText(said)]; }
     setAttribute(name, value) { this.attributes.set(name, value); }
     getAttribute(name) { return this.attributes.get(name) ?? null; }
     removeAttribute(name) { this.attributes.delete(name); }
@@ -27,7 +28,7 @@ class FakeElement extends FakeNode {
         if (options?.capture !== true)
             this.handlers.set(name, run);
     }
-    querySelector() { return null; }
+    querySelector(what) { return what === '.main-chat-link' ? everything(this).find(node => node.getAttribute?.('class')?.includes('main-chat-link')) ?? null : null; }
     querySelectorAll() { return []; }
     remove() { }
     replaceChildren(...nodes) { this.childNodes = nodes; }
@@ -40,6 +41,7 @@ const labels = node => everything(node).flatMap(one => one.getAttribute?.('aria-
 const press = (node, label) => everything(node).find(one => one.tagName === 'button' && words(one) === label).handlers.get('click')({});
 const chats = await import('../../dist/app/features/chat/side-chats.js');
 const { renderSidebar } = await import('../../dist/app/app/navigation.js');
+const { elapsedSince } = await import('../../dist/app/components/elapsed.js');
 const { needsYou } = await import('../../dist/app/features/notifications/needs.js');
 const { agentStatus } = await import('../../dist/app/features/context/agent-status.js');
 const { renderContextPanel } = await import('../../dist/app/features/context/panel.js');
@@ -79,14 +81,14 @@ test('the list says whether there are none, they’re on their way, there can’
     const offers = list => { const { isShown, canOpen } = chats.offersSideChats({ ...app(), sideChats: list && { list: () => list } }); return [isShown, canOpen]; };
     assert.deepEqual([undefined, { kind: 'read' }, { kind: 'unread' }, { kind: 'failed', why: 'x' }, { kind: 'none', why: 'x' }, { kind: 'none', why: '' }].map(offers), [[true, true], [true, true], [true, true], [true, true], [true, false], [false, false]]);
 });
-test('a chat that isn’t open says with its own button that it waits for the owner, or works; one that only waits its turn doesn’t, and each keeps its name', () => {
+test('a chat that isn’t open says with its own button that it waits for the owner, works, or waits its turn, by a mark of its own shape, and each keeps its name', () => {
     const named = list => everything(list).filter(one => one.getAttribute?.('class')?.includes('chat-nav-title'));
     const marks = more => {
         const list = renderSidebar(app(more));
         assert.deepEqual(named(list).map(one => [words(one), one.getAttribute('aria-label')]), [['Taxes', null], ['Garden', null]], 'a chat is found by its name, whatever is new in it');
         return named(list).filter(one => one.getAttribute('aria-description')).map(one => [words(one), one.getAttribute('aria-description')]);
     };
-    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working', 'chat-garden': 'working' }, waiting: { 'chat-garden': 'chat-taxes' } }), [['Taxes', 'Hatchling is working.']]);
+    assert.deepEqual(marks({ turns: { 'chat-taxes': 'working', 'chat-garden': 'working' }, waiting: { 'chat-garden': 'chat-taxes' } }), [['Taxes', 'Hatchling is working.'], ['Garden', 'Waiting its turn.']]);
     assert.deepEqual(marks({ turns: { 'chat-taxes': 'working' }, pending: [asks('a', 'chat-taxes')] }), [['Taxes', 'Waiting for your answer.']]);
     assert.deepEqual(marks({ chatId: 'chat-taxes', turns: { 'chat-taxes': 'working' } }), []);
     // The mark is seen beside the button, and said once.
@@ -98,6 +100,31 @@ test('a chat that isn’t open says with its own button that it waits for the ow
     assert.equal(named(list)[0].getAttribute('aria-description'), 'Unread.');
     assert.ok(labels(list).includes('2 unsent messages'), 'which are in the button itself');
     assert.equal(everything(list).filter(one => one.getAttribute?.('class') === 'unread-dot').length, 1);
+    // What each is made of, but for its color: the four are told apart by that alone.
+    const drawn = (id, more) => {
+        const [mark, ...others] = everything(renderSidebar(app(more))).filter(one => one.getAttribute?.('class')?.startsWith('chat-mark'));
+        assert.deepEqual([others, mark.getAttribute('aria-hidden'), labels(mark)], [[], 'true', []], `${id} has one mark, which is not heard`);
+        return everything(mark).slice(1).map(one => [one.tagName, one.getAttribute('d') ?? one.getAttribute('class')]);
+    };
+    for (const [id, title] of [['main', 'Main chat'], ['chat-taxes', 'Taxes']]) {
+        const chatId = id === 'main' ? 'chat-garden' : 'main';
+        const isNew = CHATS.map(chat => chat.id === id ? { ...chat, unread: true } : chat);
+        const each = [{ sides: isNew }, { turns: { [id]: 'working' } }, { turns: { [id]: 'working' }, waiting: { [id]: 'chat-other' } }, { pending: [asks('a', id)] }].map(more => ({ chatId, ...more }));
+        assert.equal(new Set(each.map(more => JSON.stringify(drawn(id, more)))).size, 4, id);
+        const said = each.map(more => { const entry = everything(renderSidebar(app(more))).find(one => one.tagName === 'button' && words(one) === title); return [entry.getAttribute('aria-label'), entry.getAttribute('aria-description')]; });
+        assert.deepEqual(said, ['Unread.', 'Hatchling is working.', 'Waiting its turn.', 'Waiting for your answer.'].map(state => [null, state]));
+        assert.ok(drawn(id, { chatId, sides: isNew, turns: { [id]: 'working' } }).some(([, what]) => what === 'unread-dot'), 'both are seen');
+    }
+});
+test('the time beside a run leaves out what it waited for the owner, and isn’t there where that isn’t known', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const now = () => Date.parse('2026-12-23T10:02:05Z');
+    const shown = (since, ...away) => { const node = elapsedSince(since, ...away); return node === null ? null : words(node); };
+    assert.equal(shown('2026-12-23T10:00:00Z', undefined, now), '· 2 min 5 s');
+    assert.equal(shown('2026-12-23T10:00:00Z', 65000, now), '· 1 min 0 s');
+    assert.equal(shown('2026-12-23T10:00:00Z', 600000, now), '· 0 s');
+    assert.equal(shown('2026-12-23T10:00:00Z', null, now), null);
+    assert.equal(shown('not a time', 0, now), null);
 });
 test('a message says which chat it waits for, with the way to what it waits on', () => {
     const waiting = app({ waiting: { main: 'chat-taxes' } });

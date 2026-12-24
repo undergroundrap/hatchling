@@ -1,0 +1,1 @@
+- **On a phone, the list of chats opens where it belongs** (Part of [#612](https://github.com/undergroundrap/hatchling/issues/612)). On a screen up to 800 pixels wide, the list opened away from the icons at the left, with a gap between them, and the chat behind it was squeezed to a narrow strip. Now it opens right beside them and over the chat, which keeps its width.

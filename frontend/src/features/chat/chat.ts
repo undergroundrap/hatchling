@@ -25,6 +25,7 @@ import type { Part } from '../../app/chat-part.js';
 import type { ArtifactFormat, DeepReadonly, Message } from '../../protocol/models.js';
 import { h, scrolledByKeyboard } from '../../components/dom.js';
 import { afterQuiet, elapsedSince } from '../../components/elapsed.js';
+import { workingMark } from '../../components/working-mark.js';
 import { icon } from '../../components/icons.js';
 import { setFloatingMenuOpen } from '../../components/floating.js';
 import { button, emptyState, iconButton, menu, pill } from '../../components/ui.js';
@@ -399,11 +400,13 @@ function renderComposer(ctx: AppContext, readOnly: boolean): HTMLElement {
     }
     if (waited !== null)
         area.append(waitingWords(ctx, waited));
+    else if (turn === 'working' && ctx.usage?.isAsking(ctx.ui.chatId) === true)
+        area.append(h('div', { class: 'turn-state', id: 'waits-for-owner', role: 'status' }, icon('shield', 14), 'Waiting for your answer'));
     else if (turn !== 'idle') {
         // Live, the broker says what the run is doing: the chat says that, and how long it has been.
         const running = ctx.state.mode === 'live' && turn === 'working' ? ctx.state.threads.find((thread) => thread.state === 'running' && thread.chatId === ctx.ui.chatId) : undefined;
         const stateLabel = turn === 'working' ? running?.statusTitle ?? 'Working on it' : turn === 'awaiting' ? 'Waiting for your confirmation' : turn === 'interrupted' ? 'Interrupted — context saved' : 'Stalled — waiting on a source';
-        area.append(h('div', { class: 'turn-state', role: 'status' }, turn === 'working' ? workingMark() : icon('pause', 14), turn === 'working' ? h('span', { class: 'working-label' }, stateLabel) : stateLabel, running?.startedAt ? elapsedSince(running.startedAt) : null, writtenWords(ctx), turnButton(ctx)));
+        area.append(h('div', { class: 'turn-state', role: 'status' }, turn === 'working' ? workingMark() : icon('pause', 14), turn === 'working' ? h('span', { class: 'working-label' }, stateLabel) : stateLabel, running?.startedAt ? elapsedSince(running.startedAt, ctx.usage?.askedFor(ctx.ui.chatId)) : null, writtenWords(ctx), turnButton(ctx)));
         const waiting = turn === 'working' ? ctx.usage?.waitingSince(ctx.ui.chatId) ?? null : null;
         if (waiting !== null)
             area.append(afterQuiet(waiting, QUIET_WORDS));
@@ -459,25 +462,6 @@ export function turnAction(mode: AppContext['state']['mode'], turn: AppContext['
 /** The status line's own choice: Resume, in the demo, once a run is paused. Stop is the composer's button. */
 function turnButton(ctx: AppContext): HTMLElement | null {
     return turnAction(ctx.state.mode, chatTurn(ctx, ctx.ui.chatId)) === 'resume' ? button('Resume', () => { void ctx.run({ type: 'turn.resume' }); }, { variant: 'link' }) : null;
-}
-/**
- * While the agent works: six dots on an orbit tilted away from the owner,
- * turning, so the nearer ones are larger, each brightening in turn, around a
- * core that glows. Hatchling's own warm colour. Still for anyone who asks for
- * less motion.
- */
-function workingMark(): HTMLElement {
-    const orbit = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    for (const [key, value] of Object.entries({ viewBox: '0 0 20 20', width: '20', height: '20', class: 'working-orbit', 'aria-hidden': 'true', focusable: 'false' }))
-        orbit.setAttribute(key, value);
-    for (let dot = 0; dot < 6; dot++) {
-        const angle = (dot * Math.PI) / 3;
-        const circle = document.createElementNS(orbit.namespaceURI, 'circle');
-        for (const [key, value] of Object.entries({ cx: (10 + 7 * Math.sin(angle)).toFixed(2), cy: (10 - 7 * Math.cos(angle)).toFixed(2), r: '2', fill: 'currentColor' }))
-            circle.setAttribute(key, value);
-        orbit.append(circle);
-    }
-    return h('span', { class: 'working-mark' }, orbit, h('span', { class: 'working-core' }));
 }
 /** Stop: a rounded square, filled (#777). */
 function stopGlyph(): SVGSVGElement {

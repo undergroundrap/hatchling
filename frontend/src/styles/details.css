@@ -10,7 +10,6 @@
 .rail-unread, .unread-dot { background: #2496f3; width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; }
 .route-chat .rail-unread { display: block; }
 .unread-dot { margin: 0 5px 0 9px; }
-.main-chat-link .unread-dot { margin-left: auto; }
 .side-chat-options .unchecked-mark { opacity: 0; }
 .side-chat-options > summary { border-radius: 50%; }
 .side-chat-options[open] > summary { background: var(--composer-bg); }

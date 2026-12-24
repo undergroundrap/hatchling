@@ -394,3 +394,84 @@ test("a run waits on its model from the broker's time of the model's step, not w
     assert.equal(live.waitingSince('main'), null, 'a step with no time starts none');
     await flush();
 });
+/** The time `second` seconds into a run, as the broker says it. */
+const at = second => new Date(Date.parse('2026-12-23T10:00:00Z') + second * 1000).toISOString();
+/** What a run asks at `second`, which its broker waits `minutes` for. */
+const ask = (id, second, minutes = 15, more = {}) => [{ kind: 'confirmation', confirmation_id: id, revision: 1, chat_id: null, expires_at: minutes === null ? null : at(second + minutes * 60), ...more }, at(second)];
+test('a run waits for the owner from what it asks till it’s answered, and how long it did is kept till the next begins', () => {
+    const { live } = surface([]);
+    const is = chat => [live.isAsking(chat), live.askedFor(chat)];
+    assert.deepEqual(is('main'), [false, 0], 'nothing is known of a run yet');
+    live.observeStatus('working', 'Look it up');
+    live.observeStep({ kind: 'agent_step', tool: 'web' }, at(3));
+    live.observeAsked(...ask('a', 5));
+    assert.deepEqual(is('main'), [true, 0]);
+    live.observeAnswered('b', at(6));
+    assert.equal(live.isAsking('main'), true, 'another was answered');
+    // Asked again as it is now, and with one more, it has waited since the first.
+    live.observeAsked(...ask('a', 10, 15, { revision: 2 }));
+    live.observeAsked(...ask('b', 20));
+    live.observeAnswered('a', at(25));
+    assert.equal(live.isAsking('main'), true);
+    live.observeAnswered('b', at(65));
+    assert.deepEqual(is('main'), [false, 60000]);
+    // No answer came, and the agent was told so: it goes on, and what it asked stays on the page.
+    live.observeAsked(...ask('c', 100));
+    live.observeStep({ kind: 'agent_step', tool: null }, at(130));
+    assert.deepEqual(is('main'), [false, 90000]);
+    live.observeAnswered('c', at(500));
+    assert.deepEqual(is('main'), [false, 90000], 'it had gone on by then');
+    live.observeStatus('working', 'Look it up');
+    assert.deepEqual(is('main'), [false, 90000], 'the same run still');
+    live.observeStep({ kind: 'agent_step', tool: 'web' }, at(501));
+    live.observeAsked(...ask('d', 502));
+    live.observeStatus('idle', '');
+    assert.deepEqual(is('main'), [false, 0], 'over, it waits for nothing');
+    live.observeStatus('working', 'And this');
+    assert.deepEqual(is('main'), [false, 0]);
+});
+test('only what a run waits for holds it up: not what is kept, built or scheduled once it’s approved, nor what another run asks', () => {
+    const { live } = surface([]);
+    const asked = (...one) => { live.observeStatus('idle', ''); live.observeStatus('working', 'x'); live.observeAsked(...ask(...one)); return live.isAsking('main'); };
+    assert.equal(asked('a', 5), true);
+    assert.equal(asked('b', 5, 60), true, 'an hour is the most');
+    assert.equal(asked('c', 5, 24 * 60), false, 'something to build');
+    assert.equal(asked('d', 5, null), false);
+    assert.equal(asked('e', 5, 10, { approve: 'Schedule it' }), false, 'due in ten minutes');
+    assert.equal(asked('f', 5, 15, { chat_id: 'chat-taxes' }), false);
+    assert.equal(live.isAsking('chat-taxes'), true, 'its own chat’s');
+    live.observeStatus('working', 'y');
+    live.observeStep({ kind: 'agent_step', tool: null }, at(8));
+    live.observeAsked(...ask('g', 9));
+    assert.equal(live.isAsking('main'), false, 'this run is at its model, so another asks');
+});
+test('how long a run waited isn’t said where the app can’t tell', async () => {
+    const { client, live } = surface([usage(REPORT), usage(REPORT)]);
+    client.set('ready');
+    const begin = () => { live.observeStatus('idle', ''); live.observeStatus('working', 'x'); live.observeAsked(...ask('a', 5)); };
+    const again = () => { client.set('reconnecting'); client.set('ready'); };
+    begin();
+    again();
+    assert.equal(live.isAsking('main'), true);
+    live.observeAnswered('a', at(65));
+    assert.equal(live.askedFor('main'), 60000, 'the answer is heard with its own time');
+    live.observeAsked(...ask('b', 100));
+    live.observeStep({ kind: 'agent_step', tool: null }, at(101));
+    assert.equal(live.askedFor('main'), 61000, 'asked since, it’s known again');
+    client.answers.push(usage(REPORT));
+    begin();
+    again();
+    live.observeStep({ kind: 'agent_step', tool: null }, at(600));
+    assert.equal(live.askedFor('main'), null, 'it went on while nobody here heard it');
+    live.observeStep({ kind: 'agent_step', tool: 'web' }, at(601));
+    live.observeAsked(...ask('c', 602));
+    live.observeAnswered('c', at(603));
+    assert.equal(live.askedFor('main'), null, 'nor does it come to be known');
+    begin();
+    live.observeStep({ kind: 'agent_step', tool: null });
+    assert.equal(live.askedFor('main'), null, 'a step with no time');
+    begin();
+    live.observeAnswered('a', at(1));
+    assert.equal(live.askedFor('main'), 0, 'a clock set back takes nothing off');
+    await flush();
+});

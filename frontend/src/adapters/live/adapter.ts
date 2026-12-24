@@ -519,6 +519,10 @@ export class LiveAdapter implements ProtocolAdapter {
             case 'confirmation':
             case 'confirmation_decided':
             case 'confirmation_closed':
+                if (body.kind === 'confirmation')
+                    this.#usage.observeAsked(body, event.ts);
+                else
+                    this.#usage.observeAnswered(body.confirmation_id, event.ts);
                 this.taskApprovals.observe(event);
                 this.#sites.observe(event);
                 this.#memory.observe(event);

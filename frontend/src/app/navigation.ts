@@ -3,9 +3,10 @@ import { sideChatDisclosure, relativeChatTime, navigationResizer, setChatNavigat
 import { openShortcuts, openDownloads, openIssueReport } from './support.js';
 import type { AppContext, LibraryFilter, Route } from './context.js';
 import type { IconName } from '../protocol/models.js';
-import { h, valueOf, type Attributes } from '../components/dom.js';
+import { h, valueOf } from '../components/dom.js';
 import { bindIconMotion } from '../components/motion.js';
 import { icon } from '../components/icons.js';
+import { workingMark } from '../components/working-mark.js';
 import { libraryNames, libraryView, offersView } from '../features/library/library.js';
 import { button, field, iconButton, menu } from '../components/ui.js';
 import { chatTurn, deletedWords, offersSideChats, sideChatsNote, waitsFor } from '../features/chat/side-chats.js';
@@ -118,18 +119,14 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
             if (chat.id === ctx.ui.chatId)
                 entry.setAttribute('aria-current', 'page');
             const unsent = ctx.delivery.count(chat.id);
-            const at = chatIsAt(ctx, chat.id);
-            // Its marks stand beside the button, which keeps the chat's name: they're heard after it, as what it is now.
-            const marks = [at === null ? '' : `${AT[at]}.`, chat.unread ? 'Unread.' : ''].filter(mark => mark !== '');
-            if (marks.length > 0)
-                entry.setAttribute('aria-description', marks.join(' '));
+            const mark = chatMark(ctx, chat.id, chat.unread, entry);
             if (unsent)
                 entry.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention(chat.id) ? ' needs-attention' : ''}`, role: 'img', 'aria-label': `${unsent} unsent messages` }, icon(ctx.delivery.attention(chat.id) ? 'warning' : 'clock', 12), String(unsent)));
             entry.title = chat.title;
             entry.id = `chat-link-${encodeURIComponent(chat.id)}`;
             const updated = relativeChatTime(chat.updatedAt, ctx.state.clock);
             const recency = h('time', { class: 'chat-recency', datetime: chat.updatedAt ?? '', 'aria-label': updated ? `Last active ${updated} ago` : 'No recorded time' }, updated);
-            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, at === null ? null : chatMark(at, { 'aria-hidden': true }), chat.unread ? h('span', { class: 'unread-dot', 'aria-hidden': true }) : null,
+            list.append(h('div', { class: `chat-nav-row ${chat.id === ctx.ui.chatId ? 'active' : ''}`, 'data-motion': ctx.sideChats === undefined ? undefined : `chat-${chat.id}` }, chat.pinned ? icon('pin', 12) : null, entry, recency, mark,
             // A real install doesn't pin or archive one yet (#611).
             ctx.state.mode === 'live' ? menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, action: () => askToDelete(ctx, chat) }], `chat-menu-${encodeURIComponent(chat.id)}`) : menu(`Manage chat ${chat.title}`, [{ label: 'Rename chat', icon: 'edit', action: () => chatForm(ctx, chat.id) }, { label: chat.pinned ? 'Unpin' : 'Pin', icon: 'pin', action: () => { void ctx.run({ type: 'chat.toggle-pin', id: chat.id }, true); } }, { label: chat.archived ? 'Restore chat' : 'Archive chat', icon: 'folder', action: () => { void ctx.run({ type: 'chat.archive', id: chat.id }); } }, { label: 'Delete chat', icon: 'trash', danger: true, separatorBefore: true, disabled: chat.channelId !== null || unsent > 0 || ctx.approvals.pending(chat.id).length > 0 || ctx.ui.preparingChats.has(chat.id) || [...ctx.ui.fileImports.values()].some(item => item.chatId === chat.id), action: () => ctx.dialogs.confirm('Delete this side chat?', 'The transcript and any draft in this chat are removed from this demo. Connector conversations are retained separately.', () => {
                         void ctx.run({ type: 'chat.delete', id: chat.id }).then(result => {
@@ -162,11 +159,9 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
         const mainPending = ctx.delivery.count('main');
         if (mainPending)
             main?.append(h('span', { class: `chat-outbox-count${ctx.delivery.attention('main') ? ' needs-attention' : ''}`, role: 'img', 'aria-label': `${mainPending} unsent messages` }, icon(ctx.delivery.attention('main') ? 'warning' : 'clock', 12), String(mainPending)));
-        const at = chatIsAt(ctx, 'main');
-        if (at)
-            main?.append(chatMark(at, { role: 'img', 'aria-label': AT[at] }));
-        if (ctx.state.chats.find((chat) => chat.id === 'main')?.unread)
-            main?.append(h('span', { class: 'unread-dot', role: 'img', 'aria-label': 'Unread' }));
+        const mark = main && chatMark(ctx, 'main', ctx.state.chats.find((chat) => chat.id === 'main')?.unread === true, main);
+        if (mark)
+            main.append(mark);
         sidebar.addEventListener('pointerleave', () => {
             if (window.innerWidth > 800 && !ctx.state.settings.keepChatPanelVisible && !sidebar.contains(document.activeElement) && !sidebar.querySelector('details[open]')) {
                 setChatNavigationOpen(ctx, false);
@@ -178,18 +173,25 @@ export function renderSidebar(ctx: AppContext): HTMLElement {
     return sidebar;
 }
 /** What a chat other than the open one can be at, in words. */
-const AT = { asking: 'Waiting for your answer', working: 'Hatchling is working' } as const;
-/** What a chat other than the open one is at, in the list: it waits for the owner, or the agent works in it. */
+const AT = { asking: 'Waiting for your answer', working: 'Hatchling is working', waiting: 'Waiting its turn' } as const;
+/** What a chat other than the open one is at, in the list: it waits for the owner, the agent works in it, or its message waits for another chat's run. */
 function chatIsAt(ctx: AppContext, chatId: string): keyof typeof AT | null {
     if (ctx.sideChats === undefined || chatId === ctx.ui.chatId)
         return null;
     if (ctx.approvals.pending(chatId).length > 0)
         return 'asking';
-    return chatTurn(ctx, chatId) === 'working' && waitsFor(ctx, chatId) === null ? 'working' : null;
+    if (chatTurn(ctx, chatId) !== 'working')
+        return null;
+    return waitsFor(ctx, chatId) === null ? 'working' : 'waiting';
 }
-/** The mark of a chat that's `at` something, heard as `heard` says. */
-function chatMark(at: keyof typeof AT, heard: Attributes): HTMLElement {
-    return h('span', { class: `chat-mark is-${at}`, ...heard }, at === 'asking' ? icon('shield', 13) : null);
+/** The mark of a chat in the list, if it has one. `entry`, its button, keeps the chat's name: what the mark says is heard after it. */
+function chatMark(ctx: AppContext, chatId: string, isUnread: boolean, entry: Element): HTMLElement | null {
+    const at = chatIsAt(ctx, chatId);
+    const said = [at === null ? '' : `${AT[at]}.`, isUnread ? 'Unread.' : ''].filter(words => words !== '');
+    if (said.length === 0)
+        return null;
+    entry.setAttribute('aria-description', said.join(' '));
+    return h('span', { class: `chat-mark is-${at ?? 'new'}`, 'aria-hidden': true }, at === null ? null : at === 'working' ? workingMark() : icon(at === 'asking' ? 'shield' : 'clock', 14), isUnread ? h('span', { class: 'unread-dot' }) : null);
 }
 /** Asks before deleting a side chat, connected to Hatchling, saying what goes and what stays. */
 function askToDelete(ctx: AppContext, { id, title }: {

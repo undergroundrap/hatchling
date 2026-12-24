@@ -4,7 +4,7 @@
 // none. The owner's limits are set here, and answered with the usage as it
 // then stands.
 import type { LiveClient, Refusal } from './client.js';
-import type { ActivityEvent, AgentState, ChatMessage, UsageReport } from './protocol/generated.js';
+import type { ActivityEvent, AgentState, ChatMessage, ConfirmationRequest, UsageReport } from './protocol/generated.js';
 import type { CommandResult } from '../../protocol/models.js';
 import { MAIN_CHAT, appChat } from './chat-id.js';
 import type { ContextUse, Usage, UsageLimits, UsagePort, UsageState } from '../../session/usage.js';
@@ -38,6 +38,20 @@ interface Running {
     waiting: string | null;
     /** What it works on, as the broker names it; none while it works on nothing. */
     doing: string | null;
+    /** What it asked the owner, and waits for the answer to. */
+    readonly asks: Set<string>;
+    /** Since when, by the broker's time, in milliseconds. */
+    asked: number;
+    /** How long it had waited for the owner before that, in milliseconds: none once that can't be told. */
+    askedFor: number | null;
+    /** The connection was opened again since it asked: when it went on may never be heard. */
+    isUnsure: boolean;
+}
+/** The broker gives an answer a run waits for a quarter of an hour, and any other a day, or until what's scheduled is due: no longer than this is the first. */
+const HELD_MS = 3600000;
+/** Whether the run that asked `request` at `ts` waits for the answer. The broker doesn't say it: its deadline does. What it does later, once it's approved, has words of its own for approving, and holds no run up. */
+function holdsUp(request: ConfirmationRequest, ts: string): boolean {
+    return (request.approve ?? null) === null && Date.parse(request.expires_at ?? '') - Date.parse(ts) <= HELD_MS;
 }
 /** How long a burst of run summaries is gathered before the composer repaints: a replay's arrive together. */
 export const SETTLE_MS = 50;
@@ -72,9 +86,16 @@ export class LiveUsage implements UsagePort {
     waitingSince(chatId: string): string | null {
         return this.#running.get(chatId)?.waiting ?? null;
     }
+    isAsking(chatId: string): boolean {
+        return (this.#running.get(chatId)?.asks.size ?? 0) > 0;
+    }
+    askedFor(chatId: string): number | null {
+        const run = this.#running.get(chatId);
+        return run === undefined ? 0 : run.askedFor;
+    }
     #run(wire: string | null | undefined): Running {
         const chatId = appChat(wire ?? MAIN_CHAT);
-        const run = this.#running.get(chatId) ?? { writing: null, waiting: null, doing: null };
+        const run = this.#running.get(chatId) ?? { writing: null, waiting: null, doing: null, asks: new Set<string>(), asked: 0, askedFor: 0, isUnsure: false };
         this.#running.set(chatId, run);
         return run;
     }
@@ -102,10 +123,40 @@ export class LiveUsage implements UsagePort {
         readonly chat_id?: string | null;
     }, ts: string | null = null): void {
         const run = this.#run(step.chat_id);
+        // It goes on, whether it was answered or waited long enough.
+        if (run.asks.size > 0)
+            this.#goesOn(run, run.isUnsure ? null : ts);
         // None written, as a count taken back to none says, shows nothing.
         if (typeof step.tokens === 'number')
             run.writing = step.tokens > 0 ? step.tokens : null;
         run.waiting = (step.tool ?? null) === null && (step.loading ?? null) === null && step.busy !== true ? ts : null;
+    }
+    /**
+     * The agent asks the owner something, at `ts` as the broker timed it. A run that's at its
+     * model waits for no answer: then it's another that asks, as a scheduled
+     * one, whose questions are the main chat's.
+     */
+    observeAsked(request: ConfirmationRequest, ts: string): void {
+        const run = this.#run(request.chat_id);
+        if (run.waiting !== null || !holdsUp(request, ts))
+            return;
+        if (run.asks.size === 0) {
+            run.asked = Date.parse(ts);
+            run.isUnsure = false;
+        }
+        run.asks.add(request.confirmation_id);
+    }
+    /** What it asked was answered at `ts`, or can't be any more: the run that waited for it goes on. */
+    observeAnswered(confirmationId: string, ts: string): void {
+        for (const run of this.#running.values())
+            if (run.asks.delete(confirmationId) && run.asks.size === 0)
+                this.#goesOn(run, ts);
+    }
+    /** `run` waits for the owner no more, since `ts` where that's known. */
+    #goesOn(run: Running, ts: string | null): void {
+        const waited = Date.parse(ts ?? '') - run.asked;
+        run.asks.clear();
+        run.askedFor = run.askedFor === null || Number.isNaN(waited) ? null : run.askedFor + Math.max(waited, 0);
     }
     /**
      * A run's record: a chat answer's model calls say how full the context got,
@@ -143,6 +194,8 @@ export class LiveUsage implements UsagePort {
         run.doing = doing;
         run.writing = null;
         run.waiting = null;
+        run.asks.clear();
+        run.askedFor = 0;
     }
     /** An answer from the agent, or Hatchling's own word, came after model calls: read again. */
     observe(message: ChatMessage): void {
@@ -184,8 +237,11 @@ export class LiveUsage implements UsagePort {
     /** Read it each time the connection opens. */
     #watch(): void {
         const ready = this.#client.connection().kind === 'ready';
-        if (ready && !this.#ready)
+        if (ready && !this.#ready) {
+            for (const run of this.#running.values())
+                run.isUnsure = true;
             void this.refresh();
+        }
         this.#ready = ready;
     }
 }

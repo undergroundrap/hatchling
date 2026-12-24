@@ -18,9 +18,9 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, seq = 0, opened = 0, list = 'read';
+    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
-    const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(1790000000000 + seq * 1000).toISOString(), body });
+    const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
     const status = (state, chat_id, waits_for) => tell({ kind: 'agent_status', state, detail: '', ...(chat_id === 'local' ? {} : { chat_id }), ...(waits_for ? { waits_for } : {}) });
     const refused = (reason, said) => ({ result: 'refused', reason, said });
@@ -70,9 +70,12 @@ BROKER = """(() => {
     window.__broker = {
         asked, chats, chat, status,
         list: now => { list = now; },
+        // Hours go by at Hatchling.
+        later: hours => { clock += hours * 3600000; },
         // What another device did.
         elsewhere: change => { change(chats); tell({ kind: 'chats_changed' }); },
-        ask: (confirmation_id, chat_id) => tell({ kind: 'confirmation', confirmation_id, revision: 1, chat_id, summary: 'Let the agent read a site', expires_at: null, digest: 'd'.repeat(64), grant_key: 'web.visit:https://a.example', scopes: ['once'], fields: [{ label: 'Site', value: 'https://a.example', source: 'broker' }] }),
+        // What a run waits `minutes` for, or nothing does.
+        ask: (confirmation_id, chat_id, minutes = 1440) => tell({ kind: 'confirmation', confirmation_id, revision: 1, chat_id, summary: 'Let the agent read a site', expires_at: new Date(clock + (seq + 1) * 1000 + minutes * 60000).toISOString(), digest: 'd'.repeat(64), grant_key: 'web.visit:https://a.example', scopes: ['once'], fields: [{ label: 'Site', value: 'https://a.example', source: 'broker' }] }),
     };
     window.WebSocket = class extends EventTarget {
         constructor() {
@@ -274,15 +277,17 @@ class SideChatTests(unittest.TestCase):
         expect(self.page.locator('#stop-turn')).to_be_hidden()
         self.assertEqual(self.asked()[-1], ['stop', 'chat-taxes', ''])
         self.broker("broker.status('working', 'local');")
-        expect(self.page.locator('.main-chat-link').get_by_role('img', name='Hatchling is working')).to_be_visible()
+        main = self.page.get_by_role('button', name='Main chat', exact=True)
+        expect(main.locator('.chat-mark.is-working')).to_be_visible()
+        expect(main).to_have_attribute('aria-description', 'Hatchling is working.')
         # The answer comes in its own chat, and says so in the list till it's read.
         self.broker("broker.chat('local', 'answer', 'agent', 'All done.'); broker.status('idle', 'local');")
-        expect(self.page.locator('.main-chat-link').get_by_role('img', name='Unread')).to_be_visible()
-        expect(self.page.locator('.main-chat-link')).to_have_accessible_name('Main chat Unread')
+        expect(main.locator('.unread-dot')).to_be_visible()
+        expect(main).to_have_attribute('aria-description', 'Unread.')
         expect(self.words).not_to_contain_text('All done.')
         self.go('Main chat')
         expect(self.words).to_contain_text('All done.')
-        expect(self.page.locator('.main-chat-link').get_by_role('img', name='Unread')).to_have_count(0)
+        expect(main.locator('.unread-dot')).to_have_count(0)
 
     def unread(self):
         # Found by the chat's own name, which what's new in it doesn't change.
@@ -339,6 +344,93 @@ class SideChatTests(unittest.TestCase):
         expect(self.page.locator('#approval-once-ask-1')).to_have_count(0)
         self.assertEqual(self.asked()[-1], ['decide', 'ask-1', 'approve'])
         expect(self.row('Garden').locator('.chat-mark.is-asking')).to_be_visible()
+
+    def stands_alike(self, many):
+        # Each in the middle of its line, all under each other.
+        spots = self.page.locator('.chat-mark').evaluate_all('''nodes => nodes.map(node => {
+            const seen = node.firstElementChild.getBoundingClientRect(), line = node.parentElement.getBoundingClientRect();
+            return [seen.left + seen.width / 2, seen.top + seen.height / 2 - line.top - line.height / 2];
+        })''')
+        self.assertEqual(len(spots), many)
+        for across, off in spots:
+            self.assertAlmostEqual(across, spots[0][0], delta=.6)
+            self.assertAlmostEqual(off, 0, delta=1)
+
+    def test_each_mark_in_the_list_has_a_shape_of_its_own_in_the_same_place(self):
+        self.open(TAXES, GARDEN, *({'chat_id': f'chat-{name.lower()}', 'title': name, 'opened_at': 1788000000} for name in ('Oslo', 'Books')))
+        states = {'Taxes': ('is-working', 'Hatchling is working.'), 'Garden': ('is-waiting', 'Waiting its turn.'), 'Oslo': ('is-asking', 'Waiting for your answer.'), 'Books': ('is-new', 'Unread.')}
+        self.broker("broker.status('working', 'chat-taxes'); broker.status('working', 'chat-garden', 'chat-taxes'); broker.ask('ask-1', 'chat-oslo'); broker.chat('chat-books', 'm1', 'agent', 'All read.');")
+        for name, (state, said) in states.items():
+            expect(self.row(name).locator(f'.chat-mark.{state}')).to_be_visible()
+            expect(self.page.get_by_role('button', name=name, exact=True)).to_have_attribute('aria-description', said)
+        # Without their colors they're four, and the one that turns stands still for whoever asks for less motion.
+        self.assertEqual(self.page.locator('.chat-mark').evaluate_all("nodes => new Set(nodes.map(node => node.innerHTML)).size"), 4)
+        self.assertEqual(self.page.locator('.chat-mark').evaluate_all("nodes => nodes.flatMap(node => node.getAnimations({ subtree: true })).length"), 0)
+        self.stands_alike(4)
+        self.go('Books')
+        self.broker("broker.status('working', 'local', 'chat-taxes');")
+        expect(self.page.locator('.main-chat-link .chat-mark.is-waiting')).to_be_visible()
+        self.box.click()
+        self.stands_alike(4)
+
+    def test_a_run_that_waits_for_the_owner_says_so_and_counts_no_time(self):
+        self.open(TAXES)
+        self.go('Taxes')
+        self.send('Look it up')
+        self.broker("broker.status('working', 'chat-taxes');")
+        line, time = self.page.locator('.turn-state'), self.page.locator('.turn-elapsed')
+        expect(time).to_have_count(1)
+        hours = lambda: int(time.inner_text().split()[1])
+        before = hours()
+        # What it asks to remember holds it up in nothing.
+        self.broker("broker.ask('ask-1', 'chat-taxes');")
+        expect(self.page.locator('#approval-once-ask-1')).to_be_visible()
+        expect(time).to_have_count(1)
+        self.settle()
+        self.page.locator('#approval-once-ask-1').click()
+        expect(self.page.locator('#approval-once-ask-1')).to_have_count(0)
+        self.broker("broker.ask('ask-2', 'chat-taxes', 15);")
+        expect(line).to_have_text('Waiting for your answer')
+        expect(time).to_have_count(0)
+        expect(self.page.locator('#stop-turn')).to_be_visible()
+        self.settle()
+        self.broker("broker.later(3);")
+        self.page.locator('#approval-once-ask-2').click()
+        expect(time).to_have_count(1)
+        self.assertIn(before - hours(), (2, 3), 'the three hours it waited are left out')
+        expect(line).not_to_contain_text('Waiting for your answer')
+
+    def test_the_way_to_the_chat_it_waits_for_is_clear_of_the_message_above(self):
+        for width in (1280, 390):
+            with self.subTest(width=width):
+                self.open(TAXES, width=width)
+                self.send('And this')
+                self.broker("broker.status('working', 'local', 'chat-taxes');")
+                expect(self.page.locator('#open-waited-chat')).to_be_visible()
+                room = self.page.evaluate('''() => {
+                    const buttons = [...document.querySelectorAll('.message-row:last-child button')].map(node => node.getBoundingClientRect().bottom);
+                    return document.querySelector('#open-waited-chat').getBoundingClientRect().top - Math.max(...buttons);
+                }''')
+                self.assertGreaterEqual(room, 0)
+
+    def test_on_a_narrow_screen_the_list_opens_beside_the_rail_and_over_the_chat(self):
+        for width in (320, 390, 768):
+            with self.subTest(width=width):
+                self.open(TAXES, width=width)
+                sides = lambda part: self.page.locator(part).evaluate('node => { const { left, right } = node.getBoundingClientRect(); return [left, right]; }')
+                chat = sides('.main-region')
+                self.assertEqual(chat[1], width)
+                self.page.get_by_role('button', name='Toggle navigation').click()
+                expect(self.names).to_have_text(['Taxes'])
+                expect(self.names).to_be_visible()
+                rail, panel = sides('.icon-rail'), sides('.navigation-panel')
+                self.assertEqual(panel[0], rail[1])
+                self.assertLessEqual(panel[1], width)
+                self.assertEqual(sides('.main-region'), chat, 'the chat behind it keeps its width')
+                # Pressed beside the list, what's behind it is there again.
+                if panel[1] < width:
+                    self.page.mouse.click((panel[1] + width) / 2, 420)
+                    expect(self.names).to_have_count(0)
 
     def test_files_and_calls_are_in_the_main_chat_and_a_side_chat_says_so(self):
         self.open(TAXES)

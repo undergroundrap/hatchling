@@ -89,7 +89,7 @@ button[data-tooltip] { position: relative; }
 .composer > .menu > summary > svg { width: 20px; height: 20px; }
 .send-button { height: 34px; width: 34px; flex-basis: 34px; background: var(--bubble-user) !important; color: var(--bubble-text) !important; }
 /* While the agent works: a tilted orbit of dots, turning in perspective, around a glowing core. */
-.turn-state .working-mark { --working: #f5b53d; position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; color: var(--working); perspective: 70px; }
+.working-mark { --working: #f5b53d; position: relative; display: inline-grid; place-items: center; width: 22px; height: 22px; color: var(--working); perspective: 70px; }
 .working-orbit { grid-area: 1 / 1; transform: rotateX(50deg); animation: working-orbit 1.6s linear infinite; filter: drop-shadow(0 0 1.5px var(--working)); }
 .working-orbit circle { opacity: .35; animation: working-dot 1.6s ease-in-out infinite; }
 .working-orbit circle:nth-child(2) { animation-delay: -1.333s; }
