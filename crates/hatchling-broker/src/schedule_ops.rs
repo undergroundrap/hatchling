@@ -740,6 +740,17 @@ fn undelivered_answer(schedule: Schedule) -> Option<Parked> {
 /// out just then: it doesn't say it never arrived.
 const CANCELLED_WAITING: &str = "its schedule was cancelled as its answer waited to be delivered";
 
+/// Since when a pause has held schedules back, in Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFrom {
+    /// Since when it has held back most: with an away pause before the
+    /// owner's, since that one.
+    pub all: i64,
+    /// Since when it has held back those the owner marked to keep running
+    /// while they're away.
+    pub kept_running: i64,
+}
+
 impl SealedScheduleStore<'_> {
     /// As the owner's pause is lifted at `now` (WO-070): each schedule due
     /// by then is moved on to its first fire after `now`, and one that
@@ -749,13 +760,21 @@ impl SealedScheduleStore<'_> {
     /// retried while paused stays due, and runs once the pause is lifted:
     /// it's theirs, not missed. With `spared`, as a pause for the owner's
     /// being away is lifted, a schedule they marked to keep running isn't
-    /// moved: it kept running, and one due now runs at the next tick.
+    /// moved: it kept running, and one due now runs at the next tick. Nor is
+    /// one that fires once and was due before the pause held it back,
+    /// `began` then, when that's known: it waited for something else, a
+    /// refused key say (#1444), and the pause isn't what it missed.
     ///
     /// # Errors
     ///
     /// Returns [`Error`] on a backend failure: then not every one may be
     /// moved on yet.
-    pub fn move_on_from(&self, now: Timestamp, spared: bool) -> Result<Vec<MissedFire>, Error> {
+    pub fn move_on_from(
+        &self,
+        now: Timestamp,
+        began: Option<HeldFrom>,
+        spared: bool,
+    ) -> Result<Vec<MissedFire>, Error> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let index: Vec<String> = read_json(&vault, INDEX)?.unwrap_or_default();
@@ -775,6 +794,17 @@ impl SealedScheduleStore<'_> {
                 continue;
             };
             let (count, next) = missed_from(&timing, due, now);
+            let since = began.map(|began| {
+                if stored.keeps_running {
+                    began.kept_running
+                } else {
+                    began.all
+                }
+            });
+            if next.is_none() && since.is_some_and(|since| due.as_second() < since) {
+                tracing::info!(schedule = %id, "a schedule that fires once was due before the pause: it still runs");
+                continue;
+            }
             // Said in the log too: a resume that fails after this still
             // moved it on.
             tracing::info!(schedule = %id, count, "a schedule missed its fires while paused");
@@ -1110,6 +1140,30 @@ impl Store for SealedScheduleStore<'_> {
             Self::drop_schedule(&vault, id)?;
         }
         Ok(true)
+    }
+
+    fn put_back(&self, id: &str, due: i64, retried: bool) -> Result<bool, Error> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.vault()?;
+        // One held is the owner's: only they free it.
+        let claimed = Self::latest(&vault, id)?
+            .and_then(|stored| stored.ledger.occurrence)
+            .is_some_and(|fire| {
+                matches!(
+                    fire.state,
+                    OccurrenceState::Claimed | OccurrenceState::Running
+                )
+            });
+        if !claimed {
+            return Ok(false);
+        }
+        let changed = Self::change_fire(&vault, id, due, |stored| {
+            stored.ledger.occurrence = None;
+            stored.ledger.exhausted = false;
+            stored.ledger.retried = retried;
+            stored.next_due = due;
+        })?;
+        Ok(changed.is_some())
     }
 
     fn hold_in_flight(&self, of: Option<&[String]>) -> Result<InFlight, Error> {
@@ -2310,9 +2364,19 @@ pub fn dispatch_once<L: Launcher>(
     } else {
         Vec::new()
     };
-    with_services(config, key, hub, launcher, &events, |services| {
+    with_services(config, key, hub, launcher, &events, now, |services| {
         dispatcher.tick(now, services)
     })
+    .inspect(|report| tried(config, report, now))
+}
+
+/// Notes the run that was begun to find out whether the model can be called
+/// (#1444), if one was.
+fn tried(config: &Config, report: &TickReport, now: Timestamp) {
+    if report.tried.is_some() {
+        let whose = crate::model_hold::Tries::Schedules;
+        crate::model_hold::tried(&config.scheduler, now, whose);
+    }
 }
 
 /// Between ticks: stores and delivers what ended since the last look, if a
@@ -2334,18 +2398,20 @@ pub fn gather_once<L: Launcher>(
     if !config.scheduler.enabled() || !dispatcher.poll() {
         return Ok(TickReport::default());
     }
-    with_services(config, key, hub, launcher, &[], |services| {
+    with_services(config, key, hub, launcher, &[], now, |services| {
         dispatcher.gather(now, services)
     })
+    .inspect(|report| tried(config, report, now))
 }
 
-/// Calls `with` with the broker's real services and `events`.
+/// Calls `with` with the broker's real services at `now`, and `events`.
 fn with_services<L: Launcher, T>(
     config: &Config,
     key: &dyn OpensStores,
     hub: Option<&LocalHub>,
     launcher: &L,
     events: &[HookSource],
+    now: Timestamp,
     with: impl FnOnce(&Services<'_, SealedScheduleStore<'_>, L, HubDelivery<'_>>) -> T,
 ) -> T {
     let store = SealedScheduleStore::new(&config.scheduler.root, key);
@@ -2379,6 +2445,7 @@ fn with_services<L: Launcher, T>(
         // is settled as the pause's: it never launches after it.
         pauses: crate::run_launcher::pauses_of(&config.scheduler.root),
         memory_low: config.scheduler.memory_low(),
+        model: crate::model_hold::hold_schedules(&config.scheduler, now),
     })
 }
 
@@ -3975,6 +4042,268 @@ mod tests {
         );
     }
 
+    /// A run of one test: how it ends, by its schedule's task.
+    struct Refusable {
+        ended: Option<Ending>,
+    }
+    impl hatchling_scheduler::Run for Refusable {
+        fn poll(&mut self) -> Option<Result<String, String>> {
+            Some(Err(String::from("refused")))
+        }
+        fn ending(&self) -> Option<Ending> {
+            self.ended
+        }
+    }
+
+    /// While its provider refuses the key, the broker's own tick, against its
+    /// sealed store, begins nothing: a one-off isn't lost, nor counted as a
+    /// failure, and starts once it's let go (#1444). The hour's one try is
+    /// put back when it's refused in its turn.
+    #[test]
+    fn a_refused_key_holds_a_one_off_until_its_let_go() {
+        use hatchling_core::ui::PausedBy;
+        use hatchling_scheduler::Ending;
+        struct Starts(std::cell::RefCell<Vec<String>>);
+        impl Launcher for Starts {
+            type Run = Refusable;
+            fn launch(
+                &self,
+                request: hatchling_scheduler::RunRequest,
+            ) -> Result<Refusable, String> {
+                self.0.borrow_mut().push(request.task);
+                Ok(Refusable {
+                    ended: Some(Ending::KeyRefused { acted: false }),
+                })
+            }
+        }
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("refused-tick");
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            model_endpoint: Some(String::from("https://tick.refused.test/v1")),
+            model_name: Some(String::from("m")),
+            ..crate::SchedulerConfig::disabled()
+        };
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let at = |second: i64| Timestamp::from_second(second).unwrap();
+        let once = validate(
+            String::from("sch-once"),
+            ScheduleSpec::Once {
+                at: String::from("2026-10-01T09:00"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            at(1_790_000_000),
+        )
+        .unwrap();
+        let due = once.next_due;
+        assert!(store.insert(&once).unwrap());
+        let server =
+            crate::model_hold::Connection::of("https://tick.refused.test/v1", "m").unwrap();
+        crate::model_hold::turned_away(&server, crate::model_hold::Why::Key, due - 10, due - 10);
+        let launcher = Starts(std::cell::RefCell::default());
+        let mut dispatcher = Dispatcher::default();
+        let mut tick = |second: i64| {
+            let now = at(second);
+            let report =
+                dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+            let after =
+                gather_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+            (report, after)
+        };
+        let kept = || {
+            let kept = store.load().unwrap().into_iter().next().unwrap();
+            (
+                kept.next_due,
+                kept.ledger.occurrence.is_some(),
+                kept.ledger.exhausted,
+            )
+        };
+        let (held, _) = tick(due + 60);
+        assert_eq!(held.model_waits, ["sch-once"], "{held:?}");
+        assert_eq!(
+            (launcher.0.borrow().len(), kept()),
+            (0, (due, false, false))
+        );
+        // One try an hour after the refusal: refused, it's as it was.
+        let (tried, after) = tick(due + 3600);
+        assert_eq!(tried.tried.as_deref(), Some("sch-once"), "{tried:?}");
+        assert_eq!(
+            crate::model_hold::hold(&config.scheduler, at(due + 3601)),
+            hatchling_scheduler::ModelHold::On,
+            "one try, whatever it finds"
+        );
+        let why = crate::model_hold::Why::Key;
+        crate::model_hold::turned_away(&server, why, due + 3600, due + 3600);
+        assert_eq!(after.put_back, ["sch-once"], "{after:?}");
+        assert_eq!(
+            (launcher.0.borrow().len(), kept()),
+            (1, (due, false, false)),
+            "due as it was"
+        );
+        assert_eq!(store.parked().unwrap().len(), 0, "no failure is kept");
+        let (held, _) = tick(due + 3660);
+        assert_eq!((held.model_waits.len(), launcher.0.borrow().len()), (1, 1));
+        // The owner's pause, or their being away, isn't what it missed.
+        let of = &config.scheduler;
+        for by in [PausedBy::Owner, PausedBy::Away] {
+            let _ = crate::pause_ops::pause(of, &master, at(due + 3661), by).unwrap();
+            let missed = crate::pause_ops::resume(of, &master, at(due + 3665)).unwrap();
+            assert_eq!((missed, kept()), (Vec::new(), (due, false, false)));
+        }
+        // Let go, it starts at the next tick.
+        crate::model_hold::answered(&server, due + 3670, due + 3671);
+        let (started, _) = tick(due + 3720);
+        assert_eq!((started.launched.len(), launcher.0.borrow().len()), (1, 2));
+    }
+
+    /// What's stored of a run that ended in a way v0.13.0 doesn't know, its
+    /// failure waiting to be told, is read by that version, as by this one:
+    /// the owner is told once, how it ended included (#1444, #1335).
+    #[test]
+    fn a_newer_ending_is_stored_as_the_released_version_reads_it() {
+        struct Starts;
+        impl Launcher for Starts {
+            type Run = Refusable;
+            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+                Err(String::from("nothing is due"))
+            }
+        }
+        /// What v0.13.0 reads of a fire: an unknown field is skipped, and an
+        /// unknown value isn't.
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(rename_all = "kebab-case")]
+        enum ReleasedEnding {
+            Exited(i32),
+            TimedOut,
+            Stopped(SentTo),
+            OwnerStopped,
+            Paused,
+        }
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        #[serde(tag = "outcome", rename_all = "kebab-case")]
+        enum ReleasedOutcome {
+            Failed {
+                reason: String,
+                #[serde(default)]
+                ending: Option<ReleasedEnding>,
+            },
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "state", rename_all = "kebab-case")]
+        enum ReleasedState {
+            Finished { outcome: ReleasedOutcome },
+        }
+        #[derive(serde::Deserialize)]
+        struct ReleasedFire {
+            state: ReleasedState,
+        }
+        #[derive(serde::Deserialize)]
+        struct ReleasedLedger {
+            occurrence: Option<ReleasedFire>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Released {
+            ledger: ReleasedLedger,
+        }
+        let due = 1_790_002_800;
+        let now = Timestamp::from_second(due + 60).unwrap();
+        for (name, ending, reads, says) in [
+            (
+                "newer-refused",
+                Ending::KeyRefused { acted: true },
+                Some(ReleasedEnding::Exited(68)),
+                crate::chat_run::KEY_REFUSED,
+            ),
+            (
+                "newer-memory",
+                Ending::OutOfMemory,
+                None,
+                "There wasn't enough memory for this",
+            ),
+            (
+                "newer-none",
+                Ending::TimedOut,
+                Some(ReleasedEnding::TimedOut),
+                "The agent took too long to answer",
+            ),
+        ] {
+            let (config, _dir, master) = claimed_then_died(name);
+            let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+            assert!(store.record("sch-a", due, failed_as(Some(ending))).unwrap());
+            let vault = store.vault().unwrap();
+            let stored: Released = read_json(&vault, &entry_name("sch-a")).unwrap().unwrap();
+            let Some(ReleasedFire {
+                state: ReleasedState::Finished { outcome },
+            }) = stored.ledger.occurrence
+            else {
+                unreachable!("it was just stored");
+            };
+            let ReleasedOutcome::Failed { reason, ending } = outcome;
+            assert_eq!((reason.as_str(), ending), ("the run was stopped", reads));
+            // A broker started since tells of it, and once.
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let sink_seen = std::sync::Arc::clone(&seen);
+            let _ = hub.attach(Box::new(move |cleared: &hatchling_channel::Cleared| {
+                if let Ok(mut seen) = sink_seen.lock() {
+                    seen.push(cleared.message().text.clone());
+                }
+                Ok(())
+            }));
+            let launcher = Starts;
+            let mut dispatcher = Dispatcher::default();
+            for _ in 0..2 {
+                let hub = Some(&hub);
+                let _ =
+                    dispatch_once(&mut dispatcher, &config, &master, hub, &launcher, now).unwrap();
+            }
+            let seen = seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 1, "{seen:?}");
+            assert!(seen.iter().all(|text| text.contains(says)), "{seen:?}");
+            assert_eq!(store.parked().unwrap().len(), 1, "kept for the owner");
+        }
+    }
+
+    /// Only a fire that's running is put back: one held for the owner is
+    /// theirs, and one that isn't there is nobody's (#1444).
+    #[test]
+    fn a_held_fire_is_never_put_back() {
+        let (config, _dir, master) = claimed_then_died("put-back");
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let fire = |id: &str| {
+            let all = store.load().unwrap();
+            let one = all.into_iter().find(|one| one.id == id).unwrap();
+            (one.ledger.occurrence, one.next_due)
+        };
+        let due = fire("sch-a").0.unwrap().due;
+        assert!(!store.put_back("sch-gone", due, false).unwrap());
+        assert!(
+            !store.put_back("sch-a", due + 1, false).unwrap(),
+            "another fire"
+        );
+        assert!(store.put_back("sch-a", due, true).unwrap());
+        assert_eq!(fire("sch-a"), (None, due));
+        assert!(
+            store
+                .load()
+                .unwrap()
+                .iter()
+                .all(|one| one.ledger.retried == (one.id == "sch-a")),
+            "still the owner's retry"
+        );
+        assert_eq!(store.hold_in_flight(None).unwrap().held, ["sch-b"]);
+        assert!(!store.put_back("sch-b", due, false).unwrap(), "the owner's");
+        assert!(fire("sch-b").0.is_some());
+    }
+
     /// Paused (WO-070), the broker's own tick, against its sealed store,
     /// starts nothing: a due schedule isn't launched, and stays due.
     /// Lifted after it was due, it's moved on, not run; due again, it runs.
@@ -4081,21 +4410,45 @@ mod tests {
         let key = MasterKey::generate().unwrap();
         let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
         hub.set_fallback(Box::new(|_: &hatchling_channel::Cleared| Ok(())));
-        with_services(&config, &key, Some(&hub), &Nothing, &[], |services| {
-            assert_eq!(
-                services.delivery.deliver_verbatim("local", "Tea."),
-                Ok(true)
-            );
-        });
+        with_services(
+            &config,
+            &key,
+            Some(&hub),
+            &Nothing,
+            &[],
+            Timestamp::now(),
+            |services| {
+                assert_eq!(
+                    services.delivery.deliver_verbatim("local", "Tea."),
+                    Ok(true)
+                );
+            },
+        );
         let store = ConversationStore::of(&config, &key).unwrap();
         let held = || store.unseen().unwrap().said.len();
         assert_eq!(held(), 1);
-        with_services(&config, &key, Some(&hub), &Nothing, &[], |_| ());
+        with_services(
+            &config,
+            &key,
+            Some(&hub),
+            &Nothing,
+            &[],
+            Timestamp::now(),
+            |_| (),
+        );
         assert_eq!(held(), 1, "no app was sent it");
         for (number, _) in store.unseen().unwrap().said {
             hub.reached(number);
         }
-        with_services(&config, &key, Some(&hub), &Nothing, &[], |_| ());
+        with_services(
+            &config,
+            &key,
+            Some(&hub),
+            &Nothing,
+            &[],
+            Timestamp::now(),
+            |_| (),
+        );
         assert_eq!(held(), 0);
         // What the filter took out isn't held: its notice is.
         let hub = LocalHub::new(hatchling_channel::OutputGate::new(
@@ -4105,12 +4458,20 @@ mod tests {
             std::time::Duration::from_secs(2),
         ));
         hub.set_fallback(Box::new(|_: &hatchling_channel::Cleared| Ok(())));
-        with_services(&config, &key, Some(&hub), &Nothing, &[], |services| {
-            let said = services
-                .delivery
-                .deliver_verbatim("local", "the code is hunter2");
-            assert_eq!(said, Ok(false));
-        });
+        with_services(
+            &config,
+            &key,
+            Some(&hub),
+            &Nothing,
+            &[],
+            Timestamp::now(),
+            |services| {
+                let said = services
+                    .delivery
+                    .deliver_verbatim("local", "the code is hunter2");
+                assert_eq!(said, Ok(false));
+            },
+        );
         let unseen = store.unseen().unwrap().said;
         assert!(
             matches!(&unseen[..], [(_, one)] if one.text.starts_with("[A safety filter redacted")),

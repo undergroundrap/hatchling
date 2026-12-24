@@ -53,6 +53,7 @@ import { disposeIconMotion } from '../components/motion.js';
 import { applyAppearance } from '../features/settings/appearance.js';
 import type { AppContext, Route, UiState } from './context.js';
 import type { ArtifactFormat, Command, CommandResult, DeepReadonly, DownloadPayload, Message, ProtocolAdapter } from '../protocol/models.js';
+import { isPressed, unlessPressed, watchPresses } from '../components/press.js';
 import { growBefore, h, handKeyboardOn, overlap, replacePreservingFocus } from '../components/dom.js';
 import { DialogManager } from '../components/dialog.js';
 import { conversationsFor, waitForModel } from '../features/chat/model-wait.js';
@@ -233,9 +234,7 @@ export class App implements AppContext {
         window.addEventListener('keydown', this.onKeyboard);
         window.addEventListener('keydown', this.onStopSpeaking, true);
         window.addEventListener('focus', this.onFocus);
-        window.addEventListener('pointerdown', this.pressed, true);
-        window.addEventListener('pointerup', this.frame.release, true);
-        window.addEventListener('pointercancel', this.frame.release, true);
+        this.stopPresses = watchPresses(window);
         document.addEventListener('click', this.closeMenus);
         this.ui.navOpen = window.innerWidth > 800 && this.state.settings.keepChatPanelVisible;
         this.colorScheme.addEventListener('change', this.render);
@@ -248,14 +247,8 @@ export class App implements AppContext {
     }
     get state(): ReturnType<ProtocolAdapter['getSnapshot']> { return this.adapter.getSnapshot(); }
     private readonly stopReading: () => void;
-    private pressTimer = 0;
+    private readonly stopPresses: () => void;
     private ended = false;
-    /** Nothing is drawn under a press; for a second at most, since a native list or menu can take the release. */
-    private readonly pressed = (): void => {
-        this.frame.hold();
-        window.clearTimeout(this.pressTimer);
-        this.pressTimer = window.setTimeout(this.frame.release, 1000);
-    };
     /** Back from a terminal or another tab, the chip, the checklist and the pause's note read what's changed. */
     private readonly onFocus = (): void => {
         void this.adapter.model?.refresh();
@@ -265,6 +258,11 @@ export class App implements AppContext {
         // Something begun before the end can finish after it, and what stands here now isn't the app's.
         if (this.ended)
             return;
+        // Nothing is drawn under a press, whatever asked for it: what's held down would be another as it's let go, and never clicked.
+        if (isPressed()) {
+            this.frame.soon();
+            return;
+        }
         const active = document.activeElement;
         this.frame.cancel();
         const gone = this.letGo();
@@ -534,7 +532,7 @@ export class App implements AppContext {
             return { ok: false, message: 'Feed generation is already in progress.' };
         try {
             const result = await this.adapter.execute(command);
-            // What the command changed is on the page before its caller goes on.
+            // What the command changed is on the page before its caller goes on, unless something's held down: it's drawn as that's let go.
             this.frame.flush();
             if (loadingToken !== null)
                 this.contentLoading.finish('feed', loadingToken, result.ok, result.message);
@@ -643,6 +641,11 @@ export class App implements AppContext {
         this.readQueued = true;
         queueMicrotask(() => {
             this.readQueued = false;
+            // Nothing's drawn under a press, so what came meanwhile isn't seen yet: looked at once that's let go.
+            if (isPressed()) {
+                unlessPressed(this.acknowledgeVisible);
+                return;
+            }
             // A hidden page draws nothing: read the chat as it is now.
             this.frame.flush();
             if (this.delivery.history(this.ui.chatId).phase !== 'ready' || this.delivery.connection.kind !== 'ready' || document.visibilityState !== 'visible' || this.root.inert || this.dock.coversConversation || this.ui.route !== 'chat' || document.querySelector('dialog:modal'))
@@ -988,11 +991,8 @@ export class App implements AppContext {
         this.approvals.dispose();
         this.frame.cancel();
         window.clearTimeout(this.quietTimer);
-        window.clearTimeout(this.pressTimer);
+        this.stopPresses();
         window.removeEventListener('focus', this.onFocus);
-        window.removeEventListener('pointerdown', this.pressed, true);
-        window.removeEventListener('pointerup', this.frame.release, true);
-        window.removeEventListener('pointercancel', this.frame.release, true);
         window.removeEventListener('beforeunload', this.beforeUnload);
         this.chatSize?.disconnect();
         this.callSize?.disconnect();

@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FrameDraw } from '../../dist/app/app/frame-draw.js';
+import { watchPresses } from '../../dist/app/components/press.js';
 /** Frames a test runs by hand: `run()` is the next frame. */
 function frames() {
     const waiting = new Map();
@@ -77,43 +78,53 @@ test('cancelling drops the waiting frame without drawing: the page drew, or is g
     clock.run();
     assert.equal(draws(), 1);
 });
-test('a change while something is pressed is drawn once it’s let go, after the click (#766)', () => {
+/** A page whose presses are watched, by the test's own clock. */
+function pressing(t) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const page = new EventTarget(), stop = watchPresses(page);
+    t.after(stop);
+    return { down: () => page.dispatchEvent(new Event('pointerdown')), up: () => { page.dispatchEvent(new Event('pointerup')); t.mock.timers.tick(0); } };
+}
+test('a change while something is pressed is drawn once it’s let go, after the click (#766)', (t) => {
+    const { down, up } = pressing(t);
     const { clock, frame, draws } = setup();
-    frame.hold();
+    down();
     frame.soon();
     frame.soon();
     clock.run();
     assert.equal(draws(), 0, 'what’s pressed isn’t replaced');
-    frame.release();
+    up();
     assert.equal(draws(), 0, 'the click comes first');
     clock.run();
     assert.equal(draws(), 1);
-    frame.release();
+    up();
     clock.run();
     assert.equal(draws(), 1, 'with nothing waiting, letting go draws nothing');
     frame.soon();
     clock.run();
     assert.equal(draws(), 2, 'the next change is drawn as any is');
 });
-test('a press puts off the draw already waiting for a frame', () => {
+test('a press puts off the draw already waiting for a frame', (t) => {
+    const { down, up } = pressing(t);
     const { clock, frame, draws } = setup();
     frame.soon();
-    frame.hold();
+    down();
     clock.run();
     assert.equal(draws(), 0);
-    frame.release();
+    up();
     clock.run();
     assert.equal(draws(), 1);
 });
-test('what waits for a release is drawn by a flush, and dropped by a cancel', () => {
+test('what waits for a release is drawn by a flush, and dropped by a cancel', (t) => {
+    const { down, up } = pressing(t);
     const { clock, frame, draws } = setup();
-    frame.hold();
+    down();
     frame.soon();
     frame.flush();
     assert.equal(draws(), 1);
     frame.soon();
     frame.cancel();
-    frame.release();
+    up();
     clock.run();
     assert.equal(draws(), 1);
 });

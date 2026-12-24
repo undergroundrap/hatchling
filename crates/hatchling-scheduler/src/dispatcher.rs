@@ -57,6 +57,14 @@
 //!    resolved. A follow-up is a one-shot like any other, so a chain runs
 //!    one link at a time.
 //!
+//!    - **Nothing starts on a model that can't be called.** While its
+//!      provider refuses the key ([`Services::model`], #1444), a fire due
+//!      waits as it does for memory: unclaimed, and still due. One the
+//!      owner asked for again starts, as does a feed's, which calls no
+//!      model. Now and then the broker lets one through, to find out.
+//!    - **A run refused before it did anything is put back**
+//!      ([`Ending::KeyRefused`]): due again, and not a fire that failed. One
+//!      that had done something by then failed, so that isn't done twice.
 //!    - **A stopped run holds what fired it.** A run stopped for trying to
 //!      send a secret Hatchling keeps ([`Ending::Stopped`]) has its result
 //!      kept for the owner, and its fire stays, held
@@ -80,12 +88,13 @@
 //!    stopped for a secret is held, and fires on no event until the owner
 //!    resolves it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use hatchling_core::{FeedSpec, HookSource, ScheduleGrant};
 use jiff::Timestamp;
 
 use crate::hook::Hook;
+use crate::model_hold::ModelHold;
 use crate::schedule::{
     AskedIn, Occurrence, OccurrenceState, Outcome, Schedule, Timing, effective_grants,
 };
@@ -255,6 +264,17 @@ pub trait Store {
     /// results: then the fire stays as it was, and its result with it.
     fn resolve(&self, id: &str, due: i64, parked: Option<&Parked>) -> Result<bool, Self::Error>;
 
+    /// Takes back the claim on the fire of `id` due at `due`, claimed or
+    /// running: its schedule, a one-shot too, is due as it was, as if it had
+    /// never fired (#1444), and marked `retried` if the owner had retried
+    /// that fire. Returns whether it was still the schedule's, and not held
+    /// for the owner.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's error: then the fire stays as it was.
+    fn put_back(&self, id: &str, due: i64, retried: bool) -> Result<bool, Self::Error>;
+
     /// Marks every fire left claimed or running as of unknown outcome
     /// ([`OccurrenceState::Unknown`]): what a broker does once, as it
     /// starts, before its first tick, when no run of its own is in flight.
@@ -344,6 +364,13 @@ pub enum Ending {
     /// The owner paused Hatchling while it ran, or before a claim that
     /// may have landed was settled (WO-070).
     Paused,
+    /// Its model's provider refused Hatchling's key, as the broker saw it
+    /// (#1444).
+    KeyRefused {
+        /// Whether it had done something by then: then it isn't put back,
+        /// as it would do it again.
+        acted: bool,
+    },
 }
 
 /// Where a run's secret was caught going: all the person is told of it,
@@ -540,6 +567,13 @@ pub struct TickReport {
     pub paused: Vec<String>,
     /// Schedules due that wait, as the computer is short of memory (#1335).
     pub waiting: Vec<String>,
+    /// Schedules due, and hooks whose event came, that wait as the model's
+    /// provider turns Hatchling away (#1444).
+    pub model_waits: Vec<String>,
+    /// The one of those let through, to find out whether it still does.
+    pub tried: Option<String>,
+    /// Those whose run was refused before it did anything: they wait again.
+    pub put_back: Vec<String>,
 }
 
 /// What a run in flight was started for.
@@ -562,6 +596,23 @@ struct Active<R> {
     /// What it came to, once it ended: a schedule run's result stays here
     /// until the store has it.
     ended: Option<Outcome>,
+    /// The event that fired it, for a hook's.
+    event: Option<HookSource>,
+    /// Whether its fire was one the owner had retried.
+    retried: bool,
+}
+
+/// A schedule's fire whose claim failed, and may have landed.
+#[derive(Debug, Clone, Copy)]
+struct Unsettled {
+    /// When it was due.
+    due: Timestamp,
+    /// Whether it was missed.
+    missed: bool,
+    /// Whether the owner had retried it.
+    retried: bool,
+    /// How many times the owner had paused as it was claimed.
+    pauses: u64,
 }
 
 /// One run to start: what [`Dispatcher::start`] needs, from a schedule
@@ -581,16 +632,17 @@ struct Start<'a> {
     keeps_running: bool,
     /// The side chat it was asked in (WO-078).
     asked_in: Option<&'a AskedIn>,
+    /// Whether the owner had retried this fire.
+    retried: bool,
 }
 
 /// The dispatcher's state: the runs in flight, one per schedule at most,
 /// and the claims whose write failed but may have landed.
 pub struct Dispatcher<R> {
     active: HashMap<String, Active<R>>,
-    /// A schedule's fire whose claim failed, by when it was due, whether
-    /// it was missed, and the owner's pauses as it was claimed: settled the
-    /// next tick (WO-025), as the pause's if one began since (WO-070).
-    uncertain: HashMap<String, (Timestamp, bool, u64)>,
+    /// Each schedule's fire whose claim failed: settled the next tick
+    /// (WO-025), as the pause's if one began since (WO-070).
+    uncertain: HashMap<String, Unsettled>,
     /// The events whose hooks haven't started yet: schedule runs that
     /// finished, and messages that came in. Each is here once, however long
     /// the store can't list the hooks.
@@ -606,6 +658,11 @@ pub struct Dispatcher<R> {
     /// one that can't be kept yet isn't told of on every tick (#1348). Not
     /// stored: after a restart it's told of again.
     told: HashMap<String, i64>,
+    /// The schedules and hooks put back as their run's key was refused
+    /// (#1444), while the model can't be called, each with when it was: from
+    /// 1, the latest highest. A schedule's fire the owner had retried has had
+    /// its start, and waits with the rest.
+    refused: BTreeMap<String, u64>,
 }
 
 /// An event whose hooks haven't started yet.
@@ -628,6 +685,7 @@ impl<R> Default for Dispatcher<R> {
             short: Short::default(),
             waiting: HashMap::new(),
             told: HashMap::new(),
+            refused: BTreeMap::new(),
         }
     }
 }
@@ -642,6 +700,7 @@ impl<R> std::fmt::Debug for Dispatcher<R> {
             .field("short", &self.short)
             .field("waiting", &self.waiting.len())
             .field("told", &self.told.len())
+            .field("refused", &self.refused.len())
             .finish()
     }
 }
@@ -696,6 +755,9 @@ pub struct Services<'a, S, L, D> {
     /// Whether the computer is short of memory now: nothing new starts until
     /// it isn't, or has been for an hour (#1335).
     pub memory_low: bool,
+    /// Whether the model can be called: while its provider refuses the key,
+    /// nothing starts that nobody asked for (#1444).
+    pub model: ModelHold,
 }
 
 impl<R: Run> Dispatcher<R> {
@@ -740,6 +802,7 @@ impl<R: Run> Dispatcher<R> {
         // Looked at whatever else the tick does, so it's right after a pause.
         let hold = self.short.holds(services.memory_low, now.as_second());
         self.poll();
+        self.put_back_refused(services, &mut report);
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
         // Taken before anything the store can fail: the caller has them no
@@ -764,17 +827,101 @@ impl<R: Run> Dispatcher<R> {
             .filter_map(|schedule| Some((schedule, schedule.due()?)))
             .filter(|(_, at)| *at <= now)
             .collect();
+        let hook = self.hook_to_try(services);
+        let (due, turn) = self.waits_for_model(due, services.model, hook.as_ref(), &mut report);
         self.fire_due(&due, hold, now, services, &mut report);
+        report.tried =
+            turn.filter(|turn| !self.unsettled() && !report.waiting.iter().any(|id| id == turn));
         self.deliver_stored(services, &mut report)?;
         if away {
             // No hook starts while it's on, as for the owner's pause.
             return Ok(report);
         }
         // What else the tick did is reported all the same.
-        if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
+        if let Err(error) = self.start_hooks(hold, now, hook.as_ref(), services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
+    }
+
+    /// When the run of `id` was last refused, among those that were while
+    /// the model can't be called: 0 when it wasn't. The one try goes to the
+    /// lowest (#1444), so a run refused for its own call, too large for what
+    /// credit is left, say, doesn't take each one from the rest.
+    fn last_refused(&self, id: &str) -> u64 {
+        self.refused.get(id).copied().unwrap_or_default()
+    }
+
+    /// The hook that waits for the model and is first to try it, and when it
+    /// was last refused: none when it isn't time for a try.
+    fn hook_to_try<S: Store, L, D>(
+        &self,
+        services: &Services<'_, S, L, D>,
+    ) -> Option<(u64, String)> {
+        let now = services.model == ModelHold::OneTry && services.paused == Pause::Off;
+        if !now || self.events.is_empty() {
+            return None;
+        }
+        // Hooks that can't be listed start none either.
+        let hooks = services.store.hooks().ok()?;
+        let waits = |hook: &Hook| {
+            self.events.iter().any(|event| {
+                let for_it = event.hooks.as_ref();
+                event.source == hook.source && for_it.is_none_or(|ids| ids.contains(&hook.id))
+            })
+        };
+        hooks
+            .into_iter()
+            .filter(|hook| !hook.held && !self.active.contains_key(&hook.id) && waits(hook))
+            .map(|hook| (self.last_refused(&hook.id), hook.id))
+            .min_by_key(|(last, _)| *last)
+    }
+
+    /// Whether `schedule`, its fire `retried` by the owner or not, waits
+    /// while the model can't be called (#1444). A feed's calls none, and one
+    /// they retried starts, once.
+    fn waits_out_a_refusal(&self, schedule: &Schedule, retried: bool) -> bool {
+        schedule.feed.is_none() && (!retried || self.refused.contains_key(&schedule.id))
+    }
+
+    /// What of the schedules `due` may start under `hold` (#1444): each one
+    /// the owner asked for again, and each feed's, which calls no model. The
+    /// rest wait, unclaimed. When it's time for one try, one that can start is
+    /// let through too, and named: of those not refused yet, the one due
+    /// longest, then whichever was refused longest ago. It gives way to
+    /// `hook`, when that was refused before it, or never.
+    fn waits_for_model<'s>(
+        &mut self,
+        due: Vec<(&'s Schedule, Timestamp)>,
+        hold: ModelHold,
+        hook: Option<&(u64, String)>,
+        report: &mut TickReport,
+    ) -> (Vec<(&'s Schedule, Timestamp)>, Option<String>) {
+        if hold == ModelHold::Off {
+            self.refused.clear();
+            return (due, None);
+        }
+        let waits =
+            |schedule: &Schedule| self.waits_out_a_refusal(schedule, schedule.ledger.retried);
+        let turn = due
+            .iter()
+            .filter(|(schedule, _)| {
+                hold == ModelHold::OneTry
+                    && waits(schedule)
+                    && schedule.ledger.occurrence.is_none()
+                    && !self.active.contains_key(&schedule.id)
+            })
+            .map(|(schedule, at)| (self.last_refused(&schedule.id), *at, &schedule.id))
+            .min()
+            .filter(|(last, _, _)| hook.is_none_or(|(hooks, _)| last <= hooks))
+            .map(|(_, _, id)| id.clone());
+        let (waiting, starts): (Vec<_>, Vec<_>) = due
+            .into_iter()
+            .partition(|(schedule, _)| waits(schedule) && turn.as_ref() != Some(&schedule.id));
+        report
+            .model_waits
+            .extend(waiting.iter().map(|(schedule, _)| schedule.id.clone()));
+        (starts, turn)
     }
 
     /// Fires the schedules `due`, unless the computer is short of memory
@@ -859,14 +1006,65 @@ impl<R: Run> Dispatcher<R> {
         }
     }
 
+    /// Keeps the event `source` for its hook `id` alone, whose run it fired
+    /// was refused before it did anything (#1444). One that waits already is
+    /// for that hook too.
+    fn keep_event_for(&mut self, source: HookSource, id: &str) {
+        if let Some(kept) = self.events.iter_mut().find(|event| event.source == source) {
+            if let Some(hooks) = kept
+                .hooks
+                .as_mut()
+                .filter(|ids| !ids.iter().any(|on| on == id))
+            {
+                hooks.push(id.to_owned());
+            }
+        } else {
+            self.events.push(Event {
+                source,
+                waited: None,
+                hooks: Some(vec![id.to_owned()]),
+            });
+        }
+    }
+
+    /// Of the hooks `on` the event `source`, those that may start under
+    /// `hold` (#1444): none, or `turn` when it's time for one try and no
+    /// schedule was it. The event is kept for the rest.
+    fn hooks_wait_for_model<'h>(
+        &mut self,
+        source: &HookSource,
+        on: Vec<&'h Hook>,
+        hold: ModelHold,
+        turn: Option<&(u64, String)>,
+        report: &mut TickReport,
+    ) -> Vec<&'h Hook> {
+        if hold == ModelHold::Off {
+            return on;
+        }
+        let turn = turn.filter(|_| report.tried.is_none());
+        let (starts, waiting): (Vec<_>, Vec<_>) = on
+            .into_iter()
+            .partition(|hook| turn.is_some_and(|(_, id)| *id == hook.id));
+        if let Some(hook) = starts.first() {
+            report.tried = Some(hook.id.clone());
+        }
+        for hook in waiting {
+            self.keep_event_for(source.clone(), &hook.id);
+            report.model_waits.push(hook.id.clone());
+        }
+        starts
+    }
+
     /// Starts each hook on the events kept. A store that can't say which
     /// hooks there are leaves them for the next look. Short of memory
     /// (`hold`), an event that has a hook waits as a schedule does, and those
-    /// that waited are taken one a look, in the order they came.
+    /// that waited are taken one a look, in the order they came. While the
+    /// model can't be called, only the hook `to_try` may start.
     fn start_hooks<S: Store, L: Launcher<Run = R>, D: Delivery>(
         &mut self,
         hold: bool,
         now: Timestamp,
+        to_try: Option<&(u64, String)>,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) -> Result<(), S::Error> {
@@ -901,6 +1099,7 @@ impl<R: Run> Dispatcher<R> {
             }
             turn = turn && before.is_none();
             let source = event.source;
+            let on = self.hooks_wait_for_model(&source, on, services.model, to_try, report);
             for hook in on {
                 if hook.held {
                     tracing::warn!(hook = %hook.id, "a run it fired was stopped for a secret: held until the owner resolves it");
@@ -922,6 +1121,7 @@ impl<R: Run> Dispatcher<R> {
                         kind: Kind::Hook,
                         keeps_running: false,
                         asked_in: None,
+                        retried: false,
                     },
                     services,
                     report,
@@ -991,11 +1191,13 @@ impl<R: Run> Dispatcher<R> {
     {
         let mut report = TickReport::default();
         let hold = self.short.holds(services.memory_low, now.as_second());
+        self.put_back_refused(services, &mut report);
         self.store_ended(services, &mut report);
         self.forget_events(services.paused, services.pauses);
         self.deliver_stored(services, &mut report)?;
-        // What was delivered is reported all the same.
-        if let Err(error) = self.start_hooks(hold, now, services, &mut report) {
+        // What was delivered is reported all the same. The one try is the
+        // tick's, which sees the schedules that wait too (#1444).
+        if let Err(error) = self.start_hooks(hold, now, None, services, &mut report) {
             tracing::error!(%error, "the hooks on what happened wait for the next tick");
         }
         Ok(report)
@@ -1036,11 +1238,11 @@ impl<R: Run> Dispatcher<R> {
             });
             // A run stopped for a secret didn't finish: what waits on its
             // finishing waits with it, held, for the owner. Nor did one the
-            // pause stopped, and nothing waits on it.
-            let unfinished = active
-                .ended
-                .as_ref()
-                .is_some_and(|outcome| outcome.stopped_for_a_secret() || paused(outcome));
+            // pause stopped, and nothing waits on it. One to be put back
+            // hasn't run yet.
+            let unfinished = active.ended.as_ref().is_some_and(|outcome| {
+                outcome.stopped_for_a_secret() || paused(outcome) || refused_unstarted(outcome)
+            });
             if active.kind == Kind::Schedule && !unfinished {
                 events.push(HookSource::ScheduleRunFinished {
                     schedule_id: id.clone(),
@@ -1048,6 +1250,50 @@ impl<R: Run> Dispatcher<R> {
             }
         }
         events
+    }
+
+    /// Puts back each run whose model's provider refused the key before it
+    /// did anything (#1444): its schedule is due as it was, so a pause after
+    /// that isn't what it missed, and a hook's event is kept for it. It isn't a
+    /// fire that failed, and nobody is told of it as one. One the store
+    /// can't put back yet is tried again.
+    fn put_back_refused<S: Store, L, D: Delivery>(
+        &mut self,
+        services: &Services<'_, S, L, D>,
+        report: &mut TickReport,
+    ) {
+        let refused: Vec<(String, i64, bool, Option<HookSource>)> = self
+            .active
+            .iter()
+            .filter(|(_, active)| active.ended.as_ref().is_some_and(refused_unstarted))
+            .map(|(id, active)| {
+                let due = active.due.as_second();
+                (id.clone(), due, active.retried, active.event.clone())
+            })
+            .collect();
+        for (id, due, retried, event) in refused {
+            if let Some(source) = event {
+                self.keep_event_for(source, &id);
+            } else {
+                match services.store.put_back(&id, due, retried) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        tracing::info!(schedule = %id, "a refused run's schedule was cancelled meanwhile: nothing to put back");
+                        self.active.remove(&id);
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::error!(schedule = %id, %error, "a refused run not put back yet: kept, and tried again");
+                        continue;
+                    }
+                }
+            }
+            tracing::warn!(%id, "the model's provider refused the key before this run did anything: it waits, and runs once the key is taken again");
+            self.active.remove(&id);
+            let latest = self.refused.values().max().copied().unwrap_or_default();
+            self.refused.insert(id.clone(), latest.saturating_add(1));
+            report.put_back.push(id);
+        }
     }
 
     /// Stores each result that ended and isn't stored yet. A schedule
@@ -1063,7 +1309,11 @@ impl<R: Run> Dispatcher<R> {
         let ended: Vec<String> = self
             .active
             .iter()
-            .filter(|(_, active)| active.ended.is_some())
+            .filter(|(_, active)| {
+                // One to be put back has no result to store.
+                let ended = active.ended.as_ref();
+                ended.is_some_and(|outcome| !refused_unstarted(outcome))
+            })
             .map(|(id, _)| id.clone())
             .collect();
         for id in ended {
@@ -1325,6 +1575,7 @@ impl<R: Run> Dispatcher<R> {
                     kind: Kind::Schedule,
                     keeps_running: schedule.keeps_running,
                     asked_in: schedule.asked_in.as_ref(),
+                    retried: schedule.ledger.retried,
                 },
                 services,
                 report,
@@ -1336,7 +1587,13 @@ impl<R: Run> Dispatcher<R> {
             }
             Err(error) => {
                 tracing::error!(schedule = %id, %error, "the fire's claim failed, and may have landed: nothing launched until the next tick settles it");
-                self.uncertain.insert(id, (due, missed, services.pauses));
+                let unsettled = Unsettled {
+                    due,
+                    missed,
+                    retried: schedule.ledger.retried,
+                    pauses: services.pauses,
+                };
+                self.uncertain.insert(id, unsettled);
             }
         }
     }
@@ -1352,10 +1609,16 @@ impl<R: Run> Dispatcher<R> {
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
-        for (id, (due, missed, pauses)) in std::mem::take(&mut self.uncertain) {
+        for (id, unsettled) in std::mem::take(&mut self.uncertain) {
+            let Unsettled {
+                due,
+                missed,
+                retried,
+                pauses,
+            } = unsettled;
             if pauses != services.pauses {
                 // Paused since, and maybe resumed: it's the pause's.
-                self.settle_as_paused(id, (due, missed, pauses), services, report);
+                self.settle_as_paused(id, unsettled, services, report);
                 continue;
             }
             let Some(schedule) = schedules.iter().find(|schedule| schedule.id == id) else {
@@ -1364,7 +1627,16 @@ impl<R: Run> Dispatcher<R> {
             if services.paused == Pause::Away && !schedule.keeps_running {
                 // Away, only what keeps running starts, a settled claim
                 // included.
-                self.settle_as_paused(id, (due, missed, pauses), services, report);
+                self.settle_as_paused(id, unsettled, services, report);
+                continue;
+            }
+            if services.model != ModelHold::Off && self.waits_out_a_refusal(schedule, retried) {
+                // Its model can't be called: it's due again if it landed, and
+                // waits with the rest.
+                if let Err(error) = services.store.put_back(&id, due.as_second(), retried) {
+                    tracing::error!(schedule = %id, %error, "a failed claim could not be taken back: still nothing launched");
+                    self.uncertain.insert(id, unsettled);
+                }
                 continue;
             }
             match services
@@ -1387,6 +1659,7 @@ impl<R: Run> Dispatcher<R> {
                             kind: Kind::Schedule,
                             keeps_running: schedule.keeps_running,
                             asked_in: schedule.asked_in.as_ref(),
+                            retried,
                         },
                         services,
                         report,
@@ -1399,7 +1672,7 @@ impl<R: Run> Dispatcher<R> {
                 }
                 Err(error) => {
                     tracing::error!(schedule = %id, %error, "a failed claim could not be settled: still nothing launched");
-                    self.uncertain.insert(id, (due, missed, pauses));
+                    self.uncertain.insert(id, unsettled);
                 }
             }
         }
@@ -1424,11 +1697,11 @@ impl<R: Run> Dispatcher<R> {
     fn settle_as_paused<S: Store, L, D: Delivery>(
         &mut self,
         id: String,
-        unsettled: (Timestamp, bool, u64),
+        unsettled: Unsettled,
         services: &Services<'_, S, L, D>,
         report: &mut TickReport,
     ) {
-        let due = unsettled.0;
+        let due = unsettled.due;
         let outcome = Outcome::Failed {
             reason: String::from(PAUSED_BEFORE_START),
             ending: Some(Ending::Paused),
@@ -1490,6 +1763,8 @@ impl<R: Run> Dispatcher<R> {
             earlier: Vec::new(),
             records: Vec::new(),
         };
+        // It has its turn: one they retry after this starts again.
+        self.refused.remove(&id);
         let launched = services.launcher.launch(request);
         let (run, ended) = match launched {
             Ok(run) => {
@@ -1519,6 +1794,8 @@ impl<R: Run> Dispatcher<R> {
                 kind: start.kind,
                 asked_in: start.asked_in.cloned(),
                 ended,
+                event: start.event.clone(),
+                retried: start.retried,
             },
         );
         // A run that didn't start is stored, or for a hook parked, now.
@@ -1590,6 +1867,18 @@ const fn paused(outcome: &Outcome) -> bool {
         outcome,
         Outcome::Failed {
             ending: Some(Ending::Paused),
+            ..
+        }
+    )
+}
+
+/// Whether `outcome` is a run whose model's provider refused the key before
+/// it did anything (#1444).
+const fn refused_unstarted(outcome: &Outcome) -> bool {
+    matches!(
+        outcome,
+        Outcome::Failed {
+            ending: Some(Ending::KeyRefused { acted: false }),
             ..
         }
     )
@@ -1823,6 +2112,10 @@ mod tests {
             Ok(true)
         }
 
+        fn put_back(&self, _id: &str, _due: i64, _retried: bool) -> Result<bool, String> {
+            Ok(false)
+        }
+
         fn hold_in_flight(&self, _of: Option<&[String]>) -> Result<InFlight, String> {
             Ok(InFlight::default())
         }
@@ -1985,6 +2278,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
@@ -2007,6 +2301,7 @@ mod tests {
             kind: Kind::Schedule,
             keeps_running: true,
             asked_in: Some(&aside),
+            retried: false,
         };
         dispatcher.start(&start, &services, &mut report);
         let asked = launcher.0.borrow();
@@ -2133,6 +2428,20 @@ mod tests {
             Ok(true)
         }
 
+        fn put_back(&self, _id: &str, due: i64, retried: bool) -> Result<bool, String> {
+            if self.broken {
+                return Err(String::from("broken"));
+            }
+            let mut held = self.schedule.borrow_mut();
+            let Some(stored) = held.as_mut() else {
+                return Ok(false);
+            };
+            stored.ledger.exhausted = false;
+            stored.ledger.retried = retried;
+            stored.next_due = due;
+            Ok(stored.ledger.occurrence.take().is_some())
+        }
+
         fn hold_in_flight(&self, _of: Option<&[String]>) -> Result<InFlight, String> {
             let mut held = self.schedule.borrow_mut();
             let Some(stored) = held.as_mut() else {
@@ -2250,6 +2559,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -2313,6 +2623,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let failed = Outcome::Failed {
             reason: String::from("it broke"),
@@ -2387,6 +2698,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let stopped = Outcome::Failed {
             reason: String::from("stopped"),
@@ -2420,6 +2732,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let mut dispatcher = Dispatcher::<Done>::default();
         let mut report = TickReport::default();
@@ -2460,6 +2773,8 @@ mod tests {
             kind: Kind::Hook,
             asked_in: None,
             ended: None,
+            event: None,
+            retried: false,
         };
         let mut now_report = TickReport::default();
         deliver_now("hook-1", &active, &output, &services, &mut now_report);
@@ -2485,6 +2800,8 @@ mod tests {
                 kind: Kind::Schedule,
                 asked_in: None,
                 ended: Some(output),
+                event: None,
+                retried: false,
             },
         );
         dispatcher.store_ended(&services, &mut report);
@@ -2529,6 +2846,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let mut dispatcher = Dispatcher::<PausedRun>::default();
         let mut report = TickReport::default();
@@ -2585,6 +2903,7 @@ mod tests {
                 paused,
                 pauses: 0,
                 memory_low: false,
+                model: ModelHold::Off,
             };
             Dispatcher::<Running>::default()
                 .tick(due_at(), &services)
@@ -2652,6 +2971,8 @@ mod tests {
                         text: String::from("the answer"),
                         run: None,
                     }),
+                    event: None,
+                    retried: false,
                 },
             );
             let services = Services {
@@ -2664,6 +2985,7 @@ mod tests {
                 paused,
                 pauses: 0,
                 memory_low: false,
+                model: ModelHold::Off,
             };
             let mut report = TickReport::default();
             dispatcher.store_ended(&services, &mut report);
@@ -2719,9 +3041,15 @@ mod tests {
         };
         let launcher = Asked::default();
         let mut dispatcher = Dispatcher::<Running>::default();
-        dispatcher
-            .uncertain
-            .insert(String::from("sch-1"), (due_at(), false, 0));
+        dispatcher.uncertain.insert(
+            String::from("sch-1"),
+            Unsettled {
+                due: due_at(),
+                missed: false,
+                retried: false,
+                pauses: 0,
+            },
+        );
         let services = Services {
             store: &broken,
             launcher: &launcher,
@@ -2732,6 +3060,7 @@ mod tests {
             paused: Pause::On,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert!(report.paused.is_empty());
@@ -2801,9 +3130,15 @@ mod tests {
         };
         let launcher = Asked::default();
         let mut dispatcher = Dispatcher::<Running>::default();
-        dispatcher
-            .uncertain
-            .insert(String::from("sch-1"), (due_at(), false, 0));
+        dispatcher.uncertain.insert(
+            String::from("sch-1"),
+            Unsettled {
+                due: due_at(),
+                missed: false,
+                retried: false,
+                pauses: 0,
+            },
+        );
         let services = Services {
             store: &store,
             launcher: &launcher,
@@ -2814,6 +3149,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 1,
             memory_low: false,
+            model: ModelHold::Off,
         };
         let report = dispatcher.tick(due_at(), &services).unwrap();
         assert_eq!(report.paused, [String::from("sch-1")]);
@@ -2842,9 +3178,15 @@ mod tests {
             };
             let launcher = Asked::default();
             let mut dispatcher = Dispatcher::<Running>::default();
-            dispatcher
-                .uncertain
-                .insert(String::from("sch-1"), (due_at(), false, 0));
+            dispatcher.uncertain.insert(
+                String::from("sch-1"),
+                Unsettled {
+                    due: due_at(),
+                    missed: false,
+                    retried: false,
+                    pauses: 0,
+                },
+            );
             let services = Services {
                 store: &store,
                 launcher: &launcher,
@@ -2855,6 +3197,7 @@ mod tests {
                 paused: Pause::Away,
                 pauses: 0,
                 memory_low: false,
+                model: ModelHold::Off,
             };
             let report = dispatcher.tick(due_at(), &services).unwrap();
             assert!(dispatcher.uncertain.is_empty());
@@ -2891,9 +3234,15 @@ mod tests {
         let launcher = Asked::default();
         let mut dispatcher = Dispatcher::<Running>::default();
         let mut report = TickReport::default();
-        dispatcher
-            .uncertain
-            .insert(String::from("sch-1"), (due_at(), true, 0));
+        dispatcher.uncertain.insert(
+            String::from("sch-1"),
+            Unsettled {
+                due: due_at(),
+                missed: true,
+                retried: false,
+                pauses: 0,
+            },
+        );
         let services = Services {
             store: &broken,
             launcher: &launcher,
@@ -2904,6 +3253,7 @@ mod tests {
             paused: Pause::Off,
             pauses: 0,
             memory_low: false,
+            model: ModelHold::Off,
         };
         dispatcher.settle(
             std::slice::from_ref(&claimed),
@@ -2933,9 +3283,15 @@ mod tests {
             Some(due_at())
         );
         assert!(dispatcher.uncertain.is_empty());
-        dispatcher
-            .uncertain
-            .insert(String::from("sch-gone"), (due_at(), false, 0));
+        dispatcher.uncertain.insert(
+            String::from("sch-gone"),
+            Unsettled {
+                due: due_at(),
+                missed: false,
+                retried: false,
+                pauses: 0,
+            },
+        );
         dispatcher.settle(&[claimed], due_at(), &services, &mut report);
         assert!(dispatcher.uncertain.is_empty(), "a schedule that's gone");
         assert_eq!(launcher.0.borrow().len(), 1);

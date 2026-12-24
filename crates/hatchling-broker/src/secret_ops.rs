@@ -47,14 +47,57 @@ enum Taken {
 /// a name that's taken (without `--replace`) or a secret that isn't one
 /// line, and the vault's errors.
 pub fn run_secret(config: &Config, args: impl IntoIterator<Item = String>) -> Result<(), Error> {
+    let said = seal(config, args, read_secret)?;
+    writeln!(std::io::stdout().lock(), "{said}")
+        .map_err(|err| refused(format!("cannot write the report: {err}")))
+}
+
+/// Seals what `read` gives as `args` say, and what's said of it.
+fn seal(
+    config: &Config,
+    args: impl IntoIterator<Item = String>,
+    read: impl FnOnce(&str) -> Result<Secret, Error>,
+) -> Result<String, Error> {
     let args: Vec<String> = args.into_iter().collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (name, taken) = target(&args)?;
     let _writing = writing(&config.vault.root)?;
     let key = crate::vault_ops::load_master_key(&config.vault)?;
-    let said = add(&config.vault.root, &key, &name, taken, read_secret)?;
-    writeln!(std::io::stdout().lock(), "{said}")
-        .map_err(|err| refused(format!("cannot write the report: {err}")))
+    let said = add(&config.vault.root, &key, &name, taken, read)?;
+    // One kept if it was there may be the one refused.
+    if taken != Taken::Keep && opens_a_model(&config.scheduler, &name) {
+        say_changed(config);
+    }
+    Ok(said)
+}
+
+/// Whether `name` is the key of one of the owner's model servers: another
+/// secret, a search key say, changes nothing for what waits on a model.
+fn opens_a_model(scheduler: &crate::SchedulerConfig, name: &SecretName) -> bool {
+    let first = scheduler.model_endpoint.as_deref();
+    let others = scheduler.other_models.iter();
+    first
+        .into_iter()
+        .chain(others.map(|other| other.endpoint.as_str()))
+        .filter_map(crate::model_choice::destination)
+        .any(|server| crate::serve::destination_to_secret_name(&server) == name.as_str())
+}
+
+/// Says to a running broker that a key was changed: what waits because one
+/// was refused goes on at its next look (#1444). The key is in the vault
+/// whether or not it can be said, and then what waits goes on within the
+/// hour.
+fn say_changed(config: &Config) {
+    let now = hatchling_scheduler::Timestamp::now();
+    let said = crate::broker_user::broker_user()
+        .map_err(|error| error.to_string())
+        .and_then(|owner| {
+            crate::model_hold::key_changed(&config.scheduler, owner, now)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = said {
+        tracing::warn!(%error, "the running broker wasn't told of the new key: what waits for it goes on within the hour");
+    }
 }
 
 /// What `secret add` says while a command re-seals, restores or resets
@@ -446,6 +489,65 @@ mod tests {
 
     fn secret(bytes: &[u8]) -> Secret {
         Secret::new(bytes.to_vec()).unwrap()
+    }
+
+    /// A key changed is said to the running broker, which holds what waits
+    /// for it (#1444): when, and nothing of the key.
+    #[test]
+    fn a_changed_key_is_said_to_the_broker() {
+        let scratch = crate::api_auth::tests::scratch("secret-changed");
+        let root = scratch.0.join("schedules");
+        let config = crate::api_auth::tests::owner_config(root.to_str());
+        let owners = config.scheduler.owner_dir();
+        say_changed(&config);
+        assert!(!owners.exists(), "it makes no directory");
+        std::fs::create_dir_all(&owners).unwrap();
+        let before = hatchling_scheduler::Timestamp::now().as_second();
+        say_changed(&config);
+        let said = std::fs::read_to_string(owners.join("keys-changed")).unwrap();
+        assert!(said.parse::<i64>().unwrap() >= before, "{said}");
+    }
+
+    /// `secret add` says it for the key of a model server, whichever is in
+    /// use, once it's sealed: not for another secret, nor for one kept as it
+    /// was (#1444).
+    #[test]
+    fn only_a_model_servers_key_is_said_as_changed() {
+        let (root, _key) = vault("models");
+        let schedules = root.with_file_name("schedules");
+        let mut config = crate::api_auth::tests::owner_config(schedules.to_str());
+        config.vault.root = root.clone();
+        config.vault.key_file = crate::VaultConfig::default_key_file(&root);
+        config.scheduler.model_endpoint = Some(String::from("https://models.example/v1"));
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
+            endpoint: String::from("https://other.example:8443/v1"),
+            name: String::from("m"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        let owners = config.scheduler.owner_dir();
+        std::fs::create_dir_all(&owners).unwrap();
+        let mark = owners.join("keys-changed");
+        let says = |args: &[&str]| {
+            let _ = std::fs::remove_file(&mark);
+            let args = args.iter().map(|arg| String::from(*arg));
+            seal(&config, args, |_| Ok(secret(b"sk-test"))).unwrap();
+            mark.exists()
+        };
+        assert!(says(&["add", "--for", "models.example:443"]));
+        assert!(says(&["add", "--for", "models.example:443", "--replace"]));
+        assert!(!says(&[
+            "add",
+            "--for",
+            "models.example:443",
+            "--if-missing"
+        ]));
+        assert!(says(&["add", "--for", "other.example:8443"]));
+        assert!(!says(&["add", "search-brave"]));
+        assert!(!says(&["add", "--for", "elsewhere.example:443"]));
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     /// No secret is sealed beside a re-seal: while one re-seals the vault,

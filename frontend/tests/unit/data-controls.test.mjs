@@ -42,6 +42,7 @@ const back = () => { now += 60000; [...seeing].forEach(handler => handler()); };
 globalThis.window = target;
 globalThis.document = { ...target, get hidden() { return page.hidden; }, createElement: tag => new FakeElement(tag), createElementNS: (namespace, tag) => new FakeElement(tag), createTextNode: data => new FakeText(data), createDocumentFragment: () => new FakeElement('fragment'), getElementById: id => ({ focus: () => page.focused.push(id) }) };
 const { DATA_TITLES, liveDataControls, privacyNote, privacySaid } = await import('../../dist/app/features/settings/data-controls.js');
+const { watchPresses } = await import('../../dist/app/components/press.js');
 const { NO_SHRINK, ON_WINDOWS } = await import('../../dist/app/session/room-disk.js');
 const text = node => node instanceof FakeText ? node.data : node.childNodes.map(text).join('');
 const all = (node, wanted, out = []) => {
@@ -253,6 +254,29 @@ test('the pages within keep up: a backup made in a terminal is said once what’
     made.keeps.windows = false;
     t.mock.timers.tick(1000);
     assert.match(text(reset), /with sudo.*sudo hatchling-broker reset agent/u);
+});
+test('what’s found to be another way isn’t put under a press, and is once it’s let go (#1462)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+    const page = new EventTarget(), stop = watchPresses(page);
+    t.after(stop);
+    for (const by of ['the clock', 'a read']) {
+        const made = install(), root = liveDataControls(made.ctx, { ...made.nested, detail: 'data-reset' });
+        // It looks each second, and once what it reads as it opens is read: that hasn't ended yet, for the second.
+        if (by === 'the clock') {
+            await flush();
+            t.mock.timers.tick(500);
+        }
+        assert.match(text(root), /with sudo/u);
+        page.dispatchEvent(new Event('pointerdown'));
+        made.keeps.windows = true;
+        if (by === 'the clock')
+            t.mock.timers.tick(500);
+        await flush();
+        assert.match(text(root), /with sudo/u, by);
+        page.dispatchEvent(new Event('pointerup'));
+        t.mock.timers.tick(0);
+        assert.doesNotMatch(text(root), /with sudo/u, by);
+    }
 });
 test('a copy, freeing space and starting over each open a page of their own', (t) => {
     const made = install({ forgotten: [{ id: 'm' }], windows: true }), root = shown(t, made);

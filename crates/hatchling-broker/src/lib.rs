@@ -175,6 +175,7 @@ pub mod memory_usage;
 pub mod metered;
 pub mod model_add;
 pub mod model_choice;
+pub mod model_hold;
 pub mod model_mend;
 pub mod model_servers;
 pub mod model_switch;
