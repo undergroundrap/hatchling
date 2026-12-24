@@ -417,7 +417,8 @@ class SideChatTests(unittest.TestCase):
         for width in (320, 390, 768):
             with self.subTest(width=width):
                 self.open(TAXES, width=width)
-                sides = lambda part: self.page.locator(part).evaluate('node => { const { left, right } = node.getBoundingClientRect(); return [left, right]; }')
+                # Found and measured in one step: a draw as the page connects puts another part in its place, and the one before has no size.
+                sides = lambda part: self.page.evaluate('part => { const { left, right } = document.querySelector(part).getBoundingClientRect(); return [left, right]; }', part)
                 chat = sides('.main-region')
                 self.assertEqual(chat[1], width)
                 self.page.get_by_role('button', name='Toggle navigation').click()
