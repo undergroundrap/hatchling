@@ -4,7 +4,7 @@ use hatchling_core::FeedSpec;
 
 use super::*;
 use crate::dispatcher::{Ending, SentTo};
-use crate::schedule::{Occurrence, Outcome, validate};
+use crate::schedule::{Occurrence, Outcome, SCRIPT_FAILURES, validate};
 
 /// 2026-09-21T14:13:20Z.
 const NOW: i64 = 1_790_000_000;
@@ -616,4 +616,20 @@ fn a_change_of_a_script_goes_by_its_name() {
     assert_eq!(changed.when, cron("30 * * * *"));
     assert_eq!(changed.called(), "Rain check");
     assert!(from(&stored.task).is_err(), "it's known by its task");
+}
+
+/// The owner's start takes back all that stopped a script: its failures, and
+/// that it came from a backup.
+#[test]
+fn a_script_its_owner_starts_is_stopped_no_more() {
+    for (failures, restored) in [(SCRIPT_FAILURES, false), (0, true), (SCRIPT_FAILURES, true)] {
+        let mut script = ScheduledScript {
+            failures,
+            restored,
+            ..ScheduledScript::default()
+        };
+        assert!(script.stopped());
+        script.start();
+        assert!(!script.stopped() && script.failures == 0);
+    }
 }

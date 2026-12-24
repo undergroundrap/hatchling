@@ -378,6 +378,22 @@ fn an_approved_script_is_put_whole_read_only_and_no_skill_is_touched() {
     assert_eq!(volume.entries(), ["notes"], "taken out, and only it");
 }
 
+/// What the spawner calls goes by root's volume alone: on another's, nothing
+/// is written or taken out, and it's said.
+#[test]
+fn an_approved_script_is_put_on_roots_volume_only() {
+    let volume = Volume::new("approved-root");
+    let copy = volume.skills().join(".approved/script.py");
+    let roots = crate::euid() == 0;
+    assert_eq!(
+        put_approved(volume.pinned.as_fd(), b"print(1)\n").is_ok(),
+        roots
+    );
+    assert_eq!(copy.exists(), roots);
+    assert_eq!(remove_approved(volume.pinned.as_fd()).is_ok(), roots);
+    assert!(!copy.exists(), "it's still there");
+}
+
 /// A chat that starts while the copy is there brings the skills up to date:
 /// that lists, puts and takes out skills, and the copy stays as it was.
 #[test]
