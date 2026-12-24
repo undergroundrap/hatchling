@@ -98,6 +98,10 @@ pub const YOU_PAUSED: &str = "You paused Hatchling, so it stopped this run.";
 /// refused Hatchling's key (#1444).
 pub const KEY_REFUSED: &str = "The model's provider refused Hatchling's key partway: it may be wrong, out of credit or over a spending limit. What the run had done stands, so it isn't run again by itself.";
 
+/// What a run that nobody waited for came to, its model's calls having been
+/// used up before one was answered (#1444): it's put back, so this is logged.
+pub const CALLS_USED_UP: &str = "The model's provider turns Hatchling's calls away for now, as a limit on them is used up. The run waits, still due.";
+
 /// What the person is told when a chat run failed as `ending` says.
 ///
 /// In plain words, and what they can do about it, naming `model`, the
@@ -116,6 +120,7 @@ pub fn chat_failed(ending: Option<hatchling_scheduler::Ending>, model: Option<&s
         Some(hatchling_scheduler::Ending::OwnerStopped) => String::from(YOU_STOPPED),
         Some(hatchling_scheduler::Ending::Paused) => String::from(YOU_PAUSED),
         Some(hatchling_scheduler::Ending::KeyRefused { .. }) => String::from(KEY_REFUSED),
+        Some(hatchling_scheduler::Ending::CallsUsedUp) => String::from(CALLS_USED_UP),
         Some(hatchling_scheduler::Ending::Exited(code)) => match RunFailure::from_code(code) {
             Some(RunFailure::ModelUnavailable) => format!(
                 "Hatchling couldn't get an answer from its model{named}. Check that it is running and reachable; `sudo hatchling-broker doctor` tests it."

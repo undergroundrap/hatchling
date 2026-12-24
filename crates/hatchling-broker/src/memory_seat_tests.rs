@@ -195,17 +195,21 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
 #[test]
 fn a_run_whose_key_was_refused_says_so_and_is_no_try() {
     for came in [NothingCame::Unsaid, NothingCame::Unfinished] {
-        let seen = came.seen(true);
+        let seen = came.seen(true, true);
         assert_eq!(
             seen.to_string(),
             "the model's provider refused Hatchling's key"
         );
         assert_eq!(seen.outcome(), Outcome::KeyRefused);
         assert!(!seen.the_windows());
-        assert_eq!(came.seen(false).to_string(), came.to_string());
-        assert_eq!(came.seen(false).outcome(), Outcome::Failed);
+        let seen = came.seen(false, true);
+        assert_eq!(seen.to_string(), "the model's calls are used up for now");
+        assert_eq!(seen.outcome(), Outcome::CallsUsedUp);
+        assert!(!seen.the_windows());
+        assert_eq!(came.seen(false, false).to_string(), came.to_string());
+        assert_eq!(came.seen(false, false).outcome(), Outcome::Failed);
     }
-    let judged = NothingCame::RefusedTwice(Broke::default()).seen(true);
+    let judged = NothingCame::RefusedTwice(Broke::default()).seen(true, true);
     assert_eq!(judged.outcome(), Outcome::Failed);
     assert!(judged.the_windows());
 }
@@ -619,6 +623,23 @@ fn a_run_ends_as_its_key_was_refused() {
     assert_eq!(ends("seat-key-4", 0, false), Some(Outcome::Failed));
     // Stopped by the pause as well: that keeps its turn too (#1457).
     assert_eq!(ends("seat-key-5", 1, true), Some(Outcome::Stopped));
+}
+
+/// #1444: the same when its model's calls are used up, as the broker saw it.
+#[test]
+fn a_run_ends_as_its_models_calls_are_used_up() {
+    let config = crate::api_auth::tests::owner_config(None);
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let unfinished = json!({"ending": "unfinished"}).to_string();
+    for (tag, code) in [("seat-used-up-1", 1), ("seat-used-up-2", 0)] {
+        let mut run = ending(&config, &key, LoopState::default());
+        let hit = HeldHit::default();
+        hit.used_up_told();
+        let cell = crate::run_launcher::tests::exited_run(tag, code, &unfinished);
+        run.cell = Some((cell, hit));
+        let ends = background::Run::poll(&mut run);
+        assert_eq!(ends, Some(Outcome::CallsUsedUp), "{code}");
+    }
 }
 
 /// #806: a run that ends keeps what it passed over waiting, whether it did

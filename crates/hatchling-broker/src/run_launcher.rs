@@ -1098,6 +1098,15 @@ impl Run for CellRun<'_> {
                 self.ending = Some(hatchling_scheduler::Ending::KeyRefused { acted });
                 Err(String::from(crate::chat_run::KEY_REFUSED))
             }
+            // Nor before the time its provider gave. One that did something
+            // ends as any that failed, or that the pause stopped.
+            RunEnd::Paused | RunEnd::Exited { .. }
+                if self.pausable.is_some() && self.hit.used_up() && !self.hit.acted() =>
+            {
+                tracing::warn!(run = %self.token, "the run ended as its model's calls are used up");
+                self.ending = Some(hatchling_scheduler::Ending::CallsUsedUp);
+                Err(String::from(crate::chat_run::CALLS_USED_UP))
+            }
             RunEnd::Exited { code, errors, .. } => {
                 self.ending = Some(hatchling_scheduler::Ending::Exited(code));
                 if model_failed(code) {
@@ -3396,6 +3405,50 @@ pub(crate) mod tests {
         );
         assert_eq!(paused("key-paused-acted", true, true), Some(Ending::Paused));
         assert_eq!(paused("paused-alone", false, false), Some(Ending::Paused));
+    }
+
+    /// A run nobody waits for whose model's calls were used up before one
+    /// was answered ends as that, whatever its agent exited with, and one the
+    /// pause stopped after that too (#1444). One that had done something ends
+    /// as any that failed, and a chat's as its agent says.
+    #[test]
+    fn a_run_whose_models_calls_were_used_up_ends_as_that() {
+        use hatchling_scheduler::Ending;
+        let root = std::env::temp_dir().join("hatchling-calls-used-up");
+        let busy = i32::from(hatchling_core::run_failure::RunFailure::ModelBusy.code());
+        let exited = || RunEnd::Exited {
+            code: busy,
+            output: Vec::new(),
+            errors: b"the provider's words".to_vec(),
+        };
+        let ends = |name: &str, end: RunEnd, alone: bool, acted: bool| {
+            let mut run = exited_run(name, 1, "");
+            if alone {
+                run.pausable = Some(Pausable::new(&root, name, &run.hit, false));
+            }
+            run.hit.used_up_told();
+            if acted {
+                run.hit.acts();
+            }
+            run.unheld = Some(end);
+            let said = run.poll().unwrap();
+            (said, run.ending())
+        };
+        let turned_away = (
+            Err(String::from(crate::chat_run::CALLS_USED_UP)),
+            Some(Ending::CallsUsedUp),
+        );
+        assert_eq!(ends("used-up", exited(), true, false), turned_away);
+        assert_eq!(
+            ends("used-paused", RunEnd::Paused, true, false),
+            turned_away
+        );
+        for (name, alone, acted) in [("used-acted", true, true), ("used-chat", false, false)] {
+            let (_, ending) = ends(name, exited(), alone, acted);
+            assert_eq!(ending, Some(Ending::Exited(busy)), "{name}");
+        }
+        let (_, ending) = ends("used-paused-acted", RunEnd::Paused, true, true);
+        assert_eq!(ending, Some(Ending::Paused));
     }
 
     /// The broker's own minute, whole: while the key is refused a schedule

@@ -127,6 +127,15 @@ pub fn system_zone() -> Option<String> {
     TimeZone::system().iana_name().map(str::to_owned)
 }
 
+/// The instant an HTTP date names, as `Sun, 06 Nov 1994 08:49:37 GMT`.
+///
+/// In Unix seconds; `None` for anything else.
+#[must_use]
+pub fn http_date(text: &str) -> Option<i64> {
+    let read = jiff::fmt::rfc2822::DateTimeParser::new().parse_timestamp(text);
+    read.ok().map(Timestamp::as_second)
+}
+
 /// `seconds` (Unix) on the clock of the time zone `tz`, as
 /// `YYYY-MM-DD HH:MM`; `None` for a zone it doesn't know or an instant out
 /// of range.
@@ -553,6 +562,11 @@ mod kept_ending {
                 Some(Ending::KeyRefused { .. }) => {
                     Some(Ending::Exited(i32::from(RunFailure::KeyRefused.code())))
                 }
+                // Put back, it isn't stored: were it, as its agent says it.
+                Some(Ending::CallsUsedUp) => {
+                    let busy = i32::from(RunFailure::ModelBusy.code());
+                    return Self::known(Some(Ending::Exited(busy)));
+                }
                 Some(Ending::OutOfMemory) | None => None,
                 Some(
                     Ending::Exited(_)
@@ -858,6 +872,25 @@ mod tests {
         assert_eq!(local_time(i64::MAX, "UTC"), None);
     }
 
+    /// The form HTTP sends a date in is read, and nothing that isn't a date,
+    /// or is one that never was.
+    #[test]
+    fn an_http_date_is_read_as_an_instant() {
+        assert_eq!(
+            http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        for not_one in [
+            "",
+            "3600",
+            "Mon, 06 Nov 1994 08:49:37 GMT",
+            "Sun, 36 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994",
+        ] {
+            assert_eq!(http_date(not_one), None, "{not_one}");
+        }
+    }
+
     /// What waits for the owner holds its schedule, and nothing else does:
     /// one that's going on, or that ended on its own, well or not.
     #[test]
@@ -911,6 +944,7 @@ mod tests {
         for (ending, known, newer) in [
             (refused, Some(Ending::Exited(68)), refused),
             (memory, None, memory),
+            (Some(Ending::CallsUsedUp), Some(Ending::Exited(86)), None),
             (Some(Ending::TimedOut), Some(Ending::TimedOut), None),
             (None, None, None),
         ] {

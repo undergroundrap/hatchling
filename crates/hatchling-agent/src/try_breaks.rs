@@ -128,7 +128,14 @@ fn what_to_break(folder: &str, arguments: &Value) -> Result<(Vec<Value>, Vec<Str
     let (breaks, files) = match (given("breaks"), given("files")) {
         (Some(breaks), None) => (breaks_of(breaks), Some(Vec::new())),
         (None, Some(files)) => (Some(Vec::new()), files_of(files)),
-        _ => return Err(String::from("give 'breaks', or 'files', and not both")),
+        (Some(_), Some(_)) => {
+            return Err(String::from("give 'breaks' or 'files', not both"));
+        }
+        (None, None) => {
+            return Err(String::from(
+                "give 'breaks', what to break, or 'files', to have the breaks picked",
+            ));
+        }
     };
     let breaks =
         breaks.ok_or("'breaks' must be a list of 1 to 10, each with 'path', 'old' and 'new'")?;
@@ -288,6 +295,26 @@ mod tests {
             names,
             ["breaks", "command", "files", "folder", "takes_seconds"]
         );
+    }
+
+    /// Neither given and both given are each told as what they are. An empty
+    /// list is one left out.
+    #[test]
+    fn neither_and_both_are_told_apart() {
+        let said = |arguments: Value| what_to_break("/work", &arguments).unwrap_err();
+        let one = json!([{ "path": "a.py", "old": "1", "new": "2" }]);
+        let both = said(json!({ "breaks": one, "files": ["a.py"] }));
+        assert_eq!(both, "give 'breaks' or 'files', not both");
+        for neither in [
+            json!({}),
+            json!({ "breaks": [], "files": null }),
+            json!({ "files": [] }),
+        ] {
+            assert_eq!(
+                said(neither),
+                "give 'breaks', what to break, or 'files', to have the breaks picked"
+            );
+        }
     }
 
     #[test]

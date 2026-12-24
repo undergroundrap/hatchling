@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use hatchling_loop::LoopResult;
 use hatchling_model::{
-    ChatCompletionsProvider, Endpoint, MessagesProvider, ProviderConfig, Redactor,
+    ChatCompletionsProvider, Endpoint, LONGEST_WAIT, MessagesProvider, ProviderConfig, Redactor,
     ResponsesProvider, Transport, TransportError,
 };
 
@@ -32,10 +32,6 @@ pub const MODEL_SURROGATE_TTL_SECS: u64 = 3600;
 /// before it's asked again, in seconds, when its server doesn't say: about
 /// three minutes in all (#1066).
 const WAITS: [u64; 7] = [2, 5, 10, 20, 40, 60, 60];
-
-/// The longest a server may ask a request to wait and still have it asked
-/// again: past this, as at a free model's daily cap, it's let fail.
-const LONGEST_WAIT: Duration = Duration::from_secs(120);
 
 /// How long a request turned away for the `turn`th time, from 0, waits: the
 /// longer of [`WAITS`] and what its server `said`. `None` when it isn't to

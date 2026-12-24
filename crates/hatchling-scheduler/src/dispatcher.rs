@@ -58,13 +58,16 @@
 //!    one link at a time.
 //!
 //!    - **Nothing starts on a model that can't be called.** While its
-//!      provider refuses the key ([`Services::model`], #1444), a fire due
+//!      provider refuses the key, or takes no more calls for now
+//!      ([`Services::model`], #1444), a fire due
 //!      waits as it does for memory: unclaimed, and still due. One the
 //!      owner asked for again starts, as does a feed's, which calls no
-//!      model. Now and then the broker lets one through, to find out.
+//!      model. Now and then the broker lets one through, to find out
+//!      whether a refused key is taken again.
 //!    - **A run refused before it did anything is put back**
-//!      ([`Ending::KeyRefused`]): due again, and not a fire that failed. One
-//!      that had done something by then failed, so that isn't done twice.
+//!      ([`Ending::KeyRefused`], [`Ending::CallsUsedUp`]): due again, and
+//!      not a fire that failed. One that had done something by then failed,
+//!      so that isn't done twice.
 //!    - **A stopped run holds what fired it.** A run stopped for trying to
 //!      send a secret Hatchling keeps ([`Ending::Stopped`]) has its result
 //!      kept for the owner, and its fire stays, held
@@ -371,6 +374,9 @@ pub enum Ending {
         /// as it would do it again.
         acted: bool,
     },
+    /// Its model's calls were used up before one was answered, and before it
+    /// did anything, as the broker saw it (#1444): it's always put back.
+    CallsUsedUp,
 }
 
 /// Where a run's secret was caught going: all the person is told of it,
@@ -1306,7 +1312,7 @@ impl<R: Run> Dispatcher<R> {
         events
     }
 
-    /// Puts back each run whose model's provider refused the key before it
+    /// Puts back each run whose model's provider turned it away before it
     /// did anything (#1444): its schedule is due as it was, so a pause after
     /// that isn't what it missed, and a hook's event is kept for it. It isn't a
     /// fire that failed, and nobody is told of it as one. One the store
@@ -1342,7 +1348,7 @@ impl<R: Run> Dispatcher<R> {
                     }
                 }
             }
-            tracing::warn!(%id, "the model's provider refused the key before this run did anything: it waits, and runs once the key is taken again");
+            tracing::warn!(%id, "the model's provider turned this run away before it did anything: it waits, still due");
             self.active.remove(&id);
             let latest = self.refused.values().max().copied().unwrap_or_default();
             self.refused.insert(id.clone(), latest.saturating_add(1));
@@ -1922,13 +1928,13 @@ const fn paused(outcome: &Outcome) -> bool {
     )
 }
 
-/// Whether `outcome` is a run whose model's provider refused the key before
-/// it did anything (#1444).
+/// Whether `outcome` is a run whose model's provider turned it away, for the
+/// key or as its calls are used up, before it did anything (#1444).
 const fn refused_unstarted(outcome: &Outcome) -> bool {
     matches!(
         outcome,
         Outcome::Failed {
-            ending: Some(Ending::KeyRefused { acted: false }),
+            ending: Some(Ending::KeyRefused { acted: false } | Ending::CallsUsedUp),
             ..
         }
     )

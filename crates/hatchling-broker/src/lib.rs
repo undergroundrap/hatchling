@@ -276,6 +276,7 @@ mod test_source;
 pub mod trust_roots;
 pub mod unlock_relay;
 pub mod usage;
+pub mod used_up;
 pub mod vault_access;
 pub mod vault_keyring;
 pub mod vault_ops;

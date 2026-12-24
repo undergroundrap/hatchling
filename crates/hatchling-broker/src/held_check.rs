@@ -171,12 +171,23 @@ struct Tree {
     seen: Seen,
 }
 
-/// What the broker saw a tree do, for one whose key is refused (#1444).
+/// What a tree's model call was turned away for by its provider, when that
+/// holds for every call (#1444).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnedAway {
+    /// Hatchling's key.
+    Key,
+    /// The model's calls are used up.
+    UsedUp,
+}
+
+/// What the broker saw a tree do, for one that's turned away by its model's
+/// provider (#1444).
 #[derive(Debug, Default)]
 struct Seen {
-    /// Whether its last model call was turned away for the key, none before
-    /// it having been answered.
-    key_refused: bool,
+    /// What its last model call was turned away for, none before it having
+    /// been answered.
+    turned_away: Option<TurnedAway>,
     /// Whether one of its model calls was answered.
     answered: bool,
     /// Whether it has done something, or may have: more than read.
@@ -301,10 +312,16 @@ impl HeldHit {
         tree.to.is_some() || tree.owner || tree.paused
     }
 
-    /// Notes whether the tree's last model call was turned away for the key,
-    /// as the broker saw its server answer (#1444).
+    /// Notes a model call of the tree, and whether it was turned away for the
+    /// key, as the broker saw its server answer (#1444).
     pub(crate) fn key_told(&self, refused: bool) {
-        self.tree().seen.key_refused = refused;
+        self.tree().seen.turned_away = refused.then_some(TurnedAway::Key);
+    }
+
+    /// Notes that the model call just noted ([`Self::key_told`]) was turned
+    /// away as the model's calls are used up.
+    pub(crate) fn used_up_told(&self) {
+        self.tree().seen.turned_away = Some(TurnedAway::UsedUp);
     }
 
     /// Notes that one of the tree's model calls was answered: from then on
@@ -321,7 +338,13 @@ impl HeldHit {
     /// Whether its last model call was turned away for the key, with none
     /// answered before it.
     pub(crate) fn key_refused(&self) -> bool {
-        self.tree().seen.key_refused
+        self.tree().seen.turned_away == Some(TurnedAway::Key)
+    }
+
+    /// Whether its last model call was turned away as the model's calls are
+    /// used up, with none answered before it.
+    pub(crate) fn used_up(&self) -> bool {
+        self.tree().seen.turned_away == Some(TurnedAway::UsedUp)
     }
 
     /// Notes that the tree did something, or may have: it isn't started over.

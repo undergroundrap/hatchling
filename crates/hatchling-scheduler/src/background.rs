@@ -121,6 +121,9 @@ pub enum Outcome {
     /// [`Stopped`](Self::Stopped): a version from before this can't read a
     /// state that holds it, and would start nothing after a downgrade.
     KeyRefused,
+    /// Its model's calls were used up before one was answered (#1444). As
+    /// [`KeyRefused`](Self::KeyRefused) in all else.
+    CallsUsedUp,
 }
 
 /// What the clock keeps of one loop.
@@ -170,12 +173,13 @@ impl LoopState {
     /// period later. It's as if it hadn't started: its last start is the one
     /// `before` it, and what it would have read is new to the next (#1457).
     fn how_it_ended(&mut self, outcome: Outcome, asked: bool, before: Option<i64>, at: i64) {
-        self.outcome = Some(if outcome == Outcome::KeyRefused {
+        let turned_away = matches!(outcome, Outcome::KeyRefused | Outcome::CallsUsedUp);
+        self.outcome = Some(if turned_away {
             Outcome::Stopped
         } else {
             outcome
         });
-        if matches!(outcome, Outcome::Stopped | Outcome::KeyRefused) {
+        if turned_away || outcome == Outcome::Stopped {
             self.due = Some(at);
             self.started = before;
         }
@@ -313,6 +317,9 @@ pub struct Report {
     pub nothing_new: Vec<String>,
     /// Why nothing could start, when something held it.
     pub held: Option<Held>,
+    /// The loops due with something to do that wait for memory, or for the
+    /// model.
+    pub waiting: Vec<String>,
     /// A gap this tick found before it.
     pub gap: Option<Gap>,
     /// A loop an earlier broker left running.
@@ -503,6 +510,23 @@ impl<R: Run> Clock<R> {
         Ok(report)
     }
 
+    /// The loops due at `at` in `state` that have something to do.
+    fn due_with_work(&self, state: &State, at: i64) -> Vec<String> {
+        let has_work = |each: &&Loop| {
+            state.loops.get(each.name).is_some_and(|kept| {
+                let active = kept.activity.is_some_and(|seen| Some(seen) > kept.started);
+                kept.due.is_some_and(|due| due <= at)
+                    && (active || kept.more || !each.needs_activity)
+            })
+        };
+        self.loops
+            .iter()
+            .filter(|each| state.on(each.name))
+            .filter(has_work)
+            .map(|each| each.name.to_owned())
+            .collect()
+    }
+
     /// Starts the loop most overdue that has something to do, moving on
     /// each due with nothing new. While the rest `waits`, for memory or for
     /// the model, only one the owner asked for is looked at.
@@ -523,7 +547,7 @@ impl<R: Run> Clock<R> {
         let mut asked = false;
         let mut before = None;
         let mut quiet = Vec::new();
-        store.update(&mut |state| {
+        let kept = store.update(&mut |state| {
             claimed = None;
             quiet.clear();
             if state.running.is_some() {
@@ -564,6 +588,9 @@ impl<R: Run> Clock<R> {
                 break;
             }
         })?;
+        if waits {
+            report.waiting = self.due_with_work(&kept, at);
+        }
         report.nothing_new = quiet;
         let Some((name, missed)) = claimed else {
             return Ok(());

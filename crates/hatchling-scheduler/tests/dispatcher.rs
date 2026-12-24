@@ -282,6 +282,13 @@ impl FakeRun {
         *self.ending.borrow_mut() = Some(Ending::KeyRefused { acted });
         self.finish(Err("the model's provider refused Hatchling's key"));
     }
+
+    /// Ends it as a run whose model's calls were used up before one was
+    /// answered.
+    fn use_up(&self) {
+        *self.ending.borrow_mut() = Some(Ending::CallsUsedUp);
+        self.finish(Err("the model's calls are used up"));
+    }
 }
 
 impl Run for FakeRun {
@@ -2851,6 +2858,31 @@ fn a_run_refused_before_it_did_anything_is_put_back() {
     assert_eq!(world.ticks(64, 66), [(64, String::from("sch-once"))]);
     world.launcher.run(2).finish(Ok("done"));
     assert_eq!(world.ticks(66, 67), [(66, String::from("hook-1"))]);
+}
+
+/// So is one whose model's calls were used up before it did anything, and
+/// it starts once they aren't (#1444).
+#[test]
+fn a_run_whose_calls_were_used_up_is_put_back() {
+    let mut world = World::new();
+    let once = ScheduleSpec::Once {
+        at: String::from("2026-09-05T09:00"),
+        tz: String::from("UTC"),
+    };
+    schedule(&world.store, "sch-once", once, "2026-09-05T00:00:00Z");
+    assert_eq!(world.ticks(60, 61), [(60, String::from("sch-once"))]);
+    world.launcher.run(0).use_up();
+    world.model = ModelHold::On;
+    assert_eq!(world.tick(&minute(61)).put_back, ["sch-once"]);
+    assert_eq!(world.tick(&minute(62)).model_waits, ["sch-once"]);
+    assert_eq!(
+        world.next_due("sch-once").as_deref(),
+        Some("2026-09-05T09:00:00Z")
+    );
+    assert_eq!(*world.delivery.failures.borrow(), []);
+    assert_eq!(*world.store.parked.borrow(), []);
+    world.model = ModelHold::Off;
+    assert_eq!(world.ticks(63, 65), [(63, String::from("sch-once"))]);
 }
 
 /// Each that waits has its turn at the try, a hook as well: first those not

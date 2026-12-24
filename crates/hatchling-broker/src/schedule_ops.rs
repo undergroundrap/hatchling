@@ -2309,11 +2309,14 @@ pub fn dispatch_once<L: Launcher>(
 }
 
 /// Notes the run that was begun to find out whether the model can be called
-/// (#1444), if one was.
+/// (#1444), if one was, and that something due waits for it, if it does.
 fn tried(config: &Config, report: &TickReport, now: Timestamp) {
     if report.tried.is_some() {
         let whose = crate::model_hold::Tries::Schedules;
         crate::model_hold::tried(&config.scheduler, now, whose);
+    }
+    if !report.model_waits.is_empty() || !report.put_back.is_empty() {
+        crate::model_hold::waits(&config.scheduler);
     }
 }
 
@@ -4125,6 +4128,132 @@ mod tests {
         crate::model_hold::answered(&server, due + 3670, due + 3671);
         let (started, _) = tick(due + 3720);
         assert_eq!((started.launched.len(), launcher.0.borrow().len()), (1, 2));
+    }
+
+    /// A one-off whose model's calls are used up is put back, still due, and
+    /// waits until the time its provider gave: it isn't tried before that,
+    /// isn't a failure, and its owner hears of it as it waits (#1444).
+    #[test]
+    fn used_up_calls_hold_a_one_off_until_the_time_given() {
+        use crate::model_hold::{Connection, Notice, Why, turned_away};
+        /// Its first run is turned away: the calls are used up for nine hours
+        /// from then. Those after it end well.
+        struct Starts(std::cell::Cell<u32>, i64);
+        impl Launcher for Starts {
+            type Run = Refusable;
+            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+                self.0.set(self.0.get() + 1);
+                let at = self.1;
+                let server = Connection::of("https://tick.used.test/v1", "m").unwrap();
+                let until = at + 9 * 3_600;
+                turned_away(&server, Why::UsedUp { until }, at, at);
+                Ok(Refusable {
+                    ended: Some(Ending::CallsUsedUp),
+                })
+            }
+        }
+        let mut config = crate::api_auth::tests::owner_config(None);
+        let dir = crate::api_auth::tests::scratch("used-up-tick");
+        config.vault.root = dir.0.join("vault");
+        config.scheduler = crate::SchedulerConfig {
+            root: dir.0.join("schedules"),
+            model_endpoint: Some(String::from("https://tick.used.test/v1")),
+            model_name: Some(String::from("m")),
+            ..crate::SchedulerConfig::disabled()
+        };
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        let master = MasterKey::generate().unwrap();
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let send = ScheduleGrant::ChannelSend {
+            channel: String::from("local"),
+        };
+        let at = |second: i64| Timestamp::from_second(second).unwrap();
+        let once = validate(
+            String::from("sch-once"),
+            ScheduleSpec::Once {
+                at: String::from("2026-10-01T09:00"),
+                tz: String::from("UTC"),
+            },
+            String::from("tidy the inbox"),
+            vec![send.clone()],
+            String::from("local"),
+            &BTreeSet::from([send]),
+            at(1_790_000_000),
+        )
+        .unwrap();
+        let due = once.next_due;
+        assert!(store.insert(&once).unwrap());
+        let launcher = Starts(std::cell::Cell::new(0), due);
+        let mut dispatcher = Dispatcher::default();
+        let mut notice = Notice::default();
+        let mut tick = |second: i64| {
+            let now = at(second);
+            let _ = dispatch_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+            let after =
+                gather_once(&mut dispatcher, &config, &master, None, &launcher, now).unwrap();
+            notice.look(&config, now);
+            (after.put_back.len(), launcher.0.get())
+        };
+        let told = || bus.after(None).len();
+        assert_eq!((tick(due), told()), ((1, 1), 1), "put back, and told");
+        let stored = store.load().unwrap().into_iter().next().unwrap();
+        assert_eq!(
+            (stored.next_due, stored.ledger.exhausted),
+            (due, false),
+            "due as it was"
+        );
+        for hour in 1..9 {
+            assert_eq!(tick(due + hour * 3_600), (0, 1), "{hour}: no try");
+        }
+        assert_eq!((store.parked().unwrap().len(), told()), (0, 1));
+        assert_eq!(tick(due + 9 * 3_600).1, 2, "its time has come");
+    }
+
+    /// What's due waits for used-up calls, which its owner then hears of:
+    /// noted at the tick that held it, and not before (#1444).
+    #[test]
+    fn a_tick_notes_that_what_is_due_waits_for_used_up_calls() {
+        use crate::model_hold::{Connection, Notice, Why, turned_away};
+        struct Never;
+        impl Launcher for Never {
+            type Run = Refusable;
+            fn launch(&self, _: hatchling_scheduler::RunRequest) -> Result<Refusable, String> {
+                Err(String::from("it was to wait"))
+            }
+        }
+        let (mut config, _dir, master) = claimed_then_died("used-up-waits");
+        config.vault.root = config.scheduler.root.join("vault");
+        config.scheduler.model_endpoint = Some(String::from("https://waits.used.test/v1"));
+        config.scheduler.model_name = Some(String::from("m"));
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::app_stream::stream(&config).attach(std::sync::Arc::clone(&bus));
+        let store = SealedScheduleStore::new(&config.scheduler.root, &master);
+        let due = store
+            .load()
+            .unwrap()
+            .first()
+            .unwrap()
+            .ledger
+            .occurrence
+            .as_ref()
+            .unwrap()
+            .due;
+        assert!(store.put_back("sch-a", due, false).unwrap());
+        let server = Connection::of("https://waits.used.test/v1", "m").unwrap();
+        let until = due + 3_600;
+        turned_away(&server, Why::UsedUp { until }, due - 60, due - 60);
+        let mut notice = Notice::default();
+        let mut told = |second: i64| {
+            let now = Timestamp::from_second(second).unwrap();
+            let mut dispatcher = Dispatcher::<Refusable>::default();
+            let ticked = dispatch_once(&mut dispatcher, &config, &master, None, &Never, now);
+            notice.look(&config, now);
+            (ticked.unwrap().model_waits.len(), bus.after(None).len())
+        };
+        assert_eq!(told(due - 30), (0, 0), "nothing is due");
+        assert_eq!(told(due + 30), (1, 1));
+        assert_eq!(told(due + 90), (1, 1), "once");
     }
 
     /// What's stored of a run that ended in a way v0.13.0 doesn't know, its

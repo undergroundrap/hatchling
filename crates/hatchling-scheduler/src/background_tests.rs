@@ -870,6 +870,51 @@ fn a_loop_due_waits_for_the_model() {
 /// would have read is still new: it runs once the hold is over.
 #[test]
 fn a_run_whose_key_was_refused_runs_again_after() {
+    a_run_turned_away_runs_again_after(Outcome::KeyRefused);
+}
+
+/// The same for one whose model's calls were used up (#1444).
+#[test]
+fn a_run_whose_calls_were_used_up_runs_again_after() {
+    a_run_turned_away_runs_again_after(Outcome::CallsUsedUp);
+}
+
+/// A loop waits for the model only when it's due and has something to do,
+/// and is on (#1444).
+#[test]
+fn only_a_loop_with_something_to_do_waits() {
+    let held = Gate {
+        model: ModelHold::On,
+        ..Gate::default()
+    };
+    let quiet = |name| Loop {
+        name,
+        cadence: Cadence::Every { secs: HOUR },
+        needs_activity: true,
+    };
+    let mut rig = Rig::new(vec![quiet("memory"), hourly("other"), hourly("off")]);
+    let _ = rig.tick(T0, open());
+    let _ = rig.store.update(&mut |state| {
+        state.off_loops.insert(String::from("off"));
+    });
+    assert_eq!(rig.tick(T0 + 60, held).waiting, Vec::<String>::new());
+    assert_eq!(rig.tick(T0 + HOUR, held).waiting, ["other"]);
+    rig.clock.activity(at(T0 + HOUR + 1), &*rig.store).unwrap();
+    assert_eq!(rig.tick(T0 + HOUR + 60, held).waiting, ["memory", "other"]);
+    let started = rig.tick(T0 + HOUR + 120, open());
+    assert_eq!(
+        (started.started.is_some(), started.waiting.len()),
+        (true, 0)
+    );
+    // Turned off within a tick, before its due time is moved on.
+    let mut state = rig.store.state.borrow().clone();
+    let due = |state: &State| rig.clock.due_with_work(state, T0 + 9 * HOUR);
+    assert!(due(&state).contains(&String::from("other")));
+    state.off_loops.insert(String::from("other"));
+    assert!(!due(&state).contains(&String::from("other")));
+}
+
+fn a_run_turned_away_runs_again_after(outcome: Outcome) {
     let mut rig = Rig::new(vec![Loop {
         name: "memory",
         cadence: Cadence::AfterActivity { quiet_secs: HOUR },
@@ -878,16 +923,14 @@ fn a_run_whose_key_was_refused_runs_again_after() {
     rig.clock.activity(at(T0), &*rig.store).unwrap();
     let ran = rig.tick(T0 + HOUR, open());
     assert!(ran.started.is_some());
-    rig.finish(Outcome::KeyRefused);
+    rig.finish(outcome);
     let held = Gate {
         model: ModelHold::On,
         ..Gate::default()
     };
     let ended = rig.tick(T0 + HOUR + 60, held);
-    assert_eq!(
-        ended.ended,
-        Some((String::from("memory"), Outcome::KeyRefused))
-    );
+    assert_eq!(ended.ended, Some((String::from("memory"), outcome)));
+    assert_eq!(ended.waiting, ["memory"]);
     assert_eq!((ended.started, ended.held), (None, Some(Held::Model)));
     assert_eq!(rig.kept("memory").started, None, "as if it hadn't");
     assert_eq!(rig.kept("memory").outcome, Some(Outcome::Stopped));

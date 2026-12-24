@@ -189,6 +189,10 @@ pub fn tick_once<L: Launcher>(
         crate::model_hold::tried(scheduler, now, crate::model_hold::Tries::Background);
     }
     crate::model_hold::background_waits(scheduler, report.held == Some(Held::Model));
+    // Not each time it's looked at: only what's due waits.
+    if model == ModelHold::On && !report.waiting.is_empty() {
+        crate::model_hold::waits(scheduler);
+    }
     Ok(report)
 }
 
@@ -608,6 +612,46 @@ mod tests {
         config.memory = || None;
         let unread = tick_once(&mut clock, &config, &key, None, &NoLoops, at(T0 + 300)).unwrap();
         assert_eq!(unread.held, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Used-up calls hold a loop that's due until the time given, with no
+    /// try before it. The owner hears of it only once one is due and has
+    /// something to do (#1444).
+    #[test]
+    fn used_up_calls_hold_the_clock_until_the_time_given() {
+        use crate::model_hold::{Connection, Notice, Why, turned_away};
+        let root = root("used-up");
+        let key = MasterKey::generate().unwrap();
+        let mut whole = crate::api_auth::tests::owner_config(None);
+        whole.vault.root = root.join("vault");
+        whole.scheduler = config(&root);
+        whole.scheduler.model_endpoint = Some(String::from("https://clock.used.test/v1"));
+        whole.scheduler.model_name = Some(String::from("m"));
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        crate::app_stream::stream(&whole).attach(std::sync::Arc::clone(&bus));
+        let server = Connection::of("https://clock.used.test/v1", "m").unwrap();
+        let until = T0 + 9 * 3_600;
+        turned_away(&server, Why::UsedUp { until }, T0, T0);
+        let mut clock = Clock::new(loops());
+        let starts = Starts::default();
+        let mut notice = Notice::default();
+        let mut tick = |second| {
+            let now = at(second);
+            let ticked = tick_once(&mut clock, &whole.scheduler, &key, None, &starts, now);
+            notice.look(&whole, now);
+            let ticked = ticked.unwrap();
+            (ticked.held, ticked.started.is_some(), bus.after(None).len())
+        };
+        let model = Some(Held::Model);
+        // Nobody has chatted, so nothing is due.
+        assert_eq!(tick(T0 + 60), (model, false, 0));
+        activity(&whole.scheduler, &key, at(T0 + 61)).unwrap();
+        assert_eq!(tick(T0 + 120), (model, false, 0), "not due yet");
+        for hour in 2..9 {
+            assert_eq!(tick(T0 + hour * 3_600), (model, false, 1), "{hour}");
+        }
+        assert_eq!(tick(until), (None, true, 2), "and it's told that it's over");
         let _ = std::fs::remove_dir_all(&root);
     }
 

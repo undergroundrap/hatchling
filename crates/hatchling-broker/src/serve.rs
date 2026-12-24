@@ -3178,6 +3178,35 @@ mod gate_scope_tests {
     /// held (#1444). The agent gets the reply as it came.
     #[test]
     fn a_refused_key_is_seen_by_the_proxy() {
+        let (status, hit, hold) = turned_away_by_its_server(
+            "serve-key-refused",
+            b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        assert_eq!(status, 401);
+        assert!(hit.key_refused());
+        assert_eq!(hold, hatchling_scheduler::ModelHold::On);
+    }
+
+    /// The same for a run whose model's calls are used up, by the header its
+    /// server sent (#1444).
+    #[test]
+    fn used_up_calls_are_seen_by_the_proxy() {
+        let (status, hit, hold) = turned_away_by_its_server(
+            "serve-used-up",
+            b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 7200\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+        );
+        assert_eq!(status, 429);
+        assert!(hit.used_up() && !hit.key_refused());
+        assert_eq!(hold, hatchling_scheduler::ModelHold::On);
+    }
+
+    /// A run's model call through the broker's own proxy to a server that
+    /// says `reply`: the status its agent got, what's known of the run, and
+    /// what holds after.
+    fn turned_away_by_its_server(
+        name: &str,
+        reply: &'static [u8],
+    ) -> (u16, HeldHit, hatchling_scheduler::ModelHold) {
         use std::io::{Read as _, Write as _};
         let refuses = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = refuses.local_addr().unwrap().port();
@@ -3185,13 +3214,11 @@ mod gate_scope_tests {
             for connection in refuses.incoming() {
                 let mut connection = connection.unwrap();
                 let _ = connection.read(&mut [0; 4096]).unwrap();
-                let _ = connection.write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
-                );
+                let _ = connection.write_all(reply);
             }
         });
         let destination = format!("localhost:{port}");
-        let scratch = crate::api_auth::tests::scratch("serve-key-refused");
+        let scratch = crate::api_auth::tests::scratch(name);
         let mut config = chat_run_config(&scratch.0);
         config.egress = EgressConfig {
             allowlist: crate::EgressAllowlist::new(format!("local-keyless:{destination}")),
@@ -3206,7 +3233,7 @@ mod gate_scope_tests {
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let creds = peer_credentials(&broker).unwrap();
-        let cell_id: CellId = "cell-key-refused".parse().unwrap();
+        let cell_id: CellId = "cell-turned-away".parse().unwrap();
         let hit = HeldHit::default();
         let ask = |op: EgressOp| {
             let request = SessionRequest::Egress(op);
@@ -3253,12 +3280,9 @@ mod gate_scope_tests {
             };
             status
         });
-        assert_eq!(status, 401);
-        assert!(hit.key_refused());
-        assert_eq!(
-            crate::model_hold::hold(&config.scheduler, hatchling_scheduler::Timestamp::now()),
-            hatchling_scheduler::ModelHold::On
-        );
+        let now = hatchling_scheduler::Timestamp::now();
+        let hold = crate::model_hold::hold(&config.scheduler, now);
+        (status, hit, hold)
     }
 
     /// What the chat's run is given is let go once its session has noted

@@ -254,6 +254,15 @@ A provider can also refuse what a request says, with the same status (HTTP 403).
 
 Hatchling keeps none of this across a restart. Every schedule that's due starts then, and if the key is still refused, those runs wait again and Hatchling tells you again, with the time since the restart. If the key works by then, it doesn't say that it's over. An event that was waiting to start something is lost.
 
+**While a model's calls are used up, what runs without you waits until its provider takes more** (#1444). Providers limit how many calls you can make, and a day's limit is one of them. When a call is turned away as one too many (HTTP 429) and the provider says when to come back, Hatchling waits for that time with the same things as for a refused key: schedules, what starts on an event and its background work, with that model on that server. A script you approved needs no model, and still runs.
+
+- **Which times count:** more than two minutes away, since a run waits out a shorter one itself, and at most a day. Hatchling reads them from the answer's headers: `Retry-After`, in seconds or as a date; else `X-RateLimit-Reset` where `X-RateLimit-Remaining` is 0, as OpenRouter sends them; else Anthropic's `anthropic-ratelimit-…-reset` where the matching `-remaining` is 0. When the provider gives no such time, or says that the account is out of credit (OpenAI's `insufficient_quota`), nothing waits and a run fails as before.
+- **What becomes of the run:** if none of its calls was answered and it did nothing, it's still due when it was, and doesn't count as a try or a failure. If it had an answer already, it ends as any failed run does, and the rest waits.
+- **What you're told:** once something has waited, the chat says which model at which provider takes no more calls, and until when. It says so once, and once more when it's over. If nothing had to wait, you aren't told.
+- **When it's over:** at the time the provider gave. Sooner when a chat message is answered, which you can try at any time, or when you give Hatchling a new key, or choose another model or server. Nothing is tried in between, as with a refused key, because a call that's turned away can count against the same limit.
+
+If the key is refused as well, that goes first: Hatchling tells you about the key, and tries once an hour. After a restart Hatchling doesn't know that the calls are used up, so what's due starts, and the first run that's turned away tells it again.
+
 **OpenRouter lists the calls as Hatchling's** (#974). Each model call to
 `openrouter.ai` carries two headers that name the app it comes from, as
 OpenRouter's [app attribution](https://openrouter.ai/docs/app-attribution)

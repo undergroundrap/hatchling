@@ -631,6 +631,35 @@ fn a_scripts_run_has_no_part_in_a_refused_key() {
     }
 }
 
+/// Nor has it a part in calls that are used up: it runs on its time while
+/// they are, and the owner isn't told of them for it (#1444).
+#[test]
+fn a_scripts_run_does_not_wait_for_used_up_calls() {
+    use crate::model_hold::{Connection, Notice, Why, hold, turned_away};
+    use hatchling_scheduler::ModelHold;
+    let mut world = World::new("used-up");
+    let of = &mut world.config.scheduler;
+    of.model_endpoint = Some(String::from("https://script.used.test/v1"));
+    of.model_name = Some(String::from("m"));
+    let server = Connection::of("https://script.used.test/v1", "m").unwrap();
+    let first = world.stored().next_due;
+    let until = first + 9 * 3_600;
+    turned_away(&server, Why::UsedUp { until }, first - 60, first - 60);
+    let bus = Arc::new(crate::api_stream::Bus::starting_at(1));
+    crate::app_stream::stream(&world.config).attach(Arc::clone(&bus));
+    let mut notice = Notice::default();
+    for (hour, out) in (0_i64..).zip([DRY, FAILS]) {
+        let due = first + hour * 3_600;
+        let computer = Computer::with(&[out]);
+        let _ = world.due(&computer, &Agents::default(), due);
+        assert_eq!(computer.scripts().len(), 1, "{hour}: it waits");
+        let now = at(due + 2);
+        assert_eq!(hold(&world.config.scheduler, now), ModelHold::On);
+        notice.look(&world.config, now);
+        assert!(bus.after(None).is_empty(), "{hour}: its owner is told");
+    }
+}
+
 /// One that ends well and prints nothing says nothing.
 #[test]
 fn a_script_that_prints_nothing_posts_nothing() {
