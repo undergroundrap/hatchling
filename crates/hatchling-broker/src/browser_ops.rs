@@ -1637,7 +1637,7 @@ fn answer(
         BrowserOp::Read {} => browser.command(&BrowserCommand::Snapshot),
         BrowserOp::Act { element, action } => {
             if let PageAction::Type { text } = action {
-                if let Some(refusal) = typed_secret(config, keys, web, text) {
+                if let Some(refusal) = why_not_typed(config, keys, web, text) {
                     return refusal;
                 }
             }
@@ -2253,7 +2253,7 @@ fn cell_id() -> Result<String, String> {
 /// code are filled by their own commands and don't come here, and neither
 /// does the owner's own typing under Take control, which goes to the
 /// browser from the board; nor is any frame checked.
-fn typed_secret(
+fn why_not_typed(
     config: &Config,
     keys: &dyn OpensStores,
     web: &WebSession,
@@ -7883,12 +7883,12 @@ mod tests {
         assert!(fake.log.lock().unwrap().commands.is_empty());
         // The check itself: a secret anywhere in the text, or none.
         assert_eq!(
-            typed_secret(&config, &keys, &web, "hunter2-sesame"),
+            why_not_typed(&config, &keys, &web, "hunter2-sesame"),
             Some(refused(
                 "the text holds a secret the broker keeps: it isn't typed"
             ))
         );
-        assert_eq!(typed_secret(&config, &keys, &web, "hunter2"), None);
+        assert_eq!(why_not_typed(&config, &keys, &web, "hunter2"), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
