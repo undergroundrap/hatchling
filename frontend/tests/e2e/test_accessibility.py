@@ -262,6 +262,7 @@ STATES = {
     'connected, naming a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.side-chat-heading [aria-label=\"New side chat\"]').click();",
     'connected, deleting a side chat': SIDES + "app.navigate('chat', 'main'); app.ui.navOpen = true; app.render(); document.querySelector('.chat-nav-row .menu .danger').click();",
     'connected, a side chat deleted on another device': SIDES + "app.navigate('chat', 'main'); app.ui.draft = 'Words not sent'; app.saveComposer(); sides.gone = [{ id: 'main', title: 'Taxes' }]; app.render();",
+    'connected, a side chat deleted with a message on its way': SIDES + "app.navigate('chat', 'main'); app.ui.draft = 'Words not sent'; app.delivery.left = () => ({ unsent: [], unsure: [{ command: { type: 'chat.send', text: 'Words that may have arrived' } }] }); sides.gone = [{ id: 'main', title: 'Taxes' }]; app.render();",
     'connected, files are in the main chat': SIDES + "app.navigate('chat', 'chat-0'); document.querySelector('.give-file-button').click();",
     'connected, general, all of it read': GENERAL + "app.openSettings('general');",
     'connected, general, the end': GENERAL + "app.openSettings('general'); const pane = document.querySelector('.settings-pane'); pane.scrollTop = pane.scrollHeight;",

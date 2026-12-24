@@ -458,3 +458,224 @@ fn a_chat_removed_as_its_run_works_is_gone_with_it() {
     }
     assert_eq!(broker.store(None).side_chats().unwrap(), []);
 }
+
+/// What the owner calls a side chat is given to no run (WO-078), which is told
+/// its id alone: not to one of that chat's, not to the main chat's, not to a
+/// schedule's that was asked for in it. Nor is it once the chat was deleted and
+/// its name was said above that schedule's answer in the main chat, where the
+/// next run answers, also after a restart.
+#[test]
+fn a_side_chats_title_is_given_to_no_run() {
+    use hatchling_scheduler::{Dispatcher, Store as _};
+    let (config, _scratch, key) = kept("sides-title");
+    let echoes = Echoes::from(0x0078_8000);
+    let mut broker = Broker::started(&config, &key);
+    let side = broker.open("Zanzibar");
+    let store = crate::schedule_ops::SealedScheduleStore::new(&config.scheduler.root, &key);
+    let posts = ScheduleGrant::ChannelSend {
+        channel: String::from("local"),
+    };
+    let daily = hatchling_scheduler::validate(
+        String::from("sch-title"),
+        hatchling_core::ScheduleSpec::Cron {
+            expr: String::from("0 9 * * *"),
+            tz: String::from("UTC"),
+        },
+        String::from("Look at the news."),
+        vec![posts.clone()],
+        String::from("local"),
+        &std::iter::once(posts).collect(),
+        Timestamp::now(),
+    )
+    .unwrap();
+    assert!(store.insert(&daily).unwrap());
+    store.keep_asked_in("sch-title", &side.id).unwrap();
+    let mut dispatcher = Dispatcher::default();
+    // Has the schedule fire when it's next due, and answer.
+    let mut fires = |main: &LocalHub| {
+        let [stored]: [_; 1] = store.load().unwrap().try_into().unwrap();
+        let due = Timestamp::from_second(stored.next_due).unwrap();
+        for _ in 0..2 {
+            crate::schedule_ops::dispatch_once(
+                &mut dispatcher,
+                &config,
+                &key,
+                Some(main),
+                &echoes,
+                due,
+            )
+            .unwrap();
+        }
+    };
+    sends(&side.hub, "in it");
+    broker.settle(&echoes);
+    fires(&broker.main);
+    broker.sides.rename(&side.id, "Zanzibar trip").unwrap();
+    sends(&side.hub, "in it again");
+    sends(&broker.main, "in main");
+    broker.settle(&echoes);
+    broker.shown();
+    broker.sides.remove(&side.id).unwrap();
+    broker.settle(&echoes);
+    fires(&broker.main);
+    let answer =
+        "Asked in a chat you deleted, \u{201c}Zanzibar trip\u{201d}.\n\nyou said Look at the news.";
+    assert_eq!(broker.shown(), [(String::new(), String::from(answer))]);
+    sends(&broker.main, "what was that?");
+    broker.settle(&echoes);
+    drop(broker);
+    let mut broker = Broker::started(&config, &key);
+    sends(&broker.main, "and that?");
+    broker.settle(&echoes);
+    let asked = echoes.asked();
+    let of: Vec<_> = asked.iter().map(|run| (run.chat, &run.side)).collect();
+    let (its, mains) = (Some(side.id), None);
+    assert_eq!(
+        of,
+        [
+            (true, &its),
+            (false, &its),
+            (true, &its),
+            (true, &mains),
+            (false, &its),
+            (true, &mains),
+            (true, &mains),
+        ]
+    );
+    for request in &asked {
+        let socket = "/srv/hatchling/run-1/broker.sock".parse().unwrap();
+        // All its session and its cell are set up from.
+        let run = crate::run_launcher::scoped_config(&config, request, "run-1", socket);
+        let given = format!("{request:?} {run:?}");
+        assert!(!given.contains("Zanzibar"), "the title is given: {given}");
+        let names_it = its.as_ref().is_some_and(|id| given.contains(id));
+        assert_eq!(names_it, request.side.is_some(), "{given}");
+    }
+}
+
+/// What the version before side chats left of the owner's one chat: each
+/// entry's name, and what's in it, in the form that version wrote.
+const OLDER: [(&str, &str); 10] = [
+    (
+        "index",
+        r#"{"next":2,"kept":2,"slots":25,"earlier":["I live by the sea."],"runs":["run-000000000000000000000001","run-000000000000000000000002"],"servers":["127.0.0.1:11434","127.0.0.1:11434"],"tainted":true}"#,
+    ),
+    ("user-0", "What is a tide?"),
+    ("assistant-0", "The sea's rise and fall."),
+    ("user-1", "When is the next?"),
+    ("assistant-1", "I ran out of steps."),
+    (
+        "record-1",
+        r#"{"run":"run-000000000000000000000002","entries":[],"spend":{"model_calls":1,"input_tokens":2,"output_tokens":3}}"#,
+    ),
+    (
+        "carried",
+        r#"{"next":2,"records":[{"run":"run-000000000000000000000002","entries":[{"at":7,"effect":{"kind":"room_wrote","path":"tides.txt","bytes":5,"replaced":false}}],"spend":{"model_calls":1,"input_tokens":2,"output_tokens":3}}],"withheld":false}"#,
+    ),
+    (
+        "interrupted",
+        r#"{"said":"Cut short.","sent_at":8,"back_at":9,"record":{"run":"run-000000000000000000000003","entries":[],"spend":{"model_calls":0,"input_tokens":0,"output_tokens":0}},"lost":0}"#,
+    ),
+    ("unanswered", r#"{"said":["Never answered."]}"#),
+    ("waiting", r#"{"said":["It waited."]}"#),
+];
+
+/// Each file of `config`'s conversation store, by name, with its bytes.
+fn files(config: &crate::Config) -> std::collections::BTreeMap<String, Vec<u8>> {
+    std::fs::read_dir(&config.scheduler.conversation)
+        .unwrap()
+        .map(|file| {
+            let file = file.unwrap();
+            let name = file.file_name().into_string().unwrap();
+            (name, std::fs::read(file.path()).unwrap())
+        })
+        .collect()
+}
+
+/// A broker that starts on what the version before side chats left finds the
+/// owner's one chat whole, as the main one, and no side chat (WO-078). Its
+/// entries are the same byte for byte until the next message, whose run is
+/// given all that it would have been, but for what each start writes, as that
+/// version's did too: its notes of what waits, and once a stop cut a run short,
+/// what the next run goes on from.
+#[test]
+fn a_start_on_an_older_versions_entries_finds_the_main_chat_whole() {
+    use hatchling_vault::{SealedVault, Secret, Store};
+    for (name, first, cut) in [
+        ("sides-older", 0x0078_9000, false),
+        ("sides-older-cut", 0x0078_b000, true),
+    ] {
+        let (config, _scratch, key) = kept(name);
+        let root = &config.scheduler.conversation;
+        let vault = SealedVault::open_in(root, &key, Store::CONVERSATION).unwrap();
+        for (entry, wrote) in OLDER {
+            let wrote = match entry {
+                "interrupted" if !cut => continue,
+                "waiting" if !cut => r#"{"said":[]}"#,
+                _ => wrote,
+            };
+            let wrote = Secret::new(wrote.as_bytes().to_vec()).unwrap();
+            vault.store(&entry.parse().unwrap(), &wrote).unwrap();
+        }
+        drop(vault);
+        let before = files(&config);
+        let echoes = Echoes::from(first);
+        let mut broker = Broker::started(&config, &key);
+        assert_eq!(broker.turn(&echoes), Step::Idle);
+        assert!(!broker.sides.is_unread());
+        assert_eq!(broker.sides.all().len(), 0);
+        assert_eq!(broker.sides.list().unwrap(), []);
+        assert_eq!(broker.chats.len(), 1);
+        let after = files(&config);
+        let mut changed: Vec<&str> = before
+            .keys()
+            .chain(after.keys())
+            .map(String::as_str)
+            .filter(|name| before.get(*name) != after.get(*name))
+            .collect();
+        changed.sort_unstable();
+        changed.dedup();
+        let noted: &[&str] = if cut {
+            &["carried", "waited", "waiting"]
+        } else {
+            &["waited", "waiting"]
+        };
+        assert_eq!(changed, noted);
+        let main = broker.store(None);
+        let unanswered = main.unanswered_before().unwrap().unwrap();
+        assert_eq!(unanswered.said, ["Never answered."]);
+        let waited: &[&str] = if cut { &["It waited."] } else { &[] };
+        assert_eq!(main.waited().unwrap().unwrap().said, waited);
+        let short = main.interrupted().unwrap().map(|short| short.said);
+        assert_eq!(short, cut.then(|| String::from("Cut short.")));
+        assert!(broker.chat(None).is_tainted());
+        sends(&broker.main, "And after?");
+        broker.settle(&echoes);
+        let [asked]: [RunRequest; 1] = echoes.asked().try_into().unwrap();
+        assert_eq!((asked.side, &*asked.task), (None, "And after?"));
+        assert_eq!(asked.earlier, ["I live by the sea."]);
+        let history: Vec<_> = asked
+            .history
+            .iter()
+            .map(|exchange| (&*exchange.user, &*exchange.assistant))
+            .collect();
+        assert_eq!(
+            history,
+            [
+                ("What is a tide?", "The sea's rise and fall."),
+                ("When is the next?", "I ran out of steps."),
+            ]
+        );
+        let mut records: Vec<_> = asked
+            .records
+            .iter()
+            .map(|record| (&*record.run, record.entries.len()))
+            .collect();
+        records.sort_unstable();
+        let both = [
+            ("run-000000000000000000000002", 1),
+            ("run-000000000000000000000003", 0),
+        ];
+        assert_eq!(records, both.get(..if cut { 2 } else { 1 }).unwrap());
+    }
+}

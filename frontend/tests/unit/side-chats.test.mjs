@@ -55,7 +55,7 @@ function app({ chatId = 'main', list = { kind: 'read' }, waiting = {}, turns = {
         did,
         ui: { route: 'chat', chatId, draft, libraryFilter: 'all', navSearch: '', navOpen: true, sideChatsOpen: true, connectorChatsOpen: true, showArchived: false, preparingChats: new Set(), fileImports: new Map(), navigationWidth: 240 },
         state: { mode: 'live', turn: 'working', clock: '2026-12-23T00:00:00Z', chats: sides, settings: { keepChatPanelVisible: true }, threads: [], messages: [], purchases: [], connectors: [], memories: [], browserTasks: [] },
-        delivery: { connection: { kind: connection, detail: '' }, count: () => 0, attention: () => false, entries: () => [], savedDrafts: () => [] },
+        delivery: { connection: { kind: connection, detail: '' }, count: () => 0, left: () => ({ unsent: [], unsure: [] }), attention: () => false, entries: () => [], savedDrafts: () => [] },
         approvals: { pending: id => pending.filter(one => id === undefined || one.chatId === id) },
         sideChats: { list: () => list, turn: id => turns[id] ?? 'idle', waitsFor: id => waiting[id] ?? null, refresh: () => { did.push(['refresh']); return Promise.resolve(); }, mayHave: () => false, gone: () => [] },
         navigate: (...where) => { did.push(['navigate', ...where]); },
@@ -155,13 +155,17 @@ test('a side chat’s request names its chat among what waits for the owner', ()
     assert.deepEqual(details, [true, false]);
 });
 test('what a delete takes names what wasn’t sent, and what stays', () => {
-    const goes = (unsent, hasDraft) => /on all your devices(.*?)\. If/u.exec(words(chats.deletedWords(unsent, hasDraft)))[1];
+    const left = (unsent = 0, unsure = 0) => ({ unsent: Array(unsent).fill({}), unsure: Array(unsure).fill({}) });
+    const goes = (unsent, hasDraft, unsure) => /on all your devices(.*?)\. If/u.exec(words(chats.deletedWords(left(unsent, unsure), hasDraft)))[1];
     assert.deepEqual([goes(0, false), goes(0, true), goes(1, true), goes(3, false)], ['', ', and what you’ve written and not sent', ', and the message you haven’t sent yet', ', and the 3 messages you haven’t sent yet']);
-    assert.match(words(chats.deletedWords(0, false)), /What stays: what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made\. A backup made before still has the chat\.$/u);
+    // One that may have arrived isn't said to be unsent.
+    const unsure = ', and what you sent that may not have arrived';
+    assert.deepEqual([goes(0, false, 1), goes(0, true, 1), goes(1, true, 1)], [unsure, `, and what you’ve written and not sent${unsure}`, `, and the message you haven’t sent yet${unsure}`]);
+    assert.match(words(chats.deletedWords(left(), false)), /What stays: what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made\. A backup made before still has the chat\.$/u);
 });
 test('one deleted on another device is told, with what wasn’t sent in it held till it’s copied or let go', async (t) => {
     const none = app(), some = app();
-    chats.deletedElsewhere(none, 'Taxes', '  \n', false);
+    chats.deletedElsewhere(none, 'Taxes', { unsent: '  \n', unsure: '' }, false);
     assert.deepEqual(none.did, [['toast', '“Taxes” was deleted on another device.']]);
     let taken = null, isRefused = true;
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => { taken = text; return isRefused ? Promise.reject(new Error('no')) : Promise.resolve(); } } });
@@ -169,7 +173,7 @@ test('one deleted on another device is told, with what wasn’t sent in it held 
     let body = null;
     const { open } = some.dialogs;
     some.dialogs.open = (title, content) => { body = content; return open(title, content); };
-    chats.deletedElsewhere(some, 'Taxes', 'And then', false);
+    chats.deletedElsewhere(some, 'Taxes', { unsent: 'And then', unsure: '' }, false);
     assert.equal(some.did[0][1], '“Taxes” was deleted');
     assert.match(some.did[0][2], /^It was deleted on another device\. What you hadn’t sent in it is only here now/u);
     assert.deepEqual(some.did.slice(1), [['held', true]]);
@@ -193,7 +197,7 @@ test('one deleted on another device is told, with what wasn’t sent in it held 
     assert.deepEqual(some.did.slice(4), [['selected'], ['held', false], ['toast', 'Copied']], 'the words stay in sight until the owner closes them');
     assert.equal(chats.holdsUnsent(some), false);
     // Two chats' words at once, each let go by itself: one copied whole by the owner's keys, one discarded.
-    const boxes = ['One', 'Two'].map(said => { chats.deletedElsewhere(some, said, said, false); return body; });
+    const boxes = ['One', 'Two'].map(said => { chats.deletedElsewhere(some, said, { unsent: said, unsure: '' }, false); return body; });
     const first = everything(boxes[0]).find(one => one.tagName === 'textarea');
     Object.assign(first, { selectionStart: 0, selectionEnd: 3 });
     first.handlers.get('copy')({});
@@ -201,11 +205,40 @@ test('one deleted on another device is told, with what wasn’t sent in it held 
     press(boxes[1], 'Discard');
     assert.deepEqual([some.did.at(-1), chats.holdsUnsent(some)], [['closed'], false]);
 });
+test('what may have arrived in a deleted chat is given apart from what wasn’t sent', async (t) => {
+    let taken = null, body = null;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: text => { taken = text; return Promise.resolve(); } } });
+    t.after(() => { delete navigator.clipboard; });
+    const told = left => {
+        const ctx = app(), { open } = ctx.dialogs;
+        ctx.dialogs.open = (title, content) => { body = content; return open(title, content); };
+        chats.deletedElsewhere(ctx, 'Taxes', left, false);
+        return { ctx, said: ctx.did[0][2], boxes: everything(body).filter(one => one.tagName === 'textarea') };
+    };
+    const seen = ({ boxes }) => boxes.map(box => [box.getAttribute('aria-label'), box.value]);
+    const alone = told({ unsent: ' ', unsure: 'Pay the bill' });
+    assert.match(alone.said, /^It was deleted on another device\. What you sent last may have arrived: Hatchling hadn’t said\. It’s only here now\. Copy it/u);
+    assert.deepEqual(seen(alone), [['What may have arrived', 'Pay the bill']]);
+    const both = told({ unsent: 'And then', unsure: 'Pay the bill' });
+    assert.match(both.said, /^It was deleted on another device\. What you hadn’t sent in it is only here now, and so is what may have arrived: Hatchling hadn’t said\. Copy it/u);
+    assert.deepEqual(seen(both), [['What you hadn’t sent', 'And then'], ['What may have arrived', 'Pay the bill']]);
+    // One box copied whole isn't the other.
+    const byKeys = box => { Object.assign(box, { selectionStart: 0, selectionEnd: box.value.length }); box.handlers.get('copy')({}); };
+    byKeys(both.boxes[1]);
+    assert.deepEqual([both.ctx.did.at(-1), chats.holdsUnsent(both.ctx)], [['held', true], true]);
+    byKeys(both.boxes[0]);
+    assert.deepEqual([both.ctx.did.at(-1), chats.holdsUnsent(both.ctx)], [['held', false], false]);
+    const pressed = told({ unsent: 'And then', unsure: 'Pay the bill' });
+    pressed.boxes[0].select = () => undefined;
+    press(body, 'Copy');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([taken, chats.holdsUnsent(pressed.ctx)], ['And then\n\nPay the bill', false]);
+});
 test('one the owner deleted here, though nothing answered, isn’t blamed on another device', () => {
     const none = app(), some = app();
-    chats.deletedElsewhere(none, 'Taxes', '', true);
+    chats.deletedElsewhere(none, 'Taxes', { unsent: '', unsure: '' }, true);
     assert.deepEqual(none.did, [['toast', '“Taxes” was deleted.']]);
-    chats.deletedElsewhere(some, 'Taxes', 'And then', true);
+    chats.deletedElsewhere(some, 'Taxes', { unsent: 'And then', unsure: '' }, true);
     assert.match(some.did[0][2], /^It was deleted, as you asked\. What you hadn’t sent in it is only here now/u);
 });
 test('a side chat with nothing in it says what’s so of what Hatchling remembers', () => {

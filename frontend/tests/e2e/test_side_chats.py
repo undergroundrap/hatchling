@@ -18,7 +18,7 @@ WELCOME = "async () => (await import('/app/adapters/live/fixtures.js')).SAMPLE_W
 # Keeps side chats, as many as three, and takes messages. A run is on until the test ends it.
 BROKER = """(() => {
     const welcome = WELCOME_HERE, asked = [], chats = CHATS_HERE;
-    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null;
+    let socket, seq = 0, opened = 0, list = 'read', clock = 1790000000000, model = null, choice = null, isSilent = false;
     const say = frame => socket?.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) }));
     const tell = body => say({ type: 'event', seq: ++seq, ts: new Date(clock + seq * 1000).toISOString(), body });
     const chat = (chat_id, message_id, author, text, more = {}) => tell({ kind: 'chat_message', chat_id, message_id, author, text, ...more });
@@ -56,6 +56,8 @@ BROKER = """(() => {
                     asked.push([action.op.op, action.op.chat_id ?? '', action.op.title ?? '']);
                 return { result: 'chats', outcome: manage(action.op) };
             case 'send_message': {
+                if (isSilent)
+                    return null;
                 const id = `msg-${asked.push(['send', action.chat_id, action.text])}`;
                 chat(action.chat_id, id, 'user', action.text);
                 return { result: 'message_accepted', message_id: id };
@@ -84,6 +86,8 @@ BROKER = """(() => {
             say({ type: 'action_result', request_id: choice.id, result: isTaken ? { result: 'model', model } : { result: 'refused', reason: 'unavailable' } });
         },
         choosing: () => choice !== null,
+        // It answers no message from here on: whether one arrived isn't known.
+        silent: () => { isSilent = true; },
         // Hours go by at Hatchling.
         later: hours => { clock += hours * 3600000; },
         // What another device did.
@@ -612,6 +616,37 @@ class SideChatTests(unittest.TestCase):
         expect(waits).to_have_text('What you sent in “Taxes” waits its turn. The model in use then answers it.')
         self.broker("broker.status('idle', 'local'); broker.status('working', 'chat-taxes');")
         expect(waits).to_have_count(0)
+
+    def test_one_deleted_as_another_is_pressed_gives_back_what_was_written_and_what_may_have_arrived(self):
+        self.open(TAXES, GARDEN)
+        self.go('Taxes')
+        self.broker("broker.silent();")
+        self.send('Pay the bill')
+        self.send('Then the rent')
+        self.box.fill('And then')
+        self.manage('Taxes', 'Delete chat')
+        expect(self.dialog).to_contain_text('on all your devices, and the message you haven’t sent yet, and what you sent that may not have arrived.')
+        self.page.keyboard.press('Escape')
+        expect(self.dialog).to_have_count(0)
+        at = self.names.filter(has_text='Garden').bounding_box()
+        self.page.mouse.move(at['x'] + at['width'] / 2, at['y'] + at['height'] / 2)
+        self.page.mouse.down()
+        self.page.evaluate("""async () => {
+            window.__broker.elsewhere(chats => chats.splice(0, 1));
+            for (let turn = 0; turn < 20; turn++)
+                await new Promise(resolve => setTimeout(resolve));
+        }""")
+        # Nothing moves under the press: the chat is gone, and still on the page.
+        expect(self.names).to_have_count(2)
+        self.page.mouse.up()
+        expect(self.dialog).to_contain_text('What you hadn’t sent in it is only here now, and so is what may have arrived: Hatchling hadn’t said.')
+        expect(self.dialog.get_by_role('textbox', name='What you hadn’t sent')).to_have_value('Then the rent\n\nAnd then')
+        expect(self.dialog.get_by_role('textbox', name='What may have arrived')).to_have_value('Pay the bill')
+        self.assertTrue(self.page.url.endswith('#chat/chat-garden'))
+        self.settle()
+        self.dialog.get_by_role('button', name='Discard').click()
+        expect(self.dialog).to_have_count(0)
+        expect(self.box).to_have_value('')
 
     def test_a_list_that_cannot_be_read_gives_up_no_chat(self):
         self.open(TAXES, first="window.__broker.list('unreadable');")

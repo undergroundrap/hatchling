@@ -145,6 +145,12 @@ export class ChatDelivery {
     }
     receipt(messageId: string): boolean { return this.items.some(item => item.phase === 'accepted' && item.messageId === messageId); }
     count(chatId: string): number { return this.entries(chatId).filter(item => item.phase !== 'accepted').length; }
+    /** The messages of the chat not known to have arrived: those that weren't sent, and those that may have arrived all the same, on their way or not confirmed. */
+    left(chatId: string): Readonly<Record<'unsent' | 'unsure', readonly Readonly<OutboxItem>[]>> {
+        const isUnsure = (item: Readonly<OutboxItem>): boolean => item.phase === 'sending' || item.phase === 'unconfirmed';
+        const left = this.entries(chatId).filter(item => item.phase !== 'accepted');
+        return { unsent: left.filter(item => !isUnsure(item)), unsure: left.filter(isUnsure) };
+    }
     attention(chatId: string): boolean { return this.entries(chatId).some(item => ['failed', 'unconfirmed'].includes(item.phase)); }
     blockedReason(chatId: string): string {
         const chat = this.adapter.getSnapshot().chats.find(item => item.id === chatId);

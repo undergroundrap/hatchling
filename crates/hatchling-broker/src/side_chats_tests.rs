@@ -453,6 +453,55 @@ fn a_list_that_cant_be_read_removes_nothing() {
     }
 }
 
+/// The broker's log says that the side chats can't be read, at a start and at
+/// each thing asked of a list that stopped reading since, and nothing of what's
+/// in it (WO-078): no title, and no chat's id. Lists that aren't one, that name
+/// a chat twice, or something else than a chat, and one that isn't sealed.
+#[test]
+fn a_list_that_cant_be_read_is_logged_without_whats_in_it() {
+    let (config, _scratch, key) = kept("side-unread-log");
+    let main = ConversationStore::of(&config, &key).unwrap();
+    let chats = SideChats::at_start(&config, &key, &hub());
+    let id = chats.open("Private title").unwrap().id;
+    let line = |id: &str| format!(r#"{{"id":"{id}","title":"Private title","opened_at":1}}"#);
+    let once = format!(r#"{{"chats":[{}]}}"#, line(&id));
+    let lists = [
+        Some(String::from(r#""Private title""#)),
+        Some(once.replace("opened_at", &id)),
+        Some(format!(r#"{{"chats":[{},{}]}}"#, line(&id), line(&id))),
+        Some(format!(r#"{{"chats":[{}]}}"#, line("../index"))),
+        None,
+    ];
+    for list in lists {
+        if let Some(list) = &list {
+            let vault = main.install().unwrap();
+            ConversationStore::write(&vault, LIST, list.as_bytes().to_vec()).unwrap();
+        } else {
+            let bare = format!("{id} Private title");
+            std::fs::write(config.scheduler.conversation.join(LIST), bare).unwrap();
+        }
+        let logged = crate::test_log::captured(|| {
+            let again = SideChats::at_start(&config, &key, &hub());
+            assert!(again.is_unread());
+            // As one that read as the broker started.
+            assert_eq!(chats.list(), Err(Refused::Unreadable));
+            assert_eq!(chats.rename(&id, "x"), Err(Refused::Unreadable));
+        });
+        for said in [
+            "the side chats can't be read: none is shown, and none is removed",
+            "the list of side chats can't be read",
+            "the list of side chats can't be read: nothing in it is changed",
+        ] {
+            let mut lines = logged.lines();
+            let told = lines.any(|line| line.contains("ERROR") && line.contains(said));
+            assert!(told, "{said:?} isn't in: {logged}");
+        }
+        for kept in ["Private", &id, "../"] {
+            assert!(!logged.contains(kept), "{kept:?} is in: {logged}");
+        }
+    }
+}
+
 /// At a start, what was kept of each side chat is shown in it, and in no
 /// other (WO-078): what was said, and what wasn't answered.
 #[test]

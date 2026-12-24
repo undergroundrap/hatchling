@@ -138,7 +138,7 @@ export interface AppContext {
     stayInChat(look: string): void;
     /** The owner says something in the chat in sight: it goes on at its end, whatever held it. */
     endOfChat(): void;
-    /** The chat `chatId` was deleted: what was written in it, and not sent, goes too. */
+    /** The chat `chatId` was deleted: what was written in it, and not sent, goes too. Nothing else has it go. */
     forgetChat(chatId: string): void;
     /** Which part of each chat is drawn. */
     readonly chatParts: ChatParts;

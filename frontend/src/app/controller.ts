@@ -31,7 +31,7 @@ import type { BlockedSitesPort } from '../session/blocked-sites.js';
 import type { RunsPort } from '../session/runs.js';
 import type { HappeningsPort } from '../session/happenings.js';
 import type { MemoryDetailsPort } from '../session/memory.js';
-import { ChatDelivery } from '../features/chat/delivery.js';
+import { boxed, ChatDelivery } from '../features/chat/delivery.js';
 import type { ChatSessionPort } from '../session/chat-session.js';
 import { ChatParts } from './chat-part.js';
 import { ChatPlaces } from './chat-place.js';
@@ -39,6 +39,7 @@ import { chatBox } from './chat-words.js';
 import { ComposerDrafts } from '../features/chat/drafts.js';
 import { resolveChatId } from '../features/chat/chat-header.js';
 import { chatName, deletedElsewhere, holdsUnsent } from '../features/chat/side-chats.js';
+import type { LeftWords } from '../features/chat/side-chats.js';
 import { setChatNavigationOpen } from '../features/chat/chat-navigation.js';
 import { animateChatNavigation } from '../features/chat/navigation-motion.js';
 import { openBrowserSession } from '../features/browser/session.js';
@@ -448,8 +449,8 @@ export class App implements AppContext {
         // What's typed next isn't meant for the chat that's there now.
         if (gone.some(chat => chat.wasOpen) && document.activeElement?.id === 'message-input')
             document.getElementById('main')?.focus({ preventScroll: true });
-        for (const { title, unsent, isOwn } of gone)
-            deletedElsewhere(this, title, unsent, isOwn);
+        for (const { title, left, isOwn } of gone)
+            deletedElsewhere(this, title, left, isOwn);
     };
     /** The chat that was last on the page. */
     private shownChat = '';
@@ -457,31 +458,39 @@ export class App implements AppContext {
     private mayBeThere(chatId: string): boolean {
         return this.state.chats.some(chat => chat.id === chatId) || this.sideChats?.mayHave(chatId) === true;
     }
-    /** Lets go of the chats that aren't there any more, the open one for the main chat, and gives what the owner hadn't sent in each. */
+    /** Lets go of the chats that aren't there any more, the open one for the main chat, and gives what the owner had left in each. */
     private letGo(): readonly {
         readonly title: string;
-        readonly unsent: string;
+        readonly left: LeftWords;
         readonly wasOpen: boolean;
         readonly isOwn: boolean;
     }[] {
+        // The demo doesn't say which went: the one open there takes what was written in it along.
+        if (this.sideChats === undefined && !this.mayBeThere(this.ui.chatId))
+            this.forgetChat(this.ui.chatId);
         return (this.sideChats?.gone() ?? []).map(({ id, title, isOwn }) => {
             const wasOpen = this.ui.chatId === id;
-            const sent = this.delivery.entries(id).flatMap(item => item.phase !== 'accepted' && item.command.type === 'chat.send' ? [item.command.text] : []);
-            const unsent = [...sent, wasOpen ? this.ui.draft : this.drafts.read(id).text].filter(text => text.trim() !== '').join('\n\n');
+            const draft = wasOpen ? this.ui.draft : this.drafts.read(id).text;
+            const { unsent, unsure } = this.delivery.left(id);
+            const left = { unsent: [boxed(unsent).text, draft].filter(text => text.trim() !== '').join('\n\n'), unsure: boxed(unsure).text };
             this.forgetChat(id);
             if (wasOpen) {
                 this.selectChat('main');
                 if (this.ui.route === 'chat')
                     writeRouteHash('#chat/main', true);
             }
-            return { title, unsent, wasOpen, isOwn };
+            return { title, left, wasOpen, isOwn };
         });
     }
-    forgetChat = (chatId: string): void => {
+    forgetChat(chatId: string): void {
         this.delivery.drop(chatId);
         this.drafts.save(chatId, '', []);
+        if (chatId === this.ui.chatId) {
+            this.ui.draft = '';
+            this.ui.attachmentNames = [];
+        }
         this.ui.recentChatIds = this.ui.recentChatIds.filter(id => id !== chatId);
-    };
+    }
     navigate = (route: Route, detail?: string): void => {
         const previousRoute = this.ui.route;
         const previousChat = this.ui.chatId;
@@ -579,11 +588,11 @@ export class App implements AppContext {
         if (input)
             writeOn(input);
     };
-    saveComposer = (): void => {
-        const exists = this.mayBeThere(this.ui.chatId);
-        this.drafts.save(this.ui.chatId, exists ? this.ui.draft : '', exists ? this.ui.attachmentNames : []);
-        this.delivery.saveDraft(this.ui.chatId, exists ? this.ui.draft : '', exists ? this.ui.attachmentNames : []);
-    };
+    /** Whatever became of the chat: one that was deleted may not be let go of yet, and its words are the owner's till then (`letGo`). */
+    saveComposer(): void {
+        this.drafts.save(this.ui.chatId, this.ui.draft, this.ui.attachmentNames);
+        this.delivery.saveDraft(this.ui.chatId, this.ui.draft, this.ui.attachmentNames);
+    }
     completeQueuedDraft = (chatId: string, text: string, attachments: readonly string[]): void => {
         this.saveComposer();
         const draft = this.drafts.read(chatId);

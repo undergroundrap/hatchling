@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hatchling_channel::{ChannelId, Message, OutputGate, SenderId};
+use hatchling_core::conversation::Conversation;
 use hatchling_core::ui::{
     ActionRefusal, ApiOutcome, ChatAuthor, ConfirmationRequest, Decision, UiAction, UiActionResult,
 };
@@ -18,6 +19,8 @@ use crate::approval_board::board;
 use crate::approvals::State;
 use crate::conversation_store::ConversationStore;
 use crate::conversation_store::tests::{kept, running};
+use crate::held_check::HeldHit;
+use crate::run_launcher::Stoppable;
 use crate::schedule_ops::{SealedScheduleStore, held_grants};
 use crate::skills::Skills;
 use crate::trace_store::tests::{Stuck, names, recorded, spoil_the_index};
@@ -1496,6 +1499,103 @@ fn a_new_conversation_forgets_the_traces_of_its_own_chat() {
         let done = ops.handle(&owner, &begin, &mut Replies::default());
         assert_eq!(done.1, ApiOutcome::Served);
         assert!(!is_traced(world.config));
+    });
+}
+
+/// *Stop* and *Keep going* in a side chat are for that chat alone (WO-078): in
+/// the main chat and in another, the run goes on, what waits still waits, the
+/// conversation and the traces are as they were, and what may be gone on with
+/// there still may.
+#[test]
+fn stopping_and_going_on_in_a_side_chat_leave_the_others_be() {
+    world_set("ops-stop", tracing, |world| {
+        let (one, two) = (world.open("One"), world.open("Two"));
+        let hub_of = |id: &str| world.sides.get(id).unwrap().hub;
+        let hubs = [hub_of(&one), world.hub.clone(), hub_of(&two)];
+        let cells = [
+            "run-000000000000000007842001",
+            "run-000000000000000007842002",
+            "run-000000000000000007842003",
+        ];
+        let hits: [HeldHit; 3] = std::array::from_fn(|_| HeldHit::default());
+        let _runs: Vec<Stoppable> = std::iter::zip(cells, &hits)
+            .map(|(cell, hit)| Stoppable::new(cell, hit))
+            .collect();
+        for (cell, hub) in std::iter::zip(cells, &hubs) {
+            crate::follow_ups::began(cell, hub, 0);
+        }
+        let kept = Conversation {
+            earlier: vec![String::from("Before.")],
+            exchanges: Vec::new(),
+        };
+        for (id, side) in [(&*one, Some(&one)), (LOCAL_CHAT, None), (&*two, Some(&two))] {
+            let store = ConversationStore::of(world.config, world.key).unwrap();
+            let store = store.in_chat(side.cloned());
+            assert!(store.keep_if(|| true, &kept, None, None, None).unwrap());
+            world.sends(id, "It waits.");
+        }
+        traced(world.config, world.key, &two);
+        let traces = TraceStore::of(world.config, world.key).unwrap();
+        let [_, main, other] = &hubs;
+        let others = || {
+            let dir = std::fs::read_dir(&world.config.scheduler.conversation).unwrap();
+            let files: BTreeMap<_, _> = dir
+                .map(|file| file.unwrap())
+                .filter(|file| !file.file_name().to_str().unwrap().contains(&one))
+                .map(|file| (file.file_name(), std::fs::read(file.path()).unwrap()))
+                .collect();
+            let open = [main.conversation(), other.conversation()];
+            let waiting = [main.waiting(), other.waiting()];
+            (files, names(&traces), open, waiting)
+        };
+        let before = others();
+        assert_eq!(before.3, [["It waits."], ["It waits."]]);
+        let stop = UiAction::StopRun {
+            chat_id: one.clone(),
+        };
+        let [mine, of_main, of_other] = &hits;
+        let stopped = UiActionResult::RunStopped {
+            chat_id: one.clone(),
+        };
+        assert_eq!(world.does(&stop), stopped);
+        assert!(mine.stopped(), "the run of the chat it's pressed in stops");
+        let [cell, elsewhere @ ..] = cells;
+        let _ = crate::follow_ups::ended(cell);
+        let nothing = UiActionResult::NothingToStop {
+            chat_id: one.clone(),
+        };
+        assert_eq!(world.does(&stop), nothing);
+        assert!(!of_main.over() && !of_other.over(), "the others' go on");
+        assert_eq!(others(), before);
+        for hub in &hubs {
+            hub.may_keep_going(0, true);
+        }
+        let go_on = UiAction::KeepGoing {
+            chat_id: one.clone(),
+        };
+        let sent = world.does(&go_on);
+        assert!(
+            matches!(sent, UiActionResult::MessageAccepted { .. }),
+            "{sent:?}"
+        );
+        let going = String::from(crate::chat_run::KEEP_GOING_TEXT);
+        let waiting = hubs.each_ref().map(LocalHub::waiting);
+        let [here, ..] = &waiting;
+        assert_eq!(*here, ["It waits.", &*going]);
+        assert_eq!(others(), before);
+        let may = hubs.each_ref().map(LocalHub::keeps_going);
+        assert_eq!(may, [false, true, true]);
+        let mut said = world.said();
+        said.retain(|(_, _, text)| *text == going);
+        assert_eq!(said, [(one.clone(), ChatAuthor::User, going)]);
+        let no_more = UiActionResult::NothingToContinue {
+            chat_id: one.clone(),
+        };
+        assert_eq!(world.does(&go_on), no_more);
+        assert!(!of_main.over() && !of_other.over(), "the others' go on");
+        for cell in elsewhere {
+            let _ = crate::follow_ups::ended(cell);
+        }
     });
 }
 

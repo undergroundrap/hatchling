@@ -122,9 +122,11 @@ export function offersSideChats(ctx: Chats): {
         return { isShown: true, canOpen: true };
     return { isShown: list.kind !== 'none' || list.why !== '', canOpen: list.kind !== 'none' };
 }
-/** What deleting a side chat does, and what it leaves. */
-export function deletedWords(unsent: number, hasDraft: boolean): HTMLElement {
-    const own = unsent > 0 ? `, and ${unsent === 1 ? 'the message' : `the ${unsent} messages`} you haven’t sent yet` : hasDraft ? ', and what you’ve written and not sent' : '';
+/** What deleting a side chat does, and what it leaves: `left`, the messages not known to have arrived. */
+export function deletedWords(left: ReturnType<AppContext['delivery']['left']>, hasDraft: boolean): HTMLElement {
+    const many = left.unsent.length;
+    const unsent = many > 0 ? [`${many === 1 ? 'the message' : `the ${many} messages`} you haven’t sent yet`] : hasDraft ? ['what you’ve written and not sent'] : [];
+    const own = [...unsent, ...(left.unsure.length > 0 ? ['what you sent that may not have arrived'] : [])].map(words => `, and ${words}`).join('');
     return h('div', { class: 'delete-chat-words' }, h('p', {}, h('strong', {}, 'What goes: '), `everything said in it, on all your devices${own}. If Hatchling is working in it, that stops, and what it asked you there is withdrawn.`), h('p', {}, h('strong', {}, 'What stays: '), 'what you approved in it, what Hatchling remembers, the schedules you asked for, and files Hatchling made. A backup made before still has the chat.'));
 }
 /** The page of a chat the app can't show yet: its list is still to come, or couldn't be read. What was being written in it is kept. */
@@ -147,30 +149,46 @@ const unsentIn = new WeakMap<object, Set<HTMLElement>>();
 export function holdsUnsent(ctx: object): boolean {
     return (unsentIn.get(ctx)?.size ?? 0) > 0;
 }
-/** Tells the owner that a chat was deleted, on another device or (`isOwn`) as they asked here with no answer heard, with what they hadn't sent in it, to copy: it's nowhere else, so it stays until it's copied or they discard it. */
-export function deletedElsewhere(ctx: Pick<AppContext, 'dialogs' | 'toast'>, title: string, unsent: string, isOwn: boolean): void {
-    if (unsent.trim() === '') {
+/** What the owner had left in a chat that was deleted: what they hadn't sent, and what may have arrived, as Hatchling hadn't said. */
+export type LeftWords = Readonly<Record<'unsent' | 'unsure', string>>;
+/** Tells the owner that a chat was deleted, on another device or (`isOwn`) as they asked here with no answer heard, with what they had left in it, to copy: it's nowhere else, so it stays until it's copied or they discard it. */
+export function deletedElsewhere(ctx: Pick<AppContext, 'dialogs' | 'toast'>, title: string, left: LeftWords, isOwn: boolean): void {
+    const each = ([['What you hadn’t sent', left.unsent], ['What may have arrived', left.unsure]] as const).filter(([, words]) => words.trim() !== '');
+    if (each.length === 0) {
         ctx.toast(`“${title}” was deleted${isOwn ? '' : ' on another device'}.`);
         return;
     }
     // The keyboard goes here, where the owner may have been typing: nothing they press on changes it, or closes this.
-    const box = h('textarea', { rows: 6, readonly: true, autofocus: true, 'aria-label': 'What you hadn’t sent' });
-    box.value = unsent;
+    const boxes = each.map(([label, words], at) => {
+        const box = h('textarea', { rows: each.length === 1 ? 6 : 3, readonly: true, autofocus: at === 0, 'aria-label': label });
+        box.value = words;
+        return box;
+    });
     const held = unsentIn.get(ctx) ?? new Set();
-    unsentIn.set(ctx, held.add(box));
+    unsentIn.set(ctx, held);
+    for (const box of boxes)
+        held.add(box);
     const copy = button('Copy', () => {
-        box.select();
-        void navigator.clipboard.writeText(unsent).then(() => { release(); ctx.toast('Copied'); }, () => ctx.toast('Select the text and copy it.', true));
+        boxes[0]?.select();
+        void navigator.clipboard.writeText(each.map(([, words]) => words).join('\n\n')).then(() => { release(boxes); ctx.toast('Copied'); }, () => ctx.toast('Select the text and copy it.', true));
     }, { icon: 'copy', variant: 'primary' });
-    const actions = h('div', { class: 'dialog-actions' }, button('Discard', () => { release(); ref.close(); }, { variant: 'ghost' }), copy);
+    const actions = h('div', { class: 'dialog-actions' }, button('Discard', () => { release(boxes); ref.close(); }, { variant: 'ghost' }), copy);
     // It comes by itself, under whatever the owner was about to press.
     onlyWhenMeant(actions, `deleted-${title}`);
-    const ref = ctx.dialogs.open(`“${title}” was deleted`, h('div', { class: 'stack' }, h('p', {}, `It was deleted${isOwn ? ', as you asked' : ' on another device'}. What you hadn’t sent in it is only here now. Copy it if you want to keep it.`), box, actions));
+    const said = each.length === 2 ? 'What you hadn’t sent in it is only here now, and so is what may have arrived: Hatchling hadn’t said.' : left.unsure.trim() === '' ? 'What you hadn’t sent in it is only here now.' : 'What you sent last may have arrived: Hatchling hadn’t said. It’s only here now.';
+    const shown = boxes.length === 1 ? boxes : boxes.map((box, at) => h('label', { class: 'form-field' }, h('span', {}, each[at]?.[0]), box));
+    const ref = ctx.dialogs.open(`“${title}” was deleted`, h('div', { class: 'stack' }, h('p', {}, `It was deleted${isOwn ? ', as you asked' : ' on another device'}. ${said} Copy it if you want to keep it.`), ...shown, actions));
     ref.hold(true);
-    const release = (): void => { ref.hold(false); held.delete(box); };
-    box.addEventListener('copy', () => {
-        // Copied by the owner's own keys: a part of it isn't it.
-        if (box.selectionStart === 0 && box.selectionEnd === box.value.length)
-            release();
-    });
+    const release = (which: readonly HTMLElement[]): void => {
+        for (const box of which)
+            held.delete(box);
+        if (!boxes.some(box => held.has(box)))
+            ref.hold(false);
+    };
+    for (const box of boxes)
+        box.addEventListener('copy', () => {
+            // Copied by the owner's own keys: a part of it isn't it.
+            if (box.selectionStart === 0 && box.selectionEnd === box.value.length)
+                release([box]);
+        });
 }

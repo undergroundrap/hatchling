@@ -207,7 +207,7 @@ function askToDelete(ctx: AppContext, { id, title }: {
             // The page may have gone on to the main chat already, as the list no longer has this one.
             (document.querySelector<HTMLElement>('.main-chat-link') ?? document.getElementById('main'))?.focus({ preventScroll: true });
         });
-    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.count(id), hasDraft) });
+    }, { label: 'Delete chat', danger: true, detail: deletedWords(ctx.delivery.left(id), hasDraft) });
 }
 function chatForm(ctx: AppContext, id?: string): void {
     const chat = ctx.state.chats.find((item) => item.id === id);
