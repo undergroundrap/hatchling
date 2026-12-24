@@ -195,14 +195,21 @@ fn the_memory_pages_forget_reaches_them() {
         id: format!("user/{id}"),
     };
     let forgot = || crate::memory_loop_report::handle(&owner.config, &owner.key, &op);
-    let expected = KeptResult::Forgotten {
+    let KeptResult::Forgotten {
         messages: 1,
         alike: 1,
         unread: false,
+        stayed,
+    } = forgot()
+    else {
+        unreachable!("it wasn't forgotten");
     };
-    assert_eq!(forgot(), expected);
-    assert_eq!(owner.kept().len(), 1);
-    assert_eq!(forgot(), KeptResult::NotFound);
+    let [stays] = stayed.as_slice() else {
+        unreachable!("{} are shown", stayed.len());
+    };
+    assert!(stays.id == "said/1" && stays.text.starts_with("Is the garage"));
+    assert!(owner.has_kept(&["Is the garage by parking spot B14 wet?"]));
+    assert!(forgot() == KeptResult::NotFound, "it differs");
     assert_eq!(owner.kept().len(), 1);
 }
 
@@ -249,14 +256,13 @@ fn a_tidy_takes_no_message() {
 }
 
 /// Taken out of the memory document, a memory is forgotten too, and the
-/// messages that say it go: the owner is told, since the save's answer
-/// doesn't say it.
+/// messages that say it go: the save's answer says so, as a forget's does.
 #[test]
 fn taking_a_memory_out_of_the_document_takes_its_messages() {
     let owner = Owner::new("mf-document");
     remembers(&owner, PARKING);
     owner.sends("a", SAID);
-    owner.sends("b", "The dentist is on Friday.");
+    owner.sends("b", "Is the garage by parking spot B14 wet?");
     let page = |op: &KeptOp| crate::memory_loop_report::handle(&owner.config, &owner.key, op);
     let KeptResult::Document { text, version } = page(&KeptOp::Document) else {
         unreachable!("there's a document");
@@ -273,11 +279,21 @@ fn taking_a_memory_out_of_the_document_takes_its_messages() {
             version: version.clone(),
             confirm,
         });
-        assert_eq!(matches!(saved, KeptResult::Saved { .. }), confirm);
+        let counts = if let KeptResult::Saved {
+            messages,
+            alike,
+            unread,
+            stayed,
+            ..
+        } = saved
+        {
+            Some((messages, alike, unread, stayed.len()))
+        } else {
+            None
+        };
+        assert_eq!(counts, confirm.then_some((1, 1, false, 1)));
     }
-    assert!(owner.has_kept(&["The dentist is on Friday."]));
-    let told = owner.told().pop().unwrap();
-    assert!(told.starts_with("You took something out of your memory. One message of yours went"));
+    assert!(owner.has_kept(&["Is the garage by parking spot B14 wet?"]));
 }
 
 /// An old message is never the owner's word now: one a search gave supports
@@ -421,6 +437,47 @@ fn a_messages_deletion_waits_as_a_memorys_does() {
             after.iter().all(|item| !item.change.contains("B14")),
             "{name}"
         );
+    }
+}
+
+/// The Review page's own store holds no word of a message it asks to
+/// delete, whatever the owner decides: once the message is gone, however,
+/// it's nowhere, and there's nothing left to decide.
+#[test]
+fn the_review_page_holds_no_copy_of_a_message() {
+    for reject in [false, true] {
+        let owner = Owner::new(if reject { "mf-copy-no" } else { "mf-copy" });
+        remembers(&owner, "The owner likes tea.");
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.sends("b", ASK);
+        crate::conversation_taint::unheld(&cell);
+        finds(&owner, &cell, "B14 level");
+        let asked = forgets(&owner, &cell, ASK, "said/0");
+        assert_eq!(asked, MemoryResult::Proposed);
+        // As its own store has it, before what it says is read.
+        let owners = owner.config.scheduler.owners();
+        let stored = || crate::review_queue::list(&owners, &owner.key).unwrap();
+        assert!(stored().iter().any(|item| item.change == A_MESSAGE));
+        let items = waiting(&owner);
+        assert!(items.iter().any(|item| item.change == SAID), "they see it");
+        if reject {
+            decides(&owner, items.first().unwrap(), false);
+        }
+        let op = hatchling_core::ui::SaidOp::Forget {
+            id: String::from("said/0"),
+        };
+        let gone = crate::said_ops::handle(&owner.config, &owner.key, &op);
+        assert!(
+            gone == hatchling_core::ui::SaidResult::Forgotten,
+            "it stays"
+        );
+        let shown = waiting(&owner);
+        let waits = |item: &ReviewItem| item.state == ReviewState::Waiting;
+        assert!(!shown.iter().any(waits), "nothing to decide");
+        for items in [stored(), shown] {
+            assert!(items.iter().all(|item| !item.change.contains("B14")));
+        }
     }
 }
 

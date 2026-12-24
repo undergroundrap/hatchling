@@ -1969,6 +1969,7 @@ impl KeptResult {
         messages: 0,
         alike: 0,
         unread: false,
+        stayed: Vec::new(),
     };
 }
 
@@ -2388,6 +2389,10 @@ const fn not_recorded() -> KeptFrom {
     KeptFrom::NotRecorded
 }
 
+/// The most messages an answer names that say much of what a forgotten
+/// memory said, and stay (WO-081): it counts them all.
+pub const MOST_STAYED: usize = 8;
+
 /// The result of a [`KeptOp`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2415,6 +2420,10 @@ pub enum KeptResult {
         /// Whether some couldn't be read, so one that says it may stay.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         unread: bool,
+        /// The newest of those that stay, for the owner to look at: at most
+        /// [`MOST_STAYED`], and as many as fit the answer.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stayed: Vec<SaidKept>,
     },
     /// It's confirmed as still so (v14).
     Confirmed,
@@ -2447,7 +2456,9 @@ pub enum KeptResult {
         /// The memories it forgets.
         forgotten: u32,
     },
-    /// The save is applied (v25).
+    /// The save is applied (v25), and what the owner had written in their
+    /// chats that says a memory it forgot went, as with
+    /// [`KeptResult::Forgotten`] (v50, WO-081).
     Saved {
         /// The new memories kept.
         kept: u32,
@@ -2459,6 +2470,18 @@ pub enum KeptResult {
         text: String,
         /// Its version now.
         version: String,
+        /// How many of the owner's messages went with what it forgot.
+        #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+        messages: u32,
+        /// How many others name the same things, and stay.
+        #[serde(default, skip_serializing_if = "crate::subagent::is_zero")]
+        alike: u32,
+        /// Whether some couldn't be read, so one that says it may stay.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unread: bool,
+        /// The newest of those that stay, within the same bounds.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stayed: Vec<SaidKept>,
     },
     /// The memories changed since the version saved from (v25): nothing
     /// is applied. The document as it is now.
@@ -6629,9 +6652,17 @@ mod tests {
                     messages: 2,
                     alike: 1,
                     unread: true,
+                    stayed: vec![SaidKept {
+                        id: s("said/7"),
+                        at: 12,
+                        chat_id: s("local"),
+                        pasted: false,
+                        cut: false,
+                        text: s("Hello."),
+                    }],
                 },
             },
-            &json!({"result": "memory", "outcome": {"result": "forgotten", "messages": 2, "alike": 1, "unread": true}}),
+            &json!({"result": "memory", "outcome": {"result": "forgotten", "messages": 2, "alike": 1, "unread": true, "stayed": [{"id": "said/7", "at": 12, "chat_id": "local", "text": "Hello."}]}}),
         );
     }
 
@@ -6977,8 +7008,33 @@ mod tests {
                     forgotten: 0,
                     text: s("# Memory\n"),
                     version: s("cd34"),
+                    messages: 0,
+                    alike: 0,
+                    unread: false,
+                    stayed: Vec::new(),
                 },
                 json!({"result": "saved", "kept": 1, "changed": 0, "forgotten": 0, "text": "# Memory\n", "version": "cd34"}),
+            ),
+            (
+                KeptResult::Saved {
+                    kept: 0,
+                    changed: 0,
+                    forgotten: 1,
+                    text: s("# Memory\n"),
+                    version: s("cd34"),
+                    messages: 2,
+                    alike: 9,
+                    unread: true,
+                    stayed: vec![SaidKept {
+                        id: s("said/7"),
+                        at: 12,
+                        chat_id: s("local"),
+                        pasted: true,
+                        cut: false,
+                        text: s("Hello."),
+                    }],
+                },
+                json!({"result": "saved", "kept": 0, "changed": 0, "forgotten": 1, "text": "# Memory\n", "version": "cd34", "messages": 2, "alike": 9, "unread": true, "stayed": [{"id": "said/7", "at": 12, "chat_id": "local", "pasted": true, "text": "Hello."}]}),
             ),
             (
                 KeptResult::ChangedSince {

@@ -75,6 +75,9 @@ pub enum NothingCame {
     RefusedTwice(Broke),
     /// It never handed anything back.
     Unfinished,
+    /// The owner deleted what they said in one of the exchanges it was
+    /// given, while it read them (WO-081): the rest is read again, without.
+    Deleted,
 }
 
 impl NothingCame {
@@ -99,6 +102,7 @@ impl std::fmt::Display for NothingCame {
                 write!(f, "its output was refused twice: it broke {broke}")
             }
             Self::Unfinished => f.write_str("it never handed anything back"),
+            Self::Deleted => f.write_str("the owner deleted some of what it was given"),
         }
     }
 }
@@ -378,6 +382,18 @@ impl MemoryRun<'_, '_> {
         // Strictest when a store can't be read: a keep waits, and each
         // keep's words are taken to hold a secret.
         let store = crate::conversation_store::ConversationStore::of(self.config, self.key);
+        let read: Vec<u64> = self
+            .unread
+            .iter()
+            .filter(|(_, read)| *read)
+            .map(|(at, _)| *at)
+            .collect();
+        if store
+            .as_ref()
+            .is_some_and(|store| !store.loop_still_has(&read).unwrap_or_default())
+        {
+            return Err(NothingCame::Deleted);
+        }
         // The skill descriptions held (WO-069): unreadable, every keep
         // waits, as from a conversation that read from outside.
         let described = store.as_ref().map_or_else(
@@ -530,7 +546,12 @@ impl background::Run for MemoryRun<'_, '_> {
                     if reason.the_windows() {
                         self.refused_for_window();
                     }
-                    Outcome::Failed
+                    // Not a failure: it runs again with what's left.
+                    if reason == NothingCame::Deleted {
+                        Outcome::Stopped
+                    } else {
+                        Outcome::Failed
+                    }
                 }
             },
         ))

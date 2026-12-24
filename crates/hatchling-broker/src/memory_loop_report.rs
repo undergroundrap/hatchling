@@ -52,6 +52,7 @@ fn forget(config: &Config, key: &dyn OpensStores, id: &str) -> KeptResult {
         messages: went.messages,
         alike: went.alike,
         unread: went.unread,
+        stayed: crate::said_ops::that_fit(&went.stayed, crate::memory_keep::PAGE_BYTES),
     }
 }
 

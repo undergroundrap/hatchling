@@ -707,6 +707,9 @@ fn said_notes(said: &hatchling_core::SaidFound) -> Vec<String> {
         SaidState::Unreadable => notes.push(String::from(
             "The owner's earlier messages couldn't be read, so this says nothing of what they wrote before. Tell them if it matters.",
         )),
+        SaidState::NoWords => notes.push(String::from(
+            "That search has no word to look for in the owner's earlier messages, so this says nothing of them: search again with a name, or a word of what it was about.",
+        )),
         SaidState::Searched => {}
     }
     if said.held_back > 0 {
@@ -722,7 +725,12 @@ fn said_notes(said: &hatchling_core::SaidFound) -> Vec<String> {
     }
     if said.spent {
         notes.push(String::from(
-            "More of the owner's earlier messages match, but you've been given as many as one run is. Ask them instead.",
+            "One run is given only so much of the owner's earlier messages, and you've had that, so more may match. Ask them instead.",
+        ));
+    }
+    if said.more {
+        notes.push(String::from(
+            "More of the owner's earlier messages match than one search gives: search again with other words of the one you need.",
         ));
     }
     if !said.own.is_empty() || !said.pasted.is_empty() {
@@ -760,7 +768,10 @@ fn searched(found: &hatchling_memory::Recalled, said: Option<&hatchling_core::Sa
     let messages = said.map(said_rendered).unwrap_or_default();
     let mut notes = said.map(said_notes).unwrap_or_default();
     if found.index.is_empty() {
-        let nothing = if messages.is_empty() {
+        let sure = said.is_none_or(|said| {
+            said.state == hatchling_core::SaidState::Searched && !said.spent && !said.unread
+        });
+        let nothing = if messages.is_empty() && sure {
             "Nothing kept matches."
         } else {
             "No memory matches."
@@ -5586,13 +5597,31 @@ pub(crate) mod tests {
                     spent: true,
                     ..SaidFound::default()
                 },
-                "as many as one run is",
+                "you've had that, so more may match",
+            ),
+            (
+                SaidFound {
+                    state: SaidState::NoWords,
+                    ..SaidFound::default()
+                },
+                "no word to look for in the owner's earlier messages",
+            ),
+            (
+                SaidFound {
+                    more: true,
+                    own: vec![said_hit("said/7", "The car was serviced in May.")],
+                    ..SaidFound::default()
+                },
+                "match than one search gives",
             ),
         ];
         for (said, tells) in cases {
+            let some = said.held_back > 0;
             let found = searched_with(said);
             let note = found.get("note").and_then(Value::as_str).unwrap();
             assert!(note.contains(tells), "{note}");
+            // Only what was gone through, all of it, had nothing.
+            assert!(some || !note.contains("Nothing kept matches."), "{note}");
         }
         assert_eq!(
             searched_with(SaidFound::default()).get("note"),

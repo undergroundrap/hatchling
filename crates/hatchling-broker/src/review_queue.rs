@@ -477,31 +477,6 @@ pub fn mark_stale(
     write_json(&vault, &entry(id), &item)
 }
 
-/// Lets go of the words of the decided item `id`: `change` stands where they
-/// were, and its detail goes. What the owner deleted for good (WO-081) isn't
-/// kept in the page's own history.
-///
-/// # Errors
-///
-/// When the store can't be opened, read or written.
-pub fn let_go_of_words(
-    scheduler: &SchedulerConfig,
-    key: &dyn OpensStores,
-    id: &str,
-    change: &str,
-) -> Result<(), Error> {
-    let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    let vault = vault(scheduler, key)?;
-    let Some(mut item) = read_json::<ReviewItem>(&vault, &entry(id))? else {
-        return Ok(());
-    };
-    if item.state == ReviewState::Waiting {
-        return Ok(());
-    }
-    change.clone_into(&mut item.change);
-    write_json(&vault, &entry(id), &item)
-}
-
 /// Whether the owner rejected forgetting the memory `id` while its words
 /// were `content` (#1144).
 ///
@@ -579,7 +554,7 @@ pub fn handle(config: &Config, key: &dyn OpensStores, op: &ReviewOp) -> ReviewRe
     let done = match op {
         ReviewOp::List => list(&config.scheduler, key).map(|items| ReviewResult::Listed {
             items: page(
-                items
+                crate::memory_forget::with_messages(config, key, items)
                     .into_iter()
                     .map(|item| shown(&config.scheduler, key, item))
                     .collect(),

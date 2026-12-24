@@ -48,6 +48,92 @@ fn a_passage_stays_in_its_paragraph() {
     assert_eq!(hits.first().unwrap().passage, 14..text.len());
 }
 
+/// A number, however short, and a word of two letters are looked for; a
+/// lone letter and the short words any message has aren't.
+#[test]
+fn short_words_and_numbers_are_found() {
+    let messages = [
+        own("The new TV is in the hall."),
+        own("Platform 7, coach 42."),
+        own("As we go, it is up to me."),
+    ];
+    for (query, at) in [("TV", 0), ("the tv", 0), ("42", 1), ("7", 1)] {
+        assert_eq!(places(&messages, query), [at], "{query}");
+    }
+    for query in ["x", "is it", "we go up", "a"] {
+        assert!(!askable(query), "{query}");
+        assert!(places(&messages, query).is_empty(), "{query}");
+    }
+    assert!(askable("TV") && askable("is it 7?"));
+}
+
+/// Of a script written without spaces, two characters side by side are
+/// found wherever they stand in a sentence, and its sentences end without
+/// a space too.
+#[test]
+fn a_script_without_spaces_is_matched_by_pairs() {
+    let chinese = "\u{6211}\u{59b9}\u{59b9}\u{661f}\u{671f}\u{4e00}\u{7ec3}\u{4f53}\u{64cd}\u{3002}\
+                   \u{8f66}\u{5728}\u{8f66}\u{5e93}\u{3002}";
+    let japanese = "TV\u{306f}\u{5c45}\u{9593}\u{306b}\u{3042}\u{308b}";
+    let messages = [own(chinese), own("Ines swims."), own(japanese)];
+    let hits = find(&messages, "\u{4f53}\u{64cd}");
+    let [hit] = hits.as_slice() else {
+        unreachable!("{} were found", hits.len());
+    };
+    assert_eq!(hit.at, 0);
+    assert_eq!(places(&messages, "\u{5c45}\u{9593}"), [2]);
+    assert_eq!(places(&messages, "tv"), [2], "beside them");
+    assert_eq!(
+        places(&messages, "\u{64cd}\u{4f53}"),
+        [0_usize; 0],
+        "in order"
+    );
+    assert!(!askable("\u{8f66}"), "a lone one");
+    assert_eq!(sentences(chinese).len(), 2);
+    let end = |c: char| sentences(&format!("a{c}b")).len();
+    for (mark, many) in [
+        ('\u{3002}', 2),
+        ('\u{ff01}', 2),
+        ('\u{ff1f}', 2),
+        ('\u{ff61}', 2),
+        ('\u{3001}', 1),
+        ('.', 1),
+    ] {
+        assert_eq!(end(mark), many, "{mark}");
+    }
+}
+
+/// A passage is two neighbouring sentences of a paragraph, or its only one.
+#[test]
+fn passages_are_two_sentences_or_a_paragraphs_only_one() {
+    let read = passages("One. Two. Three.\n\nFour.\n\nFive. Six.");
+    assert_eq!(read, ["One. Two.", "Two. Three.", "Four.", "Five. Six."]);
+}
+
+/// The newer comes right behind the one it's newer than, and that one says
+/// which it is, also when both were found by rank.
+#[test]
+fn a_newer_one_stands_right_behind_its_older() {
+    let mut messages = vec![own("Ines trains gymnastics Mondays.")];
+    messages.extend([own("Gymnastics Mondays, says the trains board.")].repeat(8));
+    messages.push(own(
+        "Ines, by the way, has quit it for good and now prefers to swim with her cousin.",
+    ));
+    let hits = find(&messages, "Ines trains gymnastics Mondays");
+    let [first, second, ..] = hits.as_slice() else {
+        unreachable!("{} were found", hits.len());
+    };
+    assert_eq!((first.at, first.newer), (0, Some(9)));
+    assert_eq!((second.at, second.newer), (9, None));
+    let both = [
+        own("Ines has gymnastics."),
+        own("Ines has given gymnastics up."),
+    ];
+    let hits = find(&both, "Ines gymnastics");
+    let pairs: Vec<_> = hits.iter().map(|hit| (hit.at, hit.newer)).collect();
+    assert_eq!(pairs, [(0, Some(1)), (1, None)]);
+}
+
 /// Endings and case don't count, common and short words find nothing, and
 /// letters of other languages are letters.
 #[test]
@@ -71,12 +157,12 @@ fn words_are_compared_without_ending_case_or_language() {
 fn ascii_is_read_as_any_text_is() {
     let read = |text: &str| {
         let mut words = Vec::new();
-        Reader::new().words(text, |word| words.push(word));
+        Reader::new().words(text, |word, at, long| words.push((word, at, long)));
         words
     };
     let text = "Invoices, 40 euros;  the PLUMBERS' van (AB12)\tcame.x on 2026-12-24";
     let ascii = read(text);
-    assert_eq!(ascii.len(), 7);
+    assert_eq!(ascii.len(), 10);
     // With a letter that isn't, read a character at a time.
     let mut other = read(&format!("{text} \u{e9}"));
     assert_eq!(other, ascii);
@@ -90,6 +176,17 @@ fn ascii_is_read_as_any_text_is() {
         assert_eq!(shift(&accent.range), plain.range);
         assert_eq!(accent.paragraph, plain.paragraph);
     }
+}
+
+/// A time and a date beside a word don't make its passage say less of it,
+/// as other words do.
+#[test]
+fn a_time_or_a_date_doesnt_push_a_passage_down() {
+    let messages = [
+        own("The plumber comes on 24.12 at 9 or at 17:30, TV on or not."),
+        own("The plumber comes tomorrow morning."),
+    ];
+    assert_eq!(places(&messages, "plumber"), [0, 1]);
 }
 
 /// A rare word weighs more than one in many passages.

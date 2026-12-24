@@ -475,6 +475,9 @@ pub struct Chat<R, K = ()> {
     /// The run started for the last message taken, if its note couldn't
     /// be kept: the message still waits, so a stop shows it (#1193).
     unnoted: Option<String>,
+    /// The conversation a run last began in: what's held there since may be
+    /// what that run was given (WO-081).
+    begun_in: Option<u64>,
     /// Where the last run to answer the owner did so with steps to
     /// spare, until it is taken ([`Chat::take_answered`]).
     answered: Option<Answered>,
@@ -574,6 +577,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             usage: None,
             waiting: None,
             unnoted: None,
+            begun_in: None,
             answered: None,
             offer: None,
             carried: Vec::new(),
@@ -1146,19 +1150,31 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// The run in `cell` answers `text`, the owner's, sent in `sent_in`: its
     /// further messages wait where that did, and it holds what's held in the
     /// conversation as not the owner's own words ([`crate::said::hold`]).
-    /// Whether `text` isn't, or not all of it: [`crate::said::others_sent`]
-    /// says so, or it's the `first` where some were held before anything was
-    /// said.
-    fn begun_for(&self, cell: &str, sent_in: u64, text: &str, first: bool) -> bool {
+    fn begun_for(&self, cell: &str, sent_in: u64) {
+        let Some(hub) = &self.waiting else {
+            return;
+        };
+        crate::follow_ups::began(cell, hub, sent_in);
+        for words in hub.held_words(sent_in) {
+            crate::conversation_taint::held(cell, &words);
+        }
+    }
+
+    /// Whether `text`, the owner's, sent in `sent_in`, may not be their own
+    /// words, or not all of it: [`crate::said::others_sent`] says so, or
+    /// it's the first of a conversation that some were held in before
+    /// anything was said (`alone`: nothing said before it is given with it).
+    ///
+    /// Once a run has begun there, what's held may be what that run was
+    /// given: it says nothing of a message the owner sends after, whether
+    /// the run answered or not.
+    fn others_in(&self, sent_in: u64, text: &str, alone: bool) -> bool {
         let Some(hub) = &self.waiting else {
             return false;
         };
-        crate::follow_ups::began(cell, hub, sent_in);
-        let held = hub.held_words(sent_in);
-        for words in &held {
-            crate::conversation_taint::held(cell, words);
-        }
-        crate::said::others_sent(hub, sent_in, text) || (first && !held.is_empty())
+        let first = alone && self.begun_in != Some(sent_in);
+        crate::said::others_sent(hub, sent_in, text)
+            || (first && !hub.held_words(sent_in).is_empty())
     }
 
     /// Starts a run for the owner's `message`, sent in `sent_in`, given
@@ -1226,8 +1242,10 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                 .map(|spawner| -> &dyn crate::skill_room::RoomSkills { spawner }),
             crate::skills::live(),
         );
+        let others = self.others_in(sent_in, &message.text, said.len() == 1);
         match launcher.launch(request) {
             Ok(run) => {
+                self.begun_in = Some(sent_in);
                 // Files sent in taint the conversation they're given in
                 // (WO-057): the run reads them in its own computer. One it
                 // isn't told of doesn't (#612): a run that finds it is
@@ -1247,7 +1265,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
                     }
                 }
                 if let Some(cell) = run.cell_id() {
-                    let others = self.begun_for(&cell, sent_in, &message.text, said.len() == 1);
+                    self.begun_for(&cell, sent_in);
                     self.keeps.said(
                         sent_in,
                         &crate::said::Sent {
@@ -1270,6 +1288,17 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             Err(reason) => {
                 tracing::warn!(reason = ?reason, "a chat run could not start");
                 notes.give_back(given);
+                // The owner said it all the same (WO-081).
+                self.keeps.said(
+                    sent_in,
+                    &crate::said::Sent {
+                        cell: "",
+                        text: &message.text,
+                        to: None,
+                        at: now.as_second(),
+                        others,
+                    },
+                );
                 answer_with(delivery, CHAT_FAILED)
             }
         }
@@ -1414,7 +1443,8 @@ fn goes_on_with<'a>(open: u64, kept: impl FnOnce() -> Option<&'a Resumed>) -> Co
 /// could be read: if not, the conversation counts as one that read from
 /// outside.
 fn resumes_held(store: Option<&ConversationStore<'_>>, hub: &LocalHub) -> bool {
-    match store.map_or_else(|| Ok(Vec::new()), ConversationStore::held_words) {
+    let main = conversation_store::said::MAIN;
+    match store.map_or_else(|| Ok(Vec::new()), |store| store.held_words(main)) {
         Ok(held) => held.iter().all(|words| hub.hold_words(0, words)),
         Err(reason) => {
             tracing::warn!(%reason, "the words held in the conversation can't be read: it counts as one that read from outside");
@@ -4619,6 +4649,65 @@ mod tests {
         let run = spent(None, "run-said-answered");
         run_through(&mut answering, &SpentSeen::default(), run, second, 0);
         assert!(owner.has_kept(&[first, second]));
+    }
+
+    /// WO-081: the owner said it, though no run could be given it.
+    #[test]
+    fn what_the_owner_sent_is_kept_though_no_run_starts() {
+        let owner = crate::said::tests::Owner::new("chat-no-run");
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let mut chat =
+            Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let none = SpentSeen::default();
+        let (answers, now) = (Answers::default(), Timestamp::now());
+        for text in ["The car is a Fiat.", "Anna wrote: the hall is free."] {
+            chat.step(|| Some((message(text), 0)), 0, &none, &answers, now);
+        }
+        assert_eq!(
+            answers.delivered.borrow().len(),
+            2,
+            "each is told it failed"
+        );
+        let kept = owner.kept();
+        assert!(owner.has_kept(&["The car is a Fiat.", "Anna wrote: the hall is free."]));
+        let to = "api.example:443";
+        assert!(kept.iter().all(|kept| kept.to == to), "whom it was for");
+        let marks: Vec<bool> = kept.iter().map(|kept| kept.marked).collect();
+        assert_eq!(marks, [false, true]);
+    }
+
+    /// WO-081: what a run was given and then failed says nothing of what
+    /// the owner writes after it: a pasted hit held for it doesn't mark
+    /// their next message, though no exchange was kept.
+    #[test]
+    fn a_failed_runs_pasted_hit_marks_nothing_the_owner_writes() {
+        use hatchling_core::run_failure::RunFailure;
+        let owner = crate::said::tests::Owner::new("chat-failed-hit");
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let keeps = SealedConversation::new(store, &owner.hub).with_said(&owner.config);
+        let mut chat =
+            Chat::<EndedIn, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                .with_follow_ups(&owner.hub);
+        let (answers, now) = (Answers::default(), Timestamp::now());
+        let ending =
+            hatchling_scheduler::Ending::Exited(RunFailure::ModelUnavailable.code().into());
+        let first = "run-said-failed-hit-1";
+        for (cell, text) in [
+            (first, "Where's the hall?"),
+            ("run-said-failed-hit-2", "The dentist is on Friday."),
+        ] {
+            let launches = OneEndedIn(RefCell::new(Some(EndedIn(ending, cell))));
+            chat.step(|| Some((message(text), 0)), 0, &launches, &answers, now);
+            if cell == first {
+                crate::said::hold(&owner.config, &owner.key, cell, "The hall is free.");
+            }
+            chat.step(|| None, 0, &launches, &answers, now);
+        }
+        assert!(chat.history().is_empty());
+        let marks: Vec<bool> = owner.kept().iter().map(|kept| kept.marked).collect();
+        assert_eq!(marks, [false, false]);
     }
 
     /// WO-081: where words are held as not the owner's own from the start,

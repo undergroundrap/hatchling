@@ -343,9 +343,14 @@ pub struct SaidFound {
     /// Whether some couldn't be read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
-    /// Whether more was found than the run is given in all.
+    /// Whether the run has been given as much as one is in all, or has
+    /// searched as often as one may: then nothing was looked at, and more
+    /// may match.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spent: bool,
+    /// Whether more was found than one search gives.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// Whether the owner's earlier messages were searched (WO-081).
@@ -361,6 +366,8 @@ pub enum SaidState {
     NotThisRun,
     /// They couldn't be read.
     Unreadable,
+    /// They weren't: the search has no word to look for.
+    NoWords,
 }
 
 /// One of the owner's earlier messages, as a search gives it (WO-081).

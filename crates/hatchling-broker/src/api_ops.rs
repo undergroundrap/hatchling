@@ -1183,12 +1183,6 @@ impl Ops<'_> {
         (UiActionResult::RunStopped { chat_id }, ApiOutcome::Served)
     }
 
-    /// Starts a new conversation on the local channel (WO-026): the next
-    /// run is given nothing said before it. Every app of the owner's is
-    /// told, in Hatchling's words, where the new one starts. When the owner
-    /// started it for `idea`, one on their Ideas page that they started,
-    /// the conversation is kept as that idea's; for any other id it is a
-    /// new conversation like any.
     /// Holds what the app puts in the chat box for the suggestion `id` in the
     /// conversation open now ([`crate::said::hold_in`]): should no new one
     /// start for it, that's the one it's sent in.
@@ -1207,6 +1201,13 @@ impl Ops<'_> {
         hub.put_in_box();
     }
 
+    /// Starts a new conversation on the local channel (WO-026): the next
+    /// run is given nothing said before it. Every app of the owner's is
+    /// told, in Hatchling's words, where the new one starts. When the owner
+    /// started it for `idea`, one on their Ideas page that they started,
+    /// the conversation is kept as that idea's; for any other id it is a
+    /// new conversation like any. With `forget`, what the owner wrote in the
+    /// last one is deleted (WO-081).
     fn new_conversation(&self, owns: bool, action: &UiAction) -> (UiActionResult, ApiOutcome) {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         if !owns {
@@ -1274,11 +1275,13 @@ impl Ops<'_> {
         // the memory loop hasn't read is set aside for it alone (#797).
         match ConversationStore::of(self.config, self.key) {
             Some(store) => match store.start_new_with(start, before, &held) {
-                Ok(gone) if gone.unread && forget => {
-                    text.push(' ');
-                    text.push_str(MESSAGES_UNREAD);
+                Ok(gone) => {
+                    let said = [(gone.unread, MESSAGES_UNREAD), (gone.maybe, MESSAGES_MAYBE)];
+                    for (_, more) in said.iter().filter(|(so, _)| *so && forget) {
+                        text.push(' ');
+                        text.push_str(more);
+                    }
                 }
-                Ok(_) => {}
                 Err(error) => {
                     tracing::error!(%error, "a new conversation couldn't start");
                     return refused(ActionRefusal::Unavailable);
@@ -1352,6 +1355,10 @@ pub const NEW_CONVERSATION_FORGOTTEN: &str =
 /// What comes after [`NEW_CONVERSATION_FORGOTTEN`] when that isn't sure of
 /// all of it.
 pub const MESSAGES_UNREAD: &str = "Some of your earlier messages can't be read, so one of it may still be there: delete them all on your Memory page to be sure.";
+
+/// What comes after it when the last conversation began before messages were
+/// kept, and what's set aside for the memory loop may be of it.
+pub const MESSAGES_MAYBE: &str = "It began before Hatchling kept what you write, so some of what waits to be read for your memory tonight may be from it: delete them all on your Memory page to be sure.";
 
 /// What the app shows with it when what earlier runs' models were sent
 /// couldn't all be removed (#1427).
@@ -5689,6 +5696,20 @@ mod tests {
         let told = format!("{NEW_CONVERSATION_FORGOTTEN} {MESSAGES_UNREAD}");
         assert_eq!(new(true), told);
         assert_eq!(new(false), NEW_CONVERSATION_KEPT);
+        // One from before messages were kept, an earlier one's words still
+        // waiting for the night.
+        let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        let exchange = hatchling_core::conversation::ChatExchange {
+            user: String::from("Before."),
+            assistant: String::from("Yes."),
+        };
+        talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
+        owner.new_conversation();
+        owner.plants("index", br#"{"next":1,"kept":0,"slots":25}"#);
+        let told = new(true);
+        assert!(told.ends_with(MESSAGES_MAYBE) && told.starts_with(NEW_CONVERSATION_FORGOTTEN));
         crate::said::choose(&owner.config.scheduler, false).unwrap();
         assert_eq!(new(false), NEW_CONVERSATION);
     }
@@ -5729,7 +5750,7 @@ mod tests {
         let held = || {
             let here = owner.hub.held_words(owner.hub.conversation());
             let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-            assert_eq!(store.held_words(), Ok(here.clone()), "past a restart too");
+            assert_eq!(store.held_words(""), Ok(here.clone()), "past a restart too");
             here
         };
         ask(&start("idea-none"));

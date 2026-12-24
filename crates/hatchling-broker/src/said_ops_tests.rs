@@ -140,6 +140,37 @@ fn the_owner_deletes_one_or_all() {
     assert!(!page(&owner, None, None).3);
 }
 
+/// Of the messages an answer has room for beside the rest, the first ones:
+/// never one after one left out.
+#[test]
+fn only_what_fits_an_answer_is_shown() {
+    let owner = Owner::new("ops-fit");
+    for (run, text) in [
+        ("a", "The car is a Fiat."),
+        ("b", "The dentist is on Friday, and so is the garage."),
+        ("c", "Hi."),
+    ] {
+        owner.sends(run, text);
+    }
+    let messages = owner.kept();
+    let bytes: Vec<usize> = messages
+        .iter()
+        .map(|message| sent_bytes(&shown(message)))
+        .collect();
+    let [first, second, third] = bytes.as_slice() else {
+        unreachable!("three were kept");
+    };
+    for (room, fit) in [
+        (0, 0),
+        (first - 1, 0),
+        (*first, 1),
+        (first + second - 1, 1),
+        (first + second + third, 3),
+    ] {
+        assert_eq!(that_fit(&messages, room).len(), fit, "{room}");
+    }
+}
+
 /// Turned off, those there are go and no more come; on again, new ones do.
 #[test]
 fn turning_it_off_deletes_what_is_there() {

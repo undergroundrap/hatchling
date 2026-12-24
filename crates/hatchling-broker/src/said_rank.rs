@@ -9,10 +9,14 @@
 //!   it.
 //! - **By the words that are there,** weighed by how rare each is among the
 //!   passages (BM25, a word's presence only, as memory's own search ranks).
-//!   Common words and word endings don't count.
+//!   Common words and word endings don't count; two letters and a number do
+//!   (`TV`, `42`).
+//! - **A script written without spaces** has no words to tell apart, so
+//!   it's matched by each two characters that stand together.
 //! - **The newer one too.** For each of the best [`FOLLOWED`], the newest
 //!   message of the owner's own that has the rarest word it matched comes
-//!   along: what they said first may have changed since.
+//!   along, right behind it, and the older says which it is: what they said
+//!   first may have changed since, so it's never given without.
 //!
 //! A year of messages is read in [`LOTS`], beside each other: the owner
 //! waits for the answer.
@@ -28,8 +32,18 @@ pub const FOLLOWED: usize = 2;
 /// The most words of a search that count, the first ones.
 pub const MOST_WORDS: usize = 32;
 
-/// The fewest characters a word has to count, and that an ending leaves.
-const LEAST_CHARS: usize = 3;
+/// The fewest characters a word has to count, but a number, and the fewest
+/// an ending leaves.
+const LEAST_CHARS: usize = 2;
+const LEAST_LEFT: usize = 3;
+
+/// The words of two letters that count for nothing: any message has some.
+/// The longer ones are memory's.
+const SHORT: [&str; 34] = [
+    "am", "an", "as", "at", "be", "by", "do", "go", "he", "hi", "if", "in", "is", "it", "ll", "me",
+    "mr", "ms", "my", "no", "of", "oh", "ok", "on", "or", "re", "so", "to", "uh", "um", "up", "us",
+    "ve", "we",
+];
 
 /// The most lots the messages are read in at once.
 const LOTS: usize = 4;
@@ -66,6 +80,9 @@ pub struct Hit {
     pub at: usize,
     /// The passage.
     pub passage: Range<usize>,
+    /// The place of the newest message on the same thing, when that's
+    /// another, found with it: this one may no longer hold.
+    pub newer: Option<usize>,
 }
 
 /// A word, as it's compared: a hash of its letters, lowercase, without its
@@ -95,9 +112,10 @@ fn hashed(letters: &str) -> Word {
 }
 
 /// `word` without its ending, and then without a last `e`, when at least
-/// [`LEAST_CHARS`] are left: `invoices` and `invoice` are one word.
-fn without_ending(word: &str) -> &str {
-    let shorter = |left: &str| left.chars().nth(LEAST_CHARS - 1).is_some();
+/// [`LEAST_LEFT`] characters are left: `invoices` and `invoice` are one
+/// word.
+pub(crate) fn without_ending(word: &str) -> &str {
+    let shorter = |left: &str| left.chars().nth(LEAST_LEFT - 1).is_some();
     // The last letter of each ending.
     let left = if word.ends_with(['s', 'd', 'g', 'r']) {
         ENDINGS
@@ -112,6 +130,22 @@ fn without_ending(word: &str) -> &str {
         .unwrap_or(left)
 }
 
+/// Whether `c` is of a script written without spaces between its words:
+/// Chinese, Japanese, Thai, Lao, Khmer or Burmese.
+const fn unspaced(c: char) -> bool {
+    matches!(c,
+        '\u{0e00}'..='\u{0eff}'
+        | '\u{1000}'..='\u{109f}'
+        | '\u{1780}'..='\u{17ff}'
+        | '\u{3005}'..='\u{3007}'
+        | '\u{3041}'..='\u{30ff}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff66}'..='\u{ff9f}'
+        | '\u{20000}'..='\u{3ffff}')
+}
+
 /// Reads words out of texts, its buffer used again for each.
 struct Reader {
     word: String,
@@ -122,62 +156,97 @@ struct Reader {
 
 impl Reader {
     fn new() -> Self {
-        let common = &hatchling_memory::recall_index::STOP_WORDS;
+        let common = SHORT
+            .iter()
+            .chain(&hatchling_memory::recall_index::STOP_WORDS);
         Self {
             word: String::new(),
-            common: common.iter().map(|word| hashed(word)).collect(),
-            longest: common.iter().map(|word| word.len()).max().unwrap_or(0),
+            common: common.clone().map(|word| hashed(word)).collect(),
+            longest: common.map(|word| word.len()).max().unwrap_or(0),
         }
     }
 
-    /// Whether the word read isn't one that counts for nothing.
-    fn counts(&self) -> bool {
-        self.word.len() > self.longest || !self.common.contains(&hashed(&self.word))
+    /// Whether the word read, of `chars` characters, counts: it's long
+    /// enough or a number, and isn't one that counts for nothing.
+    fn counts(&self, chars: usize) -> bool {
+        (chars >= LEAST_CHARS || self.word.bytes().all(|byte| byte.is_ascii_digit()))
+            && (self.word.len() > self.longest || !self.common.contains(&hashed(&self.word)))
     }
 
-    /// Gives `each` every word of `text` that counts, in order.
-    fn words(&mut self, text: &str, mut each: impl FnMut(Word)) {
+    /// Whether the word read, of `chars` characters, counts for how long its
+    /// passage is: not a short one. A time or a date would make a passage
+    /// say less of the rest it says.
+    const fn is_long(chars: usize) -> bool {
+        chars > LEAST_CHARS
+    }
+
+    /// Gives `each` every word of `text` that counts, in order, where it
+    /// starts, and whether it counts for the length ([`Self::is_long`]). Of
+    /// a script without spaces, each two characters are one: a lone one says
+    /// too little to look for.
+    fn words(&mut self, text: &str, mut each: impl FnMut(Word, usize, bool)) {
         if text.is_ascii() {
             self.ascii_words(text, each);
             return;
         }
-        let mut chars = 0_usize;
+        let (mut chars, mut from) = (0_usize, 0);
+        let mut last: Option<(usize, char)> = None;
         self.word.clear();
-        for c in text.chars().chain(std::iter::once(' ')) {
+        for (at, c) in text
+            .char_indices()
+            .chain(std::iter::once((text.len(), ' ')))
+        {
+            let pairs = unspaced(c);
+            if chars > 0 && (pairs || !c.is_alphanumeric()) {
+                if self.counts(chars) {
+                    let long = Self::is_long(chars);
+                    each(hashed(without_ending(&self.word)), from, long);
+                }
+                chars = 0;
+                self.word.clear();
+            }
+            if pairs {
+                if let Some((first, before)) = last {
+                    self.word.extend([before, c]);
+                    each(hashed(&self.word), first, true);
+                    self.word.clear();
+                }
+                last = Some((at, c));
+                continue;
+            }
+            last = None;
             if c.is_alphanumeric() {
+                if chars == 0 {
+                    from = at;
+                }
                 chars += 1;
                 if c.is_ascii() {
                     self.word.push(c.to_ascii_lowercase());
                 } else {
                     self.word.extend(c.to_lowercase());
                 }
-            } else if chars > 0 {
-                if chars >= LEAST_CHARS && self.counts() {
-                    each(hashed(without_ending(&self.word)));
-                }
-                chars = 0;
-                self.word.clear();
             }
         }
     }
 
     /// [`Self::words`] of a text in plain ASCII, as most are: the same,
     /// several times as fast.
-    fn ascii_words(&mut self, text: &str, mut each: impl FnMut(Word)) {
+    fn ascii_words(&mut self, text: &str, mut each: impl FnMut(Word, usize, bool)) {
         let mut from = 0;
         let letters = text.as_bytes().split(|byte| !byte.is_ascii_alphanumeric());
         for word in letters.map(<[u8]>::len) {
             let at = from;
             from += word + 1;
-            if word < LEAST_CHARS {
+            if word == 0 {
                 continue;
             }
             self.word.clear();
             self.word
                 .push_str(text.get(at..at + word).unwrap_or_default());
             self.word.make_ascii_lowercase();
-            if self.counts() {
-                each(hashed(without_ending(&self.word)));
+            if self.counts(word) {
+                let long = Self::is_long(word);
+                each(hashed(without_ending(&self.word)), at, long);
             }
         }
     }
@@ -186,7 +255,7 @@ impl Reader {
     /// [`MOST_WORDS`].
     fn asked(&mut self, query: &str) -> Vec<Word> {
         let mut asked = Vec::new();
-        self.words(query, |word| {
+        self.words(query, |word, _, _| {
             if asked.len() < MOST_WORDS && !asked.contains(&word) {
                 asked.push(word);
             }
@@ -202,9 +271,48 @@ struct Sentence {
     paragraph: usize,
 }
 
+/// Whether `query` has a word to look for: without one, that nothing is
+/// found says nothing.
+#[must_use]
+pub fn askable(query: &str) -> bool {
+    !Reader::new().asked(query).is_empty()
+}
+
+/// The passages of `text`: each two neighbouring sentences of a paragraph,
+/// or the one it has.
+pub(crate) fn passages(text: &str) -> Vec<&str> {
+    let sentences = sentences(text);
+    let alone = alone(&sentences);
+    let mut passages = Vec::new();
+    for (at, sentence) in sentences.iter().enumerate() {
+        let next = sentences
+            .get(at + 1)
+            .filter(|next| next.paragraph == sentence.paragraph);
+        if let Some(next) = next {
+            passages.extend(text.get(sentence.range.start..next.range.end));
+        } else if alone.contains(&at) {
+            passages.extend(text.get(sentence.range.clone()));
+        }
+    }
+    passages
+}
+
+/// The places of the sentences of `sentences` that are all of their
+/// paragraph.
+fn alone(sentences: &[Sentence]) -> Vec<usize> {
+    let of = |at: Option<usize>| {
+        at.and_then(|at| sentences.get(at))
+            .map(|sentence| sentence.paragraph)
+    };
+    (0..sentences.len())
+        .filter(|&at| of(Some(at)) != of(at.checked_sub(1)) && of(Some(at)) != of(Some(at + 1)))
+        .collect()
+}
+
 /// The sentences of `text`: one ends at a full stop, a question or an
-/// exclamation mark or a colon with space after it, and with its paragraph,
-/// at an empty line.
+/// exclamation mark or a colon with space after it, at one of the marks
+/// written without a space after it, and with its paragraph, at an empty
+/// line.
 fn sentences(text: &str) -> Vec<Sentence> {
     if text.is_ascii() {
         let bytes = text.bytes().map(char::from).enumerate();
@@ -237,6 +345,12 @@ fn sentences_of(text: &str, chars: impl Iterator<Item = (usize, char)>) -> Vec<S
                 from = at;
                 paragraph += usize::from(lines >= 2);
             }
+        } else if from < at && matches!(before, '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff61}') {
+            found.push(Sentence {
+                range: from..at,
+                paragraph,
+            });
+            from = at;
         }
         before = c;
     }
@@ -257,11 +371,12 @@ struct Passage {
     range: Range<usize>,
     /// Which of the words asked it has, a bit each.
     has: u32,
-    /// How many different words it has.
+    /// How many different words it has that count for its length.
     words: u32,
 }
 
-/// What a sentence has: its different words, and which of them were asked.
+/// What a sentence has: its different words that count for its length, and
+/// which of all its words were asked.
 #[derive(Default)]
 struct Has {
     words: Vec<Word>,
@@ -359,7 +474,7 @@ impl Passages {
     }
 
     fn note(&mut self, at: usize, range: Range<usize>, has: u32, words: u32) {
-        if words == 0 {
+        if words == 0 && has == 0 {
             return;
         }
         self.all = self.all.saturating_add(1);
@@ -388,8 +503,10 @@ impl Passages {
                 let mut has = Has::default();
                 reader.words(
                     text.get(sentence.range.clone()).unwrap_or_default(),
-                    |word| {
-                        has.words.push(word);
+                    |word, _, long| {
+                        if long {
+                            has.words.push(word);
+                        }
                         if (self.maybe >> (word & 63)) & 1 == 1 {
                             if let Some(bit) = self.asked.iter().position(|asked| *asked == word) {
                                 has.asked |= 1 << bit;
@@ -402,18 +519,9 @@ impl Passages {
                 has
             })
             .collect();
-        let alone = |at: usize| {
-            let paragraph = sentences.get(at).map(|sentence| sentence.paragraph);
-            let beside = |other: Option<usize>| {
-                other
-                    .and_then(|other| sentences.get(other))
-                    .map(|sentence| sentence.paragraph)
-                    == paragraph
-            };
-            !beside(at.checked_sub(1)) && !beside(at.checked_add(1))
-        };
+        let alone = alone(&sentences);
         for (index, (sentence, has)) in sentences.iter().zip(&read).enumerate() {
-            if alone(index) {
+            if alone.binary_search(&index).is_ok() {
                 self.note(
                     at,
                     sentence.range.clone(),
@@ -473,7 +581,8 @@ fn bits(has: u32) -> impl Iterator<Item = usize> {
 }
 
 /// Of `messages`, the oldest first, those `query` finds: at most [`BEST`]
-/// by rank, the best first, then at most [`FOLLOWED`] newer ones.
+/// by rank, the best first, and at most [`FOLLOWED`] newer ones, each right
+/// behind the one it's newer than.
 #[must_use]
 pub fn find(messages: &[Said<'_>], query: &str) -> Vec<Hit> {
     let lots = std::thread::available_parallelism().map_or(1, |many| many.get().min(LOTS));
@@ -511,10 +620,15 @@ pub fn find(messages: &[Said<'_>], query: &str) -> Vec<Hit> {
     }
     // The newest first where two score the same.
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score).then(b.at.cmp(&a.at)));
-    let mut found: Vec<&Ranked> = ranked.iter().take(BEST).collect();
-    for best in ranked.iter().take(FOLLOWED) {
+    let mut found: Vec<Hit> = Vec::with_capacity(BEST + FOLLOWED);
+    let hit = |ranked: &Ranked, newer| Hit {
+        at: ranked.at,
+        passage: ranked.passage.clone(),
+        newer,
+    };
+    for (nth, best) in ranked.iter().take(BEST).enumerate() {
         let mut rarest = None;
-        for bit in bits(best.has) {
+        for bit in bits(best.has).filter(|_| nth < FOLLOWED) {
             let weight = weights.get(bit).copied().unwrap_or_default();
             if rarest.is_none_or(|(_, most)| weight > most) {
                 rarest = Some((bit, weight));
@@ -527,21 +641,26 @@ pub fn find(messages: &[Said<'_>], query: &str) -> Vec<Hit> {
                 .filter(|other| messages.get(other.at).is_some_and(|said| said.own))
                 .max_by_key(|other| other.at)
         });
+        let newer = newest
+            .map(|newest| newest.at)
+            .filter(|newest| *newest > best.at);
+        // It may have come already, as the newer of the one before: then
+        // it's the last found, and its own newer one comes right behind too.
+        let place = found.iter().position(|had| had.at == best.at);
+        if let Some(had) = place.and_then(|place| found.get_mut(place)) {
+            had.newer = newer;
+        } else {
+            found.push(hit(best, newer));
+        }
         if let Some(newest) = newest.filter(|new| found.iter().all(|had| had.at != new.at)) {
-            found.push(newest);
+            found.push(hit(newest, None));
         }
     }
     found
-        .into_iter()
-        .map(|ranked| Hit {
-            at: ranked.at,
-            passage: ranked.passage.clone(),
-        })
-        .collect()
 }
 
 /// What stands for the rest of a message that's given in part.
-const REST: char = '\u{2026}';
+pub const REST: char = '\u{2026}';
 
 /// The passage `passage` of `text` to show, with the sentences around it as
 /// far as `most` bytes hold them.
@@ -600,17 +719,13 @@ fn cut(text: &str, passage: &Range<usize>, query: &str, room: usize) -> Range<us
     let mut reader = Reader::new();
     let asked = reader.asked(query);
     let within = text.get(passage.clone()).unwrap_or_default();
-    let mut first = 0;
-    let mut word_at = 0;
-    for word in within.split_inclusive(|c: char| !c.is_alphanumeric()) {
-        let mut here = false;
-        reader.words(word, |word| here |= asked.contains(&word));
-        if here {
-            first = word_at;
-            break;
+    let mut found = None;
+    reader.words(within, |word, at, _| {
+        if found.is_none() && asked.contains(&word) {
+            found = Some(at);
         }
-        word_at += word.len();
-    }
+    });
+    let first = found.unwrap_or_default();
     let edge = |mut at: usize| {
         while !text.is_char_boundary(at) {
             at -= 1;

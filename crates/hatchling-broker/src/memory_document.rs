@@ -543,26 +543,20 @@ pub fn save(
         .unwrap_or(true)
     };
     // The owner's messages that say one taken out go with it (WO-081).
-    let took_out = |words: &[String]| {
-        let went = crate::said::forget_with(config, key, words, &[]);
-        let told = went.told();
-        if !told.is_empty() {
-            crate::approval_board::board(config)
-                .tell_owner(&format!("You took something out of your memory.{told}"));
-        }
-    };
+    let took_out = |words: &[String]| crate::said::forget_with(config, key, words, &[]);
     save_checked(config, text, version, confirm, &holds, &took_out)
 }
 
 /// [`save`], with `holds` saying whether words hold a secret Hatchling keeps,
-/// and `took_out` given the words of the memories it forgot, if it did any.
+/// and `took_out` given the words of the memories it forgot, if it did any:
+/// what became of the owner's messages that say them.
 fn save_checked(
     config: &Config,
     text: &str,
     version: &str,
     confirm: bool,
     holds: &dyn Fn(&str) -> bool,
-    took_out: &dyn Fn(&[String]),
+    took_out: &dyn Fn(&[String]) -> crate::said::Went,
 ) -> KeptResult {
     if config.memory.root.as_os_str().is_empty() {
         return KeptResult::Off;
@@ -630,13 +624,21 @@ fn save_checked(
         tracing::error!(%error, "the owner's memory file was saved only in part");
         return KeptResult::Failed;
     }
-    if !out.is_empty() {
-        took_out(&out);
-    }
+    let went = if out.is_empty() {
+        crate::said::Went::default()
+    } else {
+        took_out(&out)
+    };
     match listed(&store, &principal, now) {
         Ok(after) => {
             let (text, version) = render(&after);
+            let room = crate::memory_keep::PAGE_BYTES
+                .saturating_sub(crate::memory_keep::sent_bytes(&text));
             KeptResult::Saved {
+                messages: went.messages,
+                alike: went.alike,
+                unread: went.unread,
+                stayed: crate::said_ops::that_fit(&went.stayed, room),
                 kept,
                 changed,
                 forgotten,
@@ -748,7 +750,7 @@ fn apply(
                     config,
                     &hatchling_core::ui::KeptOp::Forget { id: id.clone() },
                 );
-                if !matches!(forgot, KeptResult::FORGOTTEN | KeptResult::NotFound) {
+                if !matches!(forgot, KeptResult::Forgotten { .. } | KeptResult::NotFound) {
                     return Err(String::from("a memory to forget wasn't forgotten"));
                 }
             }

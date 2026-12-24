@@ -436,14 +436,14 @@ fn forget_message(
         tracing::info!("a forget was refused: its message wasn't given to this run");
         return unasked(NOT_GIVEN);
     }
-    let read = match store.read() {
-        Ok(read) => read,
+    let found = match store.get(&[number]) {
+        Ok(found) => found,
         Err(error) => {
-            tracing::error!(%error, "the owner's messages couldn't be read to delete one");
+            tracing::error!(%error, "a message of the owner's couldn't be read to delete it");
             return MemoryResult::MemoryError;
         }
     };
-    let Some(message) = read.messages.iter().find(|message| message.id == number) else {
+    let Some(message) = found.first() else {
         return unasked(NO_MESSAGE);
     };
     let day = crate::said_search::day_of(message.at, hatchling_scheduler::Timestamp::now());
@@ -463,7 +463,7 @@ fn forget_message(
         let what = Waiting {
             log: &id,
             target: &id,
-            change: &shown_in_review(&message.text),
+            change: A_MESSAGE,
             asks: &format!("delete the message you wrote on {day}?"),
         };
         return wait(config, Some(key), &what, &asked, from, waits);
@@ -486,6 +486,57 @@ fn forget_message(
 /// it, never what it said.
 fn deleted(day: &str) -> String {
     format!("Deleted the message you wrote on {day}, for good.")
+}
+
+/// What the Review page's own store has of a message it asks to delete.
+///
+/// Never what the message says. That's read where the message is kept each
+/// time the page is shown ([`with_messages`]), so no copy of it outlives it,
+/// whatever the owner decides.
+pub const A_MESSAGE: &str = "A message of yours.";
+
+/// `items`, each that waits to delete a message with what that says, as the
+/// owner is shown it. One whose message is gone is marked stale: there's
+/// nothing left to decide.
+#[must_use]
+pub fn with_messages(
+    config: &Config,
+    key: &dyn hatchling_vault::OpensStores,
+    mut items: Vec<ReviewItem>,
+) -> Vec<ReviewItem> {
+    let of = |item: &ReviewItem| {
+        (item.kind == ReviewKind::Forget && item.state == ReviewState::Waiting)
+            .then(|| crate::said_search::number(item.target.as_deref()?))
+            .flatten()
+    };
+    let ids: Vec<u64> = items.iter().filter_map(of).collect();
+    let Some(store) =
+        crate::conversation_store::said::Said::of(config, key).filter(|_| !ids.is_empty())
+    else {
+        return items;
+    };
+    let messages = match store.get(&ids) {
+        Ok(messages) => messages,
+        Err(error) => {
+            tracing::warn!(%error, "a message that waits to be deleted can't be shown");
+            return items;
+        }
+    };
+    for item in &mut items {
+        let Some(id) = of(item) else {
+            continue;
+        };
+        if let Some(message) = messages.iter().find(|message| message.id == id) {
+            item.change = shown_in_review(&message.text);
+            continue;
+        }
+        item.state = ReviewState::Stale;
+        let scheduler = config.scheduler.owners();
+        if let Err(error) = crate::review_queue::mark_stale(&scheduler, key, &item.item_id) {
+            tracing::error!(%error, "a deletion that waited couldn't be marked stale");
+        }
+    }
+    items
 }
 
 /// `text`, a message, as the Review page shows it: its start, with an
@@ -557,7 +608,7 @@ fn staled(
         tracing::info!(item = %item.item_id, "a forget that waited is stale: its memory was forgotten or restored since");
         item.state = ReviewState::Stale;
     }
-    Some(items)
+    Some(with_messages(config, key, items))
 }
 
 /// Puts the forget of `what`, `asked` for, on the owner's Memory page, asked
@@ -754,8 +805,8 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
         return;
     };
     if let Some(number) = crate::said_search::number(&asked.id) {
-        let told = reviewed_message(config, key, item, number, &asked.asking);
-        board(config).tell_owner(&told);
+        let told = reviewed_message(config, key, number, &asked.asking);
+        board(config).tell_owner(told);
         return;
     }
     let told = match crate::memory_keep::open(config) {
@@ -814,46 +865,30 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
 }
 
 /// Deletes the owner's message `number`, and those that asked for it, as
-/// they approved with `item`: what they're told. The item keeps none of its
-/// words after.
+/// they approved: what they're told.
 fn reviewed_message(
     config: &Config,
     key: &dyn hatchling_vault::OpensStores,
-    item: &ReviewItem,
     number: u64,
     asking: &[u64],
-) -> String {
+) -> &'static str {
     let store = crate::conversation_store::said::Said::of(config, key);
     let gone = store
         .ok_or_else(|| String::from("there's no place they're kept"))
         .and_then(|store| {
             store.forget(|message| message.id == number || asking.contains(&message.id))
         });
-    let (told, after) = match gone {
+    match gone {
         Ok(gone) if gone.messages == 0 && gone.unread => {
             tracing::error!("a message of the owner's to delete couldn't be read");
-            return String::from(
-                "Approved, but that message couldn't be read, so it may still be there. Deleting them all on your Memory page removes it.",
-            );
+            "Approved, but that message couldn't be read, so it may still be there. Deleting them all on your Memory page removes it."
         }
-        Ok(_) => (
-            "Deleted the message you wrote, for good.",
-            "A message of yours, deleted.",
-        ),
+        Ok(_) => "Deleted the message you wrote, for good.",
         Err(error) => {
             tracing::error!(%error, "a message of the owner's wasn't deleted");
-            return String::from(
-                "Approved, but that message wasn't deleted. The broker's log says why.",
-            );
+            "Approved, but that message wasn't deleted. The broker's log says why."
         }
-    };
-    if let Err(error) =
-        crate::review_queue::let_go_of_words(&config.scheduler, key, &item.item_id, after)
-    {
-        tracing::error!(%error, "a deleted message's words are still on the Review page");
-        return format!("{told} Its words are still in what you decided, on the Review page.");
     }
-    told.to_owned()
 }
 
 /// What the agent forgot that the owner may restore, the newest first, as

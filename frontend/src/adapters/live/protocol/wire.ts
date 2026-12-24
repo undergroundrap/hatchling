@@ -3763,6 +3763,12 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "const": "forgotten",
                         "type": "string"
                     },
+                    "stayed": {
+                        "items": {
+                            "$ref": "#/$defs/SaidKept"
+                        },
+                        "type": "array"
+                    },
                     "unread": {
                         "type": "boolean"
                     }
@@ -3865,6 +3871,10 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             },
             {
                 "properties": {
+                    "alike": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "changed": {
                         "minimum": 0,
                         "type": "integer"
@@ -3877,12 +3887,25 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
                         "minimum": 0,
                         "type": "integer"
                     },
+                    "messages": {
+                        "minimum": 0,
+                        "type": "integer"
+                    },
                     "result": {
                         "const": "saved",
                         "type": "string"
                     },
+                    "stayed": {
+                        "items": {
+                            "$ref": "#/$defs/SaidKept"
+                        },
+                        "type": "array"
+                    },
                     "text": {
                         "type": "string"
+                    },
+                    "unread": {
+                        "type": "boolean"
                     },
                     "version": {
                         "type": "string"

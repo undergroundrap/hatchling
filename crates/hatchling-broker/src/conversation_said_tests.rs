@@ -5,6 +5,7 @@ use hatchling_vault::{MasterKey, Secret, Store};
 
 use super::*;
 use crate::conversation_store::tests::kept;
+use crate::in_flight::Note;
 
 /// What the tests' messages say: no other bytes hold it.
 const WORDS: &str = "zorgvuldig-zq";
@@ -75,7 +76,7 @@ fn a_message_stays_past_its_conversation() {
         .iter()
         .map(|message| (message.id, message.at, message.conversation))
         .collect();
-    assert_eq!(kept, [(0, 100, 0), (1, 200, 0), (2, 100, 1), (3, 100, 0)]);
+    assert_eq!(kept, [(0, 100, 0), (1, 200, 1), (2, 100, 1), (3, 100, 0)]);
     let [first, second, ..] = read.messages.as_slice() else {
         unreachable!("four were kept");
     };
@@ -185,6 +186,292 @@ fn a_new_conversation_may_let_go_of_what_was_set_aside() {
     assert_eq!(store.for_loop().unwrap().len(), 3);
 }
 
+const GOES: &str = "The car is a Fiat.";
+
+const STAYS: &str = "The dentist is on Friday.";
+
+const RUN: &str = "run-0123456789abcdef0123456789abcdef";
+
+/// Keeps `user` as one more message and exchange of `talk`, the
+/// conversation open, as a run that answers it does.
+fn answers(
+    store: &ConversationStore<'_>,
+    said: &Said<'_>,
+    talk: &mut hatchling_core::conversation::Conversation,
+    user: &str,
+) {
+    keep(said, &new(user));
+    answered(store, talk, user, None);
+}
+
+/// Keeps `user` as an exchange the run `run` answered.
+fn answered(
+    store: &ConversationStore<'_>,
+    talk: &mut hatchling_core::conversation::Conversation,
+    user: &str,
+    run: Option<&str>,
+) {
+    let exchange = hatchling_core::conversation::ChatExchange {
+        user: user.to_owned(),
+        assistant: String::from("Yes."),
+    };
+    talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+    assert!(store.keep_if(|| true, talk, run, None, None).unwrap());
+}
+
+/// Whether the memory loop reads exchanges in which the owner said `texts`,
+/// in order, and no others.
+fn loop_reads(store: &ConversationStore<'_>, texts: &[&str]) -> bool {
+    let read = store.for_loop().unwrap();
+    read.len() == texts.len()
+        && read
+            .iter()
+            .zip(texts)
+            .all(|((_, read), text)| read.exchange.user == *text)
+}
+
+/// Each way of deleting a message reaches its exchange wherever it waits
+/// for the memory loop: set aside, in the conversation open, and still
+/// being answered. The loop reads it at no time after, and the rest as
+/// before.
+#[test]
+fn a_message_deleted_never_reaches_the_memory_loop() {
+    type Way = fn(&Said<'_>) -> Result<(), String>;
+    let ways: [(Way, &[&str]); 4] = [
+        (
+            |said| said.forget(|message| message.text == GOES).map(drop),
+            &[STAYS],
+        ),
+        // Not kept as a message, as one that held a secret isn't.
+        (
+            |said| {
+                said.forget_what_says(|_| false, &|said| said.contains(GOES))
+                    .map(drop)
+            },
+            &[STAYS],
+        ),
+        (|said| said.forget_chat(MAIN).map(drop), &[]),
+        (|said| said.clear(), &[]),
+    ];
+    for (nth, (way, left)) in ways.into_iter().enumerate() {
+        for place in ["aside", "open", "answered"] {
+            let (config, _scratch, key) = kept(&format!("said-loop-{nth}-{place}"));
+            let store = ConversationStore::of(&config, &key).unwrap();
+            let said = Said::of(&config, &key).unwrap();
+            let mut talk = hatchling_core::conversation::Conversation::default();
+            answers(&store, &said, &mut talk, STAYS);
+            if place == "answered" {
+                keep(&said, &new(GOES));
+                let note = Note::new(RUN, GOES, 100);
+                store.begin_in_flight(&note, || false).unwrap();
+                way(&said).unwrap();
+                // Noted again, as the run goes on.
+                store.begin_in_flight(&note, || false).unwrap();
+                answered(&store, &mut talk, GOES, Some(RUN));
+            } else {
+                answers(&store, &said, &mut talk, GOES);
+                if place == "aside" {
+                    store.start_new(|| {}).unwrap();
+                    assert!(loop_reads(&store, &[STAYS, GOES]), "{nth} {place}");
+                }
+                way(&said).unwrap();
+            }
+            assert!(loop_reads(&store, left), "{nth} {place}");
+            // Nor once the conversation ends.
+            store.start_new(|| {}).unwrap();
+            assert!(loop_reads(&store, left), "{nth} {place}: set aside");
+        }
+    }
+}
+
+/// An exchange that can't be read as a message is deleted may be its: the
+/// loop reads it at no time after either, should it read again.
+#[test]
+fn an_exchange_that_doesnt_read_goes_too() {
+    for (place, entry) in [("aside", "aside-user-0"), ("open", "user-0")] {
+        let (config, _scratch, key) = kept(&format!("said-loop-unread-{place}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        answers(&store, &said, &mut talk, GOES);
+        answers(&store, &said, &mut talk, STAYS);
+        if place == "aside" {
+            store.start_new(|| {}).unwrap();
+        }
+        let path = config.scheduler.conversation.join(entry);
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"broken").unwrap();
+        said.forget(|message| message.text == GOES).unwrap();
+        std::fs::write(&path, whole).unwrap();
+        assert!(loop_reads(&store, &[STAYS]), "{place}");
+    }
+}
+
+/// One of several messages an exchange is of is enough: what the owner said
+/// in it can't be read in part.
+#[test]
+fn an_exchange_goes_with_any_of_its_messages() {
+    let message = |text: &str, cut| Message {
+        id: 0,
+        at: 0,
+        conversation: 0,
+        chat: String::new(),
+        to: String::new(),
+        marked: false,
+        cut,
+        text: text.to_owned(),
+    };
+    let one = message(GOES, None);
+    let long = format!("{GOES}\n\n\u{2026}\n\nThe end.");
+    let cut = message(&long, Some(GOES.len()));
+    let of = |said: &str| (one.is_in(said), cut.is_in(said));
+    assert_eq!(of(GOES), (true, true));
+    assert_eq!(of(&format!("{STAYS}\n\n{GOES}\n\n{STAYS}")), (true, true));
+    assert_eq!(of(&format!("{GOES} Yes.")), (false, true), "goes on");
+    assert_eq!(of(&format!("No: {GOES}")), (false, false));
+    assert_eq!(of(STAYS), (false, false));
+    assert!(!message(" ", None).is_in(" "));
+    // What a search gave of it, or all of it.
+    let gave = |held: &str| (one.gave(held), cut.gave(held));
+    assert_eq!(gave("car is"), (true, true));
+    assert_eq!(gave("\u{2026}The end."), (false, true));
+    assert_eq!(gave(&format!("{GOES} And more.")), (false, true));
+    assert_eq!(gave(STAYS), (false, false));
+    assert_eq!(gave("\u{2026}"), (false, false));
+}
+
+/// The words of a deleted message held in the conversation go with it, and
+/// the conversation counts as one that read from outside from then on:
+/// what was said with them can't be told apart any more. Others stay.
+#[test]
+fn what_is_held_of_a_deleted_message_goes_too() {
+    let (config, _scratch, key) = kept("said-held");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    let one = keep(&said, &new(GOES));
+    let hold = |words: &str| store.hold_if(MAIN, || true, words).unwrap();
+    let has = |words: &[&str]| store.held_words(MAIN).unwrap() == words;
+    hold("car is a Fiat");
+    hold("Somebody else's.");
+    said.forget(|message| message.id == one + 7).unwrap();
+    assert!(has(&["car is a Fiat", "Somebody else's."]));
+    assert_eq!(store.tainted(), Ok(false));
+    said.forget(|message| message.id == one).unwrap();
+    assert!(has(&["Somebody else's."]));
+    assert_eq!(store.tainted(), Ok(true));
+    said.clear().unwrap();
+    assert!(has(&[]));
+    // Some that don't read may be of any: they go.
+    plant(&config, &key, "held-words", b"{");
+    said.forget(|_| false).unwrap();
+    assert!(has(&[]));
+}
+
+/// Where the open conversation began isn't known of one from before
+/// messages were kept: "delete what I wrote in this one" deletes what's
+/// surely of it, keeps what earlier ones set aside, and says there's some.
+#[test]
+fn a_conversation_from_before_deletes_only_what_is_surely_its_own() {
+    for older in [true, false] {
+        let (config, _scratch, key) = kept(&format!("said-from-before-{older}"));
+        let store = ConversationStore::of(&config, &key).unwrap();
+        let said = Said::of(&config, &key).unwrap();
+        let mut talk = hatchling_core::conversation::Conversation::default();
+        if older {
+            answered(&store, &mut talk, STAYS, None);
+            store.start_new(|| {}).unwrap();
+            talk = hatchling_core::conversation::Conversation::default();
+        }
+        answered(&store, &mut talk, "Before the update.", None);
+        let opened = vault(&config, &key);
+        let index = ConversationStore::read_index(&opened).unwrap().unwrap();
+        let before = Index {
+            talk: None,
+            ..index
+        };
+        ConversationStore::write_index(&opened, &before).unwrap();
+        answers(&store, &said, &mut talk, GOES);
+        let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+        assert_eq!((gone.messages, gone.maybe), (1, older));
+        let stays: &[&str] = if older { &[STAYS] } else { &[] };
+        assert!(loop_reads(&store, stays), "{older}");
+        // The next one's start is known.
+        let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+        assert!(!gone.maybe && loop_reads(&store, stays));
+    }
+}
+
+/// An index that lost which conversation is open counts on past every one a
+/// message is kept of: deleting what's written after takes none of theirs.
+#[test]
+fn a_conversation_whose_number_is_lost_is_none_of_the_kept_ones() {
+    let (config, _scratch, key) = kept("said-number-lost");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    keep(&said, &new("first"));
+    store.start_new(|| {}).unwrap();
+    keep(&said, &new("last"));
+    let opened = vault(&config, &key);
+    let index = ConversationStore::read_index(&opened).unwrap().unwrap();
+    let lost = Index {
+        talk: None,
+        ..index
+    };
+    ConversationStore::write_index(&opened, &lost).unwrap();
+    keep(&said, &new(GOES));
+    let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+    assert_eq!(gone.messages, 1);
+    let read = said.read().unwrap();
+    let texts: Vec<&str> = read
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .collect();
+    assert!(texts == ["first", "last"], "it differs");
+}
+
+/// Whatever write of a new conversation's start fails, a later "delete what
+/// I wrote in this one" deletes what was written in the one open, and
+/// nothing of any before it.
+#[test]
+fn a_start_that_fails_part_way_leaves_messages_where_they_were_written() {
+    use hatchling_vault::fault::{Step, fail_nth};
+    let mut failed = 0;
+    for before in [Before::Stays, Before::Goes] {
+        for step in [Step::TempWrite, Step::DirSync] {
+            for nth in 0..10 {
+                let name = format!("said-fails-{before:?}-{step:?}-{nth}");
+                let (config, _scratch, key) = kept(&name);
+                let store = ConversationStore::of(&config, &key).unwrap();
+                let said = Said::of(&config, &key).unwrap();
+                let mut talk = hatchling_core::conversation::Conversation::default();
+                let first = keep(&said, &new("first"));
+                store.start_new(|| {}).unwrap();
+                answers(&store, &said, &mut talk, "last");
+                store.hold_if(MAIN, || true, "Somebody else's.").unwrap();
+                fail_nth(step, nth);
+                let held = [String::from("The next one's.")];
+                let started = store.start_new_with(|| {}, before, &held).is_ok();
+                fail_nth(step, usize::MAX);
+                failed += usize::from(!started);
+                // Until it starts, what's held in the last one still is, or
+                // it counts as one that read from outside.
+                let holds = store.held_words(MAIN).unwrap() == ["Somebody else's."];
+                assert!(started || holds || store.tainted().unwrap(), "{name}");
+                keep(&said, &new("next"));
+                store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+                let last = started && before == Before::Stays;
+                let left = said.read().unwrap().messages;
+                let texts: Vec<&str> = left.iter().map(|message| message.text.as_str()).collect();
+                let expected: &[&str] = if last { &["first", "last"] } else { &["first"] };
+                assert!(texts == expected, "{name}, started: {started}");
+                assert_eq!(left.first().map(|message| message.id), Some(first));
+            }
+        }
+    }
+    assert!((8..36).contains(&failed), "{failed}");
+}
+
 /// Deleting a chat deletes what was written in it, and nothing else.
 #[test]
 fn a_deleted_chats_messages_go() {
@@ -197,8 +484,6 @@ fn a_deleted_chats_messages_go() {
     assert_eq!(said.forget_chat("side").unwrap().messages, 2);
     let read = said.read().unwrap();
     assert_eq!(ids(&read), [main, main + 2]);
-    let list: Option<List> = ConversationStore::read_whole(&vault(&config, &key), LIST).unwrap();
-    assert!(!list.unwrap().chats.contains_key("side"));
 }
 
 /// Messages go in pages of at most an entry each, a deleted one's number is
@@ -211,13 +496,11 @@ fn pages_fill_and_numbers_are_never_given_twice() {
     let given: Vec<u64> = (0..5).map(|_| keep(&said, &new(&text))).collect();
     assert_eq!(given, [0, 1, 1024, 1025, 2048]);
     let gone = said.forget(|message| message.id == 1025 || message.id == 2048);
-    assert_eq!(
-        gone.unwrap(),
-        Gone {
-            messages: 2,
-            unread: false
-        }
-    );
+    let two = Gone {
+        messages: 2,
+        ..Gone::default()
+    };
+    assert_eq!(gone.unwrap(), two);
     assert_eq!(keep(&said, &new("next")), 2049);
     let read = said.read().unwrap();
     assert_eq!((ids(&read), read.unread), (vec![0, 1, 1024, 2049], false));
@@ -331,10 +614,11 @@ fn what_cant_be_read_is_said_to_be() {
     );
 }
 
-/// A list lost or broken loses no message: where each chat stood is read
-/// off the pages, and no number is given twice.
+/// A list lost, broken, or that no key here opens loses no message, and
+/// keeps none from being kept or deleted: no number is given twice, which
+/// conversation is open isn't its to say, and the owner is told, once.
 #[test]
-fn a_broken_list_heals_from_the_pages() {
+fn a_broken_list_starts_again() {
     for broken in [None, Some(b"{".as_slice()), Some(br#"{"next":1,"x":2}"#)] {
         let (config, _scratch, key) = kept("said-list");
         let store = ConversationStore::of(&config, &key).unwrap();
@@ -347,10 +631,43 @@ fn a_broken_list_heals_from_the_pages() {
             None => ConversationStore::remove(&vault(&config, &key), LIST).unwrap(),
         }
         assert_eq!(keep(&said, &new("three")), 2);
-        // Told apart from the two before it: deleting it leaves those.
+        assert!(said.take_healed() && !said.take_healed(), "said once");
+        // The first conversation's stays.
         store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
-        assert_eq!(ids(&said.read().unwrap()), [0, 1]);
+        assert_eq!(ids(&said.read().unwrap()), [0]);
     }
+}
+
+/// As above, of one sealed with another key, as after a copy between two
+/// computers: deleting all works, a new conversation starts, and the next
+/// message is kept.
+#[test]
+fn a_list_that_doesnt_open_blocks_nothing() {
+    let (config, _scratch, key) = kept("said-list-shut");
+    let store = ConversationStore::of(&config, &key).unwrap();
+    let said = Said::of(&config, &key).unwrap();
+    let root = &config.scheduler.conversation;
+    let breaks = || {
+        let mut sealed = std::fs::read(root.join(LIST)).unwrap();
+        *sealed.last_mut().unwrap() ^= 1;
+        std::fs::write(root.join(LIST), sealed).unwrap();
+    };
+    keep(&said, &new("one"));
+    breaks();
+    said.clear().unwrap();
+    assert!(said.take_healed());
+    assert!(said.pages().unwrap().is_empty());
+    keep(&said, &new("two"));
+    breaks();
+    store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
+    assert!(ids(&said.read().unwrap()).is_empty());
+    keep(&said, &new("three"));
+    assert!(said.take_healed());
+    // One that can't be read for now is an error: nothing starts again.
+    std::fs::remove_file(root.join(LIST)).unwrap();
+    std::fs::create_dir(root.join(LIST)).unwrap();
+    assert!(said.keep(&new("four"), || true, || 0).is_err());
+    assert!(!said.take_healed());
 }
 
 /// A stop between the list and the page, or before the oldest went, leaves
@@ -366,7 +683,6 @@ fn a_stop_between_two_writes_loses_nothing() {
     let list = List {
         next: 1,
         full: false,
-        chats: BTreeMap::from([(String::new(), Talks::default())]),
     };
     Said::write_list(&vault(&config, &key), &list).unwrap();
     assert!(!said.read().unwrap().unread);

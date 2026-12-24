@@ -597,6 +597,11 @@ fn retired(config: &Config) -> Vec<String> {
         .collect()
 }
 
+/// No message goes with what was taken out.
+fn none(_: &[String]) -> crate::said::Went {
+    crate::said::Went::default()
+}
+
 /// End to end: the preview changes nothing; confirmed, an edit is the
 /// owner's correction and the old memory retired, a new bullet is kept as
 /// theirs from their file, a removed one is forgotten and its words
@@ -643,7 +648,7 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
         });
     let never = |_: &str| false;
     assert_eq!(
-        save_checked(&config, &edit, &version, false, &never, &|_| {}),
+        save_checked(&config, &edit, &version, false, &never, &none),
         KeptResult::WouldSave {
             kept: 1,
             changed: 2,
@@ -651,13 +656,14 @@ fn a_confirmed_save_applies_every_change_and_a_preview_none() {
         }
     );
     assert_eq!(now_reads(&config).1, version, "a preview changes nothing");
-    let saved = save_checked(&config, &edit, &version, true, &never, &|_| {});
+    let saved = save_checked(&config, &edit, &version, true, &never, &none);
     let (after, now) = if let KeptResult::Saved {
         kept,
         changed,
         forgotten,
         text,
         version,
+        ..
     } = saved
     {
         assert_eq!((kept, changed, forgotten), (1, 2, 1));
@@ -732,7 +738,6 @@ fn a_save_that_isnt_applied_changes_nothing_and_says_why() {
     let (text, version) = now_reads(&config);
     let edit = text.replace("York", "Leeds");
     let never = |_: &str| false;
-    let none = |_: &[String]| {};
     // Made from an older version: the document as it is now.
     assert_eq!(
         save_checked(&config, &edit, "an-older-version", true, &never, &none),

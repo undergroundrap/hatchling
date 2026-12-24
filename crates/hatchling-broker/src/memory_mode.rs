@@ -108,6 +108,23 @@ pub fn set(scheduler: &SchedulerConfig, mode: Mode) -> std::io::Result<()> {
 /// and put in place.
 pub(crate) fn put(dir: &Path, file: &str, text: &[u8]) -> std::io::Result<()> {
     let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    put_locked(dir, file, text)
+}
+
+/// [`put`], where the owner has made no choice yet: whether this kept
+/// `text`. One they make meanwhile is never written over.
+pub(crate) fn put_first(dir: &Path, file: &str, text: &[u8]) -> std::io::Result<bool> {
+    let _held = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    match std::fs::symlink_metadata(dir.join(file)) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            put_locked(dir, file, text).map(|()| true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn put_locked(dir: &Path, file: &str, text: &[u8]) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let next = dir.join(format!("{file}.next"));
     OpenOptions::new()

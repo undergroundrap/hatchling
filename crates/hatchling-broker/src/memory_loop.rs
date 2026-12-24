@@ -380,11 +380,34 @@ pub(crate) fn supports(quoted: &str, words: &str) -> bool {
     unsaid(quoted, words).is_none()
 }
 
-/// Whether the owner's message `said` says `words`, a memory (WO-081), so
-/// that it goes with it when they forget that: [`supports`], of words that
-/// have a term at all. Words with none would be said by every message.
-pub(crate) fn says(said: &str, words: &str) -> bool {
+/// Whether the owner's message `said` says some of `words`, a memory
+/// (WO-081), but maybe not all: [`supports`], of words that have a term at
+/// all. Words with none would be said by every message.
+pub(crate) fn says_some(said: &str, words: &str) -> bool {
     !terms(words).is_empty() && supports(said, words)
+}
+
+/// Whether the owner's message `said` says `words`, a memory (WO-081), so
+/// that it's deleted with it when they forget that.
+///
+/// Every term of the memory stands in one passage of it, two neighbouring
+/// sentences, numbers by value and words by their stem: "I like tea" says
+/// "The owner likes tea". Half of them, enough to keep a memory the owner
+/// was asked about, isn't enough to delete what they wrote: "My sister likes
+/// gymnastics" would go with the tea. Terms all over a long message say
+/// nothing together either.
+pub(crate) fn says_all(said: &str, words: &str) -> bool {
+    let stem = |word: &str| {
+        let word = compared(word);
+        crate::said_rank::without_ending(&word).to_owned()
+    };
+    let terms: std::collections::BTreeSet<String> =
+        terms(words).iter().map(|term| stem(term)).collect();
+    !terms.is_empty()
+        && crate::said_rank::passages(said).iter().any(|passage| {
+            let said: std::collections::BTreeSet<String> = words_in(passage).map(stem).collect();
+            terms.is_subset(&said)
+        })
 }
 
 /// What of `words` the owner's `quoted` words don't say, by

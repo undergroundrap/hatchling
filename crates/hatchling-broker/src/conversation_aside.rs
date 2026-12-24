@@ -28,9 +28,14 @@
 //! - **Setting aside never stops the owner.** A new conversation starts,
 //!   and an exchange is kept, even when its setting aside fails: the
 //!   broker's log says so.
-//! - **A list that doesn't parse starts over,** every slot removed, so no
-//!   words are left unnamed. One the store can't read is an error: nothing
-//!   is removed for a failure that may pass.
+//! - **A list that doesn't open or parse starts over,** every slot removed,
+//!   so no words are left unnamed. One the store can't read is an error:
+//!   nothing is removed for a failure that may pass.
+//! - **An exchange whose message the owner deleted is never read**
+//!   (WO-081): one set aside goes, and one the conversation still holds is
+//!   passed over ([`ConversationStore::forget_exchanges`]). A reading of it
+//!   that's under way comes to nothing
+//!   ([`ConversationStore::loop_still_has`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +43,8 @@ use hatchling_core::conversation::ChatExchange;
 use hatchling_vault::SealedVault;
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, Index, STORE, slot};
+use super::{ConversationStore, IN_FLIGHT, Index, STORE, slot};
+use crate::in_flight::Note;
 
 /// The slots exchanges are set aside in: four conversations at the most.
 pub const ASIDE_SLOTS: u64 = 96;
@@ -57,6 +63,10 @@ struct Aside {
     /// The numbers up to `read_to` the loop passed over, and hasn't read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<u64>,
+    /// The numbers of the exchanges the conversation still holds that aren't
+    /// read or set aside: the owner deleted what they said in them (WO-081).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<u64>,
 }
 
 /// One exchange set aside: its number, whether its conversation had read
@@ -152,6 +162,11 @@ impl ConversationStore<'_> {
             Err(hatchling_vault::Error::NotFound { .. }) => {
                 return Ok(Listed::Read(Aside::default()));
             }
+            Err(error) if Self::never_opens(&error) => {
+                return Ok(Listed::Corrupt(format!(
+                    "the exchanges set aside don't open: {error}"
+                )));
+            }
             Err(error) => return Err(format!("the exchanges set aside can't be read: {error}")),
         };
         let aside: Aside = match serde_json::from_slice(secret.as_bytes()) {
@@ -244,7 +259,8 @@ impl ConversationStore<'_> {
         let mut aside = Self::aside_or_over(vault)?;
         let mut read = Vec::new();
         let unread = |number: &u64| {
-            aside.read_to.is_none_or(|to| *number > to) || aside.waiting.contains(number)
+            !aside.gone.contains(number)
+                && (aside.read_to.is_none_or(|to| *number > to) || aside.waiting.contains(number))
         };
         for number in numbers.filter(unread) {
             let [user, assistant] = Self::sides(slot(number, index.slots));
@@ -315,7 +331,8 @@ impl ConversationStore<'_> {
     /// What the memory loop reads: the exchanges set aside and those the
     /// conversation keeps, each with its number, oldest first, whether its
     /// conversation read from outside, and where it went. One both set aside
-    /// and kept is read as kept. Nothing is changed: a list or a side set aside that
+    /// and kept is read as kept, and one whose message the owner deleted
+    /// isn't read. Nothing is changed: a list or a side set aside that
     /// doesn't read is skipped, and the broker's log says why.
     ///
     /// # Errors
@@ -327,11 +344,11 @@ impl ConversationStore<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let vault = self.vault()?;
         let mut read = BTreeMap::new();
-        let held = match Self::read_aside(&vault) {
-            Ok(Listed::Read(aside)) => aside.held,
+        let Aside { held, gone, .. } = match Self::read_aside(&vault) {
+            Ok(Listed::Read(aside)) => aside,
             Ok(Listed::Corrupt(reason)) | Err(reason) => {
                 tracing::warn!(%reason, "the exchanges set aside for the memory loop don't read");
-                Vec::new()
+                Aside::default()
             }
         };
         for held in held {
@@ -356,7 +373,8 @@ impl ConversationStore<'_> {
             }
         }
         if let Some(index) = Self::read_index(&vault)? {
-            for number in index.next.saturating_sub(index.kept)..index.next {
+            let open = index.next.saturating_sub(index.kept)..index.next;
+            for number in open.filter(|number| !gone.contains(number)) {
                 let [user, assistant] = Self::sides(slot(number, index.slots));
                 read.insert(
                     number,
@@ -403,26 +421,140 @@ impl ConversationStore<'_> {
         Self::write_aside(&vault, &aside)
     }
 
-    /// Lets go of the exchanges set aside from number `from` on, unread: the
-    /// owner deleted what they wrote in the conversation they were in
-    /// (WO-081).
+    /// Lets go of the exchanges set aside of the conversation of `chat` that
+    /// began at number `from`, unread: the owner deleted what they wrote in
+    /// it (WO-081). When `from` isn't known, of those from `open` on, which
+    /// the conversation still holds. Whether any is left that may be of it.
+    ///
+    /// The loop reads the main chat alone: nothing is set aside of another.
     ///
     /// # Errors
     ///
     /// Why it can't: the store's failure.
-    pub(super) fn forget_aside_from(vault: &SealedVault<'_>, from: u64) -> Result<(), String> {
-        let mut aside = Self::aside_or_over(vault)?;
-        let (gone, kept): (Vec<Held>, Vec<Held>) =
-            aside.held.into_iter().partition(|held| held.number >= from);
-        for held in &gone {
-            Self::clear_aside(vault, held.at())?;
+    pub(super) fn forget_aside_from(
+        vault: &SealedVault<'_>,
+        chat: &str,
+        from: Option<u64>,
+        open: u64,
+    ) -> Result<bool, String> {
+        if chat != super::said::MAIN {
+            return Ok(false);
         }
-        aside.held = kept;
-        aside.waiting.retain(|number| *number < from);
+        let first = from.unwrap_or(open);
+        Self::let_go_aside(vault, |held, _| held.number >= first)?;
+        let left = !Self::aside_or_over(vault)?.held.is_empty();
+        Ok(left && from.is_none())
+    }
+
+    /// Lets go of the exchanges set aside that `goes` says so of, given what
+    /// the owner said in each: none when that doesn't read.
+    fn let_go_aside(
+        vault: &SealedVault<'_>,
+        goes: impl Fn(&Held, Option<&str>) -> bool,
+    ) -> Result<(), String> {
+        let mut aside = Self::aside_or_over(vault)?;
+        let (gone, kept): (Vec<Held>, Vec<Held>) = aside.held.into_iter().partition(|held| {
+            let [user, _] = Self::aside_sides(held.at());
+            goes(held, Self::read_side(vault, &user).ok().as_deref())
+        });
         if gone.is_empty() {
             return Ok(());
         }
+        // Their words go first: stopped part way, the list names sides
+        // that don't read, and those are skipped.
+        for held in &gone {
+            Self::clear_aside(vault, held.at())?;
+        }
+        let went = |number: &u64| gone.iter().any(|held| held.number == *number);
+        aside.waiting.retain(|number| !went(number));
+        aside.held = kept;
         Self::write_aside(vault, &aside)
+    }
+
+    /// The memory loop never reads an exchange of which `goes` says so,
+    /// given all the owner said in it (WO-081): one set aside is let go, one
+    /// the conversation still holds is passed over, and so is the one a run
+    /// at work will make.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be: the store's failure.
+    pub(super) fn forget_exchanges(
+        vault: &SealedVault<'_>,
+        goes: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        Self::let_go_aside(vault, |_, said| said.is_none_or(goes))?;
+        if let Some(index) = Self::index_unless_lost(vault)? {
+            let open = index.next.saturating_sub(index.kept)..index.next;
+            let mut gone = Vec::new();
+            for number in open {
+                // One that doesn't read now may later, and may be it.
+                let [user, _] = Self::sides(slot(number, index.slots));
+                if Self::read_side(vault, &user).map_or(true, |said| goes(&said)) {
+                    gone.push(number);
+                }
+            }
+            Self::pass_over(vault, &index, &gone)?;
+        }
+        // Before the run's exchange is kept, only its note says what it's of.
+        if let Some(Ok(mut note)) = Self::read_json::<Note>(vault, IN_FLIGHT)? {
+            let said = std::iter::once(&note.said).chain(&note.given);
+            if !note.gone && said.into_iter().any(|said| goes(said)) {
+                note.gone = true;
+                Self::write_json(vault, IN_FLIGHT, &note)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The loop passes over the exchanges `gone` of those `index` names.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told to: the store's failure.
+    pub(super) fn pass_over(
+        vault: &SealedVault<'_>,
+        index: &Index,
+        gone: &[u64],
+    ) -> Result<(), String> {
+        let mut aside = Self::aside_or_over(vault)?;
+        let new: Vec<u64> = gone
+            .iter()
+            .copied()
+            .filter(|number| !aside.gone.contains(number))
+            .collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        // One the conversation holds no longer is never read again.
+        let from = index.next.saturating_sub(index.kept);
+        aside.gone.retain(|number| *number >= from);
+        aside.gone.extend(new);
+        Self::write_aside(vault, &aside)
+    }
+
+    /// Whether the memory loop would still read every exchange numbered in
+    /// `numbers`, which a reading under way was given: not when the owner
+    /// deleted what they said in one since.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told.
+    pub fn loop_still_has(&self, numbers: &[u64]) -> Result<bool, String> {
+        let _serial = STORE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let vault = self.vault()?;
+        let Listed::Read(aside) = Self::read_aside(&vault)? else {
+            return Ok(false);
+        };
+        let open = Self::read_index(&vault)?.map_or(0..0, |index| {
+            index.next.saturating_sub(index.kept)..index.next
+        });
+        Ok(numbers.iter().all(|number| {
+            aside.held.iter().any(|held| held.number == *number)
+                || (open.contains(number) && !aside.gone.contains(number))
+        }))
     }
 }
 

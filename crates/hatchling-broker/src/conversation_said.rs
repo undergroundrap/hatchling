@@ -17,7 +17,14 @@
 //! - **What there is, the pages say:** their names are the list of them. So
 //!   a page is there or it isn't, whenever a stop comes, and nothing has to
 //!   be brought in line with it after. A small list beside them has only
-//!   what no page can say ([`List`]).
+//!   what no page can say ([`List`]), and one that can't be read starts
+//!   again: it never keeps a message from being kept or deleted.
+//! - **Which conversation is open, its index says** ([`Talk`]), in the one
+//!   write that starts it: so a message is counted in the conversation it's
+//!   sent in, whenever a stop or a failure comes.
+//! - **Deleting one reaches its copies in this store first**
+//!   ([`Said::forget`]): the exchange it was sent in, that the memory loop
+//!   hasn't read, and words of it held as somebody else's.
 //! - **At most [`PAGES`] of them,** 32 MiB: past it the oldest goes, and the
 //!   owner's page says since when they're there.
 //! - **What can't be read is said to be unreadable,** never passed over in
@@ -25,14 +32,21 @@
 //!   others. The rest is still found, and the chat still answers.
 //! - **No word of a message is in an error or a log line here.**
 
-use std::collections::BTreeMap;
-use std::sync::PoisonError;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use hatchling_vault::{OpensStores, SealedVault};
 use serde::{Deserialize, Serialize};
 
-use super::{ConversationStore, STORE};
+use super::{ConversationStore, HELD_WORDS, Index, STORE};
 use crate::Config;
+
+/// The chat a message is said to be of when it's the main one.
+pub const MAIN: &str = "";
+
+/// The stores whose list started again, and whose owner hasn't been told
+/// yet ([`Said::take_healed`]).
+static HEALED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// The most bytes a page holds, as it's written: an entry's.
 pub const PAGE_BYTES: usize = hatchling_core::MAX_SECRET_BYTES;
@@ -78,6 +92,42 @@ pub struct Message {
     pub cut: Option<usize>,
     /// What it says, or its start and its end.
     pub text: String,
+}
+
+impl Message {
+    /// What it says up to where it was cut short, if it was.
+    #[must_use]
+    pub fn start(&self) -> &str {
+        self.cut
+            .and_then(|at| self.text.get(..at))
+            .unwrap_or(&self.text)
+    }
+
+    /// Whether `said`, all the owner said in an exchange, is it, or has it
+    /// among the messages it's made of, which stand with an empty line
+    /// between ([`crate::chat_run`]).
+    #[must_use]
+    pub fn is_in(&self, said: &str) -> bool {
+        let start = self.start();
+        if start.trim().is_empty() {
+            return false;
+        }
+        said.match_indices(start).any(|(at, _)| {
+            let before = said.get(..at).unwrap_or_default();
+            let after = said.get(at + start.len()..).unwrap_or_default();
+            (before.is_empty() || before.ends_with("\n\n"))
+                && (self.cut.is_some() || after.is_empty() || after.starts_with("\n\n"))
+        })
+    }
+
+    /// Whether `held`, words held as somebody else's, are of it: a passage
+    /// of it a search gave, or all of it, as it was sent.
+    #[must_use]
+    pub fn gave(&self, held: &str) -> bool {
+        let held = held.trim_matches('\u{2026}').trim();
+        !held.is_empty()
+            && (self.text.contains(held) || (self.cut.is_some() && held.starts_with(self.start())))
+    }
 }
 
 impl std::fmt::Debug for Message {
@@ -135,20 +185,19 @@ struct List {
     /// Whether the oldest went, for want of room.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     full: bool,
-    /// Each chat's conversations, by the chat: the main one's is empty.
-    #[serde(default)]
-    chats: BTreeMap<String, Talks>,
 }
 
-/// Where a chat's conversations stand.
+/// Which of its chat's conversations the one open is, kept in its index.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Talks {
-    /// The number of the one open now.
-    now: u64,
-    /// The number its first exchange had, so what's set aside of it for the
-    /// memory loop can be told from the last one's.
-    from: u64,
+pub(super) struct Talk {
+    /// Its number, one past the last one's.
+    number: u64,
+    /// The number its first exchange has, so what's set aside of it for the
+    /// memory loop can be told from the last one's: none when that isn't
+    /// known, as of one begun before messages were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<u64>,
     /// The last one the owner deleted what they wrote in: a message of it
     /// that comes later isn't kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +221,9 @@ pub struct Gone {
     /// Whether some couldn't be read, so one that should have gone may
     /// still be there.
     pub unread: bool,
+    /// Whether exchanges the memory loop hasn't read are left that may be of
+    /// the conversation deleted: it began before messages were kept.
+    pub maybe: bool,
 }
 
 /// The owner's own messages, in the conversation's sealed store.
@@ -211,11 +263,19 @@ impl<'k> Said<'k> {
         }
         let vault = self.0.vault()?;
         let pages = self.pages()?;
-        let mut list = Self::list_or_new(&vault, &pages)?;
-        let talks = list.chats.entry(new.chat.to_owned()).or_default();
-        let conversation = talks.now.saturating_sub(ago());
-        if talks.gone.is_some_and(|gone| conversation <= gone) {
+        let mut list = self.list_or_new(&vault, &pages)?;
+        let index = ConversationStore::index_or_new(&vault)?;
+        let talk = index
+            .talk
+            .unwrap_or_else(|| Self::first_talk(&vault, &pages, new.chat));
+        let conversation = talk.number.saturating_sub(ago());
+        if talk.gone.is_some_and(|gone| conversation <= gone) {
             return Ok(None);
+        }
+        // Before the message: one kept is always in a conversation counted.
+        if index.talk.is_none() {
+            let talk = Some(talk);
+            ConversationStore::write_index(&vault, &Index { talk, ..index })?;
         }
         let message = |id| Message {
             id,
@@ -260,14 +320,18 @@ impl<'k> Said<'k> {
         Ok(Some(id))
     }
 
-    /// Every message kept, the oldest first.
+    /// Every message kept, the oldest first. The store is locked for one
+    /// page at a time, so a message sent meanwhile waits for one at most.
     ///
     /// # Errors
     ///
     /// Why none could be read at all.
     pub fn read(&self) -> Result<Read, String> {
-        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let pages = self.pages()?;
+        let locked = || STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let pages = {
+            let _serial = locked();
+            self.pages()?
+        };
         if pages.is_empty() {
             return Ok(Read::default());
         }
@@ -277,8 +341,11 @@ impl<'k> Said<'k> {
             unread: missing(&pages),
         };
         for number in pages {
+            let _serial = locked();
             match Self::page(&vault, number) {
                 Ok(mut page) => read.messages.append(&mut page.said),
+                // Deleted since it was listed.
+                Err(_) if !self.pages()?.contains(&number) => {}
                 Err(error) => {
                     read.unread = true;
                     tracing::warn!(%error, "some of the owner's earlier messages can't be read");
@@ -333,43 +400,85 @@ impl<'k> Said<'k> {
     /// Why it can't be told.
     pub fn full(&self) -> Result<bool, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let list: Option<List> = ConversationStore::read_whole(&self.0.vault()?, LIST)?;
-        Ok(list.is_some_and(|list| list.full))
+        let list = self.list_or_new(&self.0.vault()?, &self.pages()?)?;
+        Ok(list.full)
     }
 
-    /// Deletes every message `gone` says so of, whole and for good.
+    /// The messages numbered `ids` that are still kept.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be told.
+    pub fn get(&self, ids: &[u64]) -> Result<Vec<Message>, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let pages = self.pages()?;
+        let vault = self.0.vault()?;
+        let mut there = Vec::new();
+        let mut of: Vec<u64> = ids.iter().map(|id| id / NUMBERS).collect();
+        of.sort_unstable();
+        of.dedup();
+        for number in of.into_iter().filter(|number| pages.contains(number)) {
+            let said = Self::page(&vault, number)?.said.into_iter();
+            there.extend(said.filter(|message| ids.contains(&message.id)));
+        }
+        Ok(there)
+    }
+
+    /// Whether the list started again since this was last asked: the owner
+    /// is told, since whether their oldest messages went isn't known after.
+    #[must_use]
+    pub fn take_healed(&self) -> bool {
+        let mut healed = HEALED.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = healed.len();
+        healed.retain(|root| root != self.0.root);
+        healed.len() < before
+    }
+
+    /// Deletes every message `gone` says so of, whole and for good, with
+    /// what there is of it in this store besides: the exchange it was sent
+    /// in, when the memory loop hasn't read that, and its words held as
+    /// somebody else's.
+    ///
+    /// Those go first: a stop part way leaves a message that's still
+    /// listed, to delete again, never a copy nobody sees.
     ///
     /// # Errors
     ///
     /// Why it couldn't be done: some may have gone.
     pub fn forget(&self, gone: impl FnMut(&Message) -> bool) -> Result<Gone, String> {
-        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.0.vault()?;
-        Self::forget_in(&vault, &self.pages()?, gone)
+        self.forget_what_says(gone, &|_| false)
     }
 
-    /// Deletes every message of the chat `chat`, and what's known of its
-    /// conversations: what deleting a chat does with what the owner wrote in
-    /// it. Called once its last run has ended, since a run may still be given
-    /// one until then.
+    /// [`Self::forget`], and the exchanges the memory loop hasn't read in
+    /// which what the owner said is said by `says` to go too: one whose
+    /// message was never kept says a memory they forgot as well.
+    ///
+    /// # Errors
+    ///
+    /// Why it couldn't be done: some may have gone.
+    pub fn forget_what_says(
+        &self,
+        gone: impl FnMut(&Message) -> bool,
+        says: &dyn Fn(&str) -> bool,
+    ) -> Result<Gone, String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        let vault = self.0.vault()?;
+        Self::forget_in(&vault, &self.pages()?, gone, says)
+    }
+
+    /// Deletes every message of the chat `chat`: what deleting a chat does
+    /// with what the owner wrote in it. Called once its last run has ended,
+    /// since a run may still be given one until then.
     ///
     /// # Errors
     ///
     /// Why it couldn't be done: some may have gone.
     pub fn forget_chat(&self, chat: &str) -> Result<Gone, String> {
-        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        let vault = self.0.vault()?;
-        let pages = self.pages()?;
-        let gone = Self::forget_in(&vault, &pages, |message| message.chat == chat)?;
-        if let Some(mut list) = ConversationStore::read_whole::<List>(&vault, LIST)? {
-            if list.chats.remove(chat).is_some() {
-                Self::write_list(&vault, &list)?;
-            }
-        }
-        Ok(gone)
+        self.forget(|message| message.chat == chat)
     }
 
-    /// Deletes them all, read or not.
+    /// Deletes them all, read or not, with every exchange the memory loop
+    /// hasn't read, and every word held.
     ///
     /// # Errors
     ///
@@ -378,19 +487,25 @@ impl<'k> Said<'k> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let pages = self.pages()?;
         let vault = self.0.vault()?;
-        let mut list = match ConversationStore::read_json::<List>(&vault, LIST)? {
-            None if pages.is_empty() => return Ok(()),
-            Some(Ok(list)) => list,
-            None | Some(Err(_)) => List::default(),
-        };
-        // Numbers go on from where they were: a message asked for by its
-        // number is never another.
+        ConversationStore::forget_aside_from(&vault, MAIN, Some(0), 0)?;
+        ConversationStore::forget_exchanges(&vault, &|_| true)?;
+        ConversationStore::forget_held(&vault, MAIN, &|_| true)?;
+        let mut list = self.list_or_new(&vault, &pages)?;
+        if pages.is_empty() && !list.full {
+            return Ok(());
+        }
+        // Numbers go on from where they were, and that's kept before a page
+        // goes: a message asked for by its number is never another.
         list.next = Self::after(&pages, &list);
+        Self::write_list(&vault, &list)?;
         for page in pages {
             ConversationStore::remove(&vault, &page_name(page))?;
         }
-        list.full = false;
-        Self::write_list(&vault, &list)
+        if list.full {
+            list.full = false;
+            Self::write_list(&vault, &list)?;
+        }
+        Ok(())
     }
 
     /// The numbers of the pages there are, the oldest first.
@@ -433,57 +548,78 @@ impl<'k> Said<'k> {
         ConversationStore::write_json(vault, LIST, list)
     }
 
-    /// The list, or a new store's. One that doesn't decode starts again,
-    /// past every conversation a page names: what it had is where each chat
-    /// stood, and no message. It's kept at once, or a message that comes
-    /// before it is would move the conversation on again.
-    fn list_or_new(vault: &SealedVault<'_>, pages: &[u64]) -> Result<List, String> {
-        match ConversationStore::read_json::<List>(vault, LIST)? {
+    /// The list, or a new store's. One that's lost, doesn't open or doesn't
+    /// decode starts again, and the owner is told ([`Self::take_healed`]):
+    /// it holds no message, so it keeps none from being kept or deleted.
+    fn list_or_new(&self, vault: &SealedVault<'_>, pages: &[u64]) -> Result<List, String> {
+        let error = match ConversationStore::read_json::<List>(vault, LIST)? {
             Some(Ok(list)) => return Ok(list),
             None if pages.is_empty() => return Ok(List::default()),
-            None => {}
-            Some(Err(error)) => {
-                tracing::warn!(%error, "the list of the owner's earlier messages starts again");
-            }
-        }
-        let mut list = List::default();
-        for page in pages
-            .iter()
-            .filter_map(|page| Self::page(vault, *page).ok())
-        {
-            for message in page.said {
-                let talks = list.chats.entry(message.chat).or_default();
-                talks.now = talks.now.max(message.conversation.saturating_add(1));
-            }
-        }
-        list.next = pages.first().copied().unwrap_or_default();
+            None => String::from("it isn't there"),
+            Some(Err(error)) => error,
+        };
+        tracing::warn!(%error, "the list of the owner's earlier messages starts again");
+        let list = List::default();
         Self::write_list(vault, &list)?;
+        let mut healed = HEALED.lock().unwrap_or_else(PoisonError::into_inner);
+        if healed.iter().all(|root| root != self.0.root) {
+            healed.push(self.0.root.to_owned());
+        }
+        drop(healed);
         Ok(list)
     }
 
+    /// Which conversation of `chat` one is whose index doesn't say: past
+    /// each a message is kept of. Where it began isn't known.
+    fn first_talk(vault: &SealedVault<'_>, pages: &[u64], chat: &str) -> Talk {
+        let last = pages
+            .iter()
+            .filter_map(|page| Self::page(vault, *page).ok())
+            .flat_map(|page| page.said)
+            .filter(|message| message.chat == chat)
+            .map(|message| message.conversation)
+            .max();
+        Talk {
+            number: last.map_or(0, |last| last.saturating_add(1)),
+            ..Talk::default()
+        }
+    }
+
+    /// [`Self::forget_what_says`], the store locked, of `pages`.
     fn forget_in(
         vault: &SealedVault<'_>,
         pages: &[u64],
         mut goes: impl FnMut(&Message) -> bool,
+        says: &dyn Fn(&str) -> bool,
     ) -> Result<Gone, String> {
         let mut gone = Gone {
-            messages: 0,
             unread: missing(pages),
+            ..Gone::default()
         };
+        let mut changed = Vec::new();
+        let mut went = Vec::new();
         for number in pages {
-            let Ok(mut page) = Self::page(vault, *number) else {
+            let Ok(page) = Self::page(vault, *number) else {
                 gone.unread = true;
                 continue;
             };
-            let before = page.said.len();
-            page.said.retain(|message| !goes(message));
-            let went = before - page.said.len();
-            if went > 0 {
-                // Left empty, it stays: one missing is one that was lost.
-                ConversationStore::write(vault, &page_name(*number), Self::encoded(&page)?)?;
-                gone.messages += went;
+            let (go, said): (Vec<_>, Vec<_>) = page.said.into_iter().partition(&mut goes);
+            if !go.is_empty() {
+                let next = page.next;
+                changed.push((*number, Page { next, said }));
+                went.extend(go);
             }
         }
+        let goes_too = |said: &str| says(said) || went.iter().any(|message| message.is_in(said));
+        ConversationStore::forget_exchanges(vault, &goes_too)?;
+        ConversationStore::forget_held(vault, MAIN, &|held| {
+            went.iter().any(|message| message.gave(held))
+        })?;
+        for (number, page) in changed {
+            // Left empty, it stays: one missing is one that was lost.
+            ConversationStore::write(vault, &page_name(number), Self::encoded(&page)?)?;
+        }
+        gone.messages = went.len();
         Ok(gone)
     }
 }
@@ -506,46 +642,92 @@ pub enum Before {
 }
 
 impl ConversationStore<'_> {
-    /// The chat's conversation ends, its store locked: its messages are
-    /// counted from here as the next one's, whose first exchange is numbered
-    /// `next`. With [`Before::Goes`], those of the one that ends are deleted
-    /// first, with what's set aside of it for the memory loop.
+    /// The conversation of `chat` that `index` names ends, its store locked:
+    /// which one the next is, whose first exchange is numbered `next`, for
+    /// the index that starts it. Counted though nothing is kept yet: what
+    /// is, from the owner's next choice on, is of that one, not of all
+    /// before it.
+    ///
+    /// With [`Before::Goes`], the messages of the one that ends are deleted,
+    /// with what's set aside of it for the memory loop.
     ///
     /// # Errors
     ///
-    /// Why they couldn't be deleted or counted: the new one then doesn't
-    /// start. Some that can't be read at all don't keep it from starting,
-    /// and [`Gone::unread`] says there are.
+    /// Why they couldn't be deleted: the new one then doesn't start, and
+    /// what's left is still this one's. Some that can't be read at all
+    /// don't keep it from starting, and [`Gone::unread`] says there are.
     pub(super) fn another_said(
         &self,
         vault: &SealedVault<'_>,
+        chat: &str,
+        index: Option<&Index>,
         next: u64,
         before: Before,
-    ) -> Result<Gone, String> {
+    ) -> Result<(Talk, Gone), String> {
         let said = Said(Self {
             root: self.root,
             keys: self.keys,
             aside: self.aside,
         });
-        let chat = String::new();
         let pages = said.pages()?;
-        // Counted though nothing is kept yet: what is, from the owner's next
-        // choice on, is of this conversation, not of all before it.
-        let mut list = Said::list_or_new(vault, &pages)?;
+        let mut talk = index
+            .and_then(|index| index.talk)
+            .unwrap_or_else(|| Said::first_talk(vault, &pages, chat));
         let mut gone = Gone::default();
-        let talks = list.chats.entry(chat.clone()).or_default();
         if before == Before::Goes {
-            let ended = *talks;
-            talks.gone = Some(ended.now);
-            gone = Said::forget_in(vault, &pages, |message| {
-                message.chat == chat && message.conversation == ended.now
-            })?;
-            Self::forget_aside_from(vault, ended.from)?;
+            let ended = talk.number;
+            let of_it = |message: &Message| message.chat == chat && message.conversation == ended;
+            gone = Said::forget_in(vault, &pages, of_it, &|_| false)?;
+            let open = index.map_or(next, |index| next.saturating_sub(index.kept));
+            gone.maybe = Self::forget_aside_from(vault, chat, talk.from, open)?;
+            talk.gone = Some(ended);
         }
-        talks.now = talks.now.saturating_add(1);
-        talks.from = next;
-        Said::write_list(vault, &list)?;
-        Ok(gone)
+        talk.number = talk.number.saturating_add(1);
+        talk.from = Some(next);
+        Ok((talk, gone))
+    }
+
+    /// Lets go of the words held in the conversation of `chat` that `goes`
+    /// says so of, the store locked: they're of a message the owner deleted.
+    /// What was said with them can't be told apart any more, so the
+    /// conversation counts as one that read from outside from then on.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't: the store's failure.
+    fn forget_held(
+        vault: &SealedVault<'_>,
+        chat: &str,
+        goes: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        let entry = Self::entry_of(chat, HELD_WORDS);
+        let held = match Self::read_json::<Vec<String>>(vault, &entry)? {
+            None => return Ok(()),
+            Some(Ok(held)) => held,
+            Some(Err(error)) => {
+                tracing::warn!(%error, "the words held in the conversation can't be read: they go");
+                Vec::new()
+            }
+        };
+        let stay: Vec<&String> = held.iter().filter(|held| !goes(held)).collect();
+        if !held.is_empty() && stay.len() == held.len() {
+            return Ok(());
+        }
+        Self::taint_kept(vault)?;
+        if stay.is_empty() {
+            Self::remove_side(vault, &entry)
+        } else {
+            Self::write_json(vault, &entry, &stay)
+        }
+    }
+
+    /// The name of `chat`'s entry `name`: `name` itself for the main one's.
+    pub(super) fn entry_of(chat: &str, name: &str) -> String {
+        if chat == MAIN {
+            name.to_owned()
+        } else {
+            format!("{chat}-{name}")
+        }
     }
 }
 

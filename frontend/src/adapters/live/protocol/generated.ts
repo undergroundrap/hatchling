@@ -2696,6 +2696,11 @@ export type KeptResult = {
     readonly messages?: number;
     readonly result: 'forgotten';
     /**
+     * The newest of those that stay, for the owner to look at: at most
+     * [`MOST_STAYED`], and as many as fit the answer.
+     */
+    readonly stayed?: readonly (SaidKept)[];
+    /**
      * Whether some couldn't be read, so one that says it may stay.
      */
     readonly unread?: boolean;
@@ -2742,6 +2747,10 @@ export type KeptResult = {
     readonly result: 'would_save';
 } | {
     /**
+     * How many others name the same things, and stay.
+     */
+    readonly alike?: number;
+    /**
      * The memories whose words or kind changed.
      */
     readonly changed: number;
@@ -2753,11 +2762,23 @@ export type KeptResult = {
      * The new memories kept.
      */
     readonly kept: number;
+    /**
+     * How many of the owner's messages went with what it forgot.
+     */
+    readonly messages?: number;
     readonly result: 'saved';
+    /**
+     * The newest of those that stay, within the same bounds.
+     */
+    readonly stayed?: readonly (SaidKept)[];
     /**
      * The document now.
      */
     readonly text: string;
+    /**
+     * Whether some couldn't be read, so one that says it may stay.
+     */
+    readonly unread?: boolean;
     /**
      * Its version now.
      */
@@ -4202,6 +4223,10 @@ export type SaidFound = {
      */
     readonly held_back?: number;
     /**
+     * Whether more was found than one search gives.
+     */
+    readonly more?: boolean;
+    /**
      * Those in the owner's own words, the newest first.
      */
     readonly own?: readonly (SaidHit)[];
@@ -4211,7 +4236,9 @@ export type SaidFound = {
      */
     readonly pasted?: readonly (SaidHit)[];
     /**
-     * Whether more was found than the run is given in all.
+     * Whether the run has been given as much as one is in all, or has
+     * searched as often as one may: then nothing was looked at, and more
+     * may match.
      */
     readonly spent?: boolean;
     /**
@@ -4358,7 +4385,7 @@ export type SaidResult = {
 /**
  * Whether the owner's earlier messages were searched (WO-081).
  */
-export type SaidState = 'searched' | 'not_this_run' | 'unreadable';
+export type SaidState = 'searched' | 'not_this_run' | 'unreadable' | 'no_words';
 /**
  * What became of a change to a schedule (v50, WO-076). Whatever isn't
  * `changed` changed nothing, but for `failed`. The same change is safe to

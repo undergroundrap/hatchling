@@ -293,10 +293,10 @@ fn words_that_arent_the_owners_are_held_for_the_conversation() {
     let marks: Vec<bool> = owner.kept().iter().map(|kept| kept.marked).collect();
     assert_eq!(marks, [false, true, false]);
     let store = ConversationStore::of(&owner.config, &owner.key).unwrap();
-    let held = store.held_words().unwrap();
+    let held = store.held_words(MAIN).unwrap();
     assert!(held.iter().any(|held| held == words));
     owner.new_conversation();
-    assert!(store.held_words().unwrap().is_empty());
+    assert!(store.held_words(MAIN).unwrap().is_empty());
     assert!(owner.hub.held_words(owner.hub.conversation()).is_empty());
 }
 
@@ -378,16 +378,26 @@ fn a_run_has_what_it_was_given() {
 fn a_run_is_given_no_more_than_its_bound() {
     let mut run = InRun::default();
     let passage = "x".repeat(400);
-    let given = (0..100).filter(|id| run.give(*id, &passage)).count();
+    let given = (0..100).filter(|id| run.give(&[(*id, &passage)])).count();
     assert_eq!(given, MOST_A_RUN / 400);
-    assert!(run.give(3, &passage), "had already");
+    assert!(run.give(&[(3, &passage)]), "had already");
     assert!(
-        !run.give(3, &"y".repeat(400)),
+        !run.give(&[(3, &"y".repeat(400))]),
         "another of the same message"
     );
-    assert!(run.give(200, "a little"), "what still fits");
+    let both = [(200, "a little"), (201, passage.as_str())];
+    assert!(!run.give(&both) && !run.found(200), "both or neither");
+    assert!(run.give(&[(200, "a little")]), "what still fits");
     assert!(run.found(200) && !run.found(99));
     assert_eq!(MOST_A_RUN, 24 * 1024);
+}
+
+/// A run searches so many times, and no more.
+#[test]
+fn a_run_searches_no_more_than_its_bound() {
+    let mut run = InRun::default();
+    let may = (0..100).filter(|_| run.searches()).count();
+    assert_eq!((may, MOST_SEARCHES), (24, 24));
 }
 
 /// What goes with a memory the owner forgot: what says it, and what asked.
@@ -404,12 +414,9 @@ fn what_says_a_forgotten_memory_goes_with_it() {
     assert_eq!(asking.len(), 1);
     let words = [String::from("Their parking spot is B14 on level 3.")];
     let went = forget_with(&owner.config, &owner.key, &words, &asking);
-    let expected = Went {
-        messages: 2,
-        alike: 1,
-        unread: false,
-    };
-    assert_eq!(went, expected);
+    assert_eq!((went.messages, went.alike, went.unread), (2, 1, false));
+    let ids: Vec<u64> = went.stayed.iter().map(|message| message.id).collect();
+    assert_eq!(ids, [1]);
     assert!(owner.has_kept(&[
         "Is the parking garage B14 wet?",
         "The dentist is on Friday."
@@ -420,6 +427,60 @@ fn what_says_a_forgotten_memory_goes_with_it() {
     owner.plants("said-0", b"{");
     let went = forget_with(&owner.config, &owner.key, &words, &[]);
     assert!(went.unread && went.messages == 0);
+}
+
+/// Half of what a memory says isn't it: only a message with all of it in
+/// one passage goes. The others are counted and shown, the newest first,
+/// and so many at most.
+#[test]
+fn only_a_message_that_says_all_of_a_memory_goes() {
+    let owner = Owner::new("forget-all-of-it");
+    let paste = format!(
+        "My sister likes the hall.\n\n{}\n\nTea is at four.",
+        "The walls are white.\n\n".repeat(40)
+    );
+    owner.sends("a", "My sister likes gymnastics.");
+    owner.sends("b", &paste);
+    owner.sends("c", "By the way, I like tea. A lot.");
+    for run in 0..8 {
+        owner.sends(&run.to_string(), "What likes shade?");
+    }
+    let words = [String::from("The owner likes tea.")];
+    let went = forget_with(&owner.config, &owner.key, &words, &[]);
+    assert_eq!((went.messages, went.alike), (1, 10));
+    let ids: Vec<u64> = owner.kept().iter().map(|message| message.id).collect();
+    assert!(ids.len() == 10 && !ids.contains(&2), "only the one");
+    let shown: Vec<u64> = went.stayed.iter().map(|message| message.id).collect();
+    assert_eq!(shown, [10, 9, 8, 7, 6, 5, 4, 3]);
+}
+
+/// The choice is made for the owner only where they made none: one they
+/// make as a message is kept stands.
+#[test]
+fn a_choice_the_owner_made_stands() {
+    let owner = Owner::new("told-off");
+    let scheduler = &owner.config.scheduler;
+    choose(scheduler, false).unwrap();
+    told_once(&owner.config);
+    assert!(!keeps(scheduler) && owner.told().is_empty());
+    std::fs::remove_file(scheduler.owner_dir().join(CHOICE_FILE)).unwrap();
+    told_once(&owner.config);
+    told_once(&owner.config);
+    assert!(keeps(scheduler));
+    assert_eq!(owner.told(), [NOW_KEPT], "once");
+}
+
+/// The list beside the messages started again: they're kept as before, and
+/// the owner is told, once.
+#[test]
+fn the_owner_is_told_the_list_started_again() {
+    let owner = Owner::new("list-again");
+    owner.sends("a", "The car is a Fiat.");
+    owner.plants("said-list", b"{");
+    owner.sends("b", "The dentist is on Friday.");
+    owner.sends("c", "The hall is free.");
+    assert_eq!(owner.kept().len(), 3);
+    assert_eq!(owner.told(), [NOW_KEPT, LIST_AGAIN]);
 }
 
 /// A run's message asks to forget only when it says so.
@@ -440,6 +501,7 @@ fn the_owner_is_told_what_went() {
             messages,
             alike,
             unread,
+            stayed: Vec::new(),
         }
         .told()
     };

@@ -401,6 +401,46 @@ fn the_seat_judges_with_the_owners_last_curation() {
     );
 }
 
+/// WO-081: a run given an exchange whose message the owner deletes before
+/// it's judged comes to nothing: no claim of it is kept or waits for them.
+#[test]
+fn a_reading_of_a_deleted_message_comes_to_nothing() {
+    let scratch = crate::api_auth::tests::scratch("seat-deleted");
+    let mut config = crate::api_auth::tests::owner_config(None);
+    config.vault.root = scratch.0.join("vault");
+    config.memory.root = scratch.0.join("memory");
+    config.scheduler.root = scratch.0.join("schedules");
+    config.scheduler.conversation = scratch.0.join("conversation");
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let store = crate::conversation_store::ConversationStore::of(&config, &key).unwrap();
+    let mut conversation = hatchling_core::conversation::Conversation::default();
+    for user in ["Hello.", "My dog is called Rook."] {
+        let exchange = ChatExchange {
+            user: String::from(user),
+            assistant: String::from("Noted."),
+        };
+        conversation.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
+        let kept = store.keep_if(|| true, &conversation, None, None, None);
+        assert!(kept.unwrap());
+    }
+    let judges = |unread: Vec<(u64, bool)>| {
+        let run = MemoryRun {
+            unread,
+            ..ending(&config, &key, LoopState::default())
+        };
+        run.judge_said(&finished(&keep(), false), 1_800_000_000)
+            .map(|(judged, _)| judged.len())
+            .map_err(|came| matches!(came, NothingCame::Deleted))
+    };
+    assert_eq!(judges(vec![(0, true), (1, true)]), Ok(1));
+    let said = crate::conversation_store::said::Said::of(&config, &key).unwrap();
+    said.forget_what_says(|_| false, &|said| said.contains("Rook"))
+        .unwrap();
+    assert_eq!(judges(vec![(0, true), (1, true)]), Err(true));
+    // One it only passed over wasn't given to it.
+    assert_eq!(judges(vec![(0, true), (1, false)]), Ok(1));
+}
+
 /// What the seat makes of [`keep`], judged with `config`'s stores opened
 /// with `key`.
 fn seat_verdicts(

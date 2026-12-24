@@ -209,6 +209,140 @@ fn a_pasted_hit_is_apart_and_held_as_a_paste() {
     assert!(held.iter().any(|held| held == mail));
 }
 
+/// Of a long paste only the passage given is held, not all of it: no copy
+/// of what the run was never shown.
+#[test]
+fn only_the_passage_given_is_held() {
+    let owner = Owner::new("search-passage");
+    let filler = "The hall is painted white this week. ".repeat(40);
+    owner.sends(
+        "a",
+        &format!("{filler}The supplier's terms are 7 days. {filler}"),
+    );
+    owner.new_conversation();
+    let cell = owner.sends("b", "Hello.");
+    let found = searched(&owner, &cell, "supplier terms");
+    assert_eq!(ids(&found.pasted), [0]);
+    let store = crate::conversation_store::ConversationStore::of(&owner.config, &owner.key);
+    for held in [
+        owner.hub.held_words(owner.hub.conversation()),
+        store.unwrap().held_words("").unwrap(),
+    ] {
+        let [held] = held.as_slice() else {
+            unreachable!("{} are held", held.len());
+        };
+        assert!(held.contains("terms are 7 days") && held.len() <= MOST_OF_ONE);
+    }
+    let words = "Their supplier's terms are 7 days.";
+    assert!(crate::conversation_taint::from_paste(&cell, words));
+}
+
+/// A run searches so often and no more: past that it's told so, before
+/// anything is read. One without a word to look for says that, and isn't
+/// counted.
+#[test]
+fn past_the_most_searches_nothing_is_read() {
+    let owner = Owner::new("search-often");
+    owner.sends("a", "Ines has gymnastics on Mondays.");
+    owner.new_conversation();
+    let cell = owner.sends("b", "Hello.");
+    for _ in 0..crate::said::MOST_SEARCHES {
+        let without = searched(&owner, &cell, "is it?");
+        assert_eq!(without.state, SaidState::NoWords);
+        assert!(!searched(&owner, &cell, "gymnastics").spent);
+    }
+    // Were it read, it would be said not to read.
+    owner.plants("said-0", b"{");
+    let past = searched(&owner, &cell, "gymnastics");
+    assert!(past.spent && past.own.is_empty() && !past.unread);
+    let next = owner.sends("c", "Hello again.");
+    assert!(searched(&owner, &next, "gymnastics").unread, "another run");
+}
+
+/// However much a search finds, it's one line in the vault's access log.
+#[test]
+fn a_search_is_one_line_in_the_access_log() {
+    let owner = Owner::new("search-log-line");
+    owner.saves_secret("hunter2-hunter2");
+    for run in ["a", "b", "c"] {
+        owner.sends(run, &format!("Ines has gymnastics, says note {run}."));
+    }
+    owner.new_conversation();
+    let cell = owner.sends("d", "Hello.");
+    let lines = || {
+        let (lines, _) = crate::vault_access::read_log(&owner.config.vault.root).unwrap();
+        lines.len()
+    };
+    let before = lines();
+    assert_eq!(searched(&owner, &cell, "gymnastics").own.len(), 3);
+    assert_eq!(lines(), before + 1);
+}
+
+/// One the owner deletes while a search ranks what it read isn't given.
+#[test]
+fn a_message_deleted_meanwhile_isnt_given() {
+    let owner = Owner::new("search-meanwhile");
+    owner.sends("a", "Ines has gymnastics on Mondays.");
+    owner.sends("b", "Ines swims on Fridays.");
+    let store = Said::of(&owner.config, &owner.key).unwrap();
+    let messages = owner.kept();
+    let hits = || -> Vec<Hit> {
+        let of = |at| Hit {
+            at,
+            passage: 0..4,
+            newer: None,
+        };
+        vec![of(1), of(0)]
+    };
+    let places = || -> Vec<usize> {
+        let there = still_there(&store, &messages, hits()).unwrap();
+        there.into_iter().map(|hit| hit.at).collect()
+    };
+    assert_eq!(places(), [1, 0]);
+    store.forget(|message| message.id == 0).unwrap();
+    assert_eq!(places(), [1]);
+    owner.plants("said-0", b"{");
+    assert!(still_there(&store, &messages, hits()).is_err());
+}
+
+/// An older message whose newer one can't be checked for a secret isn't
+/// given without it, and that some weren't is said.
+#[test]
+fn an_older_one_isnt_given_when_its_newer_cant_be() {
+    let owner = Owner::new("search-newer-unchecked");
+    owner.sends("a", "Ines has gymnastics on Mondays.");
+    owner.sends("b", "Ines has given up gymnastics.");
+    owner.sends("c", "The gymnastics hall is wet.");
+    owner.sends("d", "Hi Ines");
+    let messages = owner.kept();
+    let hit = |at, newer| Hit {
+        at,
+        passage: 0..2,
+        newer,
+    };
+    let run = |fails: &str, holds: &str| {
+        let hits = vec![hit(0, Some(1)), hit(1, None), hit(2, None), hit(3, None)];
+        let asked = std::cell::RefCell::new(0);
+        let made = checked(&messages, hits, |text| {
+            *asked.borrow_mut() += 1;
+            if !fails.is_empty() && text.contains(fails) {
+                Err(String::from("no answer"))
+            } else {
+                Ok(!holds.is_empty() && text.contains(holds))
+            }
+        });
+        let places: Vec<usize> = made.clean.iter().map(|hit| hit.at).collect();
+        (places, made.secret, made.some_not, asked.into_inner())
+    };
+    // As one text, and the one too short to be found in one.
+    assert_eq!(run("", ""), (vec![0, 1, 2, 3], vec![], false, 2));
+    assert_eq!(run("given up", ""), (vec![2, 3], vec![], true, 5));
+    assert_eq!(run("Mondays", ""), (vec![1, 2, 3], vec![], true, 5));
+    // One that's deleted takes no older one with it.
+    assert_eq!(run("", "given up"), (vec![0, 2, 3], vec![1], false, 5));
+    assert_eq!(run("", "Hi"), (vec![0, 1, 2], vec![3], false, 2));
+}
+
 /// The owner's own words hold nothing against the run they're given to.
 #[test]
 fn a_hit_of_the_owners_own_marks_nothing() {
@@ -334,17 +468,41 @@ fn a_search_gives_no_more_than_its_bound() {
         text: text.clone(),
     };
     let messages: Vec<Message> = (0..20).map(message).collect();
-    let hits: Vec<Hit> = (0..messages.len())
-        .map(|at| Hit {
-            at,
-            passage: 0..text.len(),
-        })
-        .collect();
-    let (given, spent) = within_bounds(&cell, &messages, &hits, "gymnastics");
-    let bytes: usize = given.iter().map(|(_, text)| text.len()).sum();
-    assert!(!spent && MOST_HITS * (MOST_OF_ONE - 11) > MOST_A_SEARCH);
+    let hits = |newer: &[(usize, usize)]| -> Vec<Hit> {
+        let of = |at| {
+            newer
+                .iter()
+                .find(|(old, _)| *old == at)
+                .map(|(_, new)| *new)
+        };
+        (0..messages.len())
+            .map(|at| Hit {
+                at,
+                passage: 0..text.len(),
+                newer: of(at),
+            })
+            .collect()
+    };
+    let given = within_bounds(&cell, &messages, &hits(&[]), "gymnastics");
+    let bytes: usize = given.passages.iter().map(|(_, text)| text.len()).sum();
+    assert!(!given.spent && MOST_HITS * (MOST_OF_ONE - 11) > MOST_A_SEARCH);
+    assert!(given.more, "what doesn't fit is said");
     assert!(bytes <= MOST_A_SEARCH, "{bytes}");
     assert!(bytes > MOST_A_SEARCH - MOST_OF_ONE, "{bytes}");
+    // Seven fit. The first's newer is the last found: it comes with it, and
+    // one whose newer doesn't fit isn't given.
+    let numbers = |given: &Given<'_>| -> Vec<u64> {
+        given
+            .passages
+            .iter()
+            .map(|(message, _)| message.id)
+            .collect()
+    };
+    let given = within_bounds(&cell, &messages, &hits(&[(0, 7)]), "gymnastics");
+    assert_eq!(numbers(&given), [7, 5, 4, 3, 2, 1, 0]);
+    let given = within_bounds(&cell, &messages, &hits(&[(6, 7)]), "gymnastics");
+    assert_eq!(numbers(&given), [7, 5, 4, 3, 2, 1, 0]);
+    assert!(given.more);
 }
 
 /// Some that can't be read are said to be, and none at all is said as

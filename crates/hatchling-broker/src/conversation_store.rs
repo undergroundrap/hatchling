@@ -318,6 +318,10 @@ struct Index {
     /// sent into it (WO-057): none in an index from before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tainted: bool,
+    /// Which of the chat's conversations it is, for the owner's messages
+    /// kept past it (WO-081): none in an index from before, until one is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    talk: Option<said::Talk>,
 }
 
 impl Default for Index {
@@ -331,6 +335,7 @@ impl Default for Index {
             runs: Vec::new(),
             servers: Vec::new(),
             tainted: false,
+            talk: None,
         }
     }
 }
@@ -553,6 +558,35 @@ impl<'k> ConversationStore<'k> {
         }))
     }
 
+    /// The index, if there is one that reads: none for one that never will,
+    /// whose conversation the next start leaves behind.
+    ///
+    /// # Errors
+    ///
+    /// Why the store couldn't read it, when that may pass.
+    fn index_unless_lost(vault: &SealedVault<'_>) -> Result<Option<Index>, String> {
+        Self::read_index(vault).or_else(|error| {
+            let lost = match vault.fetch(&Self::name(INDEX)?) {
+                Ok(_) => true,
+                Err(error) => Self::never_opens(&error),
+            };
+            if lost { Ok(None) } else { Err(error) }
+        })
+    }
+
+    /// Whether an entry that failed to open with `error` never will: it's
+    /// damaged, or sealed with another key. A failure of the disk may pass.
+    const fn never_opens(error: &hatchling_vault::Error) -> bool {
+        use hatchling_vault::Error;
+        matches!(
+            error,
+            Error::DecryptFailed { .. }
+                | Error::Malformed { .. }
+                | Error::NotSealed { .. }
+                | Error::OldEnvelope { .. }
+        )
+    }
+
     fn write_index(vault: &SealedVault<'_>, index: &Index) -> Result<(), String> {
         let bytes = serde_json::to_vec(index)
             .map_err(|error| format!("the conversation's index doesn't encode: {error}"))?;
@@ -697,6 +731,7 @@ impl<'k> ConversationStore<'k> {
                 runs: index.runs.clone(),
                 servers: index.servers.clone(),
                 tainted: index.tainted,
+                talk: index.talk,
             },
         )?;
         for old in 0..index.slots {
@@ -753,6 +788,12 @@ impl<'k> ConversationStore<'k> {
             Self::remove_side(&vault, INTERRUPTED)?;
             Self::remove_side(&vault, UNANSWERED)?;
             Self::remove_side(&vault, WAITED)?;
+            // The owner deleted what they said in it while its run worked
+            // (WO-081): said before the index names it.
+            let note = Self::read_json::<Note>(&vault, IN_FLIGHT)?.and_then(Result::ok);
+            if note.is_some_and(|note| note.gone && Some(note.run.as_str()) == run) {
+                Self::pass_over(&vault, &index, &[number])?;
+            }
             // The record of the run that answered it (WO-053), when the
             // session left one: a slot never holds another run's.
             match record {
@@ -790,6 +831,7 @@ impl<'k> ConversationStore<'k> {
                 runs,
                 servers,
                 tainted: index.tainted,
+                talk: index.talk,
             },
         )?;
         // The exchanges the conversation no longer holds.
@@ -1055,8 +1097,8 @@ impl<'k> ConversationStore<'k> {
     }
 
     /// What entry `side` holds, as JSON: none when there's none, and an
-    /// error inside when what it holds doesn't decode. That error says
-    /// where, never what: it may hold the owner's words.
+    /// error inside when what it holds doesn't open or decode. That error
+    /// says where, never what: it may hold the owner's words.
     ///
     /// # Errors
     ///
@@ -1065,12 +1107,14 @@ impl<'k> ConversationStore<'k> {
         vault: &SealedVault<'_>,
         side: &str,
     ) -> Result<Option<Result<T, String>>, String> {
-        match vault.fetch(&Self::name(side)?) {
-            Ok(_) => {}
-            Err(hatchling_vault::Error::NotFound { .. }) => return Ok(None),
-            Err(error) => return Err(format!("the conversation's {side} can't be read: {error}")),
+        if let Err(hatchling_vault::Error::NotFound { .. }) = vault.fetch(&Self::name(side)?) {
+            return Ok(None);
         }
-        let text = Self::read_side(vault, side)?;
+        let text = match Self::read_side(vault, side) {
+            Ok(text) => text,
+            Err(error) if Self::may_pass(vault, side)? => return Err(error),
+            Err(error) => return Ok(Some(Err(error))),
+        };
         Ok(Some(serde_json::from_str(&text).map_err(|error| {
             format!(
                 "the conversation's {side} is corrupt: {:?} at line {} column {}",
@@ -1079,6 +1123,19 @@ impl<'k> ConversationStore<'k> {
                 error.column()
             )
         })))
+    }
+
+    /// Whether what keeps a part of entry `side` from being read may pass:
+    /// not when it's damaged, as nothing will ever be read there.
+    fn may_pass(vault: &SealedVault<'_>, side: &str) -> Result<bool, String> {
+        for at in 0..PARTS {
+            match vault.fetch(&Self::name(&Self::part(side, at))?) {
+                Ok(_) | Err(hatchling_vault::Error::NotFound { .. }) => {}
+                Err(error) if Self::never_opens(&error) => {}
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
     }
 
     /// [`ConversationStore::read_json`], what doesn't decode an error.
@@ -1129,6 +1186,7 @@ impl<'k> ConversationStore<'k> {
                 note.starting = noted.starting;
                 note.given = noted.given;
                 note.moved |= noted.moved;
+                note.gone |= noted.gone;
             } else {
                 tracing::warn!(
                     run = %noted.run,
@@ -1440,39 +1498,52 @@ impl<'k> ConversationStore<'k> {
         self.start_over(start, Self::forget_unseen, before, held)
     }
 
-    /// The words held in the conversation open now, the oldest first.
+    /// The words held in the conversation open now in `chat`, the oldest
+    /// first.
     ///
     /// # Errors
     ///
     /// Why they can't be read.
-    pub fn held_words(&self) -> Result<Vec<String>, String> {
+    pub fn held_words(&self, chat: &str) -> Result<Vec<String>, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(Self::read_whole(&self.vault()?, HELD_WORDS)?.unwrap_or_default())
+        let entry = Self::entry_of(chat, HELD_WORDS);
+        Ok(Self::read_whole(&self.vault()?, &entry)?.unwrap_or_default())
     }
 
-    /// Holds `words` in the conversation, if `current` says, with the store
-    /// locked, that it's still the chat's.
+    /// Holds `words` in the conversation open in `chat`, if `current` says,
+    /// with the store locked, that it's still the chat's.
     ///
     /// # Errors
     ///
     /// Why they can't be held, which is so of more than an entry's parts
     /// hold.
-    pub fn hold_if(&self, current: impl FnOnce() -> bool, words: &str) -> Result<(), String> {
+    pub fn hold_if(
+        &self,
+        chat: &str,
+        current: impl FnOnce() -> bool,
+        words: &str,
+    ) -> Result<(), String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         if !current() {
             return Ok(());
         }
         let vault = self.vault()?;
-        let mut held: Vec<String> = Self::read_whole(&vault, HELD_WORDS)?.unwrap_or_default();
+        let entry = Self::entry_of(chat, HELD_WORDS);
+        let mut held: Vec<String> = Self::read_whole(&vault, &entry)?.unwrap_or_default();
         if held.iter().any(|kept| kept == words) {
             return Ok(());
         }
         held.push(words.to_owned());
-        Self::write_json(&vault, HELD_WORDS, &held)
+        Self::write_json(&vault, &entry, &held)
     }
 
     /// [`Self::start_new_with`], `unseen` saying what becomes of what no app
     /// was sent yet.
+    ///
+    /// The index is what starts it, in one write: until then the last
+    /// conversation is still the chat's, and whatever stops this part way,
+    /// what the owner wrote is counted where they wrote it. Nothing after
+    /// can keep it from starting.
     fn start_over(
         &self,
         start: impl FnOnce(),
@@ -1482,15 +1553,25 @@ impl<'k> ConversationStore<'k> {
     ) -> Result<said::Gone, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
-        let index = Self::read_index(&vault).ok().flatten();
         let stays = before == said::Before::Stays;
+        let index = match Self::read_index(&vault) {
+            Ok(index) => index,
+            Err(_) if stays => None,
+            // Which conversation it is can't be told, so nor can what they
+            // wrote in it.
+            Err(error) => return Err(error),
+        };
         if let Some(index) = index.as_ref().filter(|_| self.aside && stays) {
             Self::set_aside_logged(&vault, index, index.next - index.kept..index.next);
         }
-        let next = index.map_or_else(|| Self::numbered_past(&vault), |index| index.next);
-        let gone = self.another_said(&vault, next, before)?;
+        let next = index
+            .as_ref()
+            .map_or_else(|| Self::numbered_past(&vault), |index| index.next);
+        let (talk, mut gone) =
+            self.another_said(&vault, said::MAIN, index.as_ref(), next, before)?;
         let empty = Index {
             next,
+            talk: Some(talk),
             ..Index::default()
         };
         // What its runs did goes before it does: a stop between the two
@@ -1498,14 +1579,31 @@ impl<'k> ConversationStore<'k> {
         Self::remove_side(&vault, CARRIED)?;
         Self::moved_on(&vault)?;
         unseen(&vault)?;
+        // Should this stop here, the last conversation goes on without what
+        // was held in it: as one that read from outside, then.
+        let had = Self::read_json::<Vec<String>>(&vault, HELD_WORDS)?.is_some();
+        if let Some(index) = index.filter(|index| had && !index.tainted) {
+            let tainted = true;
+            Self::write_index(&vault, &Index { tainted, ..index })?;
+        }
         if held.is_empty() {
             Self::remove_side(&vault, HELD_WORDS)?;
         } else {
             Self::write_json(&vault, HELD_WORDS, &held)?;
         }
-        Self::write_index(&vault, &empty)?;
+        if let Err(error) = Self::write_index(&vault, &empty) {
+            // The last step of a write can fail with the new index there:
+            // then this one has started, whatever that step said.
+            if Self::read_index(&vault)?.as_ref() != Some(&empty) {
+                return Err(error);
+            }
+            tracing::warn!(%error, "a new conversation's index is there, but may not outlast a power cut");
+        }
         for slot in 0..SLOTS {
-            Self::clear_slot(&vault, slot)?;
+            if let Err(error) = Self::clear_slot(&vault, slot) {
+                tracing::error!(%error, "words of the last conversation are still in the store: the next new one tries again");
+                gone.unread |= !stays;
+            }
         }
         start();
         Ok(gone)
@@ -2355,6 +2453,7 @@ pub(crate) mod tests {
             runs: Vec::new(),
             servers: vec![String::from("a:443"), String::new(), String::from("a:443")],
             tainted: true,
+            talk: Some(said::Talk::default()),
         };
         ConversationStore::write_index(&vault, &index).unwrap();
         assert_eq!(ConversationStore::read_index(&vault).unwrap(), Some(index));
@@ -3637,12 +3736,18 @@ pub(crate) mod tests {
         assert_eq!(before(), Some(vec![String::from("one")]));
         // Neither broken seal keeps the last from being held.
         std::fs::write(config.scheduler.conversation.join(UNANSWERED), b"broken").unwrap();
-        assert!(ConversationStore::read_json::<Waited>(&vault, UNANSWERED).is_err());
+        assert!(matches!(
+            ConversationStore::read_json::<Waited>(&vault, UNANSWERED),
+            Ok(Some(Err(_)))
+        ));
         begin(4, "four");
         assert_eq!(hold(), "four");
         assert_eq!(before(), Some(vec![String::from("three")]));
         std::fs::write(config.scheduler.conversation.join(INTERRUPTED), b"broken").unwrap();
-        assert!(ConversationStore::read_json::<Waited>(&vault, INTERRUPTED).is_err());
+        assert!(matches!(
+            ConversationStore::read_json::<Waited>(&vault, INTERRUPTED),
+            Ok(Some(Err(_)))
+        ));
         begin(5, "five");
         assert_eq!(hold(), "five");
         assert_eq!(before(), Some(vec![String::from("three")]));

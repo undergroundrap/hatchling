@@ -27,10 +27,26 @@ pub fn handle(config: &Config, keys: &dyn OpensStores, op: &SaidOp) -> SaidResul
         SaidOp::ForgetAll => store.clear().map(|()| SaidResult::Forgotten),
         SaidOp::Keep { on } => keep(config, &store, *on),
     };
+    crate::said::tell_healed(config, &store);
     done.unwrap_or_else(|error| {
         tracing::error!(%error, "what the owner asked of their earlier messages wasn't all done");
         SaidResult::Failed
     })
+}
+
+/// Those of `messages`, the first ones, that fit `room` bytes of an answer,
+/// as the app is shown them.
+#[must_use]
+pub fn that_fit(messages: &[Message], room: usize) -> Vec<SaidKept> {
+    let mut left = room;
+    messages
+        .iter()
+        .map(shown)
+        .map_while(|kept| {
+            left = left.checked_sub(sent_bytes(&kept))?;
+            Some(kept)
+        })
+        .collect()
 }
 
 /// Turns keeping them on or off. Off, the choice is kept first, so none
@@ -107,7 +123,7 @@ fn list(
         messages,
         next,
         since: since.filter(|_| first),
-        full: first && store.full().unwrap_or_default(),
+        full: first && store.full()?,
         unread: read.unread,
     })
 }
