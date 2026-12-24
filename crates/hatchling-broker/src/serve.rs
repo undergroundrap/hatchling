@@ -5453,6 +5453,17 @@ mod run_record_tests {
     /// Serves a run's session as the broker serves one, `cell`'s, in the
     /// tree `hit` ends, until `driven` is done with its agent's end.
     fn with_session(
+        served: (&Config, &MasterKey, &LocalHub),
+        cell: &str,
+        hit: &HeldHit,
+        driven: impl FnOnce(&UnixStream),
+    ) {
+        with_session_beside(None, served, cell, hit, driven);
+    }
+
+    /// [`with_session`], in a broker whose spawner is `spawner`.
+    fn with_session_beside(
+        spawner: Option<crate::spawner::Spawner>,
         (config, key, hub): (&Config, &MasterKey, &LocalHub),
         cell: &str,
         hit: &HeldHit,
@@ -5466,13 +5477,17 @@ mod run_record_tests {
         let cell_id: CellId = cell.parse().unwrap();
         let skills = Skills::default();
         std::thread::scope(|scope| {
-            let served = scope.spawn(|| {
+            let (broker, skills, cell_id) = (&broker, &skills, &cell_id);
+            let served = scope.spawn(move || {
+                if let Some(spawner) = spawner {
+                    crate::spawner::tests::stand_in_here(spawner);
+                }
                 serve_session(
-                    &broker,
+                    broker,
                     config,
                     key,
-                    &skills,
-                    &cell_id,
+                    skills,
+                    cell_id,
                     true,
                     creds,
                     Some(hub),
@@ -5528,11 +5543,75 @@ mod run_record_tests {
         }
     }
 
-    /// Only a chat can put a script on a schedule to the owner (WO-079). A
-    /// schedule's run, a hook's and a subagent hear that, as each is served,
-    /// before anything is looked for.
+    /// The card of a script that a chat asks for says what the chat had read
+    /// from outside by then, as the broker noted it of that run (WO-079): one
+    /// that read nothing has no such line.
     #[test]
-    fn only_a_chat_can_propose_a_script() {
+    fn a_scripts_card_says_what_its_chat_had_read() {
+        let dir = crate::api_auth::tests::scratch("serve-script-mark");
+        let config = chat_run_config(&dir.0);
+        let board = crate::approval_board::board(&config);
+        let bus = std::sync::Arc::new(crate::api_stream::Bus::starting_at(1));
+        board.attach(std::sync::Arc::clone(&bus));
+        let key = MasterKey::generate().unwrap();
+        let hub = LocalHub::new(OutputGate::disabled());
+        let asking = |time: &str| {
+            let op = SessionRequest::Schedule(ScheduleOp::Propose {
+                timing: String::from("daily"),
+                value: time.to_owned(),
+                task: String::from("Rain check"),
+                script: Some(String::from("rain.py")),
+            });
+            serde_json::to_vec(&op).unwrap()
+        };
+        let mut answers = Vec::new();
+        for (cell, time, read) in [
+            ("run-0000000000000000000000000000a079", "07:30", false),
+            ("run-0000000000000000000000000000b079", "08:30", true),
+        ] {
+            crate::conversation_taint::began(cell, read, false);
+            let computer = crate::spawner::tests::saying_what_is_asked();
+            let served = (&config, &key, &hub);
+            with_session_beside(Some(computer), served, cell, &HeldHit::default(), |agent| {
+                answers.push(
+                    write_frame(agent, &asking(time))
+                        .and_then(|()| read_frame(agent))
+                        .ok(),
+                );
+            });
+            let _ = crate::conversation_taint::ended(cell);
+        }
+        for answer in answers {
+            let answer: SessionResponse = serde_json::from_slice(&answer.unwrap()).unwrap();
+            assert!(
+                matches!(
+                    answer,
+                    SessionResponse::Schedule(ScheduleResult::Proposed { .. })
+                ),
+                "the owner isn't asked"
+            );
+        }
+        let marks: Vec<Option<String>> = bus
+            .after(None)
+            .into_iter()
+            .filter_map(|event| {
+                let hatchling_core::ui::UiEventBody::Confirmation(card) = event.body else {
+                    return None;
+                };
+                let mut fields = card.fields.into_iter();
+                Some(fields.find(|field| field.label == "Before it asked"))
+            })
+            .map(|field| field.map(|field| field.value))
+            .collect();
+        let read = "it had read from outside: what an earlier run in this conversation read, or files sent in to it. What it read could be steering this request.";
+        assert_eq!(marks, [None, Some(String::from(read))]);
+    }
+
+    /// Only a chat can put a script on a schedule to the owner (WO-079), or
+    /// run a command in the agent's computer. A schedule's run, a hook's and a
+    /// subagent hear that, as each is served, before anything is looked for.
+    #[test]
+    fn only_a_chat_can_propose_a_script_or_run_a_command() {
         let dir = crate::api_auth::tests::scratch("serve-script-runs");
         let mut config = crate::api_auth::tests::owner_config(None);
         config.vault.root = dir.0.join("vault");
@@ -5545,31 +5624,55 @@ mod run_record_tests {
             task: String::from("Rain check"),
             script: Some(String::from("rain.py")),
         });
+        let running = SessionRequest::Room(hatchling_core::RoomOp::Run {
+            argv: vec![String::from("true")],
+            dir: None,
+            stdin: None,
+            wait_secs: None,
+            limit_secs: None,
+        });
         let mut chats = 0;
         for (nth, (kind, run)) in crate::site_blocks::tests::runs_under(&config)
             .into_iter()
             .enumerate()
         {
             let cell = format!("run-0000000000000000000000000079{nth:04}");
-            let mut answer = None;
+            let mut answers = Vec::new();
             with_session((&run, &key, &hub), &cell, &HeldHit::default(), |agent| {
-                let request = serde_json::to_vec(&asking).unwrap();
-                answer = write_frame(agent, &request)
-                    .and_then(|()| read_frame(agent))
-                    .ok();
+                for asked in [&asking, &running] {
+                    let request = serde_json::to_vec(asked).unwrap();
+                    answers.extend(write_frame(agent, &request).and_then(|()| read_frame(agent)));
+                }
             });
-            let answer = answer.expect("no answer");
-            let answer: SessionResponse = serde_json::from_slice(&answer).unwrap();
-            let why = if crate::room_ops::attended(&run) {
+            let answers: Vec<SessionResponse> = answers
+                .iter()
+                .map(|answer| serde_json::from_slice(answer).unwrap())
+                .collect();
+            // There's no spawner here, so the chat hears that of each.
+            let (unasked, unrun) = if kind == "a chat" {
                 chats += 1;
-                "there's no computer here to run a script in"
+                (
+                    "there's no computer here to run a script in",
+                    hatchling_core::RoomResult::Failed {
+                        reason: String::from(crate::room_ops::NO_ROOM),
+                        job: None,
+                    },
+                )
             } else {
-                "only a chat with the owner can ask for a script on a schedule"
+                (
+                    "only a chat with the owner can ask for a script on a schedule",
+                    hatchling_core::RoomResult::Refused {
+                        reason: String::from(
+                            "commands run only in a chat, with the owner there: this run has no computer",
+                        ),
+                    },
+                )
             };
             let unasked = SessionResponse::Schedule(ScheduleResult::Unasked {
-                reason: String::from(why),
+                reason: String::from(unasked),
             });
-            assert_eq!(answer, unasked, "{kind}");
+            let unrun = SessionResponse::Room(unrun);
+            assert_eq!(answers, [unasked, unrun], "{kind}");
         }
         assert_eq!(chats, 1, "one of them is a chat's");
     }
