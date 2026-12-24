@@ -292,10 +292,14 @@ pub fn check(scheduler: &SchedulerConfig, key: &dyn OpensStores, now: Timestamp)
             return false;
         }
     };
-    if at.saturating_sub(last) < i64::from(days).saturating_mul(86_400) {
+    let away = last.saturating_add(i64::from(days).saturating_mul(86_400));
+    if at < away {
         return false;
     }
-    match crate::pause_ops::pause(scheduler, key, now, PausedBy::Away) {
+    // Were the computer off as they'd been away that long, what came due
+    // after is held back as if it hadn't been.
+    let from = Timestamp::from_second(away).unwrap_or(now);
+    match crate::pause_ops::pause_due(scheduler, key, now, PausedBy::Away, from) {
         Ok(_) => {
             tracing::warn!(
                 days,

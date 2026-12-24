@@ -621,6 +621,7 @@ impl<'a> Ops<'a> {
         let available = self.models_listed();
         match crate::model_choice::set(&self.config.scheduler, name, available.as_deref()) {
             Ok(()) => {
+                crate::model_hold::let_go(&self.config.scheduler);
                 let model = crate::model_choice::state(&self.config.scheduler, available);
                 (UiActionResult::Model { model }, ApiOutcome::Served)
             }
@@ -702,6 +703,7 @@ impl<'a> Ops<'a> {
         );
         match switched {
             Ok(()) => {
+                crate::model_hold::let_go(&self.config.scheduler);
                 tracing::info!(other, server, "the owner switched the model's server");
                 self.read_model()
             }
@@ -4089,7 +4091,7 @@ mod tests {
         let chosen = |action: &UiAction| {
             let mut replies = Replies::default();
             let (result, outcome) = ops.handle(&owner, action, &mut replies);
-            assert_eq!(outcome, ApiOutcome::Served, "{result:?}");
+            assert_eq!(outcome, ApiOutcome::Served);
             if let UiActionResult::Model { model } = result {
                 assert_eq!(model.configured.as_deref(), Some("qwen3.5:9b"));
                 assert_eq!(model.endpoint.as_deref(), Some("https://models.example/v1"));
@@ -4116,6 +4118,22 @@ mod tests {
         assert_eq!(
             chosen(&UiAction::ReadModel {}).as_deref(),
             Some("gemma4:12b")
+        );
+        // One its provider had refused the key for is let go as it's chosen
+        // (#1444).
+        let refused =
+            crate::model_hold::Connection::of("https://models.example/v1", "refused:9b").unwrap();
+        let now = Timestamp::now();
+        crate::model_hold::turned_away(
+            &refused,
+            crate::model_hold::Why::Key,
+            now.as_second(),
+            now.as_second(),
+        );
+        assert!(chosen(&choose(Some("refused:9b"))).is_some());
+        assert_eq!(
+            crate::model_hold::hold(&config.scheduler, now),
+            hatchling_scheduler::ModelHold::Off
         );
         assert_eq!(chosen(&choose(None)), None);
         let off = owner_config(None);
@@ -4190,9 +4208,15 @@ mod tests {
             refused(ActionRefusal::BadRequest),
             "no other"
         );
+        // Refused a key on the other server, an hour from now (#1444).
+        let held = |config: &Config| crate::model_hold::hold(&config.scheduler, Timestamp::now());
+        let other = "https://switched.refused.test:11434/v1";
+        let connection = crate::model_hold::Connection::of(other, "gemma4:12b").unwrap();
+        let noted = Timestamp::now().as_second();
+        crate::model_hold::turned_away(&connection, crate::model_hold::Why::Key, noted, noted);
         config.scheduler.other_models = vec![crate::config::OtherModel {
             label: String::from("other"),
-            endpoint: String::from("http://localhost:11434/v1"),
+            endpoint: String::from("https://switched.refused.test:11434/v1"),
             name: String::from("gemma4:12b"),
             reasoning: hatchling_core::ModelReasoning::ProviderDefault,
             api: hatchling_core::ModelApi::ChatCompletions,
@@ -4205,7 +4229,7 @@ mod tests {
         );
         config.egress.grants = vec![
             String::from("models.example:443"),
-            String::from("localhost:11434"),
+            String::from("switched.refused.test:11434"),
         ];
         assert_eq!(
             switch(&config, Some(1), true),
@@ -4220,6 +4244,7 @@ mod tests {
         };
         assert!(model.switched);
         assert_eq!(model.configured.as_deref(), Some("gemma4:12b"));
+        assert_eq!(held(&config), hatchling_scheduler::ModelHold::Off, "let go");
         assert_eq!(
             model.other.and_then(|other| other.name).as_deref(),
             Some("qwen3.5:9b")

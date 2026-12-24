@@ -185,6 +185,26 @@ fn a_step_that_came_to_nothing_says_why_without_its_text() {
     assert!(said.iter().all(|reason| !reason.contains("swordfish")));
 }
 
+/// #1444: a run whose model's provider refused the key says so, and is no
+/// try, however its cell ended. One the broker judged came to that.
+#[test]
+fn a_run_whose_key_was_refused_says_so_and_is_no_try() {
+    for came in [NothingCame::Unsaid, NothingCame::Unfinished] {
+        let seen = came.seen(true);
+        assert_eq!(
+            seen.to_string(),
+            "the model's provider refused Hatchling's key"
+        );
+        assert_eq!(seen.outcome(), Outcome::KeyRefused);
+        assert!(!seen.the_windows());
+        assert_eq!(came.seen(false).to_string(), came.to_string());
+        assert_eq!(came.seen(false).outcome(), Outcome::Failed);
+    }
+    let judged = NothingCame::RefusedTwice(Broke::default()).seen(true);
+    assert_eq!(judged.outcome(), Outcome::Failed);
+    assert!(judged.the_windows());
+}
+
 /// #831: a seat's run reaches its model's server, and nothing else, when
 /// the operator's egress grants it; with no grant for it, nothing at all.
 #[test]
@@ -563,6 +583,30 @@ fn ending<'a>(
         tally: None,
         applied: None,
     }
+}
+
+/// #1444: the broker saw the run's key refused: its end is no try, whether
+/// its agent failed or said that its step never finished.
+#[test]
+fn a_run_ends_as_its_key_was_refused() {
+    let config = crate::api_auth::tests::owner_config(None);
+    let key = hatchling_vault::MasterKey::generate().unwrap();
+    let unfinished = json!({"ending": "unfinished"}).to_string();
+    let ends = |tag: &str, code: i32, refused: bool| {
+        let mut run = ending(&config, &key, LoopState::default());
+        let hit = HeldHit::default();
+        hit.key_told(refused);
+        run.stopped = tag == "seat-key-5";
+        let cell = crate::run_launcher::tests::exited_run(tag, code, &unfinished);
+        run.cell = Some((cell, hit));
+        background::Run::poll(&mut run)
+    };
+    assert_eq!(ends("seat-key-1", 1, true), Some(Outcome::KeyRefused));
+    assert_eq!(ends("seat-key-2", 0, true), Some(Outcome::KeyRefused));
+    assert_eq!(ends("seat-key-3", 1, false), Some(Outcome::Failed));
+    assert_eq!(ends("seat-key-4", 0, false), Some(Outcome::Failed));
+    // Stopped by the pause as well: that keeps its turn too (#1457).
+    assert_eq!(ends("seat-key-5", 1, true), Some(Outcome::Stopped));
 }
 
 /// #806: a run that ends keeps what it passed over waiting, whether it did

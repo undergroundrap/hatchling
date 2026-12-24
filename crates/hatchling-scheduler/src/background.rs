@@ -14,6 +14,9 @@
 //! - **One at a time, chat first.** No loop starts while any other runs,
 //!   or while a chat run is active. A run in flight is told to stop when a
 //!   chat run starts, or the owner pauses; it stops at its next step.
+//! - **A model that can't be called holds them** (#1444), but one the owner
+//!   asked for. A run its provider refused is due again, as if it hadn't
+//!   started.
 //! - **Off as a whole, or loop by loop.** A loop that's off doesn't run,
 //!   and its cadence moves on, so turning it back on doesn't start it there
 //!   and then. The pause holds every loop where it is, so each catches up
@@ -31,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CronExpr;
 use crate::dispatcher::MISSED_GRACE_SECS;
+use crate::model_hold::ModelHold;
 use crate::short_memory::Short;
 
 /// A tick that finds the last one more than this long ago records a gap:
@@ -104,6 +108,11 @@ pub enum Outcome {
     Stopped,
     /// An earlier broker left it running: how it ended is unknown.
     Interrupted,
+    /// Its model's provider refused Hatchling's key (#1444): it runs again
+    /// once that's over. Said in [`Report::ended`], and kept as
+    /// [`Stopped`](Self::Stopped): a version from before this can't read a
+    /// state that holds it, and would start nothing after a downgrade.
+    KeyRefused,
 }
 
 /// What the clock keeps of one loop.
@@ -214,6 +223,8 @@ pub struct Gate {
     /// The computer is short of memory: nothing starts until it isn't, or
     /// has been for an hour (#1335). What runs goes on.
     pub memory_low: bool,
+    /// Whether the model can be called (#1444). What runs goes on.
+    pub model: ModelHold,
 }
 
 /// Why no loop started on a tick, though one may have been due.
@@ -229,6 +240,8 @@ pub enum Held {
     Busy,
     /// The computer is short of memory.
     MemoryLow,
+    /// The model's provider turns Hatchling away.
+    Model,
 }
 
 /// What one tick did.
@@ -257,6 +270,8 @@ struct Flight<R> {
     stopping: bool,
     /// The owner asked for it.
     asked: bool,
+    /// When its loop had started before it.
+    before: Option<i64>,
 }
 
 /// The background clock: the loops it wakes, and the one in flight.
@@ -334,7 +349,7 @@ impl<R: Run> Clock<R> {
     {
         let at = now.as_second();
         let mut report = Report::default();
-        let waits = self.short.holds(gate.memory_low, at);
+        let short = self.short.holds(gate.memory_low, at);
         let in_flight = self.flight.is_some();
         let state = store.update(&mut |state| {
             report.gap = None;
@@ -371,7 +386,7 @@ impl<R: Run> Clock<R> {
         })?;
         if let Some(flight) = &mut self.flight {
             if let Some(outcome) = flight.run.poll() {
-                let (name, asked) = (flight.name.clone(), flight.asked);
+                let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
                 self.flight = None;
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
@@ -379,11 +394,20 @@ impl<R: Run> Clock<R> {
                     }
                     let kept = state.loops.entry(name.clone()).or_default();
                     kept.ended = Some(at);
-                    kept.outcome = Some(outcome);
-                    if outcome == Outcome::Stopped {
-                        // It didn't finish: it runs again as soon as
-                        // nothing holds it, not a period later.
+                    kept.outcome = Some(if outcome == Outcome::KeyRefused {
+                        Outcome::Stopped
+                    } else {
+                        outcome
+                    });
+                    if matches!(outcome, Outcome::Stopped | Outcome::KeyRefused) {
+                        // It didn't finish: it runs again as soon as nothing
+                        // holds it, not a period later. It's as if it hadn't
+                        // started: what it would have read is new to the
+                        // next (#1457).
                         kept.due = Some(at);
+                        kept.started = before;
+                    }
+                    if outcome == Outcome::Stopped {
                         kept.asked |= asked;
                     }
                 })?;
@@ -415,16 +439,21 @@ impl<R: Run> Clock<R> {
             report.held = Some(Held::ChatActive);
             return Ok(report);
         }
-        self.start_due(now, waits, store, launcher, &mut report)?;
-        if waits && report.started.is_none() {
-            report.held = Some(Held::MemoryLow);
+        let refused = gate.model == ModelHold::On;
+        self.start_due(now, short || refused, store, launcher, &mut report)?;
+        if report.started.is_none() {
+            report.held = if refused {
+                Some(Held::Model)
+            } else {
+                short.then_some(Held::MemoryLow)
+            };
         }
         Ok(report)
     }
 
     /// Starts the loop most overdue that has something to do, moving on
-    /// each due with nothing new. While the rest `waits` for memory, only one
-    /// the owner asked for is looked at.
+    /// each due with nothing new. While the rest `waits`, for memory or for
+    /// the model, only one the owner asked for is looked at.
     fn start_due<S, L>(
         &mut self,
         now: Timestamp,
@@ -440,6 +469,7 @@ impl<R: Run> Clock<R> {
         let at = now.as_second();
         let mut claimed: Option<(String, bool)> = None;
         let mut asked = false;
+        let mut before = None;
         let mut quiet = Vec::new();
         store.update(&mut |state| {
             claimed = None;
@@ -472,7 +502,7 @@ impl<R: Run> Clock<R> {
                     continue;
                 }
                 kept.due = next;
-                kept.started = Some(at);
+                before = kept.started.replace(at);
                 state.running = Some(each.name.to_owned());
                 claimed = Some((each.name.to_owned(), when + MISSED_GRACE_SECS < at));
                 break;
@@ -489,6 +519,7 @@ impl<R: Run> Clock<R> {
                     run,
                     stopping: false,
                     asked,
+                    before,
                 });
                 report.started = Some((name, missed));
             }

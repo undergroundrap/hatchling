@@ -185,6 +185,60 @@ fn rekey_vault_without_new_key_file_is_usage_error() {
     );
 }
 
+/// `secret add` of the model server's key leaves word for a running broker
+/// that it was changed, and another secret's doesn't (#1444).
+#[test]
+fn secret_add_leaves_word_of_a_model_servers_key() {
+    use std::io::Write as _;
+    let scratch = scratch_dir("secret-add").unwrap();
+    std::fs::create_dir_all(scratch.join("schedules.owner")).unwrap();
+    std::fs::create_dir_all(scratch.join("tmp")).unwrap();
+    let mut env = operator_env(&scratch, "vault");
+    // The schedules can't be in the socket's directory.
+    env.push((
+        "HATCHLING_BROKER_SOCKET",
+        scratch
+            .join("run")
+            .join("broker.sock")
+            .to_string_lossy()
+            .into_owned(),
+    ));
+    env.push((
+        "HATCHLING_SCHEDULER_DIR",
+        scratch.join("schedules").to_string_lossy().into_owned(),
+    ));
+    env.push((
+        "HATCHLING_SCHEDULER_MODEL_ENDPOINT",
+        String::from("https://models.example/v1"),
+    ));
+    env.push(("HATCHLING_SCHEDULER_MODEL_NAME", String::from("m")));
+    let mark = scratch.join("schedules.owner").join("keys-changed");
+    for (name, says) in [("search-brave", false), ("egress-models-example-443", true)] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hatchling-broker"))
+            .args(["secret", "add", name])
+            .envs(operator_env_refs(&env))
+            .env_remove("HATCHLING_AGENT_BIN")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut typed = child.stdin.take().unwrap();
+        typed.write_all(b"sk-test\n").unwrap();
+        drop(typed);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(mark.exists(), says, "{name}");
+    }
+    let said = std::fs::read_to_string(&mark).unwrap();
+    assert!(said.parse::<i64>().is_ok(), "a time alone: {said}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// `migrate-vault` encrypts a plaintext store in place: the file that
 /// held raw bytes becomes an `HVL3` envelope, and the report says so.
 #[test]

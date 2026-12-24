@@ -167,6 +167,20 @@ struct Tree {
     serving: usize,
     /// The journal of the tree's run, once its session starts (WO-053).
     journal: Option<Shared>,
+    /// What the broker saw of its work.
+    seen: Seen,
+}
+
+/// What the broker saw a tree do, for one whose key is refused (#1444).
+#[derive(Debug, Default)]
+struct Seen {
+    /// Whether its last model call was turned away for the key, none before
+    /// it having been answered.
+    key_refused: bool,
+    /// Whether one of its model calls was answered.
+    answered: bool,
+    /// Whether it has done something, or may have: more than read.
+    acted: bool,
 }
 
 impl Tree {
@@ -284,6 +298,39 @@ impl HeldHit {
     pub fn over(&self) -> bool {
         let tree = self.tree();
         tree.to.is_some() || tree.owner || tree.paused
+    }
+
+    /// Notes whether the tree's last model call was turned away for the key,
+    /// as the broker saw its server answer (#1444).
+    pub(crate) fn key_told(&self, refused: bool) {
+        self.tree().seen.key_refused = refused;
+    }
+
+    /// Notes that one of the tree's model calls was answered: from then on
+    /// none tells of the key.
+    pub(crate) fn model_answered(&self) {
+        self.tree().seen.answered = true;
+    }
+
+    /// Whether one of its model calls was answered.
+    pub(crate) fn had_answer(&self) -> bool {
+        self.tree().seen.answered
+    }
+
+    /// Whether its last model call was turned away for the key, with none
+    /// answered before it.
+    pub(crate) fn key_refused(&self) -> bool {
+        self.tree().seen.key_refused
+    }
+
+    /// Notes that the tree did something, or may have: it isn't started over.
+    pub(crate) fn acts(&self) {
+        self.tree().seen.acted = true;
+    }
+
+    /// Whether it did something, or may have.
+    pub(crate) fn acted(&self) -> bool {
+        self.tree().seen.acted
     }
 
     /// The journal of the tree's run, which its subagents' sessions share
