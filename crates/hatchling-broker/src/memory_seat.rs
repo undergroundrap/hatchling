@@ -546,7 +546,8 @@ impl background::Run for MemoryRun<'_, '_> {
                     if reason.the_windows() {
                         self.refused_for_window();
                     }
-                    // Not a failure: it runs again with what's left.
+                    // Not a failure: it's as if it hadn't started, so it runs
+                    // again, with what's left.
                     if reason == NothingCame::Deleted {
                         Outcome::Stopped
                     } else {

@@ -117,7 +117,7 @@ fn what_said_a_memory_goes_with_it_and_stays_gone() {
     ];
     assert!(owner.has_kept(&left));
     let told = owner.told().pop().unwrap();
-    assert!(told.contains("2 messages of yours went with it, for good. One other names"));
+    assert!(told.contains("2 messages of yours went with it, for good. One other mentions"));
     let id = format!("user/{id}");
     let restored = crate::memory_keep::handle_kept_op(&owner.config, &KeptOp::Restore { id });
     assert_eq!(restored, KeptResult::Restored);
@@ -140,6 +140,13 @@ fn messages_wait_with_the_forget_that_waits() {
         owner.new_conversation();
         let items = waiting(&owner);
         assert_eq!(items.len(), 1);
+        // What an older version reads of it has only its fields.
+        let item = &items.first().unwrap().item_id;
+        let detail = crate::review_queue::detail(&owner.config.scheduler, &owner.key, item);
+        let detail = detail.unwrap().unwrap();
+        let mut fields: Vec<&String> = detail.as_object().unwrap().keys().collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["content", "id"]);
         let decided = decides(&owner, items.first().unwrap(), approve);
         assert!(matches!(decided, ReviewResult::Decided { .. }));
         assert_eq!(owner.kept().is_empty(), approve);
@@ -234,7 +241,7 @@ fn a_message_that_says_what_a_memory_replaced_goes_too() {
         .map(|(id, item)| (item.content.contains("York"), id))
         .find(|(old, _)| !old)
         .unwrap();
-    owner.sends("a", "By the way, I live in York.");
+    owner.sends("a", "I live in York.");
     owner.sends("b", "The dentist is on Friday.");
     let op = KeptOp::Forget { id: leeds };
     let forgot = crate::memory_loop_report::handle(&owner.config, &owner.key, &op);
@@ -292,6 +299,10 @@ fn taking_a_memory_out_of_the_document_takes_its_messages() {
             None
         };
         assert_eq!(counts, confirm.then_some((1, 1, false, 1)));
+        // And in the chat, whoever asked for the save.
+        let told = "You took something out of your memory. One message of yours went with it, for good. One other mentions it";
+        let says = owner.told().iter().any(|said| said.starts_with(told));
+        assert_eq!(says, confirm);
     }
     assert!(owner.has_kept(&["Is the garage by parking spot B14 wet?"]));
 }
@@ -355,6 +366,7 @@ fn a_message_is_deleted_at_the_owners_word() {
     assert!(owner.has_kept(&["The dentist is on Friday."]));
     let told = owner.told().pop().unwrap();
     assert!(told.starts_with("Deleted the message you wrote on ") && !told.contains("B14"));
+    assert!(told.ends_with(", for good, with the one that asked for it."));
     let again = forgets(&owner, &cell, ASK, "said/0");
     assert!(again == unasked(NO_MESSAGE), "it differs");
     assert!(waiting(&owner).is_empty());
@@ -432,6 +444,9 @@ fn a_messages_deletion_waits_as_a_memorys_does() {
             ReviewResult::Decided { .. }
         ));
         assert!(owner.kept().is_empty(), "{name}: and what asked");
+        let told = owner.told().pop().unwrap();
+        let both = "Deleted the message you wrote, for good, with the one that asked for it.";
+        assert!(told == both, "{name}: they're told");
         let after = waiting(&owner);
         assert!(
             after.iter().all(|item| !item.change.contains("B14")),
@@ -479,6 +494,102 @@ fn the_review_page_holds_no_copy_of_a_message() {
             assert!(items.iter().all(|item| !item.change.contains("B14")));
         }
     }
+}
+
+/// One message that asks goes with what it asked for, however many asked:
+/// the newest, as many as an item that waits may cite.
+#[test]
+fn what_asked_is_cited_beside_the_run_and_its_chat() {
+    let asking: Vec<u64> = (1..=9).collect();
+    let cites: Vec<String> = cited(&asking).collect();
+    let newest = ["said/9", "said/8", "said/7", "said/6", "said/5", "said/4"];
+    assert_eq!(cites, newest);
+}
+
+/// When more may have asked than a waiting item cites, the owner is told
+/// that those may still be there, once they approve it: of a message, and of
+/// a memory.
+#[test]
+fn more_that_asked_than_it_cites_may_still_be_there() {
+    for (name, asked, message) in [
+        ("mf-more-five", 5, true),
+        ("mf-more-six", 6, true),
+        ("mf-more-memory-five", 5, false),
+        ("mf-more-memory", 6, false),
+    ] {
+        let owner = Owner::new(name);
+        let kept = remembers(
+            &owner,
+            if message {
+                "The owner likes tea."
+            } else {
+                PARKING
+            },
+        );
+        owner.sends("a", SAID);
+        owner.new_conversation();
+        let cell = owner.sends("b", ASK);
+        crate::conversation_taint::unheld(&cell);
+        finds(&owner, &cell, "B14 level");
+        let id = if message {
+            String::from("said/0")
+        } else {
+            kept
+        };
+        assert_eq!(forgets(&owner, &cell, ASK, &id), MemoryResult::Proposed);
+        let mut item = waiting(&owner).pop().unwrap();
+        item.state = ReviewState::Approved;
+        item.evidence = cited(&(1..=asked).collect::<Vec<u64>>()).collect();
+        reviewed(&owner.config, &owner.key, &item);
+        let told = owner.told().pop().unwrap();
+        assert!(!told.starts_with("Approved, but"), "{name}: it's done");
+        assert_eq!(told.ends_with(MORE_ASKED), asked == 6, "{name}");
+    }
+}
+
+/// What the owner is told of a deletion says how many went, and when some
+/// couldn't be read.
+#[test]
+fn a_deletion_is_told_with_what_went() {
+    let told = |messages, unread| {
+        let gone = crate::conversation_store::said::Gone {
+            messages,
+            unread,
+            maybe: false,
+        };
+        deleted(" today", gone)
+    };
+    assert_eq!(
+        told(1, false),
+        "Deleted the message you wrote today, for good."
+    );
+    assert!(told(2, false).ends_with(", for good, with the one that asked for it."));
+    assert!(told(4, false).ends_with(", for good, with the 3 that asked for it."));
+    assert!(told(1, true).ends_with(crate::said::MAY_STAY));
+}
+
+/// A deletion that waits is said to be one of a message that can't be read
+/// now, while the messages can't: never shown as if there were nothing more.
+#[test]
+fn a_waiting_deletion_says_its_message_cant_be_read() {
+    let owner = Owner::new("mf-cant-show");
+    remembers(&owner, "The owner likes tea.");
+    owner.sends("a", SAID);
+    let cell = owner.sends("b", ASK);
+    crate::conversation_taint::unheld(&cell);
+    owner.new_conversation();
+    let cell = owner.sends("c", ASK);
+    crate::conversation_taint::unheld(&cell);
+    finds(&owner, &cell, "B14 level");
+    let asked = forgets(&owner, &cell, ASK, "said/0");
+    assert_eq!(asked, MemoryResult::Proposed);
+    owner.plants("said-0", b"{");
+    let items = waiting(&owner);
+    let changes: Vec<bool> = items
+        .iter()
+        .map(|item| item.change == UNREAD_MESSAGE && item.state == ReviewState::Waiting)
+        .collect();
+    assert_eq!(changes, [true]);
 }
 
 /// One they approve that can't be read isn't said to be gone.

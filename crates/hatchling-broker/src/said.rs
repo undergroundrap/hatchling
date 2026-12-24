@@ -21,8 +21,9 @@
 //!   or pasted, must not remember, forget or approve anything today.
 //! - **Forgetting a memory reaches the messages that say it**
 //!   ([`forget_with`]), whole and for good: those with every term of it in
-//!   one passage. One that says only some of it stays, and is counted and
-//!   shown to the owner.
+//!   one passage, which says nothing else when they're one or two. One that
+//!   says only some of it, or mentions it, stays, and is counted and shown
+//!   to the owner.
 //! - **On unless the owner turns it off** ([`keeps`]): the choice is a file
 //!   in the owner directory, beside the memory mode's, and one that doesn't
 //!   read means off. They're told once, when the first is kept.
@@ -209,6 +210,8 @@ pub fn keep(
     let ran = !sent.cell.is_empty();
     if sent.others && ran {
         hold(config, keys, sent.cell, sent.text);
+    } else if ran {
+        begun(config, keys, hub, sent_in);
     }
     let meant = server_of(config).filter(|_| !ran);
     let sent = &Sent {
@@ -370,6 +373,22 @@ pub fn hold(config: &Config, keys: &dyn OpensStores, cell: &str, words: &str) {
     if let Err(error) = hold_in(config, keys, &hub, sent_in, words) {
         tracing::warn!(%error, "words that aren't the owner's own can't be held for the conversation: it counts as one that read from outside");
         crate::conversation_taint::unheld(cell);
+    }
+    begun(config, keys, &hub, sent_in);
+}
+
+/// Notes, past a restart too, that a run was given a message of the owner's
+/// in the conversation `sent_in` of `hub`'s, when words are held there: what
+/// they write after it isn't taken for those ([`crate::chat_run`]).
+fn begun(config: &Config, keys: &dyn OpensStores, hub: &LocalHub, sent_in: u64) {
+    if hub.held_words(sent_in).is_empty() {
+        return;
+    }
+    let noted = ConversationStore::of(config, keys).map_or(Ok(()), |store| {
+        store.begin_held(chat_of(config), || hub.conversation() == sent_in)
+    });
+    if let Err(error) = noted {
+        tracing::warn!(%error, "that the conversation has begun wasn't noted: after a restart its next message counts as its first");
     }
 }
 
@@ -561,7 +580,7 @@ impl InRun {
 pub struct Went {
     /// How many went.
     pub messages: u32,
-    /// How many others say some of it, or name the same things, and stayed.
+    /// How many others mention it, or a part of it, and stayed.
     pub alike: u32,
     /// Whether some couldn't be read or removed, so one that says it may
     /// stay.
@@ -570,6 +589,10 @@ pub struct Went {
     /// [`hatchling_core::ui::MOST_STAYED`].
     pub stayed: Vec<Message>,
 }
+
+/// What the owner is told when a deletion couldn't read some of them.
+pub const MAY_STAY: &str =
+    " Some of your messages couldn't be read, so one that says it may still be there.";
 
 impl Went {
     /// What the owner is told of it, after what they're told of the memory:
@@ -586,17 +609,56 @@ impl Went {
         }
         match self.alike {
             0 => {}
-            1 => told.push_str(" One other names the same things and is still kept: search for it on your Memory page."),
+            1 => told.push_str(" One other mentions it or a part of it, and is still kept: search for it on your Memory page."),
             more => {
-                let _ = write!(told, " {more} others name the same things and are still kept: search for them on your Memory page.");
+                let _ = write!(told, " {more} others mention it or a part of it, and are still kept: search for them on your Memory page.");
             }
         }
         if self.unread {
-            told.push_str(
-                " Some of your messages couldn't be read, so one that says it may still be there.",
-            );
+            told.push_str(MAY_STAY);
         }
         told
+    }
+}
+
+/// `text` in lower case, letter by letter, its two forms of a small sigma
+/// one: what of it is one word doesn't change that then.
+fn folded(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == 'ς' { 'σ' } else { c })
+        .collect()
+}
+
+/// A memory's words, and what its terms begin with: looked for first, since
+/// 32 MiB of messages take seconds to compare word by word.
+struct Looked<'a> {
+    words: &'a str,
+    begins: Vec<String>,
+}
+
+impl<'a> Looked<'a> {
+    fn of(words: &'a str) -> Self {
+        let begins = crate::memory_loop::begins_of(words);
+        Self {
+            words,
+            begins: begins.iter().map(|begins| folded(begins)).collect(),
+        }
+    }
+
+    /// Whether `text`, `folded` too, says them all.
+    fn all_in(&self, text: &str, folded: &str) -> bool {
+        self.begins.iter().all(|begins| folded.contains(begins))
+            && crate::memory_loop::says_all(text, self.words)
+    }
+
+    /// Whether `text`, `folded` too, mentions them, says some of them or
+    /// names them: each needs one of its terms at least.
+    fn near(&self, text: &str, folded: &str) -> bool {
+        self.begins.iter().any(|begins| folded.contains(begins))
+            && (crate::memory_loop::says_some(text, self.words)
+                || crate::memory_loop::names(text, self.words)
+                || crate::memory_loop::mentions_all(text, self.words))
     }
 }
 
@@ -606,7 +668,7 @@ impl Went {
 ///
 /// A message says one of `words` when it has all of it in one passage
 /// ([`crate::memory_loop::says_all`]); one with only part of it, or that
-/// only names it, stays, and is counted. The exchanges the memory loop
+/// only mentions it, stays, and is counted. The exchanges the memory loop
 /// hasn't read go by the same rule, so what they forgot isn't proposed again
 /// from one.
 ///
@@ -624,15 +686,14 @@ pub fn forget_with(
     };
     let mut alike = 0_u32;
     let mut stayed: std::collections::VecDeque<Message> = std::collections::VecDeque::new();
+    let looked: Vec<Looked<'_>> = words.iter().map(|words| Looked::of(words)).collect();
     let says = |text: &str| {
-        words
-            .iter()
-            .any(|words| crate::memory_loop::says_all(text, words))
+        let folded = folded(text);
+        looked.iter().any(|looked| looked.all_in(text, &folded))
     };
     let near = |text: &str| {
-        words.iter().any(|words| {
-            crate::memory_loop::says_some(text, words) || crate::memory_loop::names(text, words)
-        })
+        let folded = folded(text);
+        looked.iter().any(|looked| looked.near(text, &folded))
     };
     let goes = |message: &Message| {
         if asking.contains(&message.id) || says(&message.text) {

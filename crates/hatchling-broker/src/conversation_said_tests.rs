@@ -10,7 +10,7 @@ use crate::in_flight::Note;
 /// What the tests' messages say: no other bytes hold it.
 const WORDS: &str = "zorgvuldig-zq";
 
-const fn new(text: &str) -> New<'_> {
+pub(in crate::conversation_store) const fn new(text: &str) -> New<'_> {
     New {
         chat: "",
         at: 100,
@@ -383,13 +383,10 @@ fn a_conversation_from_before_deletes_only_what_is_surely_its_own() {
             talk = hatchling_core::conversation::Conversation::default();
         }
         answered(&store, &mut talk, "Before the update.", None);
-        let opened = vault(&config, &key);
-        let index = ConversationStore::read_index(&opened).unwrap().unwrap();
-        let before = Index {
-            talk: None,
-            ..index
-        };
-        ConversationStore::write_index(&opened, &before).unwrap();
+        for noted in ["said-open", "said-list"] {
+            // Nothing was noted by a version from before.
+            let _ = std::fs::remove_file(config.scheduler.conversation.join(noted));
+        }
         answers(&store, &said, &mut talk, GOES);
         let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
         assert_eq!((gone.messages, gone.maybe), (1, older));
@@ -401,8 +398,9 @@ fn a_conversation_from_before_deletes_only_what_is_surely_its_own() {
     }
 }
 
-/// An index that lost which conversation is open counts on past every one a
-/// message is kept of: deleting what's written after takes none of theirs.
+/// Once another version has kept exchanges, which conversation is open is
+/// counted on past every one a message is kept of: deleting what's written
+/// after takes none of theirs, and the owner is told some may be.
 #[test]
 fn a_conversation_whose_number_is_lost_is_none_of_the_kept_ones() {
     let (config, _scratch, key) = kept("said-number-lost");
@@ -413,14 +411,16 @@ fn a_conversation_whose_number_is_lost_is_none_of_the_kept_ones() {
     keep(&said, &new("last"));
     let opened = vault(&config, &key);
     let index = ConversationStore::read_index(&opened).unwrap().unwrap();
-    let lost = Index {
-        talk: None,
+    let went_on = Index {
+        next: index.next + 1,
         ..index
     };
-    ConversationStore::write_index(&opened, &lost).unwrap();
+    ConversationStore::write_index(&opened, &went_on).unwrap();
+    // None is kept late for one of theirs either.
+    assert_eq!(said.keep(&new("late"), || true, || 1), Ok(None));
     keep(&said, &new(GOES));
     let gone = store.start_new_with(|| {}, Before::Goes, &[]).unwrap();
-    assert_eq!(gone.messages, 1);
+    assert_eq!((gone.messages, gone.maybe), (1, true));
     let read = said.read().unwrap();
     let texts: Vec<&str> = read
         .messages
@@ -439,7 +439,7 @@ fn a_start_that_fails_part_way_leaves_messages_where_they_were_written() {
     let mut failed = 0;
     for before in [Before::Stays, Before::Goes] {
         for step in [Step::TempWrite, Step::DirSync] {
-            for nth in 0..10 {
+            for nth in 0..14 {
                 let name = format!("said-fails-{before:?}-{step:?}-{nth}");
                 let (config, _scratch, key) = kept(&name);
                 let store = ConversationStore::of(&config, &key).unwrap();
@@ -469,7 +469,68 @@ fn a_start_that_fails_part_way_leaves_messages_where_they_were_written() {
             }
         }
     }
-    assert!((8..36).contains(&failed), "{failed}");
+    assert!((12..50).contains(&failed), "{failed}");
+}
+
+/// The store isn't locked while a deletion looks through the messages: one
+/// sent meanwhile is kept at once, and looked at too before any goes.
+#[test]
+fn a_message_sent_while_a_deletion_looks_isnt_missed() {
+    let (config, _scratch, key) = kept("said-meanwhile");
+    let said = Said::of(&config, &key).unwrap();
+    for text in [GOES, STAYS] {
+        keep(&said, &new(text));
+    }
+    let (sent, meanwhile) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let mut first = true;
+        let gone = said.forget(|message| {
+            if std::mem::take(&mut first) {
+                let (sent, config, key) = (sent.clone(), &config, &key);
+                scope.spawn(move || {
+                    let said = Said::of(config, key).unwrap();
+                    keep(&said, &new(GOES));
+                    keep(&said, &new(STAYS));
+                    sent.send(()).unwrap();
+                });
+                let kept = meanwhile.recv_timeout(std::time::Duration::from_secs(20));
+                assert!(kept.is_ok(), "it waited for the deletion");
+            }
+            message.text == GOES
+        });
+        assert_eq!(gone.unwrap().messages, 2);
+    });
+    assert_eq!(ids(&said.read().unwrap()), [1, 3]);
+}
+
+/// A page that goes while a deletion looks through them isn't one that
+/// couldn't be read.
+#[test]
+fn a_page_deleted_while_a_deletion_looks_isnt_unread() {
+    let (config, _scratch, key) = kept("said-meanwhile-gone");
+    let said = Said::of(&config, &key).unwrap();
+    for _ in 0..4 {
+        keep(&said, &new(&long()));
+    }
+    assert!(said.pages().unwrap().len() > 1);
+    let (done, meanwhile) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let mut first = true;
+        let gone = said.forget(|_| {
+            if std::mem::take(&mut first) {
+                let (done, config, key) = (done.clone(), &config, &key);
+                scope.spawn(move || {
+                    Said::of(config, key).unwrap().clear().unwrap();
+                    done.send(()).unwrap();
+                });
+                let gone = meanwhile.recv_timeout(std::time::Duration::from_secs(20));
+                assert!(gone.is_ok(), "it waited for the deletion");
+            }
+            true
+        });
+        let gone = gone.unwrap();
+        assert_eq!((gone.messages, gone.unread), (0, false));
+    });
 }
 
 /// Deleting a chat deletes what was written in it, and nothing else.

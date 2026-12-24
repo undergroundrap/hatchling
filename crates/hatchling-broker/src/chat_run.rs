@@ -668,6 +668,14 @@ impl<R: Run, K: Keeps> Chat<R, K> {
         }
     }
 
+    /// The chat, going on with a conversation a run was given a message of
+    /// the owner's in before, where words are held, when `begun` (WO-081).
+    #[must_use]
+    pub fn begun(mut self, begun: bool) -> Self {
+        self.begun_in = begun.then_some(self.conversation);
+        self
+    }
+
     /// The chat, naming `model` when it tells the person a run failed.
     #[must_use]
     pub fn with_model(mut self, model: Option<String>) -> Self {
@@ -1439,16 +1447,25 @@ fn goes_on_with<'a>(open: u64, kept: impl FnOnce() -> Option<&'a Resumed>) -> Co
 }
 
 /// Holds in `hub`'s first conversation, the one `store` kept, what was held
-/// in it as not the owner's own words ([`crate::said::hold`]). Whether it
-/// could be read: if not, the conversation counts as one that read from
-/// outside.
-fn resumes_held(store: Option<&ConversationStore<'_>>, hub: &LocalHub) -> bool {
+/// in it as not the owner's own words ([`crate::said::hold`]). Whether a run
+/// has begun there since: none when what's held can't be read, and the
+/// conversation counts as one that read from outside.
+fn resumes_held(store: Option<&ConversationStore<'_>>, hub: &LocalHub) -> Option<bool> {
     let main = conversation_store::said::MAIN;
-    match store.map_or_else(|| Ok(Vec::new()), |store| store.held_words(main)) {
-        Ok(held) => held.iter().all(|words| hub.hold_words(0, words)),
+    let Some(store) = store else {
+        return Some(false);
+    };
+    match store
+        .held_words(main)
+        .and_then(|held| Ok((held, store.held_begun(main)?)))
+    {
+        Ok((held, begun)) => held
+            .iter()
+            .all(|words| hub.hold_words(0, words))
+            .then_some(begun),
         Err(reason) => {
             tracing::warn!(%reason, "the words held in the conversation can't be read: it counts as one that read from outside");
-            false
+            None
         }
     }
 }
@@ -1473,8 +1490,12 @@ pub fn chat_forever<'scope, 'env>(
         let store = store.as_ref()?;
         Some(conversation_store::at_start(store, config))
     });
-    let held = open != 0 || resumes_held(store.as_ref(), hub);
-    let tainted = conversation_store::resumes_tainted(store.as_ref()) || !held;
+    let held = if open == 0 {
+        resumes_held(store.as_ref(), hub)
+    } else {
+        Some(false)
+    };
+    let tainted = conversation_store::resumes_tainted(store.as_ref()) || held.is_none();
     // The skill descriptions the broker held before it stopped (WO-069):
     // unreadable, none is, and every run told of a skill is tainted.
     crate::conversation_taint::hold_described(store.as_ref().map_or_else(
@@ -1495,6 +1516,7 @@ pub fn chat_forever<'scope, 'env>(
     let keeps = store.map(|store| SealedConversation::new(store, hub).with_said(config));
     let mut chat = Chat::resuming(grants, open, kept, keeps)
         .tainted(tainted)
+        .begun(held.unwrap_or_default())
         .skills_told(skills_told)
         .with_model(config.scheduler.model_name.clone())
         .with_others(config.scheduler.other_models.clone())
@@ -4746,12 +4768,58 @@ mod tests {
         let marks: Vec<bool> = owner.kept().iter().map(|kept| kept.marked).collect();
         assert_eq!(marks, [true, false, true]);
         let after = LocalHub::new(hatchling_channel::OutputGate::disabled());
-        assert!(resumes_held(Some(&store()), &after));
+        assert_eq!(resumes_held(Some(&store()), &after), Some(true));
         assert_eq!(after.held_words(0).len(), 3, "and both messages");
-        assert_eq!(after.held_words(0), owner.hub.held_words(1));
+        assert!(after.held_words(0) == owner.hub.held_words(1), "it differs");
         owner.plants("held-words", b"{");
-        assert!(!resumes_held(Some(&store()), &after));
-        assert!(resumes_held(None, &after));
+        assert_eq!(resumes_held(Some(&store()), &after), None);
+        assert_eq!(resumes_held(None, &after), Some(false));
+    }
+
+    /// WO-081: after a restart, what the owner writes where words are held
+    /// is their first message only when no run was given one before: then
+    /// it's marked, and later ones aren't, though no exchange was kept.
+    #[test]
+    fn a_message_after_a_restart_is_marked_only_as_the_first() {
+        let held = "A run plan: three runs a week.";
+        for (name, after, before, held_by_run) in [
+            ("chat-again-first", "run-said-first-after", false, false),
+            ("chat-again-later", "run-said-later-after", true, false),
+            ("chat-again-hit", "run-said-hit-after", true, true),
+        ] {
+            let owner = crate::said::tests::Owner::new(name);
+            let store = || ConversationStore::of(&owner.config, &owner.key).unwrap();
+            let at_start: &[String] = if held_by_run { &[] } else { &[held.to_owned()] };
+            for words in at_start {
+                assert!(owner.hub.hold_words(0, words));
+            }
+            store()
+                .start_new_with(|| {}, conversation_store::said::Before::Stays, at_start)
+                .unwrap();
+            let cell = before.then(|| owner.sends("1", "Where's the hall?"));
+            if let Some(cell) = cell.filter(|_| held_by_run) {
+                crate::said::hold(&owner.config, &owner.key, &cell, held);
+            }
+            // As after a restart: another hub, given what the store kept.
+            let hub = LocalHub::new(hatchling_channel::OutputGate::disabled());
+            let begun = resumes_held(Some(&store()), &hub).unwrap();
+            assert_eq!(begun, before, "{name}");
+            let keeps = SealedConversation::new(store(), &hub).with_said(&owner.config);
+            let mut chat =
+                Chat::<Spent, _>::resuming(vec![send_local()], 0, Conversation::default(), keeps)
+                    .begun(begun)
+                    .with_follow_ups(&hub);
+            let launches = SpentSeen::default();
+            run_through(
+                &mut chat,
+                &launches,
+                spent(None, after),
+                "The dentist is on Friday.",
+                0,
+            );
+            let marked = owner.kept().pop().is_some_and(|kept| kept.marked);
+            assert_eq!(marked, !before, "{name}");
+        }
     }
 
     /// A run that fails is given no more either: what it took is gone

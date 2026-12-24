@@ -543,7 +543,16 @@ pub fn save(
         .unwrap_or(true)
     };
     // The owner's messages that say one taken out go with it (WO-081).
-    let took_out = |words: &[String]| crate::said::forget_with(config, key, words, &[]);
+    // They read it in the chat too, whatever this is answered to.
+    let took_out = |words: &[String]| {
+        let went = crate::said::forget_with(config, key, words, &[]);
+        let told = went.told();
+        if !told.is_empty() {
+            crate::approval_board::board(config)
+                .tell_owner(&format!("You took something out of your memory.{told}"));
+        }
+        went
+    };
     save_checked(config, text, version, confirm, &holds, &took_out)
 }
 

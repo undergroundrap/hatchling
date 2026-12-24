@@ -1356,9 +1356,9 @@ pub const NEW_CONVERSATION_FORGOTTEN: &str =
 /// all of it.
 pub const MESSAGES_UNREAD: &str = "Some of your earlier messages can't be read, so one of it may still be there: delete them all on your Memory page to be sure.";
 
-/// What comes after it when the last conversation began before messages were
-/// kept, and what's set aside for the memory loop may be of it.
-pub const MESSAGES_MAYBE: &str = "It began before Hatchling kept what you write, so some of what waits to be read for your memory tonight may be from it: delete them all on your Memory page to be sure.";
+/// What comes after it when where the last conversation began isn't known,
+/// and what's kept of an earlier one may be of it.
+pub const MESSAGES_MAYBE: &str = "Hatchling can't tell where it began, so some of what you wrote in it may still be here, or wait to be read for your memory tonight: delete them all on your Memory page to be sure.";
 
 /// What the app shows with it when what earlier runs' models were sent
 /// couldn't all be removed (#1427).
@@ -5707,7 +5707,7 @@ mod tests {
         talk.push(exchange, &hatchling_core::conversation::Bounds::LEAST);
         assert!(store.keep_if(|| true, &talk, None, None, None).unwrap());
         owner.new_conversation();
-        owner.plants("index", br#"{"next":1,"kept":0,"slots":25}"#);
+        owner.plants("index", br#"{"next":9,"kept":0,"slots":25}"#);
         let told = new(true);
         assert!(told.ends_with(MESSAGES_MAYBE) && told.starts_with(NEW_CONVERSATION_FORGOTTEN));
         crate::said::choose(&owner.config.scheduler, false).unwrap();

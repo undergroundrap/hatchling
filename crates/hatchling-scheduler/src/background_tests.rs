@@ -397,6 +397,34 @@ fn the_pause_holds_every_loop_and_each_catches_up_once() {
     assert_eq!(rig.starts.count(), 2);
 }
 
+/// A run the pause stopped had read nothing to the end, so what's new is
+/// still new: it runs again once resumed, with no more activity (#1457). One
+/// that finished waits for some.
+#[test]
+fn a_run_the_pause_stopped_runs_again_with_nothing_newer() {
+    let mut rig = Rig::new(vec![Loop {
+        name: "memory",
+        cadence: Cadence::AfterActivity { quiet_secs: HOUR },
+        needs_activity: true,
+    }]);
+    rig.clock.activity(at(T0), &*rig.store).unwrap();
+    assert!(rig.tick(T0 + HOUR, open()).started.is_some());
+    let paused = Gate {
+        paused: true,
+        ..Gate::default()
+    };
+    let stopping = rig.tick(T0 + HOUR + 60, paused).stopping;
+    assert_eq!(stopping, Some(String::from("memory")));
+    rig.finish(Outcome::Stopped);
+    let _ = rig.tick(T0 + HOUR + 120, paused);
+    let resumed = rig.tick(T0 + 2 * HOUR, open());
+    assert!(resumed.started.is_some(), "{resumed:?}");
+    rig.finish(Outcome::Done);
+    for hour in 3..6 {
+        assert_eq!(rig.tick(T0 + hour * HOUR, open()).started, None);
+    }
+}
+
 /// A loop turned off doesn't run and its cadence moves on: turned back
 /// on, it waits for its next due time.
 #[test]

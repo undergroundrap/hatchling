@@ -231,7 +231,7 @@ fn written<'c>(
 fn only_what_the_owner_chose_is_forgotten() {
     let (mut config, dir, key) = broker("decide");
     config.scheduler.conversation = dir.join("conversation");
-    let messages = written(&config, &key, "I live in York, by the way.");
+    let messages = written(&config, &key, "I live in York.");
     let york = kept(&config, "They live in York.");
     let cat = kept(&config, "They have a cat named Pepper.");
     let bus = kept(&config, "They take the bus.");

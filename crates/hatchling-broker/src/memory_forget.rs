@@ -280,16 +280,32 @@ pub(crate) struct Asked {
     pub(crate) id: String,
     /// The memory's words; none for a message, which is what it was.
     pub(crate) content: String,
-    /// The numbers of the owner's messages that asked for it (WO-081): they
-    /// go with it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) asking: Vec<u64>,
 }
 
 /// The numbers the messages that ask to forget something are kept by, of
 /// those the run in `cell` was given (WO-081).
 fn asking(cell: &str) -> Vec<u64> {
     crate::conversation_taint::said(cell, |run| run.asking()).unwrap_or_default()
+}
+
+/// How many messages that ask an item that waits may cite, beside the run
+/// and its chat.
+const MOST_CITED: usize = crate::review_queue::MAX_EVIDENCE - 2;
+
+/// What the owner is told when more may have asked than the item cites.
+const MORE_ASKED: &str =
+    " Others that asked for it may still be there: you can delete them on your Memory page.";
+
+/// The handles an item that waits cites for the owner's messages `asking`,
+/// which go with what they asked to forget: the newest, as many as it may
+/// cite beside the run and its chat.
+///
+/// They're among what it cites, not in [`Asked`]: 0.13.0 refuses that with a
+/// field it doesn't know, and somebody who went back to it would then
+/// approve a forget that does nothing.
+fn cited(asking: &[u64]) -> impl Iterator<Item = String> + '_ {
+    let id = |number: &u64| format!("{}{number}", crate::said_search::ID);
+    asking.iter().rev().take(MOST_CITED).map(id)
 }
 
 /// A forget from the run in `cell`, the chat's own when `chat`, asked where
@@ -380,9 +396,9 @@ pub fn forget_asked(
             let asked = Asked {
                 id: item.id.as_str().to_owned(),
                 content: item.content.clone(),
-                asking: asking(cell),
             };
             let what = Waiting {
+                asking: &asking(cell),
                 log: item.id.as_str(),
                 target: &format!("memory:{}", item.id),
                 change: &item.content,
@@ -458,9 +474,9 @@ fn forget_message(
         let asked = Asked {
             id: id.clone(),
             content: String::new(),
-            asking,
         };
         let what = Waiting {
+            asking: &asking,
             log: &id,
             target: &id,
             change: A_MESSAGE,
@@ -470,9 +486,9 @@ fn forget_message(
     }
     asking.push(number);
     match store.forget(|message| asking.contains(&message.id)) {
-        Ok(_) => {
+        Ok(gone) => {
             tracing::info!("a message of the owner's was deleted at their word");
-            board(config).tell_owner(&deleted(&day));
+            board(config).tell_owner(&deleted(&format!(" on {day}"), gone));
             MemoryResult::Forgotten
         }
         Err(error) => {
@@ -482,10 +498,20 @@ fn forget_message(
     }
 }
 
-/// What the owner is told of a message of theirs deleted: when they wrote
-/// it, never what it said.
-fn deleted(day: &str) -> String {
-    format!("Deleted the message you wrote on {day}, for good.")
+/// What the owner is told of a message of theirs deleted, `gone` with the
+/// ones that asked for it: `when` they wrote it, never what it said.
+fn deleted(when: &str, gone: crate::conversation_store::said::Gone) -> String {
+    let asked = match gone.messages {
+        0 | 1 => String::new(),
+        2 => String::from(", with the one that asked for it"),
+        more => format!(", with the {} that asked for it", more - 1),
+    };
+    let unread = if gone.unread {
+        crate::said::MAY_STAY
+    } else {
+        ""
+    };
+    format!("Deleted the message you wrote{when}, for good{asked}.{unread}")
 }
 
 /// What the Review page's own store has of a message it asks to delete.
@@ -494,6 +520,10 @@ fn deleted(day: &str) -> String {
 /// time the page is shown ([`with_messages`]), so no copy of it outlives it,
 /// whatever the owner decides.
 pub const A_MESSAGE: &str = "A message of yours.";
+
+/// What the page shows of one while it can't be read.
+const UNREAD_MESSAGE: &str =
+    "A message of yours. What it says can't be read now: approving this still tries to delete it.";
 
 /// `items`, each that waits to delete a message with what that says, as the
 /// owner is shown it. One whose message is gone is marked stale: there's
@@ -519,6 +549,9 @@ pub fn with_messages(
         Ok(messages) => messages,
         Err(error) => {
             tracing::warn!(%error, "a message that waits to be deleted can't be shown");
+            for item in items.iter_mut().filter(|item| of(item).is_some()) {
+                item.change = String::from(UNREAD_MESSAGE);
+            }
             return items;
         }
     };
@@ -557,6 +590,8 @@ fn shown_in_review(text: &str) -> String {
 /// What waits on the owner's Memory page: what the log calls it, what it's
 /// of, its words as they're shown, and what the owner is asked in the chat.
 struct Waiting<'a> {
+    /// The numbers of the owner's messages that asked: they go with it.
+    asking: &'a [u64],
     log: &'a str,
     target: &'a str,
     change: &'a str,
@@ -659,6 +694,7 @@ fn wait(
     ]
     .into_iter()
     .flatten()
+    .chain(cited(what.asking))
     .collect();
     let Ok(detail) = serde_json::to_value(asked) else {
         return unasked(COULDNT);
@@ -804,9 +840,20 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
         );
         return;
     };
+    let asking: Vec<u64> = item
+        .evidence
+        .iter()
+        .filter_map(|cites| crate::said_search::number(cites))
+        .collect();
+    // As many as it may cite: there may have been more.
+    let more = if asking.len() < MOST_CITED {
+        ""
+    } else {
+        MORE_ASKED
+    };
     if let Some(number) = crate::said_search::number(&asked.id) {
-        let told = reviewed_message(config, key, number, &asked.asking);
-        board(config).tell_owner(told);
+        let told = reviewed_message(config, key, number, &asking);
+        board(config).tell_owner(&format!("{told}{more}"));
         return;
     }
     let told = match crate::memory_keep::open(config) {
@@ -830,14 +877,14 @@ pub fn reviewed(config: &Config, key: &dyn hatchling_vault::OpensStores, item: &
                     (&store, &principal),
                     &kept,
                     (now, Some(proposed_ms(item))),
-                    &asked.asking,
+                    &asking,
                 ) {
                     Ok((Forgot::Done, went)) => {
                         tracing::info!(
                             memory_id = %kept.id,
                             "a memory was forgotten as the owner approved"
                         );
-                        format!("{}{}", forgot(&kept.content), went.told())
+                        format!("{}{}{more}", forgot(&kept.content), went.told())
                     }
                     Ok((Forgot::Gone, _)) => String::from(
                         "Approved, but nothing was forgotten: that memory is already gone.",
@@ -871,7 +918,7 @@ fn reviewed_message(
     key: &dyn hatchling_vault::OpensStores,
     number: u64,
     asking: &[u64],
-) -> &'static str {
+) -> String {
     let store = crate::conversation_store::said::Said::of(config, key);
     let gone = store
         .ok_or_else(|| String::from("there's no place they're kept"))
@@ -881,12 +928,14 @@ fn reviewed_message(
     match gone {
         Ok(gone) if gone.messages == 0 && gone.unread => {
             tracing::error!("a message of the owner's to delete couldn't be read");
-            "Approved, but that message couldn't be read, so it may still be there. Deleting them all on your Memory page removes it."
+            String::from(
+                "Approved, but that message couldn't be read, so it may still be there. Deleting them all on your Memory page removes it.",
+            )
         }
-        Ok(_) => "Deleted the message you wrote, for good.",
+        Ok(gone) => deleted("", gone),
         Err(error) => {
             tracing::error!(%error, "a message of the owner's wasn't deleted");
-            "Approved, but that message wasn't deleted. The broker's log says why."
+            String::from("Approved, but that message wasn't deleted. The broker's log says why.")
         }
     }
 }

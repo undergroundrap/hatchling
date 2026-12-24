@@ -67,6 +67,8 @@ use crate::chat_run::Keeps;
 
 #[path = "conversation_aside.rs"]
 mod aside;
+#[path = "conversation_open.rs"]
+mod open;
 pub use aside::{ASIDE_SLOTS, ForLoop};
 
 #[path = "conversation_said.rs"]
@@ -318,10 +320,18 @@ struct Index {
     /// sent into it (WO-057): none in an index from before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tainted: bool,
-    /// Which of the chat's conversations it is, for the owner's messages
-    /// kept past it (WO-081): none in an index from before, until one is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    talk: Option<said::Talk>,
+}
+
+/// What entry [`HELD_WORDS`] holds.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeldWords {
+    /// Whether a run was given a message of the owner's since the
+    /// conversation began: the words may be what it was given, and say
+    /// nothing of what the owner writes after.
+    begun: bool,
+    /// The words, the oldest first.
+    words: Vec<String>,
 }
 
 impl Default for Index {
@@ -335,7 +345,6 @@ impl Default for Index {
             runs: Vec::new(),
             servers: Vec::new(),
             tainted: false,
-            talk: None,
         }
     }
 }
@@ -731,7 +740,6 @@ impl<'k> ConversationStore<'k> {
                 runs: index.runs.clone(),
                 servers: index.servers.clone(),
                 tainted: index.tainted,
-                talk: index.talk,
             },
         )?;
         for old in 0..index.slots {
@@ -775,6 +783,9 @@ impl<'k> ConversationStore<'k> {
             .min(index.kept.saturating_add(1))
             .min(index.slots.saturating_sub(1));
         let number = index.next;
+        let next = number
+            .checked_add(1)
+            .ok_or_else(|| String::from("the conversation has no number left"))?;
         // With an exchange, at least it is kept: every store has slots
         // for more than one.
         if let Some(newest) = conversation.exchanges.last() {
@@ -788,12 +799,6 @@ impl<'k> ConversationStore<'k> {
             Self::remove_side(&vault, INTERRUPTED)?;
             Self::remove_side(&vault, UNANSWERED)?;
             Self::remove_side(&vault, WAITED)?;
-            // The owner deleted what they said in it while its run worked
-            // (WO-081): said before the index names it.
-            let note = Self::read_json::<Note>(&vault, IN_FLIGHT)?.and_then(Result::ok);
-            if note.is_some_and(|note| note.gone && Some(note.run.as_str()) == run) {
-                Self::pass_over(&vault, &index, &[number])?;
-            }
             // The record of the run that answered it (WO-053), when the
             // session left one: a slot never holds another run's.
             match record {
@@ -806,14 +811,16 @@ impl<'k> ConversationStore<'k> {
                 None => Self::remove(&vault, &Self::record_entry(at))?,
             }
         }
-        let next = number
-            .checked_add(1)
-            .ok_or_else(|| String::from("the conversation has no number left"))?;
+        // Whether the owner deleted what they said in it while its run worked
+        // (WO-081): said before the index names it.
+        if let Some(open) = self.open_beside(&vault, &index)? {
+            self.write_open(&vault, &open.with_newest(run, next, kept))?;
+        }
         let earlier = conversation::earlier(&conversation.earlier, &Bounds::MOST);
         // The exchanges the conversation no longer holds, set aside for the
         // memory loop before they go (#797).
         if self.aside {
-            Self::set_aside_logged(&vault, &index, number - index.kept..next - kept);
+            self.set_aside_logged(&vault, &index, number - index.kept..next - kept);
         }
         // The run that answered each exchange kept, and the server it went
         // to: those before, as the index says them, and the newest's, kept
@@ -831,7 +838,6 @@ impl<'k> ConversationStore<'k> {
                 runs,
                 servers,
                 tainted: index.tainted,
-                talk: index.talk,
             },
         )?;
         // The exchanges the conversation no longer holds.
@@ -1186,7 +1192,6 @@ impl<'k> ConversationStore<'k> {
                 note.starting = noted.starting;
                 note.given = noted.given;
                 note.moved |= noted.moved;
-                note.gone |= noted.gone;
             } else {
                 tracing::warn!(
                     run = %noted.run,
@@ -1505,9 +1510,47 @@ impl<'k> ConversationStore<'k> {
     ///
     /// Why they can't be read.
     pub fn held_words(&self, chat: &str) -> Result<Vec<String>, String> {
+        Ok(self.held(chat)?.words)
+    }
+
+    /// [`Self::held_words`], and whether a run has begun there.
+    fn held(&self, chat: &str) -> Result<HeldWords, String> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = Self::entry_of(chat, HELD_WORDS);
         Ok(Self::read_whole(&self.vault()?, &entry)?.unwrap_or_default())
+    }
+
+    /// Whether a run was given a message of the owner's in the conversation
+    /// open now in `chat`, where words are held ([`Self::begin_held`]).
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be read.
+    pub fn held_begun(&self, chat: &str) -> Result<bool, String> {
+        Ok(self.held(chat)?.begun)
+    }
+
+    /// Notes that a run was given a message of the owner's in the
+    /// conversation open in `chat`, if `current` says, with the store
+    /// locked, that it's still the chat's, and words are held there.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be noted.
+    pub fn begin_held(&self, chat: &str, current: impl FnOnce() -> bool) -> Result<(), String> {
+        let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+        if !current() {
+            return Ok(());
+        }
+        let vault = self.vault()?;
+        let entry = Self::entry_of(chat, HELD_WORDS);
+        match Self::read_whole::<HeldWords>(&vault, &entry)? {
+            Some(held) if !held.begun => {
+                let begun = true;
+                Self::write_json(&vault, &entry, &HeldWords { begun, ..held })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Holds `words` in the conversation open in `chat`, if `current` says,
@@ -1529,11 +1572,11 @@ impl<'k> ConversationStore<'k> {
         }
         let vault = self.vault()?;
         let entry = Self::entry_of(chat, HELD_WORDS);
-        let mut held: Vec<String> = Self::read_whole(&vault, &entry)?.unwrap_or_default();
-        if held.iter().any(|kept| kept == words) {
+        let mut held: HeldWords = Self::read_whole(&vault, &entry)?.unwrap_or_default();
+        if held.words.iter().any(|kept| kept == words) {
             return Ok(());
         }
-        held.push(words.to_owned());
+        held.words.push(words.to_owned());
         Self::write_json(&vault, &entry, &held)
     }
 
@@ -1554,7 +1597,9 @@ impl<'k> ConversationStore<'k> {
         let _serial = STORE.lock().unwrap_or_else(PoisonError::into_inner);
         let vault = self.vault()?;
         let stays = before == said::Before::Stays;
-        let index = match Self::read_index(&vault) {
+        let read = Self::read_index(&vault);
+        let unreadable = read.is_err();
+        let index = match read {
             Ok(index) => index,
             Err(_) if stays => None,
             // Which conversation it is can't be told, so nor can what they
@@ -1562,18 +1607,22 @@ impl<'k> ConversationStore<'k> {
             Err(error) => return Err(error),
         };
         if let Some(index) = index.as_ref().filter(|_| self.aside && stays) {
-            Self::set_aside_logged(&vault, index, index.next - index.kept..index.next);
+            self.set_aside_logged(&vault, index, index.next - index.kept..index.next);
         }
-        let next = index
-            .as_ref()
-            .map_or_else(|| Self::numbered_past(&vault), |index| index.next);
-        let (talk, mut gone) =
-            self.another_said(&vault, said::MAIN, index.as_ref(), next, before)?;
+        let last = index.clone().unwrap_or_else(|| Index {
+            next: Self::numbered_past(&vault),
+            ..Index::default()
+        });
         let empty = Index {
-            next,
-            talk: Some(talk),
+            // One that held no exchange has an index like the next one's:
+            // that one's first has a number more, so they can be told apart.
+            // One whose index doesn't read is told apart by that.
+            next: last
+                .next
+                .saturating_add(u64::from(last.kept == 0 && !unreadable)),
             ..Index::default()
         };
+        let mut gone = self.another_said(&vault, said::MAIN, &last, empty.next, before)?;
         // What its runs did goes before it does: a stop between the two
         // gives the new conversation none of it.
         Self::remove_side(&vault, CARRIED)?;
@@ -1581,7 +1630,7 @@ impl<'k> ConversationStore<'k> {
         unseen(&vault)?;
         // Should this stop here, the last conversation goes on without what
         // was held in it: as one that read from outside, then.
-        let had = Self::read_json::<Vec<String>>(&vault, HELD_WORDS)?.is_some();
+        let had = Self::read_json::<HeldWords>(&vault, HELD_WORDS)?.is_some();
         if let Some(index) = index.filter(|index| had && !index.tainted) {
             let tainted = true;
             Self::write_index(&vault, &Index { tainted, ..index })?;
@@ -1589,6 +1638,10 @@ impl<'k> ConversationStore<'k> {
         if held.is_empty() {
             Self::remove_side(&vault, HELD_WORDS)?;
         } else {
+            let held = HeldWords {
+                begun: false,
+                words: held.to_vec(),
+            };
             Self::write_json(&vault, HELD_WORDS, &held)?;
         }
         if let Err(error) = Self::write_index(&vault, &empty) {
@@ -1598,6 +1651,17 @@ impl<'k> ConversationStore<'k> {
                 return Err(error);
             }
             tracing::warn!(%error, "a new conversation's index is there, but may not outlast a power cut");
+        }
+        // Said so already, beside the last one: this only tidies.
+        let tidied = self.open_beside(&vault, &empty).and_then(|open| {
+            let Some(mut open) = open else {
+                return Ok(());
+            };
+            Self::drop_deleted(&vault, &mut open)?;
+            self.write_open(&vault, &open)
+        });
+        if let Err(error) = tidied {
+            tracing::warn!(%error, "what's noted of the new conversation is as it was written before it began");
         }
         for slot in 0..SLOTS {
             if let Err(error) = Self::clear_slot(&vault, slot) {
@@ -2453,7 +2517,6 @@ pub(crate) mod tests {
             runs: Vec::new(),
             servers: vec![String::from("a:443"), String::new(), String::from("a:443")],
             tainted: true,
-            talk: Some(said::Talk::default()),
         };
         ConversationStore::write_index(&vault, &index).unwrap();
         assert_eq!(ConversationStore::read_index(&vault).unwrap(), Some(index));

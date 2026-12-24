@@ -441,7 +441,7 @@ fn only_a_message_that_says_all_of_a_memory_goes() {
     );
     owner.sends("a", "My sister likes gymnastics.");
     owner.sends("b", &paste);
-    owner.sends("c", "By the way, I like tea. A lot.");
+    owner.sends("c", "I like tea!");
     for run in 0..8 {
         owner.sends(&run.to_string(), "What likes shade?");
     }
@@ -452,6 +452,106 @@ fn only_a_message_that_says_all_of_a_memory_goes() {
     assert!(ids.len() == 10 && !ids.contains(&2), "only the one");
     let shown: Vec<u64> = went.stayed.iter().map(|message| message.id).collect();
     assert_eq!(shown, [10, 9, 8, 7, 6, 5, 4, 3]);
+}
+
+/// A memory of one or two terms is in much that isn't it: only a message
+/// whose passage says nothing else goes with it, and each other one that
+/// mentions it stays, counted and shown.
+#[test]
+fn a_memory_of_few_terms_takes_only_what_says_nothing_else() {
+    for (words, goes, stay) in [
+        (
+            "The user is vegetarian.",
+            ["I'm vegetarian", "She's a vegetarian."].as_slice(),
+            [
+                "Book a vegetarian place for Ana.",
+                "Vegetarian soup?",
+                "I'm vegetarian. Can you find a recipe?",
+                "I'm not vegetarian.",
+            ]
+            .as_slice(),
+        ),
+        (
+            "The owner likes tea.",
+            ["I like tea.", "It's tea I like!"].as_slice(),
+            ["I don't like tea.", "By the way, I like tea."].as_slice(),
+        ),
+        // Three are enough to tell.
+        (
+            "Ines has gymnastics on Mondays.",
+            ["Remind me: Ines has gymnastics on Mondays, so no dinner."].as_slice(),
+            ["Is Ines at gymnastics?"].as_slice(),
+        ),
+        // And most of them aren't all.
+        (
+            "The owner's sister likes walking along the river.",
+            ["Anna, my sister, likes walking along the river."].as_slice(),
+            [
+                "My sister likes walking along.",
+                "My sister likes walking along.\n\nIt rained.\n\nIt's cold.\n\nThe river is high.",
+                // Nor are all of them, far apart.
+                "My sister called.\n\nThe walls are white.\n\nShe likes the hall.\n\nIt's empty.\n\nWe went walking along.\n\nIt rained.\n\nThe river is high.",
+            ]
+            .as_slice(),
+        ),
+        // One that mentions it in another form is counted as well.
+        (
+            "The owner walks.",
+            ["I walk."].as_slice(),
+            ["Is walking good for Ana?"].as_slice(),
+        ),
+    ] {
+        let owner = Owner::new(&format!("few-{}", words.len()));
+        for (run, text) in goes.iter().chain(stay).enumerate() {
+            owner.sends(&run.to_string(), text);
+        }
+        let went = forget_with(&owner.config, &owner.key, &[words.to_owned()], &[]);
+        assert_eq!(usize::try_from(went.messages), Ok(goes.len()), "{words}");
+        assert_eq!(usize::try_from(went.alike), Ok(stay.len()), "{words}");
+        assert_eq!(went.stayed.len(), stay.len(), "{words}");
+        assert!(owner.has_kept(stay), "{words}");
+    }
+}
+
+/// Looking first for what each term begins with passes over nothing that a
+/// comparison word by word finds.
+#[test]
+fn looking_for_how_a_term_begins_misses_nothing() {
+    let memories = [
+        "The user is vegetarian.",
+        "The owner walks.",
+        "They have three invoices from Ines.",
+        "Their code is 3.",
+        "They like the ΟΔΟΣ café.",
+        "It is.",
+    ];
+    let texts = [
+        "I'm VEGETARIAN.",
+        "Vegetarians eat what?",
+        "Is walking good for Ana?",
+        "Three invoices came, Ines says.",
+        "The third invoice of INES, and 3 invoiced.",
+        "My code is three.",
+        "I like the ΟΔΟΣ'Α CAFÉ.",
+        "Οδος café, I like it.",
+        "It is what it is.",
+        "",
+    ];
+    let mut found = 0;
+    for memory in memories {
+        let looked = Looked::of(memory);
+        for text in texts {
+            let all = crate::memory_loop::says_all(text, memory);
+            let near = crate::memory_loop::mentions_all(text, memory)
+                || crate::memory_loop::says_some(text, memory)
+                || crate::memory_loop::names(text, memory);
+            let folded = folded(text);
+            assert_eq!(looked.all_in(text, &folded), all, "{memory}: {text}");
+            assert_eq!(looked.near(text, &folded), near, "{memory}: {text}");
+            found += usize::from(all) + usize::from(near);
+        }
+    }
+    assert!(found > 12, "{found}");
 }
 
 /// The choice is made for the owner only where they made none: one they
@@ -508,8 +608,8 @@ fn the_owner_is_told_what_went() {
     assert_eq!(told(0, 0, false), "");
     assert!(told(1, 0, false).starts_with(" One message of yours went"));
     assert!(told(3, 0, false).starts_with(" 3 messages of yours went"));
-    assert!(told(0, 1, false).starts_with(" One other names"));
-    assert!(told(0, 4, false).starts_with(" 4 others name"));
+    assert!(told(0, 1, false).starts_with(" One other mentions it or a part of it"));
+    assert!(told(0, 4, false).starts_with(" 4 others mention it or a part of it"));
     assert!(told(0, 0, true).contains("couldn't be read"));
 }
 

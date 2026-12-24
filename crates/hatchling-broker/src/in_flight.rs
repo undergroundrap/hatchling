@@ -87,10 +87,6 @@ pub struct Note {
     /// tell which conversation its message was sent in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unplaced: bool,
-    /// Whether the owner deleted one of its messages while it ran (WO-081):
-    /// the memory loop doesn't read its exchange.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gone: bool,
 }
 
 /// What a run that never finished left, once Hatchling is back.
@@ -135,7 +131,6 @@ impl Note {
             ungiven: 0,
             moved: false,
             unplaced: false,
-            gone: false,
         }
     }
 

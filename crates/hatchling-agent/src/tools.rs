@@ -575,7 +575,7 @@ const FORGET_ASKED: &str = "The owner was asked to approve forgetting it, on the
 const MESSAGE: &str = "said/";
 
 /// What the agent is told of a message of theirs deleted at once (WO-081).
-const MESSAGE_FORGOTTEN: &str = "Deleted for good: the whole message, and the one that asked for it. The owner was told in the chat, and can't restore it. This conversation still has what you read of it, until they start a new one. Tell them it's deleted.";
+const MESSAGE_FORGOTTEN: &str = "Deleted for good: the whole message, and the one that asked for it. The owner was told in the chat, and can't restore it. This conversation still has what you read of it, until they start a new one: don't repeat it, since your answers here are read for their memory at night. Tell them it's deleted.";
 
 impl Tool for MemoryForgetTool<'_> {
     fn name(&self) -> &'static str {

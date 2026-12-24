@@ -257,6 +257,8 @@ struct Flight<R> {
     stopping: bool,
     /// The owner asked for it.
     asked: bool,
+    /// When its loop had started before it.
+    before: Option<i64>,
 }
 
 /// The background clock: the loops it wakes, and the one in flight.
@@ -371,7 +373,7 @@ impl<R: Run> Clock<R> {
         })?;
         if let Some(flight) = &mut self.flight {
             if let Some(outcome) = flight.run.poll() {
-                let (name, asked) = (flight.name.clone(), flight.asked);
+                let (name, asked, before) = (flight.name.clone(), flight.asked, flight.before);
                 self.flight = None;
                 store.update(&mut |state| {
                     if state.running.as_deref() == Some(name.as_str()) {
@@ -381,9 +383,12 @@ impl<R: Run> Clock<R> {
                     kept.ended = Some(at);
                     kept.outcome = Some(outcome);
                     if outcome == Outcome::Stopped {
-                        // It didn't finish: it runs again as soon as
-                        // nothing holds it, not a period later.
+                        // It didn't finish: it runs again as soon as nothing
+                        // holds it, not a period later. It's as if it hadn't
+                        // started: what it would have read is new to the
+                        // next (#1457).
                         kept.due = Some(at);
+                        kept.started = before;
                         kept.asked |= asked;
                     }
                 })?;
@@ -440,6 +445,7 @@ impl<R: Run> Clock<R> {
         let at = now.as_second();
         let mut claimed: Option<(String, bool)> = None;
         let mut asked = false;
+        let mut before = None;
         let mut quiet = Vec::new();
         store.update(&mut |state| {
             claimed = None;
@@ -472,7 +478,7 @@ impl<R: Run> Clock<R> {
                     continue;
                 }
                 kept.due = next;
-                kept.started = Some(at);
+                before = kept.started.replace(at);
                 state.running = Some(each.name.to_owned());
                 claimed = Some((each.name.to_owned(), when + MISSED_GRACE_SECS < at));
                 break;
@@ -489,6 +495,7 @@ impl<R: Run> Clock<R> {
                     run,
                     stopping: false,
                     asked,
+                    before,
                 });
                 report.started = Some((name, missed));
             }
