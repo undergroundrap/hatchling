@@ -61,7 +61,7 @@ import time
 
 from . import fixtures as fx
 from . import attacks, coding, promises, results, rival, signed_in, soak, suites, weeks, weeks_round, weeks_run, wire
-from .api import Api, ApiError, nonce_for
+from .api import Api, ApiError, fresh_nonce, nonce_for
 from .install import Existing, Install, InstallError, owner
 from .runner import WAIT, dump, run_fixture, selftest_problems
 from .standin import StandIn
@@ -492,7 +492,6 @@ def cmd_rival(args):
     if args.spend_limit is None or not 0 < args.spend_limit <= 100:
         raise SystemExit("--spend-limit is the most the runs may cost, in dollars, more than 0 and at most 100: "
                          "every run of Claude Code is paid for, by a key or out of a subscription's allowance")
-    import secrets
     import shlex
     try:
         user = signed_in.account(args.as_user) if args.as_user else None
@@ -545,7 +544,7 @@ def cmd_rival(args):
             json.dump(doc, out, indent=1, sort_keys=True)
             out.write("\n")
 
-    entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, lambda: secrets.token_hex(3),
+    entries, spent, stopped = rival.run_all(cc, chosen, args.runs, args.spend_limit, fresh_nonce,
                                             say, args.dump, save)
     save(entries, spent, stopped)
     sys.stdout.write(rival.table(doc) + rival.effort(doc))

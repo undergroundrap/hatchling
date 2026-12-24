@@ -5839,6 +5839,67 @@ mod tests {
         }
     }
 
+    /// A browser on another page than the blocked site's is closed before
+    /// the next op, which it never does: nothing is clicked, typed, read or
+    /// opened there, and the answer says why, for a block since lifted too.
+    /// A page to open is opened in a new browser.
+    #[test]
+    fn a_block_closes_a_browser_before_it_does_anything_more() {
+        use crate::site_blocks::tests::{blocks, lifts};
+        let act = |action: PageAction| BrowserOp::Act { element: 1, action };
+        let next = "https://a.example/next";
+        for (name, op) in [
+            ("click", act(PageAction::Click)),
+            (
+                "type",
+                act(PageAction::Type {
+                    text: String::from("hello"),
+                }),
+            ),
+            ("scroll", BrowserOp::Scroll { down: true }),
+            ("read", BrowserOp::Read {}),
+            ("open", open(next)),
+        ] {
+            for lifted in [false, true] {
+                let scratch =
+                    crate::api_auth::tests::scratch(&format!("browser-before-{name}-{lifted}"));
+                let mut config = with_vault(web_config("browser-before"), &scratch);
+                config.web.grants = scratch.0.join("sites");
+                let keys = Arc::new(MasterKey::generate().unwrap());
+                let fake = Fake::default();
+                let mut sessions = been_on_two(&config, &keys, &fake, Decision::ApproveSession);
+                let mut answer;
+                if name != "open" {
+                    page_with(&fake, "https://a.example/", &[(1, "textbox", "Search")]);
+                    (sessions, answer) = ask_keyed(&config, &keys, sessions, &op);
+                    assert!(shows_a_page(&answer), "{name}, before: {answer:?}");
+                }
+                let done = fake.log.lock().unwrap().commands.len();
+                blocks(&config, keys.as_ref(), "https://b.example");
+                if lifted {
+                    lifts(&config, keys.as_ref(), "b.example");
+                }
+                (sessions, answer) = ask_keyed(&config, &keys, sessions, &op);
+                let log = fake.log.lock().unwrap();
+                let (started, finished) = (log.started.len(), log.finished);
+                let more = log.commands.get(done..).unwrap_or_default().to_vec();
+                drop(log);
+                if name == "open" {
+                    assert_eq!(answer, page(next), "lifted: {lifted}");
+                    assert_eq!((started, finished), (2, 1), "a new browser");
+                    let opened = BrowserCommand::Open {
+                        url: next.to_owned(),
+                    };
+                    assert_eq!(more, [opened], "lifted: {lifted}");
+                } else {
+                    assert_eq!(more, [], "{name}, lifted: {lifted}");
+                    assert_eq!(finished, 1, "{name}");
+                    closed_for(&sessions, &answer, "blocked https://b.example");
+                }
+            }
+        }
+    }
+
     /// A page of a blocked site is never given, by the site the page itself
     /// is on, whatever the visit is and however the browser got it. One whose
     /// site can't be read isn't, once a site the browser was ever allowed is
