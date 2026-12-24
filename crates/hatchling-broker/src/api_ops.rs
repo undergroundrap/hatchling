@@ -628,7 +628,8 @@ impl<'a> Ops<'a> {
         let refused = |reason| (UiActionResult::Refused { reason }, ApiOutcome::Refused);
         let available = self.models_listed();
         match crate::model_choice::set(&self.config.scheduler, name, available.as_deref()) {
-            Ok(()) => {
+            Ok(limited) => {
+                self.tell_limited(limited);
                 crate::model_hold::let_go(&self.config.scheduler);
                 let model = crate::model_choice::state(&self.config.scheduler, available);
                 (UiActionResult::Model { model }, ApiOutcome::Served)
@@ -639,9 +640,14 @@ impl<'a> Ops<'a> {
             Err(NotSet::Off | NotSet::NotGranted | NotSet::NoModel) => {
                 refused(ActionRefusal::Unavailable)
             }
+            Err(NotSet::NoLimit) => self.not_limited(),
             Err(NotSet::Io(error)) => {
                 tracing::warn!(error = %error, "the chosen model couldn't be kept");
                 refused(ActionRefusal::Unavailable)
+            }
+            Err(NotSet::OnlyLimited(error)) => {
+                tracing::warn!(error = %error, "the chosen model couldn't be kept");
+                self.only_limited()
             }
         }
     }
@@ -668,9 +674,10 @@ impl<'a> Ops<'a> {
                 | NotSet::NotOnServer
                 | NotSet::NoOther
                 | NotSet::NotGranted
+                | NotSet::NoLimit
                 | NotSet::Moved,
             ) => refused(ActionRefusal::BadRequest),
-            Err(NotSet::Io(error)) => {
+            Err(NotSet::Io(error) | NotSet::OnlyLimited(error)) => {
                 tracing::warn!(error = %error, "the chosen thinking effort couldn't be kept");
                 refused(ActionRefusal::Unavailable)
             }
@@ -710,7 +717,8 @@ impl<'a> Ops<'a> {
             },
         );
         match switched {
-            Ok(()) => {
+            Ok(limited) => {
+                self.tell_limited(limited);
                 crate::model_hold::let_go(&self.config.scheduler);
                 tracing::info!(other, server, "the owner switched the model's server");
                 self.read_model()
@@ -726,6 +734,7 @@ impl<'a> Ops<'a> {
                 refused(ActionRefusal::BadRequest)
             }
             Err(NotSet::Off | NotSet::NoModel) => refused(ActionRefusal::Unavailable),
+            Err(NotSet::NoLimit) => self.not_limited(),
             Err(NotSet::NotGranted) => {
                 tracing::warn!(
                     other,
@@ -738,7 +747,85 @@ impl<'a> Ops<'a> {
                 tracing::warn!(error = %error, "the model's server couldn't be switched");
                 refused(ActionRefusal::Unavailable)
             }
+            Err(NotSet::OnlyLimited(error)) => {
+                tracing::warn!(error = %error, "the model's server couldn't be switched");
+                self.only_limited()
+            }
         }
+    }
+}
+
+/// What the chat says once choosing a model that's charged for set the
+/// default spend limit (#1465).
+fn limit_set() -> String {
+    format!(
+        "This model costs money, and you had no spending limit, so one of {} a month is set. You can change it under Settings, Usage.",
+        crate::usage::dollars(crate::model_switch::DEFAULT_SPEND_MICRO_USD)
+    )
+}
+
+/// What the chat says when a model that's charged for wasn't chosen, as no
+/// spend limit could be set (#1465).
+const NO_LIMIT: &str = "Your model stays as it was. The one you chose costs money, and Hatchling couldn't set a spending limit. Set one under Settings, Usage, and choose the model again.";
+
+impl Ops<'_> {
+    /// Tells the owner, in the chat, that a spend limit was set, when one was
+    /// `limited`: whether they chose the model in the app or by a command.
+    fn tell_limited(&self, limited: bool) {
+        if limited {
+            tracing::info!("a spend limit was set, as the model chosen is charged for");
+            self.tell_in_chat(limit_set());
+        }
+    }
+
+    /// The answer when no spend limit could be set for a model that's charged
+    /// for: refused, and the chat says why.
+    fn not_limited(&self) -> (UiActionResult, ApiOutcome) {
+        tracing::warn!(
+            "a model that's charged for wasn't chosen: no spend limit could be read or set"
+        );
+        self.stays(String::from(NO_LIMIT))
+    }
+
+    /// The answer when the limit was set and the choice then couldn't be
+    /// kept: refused, and the chat says what did change.
+    fn only_limited(&self) -> (UiActionResult, ApiOutcome) {
+        self.stays(format!(
+            "Your model stays as it was: Hatchling couldn't keep your choice. The one you chose costs money, so a spending limit of {} a month was set first, and it stays. You can change it under Settings, Usage.",
+            crate::usage::dollars(crate::model_switch::DEFAULT_SPEND_MICRO_USD)
+        ))
+    }
+
+    /// Refused as unavailable, with `why` in the chat.
+    fn stays(&self, why: String) -> (UiActionResult, ApiOutcome) {
+        self.tell_in_chat(why);
+        (
+            UiActionResult::Refused {
+                reason: ActionRefusal::Unavailable,
+            },
+            ApiOutcome::Refused,
+        )
+    }
+
+    /// Hatchling's own notice in the owner's chat.
+    fn tell_in_chat(&self, text: String) {
+        let Ok(message_id) = crate::approval::random_hex("msg-") else {
+            tracing::warn!("the owner was not told: no entropy for the notice's id");
+            return;
+        };
+        self.bus.push(
+            Timestamp::now().to_string(),
+            UiEventBody::ChatMessage(ChatMessage {
+                chat_id: String::from(LOCAL_CHAT),
+                message_id,
+                author: ChatAuthor::System,
+                run: None,
+                out_of_steps: false,
+                remembered: None,
+                spoken: false,
+                text,
+            }),
+        );
     }
 }
 
@@ -4182,6 +4269,92 @@ mod tests {
         ));
         assert!(!reaches(&egress, Some(&[local]), "openrouter.ai:443"));
         assert!(!reaches(&[], Some(&[]), "localhost:11434"));
+    }
+
+    /// The chat says that a spend limit was set for a model that's charged
+    /// for, or that the model stays, as none could be; and nothing when the
+    /// choice touched no limit (#1465).
+    #[test]
+    fn the_chat_says_a_spend_limit_was_set() {
+        let dir = scratch("api-limited");
+        let mut config = owner_config(dir.0.join("schedules").to_str());
+        config.scheduler.model_endpoint = Some(String::from("https://openrouter.ai/api/v1"));
+        config.scheduler.model_name = Some(String::from("nvidia/nemotron-3.5-super-vl:free"));
+        config.scheduler.usage = dir.0.join("usage");
+        config.scheduler.other_models = vec![crate::config::OtherModel {
+            label: String::from("other"),
+            endpoint: String::from("https://api.anthropic.com/v1"),
+            name: String::from("claude-opus-5-6"),
+            reasoning: hatchling_core::ModelReasoning::ProviderDefault,
+            api: hatchling_core::ModelApi::ChatCompletions,
+            context_window: None,
+        }];
+        config.egress.grants = vec![
+            String::from("openrouter.ai:443"),
+            String::from("api.anthropic.com:443"),
+        ];
+        let key = MasterKey::generate().unwrap();
+        let skills = Skills::load(&SkillConfig::disabled()).unwrap();
+        let said = |action: &UiAction| {
+            let bus = Arc::new(Bus::starting_at(1));
+            let ops = Ops::new(&config, &key, &skills, None, Arc::clone(&bus));
+            let held: Vec<ScheduleGrant> = ops.owner_grants().into_iter().collect();
+            let (_, outcome) = ops.handle(&caller(&held), action, &mut Replies::default());
+            (outcome, chats(&bus))
+        };
+        let choose = |name: &str| UiAction::SetModel {
+            name: Some(String::from(name)),
+        };
+        let to_other = |other| UiAction::SwitchModelServer {
+            other,
+            server: None,
+            endpoint: None,
+        };
+        let limits = config.scheduler.usage.join(crate::usage::LIMITS_FILE);
+        let set = (
+            ApiOutcome::Served,
+            vec![(
+                ChatAuthor::System,
+                String::from(
+                    "This model costs money, and you had no spending limit, so one of $100.00 a month is set. You can change it under Settings, Usage.",
+                ),
+            )],
+        );
+        let quiet = (ApiOutcome::Served, Vec::new());
+        let paid = choose("deepseek/deepseek-v4.1-flash-1214");
+        let free = choose("google/gemma-4-31b-it:free");
+        assert_eq!(said(&free), quiet);
+        assert_eq!(said(&paid), set);
+        assert_eq!(said(&free), quiet);
+        assert_eq!(said(&paid), quiet, "there's one already");
+        assert_eq!(said(&free), quiet);
+        std::fs::remove_file(&limits).unwrap();
+        assert_eq!(said(&to_other(true)), set);
+        assert_eq!(said(&to_other(false)), quiet);
+        std::fs::write(&limits, "not limits").unwrap();
+        let stays = (
+            ApiOutcome::Refused,
+            vec![(ChatAuthor::System, String::from(NO_LIMIT))],
+        );
+        assert_eq!(said(&paid), stays);
+        assert_eq!(said(&to_other(true)), stays);
+        // Set, and then the choice, or the switch, can't be put in place.
+        let owner_dir = config.scheduler.owner_dir();
+        for (action, file) in [
+            (&paid, crate::model_choice::MODEL_FILE),
+            (&to_other(true), crate::model_choice::SERVER_FILE),
+        ] {
+            std::fs::remove_file(&limits).unwrap();
+            let _ = std::fs::remove_file(owner_dir.join(file));
+            std::fs::create_dir_all(owner_dir.join(file).join("in the way")).unwrap();
+            let (outcome, told) = said(action);
+            assert_eq!(outcome, ApiOutcome::Refused);
+            assert!(
+                matches!(told.as_slice(), [(ChatAuthor::System, text)] if text.starts_with("Your model stays as it was") && text.contains("$100.00 a month was set first")),
+                "{told:?}"
+            );
+            std::fs::remove_dir_all(owner_dir.join(file)).unwrap();
+        }
     }
 
     /// Only the owner switches the model's server; one the operator

@@ -129,7 +129,7 @@ pub fn model_of(result: UiActionResult) -> Result<ModelState, String> {
     Err(String::from(match reason {
         ActionRefusal::BadRequest => "there's no server by that name to switch to",
         ActionRefusal::Unavailable => {
-            "Hatchling couldn't switch: its settings don't let it reach that server, or scheduling is off. `sudo hatchling-broker doctor` says which"
+            "Hatchling couldn't switch: its settings don't let it reach that server, scheduling is off, a write failed, or no spending limit could be set for a model that costs money. The chat says if it was the limit. If not, `sudo hatchling-broker doctor` or its log says which"
         }
         ActionRefusal::TooBig => "Hatchling's answer was too long to send",
         ActionRefusal::NotGranted | ActionRefusal::NotConnected => {
@@ -144,20 +144,35 @@ const UNLISTED: &str =
 
 /// What switching to `server` changes, for the owner to agree to: where
 /// their words go from then on.
-fn asked(server: &ModelServer) -> Vec<String> {
+///
+/// Says too that a spend limit comes with a model that's charged for, from
+/// `now`, one that isn't (#1465).
+fn asked(now: &ModelState, server: &ModelServer) -> Vec<String> {
+    use crate::model_choice::charged;
     let model = plain(server.name.as_deref().unwrap_or("its model"));
     let endpoint = server
         .endpoint
         .as_deref()
         .map_or_else(|| String::from("its server"), plain);
-    vec![
+    let in_use = now.chosen.as_deref().or(now.configured.as_deref());
+    let limit = (!charged(now.endpoint.as_deref(), in_use)
+        && charged(server.endpoint.as_deref(), server.name.as_deref()))
+    .then(|| {
+        format!(
+            "{model} costs money. If you have no spending limit, one of {} a month is set first: `hatchling-broker limits` shows it.",
+            crate::usage::dollars(crate::model_switch::DEFAULT_SPEND_MICRO_USD)
+        )
+    });
+    let mut lines = vec![
         format!(
             "From now on, what you say to Hatchling, what you've already said to it, and what it remembers and reads for you go to {endpoint} for {model} to answer."
         ),
         String::from(
             "Hatchling keeps your conversation, memory, goals and schedules either way. A model you chose on the server in use is forgotten.",
         ),
-    ]
+    ];
+    lines.extend(limit);
+    lines
 }
 
 /// Carries out `command`, asking the broker with `ask`, and the owner
@@ -189,7 +204,7 @@ fn run(
         lines.extend(describe(&now));
         return Ok(lines);
     }
-    if !confirm(&asked(target), &format!("Switch to {name}?"))? {
+    if !confirm(&asked(&now, target), &format!("Switch to {name}?"))? {
         return Err(format!(
             "not switched: Hatchling uses {} as it did",
             now.server.as_deref().unwrap_or("the server")
