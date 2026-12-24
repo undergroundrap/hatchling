@@ -1408,7 +1408,7 @@ mod tests {
 
     /// #1452: what a run changed that the Room can't run is held with its
     /// record whatever that had withheld, or couldn't have checked: the owner
-    /// is told languages and counts, never a string from the Room.
+    /// is told languages, never a string from the Room.
     #[test]
     fn code_the_room_cant_run_is_held_with_a_record_that_held_a_secret() {
         let run = "run-cccccccccccccccccccccc02";
@@ -1424,7 +1424,7 @@ mod tests {
             let taken = take_all(run);
             assert!(
                 taken.is_some_and(|(record, unbuilt)| {
-                    record.withheld() == (held != Some(false)) && unbuilt.counted() == "1 Rust file"
+                    record.withheld() == (held != Some(false)) && unbuilt.all() == "Rust"
                 }),
                 "it's held whatever was withheld"
             );

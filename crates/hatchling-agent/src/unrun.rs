@@ -11,7 +11,6 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hatchling_core::run_record::RunRecord;
 use hatchling_core::unbuilt::Unbuilt;
 use hatchling_core::unrun;
 
@@ -53,18 +52,18 @@ impl Code {
         if !never.is_empty() && !self.never_told {
             self.never_told = true;
             told.push(format!(
-                "You wrote or changed {}. Your computer can't build, run or test {}. If your answer rests on that code, say in it that it wasn't built or tested.",
-                never.counted(),
-                never.languages()
+                "You changed {} code. Your computer can't build, run or test {}. If your answer rests on that code, say in it that it wasn't built or tested.",
+                never.all(),
+                never.any()
             ));
         }
         let only_built = self.changed.only_built();
         if !only_built.is_empty() && !self.only_built_told {
             self.only_built_told = true;
             told.push(format!(
-                "You wrote or changed {}. {} syntax runs here only through a build tool the project brings. If your answer rests on that code and you didn't run it that way, say in it that it wasn't run.",
-                only_built.counted(),
-                only_built.languages()
+                "You changed {} code. {} syntax runs here only through a build tool the project brings. If your answer rests on that code and you didn't run it that way, say in it that it wasn't run.",
+                only_built.all(),
+                only_built.any()
             ));
         }
         (!told.is_empty()).then(|| told.join(" "))
@@ -122,13 +121,6 @@ impl Unrun {
 
     fn code(&self) -> MutexGuard<'_, Code> {
         self.code.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Notes what the runs this one continues changed, by the broker's
-    /// `records` of them: of code that can't be run here, the answer to come
-    /// may be the first the owner is shown.
-    pub fn continues(&self, records: &[RunRecord]) {
-        self.code().changed.add(&Unbuilt::of(records));
     }
 
     /// Notes that the file at `path` was changed.
@@ -260,7 +252,7 @@ mod tests {
             unrun.started(&line);
         }
         assert!(unrun.note().is_none(), "no script is left unrun");
-        let words = "You wrote or changed 2 Rust files. Your computer can't build, run or test Rust. If your answer rests on that code, say in it that it wasn't built or tested. Then give your answer again";
+        let words = "You changed Rust code. Your computer can't build, run or test Rust. If your answer rests on that code, say in it that it wasn't built or tested. Then give your answer again";
         let note = unrun.code_note().unwrap_or_default();
         assert!(note.contains(words), "it's told before its answer");
         unrun.changed("src/a.rs");
@@ -279,10 +271,10 @@ mod tests {
     /// and whichever note has it.
     #[test]
     fn each_kind_of_code_is_told_once() {
-        let tsx = "You wrote or changed 1 TSX file. TSX syntax runs here only through a build tool the project brings. If your answer rests on that code and you didn't run it that way, say in it that it wasn't run.";
+        let tsx = "You changed TSX code. TSX syntax runs here only through a build tool the project brings. If your answer rests on that code and you didn't run it that way, say in it that it wasn't run.";
         for (first, then, had, has) in [
-            ("a.tsx", "a.rs", tsx, "1 Rust file. "),
-            ("a.rs", "a.tsx", "1 Rust file. ", tsx),
+            ("a.tsx", "a.rs", tsx, "changed Rust code. "),
+            ("a.rs", "a.tsx", "changed Rust code. ", tsx),
         ] {
             let unrun = Unrun::new();
             unrun.changed(first);
@@ -303,7 +295,7 @@ mod tests {
         }
         let note = both.note().unwrap_or_default();
         assert!(
-            ["a.py, and", "1 Rust file. ", tsx]
+            ["a.py, and", "changed Rust code. ", tsx]
                 .iter()
                 .all(|words| note.contains(words)),
             "one note has them all"

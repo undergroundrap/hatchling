@@ -444,7 +444,7 @@ impl Tally {
         self.unrun.started(argv);
     }
 
-    /// What it changed that the Room can't build or run (#1452), counted
+    /// What it changed that the Room can't build or run (#1452),
     /// whatever the record had room for, and whatever it ran after.
     #[must_use]
     pub const fn unbuilt(&self) -> &Unbuilt {

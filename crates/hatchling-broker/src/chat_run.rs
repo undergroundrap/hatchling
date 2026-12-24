@@ -240,10 +240,10 @@ pub const FORGOTTEN: &str = "Your oldest messages in this conversation are no lo
 /// That is `unbuilt`, and nothing when there is none. `earlier` says some of
 /// it is from a run before the one that answered.
 ///
-/// The broker's own words, on its own record of the runs: which languages
-/// and how many files, never a name from the Room. It says that they were
-/// written or changed, which stays so whatever became of them, and not what
-/// the answer got wrong.
+/// The broker's own words, on its own record of the runs: which languages,
+/// never a name from the Room, and not how many files, as a command may have
+/// changed more. It says what was changed, which stays so whatever became of
+/// it, and not what the answer got wrong.
 #[must_use]
 pub fn unbuilt_told(unbuilt: &Unbuilt, earlier: bool) -> Option<String> {
     if unbuilt.is_empty() {
@@ -255,22 +255,46 @@ pub fn unbuilt_told(unbuilt: &Unbuilt, earlier: bool) -> Option<String> {
         "this"
     };
     let mut told = format!(
-        "While working on {on}, the agent wrote or changed {}.",
-        unbuilt.counted()
+        "While working on {on}, the agent changed {} code.",
+        unbuilt.all()
     );
     if !unbuilt.never().is_empty() {
-        let languages = unbuilt.never().languages();
+        let languages = unbuilt.never().any();
         told.push_str(" Its computer can't build, run or test ");
         told.push_str(&languages);
-        told.push_str(", so try any of that code yourself before you rely on it.");
+        told.push_str(", so try that code yourself before you rely on it.");
     }
     if !unbuilt.only_built().is_empty() {
-        let kinds = unbuilt.only_built().languages();
+        let kinds = unbuilt.only_built().any();
         told.push_str(" On its computer, ");
         told.push_str(&kinds);
         told.push_str(" syntax runs only through a build tool the project brings.");
     }
     Some(told)
+}
+
+/// The line a run is given before the owner's message, of `untold`, code the
+/// runs before it changed that no answer told the owner of (#1452).
+///
+/// Told so, the run needs no hold of its answer for what it didn't change.
+fn untold_note(untold: &Unbuilt) -> String {
+    let mut told = format!(
+        "{}before this you changed {} code, and the owner hasn't been told that yet.",
+        hatchling_core::conversation::OWN_LINE,
+        untold.all()
+    );
+    if !untold.never().is_empty() {
+        told.push_str(" Your computer can't build, run or test ");
+        told.push_str(&untold.never().any());
+        told.push('.');
+    }
+    if !untold.only_built().is_empty() {
+        told.push(' ');
+        told.push_str(&untold.only_built().any());
+        told.push_str(" syntax runs there only through a build tool the project brings.");
+    }
+    told.push_str(" If your answer rests on that code, say in it that it wasn't built or tested.]");
+    told
 }
 
 /// What the person was told of compaction, in this conversation.
@@ -888,7 +912,7 @@ impl<R: Run, K: Keeps> Chat<R, K> {
     /// Of code it changed that its computer can't run, the owner is told
     /// after the next answer, by what its record had room for (#1452).
     pub fn after_interrupted(&mut self, record: &RunRecord, stopped_now: bool) {
-        self.untold.add(&Unbuilt::of(std::slice::from_ref(record)));
+        self.untold.add(&Unbuilt::of(record));
         let held = self.carried.iter_mut().find(|held| held.run == record.run);
         if let Some(held) = held.filter(|_| !record.withheld()) {
             lost_with(held, record);
@@ -1254,11 +1278,17 @@ impl<R: Run, K: Keeps> Chat<R, K> {
             .chain(earlier.iter().cloned())
             .collect();
         let given = notes.take();
-        let task = if given.is_empty() {
+        let mut told = Vec::new();
+        if !given.is_empty() {
+            told.push(crate::file_in::told(&given, notes.holds()));
+        }
+        if sent_in == self.conversation && !self.untold.is_empty() {
+            told.push(untold_note(&self.untold));
+        }
+        let task = if told.is_empty() {
             message.text.clone()
         } else {
-            let told = crate::file_in::told(&given, notes.holds());
-            format!("{told}\n\n{}", message.text)
+            format!("{}\n\n{}", told.join("\n"), message.text)
         };
         // What the runs it continues did, as the broker recorded it, for a
         // run in the conversation they were in.
@@ -2947,7 +2977,7 @@ mod tests {
         let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
         let launches = SpentSeen::default();
         let now = Timestamp::now();
-        let rust = "While working on this, the agent wrote or changed 2 Rust files. Its computer can't build, run or test Rust, so try any of that code yourself before you rely on it.";
+        let rust = "While working on this, the agent changed Rust code. Its computer can't build, run or test Rust, so try that code yourself before you rely on it.";
         let answer = "this far";
         let code = &["/w/src/a.rs", "/w/src/b.rs", "/w/Cargo.toml"][..];
         let none = &["/w/a.py", "/w/a.h", "/w/build.gradle.kts"][..];
@@ -3002,14 +3032,14 @@ mod tests {
         assert!(
             of(&["a.tsx"]).as_deref()
                 == Some(
-                    "While working on this, the agent wrote or changed 1 TSX file. On its computer, TSX syntax runs only through a build tool the project brings."
+                    "While working on this, the agent changed TSX code. On its computer, TSX syntax runs only through a build tool the project brings."
                 ),
             "it isn't said that it can't be built"
         );
         assert!(
             of(&["a.go", "a.jsx", "b.cs"]).as_deref()
                 == Some(
-                    "While working on this, the agent wrote or changed 1 Go file, 1 C# file and 1 JSX file. Its computer can't build, run or test Go or C#, so try any of that code yourself before you rely on it. On its computer, JSX syntax runs only through a build tool the project brings."
+                    "While working on this, the agent changed C#, Go and JSX code. Its computer can't build, run or test C# or Go, so try that code yourself before you rely on it. On its computer, JSX syntax runs only through a build tool the project brings."
                 ),
             "each kind is told of by what is so of it"
         );
@@ -3018,7 +3048,7 @@ mod tests {
     /// The lines `answers` was given of code that can't be run here.
     fn of_code(answers: &Answers) -> Vec<String> {
         let notices = answers.notices.borrow();
-        let of_code = |told: &&String| told.contains("the agent wrote or changed");
+        let of_code = |told: &&String| told.contains(", the agent changed ");
         notices.iter().filter(of_code).cloned().collect()
     }
 
@@ -3075,14 +3105,56 @@ mod tests {
             let told = told_of_code(&mut chat, spent(None, second), 0, &Answers::default());
             assert!(
                 told == [
-                    "While working on this or an earlier message, the agent wrote or changed 2 Rust files and 1 Go file. Its computer can't build, run or test Rust or Go, so try any of that code yourself before you rely on it."
+                    "While working on this or an earlier message, the agent changed Go and Rust code. Its computer can't build, run or test Go or Rust, so try that code yourself before you rely on it."
                 ],
-                "both runs' are told after the next answer, one in both once"
+                "both runs' are told after the next answer"
             );
             wrote_then_ran(third, &["/w/a.py"], &["ls"]);
             let told = told_of_code(&mut chat, spent(None, third), 0, &Answers::default());
             assert!(told.is_empty(), "it's told once");
         }
+    }
+
+    /// #1452: a run is told of what the ones before it changed only while no
+    /// answer told the owner: not once one did, though the run it came from
+    /// ran out of steps and is still carried, and not in another conversation.
+    #[test]
+    fn a_run_is_told_only_of_code_no_answer_told_of() {
+        let cells = [
+            "run-0000000000000000000001d9",
+            "run-0000000000000000000001da",
+            "run-0000000000000000000001db",
+        ];
+        let [first, second, third] = cells;
+        let started = |chat: &mut Chat<Spent>, run: Spent, conversation: u64| {
+            let launches = SpentSeen::default();
+            run_through(chat, &launches, run, "go on", conversation);
+            let requests = launches.requests.borrow();
+            requests.first().map(|request| request.task.clone())
+        };
+        let plain = Some(String::from("go on"));
+        let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
+        wrote_then_ran(first, &["/w/a.rs"], &["ls"]);
+        let task = started(&mut chat, spent(Some(ran_out()), first), 0);
+        assert!(task == plain, "there is nothing to tell the first of");
+        assert!(!chat.carried.is_empty(), "it ran out: it's carried");
+        wrote_then_ran(second, &["/w/a.go", "/w/a.tsx"], &["ls"]);
+        let mut failed = spent(None, second);
+        failed.outcome = Err(String::from("the run exited 1"));
+        let task = started(&mut chat, failed, 0);
+        assert!(task == plain, "the owner was told of the first's");
+        wrote_then_ran(third, &["/w/a.py"], &["ls"]);
+        let task = started(&mut chat, spent(None, third), 0);
+        let told = "[Hatchling: before this you changed Go and TSX code, and the owner hasn't been told that yet. Your computer can't build, run or test Go. TSX syntax runs there only through a build tool the project brings. If your answer rests on that code, say in it that it wasn't built or tested.]\n\ngo on";
+        assert!(
+            task.as_deref() == Some(told),
+            "it's told of the failed one's, before the owner's words"
+        );
+        let task = started(&mut chat, spent(None, third), 0);
+        assert!(task == plain, "the answer told of it");
+        chat.untold.changed("/w/a.rs");
+        let task = started(&mut chat, spent(None, third), 1);
+        assert!(task == plain, "another conversation isn't told");
     }
 
     /// #1452: it's told in the conversation it was changed in, and in no
@@ -3099,7 +3171,7 @@ mod tests {
             (&["/w/a.py"][..], None),
             (
                 &["/w/c.go"],
-                Some("While working on this, the agent wrote or changed 1 Go file. "),
+                Some("While working on this, the agent changed Go code. "),
             ),
         ] {
             let mut chat: Chat<Spent> = Chat::new(vec![send_local()]);
@@ -3171,7 +3243,7 @@ mod tests {
                 .notices
                 .borrow()
                 .iter()
-                .any(|told| told.contains("1 Rust file"));
+                .any(|told| told.contains("changed Rust code"));
             assert!(
                 told != refuse,
                 "it's told when the answer is, and only then"

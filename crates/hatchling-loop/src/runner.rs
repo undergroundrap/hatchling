@@ -162,12 +162,57 @@ impl LoopResult {
     }
 }
 
+/// Why a check holds an answer back: what finds it wrong is asked first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Why {
+    /// It's wrong, or something is left ([`Loop::with_answer_check`]).
+    Wrong,
+    /// The model is to look at its work again ([`Loop::with_last_look`]).
+    Look,
+    /// Only a word is to be added to it ([`Loop::with_last_word`]).
+    Word,
+}
+
 /// An answer that was held back.
 struct Held {
     answer: String,
-    /// Whether it stands if no other comes: only a last look held it
-    /// ([`Loop::with_last_look`]), and nothing was run or said since.
+    /// Whether it stands if no other comes: only a last look or word held
+    /// it, and nothing was run or said since.
     stands: bool,
+    /// Whether it's good as it is: only a word was to be added to it, and
+    /// nothing was said since.
+    good: bool,
+}
+
+impl Held {
+    fn new(answer: String, why: Why) -> Self {
+        Self {
+            answer,
+            stands: why != Why::Wrong,
+            good: why == Why::Word,
+        }
+    }
+
+    /// Whether it's the run's answer though the run ended with `error`: one
+    /// that's only good was given before the model's server failed it.
+    const fn is_given(&self, error: &Error) -> bool {
+        self.stands || Limit::of(error).is_some() || (self.good && by_the_model(error))
+    }
+}
+
+/// Whether `error` is that the model, or its server, didn't go on.
+const fn by_the_model(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::ModelFailed(_)
+            | Error::RequestRefused(_)
+            | Error::KeyRefused(_)
+            | Error::ModelDeclined(_)
+            | Error::ModelBusy(_)
+            | Error::ModelCutOff(_)
+            | Error::ModelSilent(_)
+            | Error::ModelThoughtOnly(_)
+    )
 }
 
 /// How long a run must have left, before it has to wrap up, for a last look
@@ -272,7 +317,7 @@ pub struct Loop<'t, 'r, 'm> {
     earlier: Option<String>,
     record: Option<String>,
     unfinished: Option<Unfinished<'m>>,
-    answer_checks: Vec<(AnswerCheck<'m>, bool)>,
+    answer_checks: Vec<(AnswerCheck<'m>, Why)>,
     more: Option<More<'m>>,
     last_step: Option<String>,
     room: Option<String>,
@@ -616,7 +661,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// set first, and all of them before any last look.
     #[must_use]
     pub fn with_answer_check(mut self, check: AnswerCheck<'m>) -> Self {
-        self.answer_checks.push((check, false));
+        self.answer_checks.push((check, Why::Wrong));
         self
     }
 
@@ -631,7 +676,21 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// little time left, no look is taken.
     #[must_use]
     pub fn with_last_look(mut self, look: AnswerCheck<'m>) -> Self {
-        self.answer_checks.push((look, true));
+        self.answer_checks.push((look, Why::Look));
+        self
+    }
+
+    /// Ask `word` of an answer as [`with_last_look`](Self::with_last_look)
+    /// does, where it asks only that something be said with the answer, and
+    /// the person is told that anyway (#1452).
+    ///
+    /// So the answer is good as it is, and what the model runs before it
+    /// answers again doesn't cost the run that answer: it's the run's too
+    /// when the model or its server then fails. Not once something was said
+    /// after it, which it doesn't answer.
+    #[must_use]
+    pub fn with_last_word(mut self, word: AnswerCheck<'m>) -> Self {
+        self.answer_checks.push((word, Why::Word));
         self
     }
 
@@ -741,14 +800,13 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
     /// Why `answer` isn't the run's answer yet, in words for its model, if
     /// it isn't: what the run left, said up to [`ANSWER_HOLDS`] times as
     /// `holds` counts, then what's wrong with what it says, once for each
-    /// check, as `checked` keeps by its place (#811). With it, whether the
-    /// answer stands if no other comes.
+    /// check, as `checked` keeps by its place (#811). With it, why it's held.
     fn hold(
         &self,
         answer: &str,
         holds: &mut u32,
         checked: &mut BTreeSet<usize>,
-    ) -> Option<(String, bool)> {
+    ) -> Option<(String, Why)> {
         let left = self
             .unfinished
             .as_ref()
@@ -756,20 +814,20 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             .and_then(|unfinished| unfinished());
         if let Some(left) = left {
             *holds += 1;
-            return Some((left, false));
+            return Some((left, Why::Wrong));
         }
         let time = self
             .deadline
             .as_ref()
             .is_none_or(|(at, _)| *at >= std::time::Instant::now() + LOOK);
-        // What finds an answer wrong is asked before a look, which would
-        // let it stand.
+        // What finds an answer wrong is asked before what would let it
+        // stand.
         let mut checks: Vec<_> = self.answer_checks.iter().enumerate().collect();
-        checks.sort_by_key(|(_, (_, look))| *look);
+        checks.sort_by_key(|(_, (_, why))| *why);
         let (at, told) = checks
             .into_iter()
-            .filter(|(at, (_, look))| !checked.contains(at) && (time || !look))
-            .find_map(|(at, (check, look))| Some((at, (check(answer)?, *look))))?;
+            .filter(|(at, (_, why))| !checked.contains(at) && (time || *why == Why::Wrong))
+            .find_map(|(at, (check, why))| Some((at, (check(answer)?, *why))))?;
         checked.insert(at);
         Some(told)
     }
@@ -901,9 +959,10 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             .or_else(|error| {
                 // It had answered, and nothing better came. The answer is the
                 // run's where it stands, or is marked for a limit: one that
-                // work or words came after isn't given as if it were whole.
+                // work or words came after isn't given as if it were whole,
+                // unless only a word was to be added to it.
                 let limit = Limit::of(&error);
-                let Some(held) = held.filter(|held| held.stands || limit.is_some()) else {
+                let Some(held) = held.filter(|held| held.is_given(&error)) else {
                     return Err(error);
                 };
                 tracing::warn!("the run's held answer is taken, as none came after it: {error}");
@@ -940,6 +999,7 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             let said = self.said_since(&mut repeats);
             if let Some(held) = held.as_mut().filter(|_| !said.is_empty()) {
                 held.stands = false;
+                held.good = false;
             }
             history.extend(said);
             let last = *step > 0 && ledger.remaining() == 0;
@@ -958,9 +1018,9 @@ impl<'t, 'r, 'm> Loop<'t, 'r, 'm> {
             match action {
                 ModelAction::Text(answer) => {
                     history.push(Message::Assistant(answer.clone()));
-                    if let Some((note, stands)) = self.hold(&answer, &mut holds, &mut checked) {
+                    if let Some((note, why)) = self.hold(&answer, &mut holds, &mut checked) {
                         history.push(Message::Note(note));
-                        *held = Some(Held { answer, stands });
+                        *held = Some(Held::new(answer, why));
                         continue;
                     }
                     let spent = last && self.last_step.is_some();
@@ -2185,6 +2245,64 @@ mod tests {
             .run(&model, String::from("go"))
             .unwrap_err();
         assert!(matches!(error, Error::ModelFailed(_)), "{error:?}");
+    }
+
+    /// #1452: an answer that only a word was to be added to is the run's when
+    /// the model or its server then fails, whatever was run since. Not when
+    /// something was said since, nor when the run ends for a reason of its
+    /// own.
+    #[test]
+    fn an_answer_held_for_a_word_outlives_what_was_run_since() {
+        let (registry, _runs) = counting();
+        let run = |more: bool, turns: Vec<Result<ModelAction, Error>>| {
+            let model = Watched::doing(turns);
+            let asked = std::cell::Cell::new(0);
+            Loop::new(&registry, hatchling_prompt::PromptKind::Chat)
+                .with_more(Box::new(|| {
+                    asked.set(asked.get() + 1);
+                    let said = more && asked.get() == 2;
+                    said.then(|| String::from("and this")).into_iter().collect()
+                }))
+                .with_last_word(Box::new(|_: &str| Some(String::from("say so"))))
+                .run(&model, String::from("go"))
+                .map(|result| (result.answer, result.limit))
+        };
+        let words = || String::from("500");
+        for error in [
+            Error::ModelFailed(words()),
+            Error::RequestRefused(words()),
+            Error::KeyRefused(words()),
+            Error::ModelDeclined(words()),
+            Error::ModelBusy(words()),
+            Error::ModelCutOff(words()),
+            Error::ModelSilent(words()),
+            Error::ModelThoughtOnly(words()),
+        ] {
+            let ended = run(false, vec![Ok(says("first")), Ok(counts()), Err(error)]);
+            assert!(
+                ended.is_ok_and(|ended| ended == (String::from("first"), None)),
+                "it's the run's answer"
+            );
+        }
+        let failed = || Err(Error::ModelFailed(words()));
+        assert!(
+            run(false, vec![Ok(says("first")), failed()]).is_ok(),
+            "and so it is when nothing was run"
+        );
+        assert!(
+            run(true, vec![Ok(says("first")), Ok(counts()), failed()]).is_err(),
+            "it doesn't answer what was said since"
+        );
+        let broken = Err(Error::UnknownTool(words()));
+        assert!(
+            run(false, vec![Ok(says("first")), Ok(counts()), broken]).is_err(),
+            "a run that ends for a reason of its own says so"
+        );
+        let again = vec![Ok(says("first")), Ok(counts()), Ok(says("second"))];
+        assert!(
+            run(false, again).is_ok_and(|ended| ended.0 == "second"),
+            "a later answer is the run's"
+        );
     }
 
     /// An answer a check finds wrong doesn't stand: the model gets its last

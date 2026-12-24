@@ -543,9 +543,6 @@ impl Cell<Ready> {
         // The programs the run has going in its computer: an answer given
         // with one still running is held back, and the model told.
         let running = crate::room::Running::new();
-        // Code that can't be run here and the runs before it changed may not
-        // have been told of in an answer yet (#1452).
-        running.unrun.continues(&self.config().run_records);
         // Set once a memory proposal goes through: what the answer may
         // say it kept (#811).
         let noted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -617,8 +614,8 @@ impl Cell<Ready> {
                 // Again after the conditions: what was changed to meet one
                 // may be unrun too.
                 .with_last_look(Box::new(|_| running.unrun.note()))
-                .with_last_look(Box::new(|_| running.unrun.code_note()))
-                .with_last_look(Box::new(|_| running.unrun.code_note()))
+                .with_last_word(Box::new(|_| running.unrun.code_note()))
+                .with_last_word(Box::new(|_| running.unrun.code_note()))
                 .with_answer_check(Box::new(|answer| {
                     crate::memory_claims::note(
                         answer,
@@ -1188,23 +1185,10 @@ mod tests {
         more: &str,
         calls: &[(&str, serde_json::Value)],
     ) -> (String, Option<String>) {
-        run_continuing(Vec::new(), answers, chat, request, more, calls)
-    }
-
-    /// [`run_calling`], for a run that continues those `records` are of.
-    fn run_continuing(
-        records: Vec<hatchling_core::run_record::RunRecord>,
-        answers: usize,
-        chat: bool,
-        request: &str,
-        more: &str,
-        calls: &[(&str, serde_json::Value)],
-    ) -> (String, Option<String>) {
         use hatchling_loop::{FakeModel, Message, ModelAction};
         let (broker, agent) = UnixStream::pair().unwrap();
         let mut config = config_with_socket("/no/such/dir-xyz/broker.sock");
         config.run_chat = chat;
-        config.run_records = records;
         config.run_history = vec![hatchling_core::conversation::ChatExchange {
             user: String::from("Never drop a row."),
             assistant: String::from("I ran out of time."),
@@ -1349,8 +1333,8 @@ mod tests {
     fn code_that_cant_be_run_here_uses_up_no_other_hold() {
         let write = |path: &str| ("write", serde_json::json!({ "path": path, "text": "x" }));
         let say = || ("say", serde_json::Value::Null);
-        let rust = "1 Rust file. Your computer";
-        let tsx = "1 TSX file. TSX syntax";
+        let rust = "changed Rust code. Your computer";
+        let tsx = "changed TSX code. TSX syntax";
         for (calls, words) in [
             (vec![write("a.rs")], rust),
             (vec![write("a.rs"), say(), write("a.py")], "changed a.py, "),
@@ -1378,32 +1362,15 @@ mod tests {
         assert!(answer == "Done, but for one case.", "no chat's isn't held");
     }
 
-    /// #1452: a run that goes on from one that changed such code is told of
-    /// it, as the owner may have been shown no answer since.
+    /// #1452: an answer held for such code alone is the run's when the model
+    /// then does more and its server fails.
     #[test]
-    fn code_an_earlier_run_changed_is_told_to_the_one_that_goes_on() {
-        use hatchling_core::run_record::{Effect, RunRecord};
-        let mut record = RunRecord::new("run-1");
-        for path in ["/w/a.rs", "/w/b.rs", "/w/a.py"] {
-            record.note(
-                1,
-                Effect::RoomWrote {
-                    path: path.to_owned(),
-                    bytes: 1,
-                    replaced: false,
-                },
-            );
-        }
-        let calls = [(
-            "write",
-            serde_json::json!({ "path": "/w/b.rs", "text": "x" }),
-        )];
-        let (answer, note) = run_continuing(vec![record], 2, true, "Keep going.", "", &calls);
-        assert!(answer == "Done.", "it's held for");
-        assert!(
-            note.is_some_and(|note| note.contains("You wrote or changed 2 Rust files. ")),
-            "with one changed in both counted once"
-        );
+    fn an_answer_held_for_such_code_is_not_lost_with_the_model() {
+        let write = |path: &str| ("write", serde_json::json!({ "path": path, "text": "x" }));
+        let say = || ("say", serde_json::Value::Null);
+        let calls = [write("a.rs"), say(), write("a.md")];
+        let (answer, _) = run_calling(0, true, "Make it fast.", "", &calls);
+        assert!(answer == "So far.", "it was good as it was");
     }
 
     /// A chat run asks its broker, before each of its model's turns, for
