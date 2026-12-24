@@ -1520,7 +1520,11 @@ mod tests {
         set(&config, Some("google/gemma-4-31b-it:free"), None).unwrap();
         let before = server(&config);
         let granted = |_: &str| true;
-        for in_the_way in [format!("{SERVER_FILE}.next"), String::from(SERVER_FILE)] {
+        for in_the_way in [
+            format!("{SERVER_FILE}.next"),
+            String::from(SERVER_FILE),
+            String::from(MODEL_ASIDE),
+        ] {
             let at = config.owner_dir().join(in_the_way);
             std::fs::create_dir_all(at.join("in the way")).unwrap();
             assert!(matches!(
