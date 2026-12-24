@@ -25,18 +25,18 @@ fn answer(done: &std::io::Result<impl Sized>) -> u8 {
 #[test]
 fn work_done_as_a_user_reaches_only_what_that_user_may() {
     if hatchling_sys::euid() != 0 {
-        let refused = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || 0).unwrap_err();
+        let error = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || 0).unwrap_err();
         assert!(
-            refused.to_string().contains("couldn't become the user"),
-            "{refused}"
+            error.to_string().contains("couldn't become the user"),
+            "{error}"
         );
         return;
     }
     for (which, uid, gid) in [("root's uid", 0, OTHER), ("root's gid", OTHER, 0)] {
-        let refused = hatchling_sys::as_user(uid, gid, DEADLINE, || 0).unwrap_err();
+        let error = hatchling_sys::as_user(uid, gid, DEADLINE, || 0).unwrap_err();
         assert!(
-            refused.to_string().contains("couldn't become the user"),
-            "{which}: {refused}"
+            error.to_string().contains("couldn't become the user"),
+            "{which}: {error}"
         );
     }
 
@@ -94,10 +94,10 @@ fn work_done_as_a_user_reaches_only_what_that_user_may() {
         hatchling_sys::AS_USER_MOST
     );
     for past in [hatchling_sys::AS_USER_MOST + 1, 254, u8::MAX] {
-        let refused = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || past).unwrap_err();
+        let error = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || past).unwrap_err();
         assert!(
-            refused.to_string().contains("answered more than it may"),
-            "{past}: {refused}"
+            error.to_string().contains("answered more than it may"),
+            "{past}: {error}"
         );
     }
     let panicked = hatchling_sys::as_user(OTHER, OTHER, DEADLINE, || {
