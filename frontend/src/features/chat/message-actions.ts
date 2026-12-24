@@ -98,7 +98,7 @@ export function messageActions(ctx: AppContext, message: DeepReadonly<Message>):
     extras.setAttribute('aria-label', 'More reactions');
     picker.querySelector('.menu-popover')?.append(extras);
     const text = content(message, ctx);
-    const reply = iconButton('reply', `Reply to message ${message.id}`, () => ctx.prefillComposer(`> ${text.split('\n')[0] ?? ''}\n\n`));
+    const reply = iconButton('reply', `Reply to message ${message.id}`, () => ctx.prefillComposer(`> ${text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/u)[0] ?? ''}\n\n`));
     const copy = iconButton('copy', `Copy message ${message.id}`, () => copyWords(ctx, text, 'Copy message', 'Message text to copy'));
     const meta = messageMetaMenu(formatMessageTimestamp(message.time, ctx.state.mode === 'live'));
     root.append(...(ctx.state.mode === 'live' ? [] : [picker]), reply, copy, meta);

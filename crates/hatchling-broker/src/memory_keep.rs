@@ -118,6 +118,9 @@ pub enum Heard {
     /// owner approved about them, or how they want the agent to work
     /// ([`owners_own`]).
     Replaces,
+    /// The memory loop's, from a clean conversation, but the words of the
+    /// agent's ideas can't be read, so it may be one of theirs (#1458).
+    IdeasUnread,
 }
 
 /// What the broker saw of where `asked`'s words come from, asked by the
@@ -679,6 +682,9 @@ const fn waits_because(in_chat: bool, heard: Heard) -> &'static str {
         (true, Heard::Replaces) => {
             "It would replace something you approved, so it's kept only if you approve it."
         }
+        (_, Heard::IdeasUnread) => {
+            "Hatchling can't read all of your Ideas page's records, so it can't tell whether these are your words or an idea of the agent's: it's kept only if you approve it. `hatchling-broker doctor` says more."
+        }
         (true, Heard::Clean | Heard::Outside) => {
             "Asked in a conversation that read from outside, so it's kept only if you approve it."
         }
@@ -830,7 +836,7 @@ pub(crate) fn wait_for_review(
                     Heard::Replaces => {
                         "It would replace something you approved, so it's kept only if you approve it there."
                     }
-                    Heard::Clean | Heard::Outside => {
+                    Heard::Clean | Heard::Outside | Heard::IdeasUnread => {
                         "This conversation read from outside, so it's kept only if you approve it there."
                     }
                 };

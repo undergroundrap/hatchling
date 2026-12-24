@@ -4250,6 +4250,39 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
         ],
         "type": "object"
     },
+    "LoopDropped": {
+        "properties": {
+            "known": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "not_theirs": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "refused": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "secret": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "tidying": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "unfit": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "unsaid": {
+                "minimum": 0,
+                "type": "integer"
+            }
+        },
+        "type": "object"
+    },
     "LoopReport": {
         "properties": {
             "asked": {
@@ -4259,6 +4292,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "corrected": {
                 "minimum": 0,
                 "type": "integer"
+            },
+            "dropped": {
+                "$ref": "#/$defs/LoopDropped"
             },
             "elsewhere": {
                 "minimum": 0,
@@ -4281,6 +4317,9 @@ export const WIRE_DEFINITIONS: Readonly<Record<string, SchemaNode>> = {
             "merged": {
                 "minimum": 0,
                 "type": "integer"
+            },
+            "more": {
+                "type": "boolean"
             },
             "on": {
                 "type": "boolean"

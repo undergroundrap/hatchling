@@ -1959,7 +1959,10 @@ fn hand_over_connection(handoff: &UnixStream, connection: Option<UnixStream>) ->
 }
 
 #[cfg(test)]
-#[allow(clippy::redundant_pub_crate)] // a run to wait on, shared with the memory seat's tests
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "rustc's `unreachable_pub` asks for the opposite"
+)]
 pub(crate) mod tests {
     use hatchling_isolation::IsolationBackend as _;
 
@@ -2964,6 +2967,16 @@ pub(crate) mod tests {
             model: None,
             memory_kills: crate::memory_kills::MemoryKills::default(),
         }
+    }
+
+    /// A run whose helper says `said`, one line, and ends well.
+    pub(crate) fn run_that_says<'scope>(tag: &str, said: &str) -> CellRun<'scope> {
+        let dir = helper_dir(tag);
+        let script = dir.join("says");
+        let text = format!("#!/bin/sh\ncat <<'SAID'\n{said}\nSAID\n");
+        std::fs::write(&script, text).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        helper_run(&script, &dir, Duration::from_secs(30))
     }
 
     /// A cell's run that exited with `code`, having written `output`, for the

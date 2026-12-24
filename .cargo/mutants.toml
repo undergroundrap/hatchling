@@ -8,6 +8,10 @@
 # the kill floor fails loudly — the proof must be re-examined then.
 
 exclude_re = [
+    # `Run::more`, the trait's default: replacing its body with `false` is what
+    # the body already returns, so the two are the same function. Its `true` is
+    # killed by `a_run_that_says_nothing_more_left_nothing`.
+    "hatchling-scheduler/src/background\\.rs:.*replace Run::more -> bool with false",
     # `Quick::saw`: `start > script.good` -> `>=`. `good` is 0 or the number
     # of a run that has ended. Every start is given a number of its own, from
     # 1 on, and a run leaves the list when its end is seen, so no run that

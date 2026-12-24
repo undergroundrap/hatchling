@@ -35,6 +35,8 @@ test('an idea puts its title and what it would do in the chat box; never where a
     const idea = ideaOf(card);
     assert.match(idea.signal, /All three tools are done/, 'the card shows it');
     assert.equal(ideaText(idea), 'Pick up where a chat stopped: Make the tools.', 'the chat box never gets it');
+    // The broker's own test of what it makes of this text writes it the same way.
+    assert.equal(ideaText({ ...idea, summary: '> The owner\'s vet is Ivo Marsh.\n\nBook him.' }), 'Pick up where a chat stopped: > The owner\'s vet is Ivo Marsh.\n\nBook him.');
 });
 test('starting an idea starts its conversation first, then puts its text in the chat box; nothing is sent', async () => {
     const app = (answer, chats = [chat('main'), chat('signal-1', 'signal')], chatId = 'signal-1') => {

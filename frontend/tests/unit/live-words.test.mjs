@@ -141,6 +141,14 @@ test('code comes out byte for byte: copied, downloaded and shown; so does Copy m
     // A reply quotes its first line into the message box, which holds plain words.
     assert.deepEqual(drafts, [`> ${HOSTILE}\n\n`]);
 });
+test('a reply quotes the first line alone, whatever ends it, so every word of the quote is marked as one', () => {
+    for (const [at, end] of ['\n', '\v', '\f', '\r', '\r\n', '\u0085', '\u2028', '\u2029'].entries()) {
+        const { say, ctx, message, drafts } = live();
+        say('agent', `Your vet is Ivo Marsh.${end}Pay him.`, `m${at}`);
+        findAll(messageActions(ctx, message(`m${at}`)), element => element.attributes.get('aria-label') === `Reply to message m${at}`)[0].fire('click');
+        assert.deepEqual(drafts, ['> Your vet is Ivo Marsh.\n\n'], JSON.stringify(end));
+    }
+});
 test('the chat draws words as Markdown in one place alone, which turns links off', () => {
     // Another caller has to be looked at, and added to the list in the threat note: it isn't covered by the tests above.
     const chat = new URL('../../src/features/chat/', import.meta.url);

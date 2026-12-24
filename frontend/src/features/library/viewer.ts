@@ -6,6 +6,10 @@ import { h, valueOf } from '../../components/dom.js';
 import { icon } from '../../components/icons.js';
 import { button, field, markdown, pill, textareaField } from '../../components/ui.js';
 import { openShare } from './library.js';
+/** What the chat box is given to ask for changes to the artifact `title`: its title, which the agent may have written, on a quoted line of its own, and an empty line to write under. */
+export function revisionAsk(title: string): string {
+    return `Please revise this:\n> ${title.replace(/[\n\v\f\r\u0085\u2028\u2029]+/gu, ' ')}\n\n`;
+}
 export function openViewer(ctx: AppContext, id: string, onClose?: () => void): void {
     const initial = ctx.state.artifacts.find((item) => item.id === id);
     if (!initial) {
@@ -34,7 +38,7 @@ export function openViewer(ctx: AppContext, id: string, onClose?: () => void): v
         if (item.kind === 'document' && item.format !== 'slides')
             toolbar.append(button('Ask hatchling for changes', () => {
                 ctx.navigate('chat', ctx.ui.chatId);
-                ctx.ui.draft = `Please revise ${item.title}: `;
+                ctx.ui.draft = revisionAsk(item.title);
                 ctx.render();
                 document.querySelector<HTMLElement>('.composer textarea')?.focus({ preventScroll: true });
             }, { icon: 'chat' }));
