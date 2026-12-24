@@ -213,7 +213,7 @@ fn the_notes_are_bounded() {
         let newest = of(&format!("bounded-{n}.test"));
         turned_away(&newest, Why::Key, n, n);
         answered(&newest, n + 1, n + 1);
-        let kept = answers().get(&newest).copied();
+        let kept = answers().get(&newest).map(|answer| answer.at);
         assert_eq!(kept, Some(n + 1));
         assert!(answers().len() <= MAX_NOTES);
     }
@@ -365,6 +365,13 @@ fn what_the_owner_changed_is_told_at_once() {
     answered(&server, T0 + 310, T0 + 310);
     config.scheduler.model_name = Some(String::from("other"));
     assert_eq!(count(&config, T0 + 311), 9);
+    // Changed, and answered before anyone looked.
+    config.scheduler.model_name = Some(String::from("m"));
+    turned_away(&server, Why::Key, T0 + 400, T0 + 400);
+    assert_eq!(count(&config, T0 + 401), 10);
+    key_changed(&config.scheduler, None, at(T0 + 410)).unwrap();
+    answered(&server, T0 + 415, T0 + 415);
+    assert_eq!(count(&config, T0 + 416), 11);
 }
 
 /// A refusal over before anyone could be told of it is never told of.

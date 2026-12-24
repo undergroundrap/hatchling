@@ -149,11 +149,21 @@ fn notes() -> MutexGuard<'static, BTreeMap<Connection, Note>> {
     NOTES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// When a call was answered that let a connection go, for each whose last
-/// note went for that, and not for what the owner changed.
-static ANSWERED: Mutex<BTreeMap<Connection, i64>> = Mutex::new(BTreeMap::new());
+/// The call that let a connection go, in Unix seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Answer {
+    /// When it was answered.
+    at: i64,
+    /// When the newest of the calls turned away before it was sent: a key
+    /// changed since is what it was answered for.
+    refused: i64,
+}
 
-fn answers() -> MutexGuard<'static, BTreeMap<Connection, i64>> {
+/// The call that let a connection go, for each whose last note went for
+/// that, and not for what the owner changed.
+static ANSWERED: Mutex<BTreeMap<Connection, Answer>> = Mutex::new(BTreeMap::new());
+
+fn answers() -> MutexGuard<'static, BTreeMap<Connection, Answer>> {
     ANSWERED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -161,17 +171,18 @@ fn answers() -> MutexGuard<'static, BTreeMap<Connection, i64>> {
 /// `answered` then, or `None` for anything else. Whoever finds the note gone
 /// finds why too, as `notes` is locked until both are done.
 fn forget(notes: &mut BTreeMap<Connection, Note>, connection: &Connection, answered: Option<i64>) {
-    notes.remove(connection);
+    let gone = notes.remove(connection);
     let mut answers = answers();
     answers.remove(connection);
     if let Some(at) = answered {
         if answers.len() >= MAX_NOTES {
-            let oldest = answers.iter().min_by_key(|(_, at)| **at);
+            let oldest = answers.iter().min_by_key(|(_, answer)| answer.at);
             if let Some(oldest) = oldest.map(|(connection, _)| connection.clone()) {
                 answers.remove(&oldest);
             }
         }
-        answers.insert(connection.clone(), at);
+        let refused = gone.map_or(at, |note| note.sent);
+        answers.insert(connection.clone(), Answer { at, refused });
     }
 }
 
@@ -406,15 +417,15 @@ impl Notice {
 
     /// When a call was answered that let go what they were told of: none
     /// once runs call another connection than `own`, or the owner changed a
-    /// key since, as they then wait to hear.
+    /// key since the last call that was refused, as they then wait to hear.
     fn answered(&self, config: &Config, own: Option<&Connection>, now: Timestamp) -> Option<i64> {
         let (told, _) = self.told.as_ref()?;
         if own != Some(told) {
             return None;
         }
-        let at = answers().get(told).copied()?;
+        let Answer { at, refused } = answers().get(told).copied()?;
         let changed = keys_changed(&config.scheduler.owner_dir());
-        let since = changed.is_some_and(|changed| changed >= at && changed <= now.as_second());
+        let since = changed.is_some_and(|changed| changed >= refused && changed <= now.as_second());
         (!since).then_some(at)
     }
 }
